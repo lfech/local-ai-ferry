@@ -43,6 +43,7 @@ the notices supplied with their respective distributions.
 
 The standalone executable includes CPython from Python Build Standalone and
 its redistribution notices. On Linux, CPython's _dbm extension links against
-Berkeley DB under the Sleepycat license. The build combines the full notices
-and matching source locations in the accompanying LICENSE.txt. Run the
-standalone executable with --license to read its embedded copy.
+Berkeley DB under the Sleepycat license. The accompanying LICENSE.txt
+lists the bundled notices and matching source locations. A build with
+--full-licenses reproduces the notices there in full. Run the standalone
+executable with --license to read its embedded copy.

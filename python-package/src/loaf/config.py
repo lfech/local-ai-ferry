@@ -4,9 +4,11 @@ from configparser import ConfigParser, Error as INIError
 from dataclasses import dataclass
 from ipaddress import ip_address
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import re
+from urllib.parse import urlsplit
 
 
 CONFIG_NAME = "config.ini"
@@ -26,8 +28,9 @@ COMMAND_WAIT_MAX = 240
 TERMINAL_KEY_PATTERN = re.compile(rb"[!-~]{32,512}(?:\r?\n)?")
 TEST_FLAGS = (
     "run_docker_tests", "run_gpu_tests", "run_cpu_tests", "run_catalog_tests", "run_terminal_server_tests",
-    "allow_legacy_terminal_bridge",
+    "run_mcpo_tests", "allow_legacy_terminal_bridge",
 )
+NPM_REGISTRY = "https://registry.npmjs.org/"
 
 
 class ConfigError(ValueError):
@@ -50,6 +53,16 @@ class Settings:
     bind_address: str = "127.0.0.1"
     port: int = 3000
     auth: bool = True
+    subagents: bool = True
+    subagents_max_concurrent: int = 2
+    subagents_background: bool = False
+    subagents_max_background: int = 1
+    code_execution: bool = True
+    image_generation: bool = False
+    image_prompt_generation: bool = True
+    video_generation: bool = False
+    video_timeout: int = 900
+    video_poll_interval: float = 5.0
     ollama_cloud: bool = True
     webui_downloads: bool = True
     backup_dir: Path = Path("backup")
@@ -62,8 +75,8 @@ class Settings:
     terminal_server_secret_file: Path = TERMINAL_SECRET
     terminal_server_apt_source_file: Path | None = None
     terminal_server_apt_repository_dir: Path | None = None
-    # isolated: chat containers reach only the provisioner; connected: also every address the host reaches.
-    terminal_server_network: str = "internet"
+    terminal_server_apt_keep_default_sources: bool = False
+    terminal_server_network: str = "local"
     # Open WebUI accounts that may use the preset terminal connection: admins, or users for every account.
     terminal_server_webui_access: str = "admins"
     terminal_server_cpus: int = 2
@@ -75,11 +88,16 @@ class Settings:
     terminal_server_command_wait_seconds: int = 120
     terminal_server_volume_driver: str = "local"
     terminal_server_volume_options: str = "{}"
+    mcpo_enabled: bool = False
+    mcpo_config_file: Path = Path("mcpo.json")
+    mcpo_include_in_backup: bool = True
+    mcpo_npm_registry: str = NPM_REGISTRY
     run_docker_tests: bool = False
     run_gpu_tests: bool = False
     run_cpu_tests: bool = False
     run_catalog_tests: bool = False
     run_terminal_server_tests: bool = False
+    run_mcpo_tests: bool = False
     allow_legacy_terminal_bridge: bool = False
 
     def compose_variables(self) -> dict[str, str]:
@@ -91,6 +109,16 @@ class Settings:
             "LOAF_WEBUI_BIND_ADDRESS": self.bind_address,
             "LOAF_WEBUI_PORT": str(self.port),
             "LOAF_WEBUI_AUTH": str(self.auth).lower(),
+            "LOAF_WEBUI_SUBAGENTS": str(self.subagents).lower(),
+            "LOAF_WEBUI_SUBAGENTS_MAX_CONCURRENT": str(self.subagents_max_concurrent),
+            "LOAF_WEBUI_SUBAGENTS_BACKGROUND": str(self.subagents_background).lower(),
+            "LOAF_WEBUI_SUBAGENTS_MAX_BACKGROUND": str(self.subagents_max_background),
+            "LOAF_WEBUI_CODE_EXECUTION": str(self.code_execution).lower(),
+            "LOAF_WEBUI_IMAGE_GENERATION": str(self.image_generation).lower(),
+            "LOAF_WEBUI_IMAGE_PROMPT_GENERATION": str(self.image_prompt_generation).lower(),
+            "LOAF_WEBUI_VIDEO_GENERATION": str(self.video_generation).lower(),
+            "LOAF_WEBUI_VIDEO_TIMEOUT": str(self.video_timeout),
+            "LOAF_WEBUI_VIDEO_POLL_INTERVAL": str(self.video_poll_interval),
             "LOAF_ONLINE_NO_CLOUD": str(not self.ollama_cloud).lower(),
             "LOAF_ONLINE_OFFLINE_MODE": str(not self.webui_downloads).lower(),
             "LOAF_ONLINE_HF_HUB_OFFLINE": "0" if self.webui_downloads else "1",
@@ -107,10 +135,10 @@ class Settings:
             "LOAF_TERMINAL_WEBUI_ACCESS": self.terminal_server_webui_access,
         }
 
-    def webui_url(self) -> str:
+    def webui_url(self, *, numeric_loopback: bool = False) -> str:
         address = ip_address(self.bind_address)
         if self.bind_address in ("127.0.0.1", "0.0.0.0"):
-            host = "localhost"
+            host = "127.0.0.1" if numeric_loopback else "localhost"
         elif address.version == 6:
             host = "[::1]" if address.is_unspecified else f"[{address}]"
         else:
@@ -144,6 +172,13 @@ def positive_int(value: str) -> int:
     number = int(value)
     if number < 1:
         raise ValueError("expected a positive integer")
+    return number
+
+
+def positive_float(value: str) -> float:
+    number = float(value)
+    if not isfinite(number) or number <= 0:
+        raise ValueError("expected a finite positive number")
     return number
 
 
@@ -196,6 +231,22 @@ def path_value(value: str) -> Path:
     return Path(value)
 
 
+def npm_registry_value(value: str) -> str:
+    url = urlsplit(value)
+    if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
+            or url.query or url.fragment or any(character.isspace() for character in value)):
+        raise ValueError("expected an HTTP(S) npm registry URL without credentials, a query or a fragment")
+    url.port
+    return value.rstrip("/") + "/"
+
+
+def mcpo_path_value(value: str) -> Path:
+    path = path_value(value)
+    if path.suffix != ".json":
+        raise ValueError("expected a path to a .json definition")
+    return path
+
+
 def optional_path_value(value: str) -> Path | None:
     return Path(value) if value else None
 
@@ -236,8 +287,11 @@ def terminal_webui_access_value(value: str) -> str:
 
 
 def terminal_network_value(value: str) -> str:
-    if value not in ("isolated", "host", "local", "internet"):
-        raise ValueError("expected isolated, host, local or internet")
+    if value == "internet":
+        # Old configuration files used a separate name for the same outbound bridge.
+        return "local"
+    if value not in ("isolated", "host", "local"):
+        raise ValueError("expected isolated, host or local")
     return value
 
 
@@ -257,7 +311,14 @@ SECTIONS = {
         "ollama_image": image_value, "webui_image": image_value, "terminal_server_image": image_value,
     },
     "ollama": {"context_length": positive_int, "startup_timeout": positive_int, "cuda_visible_devices": str},
-    "webui": {"bind_address": address_value, "port": port_value, "auth": boolean_value},
+    "webui": {
+        "bind_address": address_value, "port": port_value, "auth": boolean_value,
+        "subagents": boolean_value, "subagents_max_concurrent": positive_int,
+        "subagents_background": boolean_value, "subagents_max_background": positive_int,
+        "code_execution": boolean_value,
+        "image_generation": boolean_value, "image_prompt_generation": boolean_value,
+        "video_generation": boolean_value, "video_timeout": positive_int, "video_poll_interval": positive_float,
+    },
     "online": {"ollama_cloud": boolean_value, "webui_downloads": boolean_value},
     "transfer": {
         "backup_dir": path_value,
@@ -272,6 +333,7 @@ SECTIONS = {
         "secret_file": path_value,
         "apt_source_file": apt_source_file_value,
         "apt_repository_dir": optional_path_value,
+        "apt_keep_default_sources": boolean_value,
         "network": terminal_network_value,
         "webui_access": terminal_webui_access_value,
         "cpus": positive_int,
@@ -282,6 +344,10 @@ SECTIONS = {
         "command_wait_seconds": command_wait_value,
         "volume_driver": image_value,
         "volume_options": volume_options_value,
+    },
+    "mcpo": {
+        "enabled": boolean_value, "config_file": mcpo_path_value, "include_in_backup": boolean_value,
+        "npm_registry": npm_registry_value,
     },
     "tests": dict.fromkeys(TEST_FLAGS, boolean_value),
 }
@@ -415,7 +481,7 @@ def _read_values(path: Path) -> dict:
             try:
                 if any(character in value for character in ("\n", "\x00")):
                     raise ValueError("expected a single line of text")
-                setting = (f"terminal_server_{key}" if section == "terminal_server"
+                setting = (f"{section}_{key}" if section in ("terminal_server", "mcpo")
                            else "namespace_name" if (section, key) == ("launcher", "namespace") else key)
                 values[setting] = convert(value)
             except ValueError as exc:

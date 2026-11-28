@@ -243,7 +243,7 @@ Open WebUI in between, measured the first call: Qwen2.5 7B Instruct and Qwen3
 4B called a tool for every request with or without the system prompt.
 Ministral 3B Reasoning called one for 20 of 24 requests without it and for
 all 24 with it, and Granite 4.0 H 350M for 14 and 17 of 24. The
-[verification record](verification-record.md) has the details.
+[verification record](records/verification.md) has the details.
 
 [Open WebUI tool calling](https://docs.openwebui.com/features/extensibility/plugin/tools/) ·
 [Open Terminal model requirements](https://docs.openwebui.com/features/open-terminal/) ·
@@ -272,8 +272,13 @@ The packages stay in the chat's container while the chat exists, also while
 the container is stopped. Other chats and new chats start from the shared
 terminal image. Backups do not include installed packages; install them again
 after a restore. Moving `apt_source_file` or `apt_repository_dir` to another
-path, switching between `.list` and `.sources`, or switching network modes
-replaces existing chat containers and their packages on the next start.
+path, switching between `.list` and `.sources`, changing
+`apt_keep_default_sources`, or switching network modes can replace existing
+chat containers and their packages on the next start.
+
+Open Terminal uses the configured APT sources by default. Set
+`apt_keep_default_sources = true` to keep the sources from the image
+alongside them. Those sources need a network route to their mirrors.
 
 Set `apt_repository_dir` to a repository on the Docker host. Loaf generates
 the binary `deb` entries for `file:/run/loaf-apt/repository` that an enabled
@@ -317,9 +322,10 @@ All settings below belong to `[terminal_server]` in `config/config.ini`.
 | `enabled` | `false` | Start the provisioner with `loaf run online` and `loaf run offline`. |
 | `include_in_backup` | `true` | Include the `terminal` type in `loaf backup` without type names while the terminal server is enabled: the user volume and the bearer key that Open WebUI's saved connection uses. |
 | `secret_file` | `config/terminal-server.key` | Source for the Compose bearer secret. |
-| `apt_source_file` | blank | Replace the terminal image's APT sources in chat containers. [Apply changes to chat containers](#edit-an-apt-source-on-the-offline-host) |
+| `apt_source_file` | blank | Configure a `.list` or `.sources` file for chat containers. [Apply changes to chat containers](#edit-an-apt-source-on-the-offline-host) |
 | `apt_repository_dir` | blank | Host directory for a `file:` repository, mounted read-only in chat containers. [Install packages in a chat](#install-packages-in-a-chat) |
-| `network` | `internet` | Choose `isolated`, `host`, `local` or `internet`. [Network access](#network-access) |
+| `apt_keep_default_sources` | `false` | Keep the image's inherited APT sources alongside any configured sources. [Install packages in a chat](#install-packages-in-a-chat) |
+| `network` | `local` | Choose `isolated`, `host` or `local`. [Network access](#network-access) |
 | `webui_access` | `admins` | Accounts that may use the connection that Open WebUI starts with: `admins`, or `users` for every account. [Enable and connect](#enable-and-connect) |
 | `cpus` | `2` | CPU limit per container. |
 | `memory_mib` | `2048` | Memory limit per container. |
@@ -362,16 +368,15 @@ closes its container's streams.
 
 | Mode | Container access | APT sources |
 | --- | --- | --- |
-| `internet` (default) | The provisioner and every address the Docker host can reach. | The image's sources or `apt_source_file`, plus any configured `apt_repository_dir`. |
-| `local` | The provisioner and every address the Docker host can reach, including the internet when available. | The configured `apt_source_file` and `apt_repository_dir`. The image's default Debian sources are disabled. |
+| `local` (default) | The provisioner and every address the Docker host can reach, including the internet when available. | Reachable network mirrors and mounted file repositories. |
 | `host` | The provisioner and services listening on the Docker host's bridge address at `host.docker.internal`. The chat has no default route. | An explicit HTTP(S) mirror at `host.docker.internal` or a mounted file repository. |
 | `isolated` | The provisioner over the chat's internal bridge with no default route. | A file repository mounted with `apt_repository_dir`. |
 
-Both outbound modes use the shared `loaf-terminal-connected` bridge. Chat
+`local` uses the shared `loaf-terminal-connected` bridge. Chat
 containers on it cannot reach each other. `host` uses a separate internal
 bridge with a host IPv4 address and direct chat-to-chat traffic disabled.
-In `local`, set only reachable LAN or file sources to avoid attempts against
-internet mirrors.
+For a LAN-only deployment, configure a reachable LAN mirror or a mounted
+file repository and keep `apt_keep_default_sources = false`.
 Loaf validates UTF-8 `.list` and `.sources` syntax with the host's `apt-get`
 without downloading indexes. In `host` and `isolated`, it checks the configured
 APT addresses against the network mode. Apply a mode change with `loaf restart`.
@@ -400,8 +405,10 @@ docker network inspect loaf-terminal-host --format '{{range .IPAM.Config}}{{.Gat
 ## Package mirror for image builds
 
 Use `loaf build --with-apt-repos` to build the terminal image with the
-configured APT settings. An `apt_source_file` replaces the inherited sources
-during the build, and `apt_repository_dir` adds a local repository. The
+configured APT settings. The build uses the sources from `apt_source_file`
+and `apt_repository_dir`, plus inherited sources if
+`apt_keep_default_sources = true`. A plain `loaf build` uses the base image's
+sources. The
 Docker builder must be able to reach any configured mirrors, and their
 suites must match the base image. The finished image keeps the base image's
 APT sources. Verbose launcher output shows the source path and omits the
@@ -433,17 +440,16 @@ path in the project configuration. For example, place the file at
 apt_source_file = config/offline-mirror.sources
 ```
 
-Run `loaf restart` after changing `apt_source_file`, `apt_repository_dir` or
-the source file's contents. New chat containers use the current settings
+Run `loaf restart` after changing an APT setting or the source file's
+contents. New chat containers use the current settings
 with the loaded Open Terminal image. Run `loaf run offline` or `loaf run online`
 if the deployment is stopped. [Restart options](cli-help.md#restart)
 
 Loaf mounts the configured file read-only at
 `/etc/apt/sources.list.d/apt_source_file.sources` or
 `/etc/apt/sources.list.d/apt_source_file.list`. Keep mirror credentials out
-of this file because terminal users can read it. The file replaces the
-image's APT sources, and Loaf adds the local repository's generated source
-in `apt_repository_dir.list` when configured.
+of this file because terminal users can read it. Loaf adds the local
+repository's generated source in `apt_repository_dir.list` when configured.
 
 An existing chat keeps its container, `/home/chat` folder and installed
 packages when only the source file's contents change. The container binds

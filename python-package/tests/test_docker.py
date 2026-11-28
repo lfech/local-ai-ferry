@@ -232,6 +232,10 @@ class ComposeContractTests(unittest.TestCase):
                 "webui_image = registry.example/webui:pinned\n"
                 "[ollama]\ncontext_length = 8192\nstartup_timeout = 75\ncuda_visible_devices = 0\n"
                 "[webui]\nbind_address = ::1\nport = 3101\nauth = false\n"
+                "subagents = false\nsubagents_max_concurrent = 3\nsubagents_background = true\n"
+                "subagents_max_background = 2\ncode_execution = false\n"
+                "image_generation = true\nimage_prompt_generation = false\nvideo_generation = true\n"
+                "video_timeout = 600\nvideo_poll_interval = 2.5\n"
                 "[online]\nollama_cloud = false\nwebui_downloads = false\n",
                 encoding="utf-8",
             )
@@ -272,7 +276,17 @@ class ComposeContractTests(unittest.TestCase):
         for name in ("open-webui", "open-webui-online"):
             port, = services[name]["ports"]
             self.assertEqual((port["host_ip"], port["published"], port["target"]), ("::1", "3101", 8080))
-            self.assertEqual(services[name]["environment"]["WEBUI_AUTH"], "false")
+            environment = services[name]["environment"]
+            expected = {
+                "WEBUI_AUTH": "false", "ENABLE_SUBAGENTS": "false", "SUBAGENTS_MAX_CONCURRENT": "3",
+                "SUBAGENTS_BACKGROUND_ENABLED": "true", "SUBAGENTS_MAX_ASYNC": "2", "ENABLE_CODE_EXECUTION": "false",
+                "CODE_EXECUTION_ENGINE": "pyodide", "ENABLE_CODE_INTERPRETER": "false",
+                "CODE_INTERPRETER_ENGINE": "pyodide", "ENABLE_IMAGE_GENERATION": "true",
+                "ENABLE_IMAGE_PROMPT_GENERATION": "false", "IMAGES_OPENAI_API_BASE_URL": "",
+                "ENABLE_VIDEO_GENERATION": "true",
+                "VIDEO_GENERATION_TIMEOUT": "600", "VIDEO_GENERATION_POLL_INTERVAL": "2.5",
+            }
+            self.assertEqual({key: environment.get(key) for key in expected}, expected)
         self.assertEqual(services["ollama-connected"]["environment"]["OLLAMA_NO_CLOUD"], "true")
         self.assertEqual(services["open-webui-online"]["environment"]["OFFLINE_MODE"], "true")
         self.assertEqual(services["open-webui-online"]["environment"]["HF_HUB_OFFLINE"], "1")

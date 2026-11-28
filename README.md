@@ -1,11 +1,11 @@
 # Local AI Ferry
 
-[![CLI baseline · 2026-11-28 18:46:25 — 289/289 passed](docs/badges/cli.svg)](docs/verification-record.md#2026-11-28-184625-0100--test-badge-run)&nbsp;&nbsp;&nbsp; This is software not production-ready - use for testing only.
+[![CLI baseline · 2026-11-28 18:46:25 — 289/289 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-11-28-184625-0100--test-badge-run)&nbsp;&nbsp;&nbsp; This is software not production-ready - use for testing only.
 
-[![Docker · 2026-11-28 18:46:25 — 36/36 passed](docs/badges/docker.svg)](docs/verification-record.md#2026-11-28-184625-0100--test-badge-run)
-[![Open Terminal · 2026-11-28 18:46:25 — 22/22 passed](docs/badges/open-terminal.svg)](docs/verification-record.md#2026-11-28-184625-0100--test-badge-run)
-[![GPU inference · 2026-11-28 18:46:25 — 6/6 passed](docs/badges/gpu.svg)](docs/verification-record.md#2026-11-28-184625-0100--test-badge-run)
-[![Model catalog · 2026-11-28 18:46:25 — 1/1 passed](docs/badges/catalog.svg)](docs/verification-record.md#2026-11-28-184625-0100--test-badge-run)
+[![Docker · 2026-11-28 18:46:25 — 36/36 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-11-28-184625-0100--test-badge-run)
+[![Open Terminal · 2026-11-28 18:46:25 — 22/22 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-11-28-184625-0100--test-badge-run)
+[![GPU inference · 2026-11-28 18:46:25 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-11-28-184625-0100--test-badge-run)
+[![Model catalog · 2026-11-28 18:46:25 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-11-28-184625-0100--test-badge-run)
 
 Local AI Ferry prepares and runs local AI deployments and transfers them to
 offline or air-gapped machines (web-connected usage is also supported). 
@@ -168,17 +168,22 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [Backup and transfer](docs/transfer.md) | Full Debian deployment recovery and model-only archives |
 | [Upgrade](docs/upgrade.md) | New releases of each installation channel and of the terminal server, and the old deployment names |
 | [Terminal server setup](docs/terminal-server.md) | Optional per-user Open Terminal workspaces, credentials and acceptance checks |
-| [Host integrations](docs/integrations.md) | systemd unit, Continue for VS Code and Open WebUI Tether |
+| [Host integrations](docs/integrations.md) | systemd, Continue, Tether and reverse proxy configurations |
+| [MCPO tool server](docs/mcpo.md) | Prepare and transfer pinned npm tools for Open WebUI |
 | [Local network access](docs/local-network.md) | Publish or remove LAN access on native Debian and Debian in WSL 2 |
 | [Troubleshooting](docs/troubleshooting.md) | Context errors, GPU access, imports and connection checks |
 | [CLI reference](docs/cli-help.md) | Every command and its options, the one place that explains them |
-| [Architecture](docs/instructions/architecture.md) | Launcher, CPU and GPU serving, Compose networks, Open Terminal and transfer design |
-| [Verification guide](docs/verification.md) | Unit, Docker and GPU checks, compact images and release handoff |
-| [Verification record](docs/verification-record.md) | Dated test results |
+| [Architecture](docs/specification/architecture.md) | Launcher, CPU and GPU serving, Compose networks, Open Terminal and transfer design |
+| [Verification guide](docs/specification/testing.md) | Unit, Docker and GPU checks, compact images and release handoff |
+| [Verification record](docs/records/testing.md) | Dated test results |
 | [Releases](docs/releases.md) | Version tags, GitHub and Gitea drafts, and release assets |
-| [Development specification](docs/instructions/development.md) | Pending validation and development work |
-| [Development record](docs/development-record.md) | Dated implementation milestones |
-| [Problems](docs/instructions/problems.md) | Problems discovered that are still open. Decisions will be recorded until resolved in [development.md](docs/instructions/development.md) |
+| [Development workflow](docs/specification/development.md) | Development and independent verification process |
+| [Development record](docs/records/development.md) | Dated implementation milestones |
+| [Release Record](docs/records/releases.md) | Release records with explanations |
+| [Verification Record](docs/records/verification.md) | Verification records with descriptions |
+| [Problems](docs/issues/problems.md) | Active issues |
+| [Resolutions](docs/issues/resolutions.md) | Decisions for active issues |
+| [To-do](docs/specification/todo.md) | Features planned for the current development cycle |
 
 ## Development disclosure
 
@@ -210,4 +215,4 @@ Third-party components carry their own license terms.
 
 Run `loaf test -v --badges` to refresh the badges for the groups that run.
 
-[Test groups and GitHub Actions](docs/verification.md#readme-test-badges)
+[Test groups and GitHub Actions](docs/specification/testing.md#readme-test-badges)

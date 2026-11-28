@@ -22,7 +22,7 @@ import tarfile
 from typing import Iterator, Sequence
 import zlib
 
-from . import apt, assets, cleanup, completion, config, docs, integrations, readiness, resources, setup, transfer
+from . import apt, assets, cleanup, completion, config, docs, integrations, mcpo, readiness, resources, setup, transfer
 from .locks import AlreadyRunningError, PROJECT_LOCK, project_lock
 from .progress import wait_status
 
@@ -188,6 +188,7 @@ class Step:
 
 STOP_ALL = Step(PROFILES, ("stop",), "Stop all deployment services")
 STOP_WITH_TERMINAL = Step((*PROFILES, "terminal"), STOP_ALL.arguments, STOP_ALL.description)
+STOP_DEPLOYMENT = Step((*STOP_WITH_TERMINAL.profiles, mcpo.PROFILE), STOP_ALL.arguments, STOP_ALL.description)
 STOP_DOWNLOADER = Step(("download",), ("stop", *SERVICES["download"]), "Stop the model downloader")
 VALIDATE = Step(PROFILES, ("config", "--quiet"), "Validate the Compose configuration")
 
@@ -196,7 +197,7 @@ def plan(
     mode: str, models: Sequence[Model] = (), *, wait_timeout: int = config.DEFAULT_WAIT_TIMEOUT,
     export_definitions: bool = False, import_definitions: bool = False,
     terminal_server: bool | None = None, remove_containers: bool = True, cpu: bool = False,
-    serving: str | None = None, stop_terminal: bool = True,
+    serving: str | None = None, stop_terminal: bool = True, mcpo_server: bool | None = None,
 ) -> list[Step]:
     """Return a deterministic plan; all validation happens before Docker runs.
 
@@ -211,6 +212,8 @@ def plan(
     if mode == "download" and not models:
         raise ValueError("Select at least one model for download or Modelfile export.")
     profiles = PROFILES if terminal_server is None else (*PROFILES, "terminal")
+    if mcpo_server is not None:
+        profiles += (mcpo.PROFILE,)
     steps = [Step(profiles, VALIDATE.arguments, VALIDATE.description)]
     if mode in ("build", "upgrade"):
         # Only the services that own build definitions produce images.
@@ -218,10 +221,12 @@ def plan(
         builders = (*SERVICES["download"], *SERVICES["offline"])
         if terminal_server:
             builders += ("terminal-server",)
+        if mcpo_server:
+            builders += (mcpo.SERVICE,)
         description = "Refresh base images and rebuild the local images" if options else "Build the local images"
         return steps + [Step(profiles, ("build", *options, *builders), description)]
     if mode == "stop" and serving is None:
-        steps.append(STOP_ALL if terminal_server is None else STOP_WITH_TERMINAL)
+        steps.append(Step(profiles, STOP_ALL.arguments, STOP_ALL.description))
         if remove_containers:
             steps.append(Step(profiles, ("rm", "--force"), "Remove stopped deployment containers"))
         return steps
@@ -229,6 +234,8 @@ def plan(
         raise ValueError(f"Unknown serving profile: {serving}")
     if mode == "stop":
         services = (*SERVICES[serving], *(("terminal-server",) if terminal_server and stop_terminal else ()))
+        if mcpo_server is False or (mcpo_server and stop_terminal):
+            services += (mcpo.SERVICE,)
         steps.append(Step(profiles, ("stop", *services), f"Stop {serving} serving"))
         if remove_containers:
             steps.append(Step(profiles, ("rm", "--force", *services), f"Remove the stopped {serving} containers"))
@@ -237,8 +244,10 @@ def plan(
         return [Step(profiles, ("ps", "--all"), "List all deployment containers")]
     if mode == "restart":
         # Stop and remove the profile's containers, then start it like run: every service starts fresh.
-        stop = plan("stop", terminal_server=terminal_server, serving=serving, stop_terminal=stop_terminal)
-        return stop + plan(serving, wait_timeout=wait_timeout, terminal_server=terminal_server, cpu=cpu)[1:]
+        stop = plan("stop", terminal_server=terminal_server, serving=serving, stop_terminal=stop_terminal,
+                    mcpo_server=mcpo_server)
+        return stop + plan(serving, wait_timeout=wait_timeout, terminal_server=terminal_server, cpu=cpu,
+                           mcpo_server=mcpo_server)[1:]
 
     profile = mode
     targets = ("ollama-offline",) if import_definitions else SERVICES[profile]
@@ -246,6 +255,9 @@ def plan(
     start_terminal = terminal_server and profile in ("online", "offline") and not import_definitions
     if terminal_server is not None and not start_terminal:
         others += ("terminal-server",)
+    start_mcpo = mcpo_server and profile in SERVING and not import_definitions
+    if mcpo_server is not None and not start_mcpo:
+        others += (mcpo.SERVICE,)
     # Stop other volume writers before handing the store to a different profile.
     # Expose only Ollama when a full restore requests Modelfile replay.
     stop = Step(profiles, ("stop",) if import_definitions else ("stop", *others),
@@ -262,7 +274,10 @@ def plan(
     }[profile]
     if import_definitions:
         description = f"Start offline {backend} and import saved Modelfiles"
-    steps += [stop, Step((profile,), startup + targets, f"{description} and {wait}")]
+    steps.append(stop)
+    if start_mcpo:
+        steps.append(Step((mcpo.PROFILE,), startup + (mcpo.SERVICE,), "Start the MCPO tool server"))
+    steps.append(Step((profile,), startup + targets, f"{description} and {wait}"))
     if start_terminal:
         steps.append(Step(("terminal",), startup + ("terminal-server",), "Start the terminal server"))
     if mode == "download":
@@ -316,6 +331,7 @@ class Compose:
         self.verbose = verbose
         # loaf build --with-apt-repos: the [terminal_server] APT settings also serve the terminal image's build.
         self.build_apt_sources = build_apt_sources
+        self.mcpo_generation = ""
 
     def command(self, step: Step) -> list[str]:
         command = [
@@ -329,6 +345,8 @@ class Compose:
         if self.settings.terminal_server_enabled:
             # Open WebUI receives the bearer key to preset its terminal connection.
             files += (assets.DATA_DIR / "compose.terminal-webui.yml",)
+        if self.settings.mcpo_enabled:
+            files += (assets.DATA_DIR / "compose.mcpo-webui.yml",)
         if self.uses_terminal_runtime(step):
             files += (assets.DATA_DIR / "compose.terminal-runtime.yml",)
             if self.settings.terminal_server_apt_source_file is not None:
@@ -345,6 +363,8 @@ class Compose:
 
     def variables(self, step: Step | None = None) -> dict[str, str]:
         variables = {"LOAF_NAMESPACE": config.namespace_name(self.namespace), **self.settings.compose_variables()}
+        if self.settings.mcpo_enabled:
+            variables["LOAF_MCPO_GENERATION"] = self.mcpo_generation
         compose_dir = self.files[0].parent
         if compose_dir != self.project_dir:
             # Relative build contexts start at the project directory; point them to the deployment files.
@@ -360,11 +380,12 @@ class Compose:
     def terminal_apt_variables(self, step: Step) -> dict[str, str]:
         """The [terminal_server] APT settings for a step: every start of the terminal server applies them, so a
         changed setting takes effect with loaf restart or loaf run. A build uses them only with --with-apt-repos."""
+        keep_defaults = str(self.settings.terminal_server_apt_keep_default_sources).lower()
         if step.arguments[0] == "build":
             if not self.build_apt_sources:
                 return {}
             source, repository = self.terminal_apt_inputs(serving=False)
-            variables = {}
+            variables = {"LOAF_TERMINAL_BUILD_APT_KEEP_DEFAULT_SOURCES": keep_defaults}
             if source is not None:
                 variables.update(LOAF_TERMINAL_BUILD_APT_SOURCE=source.text,
                                  LOAF_TERMINAL_BUILD_APT_SOURCE_FORMAT=source.suffix[1:],
@@ -380,6 +401,7 @@ class Compose:
         source, repository = self.terminal_apt_inputs(serving=True)
         provisioner = assets.DATA_DIR / "docker/terminal-server/provisioner.py"
         variables = {"LOAF_TERMINAL_RUNTIME_DIR": str(self.terminal_runtime_dir()),
+                     "LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES": keep_defaults,
                      "LOAF_TERMINAL_PROVISIONER_HASH": setup.file_digest(provisioner)}
         if source is not None:
             variables.update(LOAF_TERMINAL_APT_SOURCE_FILE=str(source.path),
@@ -620,7 +642,7 @@ def note_terminal_network(settings: config.Settings, mode: str, serving: str | N
     if network == "host":
         print(f"Note: [terminal_server] network = host gives chat containers access to Docker host services at {apt.HOST}.",
               flush=True)
-    elif network in ("local", "internet"):
+    elif network == "local":
         print(f"Note: [terminal_server] network = {network}, so chat containers that models drive can reach every "
               "address the Docker host reaches.", flush=True)
 
@@ -634,6 +656,10 @@ def follow_logs(compose: Compose, mode: str, *, dry_run: bool, import_definition
         profiles += ("terminal",)
         if mode in ("online", "offline"):
             targets += ("terminal-server",)
+    if compose.settings.mcpo_enabled and not import_definitions and mode != "download":
+        profiles += (mcpo.PROFILE,)
+        if mode in SERVING:
+            targets += (mcpo.SERVICE,)
     step = Step(profiles, ("logs", "--follow", "--tail", "0", *targets), "Follow live Compose logs")
     # Following output does not change services. Give up the project lock first
     # so another command or systemd's ExecStop can stop the deployment.
@@ -652,6 +678,7 @@ class CommandHelp:
 
 
 GLOBAL_OPTIONS = ("--help", "--project-dir", "--system", "--verbose")
+PROJECTLESS_COMMANDS = ("version", "docs", "completion")
 DEPLOYMENT_OPTIONS = ("--config-dir", "--namespace", "--dry-run")
 COMPOSE_OPTIONS = (*DEPLOYMENT_OPTIONS, "--attach")
 START_OPTIONS = (*COMPOSE_OPTIONS, "--wait-timeout")
@@ -684,7 +711,7 @@ COMMAND_HELP = {
     "setup": CommandHelp("Prepare a deployment or install loaf from source.", SETUP_OPTIONS, SETUP_NOTES),
     "install": CommandHelp("Alias for setup.", SETUP_OPTIONS, SETUP_NOTES),
     "package": CommandHelp(
-        "Build the standalone executable or Debian package into dist/.", ("--dry-run",),
+        "Build the standalone executable or Debian package into dist/.", ("--dry-run", "--full-licenses"),
         "Targets are binary (dist/loaf) and debian (dist/loaf_VERSION_all.deb).\n"
         "Run from the loaf source directory or select it with --project-dir.",
     ),
@@ -718,10 +745,10 @@ COMMAND_HELP = {
     "docker": CommandHelp("List or remove the deployment's containers, images, volumes and networks."),
     "backup": CommandHelp(
         "Save the deployment in a portable backup folder.",
-        (*TRANSFER_OPTIONS, "--verify", "--no-terminal-server", "--export", "--models-file", "--wait-timeout",
+        (*TRANSFER_OPTIONS, "--verify", "--no-terminal-server", "--no-mcpo", "--export", "--models-file", "--wait-timeout",
          "--attach"),
-        "Types are source, config, installers, images, models, webui and terminal.\n"
-        "project means config and installers; volumes means models, webui and terminal.\n"
+        "Types are source, config, installers, images, models, webui, terminal and mcpo.\n"
+        "project means config and installers; volumes groups the deployment's data volumes.\n"
         "terminal adds webui. Omit types to save all available ones; terminal follows\n"
         "[terminal_server] enabled and include_in_backup. Use --archive with --verify.",
     ),
@@ -743,6 +770,8 @@ INTEGRATION_HELP = {
     "systemd": CommandHelp("Print a systemd unit for offline serving.", ("--config-dir", "--namespace", "--cpu")),
     "continue": CommandHelp("Print Continue YAML for the selected models.", ("--config-dir", "--models-file")),
     "tether": CommandHelp("Print Open WebUI Tether installation instructions."),
+    **{server: CommandHelp(f"Print an Open WebUI reverse proxy configuration for {server}.", ("--config-dir",))
+       for server in integrations.REVERSE_PROXIES},
 }
 DOCKER_HELP = {
     "ps": CommandHelp("List the deployment's containers, images, volumes and networks.", ("--config-dir", "--namespace")),
@@ -796,6 +825,8 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--no-terminal-server", action="store_true",
         help="Leave out the Open Terminal image, the terminal user volume and the bearer key; restore then disables "
              "the terminal server.")
+    add("--no-mcpo", action="store_true",
+        help="Leave out the MCPO image and state. Restore disables MCPO and removes its saved WebUI connections.")
     add("--delete", action="store_true", help="Mirror the archived models: delete destination model data absent from it.")
     add("--export", dest="export_models", action=argparse.BooleanOptionalAction,
         help="Enable or disable exporting selected Modelfiles from the cached models before backup.")
@@ -808,6 +839,8 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
         help="Prepare a source checkout as root although another user owns it.")
     add("--badges", action="store_true", help="Record test results and update badges for the groups that ran.")
     add("--full", action="store_true", help="Also remove generated installation files.")
+    add("--full-licenses", action="store_true",
+        help="Include the license texts in the standalone's master LICENSE.txt instead of an index of links.")
     add("-f", "--force", action="store_true",
         help="Replace what the named setup parts would keep, or remove without asking for confirmation.")
     add("--wait-timeout", type=wait_timeout_option, metavar="SECONDS",
@@ -1016,15 +1049,19 @@ def run_build_script(project: Path, command: list[str], *, verbose: bool) -> int
     return subprocess.run(command, cwd=project, env=env, check=False).returncode
 
 
-def build_executable(project: Path, script: Path, *, verbose: bool) -> int:
-    return run_build_script(project, ["bash", str(script), "--binary-only"], verbose=verbose)
+def build_executable(project: Path, script: Path, *, verbose: bool, full_licenses: bool = False) -> int:
+    options = ["--full-licenses"] if full_licenses else []
+    return run_build_script(project, ["bash", str(script), "--binary-only", *options], verbose=verbose)
 
 
-def build_debian_package(project: Path, script: Path, *, verbose: bool) -> int:
+def build_debian_package(project: Path, script: Path, *, verbose: bool, full_licenses: bool = False) -> int:
     """Build the Debian package with the standalone executable, which backups of the system deployment carry."""
     if shutil.which("dpkg-deb") is None:
         raise setup.SetupError("package debian requires dpkg-deb. Run it on Debian or Ubuntu.")
-    return run_build_script(project, ["bash", str(script), "--debian-only", str(project / DIST_DIR)], verbose=verbose)
+    options = ["--full-licenses"] if full_licenses else []
+    return run_build_script(
+        project, ["bash", str(script), "--debian-only", str(project / DIST_DIR), *options], verbose=verbose,
+    )
 
 
 PACKAGE_BUILDERS = {"binary": build_executable, "debian": build_debian_package}
@@ -1211,7 +1248,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     docs_name = args.arguments[0] if args.mode == "docs" and len(args.arguments) == 1 else None
     if args.mode == "integration" and args.arguments:
         if len(args.arguments) != 1 or args.arguments[0] not in INTEGRATION_HELP:
-            parser.error("invalid choice for integration. Use systemd, continue or tether.")
+            parser.error(f"invalid choice for integration. Choose from {', '.join(INTEGRATION_HELP)}.")
         integration = args.arguments[0]
     elif args.mode == "docker" and args.arguments:
         docker_command, *docker_types = args.arguments
@@ -1251,7 +1288,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         parser.error("A command is required. See 'loaf --help'.")
     if args.mode == "integration" and integration is None:
-        parser.error("integration requires a name: systemd, continue or tether.")
+        parser.error(f"integration requires a name: {', '.join(INTEGRATION_HELP)}.")
     if args.mode == "run" and serving is None:
         parser.error("run requires a profile: offline or online.")
     if args.mode == "restart" and serving is None and args.dry_run:
@@ -1297,6 +1334,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--verify checks the whole archive. Omit the types.")
     if args.no_terminal_server and (args.mode != "backup" or args.verify):
         parser.error("--no-terminal-server is only supported when creating a backup.")
+    if args.no_mcpo and (args.mode != "backup" or args.verify):
+        parser.error("--no-mcpo is only supported when creating a backup.")
+    if args.no_mcpo and "mcpo" in (components or ()):
+        parser.error("--no-mcpo leaves out the mcpo type. Omit one of them.")
     if args.allow_root and args.mode not in INSTALL_MODES:
         parser.error("--allow-root is only supported by setup and install.")
     if args.delete and args.mode != "restore":
@@ -1311,6 +1352,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--badges is only supported by test.")
     if args.full and args.mode != "clean":
         parser.error("--full is only supported by clean.")
+    if args.full_licenses and args.mode != "package":
+        parser.error("--full-licenses is only supported by package.")
     if args.backup_dir is not None and args.mode not in TRANSFER_MODES:
         parser.error("--backup-dir is only supported by backup and restore.")
     if args.attach and (args.verify or args.mode not in (*COMPOSE_COMMANDS, *TRANSFER_MODES)):
@@ -1321,7 +1364,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.config_dir, args.namespace_name, args.models_file, args.backup_dir, args.archive,
         args.export_models, args.import_models, args.wait_timeout,
     ))
-    if args.mode in ("version", "docs", "completion"):
+    if args.mode in PROJECTLESS_COMMANDS:
         if unexpected or args.dry_run or args.project_dir is not None:
             parser.error(f"Unexpected option for {args.mode}. See 'loaf {args.mode} --help'.")
         if args.mode == "completion":
@@ -1396,10 +1439,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                 for target in targets:
                     print(f"Build the standalone executable at {project_dir / DIST_DIR / 'loaf'}."
                           if target == "binary" else f"Build the Debian package in {project_dir / DIST_DIR}.")
+                if args.full_licenses:
+                    print("Include the full license texts in the standalone's master LICENSE.txt.")
                 return 0
             with project_lock(project_dir / PROJECT_LOCK):
                 for target in targets:
-                    result = PACKAGE_BUILDERS[target](project_dir, scripts[target], verbose=args.verbose)
+                    result = PACKAGE_BUILDERS[target](
+                        project_dir, scripts[target], verbose=args.verbose, full_licenses=args.full_licenses,
+                    )
                     if result:
                         return result
             return 0
@@ -1473,9 +1520,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         selected = ()
         if args.mode == "backup" and not args.verify:
             terminal = settings.terminal_server_enabled and not args.no_terminal_server
-            selected = (transfer.expand_types(components, terminal_available=terminal) if components else
+            mcpo_available = settings.mcpo_enabled and not args.no_mcpo
+            selected = (transfer.expand_types(components, terminal_available=terminal,
+                                              mcpo_available=mcpo_available) if components else
                         transfer.default_backup_types(
-                            project_dir, terminal=terminal and settings.terminal_server_include_in_backup))
+                            project_dir, terminal=terminal and settings.terminal_server_include_in_backup,
+                            mcpo_enabled=mcpo_available and settings.mcpo_include_in_backup))
         elif args.mode == "restore":
             # Restore always has an archive by now: a missing backup ended above, also in dry runs.
             selected = transfer.requested_types(archive, components)
@@ -1561,6 +1611,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if integration == "tether":
         print(integrations.TETHER_INSTRUCTIONS, end="")
         return 0
+    if integration in integrations.REVERSE_PROXIES:
+        if args.dry_run or args.namespace_name is not None:
+            parser.error(f"integration {integration} prints a configuration. Omit --dry-run and --namespace.")
+        print(integrations.reverse_proxy_config(integration, settings.webui_url(numeric_loopback=True)), end="")
+        return 0
     # Only the model and volume types stop and inspect Compose services.
     compose_types = {"models", *transfer.SERVICE_TYPES}
     if not (continue_integration or args.verify or (args.mode == "backup" and not compose_types & set(selected))
@@ -1570,7 +1625,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # restart, and stop PROFILE with the terminal server, ask Docker what runs. A real run asks and plans under the
     # project lock, so that a concurrent loaf command cannot change the answer before the steps run.
     ask_docker = not args.dry_run and (args.mode == "restart" or (
-        args.mode == "stop" and serving is not None and settings.terminal_server_enabled))
+        args.mode == "stop" and serving is not None and (settings.terminal_server_enabled or settings.mcpo_enabled)))
     cpu_file = assets.DATA_DIR / "compose.cpu.yml"
     if (args.cpu or args.mode == "restart") and not cpu_file.is_file():
         parser.error(f"The CPU Compose override is missing: {cpu_file}.")
@@ -1599,6 +1654,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if settings.terminal_server_enabled and args.mode in ("run", "restart") and not settings.auth:
             parser.error("The terminal server requires [webui] auth = true.")
+        if settings.mcpo_enabled and args.mode in ("run", "restart") and not settings.auth:
+            parser.error("MCPO requires [webui] auth = true.")
+        mcpo_path = config_dir / settings.mcpo_config_file
+        mcpo_definition = mcpo.read(mcpo_path) if settings.mcpo_enabled and args.mode in ("run", "restart") else None
         timeout = args.wait_timeout if args.wait_timeout is not None else settings.wait_timeout
         terminal = settings.terminal_server_enabled
         if workflow_mode in MODES and (args.mode != "restore" or args.dry_run) and not ask_docker:
@@ -1607,6 +1666,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 export_definitions=export_models, import_definitions=import_models,
                 terminal_server=terminal, remove_containers=remove_containers, cpu=cpu,
                 serving=serving if args.mode in ("stop", "restart") else None,
+                mcpo_server=settings.mcpo_enabled,
             )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
@@ -1669,10 +1729,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     # Refuse unavailable types before the executable builds or services stop, also in dry runs.
                     transfer.check_backup_types(project_dir, config_dir, selected, terminal_key=compose.terminal_secret_file(),
                                                 skip_terminal_server=args.no_terminal_server)
+                    if "mcpo" in selected:
+                        mcpo.read(mcpo_path)
                     destination = transfer.backup_path(
                         (args.backup_dir or project_dir / settings.backup_dir).resolve(), namespace=namespace)
                     if set(transfer.SERVICE_TYPES) & set(selected):
-                        steps.append(STOP_WITH_TERMINAL)
+                        steps.append(STOP_DEPLOYMENT)
                     elif "models" in selected:
                         # A model snapshot tolerates the serving backend, not the downloader.
                         steps += [*(() if steps else (VALIDATE,)), STOP_DOWNLOADER]
@@ -1689,6 +1751,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                             print("Leave out the terminal server: its image, user volume and key")
                         elif "images" in selected:
                             print("Include the Open Terminal image if available locally")
+                        if args.no_mcpo or (settings.mcpo_enabled and not settings.mcpo_include_in_backup
+                                            and "mcpo" not in selected):
+                            print("Leave out the MCPO image and state")
                         execute_plan(compose, steps, lock_path=lock_path, dry_run=True)
                         if "models" in selected:
                             print("Check saved Modelfiles against the Ollama model store")
@@ -1708,6 +1773,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                             namespace_name=namespace_name, executable=executable,
                             compression_level=settings.compression_level, terminal_key=compose.terminal_secret_file(),
                             skip_terminal_server=args.no_terminal_server, config_dir=config_dir,
+                            skip_mcpo=args.no_mcpo or (settings.mcpo_enabled and not settings.mcpo_include_in_backup
+                                                      and "mcpo" not in selected),
+                            include_mcpo_image=settings.mcpo_enabled,
+                            mcpo_definition=mcpo_path,
+                            mcpo_registry=settings.mcpo_npm_registry,
                         )
                         print(f"Backup saved to {destination}", flush=True)
                         print(transfer.file_hashes(hashes, created=True), flush=True)
@@ -1723,6 +1793,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                             print("Disable the terminal server in the restored settings")
                         if "webui" in selected:
                             print("Remove loaf's saved terminal connection from the restored WebUI data")
+                    if archive.skip_mcpo:
+                        print("Disable MCPO in restored settings and remove its managed WebUI connections when selected")
                     if not system_mode and "config" not in selected and not project_ready(project_dir, config_dir):
                         print(f"Create {config_dir / config.CONFIG_NAME} and the model list in effect.")
                     execute_plan(compose, steps, lock_path=lock_path, dry_run=True)
@@ -1745,7 +1817,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     )
                     workflow_mode = "offline" if import_models else "restore"
                     timeout = args.wait_timeout if args.wait_timeout is not None else compose.settings.wait_timeout
-                    steps = plan("offline", wait_timeout=timeout, import_definitions=True, cpu=args.cpu) \
+                    steps = plan("offline", wait_timeout=timeout, import_definitions=True, cpu=args.cpu,
+                                 mcpo_server=False) \
                         if import_models else []
                     print(f"Restored {', '.join(restored.types)} from {archive.path} into {project_dir}", flush=True)
                     for step in steps:
@@ -1807,12 +1880,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                 other = next(profile for profile in SERVING if profile != serving)
                 steps = plan(args.mode, wait_timeout=timeout, terminal_server=terminal,
                              remove_containers=remove_containers, cpu=cpu, serving=serving,
-                             stop_terminal=other not in state.profiles)
+                             stop_terminal=other not in state.profiles, mcpo_server=settings.mcpo_enabled)
+                if mcpo_definition is not None:
+                    compose.mcpo_generation = mcpo.prepare(
+                        project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry, online=serving == "online",
+                    )
                 note_terminal_network(settings, args.mode, serving)
                 execute_plan(compose, steps, lock_path=None)
         else:
             note_terminal_network(settings, args.mode, serving)
-            execute_plan(compose, steps, lock_path=lock_path, dry_run=args.dry_run)
+            if mcpo_definition is not None:
+                if args.dry_run:
+                    print(f"Check prepared MCPO tools for {mcpo_path}"
+                          + (" and prepare missing tools from npm" if serving == "online" else " (no downloads)"))
+                else:
+                    with project_lock(lock_path):
+                        compose.mcpo_generation = mcpo.prepare(
+                            project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry,
+                            online=serving == "online",
+                        )
+                        execute_plan(compose, steps, lock_path=None)
+            if mcpo_definition is None or args.dry_run:
+                execute_plan(compose, steps, lock_path=lock_path, dry_run=args.dry_run)
         if args.dry_run and args.mode in ("stop", "restart") and serving:
             if "terminal-server" in steps[1].arguments:
                 other = next(profile for profile in SERVING if profile != serving)

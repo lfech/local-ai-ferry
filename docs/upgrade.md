@@ -41,9 +41,10 @@ Rebuild with `loaf build`, then run `loaf run online` or `loaf run offline`.
 Use `[terminal_server]` in the INI and `http://terminal-server:8000` for the
 saved connection in Open WebUI.
 
-Choose `isolated`, `host`, `local` or `internet` for `[terminal_server] network`
-before starting this pre-1.0 release. Change a saved `connected` value to
-`internet` to select outbound access with the image's default Debian sources.
+Choose `isolated`, `host` or `local` for `[terminal_server] network`.
+Loaf reads a saved `internet` value as `local`. If your configuration
+still says `connected`, change it to `local` for outbound access.
+Set `apt_keep_default_sources = true` to retain the image's Debian sources.
 A change to mounts or network policy can replace a chat's
 container and its `/home/chat` files and installed packages.
 [Terminal network modes](terminal-server.md#network-access)

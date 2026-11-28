@@ -92,13 +92,19 @@ Build Standalone release.
 
 ## Standalone license
 
-The build generates one `LICENSE.txt` for the executable. It includes the
-project's BSD license, the upstream notices, and matching source links for
-Berkeley DB, CPython, and the patches and build scripts used by Python Build
-Standalone. Keep the file with the executable when redistributing it. The
-executable also embeds the same file for offline reading with `./loaf --license`.
-The matching source must remain available while the binary is distributed.
+The build generates one `LICENSE.txt` for the executable. By default it
+indexes the bundled license and notice files, and gives matching source
+locations for the runtime. Paths in the index are relative to the extracted
+runtime under `${XDG_DATA_HOME:-$HOME/.local/share}/loaf/runtime/`. The
+executable also embeds the index and prints it with `./loaf --license`.
 
+The GitHub and Gitea release builds use the full-text format. It reproduces
+the bundled notices, including the project's BSD license and the Berkeley DB
+and CPython licenses, and preserves the matching source locations. Keep
+`LICENSE.txt` with the executable when redistributing it. The matching source
+must remain available while the binary is distributed.
+
+[Package license option](cli-help.md#package) ·
 [Berkeley DB license](https://github.com/astral-sh/python-build-standalone/blob/20261110/LICENSE.bdb.txt)
 
 ## Push a version tag
@@ -132,7 +138,7 @@ they just built before attaching it to a draft.
 Rerunning a release job refreshes its build attachments in an existing
 draft. Use a new version and tag for changes after publication.
 
-[Release handoff check](verification.md#check-a-release-candidate) ·
+[Release handoff check](specification/testing.md#check-a-release-candidate) ·
 [GitHub workflow](../.github/workflows/release.yml) ·
 [Gitea workflow](../.gitea/workflows/release.yaml)
 
@@ -185,7 +191,7 @@ uses the committed files. Use a separate output directory to keep the
 release checksums with those assets.
 
 ```bash
-bash scripts/build-release.sh v0.1.0 dist/release
+bash scripts/build-release.sh v0.1.0 dist/release --full-licenses
 (cd dist/release && sha256sum -c SHA256SUMS)
 ```
 

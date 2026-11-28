@@ -74,7 +74,7 @@ Ollama's server default. See the [published Qwen parameters](https://huggingface
 
 The models are estimated to fit in 16 GB VRAM at that context, allowing for
 KV cache and compute buffers. Actual memory depends on the backend and other
-GPU users. See the [GPU placement check](verification.md#debian-smoke-checks).
+GPU users. See the [GPU placement check](specification/testing.md#debian-smoke-checks).
 Keep the upstream sampling defaults, or start with temperature `0.6` for Qwen3.
 Temperature does not set the model's memory fit.
 
@@ -132,7 +132,7 @@ runtime, including the KV cache and compute buffers. Under WSL2, `docker info`
 reports the system memory available to the Docker Engine.
 
 Hardware fits are estimates based on published sizes, architecture and a 16K
-context. See the [catalog check](verification.md#check-the-model-example-specifiers)
-and [recorded inference results](verification-record.md).
+context. See the [catalog check](specification/testing.md#check-the-model-example-specifiers)
+and [recorded inference results](records/verification.md).
 
 [Ollama GPU placement and context memory](https://docs.ollama.com/faq)

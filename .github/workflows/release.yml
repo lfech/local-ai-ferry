@@ -25,7 +25,7 @@ jobs:
       - name: Install the Debian package checker
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lintian
       - name: Build and check release assets
-        run: bash scripts/build-release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/loaf-release"
+        run: bash scripts/build-release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/loaf-release" --full-licenses
       - name: Rehearse an offline handoff with the release executable and Debian package
         run: |
           python3 python-package/tests/release_handoff.py "$RUNNER_TEMP/loaf-release/loaf" \

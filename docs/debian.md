@@ -79,7 +79,7 @@ run used Buildx 0.20.1. Complete Docker and driver setup before disconnecting.
 
 [Compose GPU setting](https://docs.docker.com/reference/compose-file/container-spec/#gpus) ·
 [Compose GPU reservations](https://docs.docker.com/compose/how-tos/gpu-support/) ·
-[Verification record](verification-record.md)
+[Verification record](records/verification.md)
 
 ## Docker access
 
@@ -157,7 +157,7 @@ and give your login [Docker access](#docker-access).
 
 ## Verify and open WebUI
 
-Run the [Debian smoke checks](verification.md#debian-smoke-checks).
+Run the [Debian smoke checks](specification/testing.md#debian-smoke-checks).
 
 Open the address printed by the launcher, **http://localhost:3000** by default.
 Sign in with the restored account, or create the first account if none exists.

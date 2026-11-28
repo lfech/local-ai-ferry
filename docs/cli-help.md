@@ -127,8 +127,9 @@ Both run `scripts/build-release.sh` and need Linux on amd64. Uses `--dry-run`.
 
 - `binary` builds or replaces the standalone executable `dist/loaf` and its `dist/LICENSE.txt`.
 - `debian` builds `dist/loaf_<version>_all.deb` with the standalone executable that system backups carry. It needs `dpkg-deb`.
+- `--full-licenses` reproduces the bundled license texts in the generated standalone `LICENSE.txt`. The default is an index of links. The option applies to the standalone executable produced by either target.
 
-[Local builds](releases.md#build-and-check-locally)
+[Local builds](releases.md#build-and-check-locally) · [Standalone license](releases.md#standalone-license)
 
 ### clean
 
@@ -168,7 +169,8 @@ deployment files. The Debian package also installs the manual page for
 ### completion
 
 Manage Bash completion for `loaf`. It completes commands, subcommands,
-archive and resource types, guide names and options. Option values complete
+archive and resource types, guide names and options, including `--no-export`
+and `--no-import`. Option values complete
 as directories for `--project-dir`, `--config-dir` and `--backup-dir`, and as
 files for `--models-file` and `--archive`. Takes the global options.
 
@@ -379,6 +381,9 @@ and `-a` or `--attach`.
   image, the `terminal` type with its user volume and bearer key. Restoring
   such a backup disables the terminal server in the restored settings and
   removes loaf's saved terminal connection from the restored WebUI data.
+- `--no-mcpo` leaves out the MCPO image and the `mcpo` type. Restore
+  disables the service in restored settings and removes its managed
+  connections from restored WebUI data. [MCPO transfer](mcpo.md#transfer-the-tools)
   Without the option, backup includes the matching local terminal image when
   it exists.
 - `--export`, `--no-export` enable or disable refreshing the selected
@@ -454,6 +459,20 @@ Print Open WebUI Tether installation instructions. Takes the global options.
 
 [Tether setup](integrations.md#open-webui-tether)
 
+#### integration nginx
+
+Print an nginx HTTPS reverse proxy configuration for the selected Open WebUI
+address. Uses `--config-dir PATH`.
+
+[Reverse proxy setup](integrations.md#reverse-proxy-for-open-webui)
+
+#### integration apache2
+
+Print an Apache HTTPS reverse proxy configuration for the selected Open WebUI
+address. Uses `--config-dir PATH`.
+
+[Reverse proxy setup](integrations.md#reverse-proxy-for-open-webui)
+
 ### test
 
 Run the checkout's unittest suite. Uses `--config-dir PATH` to select the
@@ -462,4 +481,4 @@ test settings. Use `-v` for individual case names.
 - `--badges` records the run and refreshes badges for the groups that ran.
 - `--cpu` enables Docker checks and runs the model workflows with CPU inference.
 
-[Verification guide](verification.md)
+[Verification guide](specification/testing.md)

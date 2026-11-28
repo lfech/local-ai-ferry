@@ -33,4 +33,6 @@ def environment(environ: dict[str, str], key_file: Path = KEY_FILE) -> dict[str,
 
 
 if __name__ == "__main__":
-    os.execvpe(sys.argv[1], sys.argv[1:], environment(dict(os.environ)))
+    import mcpo_connections
+
+    os.execvpe(sys.argv[1], sys.argv[1:], mcpo_connections.environment(environment(dict(os.environ))))

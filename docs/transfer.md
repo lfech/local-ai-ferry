@@ -131,15 +131,22 @@ available type and restore recovers everything in the archive.
 | `source` | Git history and working files of a source checkout, without settings, installer caches or the virtualenv | The project directory, replacing existing files with the archived ones |
 | `config` | Settings, saved Modelfiles and APT source files from `config/`, with links to other files there | The configuration directory |
 | `installers` | Cached Python wheels, NVIDIA and Docker Debian packages and the standalone Python runtime downloads from `install-cache/` | The project's `install-cache/` |
-| `images` | The three core images and the matching Open Terminal image when available locally | The Docker image store |
+| `images` | The three core images, plus the selected Open Terminal and MCPO images when available locally | The Docker image store |
 | `models` | Ollama blobs, manifests and saved Modelfiles | The Ollama volume, merged |
-| `webui` | The Open WebUI volume: accounts, chat history, settings and the saved terminal connection | A new or empty volume |
+| `webui` | The Open WebUI volume with accounts, chats, settings, saved functions and terminal connections | A new or empty volume |
 | `terminal` | The user volume with each account's `/home/user` folder, and the terminal bearer key | A new or empty user volume and the configured key file |
+| `mcpo` | The selected definition, prepared npm packages, tool state and bearer key | A new or empty MCPO volume and `mcpo.json` in the selected configuration directory |
 
 | Alias | Types |
 | --- | --- |
 | `project` | `config`, `installers` |
-| `volumes` | `models`, `webui`, and `terminal` when the terminal server is enabled. Restore selects those that the archive contains. |
+| `volumes` | `models`, `webui`, and the optional `terminal` and `mcpo` volumes when enabled. Restore selects the types the archive contains. |
+
+Open WebUI stores saved filters, pipes and actions in its bundled SQLite
+database. Back up and restore the `webui` type to move them with the rest of
+the WebUI data. Prepare dependencies used by those functions on the
+destination before disconnecting it.
+[Open WebUI function storage](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/models/functions.py)
 
 `source` exists only in a source checkout. Backups without names include
 `terminal` when the terminal server is enabled and `[terminal_server]
@@ -149,6 +156,15 @@ key. The archive then contains the key in plaintext. `terminal` always brings
 `webui`, which owns the accounts that the folders belong to. Chat containers,
 with their `/home/chat` folders and installed packages, stay on the source
 host.
+
+MCPO is included by default when both `[mcpo] enabled` and
+`include_in_backup` are true. Prepare the selected tools before backing
+them up. An explicit `mcpo` type can include prepared tools when the
+backup default is off. `--no-mcpo` excludes the image and state. The
+regular `config` type can still carry the selected definition when it
+is inside the configuration directory. Restoring the `mcpo` type enables the recovered
+definition. Restore `webui` as well to recover saved MCPO access grants.
+[MCPO setup](mcpo.md)
 
 `loaf backup --no-terminal-server` leaves out the terminal server: the Open
 Terminal image and the `terminal` type with the user volume and key.

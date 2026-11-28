@@ -41,6 +41,21 @@ x-webui: &webui
   environment: &webui-settings
     OLLAMA_BASE_URL: http://ollama-offline:11434
     WEBUI_AUTH: "${LOAF_WEBUI_AUTH:-true}"
+    ENABLE_SUBAGENTS: "${LOAF_WEBUI_SUBAGENTS:-true}"
+    SUBAGENTS_MAX_CONCURRENT: "${LOAF_WEBUI_SUBAGENTS_MAX_CONCURRENT:-2}"
+    SUBAGENTS_BACKGROUND_ENABLED: "${LOAF_WEBUI_SUBAGENTS_BACKGROUND:-false}"
+    SUBAGENTS_MAX_ASYNC: "${LOAF_WEBUI_SUBAGENTS_MAX_BACKGROUND:-1}"
+    ENABLE_CODE_EXECUTION: "${LOAF_WEBUI_CODE_EXECUTION:-true}"
+    CODE_EXECUTION_ENGINE: pyodide
+    ENABLE_CODE_INTERPRETER: "${LOAF_WEBUI_CODE_EXECUTION:-true}"
+    CODE_INTERPRETER_ENGINE: pyodide
+    ENABLE_IMAGE_GENERATION: "${LOAF_WEBUI_IMAGE_GENERATION:-false}"
+    ENABLE_IMAGE_PROMPT_GENERATION: "${LOAF_WEBUI_IMAGE_PROMPT_GENERATION:-true}"
+    # Do not let enabling images seed a public OpenAI connection through WebUI's legacy migration.
+    IMAGES_OPENAI_API_BASE_URL: ""
+    ENABLE_VIDEO_GENERATION: "${LOAF_WEBUI_VIDEO_GENERATION:-false}"
+    VIDEO_GENERATION_TIMEOUT: "${LOAF_WEBUI_VIDEO_TIMEOUT:-900}"
+    VIDEO_GENERATION_POLL_INTERVAL: "${LOAF_WEBUI_VIDEO_POLL_INTERVAL:-5}"
     # Keep the session signing key with the accounts, so that sign-ins survive new containers and profile
     # switches and move with the webui backup type. Open WebUI's start.sh creates the file when it is missing.
     WEBUI_SECRET_KEY_FILE: /app/backend/data/.webui_secret_key
@@ -57,6 +72,39 @@ x-webui: &webui
   restart: unless-stopped
 
 services:
+  mcpo:
+    scale: 1
+    profiles: [mcpo]
+    image: loaf/mcpo:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    build:
+      context: ${LOAF_DOCKER_DIR:-./docker}/mcpo
+    init: true
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    pids_limit: 128
+    mem_limit: 768m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    environment:
+      LOAF_MCPO_GENERATION: "${LOAF_MCPO_GENERATION:-}"
+    volumes:
+      - mcpo:/srv/mcpo:ro
+      - type: volume
+        source: mcpo
+        target: /state
+        volume:
+          subpath: state
+    networks: [mcpo-control]
+    healthcheck:
+      test: [CMD, python3, /opt/loaf-mcpo/runtime.py, health]
+      interval: 5s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
   ollama-online:
     scale: 1
     profiles: [download]
@@ -141,6 +189,7 @@ services:
         TERMINAL_APT_SOURCE_FORMAT: ${LOAF_TERMINAL_BUILD_APT_SOURCE_FORMAT:-}
         TERMINAL_APT_SOURCE_HASH: ${LOAF_TERMINAL_BUILD_APT_SOURCE_HASH:-}
         TERMINAL_APT_REPOSITORY_SOURCE_HASH: ${LOAF_TERMINAL_BUILD_APT_REPOSITORY_SOURCE_HASH:-}
+        TERMINAL_APT_KEEP_DEFAULT_SOURCES: ${LOAF_TERMINAL_BUILD_APT_KEEP_DEFAULT_SOURCES:-true}
       # The build mounts it at the path of chat containers' repository; unused without --with-apt-repos.
       additional_contexts:
         apt-repository: ${LOAF_TERMINAL_BUILD_APT_REPOSITORY_DIR:-${LOAF_DOCKER_DIR:-./docker}/terminal-server}
@@ -164,7 +213,8 @@ services:
       LOAF_TERMINAL_COMMAND_WAIT_SECONDS: ${LOAF_TERMINAL_COMMAND_WAIT_SECONDS:-120}
       LOAF_TERMINAL_VOLUME_DRIVER: ${LOAF_TERMINAL_VOLUME_DRIVER:-local}
       LOAF_TERMINAL_VOLUME_OPTIONS: ${LOAF_TERMINAL_VOLUME_OPTIONS:-}
-      LOAF_TERMINAL_NETWORK: ${LOAF_TERMINAL_NETWORK:-internet}
+      LOAF_TERMINAL_NETWORK: ${LOAF_TERMINAL_NETWORK:-local}
+      LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES: "${LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES:-false}"
       # [terminal_server] apt_repository_dir, which the provisioner mounts read-only in chat containers.
       LOAF_TERMINAL_APT_REPOSITORY_DIR: ${LOAF_TERMINAL_APT_REPOSITORY_DIR:-}
     secrets: [terminal-server-key]
@@ -198,6 +248,8 @@ volumes:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-ollama"
   open-webui:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-open-webui"
+  mcpo:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-mcpo"
 
 # --- Routing: downloader access and browser publishing are separate from Ollama ---
 networks:
@@ -206,6 +258,10 @@ networks:
   web: {}
   terminal-control:
     internal: true
+  mcpo-control:
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.inhibit_ipv4: "true"
   inference:
     # Local container communication, with no external network route.
     internal: true

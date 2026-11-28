@@ -14,13 +14,13 @@ goals before any functionality:
 - reduced complexity and simplicity while keeping full functionality
 - understandability of code before ressource effectiveness - if ressources are not central
 
-Assume the markdown files under `docs/instructions` to be the design specification.
+Assume the markdown files under `docs/specification` to be the design specification.
 If a request from the author violates one statement there, please ask how to proceed.
 All other files in `docs/` directly are to be updated by the agent.
 
 Put all development iteration descriptions into dated entries with newest-first ordering into
-`docs/development-record.md`.
-All relevant test runs shall be recorded into `docs/verification-record.md`.
+`docs/records/development.md`.
+All relevant test runs shall be recorded into `docs/records/verification.md`.
 
 ## Working rules
 
@@ -46,7 +46,7 @@ All relevant test runs shall be recorded into `docs/verification-record.md`.
 | Topic | Owner |
 | --- | --- |
 | Commands and options | [CLI reference](docs/cli-help.md) |
-| Design, profiles, networking and storage | [Architecture](docs/instructions/architecture.md) |
+| Design, profiles, networking and storage | [Architecture](docs/specification/architecture.md) |
 | Settings, defaults and override order | [Configuration](docs/configuration.md), [working](config/config.ini) and [packaged](python-package/src/loaf/data/config/config.ini) `config.ini` |
 | Model selection, serving modes and failure handling | [Serving and model selection](docs/launcher.md) |
 | Model choices and context estimates | [Models](docs/models.md), [working](config/models.ini) and [packaged](python-package/src/loaf/data/config/models.ini) `models.ini` |
@@ -58,5 +58,5 @@ All relevant test runs shall be recorded into `docs/verification-record.md`.
 | Archives, backup and restore | [Transfer](docs/transfer.md) |
 | Release builds and the standalone executable's build | [Releases](docs/releases.md) |
 | Operational problems | [Troubleshooting](docs/troubleshooting.md) |
-| Test suites and coverage; dated results | [Verification](docs/verification.md), [verification record](docs/verification-record.md) |
-| Open tasks; dated milestones | [Development](docs/instructions/development.md), [development record](docs/development-record.md) |
+| Test suites and coverage; dated results | [Verification](docs/specification/testing.md), [verification record](docs/records/verification.md) |
+| Development workflow, open tasks and dated milestones | [Development](docs/specification/development.md), [to-do](docs/specification/todo.md), [resolutions](docs/issues/resolutions.md), [development record](docs/records/development.md) |

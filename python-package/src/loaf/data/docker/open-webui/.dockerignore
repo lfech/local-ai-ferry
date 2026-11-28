@@ -4,3 +4,4 @@
 *
 !Dockerfile
 !start-webui.py
+!mcpo_connections.py

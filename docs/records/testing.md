@@ -1,0 +1,269 @@
+## 2026-11-28 18:46:25 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.2.
+Unittest reported 354 cases and 0 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 289/289 |
+| Docker | 36/36 |
+| Open Terminal | 22/22 |
+| GPU inference | 6/6 |
+| Model catalog | 1/1 |
+
+## 2026-11-28 18:37:46 +0100 — Test badge run
+
+`loaf test --badges` failed on Linux with Python 3.13.2.
+Unittest reported 354 cases and 0 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 289/289 |
+| Docker | 36/36 |
+| Open Terminal | 21/22 |
+| GPU inference | 6/6 |
+| Model catalog | 1/1 |
+
+
+## 2026-11-28 15:06:45 +0100 — Test badge run
+
+`loaf test --badges` failed on Linux with Python 3.13.5.
+Unittest reported 336 cases and 0 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 280/280 |
+| Docker | 36/36 |
+| Open Terminal | 19/19 |
+| Model catalog | 1/1 |
+
+## 2026-11-28 11:33:05 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 338 cases and 11 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 276/276 |
+| Docker | 36/36 |
+| Open Terminal | 15/15 |
+
+## 2026-11-28 11:22:28 +0100 — Test badge run
+
+`loaf test --badges` failed on Linux with Python 3.13.5.
+Unittest reported 338 cases and 0 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 276/276 |
+| Docker | 35/36 |
+| Open Terminal | 19/19 |
+| GPU inference | 6/6 |
+| Model catalog | 1/1 |
+
+## 2026-11-26 20:22:57 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 268 cases and 0 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 212/212 |
+| Docker | 33/33 |
+| Open Terminal | 16/16 |
+| GPU inference | 6/6 |
+| Model catalog | 1/1 |
+
+## 2026-11-26 19:43:28 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 268 cases and 46 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 210/210 |
+| Open Terminal | 12/12 |
+
+## 2026-11-25 23:28:20 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.2.
+Unittest reported 255 cases and 39 skips.
+Enabled test options were `RUN_TERMINAL_SERVER_TESTS=1`.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 204/204 |
+| Open Terminal | 12/12 |
+
+## 2026-11-25 23:20:36 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.2.
+Unittest reported 255 cases and 7 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 204/204 |
+| Docker | 32/32 |
+| Open Terminal | 5/5 |
+| GPU inference | 6/6 |
+| Model catalog | 1/1 |
+
+## 2026-11-24 00:49:12 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.2.
+Unittest reported 231 cases and 37 skips.
+Enabled test options were `RUN_TERMINAL_SERVER_TESTS=1`.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 184/184 |
+| Open Terminal | 10/10 |
+
+## 2026-11-24 00:30:09 +0100 — Test badge run
+
+`loaf test --badges` failed on Linux with Python 3.13.2.
+Unittest reported 231 cases and 6 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 184/184 |
+| Docker | 30/30 |
+| Open Terminal | 2/4 |
+| GPU inference | 6/6 |
+| Model catalog | 1/1 |
+
+## 2026-11-23 17:33:11 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 225 cases and 48 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 177/177 |
+
+## 2026-11-23 17:30:32 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 225 cases and 48 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 177/177 |
+
+## 2026-11-23 17:28:43 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 225 cases and 48 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 177/177 |
+
+## 2026-11-23 17:28:32 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 225 cases and 48 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 177/177 |
+
+## 2026-11-23 17:26:30 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 224 cases and 48 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 176/176 |
+
+## 2026-11-23 17:20:21 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 224 cases and 48 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 176/176 |
+
+## 2026-11-23 17:17:38 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 224 cases and 48 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 176/176 |
+
+## 2026-11-23 15:47:15 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 218 cases and 48 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 170/170 |
+
+## 2026-11-23 15:24:02 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 207 cases and 48 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 159/159 |
+
+## 2026-11-23 10:48:18 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 189 cases and 47 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 142/142 |
+
+## 2026-11-23 10:47:27 +0100 — Test badge run
+
+`loaf test --badges` failed on Linux with Python 3.13.5.
+Unittest reported 189 cases and 47 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 140/142 |
+
+## 2026-11-23 10:31 CET — README test badge runs
+
+The development PC ran Debian 13 in WSL2. Host tests used Python 3.13.5.
+The Docker checks used cached images, Docker Engine 26.1.5 and Compose
+2.26.1-4.
+
+| Group | Passed / total | Run details |
+| --- | ---: | --- |
+| CLI baseline | 139/139 | `loaf test` discovered 186 cases with all four `RUN_*_TESTS` flags set to `0`. It skipped 47 advanced cases, including six Open Terminal API cases whose optional packages were absent from the virtualenv. The local rsync case used Debian's rsync 3.5.0 unpacked under `/tmp`. |
+| Docker | 30/30 | All four opt-in Docker test classes passed. |
+| Open Terminal | 10/10 | Four disposable Docker integration cases passed in the same run as the Docker group. Five provisioner tests and one runner timeout test passed separately in the cached terminal image with networking disabled. |
+| GPU inference | 6/6 | Results from the November 22 RTX 4070 Ti SUPER run. [GPU verification](verification.md#2026-11-22-1233-cet--independent-docker-checks-and-quieter-test-output) |
+| Model catalog | 1/1 | The live Hugging Face check passed for all five distinct model references. |
+
+All five documentation checks passed. The README's badge images and their
+links were checked against the recorded counts.

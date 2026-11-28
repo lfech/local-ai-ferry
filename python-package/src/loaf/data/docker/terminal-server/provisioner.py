@@ -34,7 +34,7 @@ REVISION = "loaf.terminal.revision"
 USERS = "loaf.terminal.users"
 CONNECTED = "loaf.terminal.connected"
 HELPER = "loaf.terminal.helper"
-NETWORK_MODES = ("isolated", "host", "local", "internet")
+NETWORK_MODES = ("isolated", "host", "local")
 HOST_ALIAS = "host.docker.internal"
 APT_REPOSITORY = "/run/loaf-apt/repository"
 # Commands run as root so that apt, dpkg and sudo work. These are the capabilities they need.
@@ -47,7 +47,7 @@ INTER_CONTAINER = "com.docker.network.bridge.enable_icc"
 KEY_FILE = Path("/run/secrets/terminal-server-key")
 CHAT_DB = Path("/var/lib/loaf-webui/webui.db")
 RUNTIME_RUNNER = "/run/loaf-terminal/runner.py"
-# An empty source that hides each inherited APT source when [terminal_server] apt_source_file replaces them.
+# An empty source that hides each inherited APT source unless explicitly kept.
 NO_APT_SOURCE = "/run/loaf-terminal/no-apt-source.list"
 # The APT files of the [terminal_server] settings, each named after its setting: the configured source as
 # apt_source_file.list or apt_source_file.sources, and the source that the launcher writes for apt_repository_dir.
@@ -158,10 +158,11 @@ class Policy:
     command_seconds: int
     volume_driver: str
     volume_options: dict
-    network: str = "internet"
+    network: str = "local"
     bridge_options: dict[str, str] = field(default_factory=lambda: {GATEWAY: "isolated"})
     # Seconds that run_command and get_process_status wait for a command when the call names no wait.
     command_wait: int = 0
+    apt_keep_default_sources: bool = False
 
     @classmethod
     def load(cls, project, env, *, bridge_options):
@@ -177,15 +178,19 @@ class Policy:
         options = json.loads(env.get("LOAF_TERMINAL_VOLUME_OPTIONS") or "{}")
         if not isinstance(options, dict) or any(not isinstance(value, str) for value in options.values()):
             raise ValueError("Terminal server volume options must be an object of strings.")
-        network = env.get("LOAF_TERMINAL_NETWORK") or "internet"
+        network = env.get("LOAF_TERMINAL_NETWORK") or "local"
         if network not in NETWORK_MODES:
-            raise ValueError("The terminal server network must be isolated, host, local or internet.")
-        return cls(project, *numbers, env["LOAF_TERMINAL_VOLUME_DRIVER"], options, network, bridge_options,
-                   command_wait)
+            raise ValueError("The terminal server network must be isolated, host or local.")
+        keep_default_sources = env.get("LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES", "false").lower()
+        if keep_default_sources not in ("true", "false"):
+            raise ValueError("LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES must be true or false.")
+        return cls(project, *numbers, env["LOAF_TERMINAL_VOLUME_DRIVER"], options, network=network,
+                   bridge_options=bridge_options, command_wait=command_wait,
+                   apt_keep_default_sources=keep_default_sources == "true")
 
     @property
     def outbound(self):
-        return self.network in ("local", "internet")
+        return self.network == "local"
 
     def asset_name(self, key):
         """Containers, networks and the user volume start with the deployment's Compose project."""
@@ -277,7 +282,7 @@ class Workspaces:
         self.runtime_revision = runtime_revision
         self.repository = repository
         self.host_gateway = None
-        self.package_source = (repository is not None or policy.network == "internet"
+        self.package_source = (repository is not None or (policy.outbound and policy.apt_keep_default_sources)
                                or (policy.network != "isolated" and configured_apt_source))
         self.command_wait = policy.command_wait
         # Running containers by workspace key. Each occupies one of the policy's slots.
@@ -963,11 +968,11 @@ def inherited_apt_sources(etc=Path("/etc/apt")):
     return [str(path) for path in candidates if path.is_file() and not path.name.startswith(SETTING_SOURCES)]
 
 
-def workspace_runtime_mounts(container, source_format, *, hide_inherited=False):
+def workspace_runtime_mounts(container, source_format, *, hide_inherited=True):
     """The runner and APT files that a chat binds from the terminal server's mounts when it overrides APT.
 
     source_format is the suffix of apt_source_file, or None without one. The source for apt_repository_dir comes
-    with the terminal server's mount of it. A local network also hides inherited sources without a custom source.
+    with the terminal server's mount of it. Inherited sources are hidden unless explicitly kept.
     """
     if source_format not in (None, "list", "sources"):
         raise ValueError("Use a .list or .sources file for the runtime APT source.")
@@ -982,13 +987,13 @@ def workspace_runtime_mounts(container, source_format, *, hide_inherited=False):
     # The launcher keeps these sources at paths that stay the same across loaf releases. A container binds them
     # when it starts, so changed contents apply on its next start; only changed mounts replace it.
     revision = hashlib.sha256()
-    for target in (*targets, RUNTIME_RUNNER, NO_APT_SOURCE):
+    for target in (*targets, RUNTIME_RUNNER, *((NO_APT_SOURCE,) if hide_inherited else ())):
         mount = actual.get(target, {})
         source = sources[target] = mount.get("Source", "")
         if mount.get("Type") != "bind" or mount.get("RW") is not False or not Path(source).is_absolute():
             raise ValueError(f"Expected a read-only runtime bind mount at {target}.")
         revision.update(os.fsencode(source) + b"\0" + os.fsencode(target) + b"\0")
-    hidden = inherited_apt_sources() if source_file or hide_inherited else []
+    hidden = inherited_apt_sources() if hide_inherited else []
     revision.update(json.dumps(hidden).encode())
     mounts = [{"Type": "bind", "Source": sources[target], "Target": target, "ReadOnly": True}
               for target in (*targets, RUNTIME_RUNNER)]
@@ -1064,10 +1069,10 @@ async def serve(*, allow_legacy_bridge=False):
         address = ipaddress.IPv4Address(endpoint["IPAddress"])
         network = ipaddress.IPv4Network((address, endpoint["IPPrefixLen"]), strict=False)
         policy = Policy.load(project, os.environ, bridge_options=bridge_options)
-        hide_inherited = policy.network != "internet"
         if policy.network in ("host", "local") and not runtime:
             raise ValueError(f"Start the terminal server with loaf to use network = {policy.network}.")
-        mounts, revision = (workspace_runtime_mounts(control, source_format, hide_inherited=hide_inherited)
+        mounts, revision = (workspace_runtime_mounts(control, source_format,
+                                                     hide_inherited=not policy.apt_keep_default_sources)
                             if runtime else ((), None))
         repository = os.environ.get("LOAF_TERMINAL_APT_REPOSITORY_DIR") or None
         workspaces = Workspaces(policy, docker, runners, control["Id"], control["Image"], Chats(CHAT_DB),

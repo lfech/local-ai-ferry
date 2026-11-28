@@ -14,7 +14,7 @@ Edit the `config/config.ini` for your deployment. To apply changes, rerun the
 serving command you normally use, `loaf run offline` or `loaf run online`, with your
 usual flags such as `--cpu`.
 
-[Verification coverage and results](verification.md#verification-coverage) ·
+[Verification coverage and results](specification/testing.md#verification-coverage) ·
 [Configuration](configuration.md#applying-changes)
 
 ## Native Debian

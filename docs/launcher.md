@@ -181,7 +181,7 @@ loaf clean --full
 
 ## Run tests
 
-See the [verification guide](verification.md) for `loaf test` options,
+See the [verification guide](specification/testing.md) for `loaf test` options,
 integration prerequisites and manual smoke checks.
 
 ## Failure and concurrency behavior

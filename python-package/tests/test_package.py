@@ -263,15 +263,16 @@ class PackageTests(unittest.TestCase):
             badges.mkdir(parents=True)
             gpu = badges / "gpu.svg"
             gpu.write_bytes(b"<svg>previous GPU badge</svg>")
-            report = project / "docs/verification-record.md"
+            report = project / "docs/records/verification.md"
             history = "# Verification record\n\n## Initial run\n\nGPU tests passed.\n"
+            report.parent.mkdir()
             report.write_text(history, encoding="utf-8")
             readme = project / "README.md"
-            old_gpu = "[![Previous GPU](docs/badges/gpu.svg)](docs/verification-record.md#initial-run)"
+            old_gpu = "[![Previous GPU](docs/badges/gpu.svg)](docs/records/verification.md#initial-run)"
             readme.write_text(
                 "# Fixture\n\n"
-                "[![Previous CLI](docs/badges/cli.svg)](docs/verification-record.md#initial-run)\n"
-                "[![Previous Docker](docs/badges/docker.svg)](docs/verification-record.md#initial-run)\n"
+                "[![Previous CLI](docs/badges/cli.svg)](docs/records/verification.md#initial-run)\n"
+                "[![Previous Docker](docs/badges/docker.svg)](docs/records/verification.md#initial-run)\n"
                 f"{old_gpu}\n",
                 encoding="utf-8",
             )
@@ -325,7 +326,7 @@ class PackageTests(unittest.TestCase):
         ):
             project = Path(folder)
             readme = project / "README.md"
-            readme.write_text("[![CLI](docs/badges/cli.svg)](docs/verification-record.md)\n", encoding="utf-8")
+            readme.write_text("[![CLI](docs/badges/cli.svg)](docs/records/verification.md)\n", encoding="utf-8")
             svg = project / "docs/badges/cli.svg"
             for second, suffix in ((3, ""), (4, ""), (4, " #2")):
                 with self.subTest(second=second, suffix=suffix):

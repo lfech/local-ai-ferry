@@ -21,5 +21,6 @@ EXPOSE 8080
 # The start script presets the terminal connection when Compose supplies the bearer key,
 # then runs Open WebUI's official startup command with its persistent data layout.
 COPY start-webui.py /usr/local/lib/loaf/start-webui.py
+COPY mcpo_connections.py /usr/local/lib/loaf/mcpo_connections.py
 ENTRYPOINT ["python3", "/usr/local/lib/loaf/start-webui.py"]
 CMD ["bash", "start.sh"]

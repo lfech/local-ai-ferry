@@ -9,7 +9,7 @@ import socket
 import subprocess
 from typing import TYPE_CHECKING
 
-from . import config, transfer
+from . import config, mcpo, transfer
 
 if TYPE_CHECKING:
     from .cli import Compose
@@ -33,6 +33,8 @@ def compose_output(compose: Compose, *arguments: str) -> str:
     from .cli import PROFILES, Step
 
     profiles = (*PROFILES, "terminal") if compose.settings.terminal_server_enabled else PROFILES
+    if compose.settings.mcpo_enabled:
+        profiles += (mcpo.PROFILE,)
     step = Step(profiles, arguments)
     if compose.verbose:
         compose.trace(step)
@@ -181,6 +183,8 @@ def check(compose: Compose, *, cpu: bool = False) -> bool:
         major = int(match[1])
         if major < 26 and compose.settings.terminal_server_enabled:
             raise ValueError(f"Found {version!r}. Open Terminal requires Docker Engine 26 or newer.")
+        if major < 26 and compose.settings.mcpo_enabled:
+            raise ValueError(f"Found {version!r}. MCPO requires Docker Engine 26 or newer.")
         return major, version
 
     print("\nDocker and Compose", flush=True)
@@ -225,6 +229,8 @@ def check(compose: Compose, *, cpu: bool = False) -> bool:
         images.add(transfer.image_names(compose.namespace)[0])
         if compose.settings.terminal_server_enabled:
             images.add(services["terminal-server"]["image"])
+        if compose.settings.mcpo_enabled:
+            images.add(services[mcpo.SERVICE]["image"])
     except KeyError as exc:
         print_result("FAIL", "Serving configuration", f"Missing service or image {exc}")
         return False

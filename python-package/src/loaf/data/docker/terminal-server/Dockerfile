@@ -4,9 +4,10 @@ FROM ${OPEN_TERMINAL_IMAGE}
 ARG TERMINAL_APT_SOURCE_FORMAT
 ARG TERMINAL_APT_SOURCE_HASH
 ARG TERMINAL_APT_REPOSITORY_SOURCE_HASH
+ARG TERMINAL_APT_KEEP_DEFAULT_SOURCES=true
 # loaf build --with-apt-repos: the [terminal_server] APT settings serve this step as in chat containers, each in a
-# file named after its setting. apt_source_file replaces the base image's sources; apt_repository_dir adds its
-# repository at the path of chat containers. The image keeps the base image's APT sources either way.
+# file named after its setting. Configured sources can be used alone or alongside the base image's sources.
+# The package repository uses the same mount path as chat containers. The finished image keeps its inherited sources.
 RUN --mount=type=secret,id=terminal-apt-source \
     --mount=type=secret,id=terminal-apt-repository-source \
     --mount=type=bind,from=apt-repository,target=/run/loaf-apt/repository \
@@ -14,14 +15,16 @@ RUN --mount=type=secret,id=terminal-apt-source \
     sources=; \
     if [ -n "${TERMINAL_APT_SOURCE_FORMAT:-}${TERMINAL_APT_REPOSITORY_SOURCE_HASH:-}" ]; then \
         mkdir /tmp/loaf-apt-sources; \
+        case "$TERMINAL_APT_KEEP_DEFAULT_SOURCES" in \
+            true) cp -a /etc/apt/sources.list.d/. /tmp/loaf-apt-sources/ ;; \
+            false) sources="-o Dir::Etc::SourceList=/dev/null" ;; \
+            *) exit 1 ;; \
+        esac; \
         if [ -n "${TERMINAL_APT_SOURCE_FORMAT:-}" ]; then \
             case "$TERMINAL_APT_SOURCE_FORMAT" in list|sources) ;; *) exit 1 ;; esac; \
             [ -f /run/secrets/terminal-apt-source ]; \
             printf '%s  %s\n' "$TERMINAL_APT_SOURCE_HASH" /run/secrets/terminal-apt-source | sha256sum --check --status; \
             cp /run/secrets/terminal-apt-source "/tmp/loaf-apt-sources/apt_source_file.$TERMINAL_APT_SOURCE_FORMAT"; \
-            sources="-o Dir::Etc::SourceList=/dev/null"; \
-        else \
-            cp -a /etc/apt/sources.list.d/. /tmp/loaf-apt-sources/; \
         fi; \
         if [ -n "${TERMINAL_APT_REPOSITORY_SOURCE_HASH:-}" ]; then \
             printf '%s  %s\n' "$TERMINAL_APT_REPOSITORY_SOURCE_HASH" /run/secrets/terminal-apt-repository-source \

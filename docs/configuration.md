@@ -74,6 +74,9 @@ folder.
 `[terminal_server]` configures the optional Open Terminal service, which stays
 off until `enabled = true`.
 
+`[mcpo]` configures the optional tool server, its definition path, registry
+and backup selection. [MCPO setup](mcpo.md)
+
 [System deployment](installation.md#debian-package) ·
 [Model selection syntax](launcher.md#select-models) ·
 [Archive contents](transfer.md#archive-contents) ·
@@ -195,9 +198,46 @@ volume as `.webui_secret_key`, through Open WebUI's `WEBUI_SECRET_KEY_FILE`.
 Sign-ins therefore survive new containers, switches between the `online` and
 `offline` profiles, and a restore of the `webui` type on another host. Open WebUI
 creates the key on its first start. Outside its volume, Open WebUI writes only
-Python bytecode, which needs no backup.
+Python bytecode during ordinary use. Functions that install dependencies
+can also write to the container's Python environment.
 
 [Conversation roles must alternate](troubleshooting.md#conversation-roles-must-alternate)
+
+### Subagents, Python and media generation
+
+These `[webui]` settings apply to both serving profiles.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `subagents` | `true` | Enables Open WebUI subagents for models that use native tool calling in saved chats. |
+| `subagents_max_concurrent` | `2` | Maximum simultaneous foreground subagents per WebUI worker. |
+| `subagents_background` | `false` | Allows the parent chat to continue while a subagent runs. |
+| `subagents_max_background` | `1` | Maximum simultaneous background subagents per WebUI worker. |
+| `code_execution` | `true` | Enables browser-based Python code execution and the code interpreter with Pyodide. |
+| `image_generation` | `false` | Enables image generation. |
+| `image_prompt_generation` | `true` | Lets Open WebUI generate an image prompt from the conversation. |
+| `video_generation` | `false` | Enables video generation. |
+| `video_timeout`, `video_poll_interval` | `900`, `5` | Sets the video job timeout and polling interval in seconds. |
+
+Open WebUI seeds its database with the subagent, code and media defaults when
+their settings are missing. If a deployment already has those settings, use
+the Open WebUI admin panel to change them. The video job timeout and poll
+interval are read each time Open WebUI starts. Restart WebUI after changing
+the foreground concurrency limit in the admin panel.
+
+Set up image and video connections in **Settings → Images & Videos** in
+the admin area. Select the default models and set the image dimensions and
+steps for providers that accept them. For offline use, the provider must
+be reachable from the offline WebUI container. Pyodide runs in the browser
+and loads its runtime from WebUI. With the slim image, the browser can
+fetch extra Pyodide packages from jsDelivr. Use the standard Open WebUI
+image if you need its bundled Pyodide packages offline.
+
+[Open WebUI configuration in v0.13.4](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/config.py) ·
+[Subagents](https://github.com/open-webui/docs/blob/main/docs/features/chat-conversations/chat-features/subagents.mdx) ·
+[Image connections](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/utils/images/connections.py) ·
+[Open WebUI slim images](https://github.com/open-webui/docs/blob/main/docs/getting-started/quick-start/tab-docker/ManualDocker.md) ·
+[Video connections](https://docs.openwebui.com/features/chat-conversations/image-generation-and-editing/video-generation/)
 
 ### Run without signing in
 

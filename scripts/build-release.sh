@@ -4,8 +4,22 @@ cd "$(dirname "$0")/.."
 
 # TAG builds the release assets from the tagged commit. --binary-only and --debian-only build the standalone
 # executable or the Debian package from the current working files.
-mode=${1:?Use scripts/build-release.sh TAG [OUTPUT_DIRECTORY], --binary-only or --debian-only}
-output=${2:-dist}
+usage='Use scripts/build-release.sh {TAG|--binary-only|--debian-only} [OUTPUT_DIRECTORY] [--full-licenses]'
+full_licenses=0
+positional=()
+for arg in "$@"; do
+    if [[ $arg == --full-licenses ]]; then
+        full_licenses=1
+    else
+        positional+=("$arg")
+    fi
+done
+if (( ${#positional[@]} < 1 || ${#positional[@]} > 2 )); then
+    echo "$usage" >&2
+    exit 2
+fi
+mode=${positional[0]}
+output=${positional[1]:-dist}
 host_python=${LOAF_BUILD_PYTHON:-python3}
 if [[ $mode != --binary-only && $mode != --debian-only ]]; then
     tag=$mode
@@ -156,7 +170,7 @@ echo "Assemble the standalone executable…"
 run_logged local_pip install --no-index --no-deps --no-compile "$dist/"*.whl
 # The executable carries this wheel. The release wheel built below carries the executable instead.
 rm -- "$dist/"*.whl
-"$python" -I - "$source/python-package" "$bundle" "$stage/licenses.tar.gz" "$python_release" <<'PY'
+"$python" -I - "$source/python-package" "$bundle" "$stage/licenses.tar.gz" "$python_release" "$full_licenses" <<'PY'
 from pathlib import Path
 import json
 import platform
@@ -167,6 +181,7 @@ from zipfile import ZipFile
 
 package, bundle, upstream = map(Path, sys.argv[1:4])
 release = sys.argv[4]
+full_licenses = sys.argv[5] == "1"
 with tarfile.open(upstream, "r:gz") as source:
     manifest, = (name for name in source.getnames() if name.endswith("/pythonbuild/downloads.json"))
     with source.extractfile(manifest) as metadata:
@@ -180,20 +195,67 @@ berkeley_license = licenses / bdb["license_file"]
 if not berkeley_license.stat().st_size:
     sys.exit("The pinned Berkeley DB license is empty.")
 
+stdlib = Path(sysconfig.get_path("stdlib"))
+site = Path(sysconfig.get_path("purelib"))
+project_notices, = site.glob("local_ai_ferry-*.dist-info/licenses")
+third_party = package / "THIRD_PARTY_NOTICES.txt"
+cpython_license = stdlib / "LICENSE.txt"
+upstream_licenses = f"https://github.com/astral-sh/python-build-standalone/blob/{release}"
+
 with (bundle / "LICENSE.txt").open("wb") as output:
     seen = set()
 
-    def append_license(title, text):
-        if text in seen:
-            return
-        seen.add(text)
+    def section(title, text):
         output.write(f"\n\n--- {title} ---\n".encode("utf-8"))
         output.write(text)
 
-    project_license = (package / "LICENSE.txt").read_bytes()
-    output.write(project_license)
-    seen.add(project_license)
-    append_license("Third-party notices", (package / "THIRD_PARTY_NOTICES.txt").read_bytes())
+    def append_license(path, url=None):
+        title = path.relative_to(bundle).as_posix()
+        if not full_licenses:
+            output.write(f"{title}\n".encode("utf-8"))
+            if url:
+                output.write(f"  {url}\n".encode("utf-8"))
+            return
+        append_text(title, path.read_bytes())
+
+    def append_text(title, text):
+        if text in seen:
+            return
+        seen.add(text)
+        section(title, text)
+
+    if full_licenses:
+        project_license = (package / "LICENSE.txt").read_bytes()
+        output.write(project_license)
+        seen.add(project_license)
+        append_text("Third-party notices", third_party.read_bytes())
+        append_text("Berkeley DB license", berkeley_license.read_bytes())
+        append_text("Bundled CPython license", cpython_license.read_bytes())
+    else:
+        output.write(b"Local AI Ferry license index\n\n"
+                     b"File links are relative to the extracted loaf runtime.\n"
+                     b"A wheel link is followed by the path of its license inside the wheel.\n\n")
+        for name in ("LICENSE.txt", "THIRD_PARTY_NOTICES.txt"):
+            append_license(project_notices / name)
+        for line in third_party.read_text(encoding="utf-8").splitlines():
+            if line.strip().startswith("https://"):
+                output.write(f"  {line.strip()}\n".encode("utf-8"))
+        append_license(cpython_license, f"https://github.com/python/cpython/blob/v{cpython['version']}/LICENSE")
+    for notice in sorted(licenses.glob("LICENSE*")):
+        append_license(notice, f"{upstream_licenses}/{notice.name}")
+    for notice in sorted(site.glob("*.dist-info/licenses/**/*")):
+        if notice.is_file() and notice.parent != project_notices:
+            append_license(notice)
+    for wheel in sorted((bundle / "wheels").glob("*.whl")):
+        with ZipFile(wheel) as archive:
+            for member in sorted(archive.namelist()):
+                if ".dist-info/licenses/" in member and not member.endswith("/"):
+                    location = f"{wheel.relative_to(bundle)} / {member}"
+                    if full_licenses:
+                        append_text(location, archive.read(member))
+                    else:
+                        output.write(f"{location}\n".encode("utf-8"))
+
     source_locations = (
         f"Berkeley DB {bdb['version']}, linked into CPython's _dbm extension (dbm.ndbm).\n"
         f"  {bdb['url']}\n  SHA-256 {bdb['sha256']}\n\n"
@@ -205,21 +267,7 @@ with (bundle / "LICENSE.txt").open("wb") as output:
         f"pip {downloads['pip']['version']} source, including its vendored components.\n"
         f"  https://pypi.org/project/pip/{downloads['pip']['version']}/#files\n"
     )
-    append_license("Source locations for the bundled runtime", source_locations.encode("utf-8"))
-    append_license("Berkeley DB license", berkeley_license.read_bytes())
-    stdlib = Path(sysconfig.get_path("stdlib"))
-    append_license("Bundled CPython license", (stdlib / "LICENSE.txt").read_bytes())
-    for notice in sorted(licenses.glob("LICENSE*")):
-        append_license(f"Python Build Standalone / {notice.name}", notice.read_bytes())
-    site = Path(sysconfig.get_path("purelib"))
-    for notice in sorted(site.glob("*.dist-info/licenses/**/*")):
-        if notice.is_file():
-            append_license(str(notice.relative_to(site)), notice.read_bytes())
-    for wheel in sorted((bundle / "wheels").glob("*.whl")):
-        with ZipFile(wheel) as archive:
-            for name in sorted(archive.namelist()):
-                if ".dist-info/licenses/" in name and not name.endswith("/"):
-                    append_license(f"{wheel.name} / {name}", archive.read(name))
+    section("Source locations for the bundled runtime", source_locations.encode("utf-8"))
 PY
 cp -- "$bundle/LICENSE.txt" "$dist/LICENSE.txt"
 

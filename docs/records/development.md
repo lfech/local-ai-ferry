@@ -1,11 +1,69 @@
 # Development record
 
-[Project overview](../README.md) · [Development backlog](instructions/development.md) ·
-[Verification record](verification-record.md)
+[Project overview](../../README.md) · [Development backlog](../specification/development.md) ·
+[Verification record](verification.md)
 
 Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
+
+## 2026-11-28 23:28 CET — MCPO and documentation layout
+
+- Added the optional MCPO Compose service and deployment volume. An online
+  start prepares pinned npm tools. Both serving profiles use an internal
+  network and a read-only prepared generation. Open WebUI registers the
+  connections with administrator-only access until an administrator grants
+  broader access. [MCPO guide](../mcpo.md)
+- Added MCPO image and state transfer with an exclusion flag, validation of
+  the prepared generation and its image, and recovery of definitions from
+  custom paths. Added an opt-in Docker workflow and a design-traceability
+  example for board, VHDL and firmware relationships.
+  [Transfer](../transfer.md#select-archive-types) ·
+  [MCPO tests](../specification/testing.md#mcpo-checks)
+- Updated repository navigation, bundled guides, test badges and historical
+  links for the author’s layout under `docs/specification`, `docs/issues`
+  and `docs/records`. The `loaf docs verification` entry opens the renamed
+  testing guide. [Development workflow](../specification/development.md)
+
+## 2026-11-28 22:14 CET — CLI integrations, licensing and WebUI settings
+
+- Bash completion follows positive and negative CLI options, skips selected
+  positionals and handles explicit empty namespaces. Added nginx and Apache
+  HTTPS templates that use the configured WebUI backend address.
+  [CLI reference](../cli-help.md) · [Reverse proxies](../integrations.md#reverse-proxy-for-open-webui)
+- The standalone build defaults to a license index. GitHub and Gitea
+  builds use `--full-licenses`. Both formats carry the original notices
+  in the executable payload. [Standalone license](../releases.md#standalone-license)
+- Open WebUI starts with foreground subagents and Pyodide enabled, with
+  two foreground slots and background delegation disabled. The background
+  slot limit defaults to one. Added image and video feature settings for
+  both profiles. Upstream keeps settings already saved through its admin
+  panel. Enabling images starts with administrator-configured connections.
+  [WebUI settings](../configuration.md#subagents-python-and-media-generation)
+- Confirmed the existing WebUI backup includes the database that holds
+  saved filters, pipes and actions. Proposed optional MCPO preparation,
+  serving, backup and restore for pinned npm tools.
+  [Transfer](../transfer.md#select-archive-types) · MCPO proposal
+
+### Deferred Ministral 3B tool calls
+
+The previous Ministral 3B Reasoning run saw tool calls on 8 of 24 ordinary
+questions before direct-answer guidance and 3 of 24 after it. All 8 explicit
+terminal requests still called tools. These counts remain the baseline for
+any future change. [Previous verification](verification.md#2026-11-28-181055-0100--verify-terminal-network-and-audit-fixes)
+
+The Berkeley benchmark scores whether models refrain from calling an
+irrelevant function. When2Tool tested small models including Qwen3-1.7B
+and 4B and found that stronger prompting could also reduce accuracy on
+tasks that needed tools. Its stronger mitigation uses access to model
+internals. SMART reports gains after supervised training. Taken together,
+the evidence supports treating the Ministral observation as a tool-selection
+tradeoff. The reviewed work offers no validated drop-in mitigation for this
+Ministral, Ollama and Open WebUI workflow. The item is deferred and the
+active problem list is empty.
+[Berkeley evaluation](https://huggingface.co/datasets/gorilla-llm/Berkeley-Function-Calling-Leaderboard/blob/main/README.md) ·
+[When2Tool](https://lilywenglab.github.io/when2tool/) ·
+[SMART](https://aclanthology.org/2025.findings-acl.239/)
 
 ## 2026-11-28 18:18 CET — Reconcile the audit backlog
 
@@ -13,8 +71,8 @@ The ToDo list and problems register now reflect the verified audit fixes.
 Items 1–3 and 5–10 are resolved or accepted. Item 4 remains open because
 Ministral still called a tool for three of 24 ordinary questions after the
 prompt change. The problem numbers carry over from the audit.
-[Problems](instructions/problems.md) ·
-[Verification](verification-record.md#2026-11-28-181819-0100--reconcile-the-audit-backlog)
+[Problems](../issues/problems.md) ·
+[Verification](verification.md#2026-11-28-181819-0100--reconcile-the-audit-backlog)
 
 ## 2026-11-28 18:09 CET — Terminal network, tool and APT audit fixes
 
@@ -54,8 +112,8 @@ network mode. It also exercised a signed APT repository offline, reproduced
 APT source selection and build trace issues, and checked two open problems
 from the previous audit against the current working tree. The findings and
 proposed resolutions are merged under the existing problem numbers.
-[Problems](instructions/problems.md) ·
-[Verification](verification-record.md#2026-11-28-171032-0100--deep-verification-of-the-working-tree)
+[Problems](../issues/problems.md) ·
+[Verification](verification.md#2026-11-28-171032-0100--deep-verification-of-the-working-tree)
 
 ## 2026-11-28 17:01 CET — Terminal network modes and APT defaults
 
@@ -105,7 +163,7 @@ functionality, using tricks from the internet.
   gzip format, would save about 0.6 MB at about a minute more for every
   build, including the offline build that a checkout backup runs. A
   UPX-packed interpreter is a pattern that malware scanners flag.
-  [releases.md](releases.md#executable-size) lists them with their sizes.
+  [releases.md](../releases.md#executable-size) lists them with their sizes.
 
 ## 2026-11-28 16:02 CET — Live command output in the Terminal pane
 
@@ -132,9 +190,9 @@ while the command runs and its output only at the end.
 
 The author asked for an independent audit after the implementation: to fill
 gaps in testing and verification and to propose resolutions for problems. The
-open problems with their proposals are in [Problems](instructions/problems.md);
+open problems with their proposals are in [Problems](../issues/problems.md);
 the implemented decisions and core tasks left
-[Development](instructions/development.md).
+[Development](../specification/development.md).
 
 - **Command wait limit.** Open WebUI's terminal proxy, which its file browser
   uses for `git clone`, gives a request 300 seconds. A command wait of 300
@@ -163,7 +221,7 @@ the implemented decisions and core tasks left
 ## 2026-11-28 14:55 CET — Fixes for the audit of commit efc1df5, one tool call per command and small models
 
 The author decided how to resolve the problems of the audit of commit efc1df5
-in [Problems](instructions/problems.md) in [Development](instructions/development.md),
+in [Problems](../issues/problems.md) in [Development](../specification/development.md),
 asked for them to be fixed with the audit's proposals where no decision was
 given, and for the three core tasks there. The numbers are those of the
 problem list.
@@ -220,7 +278,7 @@ problem list.
   because Open WebUI renders the Open Terminal tools by name. A SKILL.md needs
   a `view_skill` call before it helps, so it was not used. The strategy, with
   the model settings an administrator can change, is in
-  [terminal-server.md](terminal-server.md#help-small-models-call-the-tools).
+  [terminal-server.md](../terminal-server.md#help-small-models-call-the-tools).
 - **Proposals left to the author.** Publishing fewer terminal tools to the
   model, for example without the four search tools that `run_command` covers,
   would follow the studies of tool selection but removes functionality for
@@ -231,7 +289,7 @@ problem list.
 An independent audit of commit efc1df5. The author asked for two test
 failures to be fixed, for guides that read without detours, and approved the
 documentation layout that the audit proposed in
-[Development](instructions/development.md).
+[Development](../specification/development.md).
 
 - **CI failure.** `test_offline_with_a_connected_terminal_network_notes_the_access`
   enabled the terminal server without a key. Since dry runs refuse a missing
@@ -306,7 +364,7 @@ without the project-root Compose file either. The author also asked for
 ## 2026-11-28 11:35 CET — Fixes for the audit of commit c223ab7
 
 The author decided how to resolve the problems of the audit of commit c223ab7
-in [Problems](instructions/problems.md) in [Development](instructions/development.md)
+in [Problems](../issues/problems.md) in [Development](../specification/development.md)
 and asked for them to be fixed, with the audit's proposals where no decision
 was given. The numbers are those of the problem list; both lists are cleared.
 
@@ -335,7 +393,7 @@ was given. The numbers are those of the problem list; both lists are cleared.
   of the archive and the launcher in `sha256sum` format and say that
   `loaf.json` reveals damage, not deliberate changes. The archive's hash is
   computed while it is written or read, without another pass.
-  [transfer.md](transfer.md#check-a-copied-backup) describes the check.
+  [transfer.md](../transfer.md#check-a-copied-backup) describes the check.
 - **Terminal server (3, 6).** The checkout's `config/config.ini` leaves the
   terminal server disabled; `network = connected` stays and has no effect
   until it is enabled. `status` warns about Docker Engine 26 and 27's legacy
@@ -367,7 +425,7 @@ was given. The numbers are those of the problem list; both lists are cleared.
 
 ## 2026-11-28 04:15 CET — loaf run, profile stops and compressed documentation
 
-The author asked for the core task in [Development](instructions/development.md),
+The author asked for the core task in [Development](../specification/development.md),
 for documentation that states each fact once and matches the current
 behavior, and for a shorter `AGENTS.md` with an unchanged development style.
 
@@ -383,7 +441,7 @@ behavior, and for a shorter `AGENTS.md` with an unchanged development style.
   Without a profile, `stop` stops every service as before.
 - **Documentation.** The guides use `loaf run`. The installation, Debian,
   release and terminal guides link to the restore flow in
-  [Debian restore](transfer.md#debian-restore) instead of repeating it, and
+  [Debian restore](../transfer.md#debian-restore) instead of repeating it, and
   the README links to the model guide instead of repeating its tables.
   `docs/instructions/architecture.md` now matches the implementation: the
   release wheel and package carry the executable, backup folders without
@@ -399,7 +457,7 @@ behavior, and for a shorter `AGENTS.md` with an unchanged development style.
 ## 2026-11-28 04:00 CET — Fixes for the audit of commit 7263cf5
 
 The author decided how to resolve the problems in
-[Problems](instructions/problems.md) in [Development](instructions/development.md)
+[Problems](../issues/problems.md) in [Development](../specification/development.md)
 and asked for them to be fixed, with the audit's proposals where no decision
 was given. The numbers are those of the problem list.
 
@@ -412,7 +470,7 @@ was given. The numbers are those of the problem list.
   member against `loaf.json` alone; another launcher only gets a warning. A
   folder from before 0.5.0 keeps working, and its `SHA256SUMS` moves with it.
   A truncated archive reports that it is truncated or damaged.
-- **Documentation (2).** [cli-help.md](cli-help.md) is the one place for
+- **Documentation (2).** [cli-help.md](../cli-help.md) is the one place for
   command and option behavior: it took over `cli.md`, the command tables of
   the README, and the stop, docker, status, clean, completion and option
   details of the launcher guide, which link there now. The removed
@@ -434,7 +492,7 @@ was given. The numbers are those of the problem list.
   A backup dry run checks for the executable. The build leaves out the
   static interpreter's second libpython copy, Tcl/Tk, IDLE, turtle, terminfo,
   headers and `ensurepip`, and compresses with gzip level 9: 39.7 MB became
-  22.5 MB. [releases.md](releases.md#executable-size) records the plan, with
+  22.5 MB. [releases.md](../releases.md#executable-size) records the plan, with
   xz and the removal of pip as rejected steps. A lintian override covers the
   self-extracting script.
 - **Terminal key (7).** Only `setup --terminal-server-key` creates the key;
@@ -465,7 +523,7 @@ was given. The numbers are those of the problem list.
   unpacks into a scratch directory in the model volume and renames new blobs
   into place; `--delete` removes blobs that the archive lacks.
 - **Left open.** The core task `loaf run [offline|online]` in
-  [Development](instructions/development.md) is not part of this change.
+  [Development](../specification/development.md) is not part of this change.
   `docs/instructions/architecture.md` still describes the earlier setup key,
   `SHA256SUMS`, model staging and runtime mounts; it only got link targets
   updated. The problem and decision lists stay for the author to clear.
@@ -473,7 +531,7 @@ was given. The numbers are those of the problem list.
 ## 2026-11-27 23:25 CET — Repository-root links in the documentation checks
 
 The author asked for `test_fences_and_local_links` to accept the
-repository-root links that [Problems](instructions/problems.md) uses.
+repository-root links that [Problems](../issues/problems.md) uses.
 
 - **Link checks.** A link that starts with `/` resolves from the repository
   root, as GitHub resolves it; other links stay relative to their file. A
@@ -488,9 +546,9 @@ repository-root links that [Problems](instructions/problems.md) uses.
 ## 2026-11-27 22:30 CET — Fixes for the audit of commit 0c47cf0
 
 The author decided how to resolve the 23 audit problems in
-[Problems](instructions/problems.md) and asked for the remaining ones to be
+[Problems](../issues/problems.md) and asked for the remaining ones to be
 fixed as proposed. The decisions are implemented, and the decision list in
-[Development](instructions/development.md) is cleared.
+[Development](../specification/development.md) is cleared.
 
 - **Backups that restore (1, 9, 13).** Links in `config/` stay links. Backup
   refuses a link that is absolute, leaves `config/` or names no archived
@@ -559,7 +617,7 @@ fixed as proposed. The decisions are implemented, and the decision list in
 
 The author asked for Open WebUI to start with the correct terminal server
 settings, in a way Open WebUI supports.
-[Enable and connect](terminal-server.md#enable-and-connect)
+[Enable and connect](../terminal-server.md#enable-and-connect)
 
 - **Supported setting.** Open WebUI v0.13.4 seeds `terminal_server.connections`
   from `TERMINAL_SERVER_CONNECTIONS` on every start, for databases without
@@ -583,7 +641,7 @@ settings, in a way Open WebUI supports.
 
 The author asked for Bash completion that is easy to set up and to remove,
 for both the local setup and the Debian package's system setup.
-[Bash completion](launcher.md#bash-completion)
+[Bash completion](../launcher.md#bash-completion)
 
 - **Script.** The new `completion` module generates the script from the
   command tables: commands, the `integration`, `docker` and `completion`
@@ -609,13 +667,13 @@ for both the local setup and the Debian package's system setup.
   so each extra line duplicated it. On a terminal, the wait now prints
   nothing, because Compose shows each service's elapsed time itself. Logs
   and other non-terminal output keep the 10-second line.
-  [Launcher options](launcher.md#options)
+  [Launcher options](../launcher.md#options)
 
 ## 2026-11-27 17:05 CET — Terminal review and natural apt in chat containers
 
 The author asked for a review of the terminal server against the selected
 design and for `apt` that works as naturally as possible.
-[Install packages in a chat](terminal-server.md#install-packages-in-a-chat)
+[Install packages in a chat](../terminal-server.md#install-packages-in-a-chat)
 
 - **Review.** The code matches the requirements. A chat's container and
   bridge are removed by the next cleanup pass after WebUI deletes the chat,
@@ -654,7 +712,7 @@ design and for `apt` that works as naturally as possible.
 The author decided that every Docker resource name starts with `loaf`, that
 `loaf docker` works on the selected deployment, and that loaf suppresses the
 Compose warning about volumes it did not create.
-[Docker resources](cli-help.md#docker)
+[Docker resources](../cli-help.md#docker)
 
 - **Names.** The deployment namespace is the Compose project `loaf`, or
   `loaf-VERSION`, replacing `local-inference` and `VERSION-local-inference`.
@@ -673,7 +731,7 @@ Compose warning about volumes it did not create.
 - **Upgrade.** Docker cannot rename volumes or images. The launcher guide
   describes the move with the old release's backup, the new restore, image
   tags for offline hosts and the removal of the old resources.
-  [Upgrade](upgrade.md#upgrade-from-the-local-inference-names)
+  [Upgrade](../upgrade.md#upgrade-from-the-local-inference-names)
 - **`loaf docker ps` and `loaf docker rm`.** The new `resources` module finds
   Compose containers and networks by project label, the provisioner's
   resources by label and name prefix, and volumes and images by exact name.
@@ -697,7 +755,7 @@ Compose warning about volumes it did not create.
 ## 2026-11-27 13:37 CET — One terminal container per chat with root, apt and a shared user volume
 
 The author's decisions D1 to D5 replace the terminal design.
-[Selected design](terminal-server.md#selected-design)
+[Selected design](../terminal-server.md#selected-design)
 
 - **Containers.** Each chat gets one container, and each account one for
   drafts. The account's requests and the model's tools reach the same
@@ -801,7 +859,7 @@ The author's decisions D1 to D5 replace the terminal design.
   in a renamed folder. A failed move puts the files back. Read-only media
   end in an error that suggests copying the folder or running its launcher
   from the project directory. Other commands refuse a backup folder.
-  [Debian restore](transfer.md#debian-restore)
+  [Debian restore](../transfer.md#debian-restore)
 - `source` restores write archived files and links over existing ones and
   keep files that the archive lacks. Directories merge. A file where the
   archive has a directory, or the reverse, stops the restore before any
@@ -818,7 +876,7 @@ The author's decisions D1 to D5 replace the terminal design.
   `loaf build` still builds the deployment images. The author chose
   `package` over `export`, which already names the Modelfile refresh of
   `backup --export` and suggests a deployment transfer. The architecture
-  command table follows. [Local builds](releases.md#build-and-check-locally)
+  command table follows. [Local builds](../releases.md#build-and-check-locally)
 - `binary` builds `dist/loaf` and `dist/LICENSE.txt` with
   `scripts/build-release.sh --binary-only`, as before. `debian` checks for
   `dpkg-deb`, builds or reuses the launcher wheel in `install-cache/wheels/`
@@ -833,7 +891,7 @@ The author's decisions D1 to D5 replace the terminal design.
   entry's `name`, unless another entry selects the same source without a
   name. WebUI lists such a model once, under its readable name.
   `backup --export` exports the selected names; run download after adding a
-  `name` to a cached model. [Model selection](launcher.md#select-models)
+  `name` to a cached model. [Model selection](../launcher.md#select-models)
 - Open points from the code review of the uncommitted changes, ordered by
   impact: `restore volumes` must expand `chats` only when the archive holds
   it; damaged archives and an unusable project directory must end in an
@@ -854,7 +912,7 @@ The author's decisions D1 to D5 replace the terminal design.
   `chats`; `project` and `volumes` remain as aliases. `chats` holds each
   account's `/home/user`, each saved chat's `/home/chat`, the saved chats'
   package images and the bearer key, and implies `webui`.
-  [Archive types](transfer.md#select-archive-types)
+  [Archive types](../transfer.md#select-archive-types)
 - The model archive format, `export`, `import` and `--models-only` are gone:
   `loaf backup models` and `loaf restore models [--delete]` replace them.
   `source`, `installers` and `models` restore into another deployment
@@ -864,7 +922,7 @@ The author's decisions D1 to D5 replace the terminal design.
   setup and restore use `~/.local-ai-ferry`, and a backup folder is refused as
   `--project-dir`. Standalone setup copies the launcher into the project. The
   in-place layout with `backup/` and `dist/loaf` is gone.
-  [Debian restore](transfer.md#debian-restore)
+  [Debian restore](../transfer.md#debian-restore)
 - Breaking change before 1.0.0: restore refuses archives from earlier
   releases; their own launcher restores them. `[transfer] backup_version_min`
   names the oldest accepted format, currently 2.
@@ -872,7 +930,7 @@ The author's decisions D1 to D5 replace the terminal design.
   random from 13 Debian command-line tools, with the dependencies that the
   terminal image lacks into `apt-test-repository/`. It writes a trusted
   `file:` source and prints the tools and settings.
-  [Chat packages](terminal-server.md#install-packages-in-a-chat)
+  [Chat packages](../terminal-server.md#install-packages-in-a-chat)
 - Decided against a fully transparent `apt` in the terminal shell: the
   runner cannot reach the provisioner by design, and an image change
   restarts the runner during the user's command. The guard stays.
@@ -891,7 +949,7 @@ The author's decisions D1 to D5 replace the terminal design.
   started from the interface run in the user runner, and process views follow
   each command. The tool for typing into the account's shell is no longer
   offered. `max_workspaces` counts workspaces, not runners.
-  [Folder access](terminal-server.md#use-the-terminal-from-a-model)
+  [Folder access](../terminal-server.md#use-the-terminal-from-a-model)
 - The working directory selected in the interface applies to both runners.
   A new chat starts in `/home/chat`. Temporary chats use a shared volume,
   removed after `idle_seconds` without a runner and at shutdown, instead of a
@@ -902,13 +960,13 @@ The author's decisions D1 to D5 replace the terminal design.
   provisioner handles instead of the runner. Every change rebuilds the chat
   image from the shared image. Only packages installed for the chat can be
   removed. The image's `apt` and `apt-get` refuse changes in the shell and
-  explain this route. [Chat packages](terminal-server.md#install-packages-in-a-chat)
+  explain this route. [Chat packages](../terminal-server.md#install-packages-in-a-chat)
 - Probable cause of the reported failure with a local repository: the
   working `config/config.ini` leaves `apt_source_file` blank, which disables
   package changes. The guide now shows `[trusted=yes]` for an unsigned
   `file:` repository, and the launcher refuses an `apt_repository_dir`
   without an APT index. The failure itself was not reproduced.
-- Approved changes to the [architecture](instructions/architecture.md):
+- Approved changes to the [architecture](../specification/architecture.md):
   the agent runner, the read-only user folder and package lists.
 - Open points: run `loaf build` so the image contains the shell's `apt`
   guard; earlier images still work through the runtime scripts. Chat images
@@ -920,14 +978,14 @@ The author's decisions D1 to D5 replace the terminal design.
 - Upgrades: a `docker-project` link to another loaf release no longer
   supplies Compose files. The launcher uses its own deployment files, and
   `setup` and `link-docker-project` update such links in place. Added
-  `loaf version`. [Upgrade the standalone executable](upgrade.md#upgrade-the-standalone-executable)
+  `loaf version`. [Upgrade the standalone executable](../upgrade.md#upgrade-the-standalone-executable)
 - Settings layers: packaged defaults, then `/etc/loaf`, then the project's
   `config/config.ini`. Only a project can move or skip the system layer
   with `[launcher] system_config`. The model list comes from the highest
   layer with `models.ini`. `status` lists the settings files. `setup` and
   `status` warn when a project and the system deployment share a Docker
   namespace. Standalone setup writes a commented `config.ini` and no
-  longer copies `models.ini`. [Settings layers](configuration.md#project-configuration)
+  longer copies `models.ini`. [Settings layers](../configuration.md#project-configuration)
 - System deployment: `--system` selects `/etc/loaf` and `/var/lib/loaf`,
   and the Debian package selects it by default. A setgid project directory
   shares its lock with the directory's group. The system terminal key is
@@ -936,18 +994,18 @@ The author's decisions D1 to D5 replace the terminal design.
   examples. `loaf docs` lists and prints them, and `loaf docs loaf.1`
   prints the generated manual page. Standalone setup exports them to a
   stamped `docs/` with links into `docker-project/` or to the release.
-  [Bundled guides](cli-help.md#docs)
+  [Bundled guides](../cli-help.md#docs)
 - Debian package: `scripts/build-deb.sh` turns the wheel into
   `loaf_<version>_all.deb` for Debian 12 and 13, with a conffile in
   `/etc/loaf`, maintainer scripts, a disabled `loaf.service`, the manual
   page and DEP-5 copyright. The release jobs build, check and attach it,
-  and the disconnected handoff installs it. [Debian package](installation.md#debian-package)
+  and the disconnected handoff installs it. [Debian package](../installation.md#debian-package)
 - Backups: `project` now holds settings, Modelfiles and installer caches
   for every channel. A checkout's Git history and working files form the
   new `source` component, which only `setup --all` applies. Backups no
   longer carry `.venv`. Checkout backups made before this change have no
   `source` payload and cannot be used with `setup --all` of this version.
-  [Component selection](transfer.md#select-archive-types)
+  [Component selection](../transfer.md#select-archive-types)
 - A checkout's setup links `./loaf` to `.venv/bin/loaf`, and the guides use
   `./loaf` throughout. The Verify workflow adds Python 3.11 and the Debian
   package tests.
@@ -963,7 +1021,7 @@ The author's decisions D1 to D5 replace the terminal design.
   with their requirements as wheels in `install-cache/wheels/`. It then
   installs them from that directory into the virtualenv that runs
   `loaf test`. A separate cache record holds the inputs and wheel digests.
-  Repeat and recovered runs install offline. [Test packages](installation.md#test-packages)
+  Repeat and recovered runs install offline. [Test packages](../installation.md#test-packages)
 - Backups carry the test wheels and their record. The Python 3.13 Verify job
   uses the command, so the provisioner and runner tests run in CI.
 - The command requires Python 3.11 or newer, like Open Terminal, and
@@ -976,7 +1034,7 @@ The author's decisions D1 to D5 replace the terminal design.
   cross-volume hard links, payload archives with unexpected members or
   invalid hash manifests, incomplete v1 model manifests, and reserved or
   absolute checkout paths. Each new test fails when its check is removed.
-  [Verification coverage](verification.md#verification-coverage)
+  [Verification coverage](../specification/testing.md#verification-coverage)
 - Added a table-driven CLI test for 28 rejected option combinations. Each
   exits with status 2 and its specific message before any subprocess.
 - Packaged settings must equal the built-in defaults, and the Compose and
@@ -984,7 +1042,7 @@ The author's decisions D1 to D5 replace the terminal design.
 - The GitHub Verify job on Python 3.13 installs the terminal image's
   `aiohttp` and `yarl` versions so that the provisioner tests run on every
   push. The verification guide shows how to run the provisioner and runner
-  tests inside the built terminal image. [Terminal server checks](verification.md#terminal-server-checks)
+  tests inside the built terminal image. [Terminal server checks](../specification/testing.md#terminal-server-checks)
 - The offline and connected terminal workspace checks now run concurrently
   as subtests of one test. Both keep their separate Compose projects.
 
@@ -996,7 +1054,7 @@ The author's decisions D1 to D5 replace the terminal design.
   the earlier `../ollama/Dockerfile` reference failed whenever the deployment
   data was outside the working directory, as with the standalone executable
   and wheel installs. A Compose contract test keeps each Dockerfile and
-  build secret inside its context. [Build privileges](troubleshooting.md#build-requests-additional-privileges)
+  build secret inside its context. [Build privileges](../troubleshooting.md#build-requests-additional-privileges)
 - Removed `BUILDX_BAKE_ENTITLEMENTS_FS=0` from the GitHub release job. Its
   handoff now builds the standalone executable's images the same way as an
   operator's host.
@@ -1004,8 +1062,8 @@ The author's decisions D1 to D5 replace the terminal design.
   `loaf-ollama-cuda13` recipe and Open WebUI v0.13.4 slim. The built-in,
   Compose and Dockerfile fallbacks match, and a Docker-free test compares
   them. Documented the NVIDIA driver 580 requirement and the features that
-  slim omits. [Ollama build selection](configuration.md#select-an-ollama-build-recipe) ·
-  [WebUI image](configuration.md#select-the-webui-image)
+  slim omits. [Ollama build selection](../configuration.md#select-an-ollama-build-recipe) ·
+  [WebUI image](../configuration.md#select-the-webui-image)
 
 ## 2026-11-26 00:33 CET — Releases v0.2.0 to v0.2.2
 
@@ -1021,24 +1079,24 @@ The author's decisions D1 to D5 replace the terminal design.
   Ollama Dockerfile, which was outside its context and the handoff's
   working directory. This cause was derived from the sources and not
   reproduced locally.
-  [Release workflow](../.github/workflows/release.yml)
+  [Release workflow](../../.github/workflows/release.yml)
 
 ## 2026-11-25 22:17 CET — Bundled Ollama build recipes
 
 - Packaged the compact CPU and CUDA 13 recipes in the Dockerfile shared by
   the Ollama downloader and serving images. `loaf build` and `loaf upgrade`
   use the selected recipe. INIs that use the earlier local test tags select
-  their bundled equivalents. [Ollama build selection](configuration.md#select-an-ollama-build-recipe)
+  their bundled equivalents. [Ollama build selection](../configuration.md#select-an-ollama-build-recipe)
 - The release chat and cold handoff checks build through the candidate's
-  packaged recipe. [Verification](verification.md#fast-chat-check-with-compact-images)
+  packaged recipe. [Verification](../specification/testing.md#fast-chat-check-with-compact-images)
 
 ## 2026-11-25 22:01 CET — Backup compression
 
 - Set gzip level 4 for deployment backups and model-only exports. The
   release handoff uses the candidate's default unless given an explicit
   level. Recompressed the retained handoff fixture with the same tar
-  payload. [Transfer guide](transfer.md#archive-contents) ·
-  [Release acceptance](verification.md#check-a-release-candidate)
+  payload. [Transfer guide](../transfer.md#archive-contents) ·
+  [Release acceptance](../specification/testing.md#check-a-release-candidate)
 
 ## 2026-11-25 21:55 CET — Compact inference and release handoff
 
@@ -1046,28 +1104,28 @@ The author's decisions D1 to D5 replace the terminal design.
   for authenticated SmolLM2 chat checks. Annotated the compact and full
   settings with measured image sizes. The full model suite also checks
   WebUI authentication and model discovery.
-  [Compact image checks](verification.md#fast-chat-check-with-compact-images)
+  [Compact image checks](../specification/testing.md#fast-chat-check-with-compact-images)
 - Added a standalone release handoff check for GitHub and Gitea. It uses a
   disconnected Debian Docker daemon, restores a synthetic account and
   chat from read-only media, and exercises a corrupt model blob.
-  [Release acceptance](verification.md#check-a-release-candidate)
+  [Release acceptance](../specification/testing.md#check-a-release-candidate)
 - Made cleanup refuse an invalid configuration so it can protect a custom
   terminal key. Added a shared compatibility test matrix for launcher and
-  provisioner key readers. [Cleanup](cli-help.md#clean) ·
-  [Terminal key format](terminal-server.md#enable-and-connect)
+  provisioner key readers. [Cleanup](../cli-help.md#clean) ·
+  [Terminal key format](../terminal-server.md#enable-and-connect)
 
 ## 2026-11-25 20:58 CET — Documentation and architecture audit
 
 - Documented the Compose service and network topology, CPU and NVIDIA
-  serving, and model store layouts. [Architecture](instructions/architecture.md)
+  serving, and model store layouts. [Architecture](../specification/architecture.md)
 - Clarified Open Terminal package installation, which files survive runner
   replacement, and what transfers with a deployment backup.
-  [Chat packages](terminal-server.md#install-packages-in-a-chat) ·
-  [Backup contents](transfer.md#archive-contents)
+  [Chat packages](../terminal-server.md#install-packages-in-a-chat) ·
+  [Backup contents](../transfer.md#archive-contents)
 - Corrected archive verification and restore behavior, and documented the
   loopback publishing limitation on older Docker Engine releases.
-  [Restore behavior](transfer.md#restore-behavior) ·
-  [Local network access](local-network.md#remove-local-network-publishing)
+  [Restore behavior](../transfer.md#restore-behavior) ·
+  [Local network access](../local-network.md#remove-local-network-publishing)
 
 ## 2026-11-25 16:55 CET — Chat-scoped APT packages
 
@@ -1080,7 +1138,7 @@ The author's decisions D1 to D5 replace the terminal design.
   and a network-disabled installer.
 - Saved chat images survive terminal restarts and are removed when the
   chat is deleted. Temporary chat images follow workspace cleanup.
-  [Chat packages](terminal-server.md#install-packages-in-a-chat)
+  [Chat packages](../terminal-server.md#install-packages-in-a-chat)
 
 ## 2026-11-25 15:52 CET — Edit terminal APT sources at runtime
 
@@ -1088,49 +1146,49 @@ The author's decisions D1 to D5 replace the terminal design.
   mount read-only using the image already loaded on the Docker host.
   In-place edits are visible immediately. Running `loaf offline` after
   a file replacement recreates the affected containers.
-  [Runtime APT sources](terminal-server.md#edit-an-apt-source-on-the-offline-host)
+  [Runtime APT sources](../terminal-server.md#edit-an-apt-source-on-the-offline-host)
 
 ## 2026-11-25 15:37 CET — Select backup and restore components
 
 - Added selectable images, volumes and project payloads. Restore verifies
   every archived payload and applies all present components when no names
-  are supplied. [Component selection](transfer.md#select-archive-types)
+  are supplied. [Component selection](../transfer.md#select-archive-types)
 - Kept the archived terminal key with the volumes component and covered
   successive component restores from the same retained bundle.
-  [Terminal transfer](terminal-server.md#offline-transfer-and-shutdown)
+  [Terminal transfer](../terminal-server.md#offline-transfer-and-shutdown)
 - Added `backup volumes --models-only` and `restore volumes --models-only`
   through the existing rsync implementation. Model restore merges by default
   and accepts `--delete` for mirroring.
-  [Model-store transfer](transfer.md#transfer-models-between-existing-deployments)
+  [Model-store transfer](../transfer.md#transfer-models-between-existing-deployments)
 
 ## 2026-11-25 15:19 CET — Retire old Loaf formats and test CPU workflows
 
 - Removed the pre-release Loaf configuration, environment, bundle, and
   terminal-server fallbacks. Restore now requires the payload SHA-256 manifest.
-  [Backup and restore](transfer.md#verify-a-backup)
+  [Backup and restore](../transfer.md#verify-a-backup)
 - Kept numbered bundles out of later checkout snapshots and recovered saved
   settings when the operator selects a full archive by filename.
 - Added CPU execution for the Docker model tests and for Modelfile replay
   after restore. Added regression coverage for the retired formats, archive
   selection, saved configuration, and CPU options.
-  [CPU test workflow](verification.md#full-isolated-gpu-workflow)
+  [CPU test workflow](../specification/testing.md#full-isolated-gpu-workflow)
 
 ## 2026-11-25 14:44 CET — Terminal key setup and in-place backup recovery
 
 - Setup creates the configured bearer key with owner-only permissions and
   preserves an existing key. Added `setup --terminal-server-key` for key-only
   setup. Setup from a backup reuses its archived credential when available.
-  [Terminal setup](terminal-server.md#enable-and-connect)
+  [Terminal setup](../terminal-server.md#enable-and-connect)
 - Added `setup --all` to restore a source checkout and its Docker data from a
   copied backup. Both in-place restore paths retain the bundle under
   `backup/` and link the root launcher to `dist/loaf`.
-  [Backup recovery](transfer.md#debian-restore)
+  [Backup recovery](../transfer.md#debian-restore)
 
 ## 2026-11-24 00:43 CET — Open Terminal workspace labels
 
 - Adopted `loaf.*` Docker ownership labels and `loaf-tools-` resource names in
   the provisioner and backup tooling. Documented the effect on workspaces
-  from earlier prerelease builds. [Terminal deployment](upgrade.md#upgrade-an-existing-terminal-deployment)
+  from earlier prerelease builds. [Terminal deployment](../upgrade.md#upgrade-an-existing-terminal-deployment)
 - The connected and offline fixtures use the backup volume inventory to check
   that both account volumes are discoverable before and after restart.
 
@@ -1139,18 +1197,18 @@ The author's decisions D1 to D5 replace the terminal design.
 - Added the operator responsibility warning and instructions for publishing
   and removing WebUI access on native Debian and on Windows with WSL 2.
   The WSL guide covers NAT port forwarding, mirrored networking and reversal.
-  [Local network access](local-network.md)
+  [Local network access](../local-network.md)
 
 ## 2026-11-23 22:51 CET — Clean the current installer layout
 
 - Limited `loaf clean --full` to current installation and build paths.
   Updated the cleanup fixture to use `install-cache/` and check Git work
-  inside generated directories. [Cleanup](cli-help.md#clean)
+  inside generated directories. [Cleanup](../cli-help.md#clean)
 
 ## 2026-11-23 22:33 CET — GitHub quick release guide
 
 - Added the short GitHub workflow for the `v0.1.0` release, from staging the
-  tracked changes through publishing the draft. [Quick release](releases.md#quick-release)
+  tracked changes through publishing the draft. [Quick release](../releases.md#quick-release)
 
 ## 2026-11-23 22:20 CET — Public checkout ignore rules
 
@@ -1166,7 +1224,7 @@ The author's decisions D1 to D5 replace the terminal design.
   the outgoing request and keeps completed tool calls and results available.
 - Administrators select the filter per model and can set a default for new
   chats. Each chat can also opt in from the input menu.
-  [Setup and troubleshooting](troubleshooting.md#conversation-roles-must-alternate)
+  [Setup and troubleshooting](../troubleshooting.md#conversation-roles-must-alternate)
 
 ## 2026-11-23 17:43 CET — Include standalone license notices and sources
 
@@ -1174,13 +1232,13 @@ The author's decisions D1 to D5 replace the terminal design.
   BSD terms, the bundled notices and Berkeley DB's corresponding source
   information. The executable prints the same file with `./loaf --license`.
 - The GitHub and Gitea release jobs attach the file with the binary. The
-  tagged build includes it in `SHA256SUMS`. [Standalone license](releases.md#standalone-license)
+  tagged build includes it in `SHA256SUMS`. [Standalone license](../releases.md#standalone-license)
 
 ## 2026-11-23 17:29 CET — Show the latest run time on test badges
 
 - Added the local run time to each refreshed badge and its README text.
   Repeat runs with the same result now show when they ran. Runs recorded in
-  the same second also show their run number. [Test badges](verification.md#readme-test-badges)
+  the same second also show their run number. [Test badges](../specification/testing.md#readme-test-badges)
 
 ## 2026-11-23 17:24 CET — Public-facing documentation review
 
@@ -1194,7 +1252,7 @@ The author's decisions D1 to D5 replace the terminal design.
   it exists. `loaf backup --no-terminal-server` skips that image.
 - Workspace volumes and the bearer key follow `[terminal_server] include_in_backup`.
   Verification and restore detect the image and workspace data independently.
-  [Archive contents](transfer.md#archive-contents)
+  [Archive contents](../transfer.md#archive-contents)
 
 ## 2026-11-23 17:11 CET — Local AI Ferry branding
 
@@ -1204,13 +1262,13 @@ The author's decisions D1 to D5 replace the terminal design.
 - Restore and model import recognize earlier archive names and manifests.
   Compose keeps its deployment resource identities and terminal image contract.
   Setup and link commands can refresh Docker links from earlier releases.
-  [Launcher](launcher.md) · [Transfer](transfer.md)
+  [Launcher](../launcher.md) · [Transfer](../transfer.md)
 
 ## 2026-11-23 15:45 CET — Command and flag help
 
 - Top-level help lists commands before global flags. Each command and host
   integration has scoped help based on the launcher's flag definitions.
-- Added a short CLI overview, merged into the [command reference](cli-help.md) since 2026-11-28, and that reference.
+- Added a short CLI overview, merged into the [command reference](../cli-help.md) since 2026-11-28, and that reference.
   The launcher guide focuses on installation and deployment workflows.
 
 ## 2026-11-23 15:32 CET — One-command release tagging
@@ -1219,20 +1277,20 @@ The author's decisions D1 to D5 replace the terminal design.
   package version and pushes it to the chosen Git remotes. It supports a
   preview, inline or file-based notes, and retries with the original tag.
 - Documented the helper alongside the standard branch, tag, draft review,
-  and publication workflow. [Release guide](releases.md#push-a-version-tag)
+  and publication workflow. [Release guide](../releases.md#push-a-version-tag)
 
 ## 2026-11-23 15:21 CET — Cleanup and safety review
 
 - Added `loaf clean` for temporary files and the shared runtime cache.
   `--full` also clears installation caches and generated installation
   files. Both modes preserve Git, backup archives and deployment data.
-  [Cleanup](cli-help.md#clean)
+  [Cleanup](../cli-help.md#clean)
 - Shared the runtime lock between packing and launching. Hardened project
   locks against links and kept standalone systemd commands tied to the
   original executable so they can recreate the runtime after cleanup.
 - Made setup reject symlinked configuration directories and checked
   volume archive paths and links before Docker restore.
-  [Restore behavior](transfer.md#restore-behavior)
+  [Restore behavior](../transfer.md#restore-behavior)
 
 ## 2026-11-23 14:13 CET — Reuse cached build wheels and simplify output
 
@@ -1240,7 +1298,7 @@ The author's decisions D1 to D5 replace the terminal design.
   build requirements, including setuptools, before fetching them.
 - Binary, backup and tagged builds report short progress messages and
   display the captured pip or executable check output on failure.
-  [Local binary build](releases.md#build-and-check-locally)
+  [Local binary build](../releases.md#build-and-check-locally)
 
 ## 2026-11-23 14:04 CET — Local binary builds
 
@@ -1248,8 +1306,8 @@ The author's decisions D1 to D5 replace the terminal design.
   using the shared release build script.
 - Source checkout backups build and bundle the current executable before
   accessing Docker. Standalone deployments package their running executable.
-  [Local binary build](releases.md#build-and-check-locally) ·
-  [Backup contents](transfer.md#archive-contents)
+  [Local binary build](../releases.md#build-and-check-locally) ·
+  [Backup contents](../transfer.md#archive-contents)
 
 ## 2026-11-23 13:15 CET — Self-contained backup folders
 
@@ -1258,7 +1316,7 @@ The author's decisions D1 to D5 replace the terminal design.
 - The release and backup executables use the same minimal setup. Full
   restore discovers the bundle, checks its files and recovers saved
   settings and Modelfiles with the Docker data. Model import continues
-  to use model-only archives. [Offline transfer](transfer.md#debian-restore)
+  to use model-only archives. [Offline transfer](../transfer.md#debian-restore)
 
 ## 2026-11-23 12:55 CET — Standalone release executable
 
@@ -1267,7 +1325,7 @@ The author's decisions D1 to D5 replace the terminal design.
   creates a project with a local Git snapshot of the bundled source.
 - Both release workflows attach the executable, a separate complete
   source archive, a Python wheel, and checksums.
-  [Release guide](releases.md)
+  [Release guide](../releases.md)
 
 ## 2026-11-23 12:44 CET — Installer cache and releases
 
@@ -1276,29 +1334,29 @@ The author's decisions D1 to D5 replace the terminal design.
   backups. The earlier installer paths are outside the new cache layout.
 - Added `loaf setup --with-docker-deps` on Debian 13 to cache and install
   Debian Docker packages. An existing Docker installation can prepare a
-  complete package set for an offline target. [Debian setup](debian.md#install-docker-and-cache-its-packages)
+  complete package set for an offline target. [Debian setup](../debian.md#install-docker-and-cache-its-packages)
 - Added GitHub and Gitea workflows that build and attach the wheel, source
   distribution and checksums to a draft for a matching version tag.
-  [Release guide](releases.md)
+  [Release guide](../releases.md)
 
 ## 2026-11-23 11:20 CET — Concise GPU readiness error
 
 - Shortened the NVIDIA probe failure in `loaf status` to one line and
   included the CPU readiness command.
-  [Readiness checks](cli-help.md#status)
+  [Readiness checks](../cli-help.md#status)
 
 ## 2026-11-23 10:48 CET — Refresh badges from the test runner
 
 - Added `loaf test --badges`. It records executed cases, regenerates the
   corresponding SVGs and updates their README links. Badge totals use
   the cases executed in the current run, including failures. Fully
-  skipped groups retain their previous results. [README test badges](verification.md#readme-test-badges)
+  skipped groups retain their previous results. [README test badges](../specification/testing.md#readme-test-badges)
 
 ## 2026-11-23 10:37 CET — Run dates on README badges
 
 - Added the last recorded run date below each test group name. Kept the
   pass count on the right and documented the manual refresh process.
-  [README test badges](verification.md#readme-test-badges)
+  [README test badges](../specification/testing.md#readme-test-badges)
 
 ## 2026-11-23 10:24 CET — README test badges
 
@@ -1306,7 +1364,7 @@ The author's decisions D1 to D5 replace the terminal design.
   Terminal, GPU inference, and model catalog groups. Each badge shows the
   passed and total counts for its group and links to a dated development-PC
   result. The verification guide gives separate test selectors and explains
-  how to refresh the counts. [README test badges](verification.md#readme-test-badges)
+  how to refresh the counts. [README test badges](../specification/testing.md#readme-test-badges)
 - Followed Open MCT's separation of unit and end-to-end suites and
   genbadge's practice of linking test-count badges to their reports.
   [Open MCT test organization](https://github.com/nasa/openmct#tests) ·
@@ -1319,33 +1377,33 @@ The author's decisions D1 to D5 replace the terminal design.
   the launcher selects GPU inference by default.
 - Added `loaf status --cpu` to check readiness for the same serving mode.
   The CPU Compose override ships with the launcher wheel.
-  [CPU serving](launcher.md#serve-on-cpu)
+  [CPU serving](../launcher.md#serve-on-cpu)
 
 ## 2026-11-22 21:33 CET — Update the architecture guide
 
 - Documented Open Terminal routing, workspace isolation, the working directory
   picker, storage lifetimes and chat deletion. Updated the build, shutdown,
-  integration and backup descriptions. [Architecture](instructions/architecture.md)
+  integration and backup descriptions. [Architecture](../specification/architecture.md)
 
 ## 2026-11-22 21:28 CET — Default entries in the working directory menu
 
 - Supplied `user` and `chat` as direct working-directory choices in the
   bundled terminal. The provisioner provides the two records alongside
   Open WebUI's per-account folder history.
-  [Terminal workspace folders](terminal-server.md#use-the-terminal-from-a-model)
+  [Terminal workspace folders](../terminal-server.md#use-the-terminal-from-a-model)
 
 ## 2026-11-22 21:11 CET — Chat folders in the working directory picker
 
 - Made `/home` the file browser root for drafts so the native **Working
   Directory** picker can select `chat` before sending the first message.
   The provisioner attaches writable storage when the chat starts.
-  [Terminal workspace folders](terminal-server.md#use-the-terminal-from-a-model)
+  [Terminal workspace folders](../terminal-server.md#use-the-terminal-from-a-model)
 
 ## 2026-11-22 21:03 CET — Find chat folders from the Files tab
 
 - Documented reopening Files after a draft becomes a saved chat so the tab
   picks up the chat workspace and its parent breadcrumb.
-  [Terminal workspace folders](terminal-server.md#use-the-terminal-from-a-model)
+  [Terminal workspace folders](../terminal-server.md#use-the-terminal-from-a-model)
 
 ## 2026-11-22 20:53 CET — Chat folders in Open Terminal
 
@@ -1356,7 +1414,7 @@ The author's decisions D1 to D5 replace the terminal design.
   storage for unsaved sessions. The provisioner reads Open WebUI's SQLite
   database through a read-only mount and removes saved chat volumes after
   deletion. Archived chats retain their files.
-  [Terminal workspace folders](terminal-server.md#use-the-terminal-from-a-model)
+  [Terminal workspace folders](../terminal-server.md#use-the-terminal-from-a-model)
 
 ## 2026-11-22 12:52 CET — Separate third-party notices
 
@@ -1393,7 +1451,7 @@ The author's decisions D1 to D5 replace the terminal design.
   Modelfile checks.
 - Buffered test output and captured Docker command streams for failure and
   timeout diagnostics. Added an example of running one Docker case by name.
-  [Verification guide](verification.md#docker-configuration-and-real-shell-scripts)
+  [Verification guide](../specification/testing.md#docker-configuration-and-real-shell-scripts)
 
 ## 2026-11-22 12:13 CET — Documentation audit and full verification
 
@@ -1401,60 +1459,60 @@ The author's decisions D1 to D5 replace the terminal design.
   configuration, transfer code and test fixtures. Updated installation and
   recovery steps, status and shutdown behavior, model selection, desktop
   integration, terminal isolation and test prerequisites.
-  [Launcher](launcher.md) · [Verification guide](verification.md)
+  [Launcher](../launcher.md) · [Verification guide](../specification/testing.md)
 
 ## 2026-11-22 11:58 CET — Grouped configuration and Open Terminal image checks
 
 - Grouped launcher and Compose configuration with the terminal bearer key.
   Moved the Open Terminal image into the common local image checks.
-  [Status report](cli-help.md#status)
+  [Status report](../cli-help.md#status)
 
 ## 2026-11-22 11:52 CET — Short flag for keeping stopped containers
 
 - Added `loaf stop -n` as the short form of `--no-remove-containers`.
-  [Launcher](cli-help.md#stop)
+  [Launcher](../cli-help.md#stop)
 
 ## 2026-11-22 11:52 CET — Remove service containers by default
 
 - Made container removal the default for `loaf stop` and added
-  `--no-remove-containers` to keep stopped containers. [Launcher](cli-help.md#stop)
+  `--no-remove-containers` to keep stopped containers. [Launcher](../cli-help.md#stop)
 
 ## 2026-11-22 11:51 CET — Compose compatibility warning
 
 - Changed Compose 2.26.1 through 2.29.x from a readiness failure to a
-  compatibility warning. [Status compatibility](cli-help.md#status)
+  compatibility warning. [Status compatibility](../cli-help.md#status)
 
 ## 2026-11-22 11:50 CET — Optional container removal
 
 - Added opt-in container removal to `loaf stop` using Compose `rm --force`
-  after stopping the deployment. [Launcher](cli-help.md#stop)
+  after stopping the deployment. [Launcher](../cli-help.md#stop)
 
 ## 2026-11-22 11:48 CET — Docker Engine and Open Terminal status
 
 - Made `loaf status` warn on Docker Engine 26 and 27 and report Open Terminal
-  as `-`, `BUILT`, or `OK`. [Readiness guide](cli-help.md#status)
+  as `-`, `BUILT`, or `OK`. [Readiness guide](../cli-help.md#status)
 
 ## 2026-11-22 11:44 CET — Ollama model catalog readiness
 
 - Updated `loaf status` to detect Ollama's `manifests-v2` catalog and follow
-  manifest links to existing blobs. [Readiness guide](cli-help.md#status)
+  manifest links to existing blobs. [Readiness guide](../cli-help.md#status)
 
 ## 2026-11-22 11:39 CET — Status report layout
 
 - Added deployment details, grouped readiness checks, a container heading and
-  a preflight summary to `loaf status`. [Launcher](cli-help.md#status)
+  a preflight summary to `loaf status`. [Launcher](../cli-help.md#status)
 
 ## 2026-11-22 11:32 CET — Tether installation command
 
 - Added `loaf integration tether` to print desktop installation and sign-in steps
-  with the official releases URL. [Tether guide](integrations.md#open-webui-tether)
+  with the official releases URL. [Tether guide](../integrations.md#open-webui-tether)
 
 ## 2026-11-22 11:18 CET — Host integration commands and Tether
 
 - Grouped the existing configuration generators under `loaf integration systemd`
   and `loaf integration continue`. Updated the launcher examples and added a
-  desktop installation and connection guide. [Host integrations](integrations.md)
-  · [Open WebUI Tether](integrations.md#open-webui-tether)
+  desktop installation and connection guide. [Host integrations](../integrations.md)
+  · [Open WebUI Tether](../integrations.md#open-webui-tether)
 
 ## 2026-11-22 01:27 CET — Terminal backup and package mirrors
 
@@ -1462,11 +1520,11 @@ The author's decisions D1 to D5 replace the terminal design.
   selected project's workspace volumes, and the bearer key. Restore
   discovers these assets in the archive, recreates workspace ownership
   labels, and restores the key with owner-only permissions.
-  [Terminal transfer](terminal-server.md#offline-transfer-and-shutdown)
+  [Terminal transfer](../terminal-server.md#offline-transfer-and-shutdown)
 - Moved the terminal base image to `[images] terminal_server_image` and kept
   compatibility with the former `base_image` setting. Added
   `[terminal_server] apt_source_file` for local package mirrors during image
-  builds. [Package mirror](terminal-server.md#package-mirror-for-image-builds)
+  builds. [Package mirror](../terminal-server.md#package-mirror-for-image-builds)
 
 ## 2026-11-22 00:58 CET — Terminal server rename and migration
 
@@ -1474,11 +1532,11 @@ The author's decisions D1 to D5 replace the terminal design.
   profile to `terminal`, and the INI section to `[terminal_server]`.
   The launcher stops the former service during a transition. Existing
   workspace volumes, legacy key paths, and saved terminal URLs can be
-  reused. [Terminal server upgrade](upgrade.md#upgrade-an-existing-terminal-deployment)
+  reused. [Terminal server upgrade](../upgrade.md#upgrade-an-existing-terminal-deployment)
 - Added bearer key format checks to serving startup and readiness. A new
   account can reclaim an eligible idle slot immediately when the runner
   limit is reached. Active requests and processes keep their runners.
-  [Workspace policy](terminal-server.md#workspace-policy)
+  [Workspace policy](../terminal-server.md#workspace-policy)
 - Updated the setup, configuration, transfer and verification guides with
   the current defaults and the terminal server's prerequisites.
 
@@ -1487,27 +1545,27 @@ The author's decisions D1 to D5 replace the terminal design.
 - Set Home explicitly as the Open Terminal working directory and the
   Open WebUI Files root for each runner. Added coverage of the writable
   Home and independent chat folder selections within one account's
-  workspace. [Tool server setup](terminal-server.md#use-the-terminal-from-a-model)
+  workspace. [Tool server setup](../terminal-server.md#use-the-terminal-from-a-model)
 
 ## 2026-11-22 00:09 CET — Ministral with Open Terminal
 
 - Documented model-level terminal settings and a GCC prompt tested with
   the local Ministral model through Open WebUI's native tool loop.
-  [Use the terminal from a model](terminal-server.md#use-the-terminal-from-a-model)
+  [Use the terminal from a model](../terminal-server.md#use-the-terminal-from-a-model)
 
 ## 2026-11-21 23:59 CET — Ollama v2 model archives
 
 - Model export and import now validate Ollama's `manifests-v2` registrations,
   including relative tag links, manifest-blob hashes, manifest lists, and
   referenced blobs. The archive preserves the v2 links.
-  [Model transfers](transfer.md#transfer-models-between-existing-deployments)
+  [Model transfers](../transfer.md#transfer-models-between-existing-deployments)
 
 ## 2026-11-21 23:48 CET — Modelfile checks during backup
 
 - Full backups compare saved Modelfiles with the current Ollama definitions
   through a read-only, network-disabled container. They report differing
   definitions, missing referenced blobs, and unverified definitions before
-  publishing the captured archive. [Modelfile checks](transfer.md#check-saved-modelfiles-during-backup)
+  publishing the captured archive. [Modelfile checks](../transfer.md#check-saved-modelfiles-during-backup)
 
 ## 2026-11-21 23:15 CET — Production tool server on Docker Engine 26+
 
@@ -1516,7 +1574,7 @@ The author's decisions D1 to D5 replace the terminal design.
   `inhibit_ipv4=true`. Engine 28+ uses isolated gateway mode.
 - Disabled IPv6 inside runners and added acceptance checks for host
   bridge addresses, runner routes, peer access, and access to the
-  provisioner's control API. [Tool server setup](terminal-server.md)
+  provisioner's control API. [Tool server setup](../terminal-server.md)
 
 ## 2026-11-21 23:02 CET — Tool-server tests on older Docker Engines
 
@@ -1524,7 +1582,7 @@ The author's decisions D1 to D5 replace the terminal design.
   test with ordinary internal workspace bridges on Docker Engine below 28.
   The test inspects each workspace bridge. Normal tool-server startup still
   requires an Engine that supports isolated bridges.
-  [Tool server acceptance checks](terminal-server.md#acceptance-checks)
+  [Tool server acceptance checks](../terminal-server.md#acceptance-checks)
 
 ## 2026-11-21 22:53 CET — Open WebUI tool workflows
 
@@ -1535,7 +1593,7 @@ The author's decisions D1 to D5 replace the terminal design.
 - Added a GCC/G++ and Python edit-and-rebuild workflow and a Sphinx upload,
   build, download, and revision workflow. The Compose contract now checks
   the NVIDIA device reservation rendered by the installed Compose.
-  [Tool server acceptance checks](terminal-server.md#acceptance-checks)
+  [Tool server acceptance checks](../terminal-server.md#acceptance-checks)
 
 ## 2026-11-21 22:38 CET — Optional per-user tool server
 
@@ -1544,42 +1602,42 @@ The author's decisions D1 to D5 replace the terminal design.
   the configured file. The launcher builds and starts the provisioner when
   enabled and includes it when stopping the deployment.
 - Added workspace ownership, private networks, persistent volumes, idle
-  cleanup, and command limits. [Tool server setup](terminal-server.md)
+  cleanup, and command limits. [Tool server setup](../terminal-server.md)
 
 ## 2026-11-21 22:17 CET — Tool server setup guide
 
 - Condensed the tool server guide to the selected per-user deployment,
-  configuration, provisioning, and acceptance checks. [Tool server setup](terminal-server.md)
+  configuration, provisioning, and acceptance checks. [Tool server setup](../terminal-server.md)
 
 ## 2026-11-21 22:15 CET — Open Terminal design selection
 
 - Selected one pinned Open Terminal image with a separate container and
   persistent workspace per WebUI account. The administrator manages one
   direct connection and its access grants in Open WebUI.
-  [Selected design](terminal-server.md#selected-design)
+  [Selected design](../terminal-server.md#selected-design)
 
 ## 2026-11-21 22:06 CET — On-demand terminals per Open WebUI user
 
 - Traced user identity and terminal routing through Open WebUI's HTTP,
   tool-calling and WebSocket paths. Compared the licensed Docker orchestrator
   with community implementations and documented a fee-free Docker proposal
-  using Open WebUI's direct terminal integration. [Tool server proposal](terminal-server.md)
+  using Open WebUI's direct terminal integration. [Tool server proposal](../terminal-server.md)
 
 ## 2026-11-21 21:53 CET — Tool server research
 
 - Evaluated fee-free tool execution and multi-user deployment options.
   Proposed per-user Open Terminal services for the initial evaluation and
   recorded the commercial licensing and isolation trade-offs.
-  [Tool server proposal](terminal-server.md)
+  [Tool server proposal](../terminal-server.md)
 
 ## 2026-11-21 21:42 CET — Consolidated CLI functionality
 
 - Implemented model archive transfer with `loaf export` and `loaf import`.
   Import merges by default and mirrors the archive with `--delete`.
-  [Model transfer](transfer.md#transfer-models-between-existing-deployments)
+  [Model transfer](../transfer.md#transfer-models-between-existing-deployments)
 - Implemented readiness checks in `loaf status` and Docker-free archive checks
-  in `loaf backup --verify`. [Readiness](cli-help.md#status) ·
-  [Archive verification](transfer.md#verify-a-backup)
+  in `loaf backup --verify`. [Readiness](../cli-help.md#status) ·
+  [Archive verification](../transfer.md#verify-a-backup)
 - The overlap between stored Ollama manifests and reapplying saved Modelfiles
   at serving startup is open for a design decision.
 
@@ -1588,84 +1646,84 @@ The author's decisions D1 to D5 replace the terminal design.
 - Consolidated model archive transfer under `loaf export` and `loaf import`.
   The downloader stops before transfer and the serving profile can remain up.
   Import merges by default. `--delete` removes destination-only model data.
-  [Model transfer](transfer.md#transfer-models-between-existing-deployments)
+  [Model transfer](../transfer.md#transfer-models-between-existing-deployments)
 - Added Compose, image, GPU, volume and port checks to `loaf status`.
-  [Readiness checks](cli-help.md#status)
+  [Readiness checks](../cli-help.md#status)
 - Added SHA-256 digests to full backups and Docker-free verification with
-  image platform reporting. [Archive verification](transfer.md#verify-a-backup)
+  image platform reporting. [Archive verification](../transfer.md#verify-a-backup)
 
 ## 2026-11-21 18:22 CET — NVIDIA installer cache
 
 - Moved the NVIDIA Toolkit cache to `python-package/deb/`. Backup preserves
   the installer set there, and setup uses recovered files with APT sources
-  disabled. [Disconnected installation](installation.md#disconnected-debian-installation)
+  disabled. [Disconnected installation](../installation.md#disconnected-debian-installation)
 
 ## 2026-11-21 18:15 CET — Foreground log following
 
 - Added `--attach` / `-a` for Compose workflows. The generated `Type=exec`
   systemd unit starts `loaf offline --attach` and stops the same deployment.
-  [Launcher options](launcher.md#options)
+  [Launcher options](../launcher.md#options)
 
 ## 2026-11-21 18:07 CET — Generated host integrations
 
 - Replaced static examples with `loaf systemd-service` and `loaf continue-config`.
   The unit uses the active Python environment and deployment. Continue YAML
-  uses the configured WebUI address and selected models. [Host integrations](integrations.md)
+  uses the configured WebUI address and selected models. [Host integrations](../integrations.md)
 
 ## 2026-11-21 17:59 CET — Local configuration overrides
 
 - Kept defaults in the Python package and added independent starter files in
   `config/`. The launcher applies local settings over the packaged values and
-  selects local model files first. [Configuration guide](configuration.md#project-configuration)
+  selects local model files first. [Configuration guide](../configuration.md#project-configuration)
 
 ## 2026-11-21 17:47 CET — Checkout configuration
 
 - Kept defaults in the top-level `config/` directory and linked the source
   deployment tree to it. Wheels ship the same files, including the example
-  selections under `config/model-examples/`. [Configuration guide](configuration.md#project-configuration)
+  selections under `config/model-examples/`. [Configuration guide](../configuration.md#project-configuration)
 
 ## 2026-11-21 17:41 CET — Packaged deployment data
 
 - Packaged Compose, the Docker build contexts and default configuration in
   `loaf/data`. Added `loaf link-docker-project` for direct Compose use from an
-  editable or wheel installation. [Inspect the containers](launcher.md#inspect-the-containers)
+  editable or wheel installation. [Inspect the containers](../launcher.md#inspect-the-containers)
 
 ## 2026-11-21 17:32 CET — Docker build context relocation
 
 - Moved the three build contexts under `docker/`. The root `compose.yml`
   discovers the new paths and uses the default volume names when the namespace
-  is unset. [Architecture](instructions/architecture.md#cli-and-compose-profiles)
+  is unset. [Architecture](../specification/architecture.md#cli-and-compose-profiles)
 
 ## 2026-11-21 17:13 CET — Test suite relocation
 
 - Moved the Python suite and its shell fixtures to `python-package/tests/`.
   Updated `loaf test` discovery, direct unittest commands and fixture paths.
-  [Verification guide](verification.md)
+  [Verification guide](../specification/testing.md)
 
 ## 2026-11-21 17:07 CET — Wheel reuse and setup output
 
 - Reused the wheel cache across bootstrap, setup and backup when its inputs
   and artifacts match. Setup reuses a current editable install and prints pip
   output when a Python preparation step fails.
-  [Python wheel preparation](installation.md#prepare-python-installation-offline)
+  [Python wheel preparation](../installation.md#prepare-python-installation-offline)
 
 ## 2026-11-21 17:00 CET — Command output and progress
 
 - Made Compose command traces opt-in with `-v`. Default output describes
   workflow steps, and service startup reports elapsed time during long waits.
-  [Launcher options](launcher.md#options)
+  [Launcher options](../launcher.md#options)
 
 ## 2026-11-21 16:53 CET — Installation-only setup
 
 - `loaf setup` and `loaf install` now use the same preparation workflow. Quick
   Setup shows build or upgrade, download, offline verification and backup as
-  separate commands. [Quick Setup](../README.md#quick-setup)
+  separate commands. [Quick Setup](../../README.md#quick-setup)
 
 ## 2026-11-21 16:49 CET — One-command Quick Setup
 
 - Added `loaf setup` to check Docker, install the launcher, build images,
   prepare models and start offline serving. The launcher holds one checkout
-  lock and reports the stage if a step fails. [Quick Setup](../README.md#quick-setup)
+  lock and reports the stage if a step fails. [Quick Setup](../../README.md#quick-setup)
 - Retired the native Windows and PowerShell guides and shell checks. The
   current instructions use Bash on native Debian or Debian in WSL2.
 
@@ -1673,10 +1731,10 @@ The author's decisions D1 to D5 replace the terminal design.
 
 - Moved launcher settings, named model INIs and integration examples to
   `config/`. Added `--config-dir`, retired plain-text model lists and added
-  Ollama aliases that WebUI can display. [Configuration](configuration.md#project-configuration)
+  Ollama aliases that WebUI can display. [Configuration](../configuration.md#project-configuration)
 - Added `loaf models backup` and `loaf models restore` for existing deployments.
   Restore stages and validates the archive before merging it with `rsync`.
-  [Model transfer](transfer.md#transfer-models-between-existing-deployments)
+  [Model transfer](../transfer.md#transfer-models-between-existing-deployments)
 - Replaced personal names and machine-specific paths in the working files.
   Historical Git commits still contain their original attribution.
 
@@ -1685,7 +1743,7 @@ The author's decisions D1 to D5 replace the terminal design.
 - `loaf install` resolves the package's declared build and runtime requirements,
   writes wheels to `python-package/wheels`, and installs from the local cache.
   Backup rebuilds the launcher wheel from the checkout and includes the wheels
-  in `project.tar`. [Python wheel preparation](installation.md#prepare-python-installation-offline)
+  in `project.tar`. [Python wheel preparation](../installation.md#prepare-python-installation-offline)
 - A virtualenv with an unavailable base Python is detected before packaging.
   The installer can rebuild it using the host's Python.
 
@@ -1693,14 +1751,14 @@ The author's decisions D1 to D5 replace the terminal design.
 
 - Added `models.ini` with the tested default in `[models.default]`. A selected
   model file supplies the whole selection. Named INI sections replace the
-  default, and existing text lists are supported. [Model selection](launcher.md#select-models)
+  default, and existing text lists are supported. [Model selection](../launcher.md#select-models)
 
 ## 2026-11-21 13:33 CET — Project INI configuration
 
 - Added per-checkout defaults for deployment and model selection, base images,
   serving settings, backups and test opt-ins. The launcher validates the file
   before invoking Docker. Existing shell and `.env` overrides still work.
-  [Configuration guide](configuration.md#project-configuration)
+  [Configuration guide](../configuration.md#project-configuration)
 
 ## 2026-11-21 13:06 CET — Debian installer and end-to-end transfer
 
@@ -1708,14 +1766,14 @@ The author's decisions D1 to D5 replace the terminal design.
   NVIDIA toolkit when absent, and cache the matching installer packages.
   Backup includes `.venv` and those packages under `nvidia-ctk/`. Debian
   with Docker Engine is now the recommended setup on native hosts and WSL2.
-  [Installation](debian.md#install-the-loaf-command) · [Backup and transfer](transfer.md)
+  [Installation](../debian.md#install-the-loaf-command) · [Backup and transfer](../transfer.md)
 - Validated build, upgrade, backup, restore, connected startup and offline
   GPU inference in a disposable namespace using a second checkout on the
-  same Docker host. [Verification record](verification-record.md)
+  same Docker host. [Verification record](verification.md)
 - Evaluated follow-up commands. A read-only `loaf doctor` would catch missing
   Compose and Buildx prerequisites before a workflow starts. An archive
   verification command could reuse the layout, checksum and image-tag checks
-  without loading images or writing volumes. [Development backlog](instructions/development.md)
+  without loading images or writing volumes. [Development backlog](../specification/development.md)
 
 ## 2026-11-21 — Legacy documentation cleanup
 
@@ -1731,8 +1789,8 @@ The author's decisions D1 to D5 replace the terminal design.
   existing default names.
 - Restore selects the newest backup in the requested namespace and checks
   its image tags before loading images or restoring volumes.
-  [Separate namespaces](launcher.md#run-a-separate-namespace) ·
-  [Transfers between namespaces](transfer.md#transfers-between-namespaces)
+  [Separate namespaces](../launcher.md#run-a-separate-namespace) ·
+  [Transfers between namespaces](../transfer.md#transfers-between-namespaces)
 
 ## 2026-11-21 12:29 CET — Repository and verification cleanup
 
@@ -1744,7 +1802,7 @@ The author's decisions D1 to D5 replace the terminal design.
   Backup now checks the checkout and saves images before switching profiles.
 - Updated the systemd unit to use `loaf`, refreshed the Continue model
   configuration, and removed the CI checkout step that disabled TLS
-  verification. [Host integrations](integrations.md)
+  verification. [Host integrations](../integrations.md)
 
 ## 2026-11-21 11:39 CET — Transfer and first-run fixes
 
@@ -1753,7 +1811,7 @@ The author's decisions D1 to D5 replace the terminal design.
   transfer lock.
 - Clarified how to invoke `loaf` after an editable install, including direct
   calls to the virtualenv executable and shell activation.
-  [Backup and transfer](transfer.md) · [Launcher installation](installation.md#source-checkout)
+  [Backup and transfer](../transfer.md) · [Launcher installation](../installation.md#source-checkout)
 
 ## 2026-11-21 11:28 CET — Documentation consolidation
 
@@ -1762,14 +1820,14 @@ The author's decisions D1 to D5 replace the terminal design.
   `verification.md` and moved dated results into `verification-record.md`.
 - Added the root `AGENTS.md` documentation map. Updated Debian instructions
   for users with Docker group access and documented that Git-ignored NVIDIA
-  packages travel separately. [Architecture](instructions/architecture.md) ·
-  [Verification guide](verification.md) · [Repository guide](../AGENTS.md)
+  packages travel separately. [Architecture](../specification/architecture.md) ·
+  [Verification guide](../specification/testing.md) · [Repository guide](../../AGENTS.md)
 
 ## 2026-11-21 10:49 CET — NVIDIA packages removed from Git
 
 - Commit `33a85c2` removed the offline NVIDIA Toolkit packages from tracking
   and added `nvidia-offline/` to the ignore rules.
-  [Disconnected Debian installation](installation.md#disconnected-debian-installation)
+  [Disconnected Debian installation](../installation.md#disconnected-debian-installation)
 
 ## 2026-11-21 10:47 CET — v0.4 command and transfer workflows
 

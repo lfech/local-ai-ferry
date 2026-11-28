@@ -2,8 +2,8 @@
 
 [Project overview](../README.md)
 
-`loaf integration NAME` prints what connects a deployment to its host and to
-desktop tools: a systemd unit, Continue YAML or the Tether installation steps.
+`loaf integration NAME` prints a systemd unit, Continue YAML, Tether
+installation steps or a reverse proxy configuration for Open WebUI.
 
 [integration commands](cli-help.md#integration)
 
@@ -32,6 +32,35 @@ sudo systemctl enable --now local-ai-ferry.service
 
 [Docker access](debian.md#docker-access) ·
 [systemd service options](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html)
+
+## Reverse proxy for Open WebUI
+
+Generate a site for the proxy running on the same host as the deployment.
+The template fills in the WebUI bind address and port from the selected
+configuration. A wildcard address uses the corresponding loopback address,
+so WebUI can stay bound to loopback when the proxy accepts remote connections.
+
+```bash
+loaf integration nginx > loaf-nginx.conf
+loaf integration apache2 > loaf-apache2.conf
+```
+
+Choose one template. Replace `webui.example.invalid` with the hostname users
+will visit, and replace both TLS paths with the certificate chain and private
+key for that hostname. Keep WebUI sign-in enabled when serving other users.
+Both configurations forward WebSocket upgrades and allow long-running
+responses. The nginx template sets a 100 MiB upload limit.
+
+- For nginx on Debian, install the edited file under `/etc/nginx/conf.d/`.
+  Run `sudo nginx -t` before reloading nginx.
+- For Apache 2.4.47 or newer on Debian, install the edited file under
+  `/etc/apache2/sites-available/`. Enable `ssl`, `headers`, `proxy` and
+  `proxy_http` with `a2enmod`, and enable the site with `a2ensite`. Run
+  `sudo apache2ctl configtest` before reloading Apache.
+
+[WebUI bind settings](configuration.md#webui-settings) ·
+[nginx WebSocket proxying](https://nginx.org/en/docs/http/websocket.html) ·
+[Apache WebSocket upgrades](https://httpd.apache.org/docs/2.4/mod/mod_proxy.html#upgrade)
 
 ## Continue for VS Code
 

@@ -26,7 +26,7 @@ DOCKER_CASES = {"ComposeContractTests", "BuiltImageTests", "ShellHelperTests", "
 TERMINAL_CASES = {"TerminalServerDockerTests", "ProvisionerTests", "RunnerTests"}
 BADGE_LINK = re.compile(
     r"(?m)^\[!\[[^\]\n]*\]\(docs/badges/([a-z-]+)\.svg\)\]"
-    r"\(docs/verification-record\.md(?:#[^)\n]+)?\)"
+    r"\(docs/records/verification\.md(?:#[^)\n]+)?\)"
 )
 
 
@@ -112,7 +112,8 @@ def update_badges(project: Path, result: BadgeResult) -> None:
         now = datetime.now().astimezone()
         directory = project / "docs/badges"
         directory.mkdir(parents=True, exist_ok=True)
-        record_path = directory.parent / "verification-record.md"
+        record_path = directory.parent / "records/verification.md"
+        record_path.parent.mkdir(exist_ok=True)
         record = record_path.read_text(encoding="utf-8") if record_path.exists() else "# Verification record\n"
         title = f"{now:%Y-%m-%d %H:%M:%S %z} — Test badge run"
         for number in count(1):
@@ -140,7 +141,7 @@ def update_badges(project: Path, result: BadgeResult) -> None:
             contents[directory / f"{group}.svg"] = badge_svg(label, timestamp, text, left, right, passed=passed == total)
             entry.append(f"| {label} | {passed}/{total} |")
             alt = f"{label} · {timestamp} — {text}"
-            links[group] = f"[![{alt}](docs/badges/{group}.svg)](docs/verification-record.md#{anchor})"
+            links[group] = f"[![{alt}](docs/badges/{group}.svg)](docs/records/verification.md#{anchor})"
 
         first_entry = re.search(r"(?m)^## ", record)
         at = first_entry.start() if first_entry else len(record)

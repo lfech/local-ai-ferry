@@ -1,5 +1,5 @@
 # tests/__init__.py - Package marker for standard-library unittest discovery.
-# Test groups and opt-in environment flags are documented in docs/verification.md.
+# Test groups and opt-in environment flags are documented in docs/specification/testing.md.
 """Unit and explicitly enabled Docker integration tests."""
 
 import os

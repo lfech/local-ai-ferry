@@ -1,0 +1,12 @@
+x-mcpo-webui: &mcpo-webui
+  environment:
+    LOAF_MCPO_GENERATION: "${LOAF_MCPO_GENERATION:-}"
+  networks: [mcpo-control]
+  volumes:
+    - mcpo:/run/loaf-mcpo:ro
+
+services:
+  open-webui:
+    <<: *mcpo-webui
+  open-webui-online:
+    <<: *mcpo-webui

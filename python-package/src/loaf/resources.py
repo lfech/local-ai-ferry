@@ -99,7 +99,7 @@ def containers(namespace: str) -> list[Resource]:
 
 
 def images(namespace: str) -> list[Resource]:
-    expected = transfer.image_names(namespace, include_terminal=True)
+    expected = transfer.image_names(namespace, include_terminal=True, include_mcpo=True)
     listed = {}
     for line in docker_output(["image", "ls", "--format", "{{json .}}"]).splitlines():
         record = json.loads(line)
@@ -112,6 +112,7 @@ def images(namespace: str) -> list[Resource]:
 def volumes(namespace: str) -> list[Resource]:
     expected = {name: VOLUME_CONTENT[kind] for name, kind in transfer.volume_names(namespace).items()}
     expected[transfer.terminal_volume(namespace)] = TERMINAL_VOLUME_CONTENT
+    expected[f"{namespace}-mcpo"] = "MCPO tools and state"
     listed = {}
     for line in docker_output(["volume", "ls", "--format", "{{json .}}"]).splitlines():
         record = json.loads(line)
@@ -167,8 +168,10 @@ def plan(namespace: str, kinds: Sequence[str]) -> list[str]:
     steps = {
         "containers": f"Stop the running services of deployment {namespace}, then remove all of its containers",
         "networks": "Remove its Compose networks and terminal workspace networks",
-        "volumes": "Remove the volumes " + ", ".join([*transfer.volume_names(namespace), transfer.terminal_volume(namespace)]),
-        "images": "Remove the images " + ", ".join(transfer.image_names(namespace, include_terminal=True)),
+        "volumes": "Remove the volumes " + ", ".join(
+            [*transfer.volume_names(namespace), transfer.terminal_volume(namespace), f"{namespace}-mcpo"]),
+        "images": "Remove the images " + ", ".join(
+            transfer.image_names(namespace, include_terminal=True, include_mcpo=True)),
     }
     check = [] if "containers" in kinds else [f"Require that deployment {namespace} has no containers"]
     return check + [steps[kind] for kind in REMOVAL_ORDER if kind in kinds]

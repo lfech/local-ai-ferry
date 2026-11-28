@@ -17,7 +17,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Build and check release assets
-        run: bash scripts/build-release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/loaf-release-$GITHUB_RUN_ID"
+        run: bash scripts/build-release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/loaf-release-$GITHUB_RUN_ID" --full-licenses
       - name: Rehearse an offline handoff with the release executable
         run: |
           python3 python-package/tests/release_handoff.py "$RUNNER_TEMP/loaf-release-$GITHUB_RUN_ID/loaf" \

@@ -31,11 +31,12 @@ class CompletionScriptTests(unittest.TestCase):
     def tearDownClass(cls):
         cls.folder.cleanup()
 
-    def complete(self, *words):
+    def complete(self, *words, line=""):
         """Complete the last word as Bash would; '=' is a word of its own, as Bash splits it."""
-        program = (f'source "$1"; compopt() {{ :; }}; COMP_WORDS=(loaf "${{@:2}}"); COMP_CWORD={len(words)}; '
+        program = (f'source "$1"; compopt() {{ :; }}; COMP_WORDS=(loaf "${{@:3}}"); COMP_CWORD={len(words)}; '
+                   'COMP_LINE=$2; COMP_POINT=${#COMP_LINE}; '
                    '_loaf; printf "%s\\n" "${COMPREPLY[@]}"')
-        result = subprocess.run([BASH, "--norc", "-c", program, "bash", str(self.script), *words],
+        result = subprocess.run([BASH, "--norc", "-c", program, "bash", str(self.script), line, *words],
                                 capture_output=True, text=True, cwd=self.root, check=True)
         self.assertEqual(result.stderr, "")
         return [line for line in result.stdout.splitlines() if line]
@@ -52,6 +53,7 @@ class CompletionScriptTests(unittest.TestCase):
             (("docker", ""), ["ps", "rm"]),
             (("docker", "rm", ""), ["all", "containers", "images", "volumes", "networks"]),
             (("integration", "sys"), ["systemd"]),
+            (("integration", ""), list(cli.INTEGRATION_HELP)),
             (("completion", ""), ["install", "remove", "print"]),
             (("docs", "rea"), ["readme"]),
             (("package", ""), ["binary", "debian"]),
@@ -77,12 +79,35 @@ class CompletionScriptTests(unittest.TestCase):
         self.assertEqual(self.complete("--project-dir", "/tmp", "restore", "mo"), ["models"])
         self.assertEqual(self.complete("backup", "--namespace", "=", "v1", "vol"), ["volumes"])
         self.assertEqual(self.complete("frobnicate", "--h"), ["--help"])
+        self.assertEqual(self.complete("backup", "--no-e"), ["--no-export"])
+        self.assertEqual(self.complete("restore", "--no-i"), ["--no-import"])
+        self.assertEqual(self.complete("package", "--full"), ["--full-licenses"])
+        self.assertEqual(self.complete("integration", "nginx", "--c"), ["--config-dir"])
+        self.assertIn("-a", self.complete("run", "offline", "-"))
+        self.assertNotIn("--project-dir", self.complete("completion", "install", "--"))
+
+    def test_completion_respects_consumed_positionals(self):
+        for words, option in ((("run", "offline", ""), "--cpu"), (("docs", "readme", ""), "--help")):
+            with self.subTest(words=words):
+                candidates = self.complete(*words)
+                self.assertIn(option, candidates)
+                self.assertNotIn(words[1], candidates)
+        self.assertEqual(self.complete("package", "debian", ""), ["binary"])
+        self.assertNotIn("tests", self.complete("setup", "config", ""))
+        self.assertNotIn("config", self.complete("setup", "tests", ""))
+
+    def test_empty_namespace_leaves_the_next_word_available(self):
+        self.assertIn("volumes", self.complete("--namespace", "=", "backup", "", line="loaf --namespace= backup "))
+        self.assertEqual(self.complete("backup", "--namespace", "=", "v", line="loaf backup --namespace= v"), ["volumes"])
+        self.assertEqual(self.complete("backup", "--namespace", "=", "v", line="loaf backup --namespace=v"), [])
 
     def test_option_values_complete_directories_files_or_nothing(self):
         self.assertEqual(self.complete("--project-dir", "pro"), ["project"])
         self.assertEqual(self.complete("--project-dir", "mod"), [])
         self.assertEqual(self.complete("download", "--models-file", "mod"), ["models.ini"])
         self.assertEqual(self.complete("download", "--models-file", "=", "mod"), ["models.ini"])
+        self.assertEqual(self.complete("download", "--models-file=mod"), ["--models-file=models.ini"])
+        self.assertIn("models.ini", self.complete("download", "--models-file", "="))
         self.assertEqual(self.complete("run", "--namespace", ""), [])
 
     @unittest.skipUnless(completion.BASH_COMPLETION.is_file(), "bash-completion is not installed.")

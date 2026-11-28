@@ -1,36 +1,72 @@
 # Verification record
-
-[Project overview](../README.md) · [Verification guide](verification.md)
+ 
+[Project overview](../../README.md) · [Verification guide](../specification/testing.md)
 
 Older entries use the current command and project names in examples.
 
-## 2026-11-28 18:46:25 +0100 — Test badge run
+## 2026-11-28 23:30:18 +0100 — Verify MCPO and relocated documentation
 
-`loaf test --badges` passed on Linux with Python 3.13.2.
-Unittest reported 354 cases and 0 skips.
-Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`.
+- The Docker-free baseline passed 315 of 368 discovered tests with 53
+  skips. All 14 Compose contract cases and six documentation checks passed.
+  The final documentation check followed the author's latest paths under
+  `docs/specification`, `docs/issues` and `docs/records`.
+- The opt-in MCPO suite passed all nine cases in Debian under WSL2 with
+  Docker Compose 2.26.1. It prepared the pinned Memory and Sequential
+  Thinking npm servers, started MCPO on its private network, rejected an
+  unauthenticated schema request, and verified the saved admin-only tool
+  connection in Open WebUI. It then archived the images and MCPO volume,
+  removed the test volume, restored it, and read the original design
+  graph through the restored server without a reachable npm registry.
+  The earlier runs exposed a duplicate npm configuration argument and a
+  missing WebUI build-context entry. The final run passed after both fixes.
+- Both public serving dry runs used a temporary project's custom
+  `special-tools.json` and planned MCPO before WebUI. The offline preview
+  offered no downloads. A standalone build using cached dependencies
+  opened `loaf docs testing`, its `verification` alias and `loaf docs mcpo`.
+- Independent audit reproduced omission of a custom JSON definition,
+  acceptance of an empty MCPO volume and expansion of a Unicode definition
+  past the archive limit. The implemented checks now validate the prepared
+  definition, image identity and platform, key, state directory and entry
+  points. The suite checks custom and excluded backups and malformed
+  payloads.
+- GPU and model inference, a separate LAN npm mirror, and browser-driven
+  model tool calls were outside the verification scope.
+  [MCPO tests](../specification/testing.md#mcpo-checks)
 
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 289/289 |
-| Docker | 36/36 |
-| Open Terminal | 22/22 |
-| GPU inference | 6/6 |
-| Model catalog | 1/1 |
+## 2026-11-28 22:17:18 +0100 — Verify CLI, license builds and WebUI defaults
 
-## 2026-11-28 18:37:46 +0100 — Test badge run
-
-`loaf test --badges` failed on Linux with Python 3.13.2.
-Unittest reported 354 cases and 0 skips.
-Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 289/289 |
-| Docker | 36/36 |
-| Open Terminal | 21/22 |
-| GPU inference | 6/6 |
-| Model catalog | 1/1 |
+- Debian 13.8, Python 3.13.5, Bash 5.2.37 and Docker Compose 2.26.1.
+  The Docker-free `loaf test` run passed 307 of 359 discovered cases
+  with 52 skips. The skipped groups use Docker, model inference or the
+  network. The restricted run stalled in an Open Terminal HTTP fixture.
+  The run with local sockets first found the duplicate packaged notice
+  had stale wording. After syncing both notices and refreshing the
+  editable install from the wheel cache, the baseline passed. All six
+  documentation tests and `git diff --check` passed separately.
+- All 14 Compose contract cases passed, including typed WebUI settings
+  in both profiles. The Docker archive round trip preserved the WebUI
+  database fixture byte for byte. A disposable, network-isolated
+  Open WebUI v0.13.4 reached health with image generation on and off.
+  Both fresh databases had the 12 expected settings, the saved-function
+  table and an empty image connection list. WebUI served the local Pyodide
+  lock file. The first smoke-test assertion assumed SQLite returned
+  numbers as text. The rerun accepted native numeric values.
+- Both standalone license formats built from the cached runtime and
+  wheels. The 8,411-byte index and 251,807-byte full license each matched
+  their executable's `--license` output byte for byte. The Debian package
+  built with `--full-licenses`, and its extracted standalone printed the
+  full notice.
+- An independent review passed 117 targeted tests, nine interactive Bash
+  probes and 12 reverse proxy render checks across IPv4, IPv6 and wildcard
+  bindings. It also resolved 58 local file and wheel member references in
+  the license index. The review found a split-equals completion bug and
+  Open WebUI's implicit OpenAI image connection. The final check covered
+  both fixes.
+- Live nginx and Apache service checks were skipped because their binaries
+  were unavailable. Browser-side Pyodide execution, media generation,
+  model inference and the tagged release workflows were outside this run.
+  The Ministral deferral uses the earlier prompt results and a literature
+  review. [Development record](development.md#deferred-ministral-3b-tool-calls)
 
 ## 2026-11-28 18:18:19 +0100 — Reconcile the audit backlog
 
@@ -125,7 +161,7 @@ Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_
   APT entries suppressed the generated binary source. Verbose build preview
   printed a dummy mirror credential, and a non-UTF-8 source produced a
   traceback. The unavailable-socket probe confirmed the difference in CLI
-  diagnostics. [Open problems and resolutions](instructions/problems.md)
+  diagnostics. [Open problems and resolutions](../issues/problems.md)
 - Documentation tests passed **6 tests**. Release scripts passed `bash -n`
   and `git diff HEAD --check` passed. This audit skipped a new large-model
   tool-call comparison, a separate CPU run of the full model-workflow
@@ -291,19 +327,6 @@ Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_
   badge from the checkout, and a whole chat with a live model through Open
   WebUI and the terminal server.
 
-## 2026-11-28 15:06:45 +0100 — Test badge run
-
-`loaf test --badges` failed on Linux with Python 3.13.5.
-Unittest reported 336 cases and 0 skips.
-Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 280/280 |
-| Docker | 36/36 |
-| Open Terminal | 19/19 |
-| Model catalog | 1/1 |
-
 ## 2026-11-28 14:54:54 +0100 — Fixes for the audit of commit efc1df5 and the core tasks
 
 - Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1-4,
@@ -452,32 +475,6 @@ Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_
   the Debian package checks outside the suite, setup steps that use APT and a
   Docker daemon restart for the new restart policy, which the Compose
   contract test checks in the resolved configuration.
-
-## 2026-11-28 11:33:05 +0100 — Test badge run
-
-`loaf test --badges` passed on Linux with Python 3.13.5.
-Unittest reported 338 cases and 11 skips.
-Enabled test options were `RUN_DOCKER_TESTS=1`.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 276/276 |
-| Docker | 36/36 |
-| Open Terminal | 15/15 |
-
-## 2026-11-28 11:22:28 +0100 — Test badge run
-
-`loaf test --badges` failed on Linux with Python 3.13.5.
-Unittest reported 338 cases and 0 skips.
-Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 276/276 |
-| Docker | 35/36 |
-| Open Terminal | 19/19 |
-| GPU inference | 6/6 |
-| Model catalog | 1/1 |
 
 ## 2026-11-28 10:10:02 +0100 — Independent audit of commit c223ab7
 
@@ -802,7 +799,7 @@ Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_
 - Before the changes, the Docker-free suite passed 280 tests with 58 skips.
   After them, it passed **291 tests with 59 skips**. The skips were the
   opt-in Docker, GPU, Open Terminal Docker and catalog cases.
-  [Test commands](verification.md#verification-coverage)
+  [Test commands](../specification/testing.md#verification-coverage)
 - With `RUN_DOCKER_TESTS=1`, `ComposeContractTests` and
   `DockerTests.test_docker_rm_removes_exactly_the_deployments_resources`
   passed **13 tests**. The case needed `loaf/ollama-online:latest`, which was
@@ -943,30 +940,7 @@ Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_
   mocked launcher test covers the script call. The Debian container install
   test (`test_debian`, Docker opt-in) did not run.
 
-## 2026-11-26 20:22:57 +0100 — Test badge run
 
-`loaf test --badges` passed on Linux with Python 3.13.5.
-Unittest reported 268 cases and 0 skips.
-Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 212/212 |
-| Docker | 33/33 |
-| Open Terminal | 16/16 |
-| GPU inference | 6/6 |
-| Model catalog | 1/1 |
-
-## 2026-11-26 19:43:28 +0100 — Test badge run
-
-`loaf test --badges` passed on Linux with Python 3.13.5.
-Unittest reported 268 cases and 46 skips.
-All opt-in test options were disabled.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 210/210 |
-| Open Terminal | 12/12 |
 
 ## 2026-11-26 20:35:45 +0100 — Full suite with every opt-in and a code review
 
@@ -1187,32 +1161,9 @@ All opt-in test options were disabled.
   link. It built the downloader, serving and WebUI images through the
   single Ollama context in 10 seconds, based on existing local images. Both
   Ollama images contained their executable script. The temporary images
-  were removed. [Ollama build selection](configuration.md#select-an-ollama-build-recipe)
+  were removed. [Ollama build selection](../configuration.md#select-an-ollama-build-recipe)
 
-## 2026-11-25 23:28:20 +0100 — Test badge run
 
-`loaf test --badges` passed on Linux with Python 3.13.2.
-Unittest reported 255 cases and 39 skips.
-Enabled test options were `RUN_TERMINAL_SERVER_TESTS=1`.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 204/204 |
-| Open Terminal | 12/12 |
-
-## 2026-11-25 23:20:36 +0100 — Test badge run
-
-`loaf test --badges` passed on Linux with Python 3.13.2.
-Unittest reported 255 cases and 7 skips.
-Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 204/204 |
-| Docker | 32/32 |
-| Open Terminal | 5/5 |
-| GPU inference | 6/6 |
-| Model catalog | 1/1 |
 
 ## 2026-11-25 22:17:33 +0100 — Bundled Ollama build recipes
 
@@ -1234,8 +1185,8 @@ Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_
   focused configuration, Compose and documentation checks passed. The
   documentation checks used a temporary editable virtualenv because the
   checkout interpreter was inaccessible.
-  [Ollama build selection](configuration.md#select-an-ollama-build-recipe) ·
-  [Release acceptance](verification.md#check-a-release-candidate)
+  [Ollama build selection](../configuration.md#select-an-ollama-build-recipe) ·
+  [Release acceptance](../specification/testing.md#check-a-release-candidate)
 
 ## 2026-11-25 22:01:29 +0100 — Backup compression
 
@@ -1253,7 +1204,7 @@ Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_
   documentation checks passed in a temporary editable virtualenv because
   the checkout interpreter was inaccessible. The built-in, packaged and
   working configuration defaults all resolved to level 4.
-  [Transfer guide](transfer.md#archive-contents)
+  [Transfer guide](../transfer.md#archive-contents)
 
 ## 2026-11-25 21:55:33 +0100 — Compact inference and release handoff
 
@@ -1284,7 +1235,7 @@ Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_
   preflight and confirmed that Ollama rejected its modified GGUF header.
   The first rehearsal exposed a test assertion that compared WebUI-added
   authorship fields. The reruns compared message roles, content and model
-  selection. [Release acceptance](verification.md#check-a-release-candidate)
+  selection. [Release acceptance](../specification/testing.md#check-a-release-candidate)
 
 ## 2026-11-25 20:58:41 +0100 — Documentation and architecture audit
 
@@ -1300,7 +1251,7 @@ Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_
 - The launcher dry runs confirmed that CPU serving and Modelfile replay
   apply the CPU Compose override, that replay targets Ollama alone, and
   that an images-and-project backup has no service stop step.
-  [Verification guide](verification.md)
+  [Verification guide](../specification/testing.md)
 
 ## 2026-11-25 16:55:23 +0100 — Chat-scoped APT packages
 
@@ -1371,7 +1322,7 @@ Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_
   launcher verified the retained archive. The standalone build used the
   upstream setuptools wheel after Debian's wheel failed in bundled Python.
   The wheel smoke check and all five documentation checks also passed.
-  [Verification commands](verification.md)
+  [Verification commands](../specification/testing.md)
 
 ## 2026-11-25 14:44:36 +0100 — Terminal key setup and in-place backup recovery
 
@@ -1383,18 +1334,7 @@ Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_
   cases, six Open Terminal API cases with missing dependencies, and one
   local model-transfer case requiring rsync.
 - All five standalone documentation checks passed using the offline editable
-  installation. [Verification commands](verification.md)
-
-## 2026-11-24 00:49:12 +0100 — Test badge run
-
-`loaf test --badges` passed on Linux with Python 3.13.2.
-Unittest reported 231 cases and 37 skips.
-Enabled test options were `RUN_TERMINAL_SERVER_TESTS=1`.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 184/184 |
-| Open Terminal | 10/10 |
+  installation. [Verification commands](../specification/testing.md)
 
 ## 2026-11-24 00:43 CET — Open Terminal workspace labels
 
@@ -1407,21 +1347,7 @@ Enabled test options were `RUN_TERMINAL_SERVER_TESTS=1`.
   cold restart, and the test projects' workspace resources were removed.
 - The baseline passed 190 cases with 41 skips on Python 3.13.5. The six local
   Open Terminal API checks ran. The skips were Docker, GPU, Open Terminal
-  Docker, and catalog cases that require opt-in. [Test commands](verification.md#terminal-server-checks)
-
-## 2026-11-24 00:30:09 +0100 — Test badge run
-
-`loaf test --badges` failed on Linux with Python 3.13.2.
-Unittest reported 231 cases and 6 skips.
-Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 184/184 |
-| Docker | 30/30 |
-| Open Terminal | 2/4 |
-| GPU inference | 6/6 |
-| Model catalog | 1/1 |
+  Docker, and catalog cases that require opt-in. [Test commands](../specification/testing.md#terminal-server-checks)
 
 ## 2026-11-24 00:06 CET — Local network access guide
 
@@ -1445,7 +1371,7 @@ Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_
 ## 2026-11-23 22:33 CET — GitHub quick release guide
 
 - All five documentation checks passed. The tests checked the Markdown links
-  and Bash syntax for the new [Quick release](releases.md#quick-release) section.
+  and Bash syntax for the new [Quick release](../releases.md#quick-release) section.
 
 ## 2026-11-23 22:20 CET — Publication audit and ignore rules
 
@@ -1495,26 +1421,6 @@ Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_
   Docker, GPU, Open Terminal Docker and model catalog opt-ins were disabled.
   All five documentation tests passed separately.
 
-## 2026-11-23 17:33:11 +0100 — Test badge run
-
-`loaf test --badges` passed on Linux with Python 3.13.5.
-Unittest reported 225 cases and 48 skips.
-All opt-in test options were disabled.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 177/177 |
-
-## 2026-11-23 17:30:32 +0100 — Test badge run
-
-`loaf test --badges` passed on Linux with Python 3.13.5.
-Unittest reported 225 cases and 48 skips.
-All opt-in test options were disabled.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 177/177 |
-
 ## 2026-11-23 17:29 CET — Repeated badge refresh checks
 
 - Before the change, `loaf test --badges` updated the README and verification
@@ -1526,36 +1432,6 @@ All opt-in test options were disabled.
   rebuilt standalone launcher generated a timestamped badge in a disposable
   project.
 
-## 2026-11-23 17:28:43 +0100 — Test badge run
-
-`loaf test --badges` passed on Linux with Python 3.13.5.
-Unittest reported 225 cases and 48 skips.
-All opt-in test options were disabled.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 177/177 |
-
-## 2026-11-23 17:28:32 +0100 — Test badge run
-
-`loaf test --badges` passed on Linux with Python 3.13.5.
-Unittest reported 225 cases and 48 skips.
-All opt-in test options were disabled.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 177/177 |
-
-## 2026-11-23 17:26:30 +0100 — Test badge run
-
-`loaf test --badges` passed on Linux with Python 3.13.5.
-Unittest reported 224 cases and 48 skips.
-All opt-in test options were disabled.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 176/176 |
-
 ## 2026-11-23 17:24 CET — Publication review checks
 
 - The Docker-free suite passed 176 cases with 48 skips on Debian 13 WSL2
@@ -1566,26 +1442,6 @@ All opt-in test options were disabled.
 - A tracked-file scan found no private-key headers, common token patterns or
   URLs with embedded credentials. Git ignores the deployment bearer key,
   working backups and build artifacts.
-
-## 2026-11-23 17:20:21 +0100 — Test badge run
-
-`loaf test --badges` passed on Linux with Python 3.13.5.
-Unittest reported 224 cases and 48 skips.
-All opt-in test options were disabled.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 176/176 |
-
-## 2026-11-23 17:17:38 +0100 — Test badge run
-
-`loaf test --badges` passed on Linux with Python 3.13.5.
-Unittest reported 224 cases and 48 skips.
-All opt-in test options were disabled.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 176/176 |
 
 ## 2026-11-23 17:16 CET — Terminal image backup checks
 
@@ -1614,16 +1470,6 @@ All opt-in test options were disabled.
   by the editable and standalone restore previews. The suite verified and
   restored a legacy bundle with simulated Docker calls.
 
-## 2026-11-23 15:47:15 +0100 — Test badge run
-
-`loaf test --badges` passed on Linux with Python 3.13.5.
-Unittest reported 218 cases and 48 skips.
-All opt-in test options were disabled.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 170/170 |
-
 ## 2026-11-23 15:45 CET — Command and flag help checks
 
 - All eight focused help and integration checks and all five documentation
@@ -1647,16 +1493,6 @@ All opt-in test options were disabled.
   `open_terminal` and `rsync` checks lacked their dependencies. The initial
   invocation set a legacy bridge override that interfered with one config
   test. The rerun cleared that override and passed.
-
-## 2026-11-23 15:24:02 +0100 — Test badge run
-
-`loaf test --badges` passed on Linux with Python 3.13.5.
-Unittest reported 207 cases and 48 skips.
-All opt-in test options were disabled.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 159/159 |
 
 ## 2026-11-23 15:21 CET — Cleanup and safety checks
 
@@ -1774,26 +1610,6 @@ All opt-in test options were disabled.
 - The initial checkout run exposed editable metadata lookup errors.
   Preserving the test discovery import path resolved them on rerun.
 
-## 2026-11-23 10:48:18 +0100 — Test badge run
-
-`loaf test --badges` passed on Linux with Python 3.13.5.
-Unittest reported 189 cases and 47 skips.
-All opt-in test options were disabled.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 142/142 |
-
-## 2026-11-23 10:47:27 +0100 — Test badge run
-
-`loaf test --badges` failed on Linux with Python 3.13.5.
-Unittest reported 189 cases and 47 skips.
-All opt-in test options were disabled.
-
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 140/142 |
-
 ## 2026-11-23 10:37 CET — Dated README badges
 
 - All five documentation checks passed. The five SVG dates matched their
@@ -1802,23 +1618,6 @@ All opt-in test options were disabled.
   available, `loaf test -v` passed 139 of 186 discovered cases with 47
   advanced or optional dependency skips. The README and badge files had
   identical contents before and after the run.
-
-## 2026-11-23 10:31 CET — README test badge runs
-
-The development PC ran Debian 13 in WSL2. Host tests used Python 3.13.5.
-The Docker checks used cached images, Docker Engine 26.1.5 and Compose
-2.26.1-4.
-
-| Group | Passed / total | Run details |
-| --- | ---: | --- |
-| CLI baseline | 139/139 | `loaf test` discovered 186 cases with all four `RUN_*_TESTS` flags set to `0`. It skipped 47 advanced cases, including six Open Terminal API cases whose optional packages were absent from the virtualenv. The local rsync case used Debian's rsync 3.5.0 unpacked under `/tmp`. |
-| Docker | 30/30 | All four opt-in Docker test classes passed. |
-| Open Terminal | 10/10 | Four disposable Docker integration cases passed in the same run as the Docker group. Five provisioner tests and one runner timeout test passed separately in the cached terminal image with networking disabled. |
-| GPU inference | 6/6 | Results from the November 22 RTX 4070 Ti SUPER run. [GPU verification](#2026-11-22-1233-cet--independent-docker-checks-and-quieter-test-output) |
-| Model catalog | 1/1 | The live Hugging Face check passed for all five distinct model references. |
-
-All five documentation checks passed. The README's badge images and their
-links were checked against the recorded counts.
 
 ## 2026-11-23 10:12 CET — CPU serving
 
@@ -2088,7 +1887,7 @@ links were checked against the recorded counts.
 - All **5 documentation checks** passed using an alternate virtualenv
   because the checkout interpreter could not execute. An offline wheel
   build included the default APT source placeholder.
-  [Terminal server checks](verification.md#terminal-server-checks)
+  [Terminal server checks](../specification/testing.md#terminal-server-checks)
 
 ## 2026-11-22 00:58 CET — Terminal server rename and extended checks
 
@@ -2110,7 +1909,7 @@ links were checked against the recorded counts.
   and Compose service.
 - Disconnection was exercised by removing the fixture's network attachment.
   Physical disconnection, native Debian and Docker Engine 28+ were outside
-  this run. [Terminal server checks](verification.md#terminal-server-checks)
+  this run. [Terminal server checks](../specification/testing.md#terminal-server-checks)
 
 ## 2026-11-22 00:42 CET — Default workspace Home
 
@@ -2121,7 +1920,7 @@ links were checked against the recorded counts.
   after restart. Two chats under one account started in Home, saw the
   same files, and could select working folders independently.
 - The live runner reported `/home/user` and the **Home** breadcrumb for a
-  fresh session. [Tool server setup](terminal-server.md#use-the-terminal-from-a-model)
+  fresh session. [Tool server setup](../terminal-server.md#use-the-terminal-from-a-model)
 
 ## 2026-11-22 00:09 CET — Ministral with Open Terminal
 
@@ -2134,7 +1933,7 @@ links were checked against the recorded counts.
   first run. The documented prompt supplied one command and verified
   source creation, compilation, and execution. All **5 documentation
   checks passed**.
-  [Tested prompt](terminal-server.md#use-the-terminal-from-a-model)
+  [Tested prompt](../terminal-server.md#use-the-terminal-from-a-model)
 
 ## 2026-11-21 23:59 CET — Ollama v2 model archives
 
@@ -2149,7 +1948,7 @@ links were checked against the recorded counts.
 - The separate suite with ordinary Docker checks passed **137 tests with
   3 skips**. The GPU test ran separately. The model catalog and tool-server
   acceptance checks remained opted out for this run. All **5 documentation
-  checks passed**. [Model transfers](transfer.md#transfer-models-between-existing-deployments)
+  checks passed**. [Model transfers](../transfer.md#transfer-models-between-existing-deployments)
 
 ## 2026-11-21 23:48 CET — Modelfile checks during backup
 
@@ -2163,7 +1962,7 @@ links were checked against the recorded counts.
 - A disposable Ollama 0.40.17 container with networking disabled and a
   read-only model volume accepted a matching generated Modelfile and
   reported the recipe whose temperature differed from the registered model.
-  [Modelfile checks](transfer.md#check-saved-modelfiles-during-backup)
+  [Modelfile checks](../transfer.md#check-saved-modelfiles-during-backup)
 
 ## 2026-11-21 23:15 CET — Production tool server on Docker Engine 26+
 
@@ -2178,7 +1977,7 @@ links were checked against the recorded counts.
 - The suite passed **135 tests with 2 skips**. The GPU and catalog tests
   remained opted out. All **5 documentation checks passed**. Native Debian
   and the Engine 28+ integration path remain to be verified.
-  [Tool server acceptance checks](terminal-server.md#acceptance-checks)
+  [Tool server acceptance checks](../terminal-server.md#acceptance-checks)
 
 ## 2026-11-21 23:02 CET — Tool-server tests on older Docker Engines
 
@@ -2194,7 +1993,7 @@ links were checked against the recorded counts.
 - With the legacy option off, the acceptance test skipped on Engine 26
   and reported the INI setting. The Engine 28+ isolated-bridge integration
   and a native Debian run remain outstanding.
-  [Tool server acceptance checks](terminal-server.md#acceptance-checks)
+  [Tool server acceptance checks](../terminal-server.md#acceptance-checks)
 
 ## 2026-11-21 22:53 CET — Open WebUI tool workflows
 
@@ -2213,7 +2012,7 @@ links were checked against the recorded counts.
 - The full Docker workspace test skipped on Docker Engine 26.1.5.
   Engine 28+ is needed for per-user isolated bridge provisioning. The full
   acceptance run remains outstanding on native Debian and Debian in WSL2.
-  [Tool server acceptance checks](terminal-server.md#acceptance-checks)
+  [Tool server acceptance checks](../terminal-server.md#acceptance-checks)
 
 ## 2026-11-21 22:38 CET — Optional per-user tool server
 

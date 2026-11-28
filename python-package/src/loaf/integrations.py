@@ -17,6 +17,60 @@ TETHER_INSTRUCTIONS = """Install Open WebUI Tether
    is http://localhost:3000), and sign in. Open Terminal setup is optional.
 """
 
+REVERSE_PROXIES = {
+    "nginx": """\
+# Install under nginx's http context (for example, /etc/nginx/conf.d/loaf.conf).
+# Replace webui.example.invalid with the public hostname and both TLS paths with your PEM files.
+map $http_upgrade $loaf_webui_connection {
+    default upgrade;
+    ''      close;
+}
+
+server {
+    listen 443 ssl;
+    server_name webui.example.invalid;
+    ssl_certificate /path/to/fullchain.pem;
+    ssl_certificate_key /path/to/privkey.pem;
+    client_max_body_size 100m;
+
+    location / {
+        proxy_pass {backend};
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $loaf_webui_connection;
+        proxy_buffering off;
+        proxy_read_timeout 900s;
+    }
+}
+""",
+    "apache2": """\
+# Install as an Apache 2.4.47+ site with ssl, headers, proxy and proxy_http enabled.
+# Replace webui.example.invalid with the public hostname and both TLS paths with your PEM files.
+<VirtualHost *:443>
+    ServerName webui.example.invalid
+    SSLEngine on
+    SSLCertificateFile /path/to/fullchain.pem
+    SSLCertificateKeyFile /path/to/privkey.pem
+
+    ProxyRequests Off
+    ProxyPreserveHost On
+    RequestHeader unset X-Forwarded-For
+    RequestHeader unset X-Forwarded-Host
+    RequestHeader set X-Forwarded-Proto "https"
+    ProxyPass "/" "{backend}/" upgrade=websocket timeout=900
+    ProxyPassReverse "/" "{backend}/"
+</VirtualHost>
+""",
+}
+
+
+def reverse_proxy_config(server: str, webui_url: str) -> str:
+    return REVERSE_PROXIES[server].replace("{backend}", webui_url)
+
 
 def systemd_unit(project: Path, launcher: Sequence[str], uid: int, *, cpu: bool = False) -> str:
     directory = str(project).replace("%", "%%")

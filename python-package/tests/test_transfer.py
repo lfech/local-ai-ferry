@@ -282,7 +282,7 @@ class TransferTests(unittest.TestCase):
                              b"fixture deb")
             self.assertIn(f"{self.docker_cache.relative_to(self.project)}/Packages", names)
             self.assertNotIn(f"{setup.INSTALL_CACHE}/scratch.txt", names)
-        stop = cli.Compose(self.project).command(cli.STOP_WITH_TERMINAL)
+        stop = cli.Compose(self.project).command(cli.STOP_DEPLOYMENT)
         self.assertLess(self.docker_calls.index(stop), next(
             index for index, call in enumerate(self.docker_calls) if transfer.SNAPSHOT_MODELS in call))
         progress = self.progress.getvalue()

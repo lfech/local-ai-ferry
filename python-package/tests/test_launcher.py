@@ -458,6 +458,16 @@ class CliTests(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["cwd"], self.project)
         self.assertEqual(run.call_args.kwargs["env"]["LOAF_BUILD_PYTHON"], sys.executable)
 
+    def test_package_passes_full_license_option_to_each_builder(self):
+        self.make_source_directory()
+        with (
+            patch("loaf.cli.subprocess.run") as run,
+            patch("loaf.cli.shutil.which", return_value="/usr/bin/dpkg-deb"),
+        ):
+            run.return_value.returncode = 0
+            self.assertEqual(self.invoke("package", "binary", "debian", "--full-licenses"), 0)
+        self.assertEqual([call.args[0][-1] for call in run.call_args_list], ["--full-licenses", "--full-licenses"])
+
     def test_package_debian_builds_the_package_and_its_executable_from_the_working_files(self):
         self.make_source_directory()
         script = self.project / "scripts/build-release.sh"
@@ -766,8 +776,8 @@ class CliTests(unittest.TestCase):
             # Its own key: run refuses a missing one, and a fresh checkout such as CI's has none.
             key = Path(folder, 'terminal-server.key')
             key.write_text('k' * 32, encoding='ascii')
-            for mode, network, noted in (('offline', 'local', True), ('offline', 'internet', True), ('offline', 'host', True),
-                                         ('offline', 'isolated', False), ('online', 'internet', False)):
+            for mode, network, noted in (('offline', 'local', True), ('offline', 'host', True),
+                                         ('offline', 'isolated', False), ('online', 'local', False)):
                 Path(folder, 'config.ini').write_text(
                     f'[terminal_server]\nenabled = true\nnetwork = {network}\nsecret_file = {key}\n', encoding='utf-8')
                 with self.subTest(mode=mode, network=network), patch('loaf.cli.execute_plan'), \
@@ -799,7 +809,7 @@ class CliTests(unittest.TestCase):
         # A transferred cache/config volume is sufficient to boot an offline host.
         with patch('loaf.cli.execute_plan') as mocked, redirect_stdout(io.StringIO()):
             self.assertEqual(self.invoke('run', 'offline', '--dry-run'), 0)
-        self.assertEqual(mocked.call_args.args[1], cli.plan('offline', terminal_server=False))
+        self.assertEqual(mocked.call_args.args[1], cli.plan('offline', terminal_server=False, mcpo_server=False))
         # offline reads no model list, so it refuses the option instead of ignoring it.
         with patch('loaf.cli.execute_plan') as mocked, redirect_stderr(io.StringIO()) as errors, \
                 self.assertRaises(SystemExit):

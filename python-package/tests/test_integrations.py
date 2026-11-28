@@ -43,6 +43,23 @@ class IntegrationTests(unittest.TestCase):
         self.assertIn("sudo apt install ./tether_amd64.deb", instructions)
         self.assertIn("Connect to Open WebUI", instructions)
 
+    def test_reverse_proxies_fill_in_the_selected_backend(self):
+        for proxy, target, upgrade in (
+            ("nginx", "proxy_pass http://[::1]:3100;", "proxy_set_header Upgrade $http_upgrade;"),
+            ("apache2", 'ProxyPass "/" "http://[::1]:3100/"', "upgrade=websocket"),
+        ):
+            with self.subTest(proxy=proxy):
+                site = self.generate(proxy)
+                self.assertIn(target, site)
+                self.assertIn(upgrade, site)
+                self.assertIn("Replace webui.example.invalid", site)
+                self.assertIn("/path/to/fullchain.pem", site)
+                self.assertIn("/path/to/privkey.pem", site)
+        (self.config / "config.ini").write_text("[webui]\nbind_address = 0.0.0.0\n", encoding="utf-8")
+        self.assertIn("proxy_pass http://127.0.0.1:3000;", self.generate("nginx"))
+        self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", self.generate("nginx"))
+        self.assertIn("RequestHeader unset X-Forwarded-For", self.generate("apache2"))
+
     def test_integration_requires_a_supported_name(self):
         for arguments, message in (
             (["integration"], "integration requires a name"),

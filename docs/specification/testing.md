@@ -1,15 +1,15 @@
 # Verification guide
 
-[Project overview](../README.md)
+[Project overview](../../README.md)
 
 Run the tests in Debian or Debian in WSL2, from the project directory with the
-[editable package installed in `.venv`](installation.md#source-checkout).
+[editable package installed in `.venv`](../installation.md#source-checkout).
 The suite uses Python's standard `unittest` runner.
-See the [verification record](verification-record.md) for dated results.
+See the [verification record](../records/verification.md) for dated results.
 Run `./loaf setup tests` once to install the packages for the
 terminal server API tests.
 
-[Test packages](installation.md#test-packages)
+[Test packages](../installation.md#test-packages)
 
 ## Run the fast suite
 
@@ -24,7 +24,7 @@ checks capture command output. Failures show tracebacks and captured
 diagnostics and return a nonzero exit status.
 An empty suite exits with status 5.
 
-The command discovers [`python-package/tests/`](../python-package/tests/) in the
+The command discovers [`python-package/tests/`](../../python-package/tests) in the
 current checkout. Use `--project-dir PATH` to select another checkout. To run an
 individual group from the checkout root, use standard unittest discovery.
 On Python 3.12 or newer, add `--durations 10` to a direct unittest run to
@@ -43,8 +43,8 @@ Run documentation checks separately when editing a guide.
 
 ## Debian smoke checks
 
-Run these checks after [starting the offline stack on Debian](../README.md#quick-setup).
-Use a login with [Docker access](debian.md#docker-access). These commands
+Run these checks after [starting the offline stack on Debian](../../README.md#quick-setup).
+Use a login with [Docker access](../debian.md#docker-access). These commands
 use the default namespace and port.
 For a configured deployment, `loaf status` checks serving prerequisites and
 lists its containers. `loaf run offline` prints its browser address.
@@ -69,7 +69,7 @@ On a host without NVIDIA GPU access, run `loaf status --cpu` and
 message. Ollama's process list should report `100% CPU` while the model is
 loaded.
 
-[CPU serving](launcher.md#serve-on-cpu)
+[CPU serving](../launcher.md#serve-on-cpu)
 
 ## Docker configuration and real shell scripts
 
@@ -99,8 +99,8 @@ Select one case by name from the package directory. Use `-b` with direct
     tests.test_docker.DockerTests.test_stop_removes_container_and_preserves_its_named_volume)
 ```
 
-[Shell fixtures](../python-package/tests/script_checks.sh) ·
-[Volume fixtures](../python-package/tests/archive_checks.sh)
+[Shell fixtures](../../python-package/tests/script_checks.sh) ·
+[Volume fixtures](../../python-package/tests/archive_checks.sh)
 
 ## Full isolated GPU workflow
 
@@ -140,11 +140,26 @@ requirements apply to both modes.
 RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1 ./loaf test --cpu -v
 ```
 
-[GPU cases](../python-package/tests/test_docker_gpu.py)
+[GPU cases](../../python-package/tests/test_docker_gpu.py)
+
+## MCPO checks
+
+Run the independent MCPO workflow from the checkout. It builds the test
+image, downloads pinned npm fixtures, checks their authenticated OpenAPI
+routes, and rehearses disconnected startup and restore in disposable
+Docker resources.
+
+```bash
+RUN_MCPO_TESTS=1 .venv/bin/python -m unittest discover -s python-package/tests -t python-package -p 'test_mcpo.py' -bv
+```
+
+Set `[tests] run_mcpo_tests = true` to include the same workflow in
+`loaf test`. The definition, planner and database tests also run in the
+baseline. [MCPO setup](../mcpo.md)
 
 ## Terminal server checks
 
-The optional [terminal server Docker checks](terminal-server.md#acceptance-checks) use
+The optional [terminal server Docker checks](../terminal-server.md#acceptance-checks) use
 `RUN_TERMINAL_SERVER_TESTS=1`, Docker Engine 26+, and locally built
 `loaf/open-webui:latest` and `loaf/open-terminal:latest` images from the current
 checkout. Rebuild the terminal image after changes to the provisioner. The
@@ -180,9 +195,10 @@ after chat deletion.
 The restart case changes both APT settings in `config.ini` while serving
 offline on CPU. It runs `loaf restart`, opens a fresh chat and checks its
 read-only mounts and ability to update package lists from the new repository
-in `local` mode. A separate case checks that `local` and `internet` attach
-to the same outbound bridge, and uses `apt-get --print-uris update` to check
-the image's Debian sources. [APT update options](https://manpages.debian.org/trixie/apt/apt-get.8.en.html)
+in `local` mode. A separate case checks that changing
+`apt_keep_default_sources` preserves the outbound bridge and the configured
+source. It uses `apt-get --print-uris update` to check which inherited
+sources are active. [APT update options](https://manpages.debian.org/trixie/apt/apt-get.8.en.html)
 
 The `host` case serves a fixture repository bound to the Docker host's bridge
 address. Its chat installs a package through `host.docker.internal` and checks
@@ -243,7 +259,7 @@ its reference with `--ollama-source`. The image must contain the runtime
 files for the selected recipe.
 
 [Model and quantization](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF) ·
-[Ollama build selection](configuration.md#select-an-ollama-build-recipe) ·
+[Ollama build selection](../configuration.md#select-an-ollama-build-recipe) ·
 [Open WebUI image variants](https://docs.openwebui.com/getting-started/quick-start/#image-variants)
 
 ## Check the model example specifiers
@@ -295,7 +311,7 @@ python3 python-package/tests/release_handoff.py dist/loaf \
     --keep backup/release-handoff-fixture
 ```
 
-[Release workflow](releases.md)
+[Release workflow](../releases.md)
 
 ## README test badges
 
@@ -303,7 +319,7 @@ The README badges show each group's latest recorded local date and time
 and its pass count. Each badge links to the environment and results.
 Run `loaf test --badges` to record the run, generate the SVGs in `docs/badges/`,
 and update the README links. Use `-v` to display individual results as usual.
-The [GitHub Verify workflow](../.github/workflows/verify.yml) runs
+The [GitHub Verify workflow](../../.github/workflows/verify.yml) runs
 the baseline on Python 3.10, 3.11 and 3.13 and smoke-tests a wheel on each. On
 Python 3.13 it runs `loaf setup tests` first, so the provisioner and runner
 tests run too, and builds the Debian package and installs it on Debian 12 and
@@ -359,18 +375,18 @@ or override them for a run with the flags below. Transfer tests require Git.
 | Group | Coverage |
 | --- | --- |
 | Launcher and package | Top-level and command help, rejected option combinations and abbreviations, model-list parsing, Compose command order, `run` with its two profiles and the pointer from the former `offline` and `online` commands, `restart` with a profile and without one, where it restarts the profile that serves and refuses when none or both serve or in a dry run, keeps CPU inference that serves and reports an unreachable Docker daemon with Docker's message, `stop` of one profile that keeps the terminal server while the other one serves, the questions to Docker under the project lock, the running services and their CPU environment as Docker reports them, the project `.env` that Compose reads only with `docker_env_enable` and that `status` then lists, foreground log following, default container removal and its only opt-out `--no-remove-containers`, `--wait-timeout 0` without a limit and refused negative values, `run` refusing `--models-file`, the note for a connected terminal network, dry runs that report a missing backup or a missing standalone executable, the follow-up command that names `--namespace` only when the settings select another one and uses `./loaf` in a checkout with its launcher link or `loaf` in an activated virtualenv, the dry run that refuses a missing terminal key and names `setup terminal-server-key` with `--config-dir`, the pointers from the former setup options and from `link-docker-project`, `package debian` through the release build, default and verbose output, deployment links, failure handling, concurrency, shell quoting, the installed entry points and test output. |
-| Bash completion | Runs the generated script in Bash for commands, subcommands, serving profiles, types, guide names, options per command, skipped option values in both `--name value` and `--name=value` form, and directory and file values. Checks that bash-completion finds the per-user file, that install and remove leave foreign files alone, `BASH_COMPLETION_USER_DIR`, and the Debian package case. The Debian package checks complete a word with the system script and confirm that purging removes it. |
+| Bash completion | Runs the generated script in Bash for commands, subcommands, serving profiles, types, guide names, short and negative options, and positionals already selected. Checks directory and file values in both `--name value` and `--name=value` forms and the empty `--namespace=` value. Also checks per-user script discovery and ownership, `BASH_COMPLETION_USER_DIR`, and the Debian package's system script and purge. |
 | Docker resources | Uses a simulated Docker daemon. Checks that `loaf docker ps` lists only the selected deployment's containers, images, volumes and networks in aligned tables, including the terminal server's chat containers and networks. Checks `--namespace`, chat containers that inherit the provisioner image's Compose labels, the confirmation prompt, `--force` and the pointer from the former `--yes`, the refusal of networks, volumes and images while containers remain, the graceful stop and removal order, a network that disappears after the listing, and that a dry run calls no Docker. Also checks the Compose labels on volumes that loaf creates. |
 | Cleanup | Checks both scopes, dry-run, lock contention, symlink boundaries, the question before `--full` removes `install-cache/` with `--force` and without a terminal, the cached Python runtime downloads that do not protect it, and preservation of Git work, credentials and backup archives. |
 | Host setup | Checks APT-managed and pyenv interpreters, wheel reuse and refresh, virtualenv recovery, setup diagnostics, the refusal of source setup as root without `--allow-root`, the hint for a virtualenv owned by another user, standalone setup from a wheel installation outside a checkout, the setup parts with `all` as the default and only the named parts otherwise, the refusal of `docs` in a checkout and of `venv` outside one, the default `config.ini` and model list in the selected `--config-dir`, existing settings and keys that stay until `--force` replaces them for named parts, `--force` refused without part names or with `all`, replaced settings kept as `NAME.old` and no write through a link at that path, a key only with `terminal-server-key`, the virtualenv activation hint, and the NVIDIA toolkit cache. Also checks that Docker setup is opt-in and uses only the prepared APT source when the cache is present. |
-| Configuration | Checks packaged defaults and their Compose and Dockerfile fallbacks, local overrides, model file selection, INI validation including the renamed `[launcher] version`, `docker_env_enable` and `command_wait_seconds`, single-line edits that keep comments, and resolved Compose settings. |
-| Host integrations | Checks the generated systemd unit, with its Docker dependency and stop timeout like the packaged unit and `--cpu`, and the Continue YAML with its default roles and commented capabilities, against project paths, namespace, WebUI settings and model selection. Checks that the Tether command prints installation steps and the official downloads link. |
+| Configuration | Checks packaged defaults and their Compose and Dockerfile fallbacks, local overrides, model file selection, INI validation including the renamed `[launcher] version`, `docker_env_enable` and `command_wait_seconds`, single-line edits that keep comments, and resolved Compose settings. Checks subagent, Pyodide and media settings in both WebUI profiles. |
+| Host integrations | Checks the generated systemd unit, with its Docker dependency and stop timeout like the packaged unit and `--cpu`, and the Continue YAML with its default roles and commented capabilities, against project paths, namespace, WebUI settings and model selection. Checks that the Tether command prints installation steps and the official downloads link. Checks that the nginx and Apache templates use the selected WebUI address and port, include WebSocket directives and give placeholders for the hostname and TLS files. |
 | Transfer | Uses real project files and archives with simulated Docker calls. Checks that `loaf.json` comes first and lists every member's size and hash and the launcher's, the restore of every type into a new project, type and alias selection with aliases limited to the archive's types, that a release download folder is no backup folder and an older folder's `SHA256SUMS` moves with it, a launcher with another hash that only warns, recompressed archives that verify and truncated ones that fail, Docker checks before the archive is read, a warning instead of a failure without NVIDIA toolkit packages, the command that resumes serving after a backup, the terminal round trip with the user volume's labels and the key, the Compose labels on restored volumes, restores into the same and another namespace, config links that stay links and links outside their scope that backup and restore refuse, `--verify` running restore's checks without temporary copies, refused populated or mislabeled target volumes before any change, `--no-terminal-server` backups that restore with the terminal disabled and its saved connection removed, single-line settings edits, dry runs that report missing backups, types and checkouts, a mistyped project directory that restore does not create, the cached Python runtime in `installers`, the default settings after restore into a project without them, the guides that standalone setup exported giving way to a restored checkout's `docs/`, the archive and launcher hashes that backup and `--verify` print, the `setup terminal-server-key` hint for a missing key, the `--cpu` hint after a CPU replay, setup and restore inside a backup folder that becomes the project, source restores over existing files with rollback, and the rejection of changed, older, newer and unsafe archives before any change. Also checks Modelfile replay, v1 and v2 model archives, and that the model scripts stream the store and import it without a second copy. The Docker suite merges and mirrors models into another namespace through the CLI. |
 | Readiness | Checks Docker and Compose version reporting with the legacy bridge warning only for an enabled terminal server, Open Terminal image and key reporting, the `loaf build` and `loaf restore images` hint for a missing image, GPU and volume probes, the hint for a missing model volume, recognition of the deployment's WebUI port, and relative Ollama v2 manifest links. |
 | Open WebUI tool history | Checks the optional compatibility filter for interrupted Ollama tool turns, including provider selection, preserved tool results, and repeated requests. |
 | Documentation | Checks local links, heading anchors and guide navigation. Parses Bash examples. Checks that the command reference covers every command and global flag. |
 | Deployment | Checks settings layers and `system_config`, system mode and the Debian default, the collision warning, shared locks in setgid directories, the running installation's deployment files for every project, also with a Compose file or a `docker-project` link of its own, settings or a checkout as what makes a directory a project, `loaf version`, and the bundled guides that stay until `--force` replaces them, their exported links and the manual page, which names each command's options and describes every option once. |
-| Debian package | With Docker, builds the `.deb` once with `scripts/build-release.sh --debian-only`, checks control fields, conffiles and files including the standalone executable, then installs, runs and purges it in parallel Debian 12 and 13 containers. The checks include the backup preview with the packaged executable and, on amd64, that executable itself. The manual page passes `groff` with warnings enabled. [Package checks](../python-package/tests/debian_package_checks.sh) |
+| Debian package | With Docker, builds the `.deb` once with `scripts/build-release.sh --debian-only`, checks control fields, conffiles and files including the standalone executable, then installs, runs and purges it in parallel Debian 12 and 13 containers. The checks include the backup preview with the packaged executable and, on amd64, that executable itself. The manual page passes `groff` with warnings enabled. [Package checks](../../python-package/tests/debian_package_checks.sh) |
 | Release tagging | Uses temporary Git repositories to check version selection, annotated tags, previews, and tag-only pushes and retries. Requires Python 3.11 or newer. |
 | Docker | Checks resolved Compose profiles, INI settings that reach Compose with exported variables winning and a project `.env` only with `docker_env_enable`, the restart policy that brings back the serving services and the terminal server but not the downloader, CPU and GPU device settings, image settings, and that each Dockerfile and build secret stays inside its build context. Tests each export and startup shell scenario, verifies container removal and the stop opt-out, and runs a two-volume archive round trip. `loaf docker rm all` removes exactly the resources of a disposable deployment and keeps the shared image. |
 | CPU and GPU model workflows | Check downloaded model exports, offline Granite 4.0 H 350M inference, startup failure and recovery, explicit Modelfile replay, and model archive mirroring with the connected services running. |

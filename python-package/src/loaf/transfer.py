@@ -22,7 +22,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
 from typing import Callable, Iterable
 import zlib
 
-from . import assets, config, docs, locks
+from . import assets, config, docs, locks, mcpo
 from .progress import Progress, TrackedStream
 from .setup import (
     INSTALL_CACHE, PYTHON_PACKAGE_DIR, PYTHON_RUNTIME_DIR, PYTHON_WHEEL_DIR, SYSTEM_GROUP, TEST_WHEEL_RECORD,
@@ -44,15 +44,16 @@ EXECUTABLE_HEADER = b"#!/bin/bash\n# loaf standalone backup launcher v1\n"
 # The gzip-compressed runtime payload follows this marker.
 PAYLOAD_MARKER = b"\n__LOAF_PAYLOAD__\n\x1f\x8b"
 # Archive types in backup and restore order. Each type has one destination.
-TYPES = ("source", "config", "installers", "images", "models", "webui", "terminal")
-ALIASES = {"project": ("config", "installers"), "volumes": ("models", "webui", "terminal")}
+TYPES = ("source", "config", "installers", "images", "models", "webui", "terminal", "mcpo")
+ALIASES = {"project": ("config", "installers"), "volumes": ("models", "webui", "terminal", "mcpo")}
 # Types without namespaced Docker resources or settings can restore into another namespace.
 PORTABLE_TYPES = ("source", "installers", "models")
 # Types whose capture requires stopped services. Models use a consistent snapshot instead.
-SERVICE_TYPES = ("webui", "terminal")
+SERVICE_TYPES = ("webui", "terminal", "mcpo")
 TERMINAL_VOLUME = "terminal/users.tar"
 TERMINAL_KEY = "terminal/terminal-server.key"
-MEMBER_NAMES = frozenset({*(f"{kind}.tar" for kind in TYPES), TERMINAL_VOLUME, TERMINAL_KEY})
+MCPO_DEFINITION = "mcpo/definition.json"
+MEMBER_NAMES = frozenset({*(f"{kind}.tar" for kind in TYPES), TERMINAL_VOLUME, TERMINAL_KEY, MCPO_DEFINITION})
 CHECKOUT_RESERVED_PATHS = {CHECKSUMS, "backup", "dist", "docker-project", LAUNCHER, ".run.lock"}
 CONFIG_SUFFIXES = {".ini", ".model", ".list", ".sources"}
 TERMINAL_KEY_STAGING = ".loaf-terminal-key-"
@@ -151,9 +152,11 @@ class TransferError(ValueError):
     """The project, archive or Docker volumes cannot be transferred."""
 
 
-def image_names(namespace: str, *, include_terminal: bool = False) -> tuple[str, ...]:
+def image_names(namespace: str, *, include_terminal: bool = False, include_mcpo: bool = False) -> tuple[str, ...]:
     tag = config.namespace_name(namespace) or "latest"
-    return tuple(f"{image}:{tag}" for image in (*IMAGES, *((TERMINAL_IMAGE,) if include_terminal else ())))
+    return tuple(f"{image}:{tag}" for image in (
+        *IMAGES, *((TERMINAL_IMAGE,) if include_terminal else ()), *((mcpo.IMAGE,) if include_mcpo else ()),
+    ))
 
 
 def volume_names(namespace: str) -> dict[str, str]:
@@ -172,12 +175,14 @@ def ensure_compose_volume(project: Path, namespace: str, key: str) -> None:
                                  "--label", f"{COMPOSE_VOLUME_LABEL}={key}", name], cwd=project)
 
 
-def expand_types(names, *, terminal_available: bool = True) -> tuple[str, ...]:
+def expand_types(names, *, terminal_available: bool = True, mcpo_available: bool = False) -> tuple[str, ...]:
     """Resolve archive types and aliases. The terminal type needs the WebUI data that owns its accounts."""
     selected = set()
+    unavailable = {kind for kind, available in (("terminal", terminal_available), ("mcpo", mcpo_available))
+                   if not available}
     for name in names:
         if name in ALIASES:
-            selected.update(kind for kind in ALIASES[name] if kind != "terminal" or terminal_available)
+            selected.update(kind for kind in ALIASES[name] if kind not in unavailable)
         elif name in TYPES:
             selected.add(name)
         else:
@@ -187,10 +192,12 @@ def expand_types(names, *, terminal_available: bool = True) -> tuple[str, ...]:
     return tuple(kind for kind in TYPES if kind in selected)
 
 
-def default_backup_types(project: Path, *, terminal: bool) -> tuple[str, ...]:
+def default_backup_types(project: Path, *, terminal: bool, mcpo_enabled: bool = False) -> tuple[str, ...]:
     """Back up every available type. The source exists only in a checkout; the settings decide the terminal type."""
     checkout = checkout_paths(project) is not None
-    return tuple(kind for kind in TYPES if (kind != "source" or checkout) and (kind != "terminal" or terminal))
+    absent = {kind for kind, available in (("source", checkout), ("terminal", terminal), ("mcpo", mcpo_enabled))
+              if not available}
+    return tuple(kind for kind in TYPES if kind not in absent)
 
 
 def backup_path(directory: Path, *, namespace: str = config.DEPLOYMENT) -> Path:
@@ -344,6 +351,10 @@ class Archive:
         return self.manifest.get("skip_terminal_server") is True
 
     @property
+    def skip_mcpo(self) -> bool:
+        return self.manifest.get("skip_mcpo") is True
+
+    @property
     def items(self) -> dict[str, dict]:
         return {item["type"]: item for item in self.manifest["items"]}
 
@@ -396,6 +407,10 @@ def validate_manifest(data, minimum: int, name: str) -> dict:
         raise invalid("terminal without the WebUI data that owns its accounts.")
     if data.get("skip_terminal_server", True) is not True or ("skip_terminal_server" in data and "terminal" in kinds):
         raise invalid("unexpected skip_terminal_server.")
+    if data.get("skip_mcpo", True) is not True or ("skip_mcpo" in data and "mcpo" in kinds):
+        raise invalid("unexpected skip_mcpo.")
+    if "mcpo" in kinds and not {"mcpo.tar", MCPO_DEFINITION} <= paths:
+        raise invalid("mcpo requires a volume and its definition.")
     # Backups since 0.5.0 record the launcher that the folder carries.
     launcher = data.get("launcher")
     if launcher is not None and not (
@@ -481,11 +496,19 @@ def check_member(name: str, stream):
     """
     try:
         if name == "images.tar":
-            return saved_image_tags(stream, name)
+            image_ids = {}
+            return saved_image_tags(stream, name, image_ids=image_ids), image_ids
         if name == "models.tar":
             validate_model_archive(stream, name)
         elif name == "webui.tar":
             validate_volume_payload(stream, {"webui"}, name)
+        elif name == "mcpo.tar":
+            return validate_mcpo_payload(stream)
+        elif name == MCPO_DEFINITION:
+            try:
+                return mcpo.parse(stream.read(mcpo.LIMIT + 1))
+            except ValueError as exc:
+                raise TransferError(f"Invalid MCPO definition in the backup: {exc}.") from exc
         elif name == TERMINAL_VOLUME:
             validate_volume_payload(stream, {"users"}, name)
         elif name == "config.tar":
@@ -664,7 +687,8 @@ def check_file_members(members: Iterable[tarfile.TarInfo], prefix: str, label: s
         path = PurePosixPath(member.name)
         link = prefix == "config" and member.issym()
         if (not (member.isfile() or link) or not path.is_relative_to(prefix) or ".." in path.parts
-                or path.is_absolute() or path in seen or (prefix == "config" and path.suffix not in CONFIG_SUFFIXES)):
+                or path.is_absolute() or path in seen
+                or (prefix == "config" and path.suffix not in CONFIG_SUFFIXES | {".json"})):
             raise TransferError(f"Invalid file in {label}: {member.name!r}")
         seen.add(path)
         if link:
@@ -732,9 +756,13 @@ def write_tar(destination: Path, label: str, entries) -> None:
                 archive.add(path, arcname=name, recursive=False)
 
 
-def archive_config(config_dir: Path, destination: Path, *, exclude_file: Path | None) -> None:
+def archive_config(config_dir: Path, destination: Path, *, exclude_file: Path | None,
+                   mcpo_definition: Path | None = None) -> None:
     """Archive settings and saved Modelfiles. Links stay links and must name one of the archived files."""
-    files = sorted(path for path in config_dir.rglob("*") if path.suffix in CONFIG_SUFFIXES and path.is_file()
+    selected = Path(os.path.abspath(mcpo_definition)) if mcpo_definition is not None else None
+    files = sorted(path for path in config_dir.rglob("*")
+                   if (path.suffix in CONFIG_SUFFIXES or path == selected or path.name == mcpo.DEFINITION)
+                   and path.is_file()
                    and path.resolve() != exclude_file) if config_dir.is_dir() else []
     regular = {path for path in files if not path.is_symlink()}
     for path in files:
@@ -889,7 +917,8 @@ def publish_project_files(files: list[tuple[Path, Path]], group: int | None = No
 
 
 def stage_configuration(recovered: Path, lower: tuple[Path, ...], destination: Path, namespace_name: str,
-                        terminal_key: Path | None = None, *, disable_terminal: bool = False) -> config.Settings:
+                        terminal_key: Path | None = None, *, disable_terminal: bool = False,
+                        restore_mcpo: bool = False, disable_mcpo: bool = False) -> config.Settings:
     """Load recovered settings over the lower configuration layers and keep the backup's namespace.
 
     Changes edit single lines, so comments stay. Renamed settings get their current names. A given terminal
@@ -915,6 +944,10 @@ def stage_configuration(recovered: Path, lower: tuple[Path, ...], destination: P
         pinned[("terminal_server", "secret_file")] = str(terminal_key)
     if disable_terminal and settings.terminal_server_enabled:
         pinned[("terminal_server", "enabled")] = "false"
+    if restore_mcpo:
+        pinned.update({("mcpo", "enabled"): "true", ("mcpo", "config_file"): mcpo.DEFINITION})
+    if disable_mcpo and settings.mcpo_enabled:
+        pinned[("mcpo", "enabled")] = "false"
     return write(config.edit_text(current, pinned)) if pinned else settings
 
 
@@ -1188,7 +1221,7 @@ def check_backup_modelfiles(project: Path, models: Path, staging: Path, namespac
     return problems
 
 
-def saved_image_tags(source, label: str | None = None) -> dict[str, set[str]]:
+def saved_image_tags(source, label: str | None = None, *, image_ids: dict | None = None) -> dict[str, set[str]]:
     """Return each image tag in a docker image save archive with its platforms, reading the archive once.
 
     docker image save writes manifest.json after the blobs it names, so small files stay in memory.
@@ -1201,27 +1234,32 @@ def saved_image_tags(source, label: str | None = None) -> dict[str, set[str]]:
     try:
         platforms = {}
         for image in json.loads(small["manifest.json"]):
-            platform = json.loads(small[image["Config"]])
+            packed_config = small[image["Config"]]
+            platform = json.loads(packed_config)
             fields = [platform["os"], platform["architecture"]]
             if platform.get("variant"):
                 fields.append(platform["variant"])
             for tag in image["RepoTags"] or ():
-                platforms.setdefault(tag, set()).add("/".join(fields))
+                target = "/".join(fields)
+                platforms.setdefault(tag, set()).add(target)
+                if image_ids is not None:
+                    image_ids.setdefault(tag, {})["sha256:" + sha256(packed_config).hexdigest()] = target
     except (AttributeError, KeyError, ValueError, TypeError) as exc:
         raise TransferError(f"Invalid Docker image manifest in {label}.") from exc
     return platforms
 
 
-def check_image_tags(platforms: dict[str, set[str]], namespace: str) -> dict[str, set[str]]:
+def check_image_tags(platforms: dict[str, set[str]], namespace: str, *, skip_mcpo: bool = False) -> dict[str, set[str]]:
     core = set(image_names(namespace))
-    if platforms.keys() not in (core, set(image_names(namespace, include_terminal=True))):
+    allowed = set(image_names(namespace, include_terminal=True, include_mcpo=not skip_mcpo))
+    if not core <= platforms.keys() <= allowed:
         raise TransferError(
             f"Backup image tags {', '.join(sorted(platforms))} do not match namespace {namespace}. Select the "
             "matching --namespace, or restore the images with the loaf release that created the backup.")
     return platforms
 
 
-def validate_volume_payload(source, volumes: set[str], label: str | None = None) -> None:
+def validate_volume_payload(source, volumes: set[str], label: str | None = None, *, inspect=None) -> None:
     """Accept only the named volume directories, each present, without links leaving their volume."""
     label = member_label(source, label)
     missing = set(volumes)
@@ -1231,8 +1269,11 @@ def validate_volume_payload(source, volumes: set[str], label: str | None = None)
             name = PurePosixPath(member.name)
             if not name.parts or name.parts[0] not in volumes or ".." in name.parts or name in entries:
                 raise TransferError(f"Unexpected path in {label}: {member.name!r}")
-            if member.ischr() or member.isblk() or (len(name.parts) == 1 and not member.isdir()):
+            if (member.ischr() or member.isblk() or (len(name.parts) == 1 and not member.isdir())
+                    or (inspect is not None and not (member.isfile() or member.isdir()))):
                 raise TransferError(f"Unexpected file type in {label}: {member.name!r}")
+            if inspect is not None:
+                inspect(archive, member, name)
             entries.add(name)
             if len(name.parts) == 1:
                 missing.discard(name.name)
@@ -1247,6 +1288,72 @@ def validate_volume_payload(source, volumes: set[str], label: str | None = None)
         raise TransferError(f"A path in {label} traverses an archived link.")
     if missing:
         raise TransferError(f"{label} is missing data for {', '.join(sorted(missing))}.")
+
+
+def validate_mcpo_payload(source) -> dict[str, str]:
+    """Return the verified prepared generation IDs and their runtime image IDs."""
+    entries, metadata, definitions, executables = set(), {}, {}, {}
+    key_valid = state_valid = False
+
+    def inspect(archive, member, name):
+        nonlocal key_valid, state_valid
+        parts = name.parts
+        if member.isfile():
+            entries.add(name)
+        if parts == ("mcpo", "state"):
+            state_valid = member.isdir() and member.uid == 10000 and member.mode & 0o077 == 0
+        if parts == ("mcpo", "key"):
+            key_valid = (member.isfile() and member.uid == 10000 and member.mode & 0o077 == 0
+                         and re.fullmatch(rb"[0-9a-f]{64}\n", archive.extractfile(member).read(66)) is not None)
+        if parts[:2] != ("mcpo", "prepared") or len(parts) < 4 or not re.fullmatch(r"[0-9a-f]{64}", parts[2]):
+            return
+        generation = parts[2]
+        if len(parts) == 4 and parts[-1] in ("ready.json", "definition.json"):
+            if not member.isfile() or member.size > mcpo.LIMIT:
+                raise TransferError("Invalid MCPO preparation metadata in mcpo.tar.")
+            content = archive.extractfile(member).read()
+            if parts[-1] == "ready.json":
+                metadata[generation] = json.loads(content)
+            else:
+                definitions[generation] = mcpo.parse(content)
+        if len(parts) == 6 and parts[3] == "tools" and parts[-1] == "entrypoint.json":
+            if not member.isfile() or member.size > mcpo.LIMIT:
+                raise TransferError("Invalid MCPO entry point in mcpo.tar.")
+            executables[generation, parts[4]] = json.loads(archive.extractfile(member).read())
+
+    try:
+        validate_volume_payload(source, {"mcpo"}, "mcpo.tar", inspect=inspect)
+        if not key_valid or not state_valid or not metadata or metadata.keys() != definitions.keys():
+            raise ValueError("missing a protected key, state directory or prepared generation")
+        verified = {}
+        for identity, details in metadata.items():
+            image_id = details["image"]
+            definition = definitions[identity]
+            if (details["generation"] != identity or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)
+                    or mcpo.generation(definition, image_id) != identity):
+                raise ValueError("generation identity does not match its definition and image")
+            root = PurePosixPath("mcpo", "prepared", identity)
+            for alias in definition["mcpServers"]:
+                script = root / executables[identity, alias]
+                if not script.is_relative_to(root / "tools" / alias / "node_modules") or script not in entries:
+                    raise ValueError(f"missing or invalid prepared executable for {alias}")
+            verified[identity] = image_id
+        return verified
+    except (ValueError, TypeError, KeyError) as exc:
+        raise TransferError(f"Invalid MCPO volume in the backup: {exc}.") from exc
+
+
+def check_mcpo_members(checked: dict, namespace: str) -> set[str]:
+    if "mcpo.tar" not in checked:
+        return set()
+    generations = checked["mcpo.tar"]
+    definition = checked[MCPO_DEFINITION]
+    matching = {image for identity, image in generations.items() if mcpo.generation(definition, image) == identity}
+    if "images.tar" in checked:
+        matching &= set(checked["images.tar"][1].get(mcpo.image_name(namespace), {}))
+    if not matching:
+        raise TransferError("The backup has no prepared MCPO generation for its selected definition and image.")
+    return matching
 
 
 # Stream the store without copying it first: tar reads the manifests and saved Modelfiles before the immutable,
@@ -1463,6 +1570,21 @@ def drop_terminal_connection(project: Path, namespace: str, volume: str) -> None
     ], cwd=project, check=True)
 
 
+def drop_mcpo_connections(project: Path, namespace: str, volume: str) -> None:
+    script = assets.DATA_DIR / "docker/open-webui/mcpo_connections.py"
+    subprocess.run([
+        "docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--tmpfs", "/tmp",
+        "--mount", f"type=volume,source={volume},target=/app/backend/data,volume-nocopy",
+        "--entrypoint", "python3", image_names(namespace)[2], "-c", script.read_text(encoding="utf-8"),
+    ], cwd=project, check=True)
+
+
+def check_mcpo_volume(volume: dict, namespace: str) -> None:
+    labels = {COMPOSE_PROJECT_LABEL: namespace, COMPOSE_VOLUME_LABEL: "mcpo"}
+    if (volume["Labels"] or {}) != labels or volume["Driver"] != "local" or volume["Options"]:
+        raise TransferError(f"The MCPO volume {volume['Name']} does not match the deployment's ownership or storage.")
+
+
 def matching_terminal_key(path: Path, key: bytes) -> bool:
     if not path.exists() and not path.is_symlink():
         return False
@@ -1544,6 +1666,10 @@ def backup(
     compression_level: int = config.DEFAULT_COMPRESSION_LEVEL,
     terminal_key: Path | None = None,
     skip_terminal_server: bool = False,
+    skip_mcpo: bool = False,
+    include_mcpo_image: bool = False,
+    mcpo_definition: Path | None = None,
+    mcpo_registry: str = config.NPM_REGISTRY,
     config_dir: Path | None = None,
     launcher: dict | None = None,
 ) -> str:
@@ -1558,6 +1684,12 @@ def backup(
     config_dir = config_dir or project / "config"
     check_backup_types(project, config_dir, types, terminal_key=terminal_key, skip_terminal_server=skip_terminal_server)
     key = config.read_terminal_secret(terminal_key) if "terminal" in types else None
+    definition = None
+    if "mcpo" in types:
+        if skip_mcpo:
+            raise TransferError("--no-mcpo leaves out the mcpo type. Omit one of them.")
+        definition = mcpo.read(mcpo_definition or config_dir / mcpo.DEFINITION)
+        mcpo.prepare(project, namespace, definition, mcpo_registry, online=False)
     destination.parent.mkdir(parents=True, exist_ok=True)
     items = []
     with TemporaryDirectory(prefix=".loaf-backup-", dir=destination.parent) as folder:
@@ -1571,7 +1703,8 @@ def backup(
             archive_source(project, staging / "source.tar", exclude_file=terminal_key)
             add("source", "source.tar")
         if "config" in types:
-            archive_config(config_dir, staging / "config.tar", exclude_file=terminal_key)
+            archive_config(config_dir, staging / "config.tar", exclude_file=terminal_key,
+                           mcpo_definition=mcpo_definition)
             add("config", "config.tar")
         if "installers" in types:
             print("Collecting cached installers…", file=sys.stderr, flush=True)
@@ -1585,6 +1718,10 @@ def backup(
                     ["docker", "image", "ls", "--quiet", "--filter", f"reference={terminal_image}"], cwd=project,
                 ).strip():
                     images += (terminal_image,)
+            if not skip_mcpo and (include_mcpo_image or definition is not None):
+                mcpo_image = mcpo.image_name(namespace)
+                if local_image(project, mcpo_image):
+                    images += (mcpo_image,)
             docker_archive(project, ["docker", "image", "save", *images], staging / "images.tar", "Save images.tar")
             add("images", "images.tar", images=list(images))
         if {"models", *SERVICE_TYPES} & set(types):
@@ -1615,11 +1752,22 @@ def backup(
                 members.append(TERMINAL_VOLUME)
             (staging / TERMINAL_KEY).write_bytes(key)
             add("terminal", *members, TERMINAL_KEY)
+        if definition is not None:
+            volume = mcpo.volume_name(namespace)
+            require_inactive_volume(project, volume)
+            (staging / MCPO_DEFINITION).parent.mkdir()
+            (staging / MCPO_DEFINITION).write_bytes(mcpo.json_bytes(definition))
+            docker_archive(project, volume_command(namespace=namespace, volumes={volume: "mcpo"}),
+                           staging / "mcpo.tar", "Save mcpo.tar")
+            with (staging / "mcpo.tar").open("rb") as payload:
+                validate_mcpo_payload(payload)
+            add("mcpo", "mcpo.tar", MCPO_DEFINITION)
 
         manifest = {
             "format": ARCHIVE_FORMAT, "version": ARCHIVE_VERSION, "created": datetime.now().astimezone().isoformat(),
             "loaf": assets.release_version(), "deployment": namespace_name,
             **({"skip_terminal_server": True} if skip_terminal_server else {}),
+            **({"skip_mcpo": True} if skip_mcpo else {}),
             **({"launcher": launcher} if launcher is not None else {}), "items": items,
         }
         # Publish only after all payloads are complete, preserving any old backup
@@ -1671,6 +1819,8 @@ def describe(archive: Archive) -> list[str]:
         lines.append(f"  {item['type']:<10} {size:>15,} bytes")
     if archive.skip_terminal_server:
         lines.append("  Made with --no-terminal-server: restore disables the terminal server.")
+    if archive.skip_mcpo:
+        lines.append("  MCPO excluded: restore disables MCPO in the restored settings.")
     return lines
 
 
@@ -1678,7 +1828,9 @@ def verify_backup(archive: Archive, namespace: str) -> None:
     """Run restore's archive checks on the stream, without Docker or temporary copies."""
     digest = sha256()
     checked = unpack(archive, None, set(), digest=digest)
-    platforms = check_image_tags(checked["images.tar"], namespace) if "images.tar" in checked else {}
+    platforms = check_image_tags(checked["images.tar"][0], namespace, skip_mcpo=archive.skip_mcpo) \
+        if "images.tar" in checked else {}
+    check_mcpo_members(checked, namespace)
     print(f"Verified SHA-256 hashes and contents of all members of {archive.path}")
     if archive.launcher_matches:
         print(f"The launcher {archive.executable} matches the hash that {MANIFEST} records.")
@@ -1758,7 +1910,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | None = Non
     project.mkdir(parents=True, exist_ok=True)
 
     # Docker checks that need only loaf.json run before the archive is read, which can take long.
-    if {"models", "webui", "terminal"} & set(requested) and "images" not in requested:
+    if {"models", *SERVICE_TYPES} & set(requested) and "images" not in requested:
         require_helper_image(project, namespace)
     webui = next(name for name, role in volume_names(namespace).items() if role == "webui")
     if "webui" in requested:
@@ -1767,11 +1919,16 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | None = Non
     restores_users = "terminal" in requested and TERMINAL_VOLUME in {
         member["path"] for member in items["terminal"]["members"]}
     existing_users = require_empty_volume(project, namespace, users) if restores_users else None
+    mcpo_volume = mcpo.volume_name(namespace)
+    restores_mcpo = "mcpo" in requested
+    if restores_mcpo and (existing_mcpo := require_empty_volume(project, namespace, mcpo_volume)) is not None:
+        check_mcpo_volume(existing_mcpo, namespace)
     drop_connection = archive.skip_terminal_server and "webui" in requested
+    drop_mcpo = archive.skip_mcpo and "webui" in requested
     webui_image = image_names(namespace)[2]
-    if drop_connection and "images" not in requested and not local_image(project, webui_image):
-        raise TransferError(f"This backup leaves out the terminal server, so restore removes loaf's saved terminal "
-                            f"connection from the WebUI data with the local image {webui_image}, which is missing. "
+    if (drop_connection or drop_mcpo) and "images" not in requested and not local_image(project, webui_image):
+        raise TransferError(f"Removing saved tool connections from the restored WebUI data needs the local image "
+                            f"{webui_image}, which is missing. "
                             "Restore the images too.")
     model_command = model_volume_command(project, namespace, restore=True, delete=delete) if "models" in requested else None
 
@@ -1783,7 +1940,26 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | None = Non
 
         # The content checks also run before the first change. unpack checked each member.
         if "images" in requested:
-            check_image_tags(checked["images.tar"], namespace)
+            check_image_tags(checked["images.tar"][0], namespace, skip_mcpo=archive.skip_mcpo)
+        mcpo_images = check_mcpo_members(checked, namespace)
+        if restores_mcpo:
+            restored_image = mcpo.image_name(namespace)
+            platform = subprocess.check_output(["docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
+                                               cwd=project, text=True).strip()
+            if "images" in requested:
+                saved = checked["images.tar"][1].get(restored_image, {})
+                candidates = {saved[image] for image in mcpo_images}
+            else:
+                if not local_image(project, restored_image):
+                    raise TransferError(f"Restore requires the MCPO image {restored_image}. Restore images first.")
+                image_id, local_platform = subprocess.check_output([
+                    "docker", "image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", restored_image,
+                ], cwd=project, text=True).split()
+                if image_id not in mcpo_images:
+                    raise TransferError(f"The local MCPO image {restored_image} does not match the backup's tools.")
+                candidates = {local_platform}
+            if not any(item == platform or item.startswith(platform + "/") for item in candidates):
+                raise TransferError(f"The backup has no MCPO image for the target Docker platform {platform}.")
         terminal = read_terminal(items["terminal"], staging) if "terminal" in requested else None
         checkout = staging / "checkout"
         if "source" in requested:
@@ -1792,12 +1968,18 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | None = Non
         restored_settings = None
         if "config" in requested:
             stage_files(staging / "config.tar", files, "config")
-            if configuration is not None:
-                lower, _, namespace_name = configuration
-                system_key = config.terminal_secret_path(project, settings.terminal_server_secret_file) if system else None
-                settings = restored_settings = stage_configuration(
-                    files / "config", lower, config_dir, namespace_name, system_key,
-                    disable_terminal=archive.skip_terminal_server)
+        if restores_mcpo:
+            definition = files / "config" / mcpo.DEFINITION
+            definition.parent.mkdir(parents=True, exist_ok=True)
+            definition.unlink(missing_ok=True)
+            shutil.copyfile(staging / MCPO_DEFINITION, definition)
+        if ("config" in requested and configuration is not None) or restores_mcpo:
+            lower, _, namespace_name = configuration or ((), config_dir, archive.namespace_name)
+            system_key = config.terminal_secret_path(project, settings.terminal_server_secret_file) if system else None
+            settings = restored_settings = stage_configuration(
+                files / "config", lower, config_dir, namespace_name, system_key,
+                disable_terminal=archive.skip_terminal_server, restore_mcpo=restores_mcpo,
+                disable_mcpo=archive.skip_mcpo)
         if "installers" in requested:
             stage_files(staging / "installers.tar", files, INSTALL_CACHE.as_posix())
         checkout_entries = checkout_targets(checkout, project) if "source" in requested else []
@@ -1829,6 +2011,8 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | None = Non
                            staging / "webui.tar", "Restore webui.tar", send=True)
             if drop_connection:
                 drop_terminal_connection(project, namespace, webui)
+            if drop_mcpo:
+                drop_mcpo_connections(project, namespace, webui)
         if terminal is not None:
             if terminal.users:
                 create_labeled_volume(project, users, terminal_volume_labels(namespace),
@@ -1838,6 +2022,12 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | None = Non
                     docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={users: "users"}),
                                    staging / TERMINAL_VOLUME, f"Restore {TERMINAL_VOLUME}", send=True)
             print(f"Terminal server key available at {terminal_key}.")
+        if restores_mcpo:
+            ensure_compose_volume(project, namespace, "mcpo")
+            volume, = json.loads(subprocess.check_output(["docker", "volume", "inspect", mcpo_volume], cwd=project))
+            check_mcpo_volume(volume, namespace)
+            docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={mcpo_volume: "mcpo"}),
+                           staging / "mcpo.tar", "Restore mcpo.tar", send=True)
         if archive.skip_terminal_server and restored_settings is not None:
             print("The backup leaves out the terminal server. The restored settings disable it.", flush=True)
         return RestoredBackup(requested, restored_settings)

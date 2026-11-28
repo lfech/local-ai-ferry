@@ -27,7 +27,7 @@ class Source:
                    section == (component or "$(COMPONENT)") for kind, uri, release, section in self.targets)
 
     def check_network(self, network: str, *, repository: bool) -> None:
-        if network in ("internet", "local"):
+        if network == "local":
             return
         for _, uri, _, _ in self.targets:
             url = urlsplit(uri)

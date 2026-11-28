@@ -1,7 +1,7 @@
 # Architecture
 
 [Project overview](../../README.md) · [Configuration](../configuration.md) ·
-[Verification](../verification.md)
+[Verification](testing.md)
 
 ## Deployment
 
@@ -37,7 +37,7 @@ changed `/etc/loaf/config.ini`, and the package keeps the terminal key.
 
 ## CLI and Compose profiles
 
-The Python package ships the [deployment data](../../python-package/src/loaf/data/)
+The Python package ships the [deployment data](../../python-package/src/loaf/data)
 with one Compose file, the Ollama and Open WebUI build contexts, the optional
 terminal server context and the default configuration. Both Ollama images
 build from one context with a multi-stage Dockerfile for registry bases and
@@ -101,6 +101,7 @@ seconds; `0` waits without a limit. Option names are not abbreviated.
 | `online` | `ollama-connected`, `open-webui-online` | Outbound `connected` bridge. WebUI also joins the internal `terminal-control` network. |
 | `offline` | `ollama-offline`, `open-webui` | Internal `inference` network. WebUI also joins the regular `web` bridge and the internal `terminal-control` network. |
 | `terminal` | `terminal-server` | Internal `terminal-control` network. The launcher starts the provisioner alongside either serving profile when enabled. |
+| `mcpo` | `mcpo` | Internal `mcpo-control` network shared with WebUI when enabled. |
 
 The launcher stops services from competing profiles before switching the
 shared volumes to the next profile. Startup uses local images with
@@ -203,17 +204,16 @@ root filesystem, a bounded temporary filesystem at `/tmp`, CPU and memory
 limits and an unpublished API on its own internal bridge. Docker Engine 26 and
 27 use `inhibit_ipv4` to keep an IPv4 address off the host bridge. Docker
 Engine 28 and newer use the `isolated` gateway mode. The `[terminal_server]`
-`network` setting defaults to `internet`. `isolated` keeps chat containers on
+`network` setting defaults to `local`. `isolated` keeps chat containers on
 their internal bridge. `host` adds a shared internal bridge with a host-facing
 IPv4 address and the name `host.docker.internal` in chat containers. Both
-`host` and `isolated` have no default route. `local` and `internet` attach a
+`host` and `isolated` have no default route. `local` attaches a
 shared bridge with outbound access. Both shared bridges disable direct traffic
 between chat containers. Offline serving notes host or outbound access.
 
-A configured `apt_source_file` replaces inherited sources during a build
-with `--with-apt-repos` and in chat containers at runtime. Among the four
-modes, `internet` keeps the image's default sources when the source file is
-blank. `local` uses explicitly configured sources. `host` accepts an explicit
+`apt_keep_default_sources` controls inheritance independently of the network
+mode for chat containers and builds with `--with-apt-repos`. It defaults to
+`false`, so those operations use their configured sources. `host` accepts an explicit
 HTTP(S) source at `host.docker.internal` or a mounted file source. `isolated`
 accepts mounted file repositories. The launcher uses `apt-get` to check
 source syntax and enabled targets without downloading indexes.
@@ -256,6 +256,15 @@ Releases before v1.0.0 migrate no terminal data from earlier layouts.
 [Files and working directory](../terminal-server.md#use-the-terminal-from-a-model) ·
 [Workspace lifecycle](../terminal-server.md#workspace-policy)
 
+## MCPO tools
+
+An enabled online start installs pinned npm packages in a disposable
+preparation container. A second network-disabled container probes them
+before publication. The runtime mounts the prepared generation read-only
+from the deployment's `mcpo` volume and mounts its state directory
+separately for writes. Open WebUI connects over an internal bridge using
+the deployment's bearer key. [MCPO setup and definitions](../mcpo.md)
+
 ## Backup and restore
 
 `loaf backup` publishes one `YYYYMMDD-HHMM_local-ai-ferry/` folder per
@@ -280,6 +289,7 @@ comparison over another channel. A backup made with `--no-terminal-server` recor
 | `models` | The Ollama manifests and saved Modelfiles, streamed before the blobs they name. | Unpacked inside the volume, new blobs renamed into place, the rest merged by `rsync`; `--delete` mirrors. |
 | `webui` | The Open WebUI volume. | Into a new or empty volume. |
 | `terminal` | The user volume with each account's `/home/user` folder and the terminal bearer key. Chat containers stay behind. | A new or empty user volume with its ownership labels, and the key. Implies `webui`. |
+| `mcpo` | The selected definition and the MCPO volume with installed tools, locks, state and the bearer key. | A new or empty MCPO volume and the recovered definition. |
 
 The aliases are `project` for `config` and `installers`, and `volumes` for
 `models`, `webui` and, with the terminal server enabled, `terminal`. Without

@@ -26,8 +26,9 @@ SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
 def sources() -> dict[PurePosixPath, Path]:
     """Map repository paths to bundled files: the README, user guides, architecture and examples."""
     files = {PurePosixPath("README.md"): README}
-    for path in sorted(DOCS.glob("*.md")) + [DOCS / "instructions/architecture.md"] + sorted(DOCS.glob("examples/*")):
-        if path.is_file() and not path.name.endswith("-record.md"):
+    specification = [DOCS / "specification" / name for name in ("architecture.md", "testing.md")]
+    for path in sorted(DOCS.glob("*.md")) + specification + sorted(DOCS.glob("examples/*")):
+        if path.is_file():
             files[PurePosixPath("docs") / path.relative_to(DOCS).as_posix()] = path
     return files
 
@@ -77,6 +78,8 @@ def render(path: PurePosixPath, files: dict[PurePosixPath, Path], base_url: str 
 
 def show(name: str | None) -> None:
     names = guides()
+    if name == "verification":
+        name = "testing"
     if name is None:
         width = max(map(len, (*names, MANUAL)))
         for guide, path in names.items():

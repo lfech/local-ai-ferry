@@ -39,6 +39,8 @@ class ConfigTests(unittest.TestCase):
             (assets.DATA_DIR / "compose.yml", r"LOAF_INI_WEBUI_IMAGE:-([^}]+)\}", defaults.webui_image),
             (assets.DATA_DIR / "compose.yml", r"LOAF_TERMINAL_BASE_IMAGE:-([^}]+)\}", defaults.terminal_server_image),
             (assets.DATA_DIR / "compose.yml", r"LOAF_TERMINAL_NETWORK:-([^}]+)\}", defaults.terminal_server_network),
+            (assets.DATA_DIR / "compose.yml", r"LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES:-([^}]+)\}",
+             str(defaults.terminal_server_apt_keep_default_sources).lower()),
             (assets.DATA_DIR / "compose.yml", r"LOAF_TERMINAL_COMMAND_WAIT_SECONDS:-([^}]+)\}",
              str(defaults.terminal_server_command_wait_seconds)),
             (docker / "ollama/Dockerfile", r"ARG OLLAMA_IMAGE=(\S+)", defaults.ollama_image),
@@ -101,14 +103,18 @@ class ConfigTests(unittest.TestCase):
                 self.path.write_text(source)
                 config.load(self.config_dir)
 
-    def test_terminal_network_defaults_to_internet_and_rejects_the_old_name(self):
-        self.assertEqual(config.load(self.config_dir).terminal_server_network, "internet")
-        for value in ("isolated", "host", "local", "internet"):
+    def test_terminal_network_defaults_to_local_and_normalizes_legacy_internet(self):
+        self.assertEqual(config.load(self.config_dir).terminal_server_network, "local")
+        for value in ("isolated", "host", "local"):
             with self.subTest(value=value):
                 self.path.write_text(f"[terminal_server]\nnetwork = {value}\n")
                 self.assertEqual(config.load(self.config_dir).compose_variables()["LOAF_TERMINAL_NETWORK"], value)
+        self.path.write_text("[terminal_server]\nnetwork = internet\n")
+        settings = config.load(self.config_dir)
+        self.assertEqual(settings.terminal_server_network, "local")
+        self.assertFalse(settings.terminal_server_apt_keep_default_sources)
         self.path.write_text("[terminal_server]\nnetwork = connected\n")
-        with self.assertRaisesRegex(config.ConfigError, "expected isolated, host, local or internet"):
+        with self.assertRaisesRegex(config.ConfigError, "expected isolated, host or local"):
             config.load(self.config_dir)
 
     def test_builds_use_the_apt_settings_only_with_apt_repos(self):
@@ -136,6 +142,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(variables["LOAF_TERMINAL_BUILD_APT_SOURCE_FORMAT"], "sources")
         self.assertEqual(variables["LOAF_TERMINAL_BUILD_APT_SOURCE_HASH"], sha256(source.read_bytes()).hexdigest())
         self.assertEqual(variables["LOAF_TERMINAL_BUILD_APT_REPOSITORY_DIR"], str(repository))
+        self.assertEqual(variables["LOAF_TERMINAL_BUILD_APT_KEEP_DEFAULT_SOURCES"], "false")
         self.assertNotIn("LOAF_TERMINAL_APT_SOURCE_FILE", variables)
         source.write_text("Types: deb\nURIs: http://modified.test/debian\nSuites: trixie\nComponents: main\n")
         self.assertNotEqual(compose.variables(step)["LOAF_TERMINAL_BUILD_APT_SOURCE_HASH"],
@@ -170,6 +177,7 @@ class ConfigTests(unittest.TestCase):
             compose.variables(start)
         (repository / "Packages.xz").write_bytes(b"")
         before = compose.variables(start)
+        self.assertEqual(before["LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES"], "false")
         self.assertEqual(before["LOAF_TERMINAL_APT_SOURCE_FILE"], str(source))
         self.assertEqual(before["LOAF_TERMINAL_APT_SOURCE_FORMAT"], "sources")
         self.assertEqual(before["LOAF_TERMINAL_APT_REPOSITORY_DIR"], str(repository))
@@ -186,8 +194,9 @@ class ConfigTests(unittest.TestCase):
         # A source that names the repository itself keeps APT from seeing it twice.
         source.write_text("Types: deb\nURIs: file:/run/loaf-apt/repository\nSuites: ./\nTrusted: yes\n")
         self.assertTrue(compose.repository_source(repository).startswith("#"))
-        # The repository applies on its own; without a source, the image keeps its APT sources.
-        self.path.write_text("[terminal_server]\nenabled = true\napt_repository_dir = mirror\n")
+        # The repository applies on its own, and the flag can keep the image's APT sources.
+        self.path.write_text("[terminal_server]\nenabled = true\napt_repository_dir = mirror\n"
+                             "apt_keep_default_sources = true\n")
         alone = cli.Compose(self.project, settings=config.load(self.config_dir))
         command = alone.command(start)
         self.assertIn(overlays[0], command)
@@ -195,8 +204,11 @@ class ConfigTests(unittest.TestCase):
         self.assertIn(overlays[2], command)
         self.assertEqual(alone.variables(start)["LOAF_TERMINAL_APT_REPOSITORY_DIR"], str(repository))
         self.assertNotIn("LOAF_TERMINAL_APT_SOURCE_FILE", alone.variables(start))
+        self.assertEqual(alone.variables(start)["LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES"], "true")
+        apt_build = cli.Compose(self.project, settings=alone.settings, build_apt_sources=True)
+        self.assertEqual(apt_build.variables(build)["LOAF_TERMINAL_BUILD_APT_KEEP_DEFAULT_SOURCES"], "true")
         # The current provisioner serves even without either APT setting.
-        for network in ("isolated", "host", "local", "internet"):
+        for network in ("isolated", "host", "local"):
             with self.subTest(network=network):
                 self.path.write_text(f"[terminal_server]\nenabled = true\nnetwork = {network}\n")
                 plain = cli.Compose(self.project, settings=config.load(self.config_dir))
@@ -413,7 +425,14 @@ class ConfigTests(unittest.TestCase):
         override_run.assert_not_called()
 
     def test_serving_applies_webui_settings(self):
-        self.path.write_text("[webui]\nbind_address = ::1\nport = 3100\nauth = false\n", encoding="utf-8")
+        self.path.write_text(
+            "[webui]\nbind_address = ::1\nport = 3100\nauth = false\n"
+            "subagents = false\nsubagents_max_concurrent = 3\nsubagents_background = true\n"
+            "subagents_max_background = 2\ncode_execution = false\n"
+            "image_generation = true\nimage_prompt_generation = false\nvideo_generation = true\n"
+            "video_timeout = 600\nvideo_poll_interval = 2.5\n",
+            encoding="utf-8",
+        )
         with patch("loaf.cli.subprocess.run") as run, redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(["--project-dir", str(self.project), "run", "online"]), 0)
         self.assertIn("http://[::1]:3100", output.getvalue())
@@ -421,6 +440,24 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(env["LOAF_WEBUI_BIND_ADDRESS"], "::1")
         self.assertEqual(env["LOAF_WEBUI_PORT"], "3100")
         self.assertEqual(env["LOAF_WEBUI_AUTH"], "false")
+        for key, value in {
+            "SUBAGENTS": "false", "SUBAGENTS_MAX_CONCURRENT": "3",
+            "SUBAGENTS_BACKGROUND": "true", "SUBAGENTS_MAX_BACKGROUND": "2", "CODE_EXECUTION": "false",
+            "IMAGE_GENERATION": "true", "IMAGE_PROMPT_GENERATION": "false", "VIDEO_GENERATION": "true",
+            "VIDEO_TIMEOUT": "600", "VIDEO_POLL_INTERVAL": "2.5",
+        }.items():
+            with self.subTest(key=key):
+                self.assertEqual(env[f"LOAF_WEBUI_{key}"], value)
+
+    def test_invalid_webui_limits_and_media_settings_are_rejected(self):
+        for line in (
+            "subagents_max_concurrent = 0", "subagents_max_background = -1", "image_generation = sometimes",
+            "image_prompt_generation = maybe", "video_timeout = 0", "video_poll_interval = nan",
+        ):
+            with self.subTest(line=line):
+                self.path.write_text(f"[webui]\n{line}\n", encoding="utf-8")
+                with self.assertRaisesRegex(config.ConfigError, line.split()[0]):
+                    config.load(self.path.parent)
 
     def test_verification_environment_overrides_ini_opt_ins(self):
         self.path.write_text(
