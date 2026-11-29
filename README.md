@@ -1,5 +1,7 @@
 # Local AI Ferry
 
+> ℹ️ [AI and Development Disclosure](#development-disclosure)
+
 [![CLI baseline · 2026-11-28 18:46:25 — 289/289 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-11-28-184625-0100--test-badge-run)&nbsp;&nbsp;&nbsp; This is software not production-ready - use for testing only.
 
 [![Docker · 2026-11-28 18:46:25 — 36/36 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-11-28-184625-0100--test-badge-run)

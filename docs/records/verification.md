@@ -4,6 +4,36 @@
 
 Older entries use the current command and project names in examples.
 
+## 2026-11-29 18:36:40 +0100 — Verify a fresh GitHub checkout
+
+- Replaced the checkout with GitHub `main` at `cf7b412` and verified
+  the clean source before setup. Recreated the virtualenv, cached the
+  Python, test, NVIDIA Toolkit, and Docker installers, and rebuilt the
+  local images and both packages. The host used Debian 13 under WSL2,
+  Python 3.13.5, Docker 26.1.5, Compose 2.26.1, and an RTX 4070 Ti SUPER
+  with driver 610.88.
+- The baseline completed 372 cases with 319 passes and 53 opt-in skips.
+  The full opt-in run passed all 372 cases in 584.7 seconds with the
+  legacy terminal bridge override. It covered Docker contracts and
+  lifecycle, Debian 12 and 13 package install and purge, the model
+  catalog, Open Terminal, MCPO, and all six GPU model workflows. The
+  separate CPU model run passed all six cases in 172.3 seconds.
+- The full-notice release build produced matching checksums and an
+  attached license identical to its embedded copy. The wheel installed
+  offline on Python 3.10, 3.11, and 3.13. The compact GPU chat and
+  disconnected release handoff passed, including Debian package
+  verification, restored conversation, CPU inference, and rejection
+  of a corrupt model blob. A separate installer backup and restore
+  installed the cached test packages with indexes disabled.
+- The first production Open Terminal isolation run on Docker 26 returned
+  HTTP 503 in both profiles. Two follow-up runs passed with the legacy
+  override disabled. The separate Docker 28.5.2 fixture rejected a
+  health-check interval without a start period. With a temporary
+  fixture adjustment it reached workspace startup, where Docker returned
+  HTTP 500 in both profiles. The Docker 28 isolation path remains
+  unverified. No disposable test containers, networks, or volumes
+  remained after the checks.
+
 ## 2026-11-29 18:18:00 +0100 — Verify the restored setup tests command
 
 - On Debian 13 amd64, all 128 focused checks passed. The default backup
