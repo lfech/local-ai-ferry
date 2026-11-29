@@ -12,8 +12,8 @@ the copied folder or its original media.
 ## Debian backup
 
 ```bash
-loaf backup
-loaf run offline
+/usr/bin/loaf --system backup
+/usr/bin/loaf --system run offline
 ```
 
 Use the account that created the backup when copying it. New backups are
@@ -27,7 +27,7 @@ Check the copy's hashes and use a login with Docker access.
 
 ```bash
 sudo /usr/bin/loaf --system restore --archive /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
-/usr/bin/loaf run offline
+/usr/bin/loaf --system run offline
 ```
 
 ### Fallback without the Debian package

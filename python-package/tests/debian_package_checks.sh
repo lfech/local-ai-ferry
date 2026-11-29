@@ -5,11 +5,30 @@ set -eu
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends python3 groff-base >/dev/null
+# A locally installed Python package or launcher can take precedence on a host with both channels.
+local_site=$(/usr/bin/python3 -I -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
+mkdir -p "$local_site/loaf" /usr/local/bin
+printf 'raise RuntimeError("Imported the local loaf wheel")\n' > "$local_site/loaf/__init__.py"
+printf '#!/bin/sh\nexit 97\n' > /usr/local/bin/loaf
+chmod 755 /usr/local/bin/loaf
 dpkg --force-depends -i /deb/loaf.deb >/dev/null 2>&1 || dpkg --force-depends -i /deb/loaf.deb
+rm /usr/local/bin/loaf
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
+cd "$(mktemp -d)"
 loaf version | grep -q '^Installation: Debian package$' || fail "version does not report the Debian package"
 loaf version | grep -q '^Default deployment: system deployment (/etc/loaf, /var/lib/loaf)$' || fail "default deployment"
+for mode in status download stop; do
+    loaf "$mode" --dry-run | grep -Fqx 'Plan for /var/lib/loaf (loaf)' || fail "$mode system deployment"
+done
+loaf run offline --cpu --dry-run | grep -Fqx 'Plan for /var/lib/loaf (loaf)' || fail "system serving plan"
+mkdir config
+printf '[launcher]\nnamespace = local-fixture\n' > config/config.ini
+loaf status --dry-run | grep -Fqx "Plan for $PWD (loaf-local-fixture)" || fail "local settings take precedence"
+loaf version | grep -qx 'Default deployment: current directory' || fail "version reports the local deployment"
+loaf --system status --dry-run | grep -Fqx 'Plan for /var/lib/loaf (loaf)' || fail "explicit system deployment"
+rm config/config.ini
+rmdir config
 loaf docs | grep -q '^  installation ' || fail "guide list"
 loaf docs readme | head -1 | grep -q '^# Local AI Ferry' || fail "README guide"
 [ "$(stat -c %a:%U /etc/loaf)" = 750:root ] || fail "/etc/loaf permissions"

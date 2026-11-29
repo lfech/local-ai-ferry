@@ -57,8 +57,16 @@ version=$(cat "$stage/version")
 find "$site" -name __pycache__ -prune -exec rm -rf {} +
 homepage=$(cat "$stage/homepage")
 
-printf '#!/bin/sh\n# Isolated mode keeps the working directory and user site out of the module path.\nexec /usr/bin/python3 -I -m loaf "$@"\n' \
-    > "$root/usr/bin/loaf"
+cat > "$root/usr/bin/loaf" <<'PY'
+#!/usr/bin/python3 -IS
+import sys
+
+# Use the Debian package's modules, including when a separate wheel is installed globally.
+sys.path.append("/usr/lib/python3/dist-packages")
+from loaf.cli import main
+
+raise SystemExit(main())
+PY
 install -m 644 "$debian/loaf.service" "$root/usr/lib/systemd/system/loaf.service"
 install -m 644 "$debian/README.Debian" "$root/usr/share/doc/loaf/README.Debian"
 install -m 644 THIRD_PARTY_NOTICES.txt "$root/usr/share/doc/loaf/THIRD_PARTY_NOTICES.txt"

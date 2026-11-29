@@ -32,8 +32,8 @@ from a backup. `./loaf version` shows the release in use.
 Install the new release's package with apt, as for the
 [first installation](installation.md#debian-package). dpkg asks before it
 replaces a changed `/etc/loaf/config.ini`, and the package keeps an existing
-terminal server key. Build the images while connected with `loaf build`, or
-load newer images from a backup.
+terminal server key. Build the images while connected with
+`/usr/bin/loaf --system build`, or load newer images from a backup.
 
 ## Upgrade an existing terminal deployment
 

@@ -14,10 +14,12 @@ Linux amd64 executable supplies its own Python and deployment files.
 Three channels deliver the same launcher: the repository for development,
 the standalone executable for portable deployment directories, and the
 Debian package for the system deployment. The release wheel and the Debian
-package carry the standalone executable, which every backup folder includes. A deployment directory is the
-current directory or `--project-dir`. The system deployment uses `/etc/loaf`
-for settings and `/var/lib/loaf` for data, backups and the lock. The Debian
-package selects it by default, and `--system` selects it from any channel.
+package carry the standalone executable, which every backup folder includes.
+The Debian launcher uses the current project when it has `config/config.ini`.
+Otherwise it selects the system deployment, with settings in `/etc/loaf`
+and data, backups and the lock in `/var/lib/loaf`. Use `--project-dir` or
+`--config-dir` to select a project explicitly. `--system` selects the system
+deployment from any channel.
 Settings layer as packaged defaults, then `/etc/loaf`, then a project's
 `config/config.ini`, and later layers override earlier ones. Only a project
 can move or skip the system layer. Exported `OLLAMA_IMAGE`,
@@ -59,7 +61,7 @@ profile and starts it again with new containers. Restart keeps CPU inference
 when the running Ollama serves on CPU, which a CPU-only host needs; `--cpu`
 selects it in any case, and `loaf run` without `--cpu` returns to the GPU.
 
-Both `loaf` and `python -m loaf` use the current directory by default.
+Both `loaf` and `python -m loaf` use the current directory for local deployments.
 `--project-dir` selects another deployment. Every installation runs Compose
 with its own deployment files: the source checkout's, the standalone
 executable's runtime, the wheel's or the Debian package's. A project holds

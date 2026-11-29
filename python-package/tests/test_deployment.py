@@ -156,17 +156,35 @@ class SystemModeTests(StockDefaultsTestCase):
         self.assertEqual(compose.settings.port, 3111)
         self.assertEqual(execute.call_args.kwargs["lock_path"], self.state / ".run.lock")
 
-    def test_the_debian_package_defaults_to_the_system_deployment(self):
+    def test_debian_prefers_a_configured_project_and_falls_back_to_the_system_deployment(self):
+        (self.system_config / "config.ini").write_text("[webui]\nport = 3111\n", encoding="utf-8")
         project = self.root / "portable"
         (project / "config").mkdir(parents=True)
-        (project / "config/config.ini").touch()
+        (project / "config/config.ini").write_text("[webui]\nport = 3222\n", encoding="utf-8")
         (project / "compose.yml").touch()
         with patch.object(assets, "debian_package", return_value=True):
-            status, execute, _, errors = self.run_cli("run", "offline", cwd=project)
-            self.assertEqual(execute.call_args.args[0].project_dir, self.state)
-            self.assertIn("Add --project-dir .", errors)
-            status, execute, _, _ = self.run_cli("--project-dir", str(project), "run", "offline")
-            self.assertEqual(execute.call_args.args[0].project_dir, project)
+            for cwd, arguments, expected_project, port in (
+                (self.root, ("status", "--dry-run"), self.state, 3111),
+                (project, ("status", "--dry-run"), project, 3222),
+                (project, ("--system", "run", "offline"), self.state, 3111),
+                (self.root, ("--project-dir", str(project), "run", "offline"), project, 3222),
+            ):
+                with self.subTest(arguments=arguments, cwd=cwd):
+                    status, execute, _, _ = self.run_cli(*arguments, cwd=cwd)
+                    self.assertEqual(status, 0)
+                    compose = execute.call_args.args[0]
+                    self.assertEqual((compose.project_dir, compose.settings.port), (expected_project, port))
+            self.assertEqual(cli.project_command(self.state, None, None, system=True),
+                             [str(assets.SYSTEM_LAUNCHER), "--system"])
+
+    def test_missing_project_settings_point_to_the_installed_debian_launcher(self):
+        with (
+            patch.object(assets, "system_deployment_installed", return_value=True),
+            patch.object(cli.Path, "cwd", return_value=self.root),
+            redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit),
+        ):
+            cli.main(["status", "--cpu", "--dry-run"])
+        self.assertIn(f"{assets.SYSTEM_LAUNCHER} --system status --cpu --dry-run", errors.getvalue())
 
     def test_system_mode_refuses_project_options_and_a_missing_state_directory(self):
         for arguments, message in (

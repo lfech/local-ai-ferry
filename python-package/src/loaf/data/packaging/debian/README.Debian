@@ -1,19 +1,21 @@
 loaf for Debian
 ===============
 
-The package operates the system deployment. Its settings are in /etc/loaf and
-its data, backups and lock are in /var/lib/loaf. Settings layer in this order,
+The Debian launcher uses the current project when it has config/config.ini.
+Otherwise it operates the system deployment, with settings in /etc/loaf and
+data, backups and the lock in /var/lib/loaf. Use --system to select the system
+deployment from any directory. Settings layer in this order,
 and later layers override earlier ones:
 
   1. the packaged defaults, shown with 'loaf docs configuration'
   2. /etc/loaf/config.ini and an optional /etc/loaf/models.ini
-  3. a portable deployment's config/config.ini when selected with --project-dir
+  3. the selected portable deployment's config/config.ini
 
 Root, members of the docker group and the loaf systemd service can operate the
 system deployment. Backups in /var/lib/loaf/backup are readable by that group,
 so any member can restore them. Each backup folder includes the standalone
 executable that the package carries, so it restores on hosts without loaf. Restoring settings into /etc/loaf needs root:
-'sudo loaf restore --archive PATH'. Restored settings, installers and the
+'sudo /usr/bin/loaf --system restore --archive PATH'. Restored settings, installers and the
 terminal server key stay readable by the docker group. The terminal server key
 is /etc/loaf/terminal-server.key.
 
@@ -23,7 +25,7 @@ Start the offline deployment at boot after building or restoring its images:
 
 On a host without NVIDIA GPU access, replace the unit with a CPU one first:
 
-  loaf --system integration systemd --cpu | sudo tee /etc/systemd/system/loaf.service
+  /usr/bin/loaf --system integration systemd --cpu | sudo tee /etc/systemd/system/loaf.service
 
 Read the guides with 'loaf docs' and the manual page with 'man loaf'.
 Bash completion for loaf is in /usr/share/bash-completion/completions/loaf and

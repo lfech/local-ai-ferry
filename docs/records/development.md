@@ -7,6 +7,16 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-11-29 23:41 CET — Prefer local settings in the Debian launcher
+
+The Debian launcher selects the current project when it has `config/config.ini`
+and otherwise uses `/etc/loaf` and `/var/lib/loaf`. `--system` explicitly selects
+the system deployment. The launcher loads Debian's packaged Python modules,
+and package setup and generated systemd units use its absolute path. When a
+source or wheel launcher cannot find local settings, it points to the installed
+Debian launcher. Updated the deployment specification and Debian commands in
+the guides. [Debian package](../installation.md#debian-package)
+
 ## 2026-11-29 23:16 CET — Create the terminal key in the GitHub wheel smoke test
 
 The Verify workflow runs `loaf setup terminal-server-key` before previewing

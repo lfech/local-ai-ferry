@@ -21,9 +21,12 @@ earlier ones, so the project has the final say:
 Only a project's `config.ini` can move the system layer with `[launcher]
 system_config = PATH`. Set it blank to skip the system settings. The model
 list comes from the highest layer that has `models.ini`: the project, then
-`/etc/loaf`, then the packaged list. Pass `loaf --config-dir PATH` to select
-a different project directory. `loaf` validates every layer before Docker
-starts. `loaf status` lists the settings files in use.
+`/etc/loaf`, then the packaged list. `--config-dir PATH` selects the project's
+settings directory. `--project-dir PATH` selects its data directory. The
+Debian launcher automatically selects the current project when it has
+`config/config.ini`. Use `--system` to select `/etc/loaf` and `/var/lib/loaf`
+from any directory. `loaf` validates every layer before Docker starts.
+`loaf status` lists the settings files in use.
 
 `loaf setup` creates the project's settings when they are missing and keeps
 an existing file. `loaf setup config --force` replaces the files and prints

@@ -145,18 +145,21 @@ loaf version
 
 To build the package from a source checkout, run `loaf package debian`.
 
-The package operates the system deployment. Its settings are in `/etc/loaf`
-and its data, backups and lock are in `/var/lib/loaf`. Root, members of the
+The Debian launcher uses the current directory when it has `config/config.ini`.
+Otherwise it selects the system deployment, which keeps its settings in
+`/etc/loaf` and its data, backups and lock in `/var/lib/loaf`. Root, members of the
 `docker` group and the `loaf` systemd service can operate it. Its backups in
 `/var/lib/loaf/backup` are readable by that group, so any member can restore
 them. The package carries the standalone executable that each backup folder
 includes. The package creates the terminal server key
-`/etc/loaf/terminal-server.key`. Select a portable deployment
-directory with `loaf --project-dir PATH`. A portable deployment reads
-`/etc/loaf` below its own `config/config.ini`.
+`/etc/loaf/terminal-server.key`. Select a portable deployment directory with
+`loaf --project-dir PATH`. A portable deployment reads `/etc/loaf` below its
+own `config/config.ini`. From an activated virtualenv, use `/usr/bin/loaf`
+to invoke the Debian launcher. `/usr/bin/loaf --system status` selects the
+system deployment from any directory.
 
 To restore a copied backup into the system deployment, run
-`sudo loaf restore --archive PATH` with the backup folder. Settings in
+`sudo /usr/bin/loaf --system restore --archive PATH` with the backup folder. Settings in
 `/etc/loaf` need root. Restored settings, installers and the terminal server
 key stay readable by the `docker` group, and the key stays at
 `/etc/loaf/terminal-server.key`.

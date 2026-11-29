@@ -27,7 +27,7 @@ loaf integration systemd --help
 | --- | --- |
 | `-h`, `--help` | Print help for `loaf`, a command, an integration or a `docker` command and exit. |
 | `--project-dir PATH` | Select the checkout or deployment. Defaults to the current directory. Setup and restore make a backup folder the project; other commands refuse one and print the typical next steps. [Debian restore](transfer.md#debian-restore) |
-| `--system` | Operate the system deployment with settings in `/etc/loaf` and data in `/var/lib/loaf`. The Debian package uses it unless `--project-dir` or `--config-dir` selects a project. [Debian package](installation.md#debian-package) |
+| `--system` | Operate the system deployment with settings in `/etc/loaf` and data in `/var/lib/loaf`. The Debian launcher uses it automatically when the current directory has no `config/config.ini` and no project is selected explicitly. [Debian package](installation.md#debian-package) |
 | `-v`, `--verbose` | Show external commands where available. With `test`, show individual test names. |
 
 The standalone executable also accepts `./loaf --license` to print its

@@ -7,6 +7,20 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-11-29 23:41:00 +0100 — Verify Debian deployment selection
+
+- Built the Debian package and installed and purged it in clean Debian 12 and
+  13 containers. Both package tests passed. The install checks supplied a
+  competing Python package and `/usr/local/bin/loaf` to exercise the Debian
+  launcher and maintainer script. Deployment previews checked system fallback,
+  local settings precedence and `--system` from a configured project.
+- Reproduced the missing `/prj/config` error using the checkout launcher from
+  `/prj`. The updated checkout launcher suggests the installed Debian launcher,
+  which produced the system status plan from the same directory.
+- All 175 focused checks passed. The baseline `loaf test` completed 377 cases
+  with 324 passes and 53 opt-in skips. The documentation checks passed after
+  updating the remaining Debian command examples.
+
 ## 2026-11-29 23:16:51 +0100 — Verify the wheel smoke test with Open Terminal enabled
 
 Reproduced the missing terminal-key error by replaying the original Verify

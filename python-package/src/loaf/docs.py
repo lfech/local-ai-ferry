@@ -184,8 +184,8 @@ def manual_page() -> str:
             "loaf runs Ollama and Open WebUI with Docker Compose on Debian, prepares models while connected "
             "and moves complete deployments to offline hosts. A deployment reads the packaged defaults, then "
             "the system settings in /etc/loaf, then the project's config/config.ini. Later layers override "
-            "earlier ones. The Debian package operates the system deployment unless --project-dir selects "
-            "a project."
+            "earlier ones. The Debian launcher selects the current project when it has config/config.ini. "
+            "It uses the system deployment otherwise. Use --system to select the system deployment explicitly."
         ),
         ".SH COMMANDS",
     ]

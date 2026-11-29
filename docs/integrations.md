@@ -15,7 +15,7 @@ Like the Debian package's unit, it requires `docker.service` and starts after
 it. `ExecStart` runs `loaf run offline --attach`, which follows logs in the
 foreground after startup; generate it with `--cpu` for a host without NVIDIA
 GPU access. For the Debian package's system deployment on such a host,
-install `loaf --system integration systemd --cpu` as
+install the output of `/usr/bin/loaf --system integration systemd --cpu` as
 `/etc/systemd/system/loaf.service`, which replaces the packaged unit. Stopping the unit runs `loaf stop` for the same
 deployment and removes its service containers. Both units allow 90 seconds
 for that, because the terminal server may take 45 seconds to stop its chat

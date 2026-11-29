@@ -896,7 +896,9 @@ def show_help(command: str | None, subcommand: str | None) -> None:
 def project_command(project: Path, config_dir: Path | None, namespace_name: str | None, *,
                     system: bool = False) -> list[str]:
     executable = os.environ.get("LOAF_RELEASE_EXECUTABLE")
-    if executable and setup.bundled_release() is not None and transfer.standalone_executable(Path(executable)):
+    if assets.debian_package():
+        command = [str(assets.SYSTEM_LAUNCHER)]
+    elif executable and setup.bundled_release() is not None and transfer.standalone_executable(Path(executable)):
         command = [executable]
     else:
         # Isolated mode keeps a writable working directory out of the module path.
@@ -991,9 +993,14 @@ def package_script(project: Path) -> Path | None:
     return script if script.is_file() and (package / "pyproject.toml").is_file() else None
 
 
+def default_system_deployment() -> bool:
+    return assets.debian_package() and not (Path.cwd() / "config" / config.CONFIG_NAME).is_file()
+
+
 def version_report() -> str:
-    if assets.debian_package():
-        deployment = f"system deployment ({config.system_directory()}, {assets.SYSTEM_PROJECT_DIR})"
+    if default_system_deployment():
+        system_config = config.system_directory() or config.SYSTEM_CONFIG_DIR
+        deployment = f"system deployment ({system_config}, {assets.SYSTEM_PROJECT_DIR})"
     else:
         deployment = "current directory"
     return (
@@ -1381,8 +1388,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         return 0
     # Package builds use the working checkout even when invoked with Debian's launcher.
-    system_mode = args.system or (args.mode != "package" and assets.debian_package()
-                                  and args.project_dir is None and args.config_dir is None)
+    system_mode = args.system or (args.mode != "package" and args.project_dir is None and args.config_dir is None
+                                  and default_system_deployment())
     if system_mode and args.mode in INSTALL_MODES and (
         setup_tests or not set(parts) <= {"all", *SYSTEM_PARTS} or args.archive is not None
     ):
@@ -1400,10 +1407,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Error: The system deployment directory {project_dir} is missing. "
                   "Install the Debian package, or omit --system.", file=sys.stderr)
             return 1
-        cwd = Path.cwd()
-        if not args.system and (cwd / "config" / config.CONFIG_NAME).is_file():
-            print(f"Using the system deployment in {project_dir}. Add --project-dir . to use this directory.",
-                  file=sys.stderr, flush=True)
     else:
         project_dir = (args.project_dir or Path.cwd()).resolve()
         # Setup and restore make a backup folder they run in the project; other commands need a project.
@@ -1624,8 +1627,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     compose_types = {"models", *transfer.SERVICE_TYPES}
     if not (continue_integration or args.verify or (args.mode == "backup" and not compose_types & set(selected))
             or args.mode in (*INSTALL_MODES, "restore") or system_mode or project_ready(project_dir, config_dir)):
-        parser.error(f"{project_dir} has no settings in {config_dir}. Run loaf setup there, or select a project "
-                     "with --project-dir.")
+        message = (f"{project_dir} has no settings in {config_dir}. Run loaf setup there, or select a project "
+                   "with --project-dir.")
+        if args.project_dir is None and args.config_dir is None and assets.system_deployment_installed():
+            original = sys.argv[1:] if argv is None else argv
+            command = display_command([str(assets.SYSTEM_LAUNCHER), "--system", *original])
+            message += f" For the Debian deployment, run {command}."
+        parser.error(message)
     # restart, and stop PROFILE with the terminal server, ask Docker what runs. A real run asks and plans under the
     # project lock, so that a concurrent loaf command cannot change the answer before the steps run.
     ask_docker = not args.dry_run and (args.mode == "restart" or (
