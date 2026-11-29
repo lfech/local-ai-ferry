@@ -1,7 +1,7 @@
 """Verify the MCPO definition, Compose integration and disconnected tools."""
 
 import importlib.util
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from io import BytesIO, StringIO
 import json
 import os
@@ -16,7 +16,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 from loaf import cli, config, mcpo, transfer
-from tests import DATA, ROOT
+from tests import DATA, ROOT, StockDefaultsTestCase
 from tests.docker_support import command, compose_command
 
 
@@ -24,7 +24,7 @@ def example():
     return json.loads((ROOT / "docs/examples/mcpo.json").read_text(encoding="utf-8"))
 
 
-class McpoDefinitionTests(unittest.TestCase):
+class McpoDefinitionTests(StockDefaultsTestCase):
     def test_definition_only_accepts_pinned_package_stdio(self):
         self.assertEqual(mcpo.parse(mcpo.json_bytes(example())), example())
         for spec in ("foo", "foo@latest", "foo@^1.0.0", "git+https://example/foo", "./foo@1.0.0"):
@@ -90,16 +90,54 @@ class McpoDefinitionTests(unittest.TestCase):
                 mcpo.prepare(ROOT, "loaf", example(), config.NPM_REGISTRY, online=False)
             run.assert_not_called()
 
-    def test_download_reports_an_mcpo_image_without_python_support(self):
-        with (patch.object(mcpo.subprocess, "check_output", side_effect=["1.45", "sha256:fixture", ""]),
-              patch.object(mcpo.subprocess, "run", return_value=subprocess.CompletedProcess([], 3)) as run):
-            with self.assertRaisesRegex(config.ConfigError, "lacks Python tool support.*loaf build"):
-                mcpo.prepare(ROOT, "loaf", example(), config.NPM_REGISTRY, online=True)
-        run.assert_called_once()
-        command = run.call_args.args[0]
-        self.assertEqual(command[command.index("--network") + 1], "none")
-        self.assertEqual(command[command.index("--entrypoint") + 1], "python3")
-        self.assertNotIn("--mount", command)
+    def test_download_prints_only_failing_tool_logs_and_keeps_going(self):
+        path = DATA / "docker/mcpo/runtime.py"
+        spec = importlib.util.spec_from_file_location("loaf_mcpo_runtime_test", path)
+        runtime = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runtime)
+        definition = {"mcpServers": {
+            "broken": {"command": "npx", "args": ["-y", "broken@1.0.0"]},
+            "clock": {"command": "uvx", "args": ["--from", "clock==1.0.0", "clock"]},
+            "working": {"command": "npx", "args": ["-y", "working@2.0.0"]},
+        }}
+
+        def install(project, alias, server, registry, lock, output):
+            output.write(f"Installer log for {alias}\n")
+            if alias == "broken":
+                raise subprocess.CalledProcessError(1, ["npm", "ci"])
+            script = project / "server.js"
+            script.touch()
+            return script
+
+        with TemporaryDirectory() as folder:
+            target = Path(folder)
+            with (patch.object(runtime, "prepare_npm", side_effect=install) as npm,
+                  patch.object(runtime.shutil, "which", return_value=None), redirect_stderr(StringIO()) as output,
+                  self.assertRaisesRegex(ValueError, "Downloads failed for broken, clock")):
+                runtime.prepare({"definition": definition, "registry": config.NPM_REGISTRY}, target)
+            self.assertEqual([call.args[1] for call in npm.call_args_list], ["broken", "working"])
+            self.assertTrue((target / "tools/working/entrypoint.json").is_file())
+            self.assertFalse((target / "ready.json").exists())
+        log = output.getvalue()
+        for line in ("Downloading broken (broken@1.0.0)", "Downloading clock (clock==1.0.0)",
+                     "Downloading working (working@2.0.0)", "Installer log for broken", "Download failed for clock",
+                     "lacks Python tool support"):
+            self.assertIn(line, log)
+        self.assertNotIn("Installer log for working", log)
+
+    def test_failed_download_or_probe_does_not_publish(self):
+        for phase in ("prepare", "probe"):
+            with (self.subTest(phase=phase),
+                  patch.object(mcpo.subprocess, "check_output", side_effect=["1.45", "sha256:fixture", ""]),
+                  patch.object(mcpo.subprocess, "run") as run, patch.object(mcpo, "docker_run") as docker):
+                docker.side_effect = [subprocess.CalledProcessError(1, ["docker"])] if phase == "prepare" else [
+                    None, subprocess.CalledProcessError(1, ["docker"]),
+                ]
+                with self.assertRaisesRegex(config.ConfigError, "retry 'loaf download mcpo'"):
+                    mcpo.prepare(ROOT, "loaf", example(), config.NPM_REGISTRY, online=True)
+                self.assertEqual([call.args[2] for call in docker.call_args_list],
+                                 ["prepare"] if phase == "prepare" else ["prepare", "probe"])
+                run.assert_not_called()
 
     def test_configured_display_name_updates_without_losing_saved_settings(self):
         module = DATA / "docker/open-webui/mcpo_connections.py"
@@ -208,7 +246,9 @@ class McpoWorkflowTests(unittest.TestCase):
             }
             selected = config_dir / "alternate.json"
             selected.write_bytes(mcpo.json_bytes(definition))
-            (config_dir / "config.ini").write_text("[mcpo]\nenabled = true\nconfig_file = alternate.json\n")
+            (config_dir / "config.ini").write_text(
+                "[terminal_server]\nenabled = false\n[mcpo]\nenabled = true\nconfig_file = alternate.json\n"
+            )
 
             start = cli.Step(("mcpo",), ("up", "-d", "--wait", "--wait-timeout", "45", "--no-build", "mcpo"))
             start_webui = cli.Step(("offline",), ("up", "-d", "--wait", "--wait-timeout", "100",

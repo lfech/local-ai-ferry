@@ -27,7 +27,7 @@ def sources() -> dict[PurePosixPath, Path]:
     """Map repository paths to bundled files: the README, user guides, architecture and examples."""
     files = {PurePosixPath("README.md"): README}
     specification = [DOCS / "specification" / name for name in ("architecture.md", "testing.md")]
-    examples = sorted(DOCS.glob("examples/*")) + sorted(DOCS.glob("examples/functions/*"))
+    examples = sorted(DOCS.glob("examples/**/*"))
     for path in sorted(DOCS.glob("*.md")) + specification + examples:
         if path.is_file():
             files[PurePosixPath("docs") / path.relative_to(DOCS).as_posix()] = path

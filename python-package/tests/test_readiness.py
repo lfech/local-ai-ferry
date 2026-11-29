@@ -12,10 +12,10 @@ import unittest
 from unittest.mock import patch
 
 from loaf import cli, readiness, transfer
-from tests import ROOT
+from tests import ROOT, StockDefaultsTestCase
 
 
-class ReadinessTests(unittest.TestCase):
+class ReadinessTests(StockDefaultsTestCase):
     def test_model_probe_follows_v2_manifest_links_to_existing_blobs(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

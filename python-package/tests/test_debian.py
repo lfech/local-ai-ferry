@@ -32,7 +32,7 @@ class DebianPackageTests(unittest.TestCase):
         self.assertIn("Architecture: all\n", control)
         self.assertIn("Depends: python3 (>= 3.10), docker-ce-cli | docker-cli | docker.io,", control)
         files = command(["dpkg-deb", "--contents", str(self.package)])
-        for path in ("./usr/bin/loaf", "./etc/loaf/config.ini", "./usr/share/man/man1/loaf.1.gz",
+        for path in ("./usr/bin/loaf", "./etc/loaf/config.ini", "./etc/loaf/models.ini", "./usr/share/man/man1/loaf.1.gz",
                      "./usr/share/bash-completion/completions/loaf",
                      "./usr/lib/systemd/system/loaf.service", "./usr/share/doc/loaf/copyright",
                      "./usr/lib/python3/dist-packages/loaf/data/debian-package",
@@ -44,7 +44,11 @@ class DebianPackageTests(unittest.TestCase):
         conffiles = subprocess.run(
             ["dpkg-deb", "--info", str(self.package), "conffiles"], capture_output=True, text=True, check=True,
         ).stdout
-        self.assertEqual(conffiles, "/etc/loaf/config.ini\n")
+        expected = ["/etc/loaf/config.ini", "/etc/loaf/models.ini"]
+        if "./usr/lib/python3/dist-packages/loaf/data/config/mcpo.json" in files:
+            self.assertIn("./etc/loaf/mcpo.json", files)
+            expected.append("/etc/loaf/mcpo.json")
+        self.assertEqual(conffiles.splitlines(), expected)
 
     def test_package_installs_runs_and_purges_on_debian_12_and_13(self):
         with ThreadPoolExecutor(max_workers=2) as workers:

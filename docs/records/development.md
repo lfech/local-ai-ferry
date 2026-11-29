@@ -7,6 +7,141 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-11-29 22:53 CET — Keep virtualenv rollback staging on the project filesystem
+
+Virtualenv rebuilds try disk-backed temporary storage and then the system
+temporary directory before staging in the project. The selected path must
+share the project's filesystem for atomic moves. A failed rebuild restores
+the previous environment without creating an empty installer cache for rollback.
+
+## 2026-11-29 22:45 CET — Keep automated test reports in the test run record
+
+`loaf test --badges` writes its suite report to `docs/records/testing.md`
+and points refreshed README badges at that entry. The verification record
+holds verification scope, findings and follow-up checks. Updated the CLI
+reference, contributor guidance and record links.
+[Test run record](testing.md) · [Verification record](verification.md)
+
+## 2026-11-29 22:38 CET — Keep MCPO downloads quiet and report failed tools
+
+MCPO preparation prints each alias and pinned package. It captures installer
+and offline probe diagnostics and shows them for failed tools. Both stages
+continue through their remaining tools and report failed aliases together.
+Only a complete, verified generation is published. [MCPO setup](../mcpo.md)
+
+## 2026-11-29 22:30 CET — Group backup and restore output by stage
+
+Backup and restore previews and results use aligned summaries. Backup
+verification groups archive contents, image platforms and checksums.
+Transfer progress groups project files, Docker images and volumes, archive
+writing and checks, and Modelfile import. Short file operations produce one
+line in redirected logs. Follow-up commands have their own section.
+[Backup and restore commands](../cli-help.md#backup)
+
+## 2026-11-29 22:22 CET — Make the APT test repository temporary by default
+
+`loaf setup create-file-repository` writes the packages, index and optional
+source file to a new temporary folder or the directory selected by
+`--repository-dir`. It prints their paths and the settings file to edit.
+The Debian system deployment supports the same command. Terminal image
+builds with `--with-apt-repos` honor `apt_keep_default_sources` when both
+custom source settings are blank. [APT file repository test](../terminal-server.md#apt-file-repository-test)
+
+## 2026-11-29 22:13 CET — Move Debian build files into the Python source tree
+
+Moved the Debian templates, service unit and maintainer scripts into
+`python-package/src/loaf/data/packaging/debian/`. The build script reads the
+moved files from the source tree. Updated the systemd integration test and
+the source links. [Release builds](../releases.md#build-and-check-locally)
+
+## 2026-11-29 22:10 CET — Move the installer cache and retire the checkout launcher link
+
+Setup and package builds use `dist/install-cache/` and migrate an existing
+root cache when the new location is absent. Tagged source archives exclude
+both cache paths. `loaf clean --full` asks before deleting the cache even
+when it removes other build output. Existing installer archives restore into
+the new location with their original archive layout.
+
+Source setup installs its launcher in `.venv/bin/loaf`. Backups carry the
+standalone fallback, and restore guidance uses `/usr/bin/loaf` when the
+Debian package is installed. Updated the architecture, testing and
+installation guides. [Release builds](../releases.md) · [Backup restore](../transfer.md#debian-restore)
+
+## 2026-11-29 21:54 CET — Move temporary setup and transfer files out of the checkout
+
+Removed the retired path and adjacent INI backup ignore rules. Forced setup
+prints the path to each previous settings file in a private temporary directory.
+Backup, restore and Toolkit staging use the system temporary filesystem.
+Virtualenv rollback and badge staging use it when atomic moves can stay on one
+filesystem. `loaf clean --full` recognizes untracked legacy deployment links
+and protects tracked ones. [Temporary transfer space](../transfer.md)
+
+## 2026-11-29 21:43 CET — Share package metadata and refresh third-party notices
+
+Linked the Python package README and third-party notices to the repository
+copies. The notices now follow the license generator's commercial review
+and permissive groups and distinguish bundled material from components
+acquired separately. [Third-party notices](../../THIRD_PARTY_NOTICES.txt)
+
+## 2026-11-29 21:39 CET — Use the checkout configuration as package defaults
+
+Linked the package data to `config.ini`, `models.ini` and `mcpo.json` in
+`config/`. The builder embeds only those three configuration files from
+the selected directory. Documented saving a `default-config/` snapshot
+and using it with `--default-config-dir`. Updated the architecture and
+setup guides for the enabled terminal server and gave deployment tests
+fixed configuration fixtures.
+[Build with packaged defaults](../releases.md#build-with-packaged-defaults)
+
+## 2026-11-29 21:15 CET — Install editable model and MCPO defaults on Debian
+
+The Debian package copies the bundled model list and, when present, the
+bundled MCPO definition to `/etc/loaf`. Debian tracks both as configuration
+files alongside the commented `config.ini` template.
+[Build with packaged defaults](../releases.md#build-with-packaged-defaults)
+
+## 2026-11-29 21:07 CET — Embed defaults across local package builds
+
+Working-file package builds use the three defaults in `conf/` or the
+directory selected by `--default-config-dir`. The combined build publishes
+the wheel, standalone and Debian package with the same values. Debian's
+override file is fully commented. Model and MCPO definitions fall back to
+the embedded files, and system key setup uses the system directory.
+Updated packaging links for the model examples moved to `docs/examples/models/`.
+[Build with packaged defaults](../releases.md#build-with-packaged-defaults)
+
+## 2026-11-29 20:43 CET — Select Debian configuration with a package flag
+
+`loaf package debian --deb-conf-dir` selects the checkout's `config/`. The
+flag accepts an explicit directory and is included in help and Bash
+completion. The Debian builder applies the active INI values to the system
+template and ships the selected MCPO definition.
+[Package command](../cli-help.md#package)
+
+## 2026-11-29 20:38 CET — Build Debian packages with project settings
+
+`LOAF_DEB_CONFIG_DIR` selects `config.ini` and `mcpo.json` as Debian
+configuration files. The build updates the file references for the system
+deployment. Installation still generates the terminal server key when needed.
+The standalone build check uses a fresh deployment with system settings disabled.
+[Build with packaged defaults](../releases.md#build-with-packaged-defaults)
+
+## 2026-11-29 19:55 CET — Restore the dedicated LAN guide
+
+Moved the LAN publishing warning, setup and removal instructions back into
+their own guide. README Quick Setup and the WebUI guide link there.
+[Local network access](../local-network.md)
+
+## 2026-11-29 19:54 CET — Surface LAN access and trim checkout ignores
+
+- Linked the Debian and WSL2 LAN instructions from README Quick Setup and
+  the Open WebUI guide navigation. Restored the operator warning and made
+  the former guide path link to the consolidated instructions.
+  [Local network access](../local-network.md)
+- Dropped ignore rules for obsolete staging paths, broad test names and
+  local agent notes. Covered the two INI copies written by forced setup
+  and kept the retired paths still handled by `loaf clean`.
+
 ## 2026-11-29 18:18 CET — Restore the setup tests spelling
 
 `loaf setup tests` is again the test package setup part. Help and Bash
@@ -1258,7 +1393,7 @@ The author's decisions D1 to D5 replace the terminal design.
 - Corrected archive verification and restore behavior, and documented the
   loopback publishing limitation on older Docker Engine releases.
   [Restore behavior](../transfer.md#restore-behavior) ·
-  [Local network access](../open-webui.md#remove-local-network-publishing)
+  [Local network access](../local-network.md#remove-local-network-publishing)
 
 ## 2026-11-25 16:55 CET — Chat-scoped APT packages
 
@@ -1330,7 +1465,7 @@ The author's decisions D1 to D5 replace the terminal design.
 - Added the operator responsibility warning and instructions for publishing
   and removing WebUI access on native Debian and on Windows with WSL 2.
   The WSL guide covers NAT port forwarding, mirrored networking and reversal.
-  [Local network access](../open-webui.md#local-network-access)
+  [Local network access](../local-network.md)
 
 ## 2026-11-23 22:51 CET — Clean the current installer layout
 

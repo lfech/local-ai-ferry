@@ -1,7 +1,7 @@
 # MCPO tool server
 
 MCPO connects pinned npm and Python Model Context Protocol servers to Open WebUI as
-OpenAPI tools. It is disabled by default. To prepare a deployment, copy the
+OpenAPI tools. The `[mcpo] enabled` setting selects whether it runs. To prepare a deployment, copy the
 [example definition](examples/mcpo.json) into the configuration directory
 and enable MCPO in the same `config.ini`. MCPO requires Docker Engine 26
 or newer and WebUI sign-in.
@@ -14,7 +14,8 @@ include_in_backup = true
 npm_registry = https://registry.npmjs.org/
 ```
 
-Relative definition paths start in the selected configuration directory.
+Relative definition paths are checked in the selected configuration directory,
+then in the system and packaged configuration layers.
 An absolute path is also accepted. The registry is used during preparation
 and can point at a LAN npm mirror. The mirror must serve both package
 metadata and the package tarballs. Use a registry URL without credentials.
@@ -33,6 +34,11 @@ locks and installs each tool in its own virtual environment. It checks that
 each server initializes and lists tools with networking disabled before
 publishing a complete generation to the deployment's `mcpo` volume.
 The installer has no deployment data or credentials.
+
+Download prints each tool alias and pinned package. Installer and probe logs
+appear for failed tools. The command still attempts the remaining tools in
+that stage. If any download or probe fails, the command lists the
+failed aliases and exits with an error. Publishing requires every tool to pass.
 
 Both serving profiles require a matching prepared generation. Repeat the
 download whenever the definition or the image changes. A missing

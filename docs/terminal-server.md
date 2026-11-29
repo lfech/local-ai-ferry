@@ -27,9 +27,8 @@ tools. Ollama continues to handle inference.
 
 ## Enable and connect
 
-Add or update these settings in `config/config.ini`. The checkout's and the
-packaged settings leave the service disabled, and loaf ignores the other
-`[terminal_server]` settings, such as `network`, until it is enabled. The default base image is
+Check these settings in `config/config.ini`. The checkout enables the
+service. Its `[terminal_server]` settings apply while it is enabled. The default base image is
 `ghcr.io/open-webui/open-terminal:0.17.20-slim`, configured as
 `[images] terminal_server_image`. The connection and model
 settings below were verified with Open WebUI v0.13.4. Set `[images] webui_image`
@@ -55,6 +54,7 @@ deployment, run these commands while connected.
 loaf setup
 loaf setup terminal-server-key
 loaf build
+loaf download
 loaf run offline
 ```
 
@@ -276,9 +276,9 @@ path, switching between `.list` and `.sources`, changing
 `apt_keep_default_sources`, or switching network modes can replace existing
 chat containers and their packages on the next start.
 
-Open Terminal uses the configured APT sources by default. Set
-`apt_keep_default_sources = true` to keep the sources from the image
-alongside them. Those sources need a network route to their mirrors.
+`apt_keep_default_sources` controls whether Open Terminal uses the image's
+APT sources, regardless of how you set `apt_source_file` and
+`apt_repository_dir`. The image's sources need a route to their mirrors.
 
 Set `apt_repository_dir` to a repository on the Docker host. Loaf generates
 the binary `deb` entries for `file:/run/loaf-apt/repository` that an enabled
@@ -298,10 +298,8 @@ apt_repository_dir = /media/transfer/apt-mirror
 deb [trusted=yes] file:/run/loaf-apt/repository ./
 ```
 
-To try this, run `loaf setup create-file-repository` while connected after
-building the terminal image. Apply the printed settings, then ask the model
-to install one of the tools listed. Copy the repository separately for
-offline use. [Setup part](cli-help.md#setup)
+To try this with a small repository of test tools, see
+[APT file repository test](#apt-file-repository-test).
 
 APT refuses an unsigned repository unless the source marks it trusted, as
 above. A flat repository built with `dpkg-scanpackages` has no signature.
@@ -405,14 +403,13 @@ docker network inspect loaf-terminal-host --format '{{range .IPAM.Config}}{{.Gat
 ## Package mirror for image builds
 
 Use `loaf build --with-apt-repos` to build the terminal image with the
-configured APT settings. The build uses the sources from `apt_source_file`
-and `apt_repository_dir`, plus inherited sources if
-`apt_keep_default_sources = true`. A plain `loaf build` uses the base image's
-sources. The
-Docker builder must be able to reach any configured mirrors, and their
-suites must match the base image. The finished image keeps the base image's
-APT sources. Verbose launcher output shows the source path and omits the
-contents passed to BuildKit.
+configured APT settings. `apt_keep_default_sources` controls inheritance even
+when both custom source settings are blank. With no active sources, the build
+can install only packages already available in the base image. A plain
+`loaf build` uses the base image's sources. The builder needs access to any
+configured mirrors, and their suites must match the base image. The finished
+image keeps the base image's APT sources. Verbose launcher output shows the
+source path and omits the contents passed to BuildKit.
 
 ```ini
 [terminal_server]
@@ -455,7 +452,7 @@ Loaf mounts the configured file read-only at
 `/etc/apt/sources.list.d/apt_source_file.list`. Keep mirror credentials out
 of this file because terminal users can read it. Loaf adds the local
 repository's generated source in `apt_repository_dir.list` as a read-only
-mount from `install-cache/`. If `loaf clean --full` removed the cache,
+mount from `dist/install-cache/`. If `loaf clean --full` removed the cache,
 restart serving to regenerate the source after making the repository
 available again.
 
@@ -562,14 +559,30 @@ or download an artifact.
 
 [Docker bridge gateway modes](https://docs.docker.com/engine/network/port-publishing/#gateway-modes)
 
-## Apt file repository test
-You can create the local file repository with
+## APT file repository test
+
+Build the terminal image while connected, then create a test repository from it.
+
 ```bash
 loaf setup create-file-repository
 ```
 
-You need to set the correct configuration in [Configuration](/config/config.ini)
-The following packages can then be accessed after an `apt-get update`
+The command prints the path of the settings file to edit, the repository
+directory, and the optional `apt-test-repository.list` file inside it. In the
+printed settings file, set `apt_repository_dir` under `[terminal_server]` to
+the directory from the hint. Loaf generates the matching source entry from
+that setting, so `apt_source_file` is optional. For a test with only this local
+repository, leave `apt_source_file` blank and set `apt_keep_default_sources = false`.
+
+The default directory is temporary. Pick a path to keep the repository or
+copy it separately to an offline host and update the setting there.
+
+```bash
+loaf setup create-file-repository --repository-dir ~/loaf-apt-test-repository
+```
+
+Restart serving after saving your settings. In a chat terminal, use
+`apt-get update` and then `apt-get install PACKAGE` with one of these names.
 
 ```txt
 dnsutils

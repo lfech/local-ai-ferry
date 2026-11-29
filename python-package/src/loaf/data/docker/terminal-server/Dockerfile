@@ -13,7 +13,8 @@ RUN --mount=type=secret,id=terminal-apt-source \
     --mount=type=bind,from=apt-repository,target=/run/loaf-apt/repository \
     set -eu; \
     sources=; \
-    if [ -n "${TERMINAL_APT_SOURCE_FORMAT:-}${TERMINAL_APT_REPOSITORY_SOURCE_HASH:-}" ]; then \
+    if [ "$TERMINAL_APT_KEEP_DEFAULT_SOURCES" = false ] || \
+       [ -n "${TERMINAL_APT_SOURCE_FORMAT:-}${TERMINAL_APT_REPOSITORY_SOURCE_HASH:-}" ]; then \
         mkdir /tmp/loaf-apt-sources; \
         case "$TERMINAL_APT_KEEP_DEFAULT_SOURCES" in \
             true) cp -a /etc/apt/sources.list.d/. /tmp/loaf-apt-sources/ ;; \

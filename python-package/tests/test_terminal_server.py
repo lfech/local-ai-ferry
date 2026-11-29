@@ -25,7 +25,7 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from loaf import cli, config, transfer
-from tests import DATA
+from tests import DATA, StockDefaultsTestCase
 from tests.docker_support import command, compose_command, poll_fixture_health
 
 try:
@@ -70,7 +70,7 @@ KEY_FORMAT_CASES = (
 )
 
 
-class TerminalServerSettingsTests(unittest.TestCase):
+class TerminalServerSettingsTests(StockDefaultsTestCase):
     def test_selected_profiles_and_secret_path(self):
         with TemporaryDirectory() as folder:
             project = Path(folder)
@@ -208,14 +208,19 @@ class TerminalServerSettingsTests(unittest.TestCase):
             for content, arguments, message in (
                 ("", ("run", "offline", "--with-apt-repos"), "only supported by build and upgrade"),
                 ("", ("build", "--with-apt-repos"), "builds only with [terminal_server] enabled = true"),
-                ("[terminal_server]\nenabled = true\n", ("upgrade", "--with-apt-repos"),
-                 "needs [terminal_server] apt_source_file or apt_repository_dir"),
             ):
                 settings.write_text(content)
                 with self.subTest(arguments=arguments):
                     status, _, errors = invoke(*arguments, "--dry-run")
                     self.assertEqual(status, 2)
                     self.assertIn(message, errors)
+            for keep in ("true", "false"):
+                settings.write_text(f"[terminal_server]\nenabled = true\napt_keep_default_sources = {keep}\n")
+                status, output, errors = invoke("build", "--with-apt-repos", "--dry-run", "-v")
+                self.assertEqual(status, 0, errors)
+                self.assertIn(f"LOAF_TERMINAL_BUILD_APT_KEEP_DEFAULT_SOURCES={keep}", output)
+                self.assertNotIn("LOAF_TERMINAL_BUILD_APT_SOURCE_FORMAT", output)
+                self.assertNotIn("LOAF_TERMINAL_BUILD_APT_REPOSITORY_DIR", output)
             settings.write_text("[terminal_server]\nenabled = true\napt_source_file = config/mirror.list\n")
             # A dry run refuses a missing source like a real build.
             status, _, errors = invoke("build", "--with-apt-repos", "--dry-run")
@@ -608,7 +613,7 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "0 to 240 seconds"):
             module.Policy.load("p", {**env, "LOAF_TERMINAL_COMMAND_WAIT_SECONDS": "241"}, bridge_options={})
 
-    def test_a_runtime_apt_source_hides_the_images_own_sources(self):
+    def test_inherited_apt_sources_exclude_runtime_settings(self):
         with TemporaryDirectory() as folder:
             etc = Path(folder)
             (etc / "sources.list.d").mkdir()
@@ -625,16 +630,25 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
     def test_workspace_binds_the_source_and_masks_inherited_files(self):
         module = self.module
         source = "/etc/apt/sources.list.d/apt_source_file.list"
-
-        control = {"Mounts": [{"Destination": source, "Source": "/project/mirror.list", "Type": "bind", "RW": False}]}
         inherited = "/etc/apt/sources.list.d/debian.sources"
+        configured = {source: "/project/mirror.list", module.REPOSITORY_SOURCE: "/project/test-repository.list"}
+        control = {"Mounts": [{"Destination": target, "Source": path, "Type": "bind", "RW": False}
+                              for target, path in configured.items()]}
         with patch.object(module, "inherited_apt_sources", return_value=[inherited]):
-            configured = {"Type": "bind", "Source": "/project/mirror.list", "Target": source, "ReadOnly": True}
-            mask = {"Type": "bind", "Source": "/dev/null", "Target": inherited, "ReadOnly": True}
-            self.assertEqual(module.workspace_apt_mounts(control, "list"), [configured, mask])
-            self.assertEqual(module.workspace_apt_mounts(control, "list", hide_inherited=False), [configured])
-            self.assertEqual(module.workspace_apt_mounts(control, None), [mask])
-            self.assertEqual(module.workspace_apt_mounts(control, None, hide_inherited=False), [])
+            for source_format, repository in ((None, False), ("list", False), (None, True), ("list", True)):
+                for keep in (False, True):
+                    with self.subTest(source_format=source_format, repository=repository, keep=keep):
+                        mounts = module.workspace_apt_mounts(control, source_format, repository=repository,
+                                                             hide_inherited=not keep)
+                        expected = {}
+                        if source_format:
+                            expected[source] = configured[source]
+                        if repository:
+                            expected[module.REPOSITORY_SOURCE] = configured[module.REPOSITORY_SOURCE]
+                        if not keep:
+                            expected[inherited] = "/dev/null"
+                        self.assertEqual({mount["Target"]: mount["Source"] for mount in mounts}, expected)
+                        self.assertTrue(all(mount["ReadOnly"] for mount in mounts))
         with self.assertRaisesRegex(ValueError, "read-only runtime bind mount at " + source):
             module.workspace_apt_mounts({"Mounts": []}, "list")
 
@@ -1122,7 +1136,8 @@ with urlopen(request, timeout=45) as response:
             def configure(source, repository, network):
                 (settings_dir / "config.ini").write_text(
                     f"[webui]\nport = {port}\n[terminal_server]\nenabled = true\nnetwork = {network}\n"
-                    f"apt_source_file = {source}\napt_repository_dir = {repository}\n"
+                    f"apt_source_file = {source}\napt_repository_dir = {repository}\napt_keep_default_sources = false\n"
+                    "[mcpo]\nenabled = false\n"
                 )
 
             def check_chat(session, source, repository):

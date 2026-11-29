@@ -12,9 +12,10 @@ import unittest
 from unittest.mock import patch
 
 from loaf import assets, cli, config
+from tests import ROOT, StockDefaultsTestCase
 
 
-class ConfigTests(unittest.TestCase):
+class ConfigTests(StockDefaultsTestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="loaf INI ")
         self.addCleanup(folder.cleanup)
@@ -29,9 +30,14 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(settings, config.Settings())
         self.assertTrue(settings.auth)
 
-    def test_packaged_files_repeat_the_built_in_defaults(self):
+    def test_checkout_config_supplies_the_packaged_defaults(self):
+        for filename in ("config.ini", "models.ini", "mcpo.json"):
+            with self.subTest(filename=filename):
+                self.assertEqual((assets.DATA_DIR / "config" / filename).resolve(), ROOT / "config" / filename)
+
+    def test_compose_and_dockerfile_fallbacks_match_built_in_defaults(self):
         defaults = config.Settings()
-        self.assertEqual(config.load(assets.DATA_DIR / "config"), defaults)
+        self.assertEqual(config.load(assets.config_dir()), defaults)
         # Direct Compose calls and plain Docker builds use these fallbacks without loaf.
         docker = assets.DATA_DIR / "docker"
         for path, pattern, expected in (
@@ -187,7 +193,7 @@ class ConfigTests(unittest.TestCase):
                          "deb [trusted=yes] file:/run/loaf-apt/repository ./\n")
         generated = Path(before["LOAF_TERMINAL_APT_REPOSITORY_FILE"])
         self.assertFalse(generated.exists())
-        self.assertEqual(generated.parent, self.project / "install-cache")
+        self.assertEqual(generated.parent, self.project / "dist/install-cache")
         compose.prepare_step(start)
         self.assertEqual(generated.read_text(), before["LOAF_TERMINAL_APT_REPOSITORY_SOURCE"])
         # A changed source changes the terminal server's label, so the next start recreates it.
@@ -211,6 +217,11 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(alone.variables(start)["LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES"], "true")
         apt_build = cli.Compose(self.project, settings=alone.settings, build_apt_sources=True)
         self.assertEqual(apt_build.variables(build)["LOAF_TERMINAL_BUILD_APT_KEEP_DEFAULT_SOURCES"], "true")
+        migrated = generated.parent / "mirror"
+        repository.rename(migrated)
+        self.path.write_text("[terminal_server]\nenabled = true\napt_repository_dir = install-cache/mirror\n")
+        legacy = cli.Compose(self.project, settings=config.load(self.config_dir))
+        self.assertEqual(legacy.variables(start)["LOAF_TERMINAL_APT_REPOSITORY_DIR"], str(migrated))
         # The current provisioner serves even without either APT setting.
         for network in ("isolated", "host", "local"):
             with self.subTest(network=network):

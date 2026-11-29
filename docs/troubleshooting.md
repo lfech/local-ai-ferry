@@ -197,6 +197,7 @@ which services run.
 Run `loaf` from the checkout or from the deployment directory that
 `loaf setup` prepared, which holds `config/config.ini`. Use
 `--project-dir PATH` to select either location.
-Use `./loaf` or activate `.venv` with `source .venv/bin/activate`.
+For a source checkout, activate `.venv` with `source .venv/bin/activate` or
+call `.venv/bin/loaf` directly.
 If the project moved, run the [installer](debian.md#install-the-loaf-command)
 again.

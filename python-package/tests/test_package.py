@@ -18,7 +18,7 @@ import unittest
 from unittest.mock import patch
 
 from loaf import badges, cli, transfer
-from tests import DATA, ROOT
+from tests import DATA, ROOT, TESTS_DIR
 
 
 # --- The installed command must belong to the interpreter running these tests ---
@@ -34,7 +34,7 @@ class PackageTests(unittest.TestCase):
     def project(self, folder):
         root = Path(folder)
         (root / 'config').mkdir()
-        (root / 'config/config.ini').touch()
+        (root / 'config/config.ini').write_bytes((TESTS_DIR / 'fixtures/defaults/config.ini').read_bytes())
         (root / 'config/models.ini').write_text('[models.default]\nmodel = hf.co/test/cwd-selected:Q4_K_M\n', encoding='utf-8')
         return root
 
@@ -91,8 +91,10 @@ class PackageTests(unittest.TestCase):
             # Backup previews need the standalone executable that the folder carries, like a real backup.
             result = self.invoke(folder, 'backup', '--dry-run')
             self.assertEqual(result.returncode, 1, result.stdout)
-            self.assertIn(f'put that executable at {root.resolve() / "loaf"}'.encode(), result.stderr)
-            (root / 'loaf').write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
+            self.assertIn(f'build the source checkout\'s executable at {root.resolve() / "dist/loaf"}'.encode(),
+                          result.stderr)
+            (root / 'dist').mkdir()
+            (root / 'dist/loaf').write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
             # Restore previews need a backup; without one they fail like a real restore.
             previews = {
                 mode: workers.submit(
@@ -273,16 +275,19 @@ class PackageTests(unittest.TestCase):
             badges.mkdir(parents=True)
             gpu = badges / "gpu.svg"
             gpu.write_bytes(b"<svg>previous GPU badge</svg>")
-            report = project / "docs/records/verification.md"
-            history = "# Verification record\n\n## Initial run\n\nGPU tests passed.\n"
+            report = project / "docs/records/testing.md"
+            history = "# Test run record\n\n## Initial run\n\nGPU tests passed.\n"
             report.parent.mkdir()
             report.write_text(history, encoding="utf-8")
+            verification = report.with_name("verification.md")
+            findings = "# Verification record\n\nVerify the GPU fixture by hand.\n"
+            verification.write_text(findings, encoding="utf-8")
             readme = project / "README.md"
-            old_gpu = "[![Previous GPU](docs/badges/gpu.svg)](docs/records/verification.md#initial-run)"
+            old_gpu = "[![Previous GPU](docs/badges/gpu.svg)](docs/records/testing.md#initial-run)"
             readme.write_text(
                 "# Fixture\n\n"
                 "[![Previous CLI](docs/badges/cli.svg)](docs/records/verification.md#initial-run)\n"
-                "[![Previous Docker](docs/badges/docker.svg)](docs/records/verification.md#initial-run)\n"
+                "[![Previous Docker](docs/badges/docker.svg)](docs/records/testing.md#initial-run)\n"
                 f"{old_gpu}\n",
                 encoding="utf-8",
             )
@@ -303,11 +308,16 @@ class PackageTests(unittest.TestCase):
             self.assertIn("1/1 passed", (badges / "cli.svg").read_text(encoding="utf-8"))
             self.assertIn("2/2 passed", (badges / "docker.svg").read_text(encoding="utf-8"))
             self.assertEqual(gpu.read_bytes(), b"<svg>previous GPU badge</svg>")
-            self.assertIn(old_gpu, readme.read_text(encoding="utf-8"))
-            self.assertNotIn("Previous CLI", readme.read_text(encoding="utf-8"))
+            links = readme.read_text(encoding="utf-8")
+            self.assertIn(old_gpu, links)
+            self.assertNotIn("Previous CLI", links)
+            self.assertNotIn("Previous Docker", links)
+            self.assertNotIn("records/verification.md", links)
+            self.assertEqual(links.count("docs/records/testing.md#"), 3)
             entry = report.read_text(encoding="utf-8")
             self.assertIn("| CLI baseline | 1/1 |\n| Docker | 2/2 |", entry)
             self.assertTrue(entry.endswith(history.split("\n\n", 1)[1]))
+            self.assertEqual(verification.read_text(encoding="utf-8"), findings)
 
     def test_badges_count_subtests_once_and_preserve_test_failures(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -333,6 +343,9 @@ class PackageTests(unittest.TestCase):
             svg = badge.read_text(encoding="utf-8")
             self.assertIn("1/2 passed", svg)
             self.assertIn("#b42318", svg)
+            records = badge.parent.parent / "records"
+            self.assertTrue((records / "testing.md").is_file())
+            self.assertFalse((records / "verification.md").exists())
 
     def test_badges_show_each_run_when_the_pass_count_stays_the_same(self):
         suite = unittest.TestSuite([unittest.FunctionTestCase(lambda: None)])

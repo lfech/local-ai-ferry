@@ -484,7 +484,7 @@ class DockerTests(unittest.TestCase):
             project = Path(folder)
             # setup's settings make the directory a project with the packaged deployment files.
             (project / "config").mkdir()
-            (project / "config/config.ini").touch()
+            (project / "config/config.ini").write_bytes((TESTS_DIR / "fixtures/defaults/config.ini").read_bytes())
             # Every backup folder carries a launcher; the fixture stands in for the standalone executable.
             (project / "dist").mkdir()
             (project / "dist/loaf").write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
@@ -504,7 +504,7 @@ class DockerTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         project = Path(folder.name)
         (project / "config").mkdir()
-        (project / "config/config.ini").touch()
+        (project / "config/config.ini").write_bytes((TESTS_DIR / "fixtures/defaults/config.ini").read_bytes())
         version = f"loaf-stop-test-{uuid4().hex}"
         namespace = config.namespace(version)
         volume = f"{namespace}-ollama"

@@ -12,6 +12,7 @@ import tempfile
 from textwrap import dedent
 import unittest
 import urllib.request
+from unittest.mock import patch
 from uuid import uuid4
 
 from loaf import cli, transfer
@@ -305,13 +306,14 @@ class ModelWorkflowTests(unittest.TestCase):
         def stop_downloader():
             compose_command(compose, cli.STOP_DOWNLOADER)
 
-        transfer.backup(compose.project_dir, archive, stop_downloader, types=("models",), namespace=project,
-                        compression_level=1)
-        added = "only-on-destination:latest"
-        self.invoke(compose, "online", "exec", "-T", "ollama-connected", "ollama", "cp", CACHED_MODEL, added)
-        self.assertIn(added, self.model_names(compose, "online"))
-        transfer.restore(compose.project_dir, transfer.open_archive(archive), ("models",), namespace=project,
-                         delete=True)
+        with patch.dict(os.environ, TMPDIR=str(self.scratch_directory)):
+            transfer.backup(compose.project_dir, archive, stop_downloader, types=("models",), namespace=project,
+                            compression_level=1)
+            added = "only-on-destination:latest"
+            self.invoke(compose, "online", "exec", "-T", "ollama-connected", "ollama", "cp", CACHED_MODEL, added)
+            self.assertIn(added, self.model_names(compose, "online"))
+            transfer.restore(compose.project_dir, transfer.open_archive(archive), ("models",), namespace=project,
+                             delete=True)
         self.assertEqual(self.model_names(compose, "online"), {CACHED_MODEL, DISPLAY_NAME})
         self.assertEqual(self.container_id(compose, "online", "ollama-connected"), backend)
         self.assertEqual(self.container_id(compose, "online", "open-webui-online"), webui)

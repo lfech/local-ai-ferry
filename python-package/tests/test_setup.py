@@ -1,6 +1,7 @@
 """Host setup probes and package selection without modifying the host."""
 
 from contextlib import redirect_stderr, redirect_stdout
+from csv import reader
 from hashlib import sha256
 from io import BytesIO, StringIO
 import json
@@ -13,10 +14,10 @@ import unittest
 from unittest.mock import patch
 
 from loaf import cli, setup
-from tests import ROOT
+from tests import ROOT, StockDefaultsTestCase
 
 
-class SetupTests(unittest.TestCase):
+class SetupTests(StockDefaultsTestCase):
     def quick_setup_project(self, directory):
         """A source checkout: setup prepares its virtualenv instead of a standalone deployment."""
         project = Path(directory).resolve()
@@ -46,7 +47,7 @@ class SetupTests(unittest.TestCase):
             self.assertFalse((project / cli.config.TERMINAL_SECRET).exists())
             self.assertIn("# ollama_image = ", (project / "config/config.ini").read_text(encoding="utf-8"))
             self.assertEqual((project / "config/models.ini").read_bytes(),
-                             (cli.assets.DATA_DIR / "config/models.ini").read_bytes())
+                             (cli.assets.config_dir() / "models.ini").read_bytes())
             run.assert_not_called()
             compose.assert_not_called()
 
@@ -299,7 +300,7 @@ class SetupTests(unittest.TestCase):
             self.assertFalse((project / "config/config.ini").exists())
 
     def test_release_setup_creates_a_project_and_reuses_it(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as scratch:
             project = Path(directory)
             (project / "loaf").touch()
             command = ["--project-dir", str(project), "setup"]
@@ -320,7 +321,7 @@ class SetupTests(unittest.TestCase):
                 self.assertIn("# ollama_image = ", configuration.read_text(encoding="utf-8"))
                 # Setup copies the model list in effect; a later setup keeps the project's changes.
                 self.assertEqual((project / "config/models.ini").read_bytes(),
-                                 (cli.assets.DATA_DIR / "config/models.ini").read_bytes())
+                                 (cli.assets.config_dir() / "models.ini").read_bytes())
                 self.assertFalse((project / cli.config.TERMINAL_SECRET).exists())
                 # The project uses this loaf's Docker project without a docker-project link.
                 self.assertFalse((project / "docker-project").exists())
@@ -334,11 +335,14 @@ class SetupTests(unittest.TestCase):
                 self.assertEqual(configuration.read_text(encoding="utf-8"), "# local changes\n")
                 self.assertIn(f"Keep the existing {configuration}. Add --force to replace it with the commented "
                               "defaults.", log.getvalue())
-                self.assertEqual(cli.main([*command, "config", "--force"]), 0)
+                with patch("tempfile.tempdir", scratch):
+                    self.assertEqual(cli.main([*command, "config", "--force"]), 0)
             self.assertIn("# ollama_image = ", configuration.read_text(encoding="utf-8"))
-            # The replaced settings stay beside the new ones.
-            self.assertEqual((project / "config/config.ini.old").read_text(encoding="utf-8"), "# local changes\n")
-            self.assertIn(f"Replaced {configuration}. The previous file is {configuration}.old.", log.getvalue())
+            previous, = Path(scratch).glob("loaf-config-*/config.ini.old")
+            self.assertEqual(previous.read_text(encoding="utf-8"), "# local changes\n")
+            self.assertEqual(previous.parent.stat().st_mode & 0o777, 0o700)
+            self.assertIn(f"Replaced {configuration}. The previous file is {previous}.", log.getvalue())
+            self.assertFalse(list(configuration.parent.glob("*.old")))
             self.assertFalse((project / ".venv").exists())
             self.assertFalse((project / ".git").exists())
             self.assertFalse((project / setup.PYTHON_PACKAGE_DIR).exists())
@@ -346,7 +350,7 @@ class SetupTests(unittest.TestCase):
             toolkit.assert_not_called()
 
     def test_force_replaces_only_named_parts_and_keeps_replaced_settings(self):
-        with tempfile.TemporaryDirectory() as directory:
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as scratch:
             project = Path(directory)
             config_dir = project / "config"
             config_dir.mkdir()
@@ -370,22 +374,25 @@ class SetupTests(unittest.TestCase):
                 self.assertTrue((project / "docs/notes.txt").is_file())
                 with redirect_stdout(StringIO()) as log:
                     self.assertEqual(cli.main([*command, "config", "--force", "--dry-run"]), 0)
-                    self.assertIn("a replaced file stays as NAME.old", log.getvalue())
+                    self.assertIn("saving NAME.old in a private temporary directory", log.getvalue())
+                    self.assertFalse(list(Path(scratch).iterdir()))
                     self.assertFalse((config_dir / "config.ini.old").exists())
-                    (config_dir / "config.ini.old").write_text("older\n", encoding="utf-8")
-                    self.assertEqual(cli.main([*command, "config", "--force"]), 0)
-            self.assertEqual((config_dir / "config.ini.old").read_text(encoding="utf-8"), "[launcher]\nnamespace = prod\n")
-            self.assertEqual((config_dir / "models.ini.old").read_text(encoding="utf-8"), "# my models\n")
+                    outside = project / "outside.ini"
+                    outside.write_text("keep\n", encoding="utf-8")
+                    legacy = config_dir / "config.ini.old"
+                    legacy.symlink_to(outside)
+                    with patch("tempfile.tempdir", scratch):
+                        self.assertEqual(cli.main([*command, "config", "--force"]), 0)
+            previous_config, = Path(scratch).glob("loaf-config-*/config.ini.old")
+            previous_models, = Path(scratch).glob("loaf-config-*/models.ini.old")
+            self.assertEqual(previous_config.read_text(encoding="utf-8"), "[launcher]\nnamespace = prod\n")
+            self.assertEqual(previous_models.read_text(encoding="utf-8"), "# my models\n")
             self.assertEqual(cli.config.load(config_dir), cli.config.Settings())
             # The guides were not named, so they stay.
             self.assertTrue((project / "docs/notes.txt").is_file())
-            # A link at the copy's path is never written through.
-            outside = project / "outside.ini"
-            (config_dir / "config.ini.old").unlink()
-            (config_dir / "config.ini.old").symlink_to(outside)
-            with self.assertRaisesRegex(setup.SetupError, "config.ini.old must be a file"):
-                setup.create_file(config_dir / "config.ini", "new\n", force=True)
-            self.assertFalse(outside.exists())
+            self.assertTrue(legacy.is_symlink())
+            self.assertEqual(outside.read_text(encoding="utf-8"), "keep\n")
+            self.assertFalse((config_dir / "models.ini.old").exists())
             self.assertIn("# ollama_image = ", (config_dir / "config.ini").read_text(encoding="utf-8"))
 
     def test_setup_writes_the_default_configuration_into_the_selected_directory(self):
@@ -656,6 +663,26 @@ class SetupTests(unittest.TestCase):
             self.assertNotIn("--no-deps", command)
             self.assertIn("already installed", status.getvalue())
             self.assertNotIn("successful pip install log", output.getvalue() + status.getvalue())
+            self.assertFalse((project / "loaf").is_symlink())
+            self.assertFalse((project / "loaf").exists())
+
+    def test_migrate_install_cache_moves_existing_files_and_keeps_existing_destination(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            previous = project / setup.LEGACY_INSTALL_CACHE
+            previous.mkdir()
+            (previous / "installer").write_bytes(b"cached")
+
+            setup.migrate_install_cache(project)
+            current = project / setup.INSTALL_CACHE
+            self.assertEqual((current / "installer").read_bytes(), b"cached")
+            self.assertFalse(previous.exists())
+
+            previous.mkdir()
+            (previous / "installer").write_bytes(b"legacy")
+            setup.migrate_install_cache(project)
+            self.assertEqual((current / "installer").read_bytes(), b"cached")
+            self.assertEqual((previous / "installer").read_bytes(), b"legacy")
 
     def test_failed_pip_install_displays_the_captured_log(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -806,7 +833,7 @@ class SetupTests(unittest.TestCase):
             self.assertFalse(setup.interpreter_works(python, environment))
 
 
-class TestRepositoryTests(unittest.TestCase):
+class TestRepositoryTests(StockDefaultsTestCase):
     def test_create_file_repository_holds_the_packages_and_replaces_only_its_own_directory(self):
         calls = []
 
@@ -814,8 +841,9 @@ class TestRepositoryTests(unittest.TestCase):
             calls.append(command)
             if command[1:3] == ["image", "inspect"]:
                 return subprocess.CompletedProcess(command, 1 if "missing" in command[-1] else 0)
-            mount = next(part for part in command if part.startswith("type=bind,"))
-            repository = Path(mount.split("source=", 1)[1].split(",target=", 1)[0])
+            mount = command[command.index("--mount") + 1]
+            _, source, _ = next(reader([mount]))
+            repository = Path(source.removeprefix("source="))
             self.assertEqual(command[command.index("--user") + 1], "0:0")
             self.assertNotIn("--network", command)
             self.assertEqual(command[-len(setup.TEST_REPOSITORY_PACKAGES):], list(setup.TEST_REPOSITORY_PACKAGES))
@@ -826,39 +854,60 @@ class TestRepositoryTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="loaf repository ") as folder:
             project = Path(folder)
+            settings = project / "settings/config.ini"
+            settings.parent.mkdir()
+            settings.write_text("[terminal_server]\nnetwork = isolated\n")
+            original = settings.read_bytes()
+            scratch = project / "tmp"
+            scratch.mkdir()
+            command = ["setup", "create-file-repository", "--project-dir", folder,
+                       "--config-dir", str(settings.parent)]
             with (
                 patch.object(setup.subprocess, "run", side_effect=docker),
+                patch("tempfile.tempdir", str(scratch)),
                 redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as progress,
             ):
-                setup.create_test_repository(project, "loaf/open-terminal:latest")
-                setup.create_test_repository(project, "loaf/open-terminal:latest")
-            repository = project / setup.TEST_REPOSITORY_DIR
+                self.assertEqual(cli.main([*command, "--dry-run"]), 0)
+                self.assertFalse(list(scratch.iterdir()))
+                self.assertFalse(calls)
+                self.assertEqual(cli.main(command), 0)
+                repository, = scratch.glob(f"{setup.TEST_REPOSITORY_PREFIX}*")
+                selected = project / "with, comma" / "test repository"
+                self.assertEqual(cli.main([*command, "--repository-dir", str(selected)]), 0)
+                self.assertEqual(cli.main([*command, "--repository-dir", str(selected)]), 0)
+            self.assertEqual(len(calls), 4)
+            self.assertEqual(settings.read_bytes(), original)
+            self.assertFalse((project / "dist").exists())
+            self.assertTrue((selected / "Packages.xz").is_file())
             self.assertEqual(sorted(path.name for path in repository.iterdir()),
-                             ["Packages.xz", "fzf_0.60_amd64.deb", setup.TEST_REPOSITORY_LIST, "vim_9.1_amd64.deb"])
+                             ["Packages.xz", setup.TEST_REPOSITORY_SOURCE, "fzf_0.60_amd64.deb",
+                              setup.TEST_REPOSITORY_LIST, "vim_9.1_amd64.deb"])
             self.assertEqual((repository / setup.TEST_REPOSITORY_LIST).read_text().split(),
                              ["dnsutils", "vim", "fzf", "python3-venv", "python3-setuptools", "python3-pip"])
-            self.assertEqual((project / setup.TEST_REPOSITORY_SOURCE).read_text(),
+            self.assertEqual((repository / setup.TEST_REPOSITORY_SOURCE).read_text(),
                              "deb [trusted=yes] file:/run/loaf-apt/repository ./\n")
             self.assertIn("Download dnsutils vim fzf python3-venv python3-setuptools python3-pip and the dependencies "
                           "that loaf/open-terminal:latest lacks", progress.getvalue())
             self.assertIn(f"Test APT repository in {repository}: 2 Debian packages, 14 B.\n", output.getvalue())
             self.assertIn("  dnsutils\n  vim\n  fzf\n  python3-venv\n  python3-setuptools\n  python3-pip\n",
                           output.getvalue())
-            self.assertIn("apt_repository_dir = install-cache/apt-test-repository", output.getvalue())
-            self.assertIn("apt-get install dnsutils vim fzf python3-venv python3-setuptools python3-pip",
+            self.assertIn(f"edit {settings} and set", output.getvalue())
+            self.assertIn(f"apt_repository_dir = {repository}", output.getvalue())
+            self.assertIn(f"Optional APT source file: {repository / setup.TEST_REPOSITORY_SOURCE}", output.getvalue())
+            self.assertIn("apt-get update && apt-get install dnsutils vim fzf python3-venv python3-setuptools python3-pip",
                           output.getvalue())
-            self.assertFalse(list((project / setup.INSTALL_CACHE).glob(".loaf-repository-*")))
+            self.assertEqual(list(scratch.iterdir()), [repository])
 
             with patch.object(setup.subprocess, "run", side_effect=docker), self.assertRaisesRegex(
                 setup.SetupError, "terminal image loaf/missing:latest is missing",
             ):
-                setup.create_test_repository(project, "loaf/missing:latest", force=True)
+                setup.create_test_repository("loaf/missing:latest", settings, directory=repository, force=True)
             (repository / setup.TEST_REPOSITORY_LIST).unlink()
             calls.clear()
             with patch.object(setup.subprocess, "run", side_effect=docker), self.assertRaisesRegex(
                 setup.SetupError, "is not a loaf test repository",
             ):
-                setup.create_test_repository(project, "loaf/open-terminal:latest")
+                setup.create_test_repository("loaf/open-terminal:latest", settings, directory=repository)
             self.assertEqual(calls, [])
 
     def test_repository_script_downloads_every_requested_package(self):

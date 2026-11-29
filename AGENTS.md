@@ -22,7 +22,8 @@ The specification for the development cycle lays in `docs/specification/todo.md`
 
 Put all development iteration descriptions into dated entries with newest-first ordering into
 `docs/records/development.md`.
-All relevant test runs shall be recorded into `docs/records/verification.md`.
+`loaf test --badges` records automated suite results in `docs/records/testing.md`.
+Record verification scope, findings and follow-up checks in `docs/records/verification.md`.
 
 ## Development rules for agents
 
@@ -40,7 +41,7 @@ More development rules are set in [Development Rules](docs/specification/develop
 | Model selection, serving modes and failure handling | [Serving and model selection](docs/launcher.md) |
 | Model choices and context estimates | [Models](docs/models.md), [working](config/models.ini) and [packaged](python-package/src/loaf/data/config/models.ini) `models.ini` |
 | Host preparation: NVIDIA driver, Docker, Docker access and WSL2 | [Debian](docs/debian.md) |
-| Installation channels, offline Python installation and the Debian package | [Installation](docs/installation.md), [Debian package sources](packaging/debian/), [Debian build script](scripts/build-deb.sh) |
+| Installation channels, offline Python installation and the Debian package | [Installation](docs/installation.md), [Debian package sources](python-package/src/loaf/data/packaging/debian/), [Debian build script](scripts/build-deb.sh) |
 | Upgrades of each channel, the terminal server and old deployment names | [Upgrade](docs/upgrade.md) |
 | systemd | [Host integrations](docs/integrations.md) |
 | Open WebUI settings, functions, access, reverse proxies, Continue and Tether | [Open WebUI](docs/open-webui.md) |
@@ -54,9 +55,9 @@ Keep those up to date after a development cycle.
 
 | Topic | Owner |
 | --- | --- |
-| Development Record | [verification record](docs/records/development.md) |
+| Development Record | [development record](docs/records/development.md) |
 | Verification Record | [verification record](docs/records/verification.md) |
-| Test Suite Record | [verification record](docs/records/testing.md) |
+| Test Suite Record | [test run record](docs/records/testing.md) |
 
 ## Specification
 Always ask the author before changing anything there.

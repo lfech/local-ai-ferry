@@ -2,43 +2,194 @@
  
 [Project overview](../../README.md) · [Verification guide](../specification/testing.md)
 
+Automated suite reports from `loaf test --badges` are in the
+[test run record](testing.md).
+
 Older entries use the current command and project names in examples.
 
-## 2026-11-29 19:04:16 +0100 — Test badge run
+## 2026-11-29 22:53:01 +0100 — Verify cross-filesystem virtualenv rollback
 
-`loaf test --badges` passed on Linux with Python 3.13.5.
-Unittest reported 372 cases and 45 skips.
-Enabled test options were `RUN_TERMINAL_SERVER_TESTS=1`, `RUN_MCPO_TESTS=1`.
+- The previously failing rollback test passed with `TMPDIR` unset while
+  `/tmp` and `/var/tmp` were on different filesystems. A second fixture
+  confirmed that the project-local fallback restores the previous `.venv`
+  and removes its staging directory when both temporary paths are unsuitable.
+- `loaf test` completed 376 cases with 323 passes and 53 opt-in skips.
+  `git diff --check` passed.
 
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 305/305 |
-| Open Terminal | 22/22 |
+## 2026-11-29 22:50:12 +0100 — Full GPU-enabled checkout verification
 
-## 2026-11-29 18:58:34 +0100 — Test badge run
+Ran `loaf test -v` with Docker, GPU, catalog, Open Terminal and MCPO checks
+enabled. The host was Debian 13 under WSL2 with Python 3.13.5, Docker Engine
+26.1.5, Compose 2.26.1 and an NVIDIA GeForce RTX 4070 Ti SUPER. The run
+completed 376 cases in 565.5 seconds with 375 passes, one failure and no skips.
 
-`loaf test --badges` passed on Linux with Python 3.13.5.
-Unittest reported 372 cases and 52 skips.
-Enabled test options were `RUN_MCPO_TESTS=1`.
+- Docker checks, Debian 12 and 13 package install and purge, Open Terminal,
+  MCPO, the public model catalog and all six GPU model workflows passed.
+- `test_unsuccessful_rebuild_restores_previous_environment` reproduced with
+  the fixture on `/tmp` and rollback staging on `/var/tmp`. The original
+  virtualenv was restored and an empty `dist/install-cache/` remained. The
+  isolated test passed with `TMPDIR=/tmp`, which puts both on the same filesystem.
+- All 28 focused package and documentation cases passed after changing the
+  automated report destination. The cases verified that `loaf test --badges`
+  writes the [test run record](testing.md), refreshes current and legacy badge
+  links and preserves the verification record.
 
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 305/305 |
-| Open Terminal | 15/15 |
+## 2026-11-29 22:38 +0100 — Verify quiet MCPO downloads and failure reporting
 
-## 2026-11-29 18:54:32 +0100 — Test badge run
+- In Docker, successful npm and Python downloads printed only the aliases
+  and package pins before the CLI follow-up. Two missing packages produced
+  installer diagnostics and a failure summary, and the later tools still
+  downloaded. Two tools with missing console scripts produced separate
+  offline probe diagnostics. Neither failed definition was published, and
+  the previous generation still passed the offline check.
+- The opt-in Docker workflow passed download, offline serving, backup and
+  restore. The baseline completed 374 cases with 54 skips. Two Open Terminal
+  cases that previously stalled here were excluded.
 
-`loaf test --badges` passed on Linux with Python 3.13.5.
-Unittest reported 372 cases and 1 skips.
-Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`.
+## 2026-11-29 22:30:48 +0100 — Verify grouped backup and restore output
 
-| Group | Passed / executed |
-| --- | ---: |
-| CLI baseline | 306/306 |
-| Docker | 36/36 |
-| Open Terminal | 22/22 |
-| GPU inference | 6/6 |
-| Model catalog | 1/1 |
+- Built the standalone executable and used it to back up, verify and restore
+  a disposable configuration. Captured the progress and summary streams
+  independently. Both backup and verify printed identical checksum rows that
+  passed `sha256sum -c`.
+- The backup and restore tests checked stage order and indentation, preview
+  fields and the next command. The baseline completed 373 cases with 54 skips.
+  Two Open Terminal cases that previously stalled here were excluded.
+- Two targeted Docker tests passed on disposable volumes. They covered
+  streaming model and WebUI data and restoring models with merge and mirror.
+
+## 2026-11-29 22:22:13 +0100 — Verify test repository setup and APT source selection
+
+- Built the Open Terminal image and used it to create a repository in
+  temporary storage and at a custom path containing spaces and a comma.
+  The generated index listed 43 Debian packages. The settings file was
+  unchanged until the test applied the printed path manually. An isolated
+  chat ran `apt-get update` and installed all six tools from the file
+  repository, including Debian's `bind9-dnsutils` provider for `dnsutils`.
+- The Docker test that toggles inherited sources in an Open Terminal chat
+  passed. A terminal image build with no custom sources and inheritance
+  disabled attempted no Debian mirror fetches and reported missing build
+  packages.
+- The baseline completed 373 cases with 54 skips. Two Open Terminal cases
+  that previously stalled here were excluded. All 31 focused setup,
+  completion, documentation and APT settings checks passed after the final edits.
+
+## 2026-11-29 22:13:01 +0100 — Verify the relocated Debian build files
+
+Built with `loaf package` and from an isolated v0.7.0 tag. Both Debian
+packages contained the expected service unit, Debian documentation,
+lintian overrides and executable maintainer scripts. The tagged archive
+contained all moved sources, and its release checksums passed. Both wheels
+excluded the build inputs. Of 42 documentation, integration and package
+checks, 40 passed and the two Docker-backed Debian checks were skipped
+because the session could not access the daemon.
+
+## 2026-11-29 22:10:43 +0100 — Verify installer cache isolation and backup launchers
+
+- Built a tagged v0.7.0 release in a disposable checkout with test files
+  tracked in both cache locations. Inspected the source archive, wheel,
+  Debian package, and standalone payload. All excluded the installer cache.
+- Ran `loaf setup venv` offline with a legacy cache. Setup moved the cache
+  and installed `.venv/bin/loaf`. The printed key-setup command worked in a
+  dry run, and the checkout root had no `loaf` file or link.
+- The baseline completed 373 cases with 54 skips. Coverage included old
+  installer archive compatibility, cache cleanup, and both backup launcher
+  paths. Two Open Terminal cases that previously stalled here were excluded.
+
+## 2026-11-29 21:54:29 +0100 — Verify temporary directory placement and ignore rules
+
+- The standalone build kept both prior INIs in private directories under
+  the selected `TMPDIR` and printed their paths. Git matched the intended
+  active ignores and left the five removed patterns visible. The checkout
+  had no adjacent INI backups or retired staging paths at the end of the checks.
+- Source restore and rollback passed with `/tmp` scratch and the destination
+  on different filesystems. The archive and cleanup tests covered retired
+  paths, including removal of an untracked managed link and protection of a
+  tracked one.
+- A fresh editable installation completed 373 baseline cases with 54 opt-in
+  skips. Two Open Terminal cases that previously stalled here were excluded.
+
+## 2026-11-29 21:43:55 +0100 — Verify the shared README and license notices
+
+Built the wheel, Debian package and standalone on Debian 13. The README
+and notice copies matched the checkout, including the wheel description.
+The default and full-text license builds matched their respective embedded
+copies and listed the review group first. The full-text build carried the
+GPL and LGPL texts. All 28 package and documentation tests passed in a
+disposable editable installation.
+
+## 2026-11-29 21:39 +0100 — Verify checkout defaults and snapshot builds
+
+- Built the Debian package, wheel and standalone from `config/`. The
+  Debian and wheel payloads contained the selected defaults as files.
+  Debian's override template was commented and the terminal-server key
+  and local APT source were excluded from the configuration payloads.
+- Built with a separate `default-config/` containing a different port and
+  model. The standalone used that profile's model, port and MCPO
+  definition. A standalone snapshot build also passed with `config/`
+  absent in the disposable checkout.
+- The baseline completed 372 cases with 54 opt-in skips after excluding
+  the two Open Terminal tests that previously stalled here. Those tests
+  cover deleting chats and enforcing the tool process timeout.
+
+## 2026-11-29 21:15:02 +0100 — Verify editable defaults in the Debian package
+
+Rebuilt the Debian package on Debian 13 and extracted it. Both files in
+`/etc/loaf` matched the corresponding embedded defaults and `conf/` files
+byte for byte. The manifest listed all three configuration files, the INI
+template was fully commented, and the payload held no terminal-server key.
+All 45 focused configuration, deployment and documentation tests passed.
+
+## 2026-11-29 21:08:41 +0100 — Verify embedded package defaults
+
+- Built all three artifacts using `conf/` and repeated the build in a
+  disposable checkout with `--default-config-dir` pointing at a path with
+  spaces. The extracted Debian launcher, installed wheel and standalone
+  executable used the selected WebUI port, model alias and MCPO definition.
+  Debian's template had no active options and its launcher generated a key
+  in the isolated system directory. The fixture key stayed out of the artifacts.
+- Rebuilt the checkout's artifacts in `dist/` and checked the installed
+  Debian template and embedded files against `conf/`. Docker socket access
+  was denied, so the container install and purge fixture was unavailable.
+- All 216 focused tests passed. The baseline completed 371 cases with 54
+  skips after excluding two Open Terminal tests that stalled here. They
+  cover deleting chats and enforcing the tool process timeout.
+
+## 2026-11-29 20:43:51 +0100 — Verify the Debian configuration flag
+
+- All 118 focused launcher, completion, configuration and documentation
+  tests passed on Debian 13 with Python 3.13.5. The CLI accepted the default
+  and an explicit directory, and rejected missing files and binary-only builds.
+- Built and extracted the customized and standard Debian packages. The
+  customized package preserved the template comments, selected values and
+  MCPO definition. The fixture key was absent from both packages.
+
+## 2026-11-29 20:38:45 +0100 — Verify custom Debian package settings
+
+- Built and extracted both custom and standard packages on Debian 13 with
+  Python 3.13.5. The custom package kept the project values with system
+  paths and listed both configuration files in the Debian conffile manifest.
+  The standard package listed only `config.ini`. Neither package held the
+  fixture key.
+- The first standalone build check picked up MCPO settings from the host
+  and failed. The isolated check passed for both packages. All 106 focused
+  documentation, launcher, guide and configuration tests passed.
+
+## 2026-11-29 19:55:50 +0100 — Verify the restored LAN guide
+
+All 11 documentation and guide export tests passed on Debian 13 with
+Python 3.13.5. The dedicated file preserves the former setup and removal
+steps. The LAN warning and instructions appear in `loaf docs local-network`
+and the exported guide. `git diff --check` passed.
+
+## 2026-11-29 19:54 +0100 — Verify LAN guide links and checkout ignores
+
+- All 72 documentation, guide export, cleanup and transfer tests passed
+  on Debian 13 with Python 3.13.5. The exported README and the former guide
+  path resolved to the consolidated LAN section.
+- Git matched 25 ignored paths and left eight expected paths visible.
+  The Debian and WSL2 setup and removal commands matched the former
+  guide. This verification covered documentation and Git behavior.
 
 ## 2026-11-29 18:36:40 +0100 — Verify a fresh GitHub checkout
 

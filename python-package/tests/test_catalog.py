@@ -31,7 +31,7 @@ class CatalogTests(unittest.TestCase):
     def test_every_example_resolves_to_an_ollama_model_manifest(self):
         paths = [
             *sorted((DATA / 'config').glob('model*.ini')),
-            *sorted((ROOT / 'config/model-examples').glob('*.ini')),
+            *sorted((ROOT / 'docs/examples/models').glob('*.ini')),
         ]
         # dict preserves first occurrence, so a shared model gets one request.
         models = dict.fromkeys(model.source for path in paths for model in cli.read_models(path))

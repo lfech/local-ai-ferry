@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from loaf import cli, resources, transfer
+from tests import StockDefaultsTestCase
 
 
 KEY = "a" * 64
@@ -108,7 +109,7 @@ class FakeDocker:
         return [call[1:3] for call in self.calls if call[2] in ("stop", "rm")]
 
 
-class ResourceTests(unittest.TestCase):
+class ResourceTests(StockDefaultsTestCase):
     def setUp(self):
         self.folder = TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)

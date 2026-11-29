@@ -22,7 +22,7 @@ for that, because the terminal server may take 45 seconds to stop its chat
 containers.
 
 ```bash
-./loaf integration systemd > local-ai-ferry.service
+loaf integration systemd > local-ai-ferry.service
 systemd-analyze verify ./local-ai-ferry.service
 sudo install -m 0644 local-ai-ferry.service /etc/systemd/system/local-ai-ferry.service
 sudo systemctl daemon-reload

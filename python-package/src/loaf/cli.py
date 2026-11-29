@@ -146,12 +146,7 @@ def select_models_file(layers: Sequence[Path], override: Path | None, configured
     """Use the highest configuration layer with the model INI, from the project down to the packaged list."""
     if override is not None:
         return override.absolute()
-    name = configured or "models.ini"
-    for directory in reversed(layers):
-        candidate = directory / name
-        if candidate.exists() or candidate.is_symlink():
-            return candidate
-    return layers[-1] / name
+    return config.select_file(layers, configured or "models.ini")
 
 
 # --- Pure workflow planning: immutable steps, no subprocesses or file writes ---
@@ -393,7 +388,7 @@ class Compose:
             target = Path(variables["LOAF_TERMINAL_APT_REPOSITORY_FILE"])
             data = variables.pop("LOAF_TERMINAL_APT_REPOSITORY_SOURCE").encode()
             if not target.exists() or target.read_bytes() != data:
-                target.parent.mkdir(exist_ok=True)
+                target.parent.mkdir(parents=True, exist_ok=True)
                 with NamedTemporaryFile(dir=target.parent, prefix=".loaf-repository-", delete=False) as pending:
                     temporary = Path(pending.name)
                     try:
@@ -415,6 +410,13 @@ class Compose:
     def terminal_secret_file(self) -> Path:
         return config.terminal_secret_path(self.project_dir, self.settings.terminal_server_secret_file)
 
+    def terminal_apt_path(self, configured: Path) -> Path:
+        path = (self.project_dir / configured.expanduser()).resolve()
+        legacy = self.project_dir / setup.LEGACY_INSTALL_CACHE
+        if not path.exists() and path.is_relative_to(legacy):
+            return (self.project_dir / setup.INSTALL_CACHE / path.relative_to(legacy)).resolve()
+        return path
+
     def starts_terminal(self, step: Step) -> bool:
         return (self.settings.terminal_server_enabled and step.arguments[0] == "up"
                 and "terminal-server" in step.arguments)
@@ -423,7 +425,7 @@ class Compose:
         configured = self.settings.terminal_server_apt_source_file
         if configured is None:
             return None
-        source = (self.project_dir / configured.expanduser()).resolve()
+        source = self.terminal_apt_path(configured)
         if not source.is_file():
             raise FileNotFoundError(f"Terminal server APT source file is missing: {source}")
         return apt.read_source(source, configured.suffix)
@@ -474,7 +476,7 @@ class Compose:
         configured = self.settings.terminal_server_apt_repository_dir
         if configured is None:
             return None
-        directory = (self.project_dir / configured.expanduser()).resolve()
+        directory = self.terminal_apt_path(configured)
         if not directory.is_dir():
             raise FileNotFoundError(f"Terminal server APT repository directory is missing: {directory}")
         if not any((directory / name).exists() for name in ("dists", *FLAT_APT_INDEXES)):
@@ -509,16 +511,16 @@ class Compose:
         else:
             print(f"  {step.description}")
 
-    def execute(self, step: Step) -> None:
+    def execute(self, step: Step, *, indent: str = "") -> None:
         action = step.arguments[0]
         variables = self.prepare_step(step)
         if self.verbose:
             self.trace(step, variables)
         elif step.description and action not in ("config", "ps"):
-            print(f"{step.description}…", file=sys.stderr, flush=True)
+            print(f"{indent}{step.description}…", file=sys.stderr, flush=True)
         env = self.environment(variables)
         wait = action == "up" and "--wait" in step.arguments
-        with (wait_status("Waiting for services to become healthy") if wait else nullcontext()):
+        with (wait_status(f"{indent}Waiting for services to become healthy") if wait else nullcontext()):
             try:
                 subprocess.run(self.command(step), cwd=self.project_dir, check=True, shell=False, env=env)
             except subprocess.CalledProcessError:
@@ -653,12 +655,12 @@ COMPOSE_OPTIONS = (*DEPLOYMENT_OPTIONS, "--attach")
 START_OPTIONS = (*COMPOSE_OPTIONS, "--wait-timeout")
 DOWNLOAD_MODEL_OPTIONS = ("--attach", "--wait-timeout", "--models-file")
 TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--backup-dir", "--archive")
-SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--force", "--allow-root")
+SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--force", "--allow-root", "--repository-dir")
 # Setup parts in the order they run. all selects the default parts of the installation; the others run when named.
 SETUP_PARTS = ("docker-deps", "venv", "toolkit", "config", "docs", "terminal-server-key", "create-file-repository")
 CHECKOUT_PARTS = ("venv", "toolkit", "config")
 STANDALONE_PARTS = ("config", "docs")
-SYSTEM_PARTS = ("terminal-server-key",)
+SYSTEM_PARTS = ("terminal-server-key", "create-file-repository")
 # loaf uses the deployment files of its installation; the docker-project link of earlier releases is gone.
 NO_DOCKER_PROJECT = ("loaf uses the deployment files of its own installation, so there is no docker-project link "
                      "anymore. List the containers with 'loaf docker ps' and use 'docker logs' or 'docker exec' "
@@ -675,6 +677,7 @@ SETUP_NOTES = (
     "create-file-repository and tests. all is the default: venv, toolkit and config\n"
     "in a source checkout, config and docs elsewhere.\n"
     "Use --force to replace existing files for the selected setup parts.\n"
+    "'setup create-file-repository' prints the settings to apply to use the generated repository.\n"
     "'setup tests' caches and installs the test packages. Name it alone.\n"
     + ADOPT_NOTE.rstrip("\n")
 )
@@ -682,13 +685,14 @@ COMMAND_HELP = {
     "setup": CommandHelp("Prepare a deployment or install loaf from source.", SETUP_OPTIONS, SETUP_NOTES),
     "install": CommandHelp("Alias for setup.", SETUP_OPTIONS, SETUP_NOTES),
     "package": CommandHelp(
-        "Build the standalone executable and Debian package into dist/.", ("--dry-run", "--full-licenses"),
+        "Build the standalone executable and Debian package into dist/.",
+        ("--dry-run", "--full-licenses", "--default-config-dir"),
         "Targets are binary (dist/loaf) and debian (dist/loaf_VERSION_all.deb). Omit targets to build both.\n"
         "Run from the loaf source directory or select it with --project-dir.",
     ),
     "clean": CommandHelp(
         "Remove generated temporary files and the runtime cache.", ("--dry-run", "--full", "--force"),
-        "--full asks before it removes install-cache/, whose installers an offline host cannot download again.",
+        "--full asks before it removes dist/install-cache/, whose installers an offline host cannot download again.",
     ),
     "version": CommandHelp("Show the loaf release, installation and default deployment."),
     "docs": CommandHelp(
@@ -815,13 +819,17 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--full", action="store_true", help="Also remove generated installation files.")
     add("--full-licenses", action="store_true",
         help="Include full bundled notice texts in the standalone's LICENSE.txt.")
+    add("--default-config-dir", type=Path, metavar="DIR",
+        help="Build with defaults from DIR (default: config/ in the source checkout).")
+    add("--repository-dir", type=Path, metavar="DIR",
+        help="Create the APT test repository in DIR (default: a new directory in system temporary storage).")
     add("-f", "--force", action="store_true",
         help="Replace what the named setup parts would keep, or remove without asking for confirmation.")
     add("--wait-timeout", type=wait_timeout_option, metavar="SECONDS",
         help="Override the service readiness wait from config.ini. 0 waits without a limit.")
     add("-a", "--attach", action="store_true", help="Follow live Compose logs after the workflow.")
     add("--with-apt-repos", action="store_true",
-        help="Build the terminal image with [terminal_server] apt_source_file and apt_repository_dir.")
+        help="Apply the [terminal_server] APT settings to the terminal image build.")
     if selected is None:
         # Former options only point to their new form.
         for flag in (*RENAMED_OPTIONS, "--link-docker-project"):
@@ -911,22 +919,24 @@ def active_virtualenv() -> bool:
 
 
 def own_launcher(project: Path) -> bool:
-    """Whether the project is the current directory and holds its own launcher: the standalone executable, or the
-    ./loaf link to the virtualenv that source setup creates."""
+    """Whether follow-up commands can use the backup's local fallback."""
     launcher = project / transfer.LAUNCHER
-    checkout = launcher.is_symlink() and launcher.readlink() == setup.CHECKOUT_LAUNCHER and launcher.is_file()
-    return project == Path.cwd().resolve() and (checkout or transfer.standalone_executable(launcher))
+    return (project == Path.cwd().resolve() and not assets.system_deployment_installed()
+            and not launcher.is_symlink() and transfer.standalone_executable(launcher))
 
 
 def next_command(project: Path, config_dir: Path | None, namespace_name: str | None, *arguments: str,
                  system: bool = False) -> str:
-    """A copyable follow-up command; inside a project with its own launcher, the short ./loaf form."""
+    """A copyable follow-up command with a launcher available to the caller."""
     command = project_command(project, config_dir, namespace_name, system=system)
     if not system and own_launcher(project):
         command[:command.index("--project-dir") + 2] = ["./loaf"]
-    elif command[:3] == [sys.executable, "-m", "loaf"] and active_virtualenv():
-        # The activated virtualenv puts its loaf on PATH.
-        command[:3] = ["loaf"]
+    elif command[:3] == [sys.executable, "-m", "loaf"]:
+        entry = project / ".venv/bin/loaf"
+        if active_virtualenv():
+            command[:3] = ["loaf"]
+        elif os.access(entry, os.X_OK) and (project / setup.PYTHON_PACKAGE_DIR / "pyproject.toml").is_file():
+            command[:3] = [str(entry)]
     return display_command([*command, *arguments])
 
 
@@ -937,13 +947,15 @@ def docs_hint(project: Path) -> str:
 
 
 def system_restore_hint(backup: Path) -> str:
-    command = project_command(assets.SYSTEM_PROJECT_DIR, None, None, system=True)
-    return ("The loaf Debian package is installed. To restore into its system deployment instead, run:\n"
-            f"  sudo {display_command([*command, 'restore', '--archive', str(backup)])}")
+    command = [str(assets.SYSTEM_LAUNCHER), "--system", "restore", "--archive", str(backup)]
+    return ("Restore the backup into the installed Debian deployment.\n"
+            f"  sudo {display_command(command)}")
 
 
 def backup_folder_hints(folder: Path) -> str:
     """The typical next steps for a directory that holds a backup and no project."""
+    if assets.system_deployment_installed():
+        return f"{folder} is a backup folder.\n{system_restore_hint(folder)}"
     loaf = display_command([str(folder / transfer.LAUNCHER)])
     lines = [
         f"{folder} is a backup folder. The typical next steps in it are:",
@@ -953,8 +965,6 @@ def backup_folder_hints(folder: Path) -> str:
         "To keep the backup unchanged, run its loaf from a new project directory instead:",
         f"  mkdir -p ~/loaf && cd ~/loaf && {loaf} setup && {loaf} restore",
     ]
-    if assets.system_deployment_installed():
-        lines.append(system_restore_hint(folder))
     lines.append("Read the guides with ./loaf docs, for example ./loaf docs transfer.")
     return "\n".join(lines)
 
@@ -1090,6 +1100,7 @@ def setup_command(args, parts: Sequence[str], *, project: Path, config_dir: Path
     key_path = config.terminal_secret_path(project, settings.terminal_server_secret_file)
     models_name = None if settings.models_file is not None else "models.ini"
     host_parts = [part for part in setup.HOST_PARTS if part in parts]
+    repository_dir = args.repository_dir.expanduser().absolute() if args.repository_dir is not None else None
     if system and not parts:
         print(f"The Debian package prepared the system deployment: settings in {config_dir}, data in {project}.")
     if dry_run:
@@ -1099,7 +1110,7 @@ def setup_command(args, parts: Sequence[str], *, project: Path, config_dir: Path
             "venv": f"Prepare {project / '.venv'} and cache the Python wheels.",
             "toolkit": f"Cache and, if needed, install the NVIDIA Container Toolkit packages{source}.",
             "config": f"Create {config_dir / config.CONFIG_NAME} and the model list in effect"
-                      + (f", replacing existing files; a replaced file stays as NAME{setup.PREVIOUS_SUFFIX}."
+                      + (f", replacing existing files and saving NAME{setup.PREVIOUS_SUFFIX} in a private temporary directory."
                          if force else " if missing."),
             "docs": f"Write the guides for loaf {assets.release_version()} to {project / docs.EXPORT_DIR}"
                     + (", replacing an existing directory." if force else " if missing."),
@@ -1113,11 +1124,19 @@ def setup_command(args, parts: Sequence[str], *, project: Path, config_dir: Path
                       + (" if missing" if not force else "") + (f", from {archive.path}." if from_backup else "."))
             elif part == "create-file-repository":
                 image = transfer.image_names(namespace, include_terminal=True)[-1]
+                config_file = config_dir / config.CONFIG_NAME
                 print(f"Download {' '.join(setup.TEST_REPOSITORY_PACKAGES)} and the dependencies that {image} lacks "
-                      f"into {project / setup.TEST_REPOSITORY_DIR} and write {project / setup.TEST_REPOSITORY_SOURCE}.")
+                      f"into {str(repository_dir) if repository_dir else 'a new temporary directory'}.")
+                if repository_dir is not None:
+                    print(setup.test_repository_hint(repository_dir, config_file))
+                else:
+                    print("The command will print the repository and source file paths "
+                          f"and the settings to add to {config_file}.")
         return 0
     with project_lock(lock_path):
         try:
+            if host_parts:
+                setup.migrate_install_cache(project)
             if host_parts and standalone:
                 if archive is not None:
                     transfer.setup_from_archive(archive, project, installers=True)
@@ -1140,11 +1159,13 @@ def setup_command(args, parts: Sequence[str], *, project: Path, config_dir: Path
             archived_key = transfer.setup_from_archive(archive, project, installers=False) if from_backup else None
             setup.ensure_terminal_key(key_path, archived_key, group=setup.SYSTEM_GROUP if system else None, force=force)
         if "create-file-repository" in parts:
-            setup.create_test_repository(project, transfer.image_names(namespace, include_terminal=True)[-1],
-                                         force=force)
+            setup.create_test_repository(transfer.image_names(namespace, include_terminal=True)[-1],
+                                         config_dir / config.CONFIG_NAME, directory=repository_dir, force=force)
         launcher = project / transfer.LAUNCHER
-        if standalone and archive is not None and archive.executable is not None and not (
-                launcher.exists() or launcher.is_symlink()):
+        if (standalone and archive is not None and archive.executable is not None
+                and not assets.system_deployment_installed()
+                and not (project / setup.PYTHON_PACKAGE_DIR / "pyproject.toml").is_file()
+                and not (launcher.exists() or launcher.is_symlink())):
             # Keep a launcher in the project; the backup folder can stay on its media.
             shutil.copyfile(archive.executable, launcher)
             launcher.chmod(transfer.file_modes(project)[1])
@@ -1322,6 +1343,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--full is only supported by clean.")
     if args.full_licenses and args.mode != "package":
         parser.error("--full-licenses is only supported by package.")
+    if args.default_config_dir is not None and args.mode != "package":
+        parser.error("--default-config-dir is only supported by package.")
+    if args.repository_dir is not None and "create-file-repository" not in parts:
+        parser.error("--repository-dir requires setup create-file-repository.")
     if args.backup_dir is not None and args.mode not in TRANSFER_MODES:
         parser.error("--backup-dir is only supported by backup and restore.")
     if args.attach and (args.verify or args.mode not in (*COMPOSE_COMMANDS, *TRANSFER_MODES)):
@@ -1355,12 +1380,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
         return 0
-    # The Debian package operates the system deployment unless a project is selected.
-    system_mode = args.system or (assets.debian_package() and args.project_dir is None and args.config_dir is None)
+    # Package builds use the working checkout even when invoked with Debian's launcher.
+    system_mode = args.system or (args.mode != "package" and assets.debian_package()
+                                  and args.project_dir is None and args.config_dir is None)
     if system_mode and args.mode in INSTALL_MODES and (
         setup_tests or not set(parts) <= {"all", *SYSTEM_PARTS} or args.archive is not None
     ):
-        parser.error("The Debian package prepares the system deployment. Name only all or terminal-server-key "
+        parser.error("The Debian package prepares the system deployment. Use all, terminal-server-key or create-file-repository "
                      "and omit --archive, or select a project with --project-dir.")
     if args.force and "all" in parts:
         # Replacing settings or guides needs the part named, so a plain setup never discards them.
@@ -1382,6 +1408,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         project_dir = (args.project_dir or Path.cwd()).resolve()
         # Setup and restore make a backup folder they run in the project; other commands need a project.
         adopt_backup = transfer.is_bundle(project_dir) and not args.verify
+        if adopt_backup and args.project_dir is None and assets.system_deployment_installed():
+            print(system_restore_hint(project_dir), file=sys.stderr)
+            return 2
         if adopt_backup and args.mode not in (*INSTALL_MODES, "restore"):
             print(f"loaf: error: {args.mode} needs a project.\n{backup_folder_hints(project_dir)}", file=sys.stderr)
             return 2
@@ -1395,6 +1424,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                           f"and install them into {sys.prefix}.")
                     return 0
                 with project_lock(project_dir / PROJECT_LOCK):
+                    setup.migrate_install_cache(project_dir)
                     setup.install_test_packages(project_dir)
                 return 0
             if args.mode == "clean":
@@ -1403,17 +1433,24 @@ def main(argv: Sequence[str] | None = None) -> int:
             script = package_script(project_dir)
             if script is None:
                 parser.error("package requires the loaf source directory. Select it with --project-dir.")
+            default_config_dir = (project_dir / (args.default_config_dir or "config")).resolve()
+            for name in (config.CONFIG_NAME, "models.ini", mcpo.DEFINITION):
+                if not (default_config_dir / name).is_file():
+                    raise setup.SetupError(f"Package defaults file is missing: {default_config_dir / name}.")
             if args.dry_run:
                 for target in targets:
                     print(f"Build the standalone executable at {project_dir / DIST_DIR / 'loaf'}."
                           if target == "binary" else f"Build the Debian package in {project_dir / DIST_DIR}.")
                 if args.full_licenses:
                     print("Include the full license texts in the standalone's master LICENSE.txt.")
+                print(f"Embed config.ini, models.ini and mcpo.json from {default_config_dir}.")
                 return 0
             if "debian" in targets and shutil.which("dpkg-deb") is None:
                 raise setup.SetupError("The Debian package requires dpkg-deb. Run this build on Debian or Ubuntu.")
             mode = "--packages" if len(targets) == 2 else f"--{targets[0]}-only"
             options = ["--full-licenses"] if args.full_licenses else []
+            if args.default_config_dir is not None:
+                options.append(f"--default-config-dir={default_config_dir}")
             with project_lock(project_dir / PROJECT_LOCK):
                 return run_build_script(project_dir, ["bash", str(script), mode, str(project_dir / DIST_DIR), *options],
                                         verbose=args.verbose)
@@ -1424,7 +1461,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 130
     # Every installation uses its own deployment files; the project holds settings and data.
     compose_file = assets.DATA_DIR / "compose.yml"
-    defaults_dir = assets.DATA_DIR / "config"
+    defaults_dir = assets.config_dir()
     if system_mode:
         # The system deployment's own settings are its top layer.
         config_dir = config.system_directory() or config.SYSTEM_CONFIG_DIR
@@ -1456,7 +1493,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     archive = None
     try:
         layer_dirs = layer_dirs or config.layers(defaults_dir, config_dir)
-        settings = config.load(*layer_dirs)
+        settings = config.load(*layer_dirs, system=system_mode)
         namespace_name = settings.namespace_name if args.namespace_name is None else args.namespace_name
         namespace = config.namespace(namespace_name)
         if args.mode == "restore" or args.verify or standalone_setup or "terminal-server-key" in setup_parts:
@@ -1537,9 +1574,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.with_apt_repos and not settings.terminal_server_enabled:
         parser.error("--with-apt-repos applies to the terminal image, which builds only with [terminal_server] "
                      "enabled = true.")
-    if args.with_apt_repos and settings.terminal_server_apt_source_file is None \
-            and settings.terminal_server_apt_repository_dir is None:
-        parser.error("--with-apt-repos needs [terminal_server] apt_source_file or apt_repository_dir.")
     if args.mode == "docker":
         override = args.config_dir.resolve() if args.config_dir is not None else None
         with_containers = next_command(project_dir, override, args.namespace_name, "docker", "rm", "containers", *docker_types,
@@ -1628,7 +1662,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         mcpo_serving = settings.mcpo_enabled and args.mode in ("run", "restart")
         if mcpo_serving and not settings.auth:
             parser.error("MCPO requires [webui] auth = true.")
-        mcpo_path = config_dir / settings.mcpo_config_file
+        mcpo_path = config.select_file(layer_dirs, settings.mcpo_config_file)
         mcpo_definition = mcpo.read(mcpo_path) if mcpo_download or mcpo_serving else None
         timeout = args.wait_timeout if args.wait_timeout is not None else settings.wait_timeout
         terminal = settings.terminal_server_enabled
@@ -1651,13 +1685,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         if adopt_backup:
             # The first change: everything above only read and validated.
             if args.dry_run:
-                print(f"Move the backup to {project_dir / 'backup'} and make {project_dir} the project.")
-                if assets.system_deployment_installed():
-                    print(system_restore_hint(project_dir))
+                if args.mode in INSTALL_MODES:
+                    print(f"Move the backup to {project_dir / 'backup'} and make {project_dir} the project.")
+                    if assets.system_deployment_installed():
+                        print(system_restore_hint(project_dir))
             else:
                 try:
                     with project_lock(lock_path):
-                        moved = transfer.adopt_bundle(project_dir)
+                        moved = transfer.adopt_bundle(project_dir, keep_launcher=not assets.system_deployment_installed())
                 except OSError as exc:
                     raise transfer.TransferError(
                         f"Cannot make the backup folder {project_dir} the project: {exc}. Copy the folder to a "
@@ -1695,7 +1730,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             with (nullcontext() if args.dry_run or args.verify else project_lock(lock_path)):
                 if args.verify:
                     if args.dry_run:
-                        print(f"Verify the member hashes and report image platforms of {archive.path}")
+                        print(transfer.report("Verification preview", ("Archive", archive.path),
+                                              ("Checks", "Member hashes, contents and image platforms")))
                     else:
                         transfer.verify_backup(archive, namespace)
                     return 0
@@ -1707,7 +1743,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         mcpo.read(mcpo_path)
                     destination = transfer.backup_path(
                         (args.backup_dir or project_dir / settings.backup_dir).resolve(), namespace=namespace)
-                    if set(transfer.SERVICE_TYPES) & set(selected):
+                    stops_services = bool(set(transfer.SERVICE_TYPES) & set(selected))
+                    if stops_services:
                         steps.append(STOP_DEPLOYMENT)
                     elif "models" in selected:
                         # A model snapshot tolerates the serving backend, not the downloader.
@@ -1715,24 +1752,31 @@ def main(argv: Sequence[str] | None = None) -> int:
                     # A checkout builds the executable that the folder carries; other installations need one.
                     script = package_script(project_dir)
                     executable = None if script is not None else transfer.release_executable(project_dir)
+                    skip_mcpo = args.no_mcpo or (settings.mcpo_enabled and not settings.mcpo_include_in_backup
+                                                and "mcpo" not in selected)
                     # Name the namespace in follow-up commands only when the project's settings select another one.
                     followup_name = None if namespace_name == settings.namespace_name else namespace_name
                     if args.dry_run:
-                        print(f"Build the standalone executable at {project_dir / DIST_DIR / 'loaf'}" if script
-                              else f"Include the standalone executable {executable}")
-                        print(f"Save {', '.join(selected)} to {destination}")
+                        print(transfer.report("Backup preview", ("Project", project_dir), ("Deployment", namespace),
+                                              ("Folder", destination), ("Contents", ", ".join(selected))))
+                        print("\nPlanned actions")
+                        print(f"  Build the standalone executable at {project_dir / DIST_DIR / 'loaf'}" if script
+                              else f"  Include the standalone executable {executable}")
                         if args.no_terminal_server:
-                            print("Leave out the terminal server: its image, user volume and key")
+                            print("  Exclude the terminal server image, user volume and key")
                         elif "images" in selected:
-                            print("Include the Open Terminal image if available locally")
-                        if args.no_mcpo or (settings.mcpo_enabled and not settings.mcpo_include_in_backup
-                                            and "mcpo" not in selected):
-                            print("Leave out the MCPO image and state")
-                        execute_plan(compose, steps, lock_path=lock_path, dry_run=True)
+                            print("  Include the Open Terminal image if available locally")
+                        if skip_mcpo:
+                            print("  Exclude the MCPO image and state")
+                        for step in steps:
+                            compose.preview(step)
                         if "models" in selected:
-                            print("Check saved Modelfiles against the Ollama model store")
+                            print("  Check saved Modelfiles against the Ollama model store")
                     else:
+                        if "installers" in selected:
+                            setup.migrate_install_cache(project_dir)
                         if script is not None:
+                            print("Build fallback launcher", file=sys.stderr, flush=True)
                             result = build_executable(project_dir, script, verbose=args.verbose)
                             if result:
                                 return result
@@ -1740,38 +1784,51 @@ def main(argv: Sequence[str] | None = None) -> int:
 
                         def prepare_services():
                             for step in steps:
-                                compose.execute(step)
+                                compose.execute(step, indent="  ")
 
                         hashes = transfer.backup_bundle(
                             project_dir, destination, prepare_services, types=selected,
                             namespace_name=namespace_name, executable=executable,
                             compression_level=settings.compression_level, terminal_key=compose.terminal_secret_file(),
                             skip_terminal_server=args.no_terminal_server, config_dir=config_dir,
-                            skip_mcpo=args.no_mcpo or (settings.mcpo_enabled and not settings.mcpo_include_in_backup
-                                                      and "mcpo" not in selected),
+                            skip_mcpo=skip_mcpo,
                             include_mcpo_image=settings.mcpo_enabled,
                             mcpo_definition=mcpo_path,
                             mcpo_registry=settings.mcpo_npm_registry,
                         )
-                        print(f"Backup saved to {destination}", flush=True)
-                        print(transfer.file_hashes(hashes, created=True), flush=True)
-                        if export_models or set(transfer.SERVICE_TYPES) & set(selected):
-                            print("The backup stopped the deployment's services. Resume serving with: "
-                                  + next_command(project_dir, override_dir, followup_name, "run", "offline",
-                                                 system=system_mode), flush=True)
+                        print("\n" + transfer.report("Backup complete", ("Folder", destination),
+                                                     ("Deployment", namespace), ("Contents", ", ".join(selected))),
+                              flush=True)
+                        print("\n" + transfer.file_hashes(hashes, created=True), flush=True)
+                        if export_models or stops_services:
+                            resume = next_command(project_dir, override_dir, followup_name, "run", "offline",
+                                                  system=system_mode)
+                            print(f"\nResume serving\n  The backup stopped the deployment's services.\n  {resume}",
+                                  flush=True)
                 elif args.dry_run:
-                    print(f"Restore {', '.join(selected)} from {archive.path} into {project_dir}")
+                    print(transfer.report("Restore preview", ("Archive", archive.path), ("Project", project_dir),
+                                          ("Deployment", namespace), ("Contents", ", ".join(selected))))
+                    actions = []
+                    if adopt_backup:
+                        actions.append(f"Move the backup to {project_dir / 'backup'} and make {project_dir} the project")
+                    actions.append("Check the archive before applying the selected data")
                     if archive.skip_terminal_server:
                         # The backup was made with --no-terminal-server.
                         if "config" in selected:
-                            print("Disable the terminal server in the restored settings")
+                            actions.append("Disable the terminal server in the restored settings")
                         if "webui" in selected:
-                            print("Remove loaf's saved terminal connection from the restored WebUI data")
+                            actions.append("Remove loaf's saved terminal connection from the restored WebUI data")
                     if archive.skip_mcpo:
-                        print("Disable MCPO in restored settings and remove its managed WebUI connections when selected")
+                        actions.append("Disable MCPO in restored settings and remove its managed WebUI connections when selected")
                     if not system_mode and "config" not in selected and not project_ready(project_dir, config_dir):
-                        print(f"Create {config_dir / config.CONFIG_NAME} and the model list in effect.")
-                    execute_plan(compose, steps, lock_path=lock_path, dry_run=True)
+                        actions.append(f"Create {config_dir / config.CONFIG_NAME} and the model list in effect")
+                    print("\nPlanned actions")
+                    for action in actions:
+                        print(f"  {action}")
+                    for step in steps:
+                        compose.preview(step)
+                    if adopt_backup and assets.system_deployment_installed():
+                        print("\n" + system_restore_hint(project_dir))
                 else:
                     restored = transfer.restore(
                         project_dir, archive, components, namespace=namespace, settings=settings,
@@ -1794,25 +1851,31 @@ def main(argv: Sequence[str] | None = None) -> int:
                     steps = plan("offline", wait_timeout=timeout, import_definitions=True, cpu=args.cpu,
                                  mcpo_server=False) \
                         if import_models else []
-                    print(f"Restored {', '.join(restored.types)} from {archive.path} into {project_dir}", flush=True)
+                    if import_models:
+                        print("\nImport Modelfiles", file=sys.stderr, flush=True)
                     for step in steps:
-                        compose.execute(step)
+                        compose.execute(step, indent="  ")
+                    print("\n" + transfer.report("Restore complete", ("Archive", archive.path), ("Project", project_dir),
+                                                 ("Deployment", namespace), ("Contents", ", ".join(restored.types))),
+                          flush=True)
+                    if archive.skip_terminal_server and restored.settings is not None:
+                        print("  The backup leaves out the terminal server. The restored settings disable it.", flush=True)
                     if import_models:
                         backend = "CPU Ollama" if args.cpu else "GPU Ollama"
-                        print(f"Modelfiles imported. {backend} is ready. Open WebUI is stopped.", flush=True)
+                        print(f"\nModelfiles\n  Import complete. {backend} is ready. Open WebUI is stopped.", flush=True)
                     # Name the namespace only when the project's settings would select another one.
                     followup_name = None if namespace_name == compose.settings.namespace_name else namespace_name
                     key = config.terminal_secret_path(project_dir, compose.settings.terminal_server_secret_file)
                     if compose.settings.terminal_server_enabled and not key.exists():
                         # offline would stop at the missing terminal key, which setup creates on request.
-                        print("Next: " + next_command(project_dir, override_dir, None, "setup", "terminal-server-key",
-                                                      system=system_mode), flush=True)
+                        followup = next_command(project_dir, override_dir, None, "setup", "terminal-server-key",
+                                                system=system_mode)
                     else:
-                        print("Next: " + next_command(project_dir, override_dir, followup_name, "run", "offline",
-                                                      *(("--cpu",) if args.cpu else ()), system=system_mode),
-                              flush=True)
+                        followup = next_command(project_dir, override_dir, followup_name, "run", "offline",
+                                                *(("--cpu",) if args.cpu else ()), system=system_mode)
+                    print(f"\nNext step\n  {followup}", flush=True)
                     if adopted is not None and assets.system_deployment_installed():
-                        print(system_restore_hint(adopted), flush=True)
+                        print("\n" + system_restore_hint(adopted), flush=True)
             if args.attach:
                 follow_logs(compose, workflow_mode, dry_run=args.dry_run, import_definitions=import_models)
             return 0

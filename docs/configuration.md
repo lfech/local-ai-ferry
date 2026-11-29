@@ -6,11 +6,10 @@ Run commands from the project directory unless a step says otherwise.
 
 ## Project configuration
 
-The Python package ships [default settings](../python-package/src/loaf/data/config/config.ini)
-and the [default model list](../python-package/src/loaf/data/config/models.ini).
-The checkout has editable copies in [config/](../config/). Both leave the
-terminal server disabled. The checkout's `config.ini` selects the CUDA 12
-recipe.
+The source checkout's [config/](../config/) provides the default settings,
+model list and MCPO definition. The Python package data links to these files
+in the checkout. `loaf package` embeds them in the build.
+[Build with packaged defaults](releases.md#build-with-packaged-defaults)
 
 Settings come in three layers. Later layers override individual keys of
 earlier ones, so the project has the final say:
@@ -27,8 +26,10 @@ a different project directory. `loaf` validates every layer before Docker
 starts. `loaf status` lists the settings files in use.
 
 `loaf setup` creates the project's settings when they are missing and keeps
-an existing file; `loaf setup config --force` replaces both files and keeps
-the previous ones as `config.ini.old` and `models.ini.old`. Setup writes a
+an existing file. `loaf setup config --force` replaces the files and prints
+the paths to the previous copies in private system temporary directories.
+The copies are named `config.ini.old` and `models.ini.old`. System temporary
+file cleanup can remove them. Setup writes a
 `config.ini` with every key commented out, so system settings and later packaged defaults stay in effect, and a copy
 of the model list in effect, from `/etc/loaf` or else the packaged one. With
 `--config-dir PATH`, setup writes both into that directory. A copied

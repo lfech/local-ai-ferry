@@ -64,19 +64,18 @@ part to them. Parts run in the order of the list below.
 | Part | Effect | In `all` |
 | --- | --- | --- |
 | `docker-deps` | Caches Docker Engine, Compose and Buildx packages on Debian 12 or 13 and installs them as needed. [Docker packages](debian.md#install-docker-and-cache-its-packages) | No |
-| `venv` | Source checkout: installs `loaf` into the checkout's `.venv`, caches the Python wheels and links `./loaf`. It then prints the command that activates the virtualenv. [Debian host setup](debian.md#install-the-loaf-command) | Checkout |
-| `toolkit` | Caches the NVIDIA Container Toolkit packages in `install-cache/` and installs them as needed. | Checkout |
+| `venv` | Source checkout: installs `loaf` into `.venv`, caches the Python wheels and prints the virtualenv activation command. [Debian host setup](debian.md#install-the-loaf-command) | Checkout |
+| `toolkit` | Caches the NVIDIA Container Toolkit packages in `dist/install-cache/` and installs them as needed. | Checkout |
 | `config` | Creates the project's settings: a `config.ini` with every key commented out and a copy of the model list in effect. [Settings files](configuration.md#project-configuration) | Yes |
 | `docs` | Outside a source checkout: writes the guides of the release to `docs/`. A source checkout carries its own guides. | Outside a checkout |
 | `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with a backup folder, it takes the backup's key, which the backup's Open WebUI data uses. [Terminal server key](terminal-server.md#enable-and-connect) | No |
-| `create-file-repository` | Creates a local APT file repository for testing `apt` in chat containers. It downloads a fixed set of command-line tools with the dependencies that the terminal image lacks into `install-cache/apt-test-repository/`, writes `config/apt-test-repository.list` and prints the settings that use them. It needs the built terminal image and network access. [Install packages in a chat](terminal-server.md#install-packages-in-a-chat) | No |
+| `create-file-repository` | Builds a local APT repository in a new temporary directory and prints the paths and settings to apply manually. It downloads test tools and dependencies using the built terminal image and needs network access. [APT file repository test](terminal-server.md#apt-file-repository-test) | No |
 
 A part keeps what already exists: settings files, guides, a key or a test
 repository. It says so and names `--force`, which replaces them for the
 parts named on the command line; `setup --force` without part names, or with
-`all`, is refused. A replaced `config.ini` or `models.ini` stays beside the
-new one as `config.ini.old` or `models.ini.old`, which replaces an earlier
-copy. Guides are replaced as a whole, files that you added to `docs/`
+`all`, is refused. Setup prints the temporary path of each replaced settings
+file. Guides are replaced as a whole, files that you added to `docs/`
 included. Guides of the same release need no replacement. The virtualenv and
 the installer caches are updated in place.
 
@@ -98,11 +97,14 @@ that `setup config` creates make one.
 - `--allow-root` lets source setup run as root in a checkout that another user
   owns. Without it, setup refuses, because root would own the virtualenv and
   caches. Run setup as the owner instead; the APT steps use `sudo`.
+- `--repository-dir DIR` selects the output directory for `create-file-repository`.
+  Relative paths start in the current directory. Use `--force` to refresh an
+  existing Loaf test repository at that path.
 
 Uses `--config-dir PATH` and `--dry-run`. In the system deployment, the Debian
-package prepares the settings, directories and key: setup accepts `all`,
-which only reports this, and `terminal-server-key`, which makes the key
-readable by root and the `docker` group. `--archive` needs a project. The
+package prepares the settings, directories and key. Setup accepts `all`,
+which reports this, `terminal-server-key`, which makes the key readable by
+root and the `docker` group, and `create-file-repository`. `--archive` needs a project. The
 former options `--with-docker-deps`, `--terminal-server-key` and
 `--create-file-repository` name the part that replaced them;
 `link-docker-project` and `--link-docker-project` explain that loaf needs no
@@ -124,11 +126,12 @@ Alias for [`setup`](#setup) with the same options.
 
 Build release files from the working source checkout into `dist/`. Omit
 targets to build both, or name a target to build it alone. A combined build
-uses the same standalone executable in both artifacts. Builds need Linux
+also publishes a Python wheel. Builds need Linux
 on amd64. Use `--dry-run` to preview them.
 
 - `binary` builds or replaces the standalone executable `dist/loaf` and its `dist/LICENSE.txt`.
 - `debian` builds `dist/loaf_<version>_all.deb` with the standalone executable that system backups carry. It needs `dpkg-deb`.
+- `--default-config-dir DIR` selects package defaults from `DIR` instead of the checkout's `config/`. Relative directories are resolved from the checkout. [Build with packaged defaults](releases.md#build-with-packaged-defaults)
 - `--full-licenses` adds the bundled notice texts to the generated `LICENSE.txt`. Both formats include the project's license, a commercial-use and redistribution guide, source locations and a notice index. The option applies to the standalone executable produced by either target.
 
 [Local builds](releases.md#build-and-check-locally) · [Standalone license](releases.md#standalone-license)
@@ -141,14 +144,14 @@ the selected project. Uses `--dry-run`.
 
 - `--full` also removes the project virtualenv, generated build and release
   files and the `docker-project` link of an earlier release. It asks before it removes
-  `install-cache/`, whose installers an offline host cannot download again,
+  `dist/install-cache/`, whose installers an offline host cannot download again,
   and keeps it without a terminal.
-- `-f`, `--force` with `--full` removes `install-cache/` without asking. The former `--yes` names it.
+- `-f`, `--force` with `--full` removes `dist/install-cache/` without asking. The former `--yes` names it.
 
 Both modes keep Git history and working files, saved backups, settings,
 credentials and Docker data. A generated directory that holds Git work, a
 backup archive or a mount stays, with a note; the checked Python downloads in
-`install-cache/python/` are no backups. Lock files stay so that commands can
+`dist/install-cache/python/` are no backups. Lock files stay so that commands can
 coordinate. Cleanup resolves the configured terminal key path first, so an
 invalid configuration stops it. After a full clean, run setup again with the
 original standalone executable, or the source setup command in a checkout.
@@ -223,8 +226,9 @@ Omit parts to download the selected models and prepare MCPO tools when
   `hf.co/…` name is removed. This part accepts `--models-file PATH`,
   `--wait-timeout SECONDS` and `-a` or `--attach`.
 - `mcpo` requires MCPO to be enabled. It prepares missing tools for the
-  selected definition and image without switching serving profiles. When
-  both parts run, MCPO preparation runs first.
+  selected definition and image without switching serving profiles. It shows
+  each download and prints diagnostics for the tools that fail. When both
+  parts run, MCPO preparation runs first.
 
 Both parts accept `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
 The command prints how to start offline serving after the downloads.
@@ -359,9 +363,9 @@ them back.
 
 Create a dated backup folder with the archive and the standalone `loaf`
 executable that can restore it. The archive's first member, `loaf.json`,
-records the hash of every member and of the executable. At the end, backup
-prints the SHA-256 of the archive and the executable to record apart from the
-transfer media.
+records the hash of every member and of the executable. Backup shows progress
+by stage, then reports the saved folder, its contents and the SHA-256 values
+to record apart from the transfer media.
 
 Name the types `source`, `config`, `installers`, `images`, `models`, `webui`,
 `terminal` and `mcpo`, or the aliases `project` and `volumes`, or omit them to save
@@ -424,8 +428,9 @@ other checks have passed, so a mistyped `--project-dir` changes nothing. A
 project without settings gets the default `config.ini` and model list, as
 from `setup config`. Restoring `source` over guides that standalone
 setup exported replaces them with the checkout's `docs/` as a whole. Restore
-ends with the command to run next: `setup terminal-server-key`
-when the terminal server is enabled but its key is missing, else `run offline`,
+groups progress into archive checks and the stages that apply the selected
+data. **Next step** shows `setup terminal-server-key` when the terminal
+server is enabled and its key is missing. Otherwise it shows `run offline`,
 with `--cpu` after a CPU replay. A selected backup supplies its saved
 namespace. Only `source`, `installers` and `models` restore into another
 `--namespace`.
@@ -492,7 +497,8 @@ to see each case name and result on one line. Terminals show green for
 passes, yellow for skips and expected failures, and red for failures.
 Set `NO_COLOR` for plain output.
 
-- `--badges` records the run and refreshes badges for the groups that ran.
+- `--badges` records the run in the [test run record](records/testing.md)
+  and refreshes badges for the groups that ran.
 - `--cpu` enables Docker checks and runs the model workflows with CPU inference.
 
 [Verification guide](specification/testing.md)

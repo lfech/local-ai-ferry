@@ -169,13 +169,17 @@ large enough for the executable.
 build. From a fresh checkout, run
 `PYTHONPATH=python-package/src python3 -m loaf package`.
 
+The installer cache at `dist/install-cache/` is local build input. The
+release workflow publishes the named release artifacts and excludes cache
+directories from the source archive.
+
 ```bash
 loaf package
 ```
 
 `binary` builds or updates `dist/loaf` and `dist/LICENSE.txt` on a Linux
 amd64 machine. It fetches the pinned standalone Python runtime and its license
-sources, checks their SHA-256 hashes and keeps them in `install-cache/python/`,
+sources, checks their SHA-256 hashes and keeps them in `dist/install-cache/python/`,
 so later builds work offline. The `installers` backup type carries them.
 Source checkout backups run this build automatically.
 
@@ -184,11 +188,46 @@ Source checkout backups run this build automatically.
 that carries it, and the package from that wheel with
 [`scripts/build-deb.sh`](../scripts/build-deb.sh). It needs `dpkg-deb` and a
 Linux amd64 machine, so run it on Debian or Ubuntu.
+The Debian build reads its templates and maintainer scripts from the source
+tree. [Debian package sources](../python-package/src/loaf/data/packaging/debian/)
 
 Both targets use compatible build wheels, including setuptools, from
-`install-cache/wheels/` when available. They fetch the build requirements
+`dist/install-cache/wheels/` when available. They fetch the build requirements
 when the cache cannot satisfy them. The terminal shows each build step
 and prints pip's output if a step fails.
+
+### Build with packaged defaults
+
+`loaf package` takes `config.ini`, `models.ini` and `mcpo.json` from the
+source checkout's `config/`. The combined build publishes the standalone
+executable, Debian package and Python wheel with those defaults.
+
+```bash
+loaf package
+```
+
+The build embeds the selected INI, model list and MCPO definition as regular
+files. It uses the installation's own
+key path and omits the project-only `system_config` setting. Debian installs
+`/etc/loaf/config.ini` as a commented template and places editable copies
+of `models.ini` and `mcpo.json` beside it. Run the system deployment with
+`loaf` from the Debian installation and use `/etc/loaf` for overrides.
+Debian creates its terminal-server key at install time if needed. The Python
+wheel and standalone executable use the same packaged defaults in new projects.
+For local Python use, install the wheel from `dist/` in a virtualenv.
+[MCPO settings and protected values](mcpo.md#definition-fields)
+
+To keep a stable set of package defaults while experimenting in `config/`,
+copy the three files to `default-config/` when they are ready to ship. Pass
+that directory when building a package.
+
+```bash
+mkdir -p default-config
+cp config/config.ini config/models.ini config/mcpo.json default-config/
+loaf package --default-config-dir default-config
+```
+
+### Build release assets
 
 For a full set of release assets, use Python 3.11 or newer, check out the
 commit you intend to tag, and supply its matching version tag. This build

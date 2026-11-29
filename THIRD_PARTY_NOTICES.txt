@@ -1,53 +1,109 @@
 Third-party notices
 ===================
 
-These components carry their upstream license terms. See LICENSE.txt for
-the BSD 3-Clause terms for this project.
+Local AI Ferry's own work is licensed under BSD 3-Clause. See LICENSE.txt
+for the project terms and take the licenses below into consideration for
+the components you use or redistribute.
 
-- Ollama — MIT
-  https://github.com/ollama/ollama/blob/main/LICENSE
-- Open WebUI — Open WebUI License (includes branding terms)
-  https://github.com/open-webui/open-webui/blob/main/LICENSE
-- Open WebUI example functions by Fu-Jie — MIT
+The standalone build generates a LICENSE.txt that starts with the project
+license, followed by a commercial-use guide, source locations and a notice
+index for the bundled runtime, build wheels and shipped examples. Run
+`loaf --license` on the standalone executable to read its embedded copy.
+When building, `--full-licenses` reproduces the indexed texts in that
+document. New or changed notice texts enter the review group until their
+exact texts have been reviewed. See docs/releases.md and docs/commercial-use.md.
+
+1. Review for commercial applications
+=====================================
+
+1.1 Included in the standalone runtime
+---------------------------------------
+
+- Berkeley DB — Sleepycat, linked into CPython's _dbm extension. Internal
+  commercial use is permitted under its terms. When redistributing a
+  package or backup that carries this runtime, preserve notices and check
+  the requirements for access to matching source.
+  https://github.com/astral-sh/python-build-standalone/blob/20261110/LICENSE.bdb.txt
+- MPL 2.0 and LGPL 3.0 components — Review source and notice conditions
+  for the affected Python Build Standalone build files and vendored code
+  in pip and setuptools. The generated index identifies the notice files,
+  including the bundled GPL 3.0 text incorporated by the LGPL 3.0.
+  https://www.mozilla.org/en-US/MPL/2.0/
+  https://www.gnu.org/licenses/lgpl-3.0.html
+
+1.2 Acquired separately or transferred with a deployment
+----------------------------------------------------------
+
+- Open WebUI — Open WebUI License with branding terms for use and
+  redistribution. Review the applicable terms before changing its branding.
+  https://docs.openwebui.com/license/
+- Open WebUI Tether — Optional desktop app acquired separately. Production
+  use requires an Enterprise License covering Tether and the applicable
+  seats. The personal-use exception is non-commercial. Check for separate
+  rights before redistributing the client.
+  https://github.com/open-webui/tether/blob/main/LICENSE
+- Container images, host installers, NVIDIA drivers and CUDA components,
+  prepared MCP tools, model weights and optional integrations can carry
+  additional terms. Review the exact artifacts and dependencies included in
+  your deployment or backup. Preserve their applicable notices.
+
+2. Permissive for commercial use
+================================
+
+The licenses below apply to the listed code and model artifacts. Keep
+required notices and follow the applicable attribution and modification terms.
+
+2.1 Included in the standalone runtime and packaged examples
+-------------------------------------------------------------
+
+- CPython — Python Software Foundation license and historical terms.
+  https://github.com/python/cpython/blob/v3.13.18/LICENSE
+- pip and setuptools project code — MIT. See the generated index for their
+  separately licensed vendored components.
+  https://github.com/pypa/pip/blob/main/LICENSE.txt
+  https://github.com/pypa/setuptools/blob/main/LICENSE
+- Open WebUI example functions by Fu-Jie — MIT. The package includes the
+  notice with the example files.
   https://github.com/Fu-Jie/openwebui-extensions/blob/3c16fbf5effdbdd444b0bb4abd3907fab3c205c2/LICENSE
-- Open Terminal 0.17.20 — MIT
+
+2.2 Acquired separately
+-----------------------
+
+- Ollama — MIT.
+  https://github.com/ollama/ollama/blob/main/LICENSE
+- Open Terminal 0.17.20 — MIT.
   https://github.com/open-webui/open-terminal/blob/v0.17.20/LICENSE
-- uv 0.13.10 — Apache-2.0 or MIT
+- MCPO 0.0.21 — MIT.
+  https://pypi.org/project/mcpo/0.0.21/
+  https://github.com/open-webui/mcpo/blob/main/LICENSE
+- uv 0.13.10 — Apache-2.0 or MIT.
   https://github.com/astral-sh/uv#license
-- NVIDIA Container Toolkit and libnvidia-container — Apache-2.0
+- NVIDIA Container Toolkit and libnvidia-container — Apache-2.0.
   https://github.com/NVIDIA/nvidia-container-toolkit/blob/main/LICENSE
   https://github.com/NVIDIA/libnvidia-container/blob/main/LICENSE
-- Docker Compose and Buildx — Apache-2.0
+- Docker Compose and Buildx — Apache-2.0.
   https://github.com/docker/compose/blob/main/LICENSE
   https://github.com/docker/buildx/blob/master/LICENSE
-- Setuptools (build backend) — MIT
-  https://github.com/pypa/setuptools/blob/main/LICENSE
-- Continue (optional IDE integration) — Apache-2.0
+- Continue, optional IDE integration — Apache-2.0.
   https://github.com/continuedev/continue/blob/main/LICENSE
-- Open WebUI Tether (optional desktop app) — Open WebUI Enterprise
-  License with a personal-use exception
-  https://github.com/open-webui/tether/blob/main/LICENSE
-- Granite 4.0 H 350M and its Q4_K_M GGUF, the default model — Apache-2.0
+- Granite 4.0 H 350M and its Q4_K_M GGUF, the default model — Apache-2.0.
   https://huggingface.co/ibm-granite/granite-4.0-h-350m
   https://huggingface.co/ibm-granite/granite-4.0-h-350m-GGUF
-- SmolLM2-135M-Instruct and its Q2_K GGUF, the release test model — Apache-2.0
+- SmolLM2-135M-Instruct and its Q2_K GGUF, the release test model — Apache-2.0.
   https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct
   https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF
-- Ministral 3 3B Reasoning 2512 GGUF — Apache-2.0
+- Ministral 3 3B Reasoning 2512 GGUF — Apache-2.0.
   https://huggingface.co/mistralai/Ministral-3-3B-Reasoning-2512-GGUF
-- Qwen3 4B and 14B GGUF examples — Apache-2.0
+- Qwen3 4B and 14B GGUF examples — Apache-2.0.
   https://huggingface.co/Qwen/Qwen3-4B-GGUF/blob/main/LICENSE
   https://huggingface.co/Qwen/Qwen3-14B-GGUF/blob/main/LICENSE
-- Qwen2.5-Coder 7B and 14B Instruct GGUF examples — Apache-2.0
+- Qwen2.5-Coder 7B and 14B Instruct GGUF examples — Apache-2.0.
   https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/blob/main/LICENSE
   https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct-GGUF/blob/main/LICENSE
 
-Base images, system packages and replacement components carry
-the notices supplied with their respective distributions.
+AI assistance and human review
+-------------------------------
 
-The standalone executable includes CPython from Python Build Standalone and
-its redistribution notices. On Linux, CPython's _dbm extension links against
-Berkeley DB under the Sleepycat license. The accompanying LICENSE.txt
-lists the bundled notices and matching source locations. A build with
---full-licenses reproduces the notices there in full. Run the standalone
-executable with --license to read its embedded copy.
+AI assisted with this inventory. The original terms govern. Always
+cross-check the exact components and licenses for your intended use or
+distribution and have a qualified person review the result.

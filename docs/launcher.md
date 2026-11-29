@@ -46,7 +46,7 @@ apply the rebuild.
 
 ```bash
 loaf build
-loaf download --models-file config/model-examples/models.16gb.ini
+loaf download --models-file docs/examples/models/models.16gb.ini
 loaf status
 loaf run offline
 ```
@@ -117,7 +117,7 @@ To see the exact Compose commands that would run for the 8 GB selection,
 preview it with `-v`.
 
 ```bash
-loaf -v download --models-file config/model-examples/models.8gb.ini --dry-run
+loaf -v download --models-file docs/examples/models/models.8gb.ini --dry-run
 ```
 
 [Shared options](cli-help.md#shared-options)
@@ -165,7 +165,7 @@ first time you press Tab after `loaf` or `./loaf`. Debian's default
 `bash-completion` if it is missing. Without it, add
 `source ~/.local/share/bash-completion/completions/loaf` to `~/.bashrc`.
 
-After updating a source checkout, run `./loaf completion install` from
+After updating a source checkout, run `loaf completion install` from
 that checkout. For standalone or wheel installations, run
 `loaf completion install` with the updated release on your path.
 

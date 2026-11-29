@@ -23,7 +23,7 @@ from unittest.mock import patch
 
 from loaf import assets, cli, config, docs, setup, transfer
 from loaf.progress import Progress, wait_status
-from tests import DATA, ROOT
+from tests import DATA, ROOT, StockDefaultsTestCase
 
 
 def tar_payload(name, content, **files):
@@ -65,7 +65,7 @@ ACCOUNT = transfer.workspace_prefix("") + OWNER
 
 
 @unittest.skipUnless(shutil.which("git"), "Git is required for checkout backup.")
-class TransferTests(unittest.TestCase):
+class TransferTests(StockDefaultsTestCase):
     def setUp(self):
         temporary = TemporaryDirectory(prefix="loaf transfer ")
         self.addCleanup(temporary.cleanup)
@@ -110,7 +110,7 @@ class TransferTests(unittest.TestCase):
         (self.project / setup.INSTALL_CACHE / "scratch.txt").touch()
         self.backup_dir = self.root / "transfer disk"
         self.executable = self.project / "dist/loaf"
-        self.executable.parent.mkdir()
+        self.executable.parent.mkdir(exist_ok=True)
         self.executable.write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
         executable_patch = patch.dict(os.environ, LOAF_RELEASE_EXECUTABLE=str(self.executable))
         executable_patch.start()
@@ -240,8 +240,20 @@ class TransferTests(unittest.TestCase):
             self.assertEqual(first.name, transfer.MANIFEST)
             return json.load(members.extractfile(first))
 
+    def archived_installer(self, path):
+        return (transfer.INSTALLER_ARCHIVE_ROOT / path.relative_to(self.project / setup.INSTALL_CACHE)).as_posix()
+
     def test_backup_writes_a_typed_archive_and_restore_applies_every_type(self):
-        self.assertEqual(self.invoke("backup"), 0, self.progress.getvalue())
+        scratch = self.project.parent / "scratch"
+        scratch.mkdir()
+        retired = self.project / ".test-artifacts"
+        retired.mkdir()
+        (retired / "orphan").touch()
+        with (patch.dict(os.environ, TMPDIR=str(scratch)),
+              patch.object(transfer, "archive_source", wraps=transfer.archive_source) as archive_source):
+            self.assertEqual(self.invoke("backup"), 0, self.progress.getvalue())
+        self.assertTrue(archive_source.call_args.args[1].is_relative_to(scratch))
+        self.assertFalse(list(scratch.iterdir()))
         # loaf.json records the launcher's hash; SHA256SUMS belongs to release downloads.
         self.assertEqual(sorted(path.name for path in self.bundle.iterdir()),
                          sorted([transfer.LAUNCHER, self.archive.name]))
@@ -269,26 +281,30 @@ class TransferTests(unittest.TestCase):
             names = source.getnames()
             self.assertIn(".git/HEAD", names)
             self.assertEqual(source.extractfile("compose.yml").read(), b"name: edited\nservices: {}\n")
-            self.assertFalse([name for name in names if name.split("/")[0] in ("install-cache", ".venv", "config")])
+            self.assertFalse([name for name in names if name.split("/")[0] in ("dist", "install-cache", ".venv", "config")])
             self.assertNotIn(".env", names)
+            self.assertNotIn(".test-artifacts/orphan", names)
         with tarfile.open(fileobj=io.BytesIO(members["config.tar"])) as settings:
             self.assertEqual(sorted(settings.getnames()), ["config/config.ini", "config/models/blue.model"])
         with tarfile.open(fileobj=io.BytesIO(members["installers.tar"])) as installers:
             names = installers.getnames()
-            self.assertIn(f"{setup.PYTHON_WHEEL_DIR}/{setup.WHEEL_CACHE_RECORD}", names)
-            self.assertEqual(installers.extractfile(self.launcher_wheel.relative_to(self.project).as_posix()).read(),
+            self.assertIn(self.archived_installer(self.wheels / setup.WHEEL_CACHE_RECORD), names)
+            self.assertEqual(installers.extractfile(self.archived_installer(self.launcher_wheel)).read(),
                              b"fresh launcher wheel")
-            self.assertEqual(installers.extractfile(self.toolkit.relative_to(self.project).as_posix()).read(),
+            self.assertEqual(installers.extractfile(self.archived_installer(self.toolkit)).read(),
                              b"fixture deb")
-            self.assertIn(f"{self.docker_cache.relative_to(self.project)}/Packages", names)
-            self.assertNotIn(f"{setup.INSTALL_CACHE}/scratch.txt", names)
+            self.assertIn(self.archived_installer(self.docker_cache / "Packages"), names)
+            self.assertNotIn(f"{transfer.INSTALLER_ARCHIVE_ROOT}/scratch.txt", names)
         stop = cli.Compose(self.project).command(cli.STOP_DEPLOYMENT)
         self.assertLess(self.docker_calls.index(stop), next(
             index for index, call in enumerate(self.docker_calls) if transfer.SNAPSHOT_MODELS in call))
         progress = self.progress.getvalue()
-        for phase in ("Archive source.tar", "Save images.tar", "Save models.tar", "Save webui.tar",
-                      "Hash webui.tar", "Compress webui.tar"):
-            self.assertIn(phase, progress)
+        phases = ("\nCollect project files\n", "\n  Archive source.tar:", "\nSave Docker images\n",
+                  "\n  Save images.tar:", "\nSave Docker volumes\n", "\n  Save models.tar:",
+                  "\n  Save webui.tar:", "\n  Hash webui.tar:", "\nWrite backup archive\n", "\n  Compress webui.tar:")
+        positions = [progress.index(phase) for phase in phases]
+        self.assertEqual(positions, sorted(positions), progress)
+        self.assertNotIn("  Hash config.tar:   0%", progress)
 
         self.docker_calls.clear()
         self.assertEqual(self.invoke("restore", "--archive", str(self.bundle), custom=False, project=self.destination),
@@ -307,7 +323,14 @@ class TransferTests(unittest.TestCase):
         self.assertFalse((self.destination / ".venv").exists())
         self.assertFalse((self.destination / config.TERMINAL_SECRET).exists())
         self.assertFalse(list(self.destination.glob(".loaf-restore-*")))
-        self.assertIn("Restored source, config, installers, images, models, webui", self.output.getvalue())
+        self.assertIn("\nRestore complete\n", self.output.getvalue())
+        self.assertIn("  Contents    source, config, installers, images, models, webui", self.output.getvalue())
+        progress = self.progress.getvalue()
+        phases = ("Check backup archive\n", "\n  Unpack source.tar:", "\nRestore project files\n",
+                  "\nLoad Docker images\n", "\n  Load images.tar:", "\nRestore volumes and runtime data\n",
+                  "\n  Restore models.tar:", "\n  Restore webui.tar:")
+        positions = [progress.index(phase) for phase in phases]
+        self.assertEqual(positions, sorted(positions), progress)
 
     def test_types_and_aliases_select_members_and_terminal_adds_webui(self):
         for arguments, members, docker in (
@@ -426,7 +449,7 @@ class TransferTests(unittest.TestCase):
         with patch("loaf.transfer.TemporaryDirectory", side_effect=AssertionError("verify staged a member")):
             self.assertEqual(self.invoke("backup", "--verify", "--archive", str(self.bundle), custom=False), 0,
                              self.progress.getvalue())
-        self.assertIn("Verified SHA-256 hashes and contents", self.output.getvalue())
+        self.assertIn("Archive verified\n", self.output.getvalue())
         (self.destination / "config").mkdir(parents=True)
         (self.destination / "config/models.ini").symlink_to("previous.ini")
         self.assertEqual(self.invoke("restore", "--archive", str(self.bundle), custom=False, project=self.destination),
@@ -513,7 +536,7 @@ class TransferTests(unittest.TestCase):
         self.assertIn("type=volume,source=loaf-open-webui,target=/app/backend/data,volume-nocopy", drop[0])
         self.assertIn("--network", drop[0])
         self.assertIn("The restored settings disable it.", self.output.getvalue())
-        self.assertIn("Next: ", self.output.getvalue())
+        self.assertIn("\nNext step\n  ", self.output.getvalue())
         self.assertTrue(self.output.getvalue().rstrip().endswith("offline"))
 
     def test_restore_edits_single_settings_lines_and_migrates_renamed_ones(self):
@@ -556,7 +579,7 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
         self.assertEqual(self.invoke("restore", "--archive", str(self.bundle), custom=False, project=self.destination),
                          0, self.progress.getvalue())
-        next_line, = [line for line in self.output.getvalue().splitlines() if line.startswith("Next: ")]
+        next_line = self.output.getvalue().split("\nNext step\n", 1)[1].splitlines()[0]
         self.assertTrue(next_line.endswith(" setup terminal-server-key"), next_line)
 
     def test_a_release_download_folder_is_no_backup_folder(self):
@@ -602,7 +625,7 @@ class TransferTests(unittest.TestCase):
                 transfer.requested_types(archive, types)
         self.assertEqual(self.invoke("restore", "volumes", "--archive", str(self.bundle), custom=False,
                                      project=self.destination), 0, self.progress.getvalue())
-        self.assertIn("Restored webui from", self.output.getvalue())
+        self.assertIn("  Contents    webui\n", self.output.getvalue())
 
     def test_restore_checks_docker_before_it_reads_the_archive(self):
         self.assertEqual(self.invoke("backup", "config", "webui"), 0, self.progress.getvalue())
@@ -632,7 +655,7 @@ class TransferTests(unittest.TestCase):
 
     def test_backup_names_the_command_that_resumes_serving(self):
         self.assertEqual(self.invoke("backup", "config", "webui"), 0, self.progress.getvalue())
-        self.assertIn("The backup stopped the deployment's services. Resume serving with: ", self.output.getvalue())
+        self.assertIn("\nResume serving\n  The backup stopped the deployment's services.\n", self.output.getvalue())
         self.assertTrue(self.output.getvalue().rstrip().endswith(" offline"))
         self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
         self.assertNotIn("Resume serving", self.output.getvalue())
@@ -645,7 +668,7 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(self.invoke("backup", "installers"), 0, self.progress.getvalue())
         with tarfile.open(fileobj=io.BytesIO(read_members(self.archive)["installers.tar"])) as installers:
             names = installers.getnames()
-        self.assertIn(runtime.relative_to(self.project).as_posix(), names)
+        self.assertIn(self.archived_installer(runtime), names)
         self.assertFalse([name for name in names if ".loaf-download-" in name])
 
     def test_changed_old_or_newer_archives_fail_before_any_change(self):
@@ -679,9 +702,10 @@ class TransferTests(unittest.TestCase):
         (self.bundle / "loaf").write_bytes(self.executable.read_bytes() + b"changed")
         self.assertEqual(self.invoke("backup", "--verify", "--archive", str(self.bundle), custom=False), 0)
         self.assertIn(f"differs from the launcher that {transfer.MANIFEST} records", self.progress.getvalue())
+        self.assertIn(f"  Status  Hash differs from {transfer.MANIFEST}", self.output.getvalue())
         shutil.copyfile(self.executable, self.bundle / "loaf")
         self.assertEqual(self.invoke("backup", "--verify", "--archive", str(self.bundle), custom=False), 0)
-        self.assertIn(f"matches the hash that {transfer.MANIFEST} records", self.output.getvalue())
+        self.assertIn(f"  Status  Hash matches {transfer.MANIFEST}", self.output.getvalue())
 
         loose = self.root / "loose.tar.gz"
         for name, data, message in (
@@ -743,7 +767,7 @@ class TransferTests(unittest.TestCase):
             self.assertIn("Next: ./loaf restore\nRead the guides with ./loaf docs, for example ./loaf docs transfer.\n",
                           self.output.getvalue())
             self.assertEqual(self.invoke("restore", "config", custom=False, project=None), 0, self.progress.getvalue())
-            self.assertIn("Next: ./loaf run offline\n", self.output.getvalue())
+            self.assertIn("\nNext step\n  ./loaf run offline\n", self.output.getvalue())
         self.assertEqual({path.name: path.read_bytes() for path in moved.iterdir()}, before)
         self.assertTrue(transfer.is_bundle(moved))
         self.assertFalse(transfer.is_bundle(folder))
@@ -795,7 +819,7 @@ class TransferTests(unittest.TestCase):
         self.assertEqual(key.read_bytes(), KEY)
         self.assertEqual(access(key), (0o640, os.getgid()))
         self.assertFalse((state / config.TERMINAL_SECRET).exists())
-        self.assertIn("Next: ", self.output.getvalue())
+        self.assertIn("\nNext step\n  ", self.output.getvalue())
         self.assertIn("--system run offline", self.output.getvalue())
 
     def test_a_restored_settings_file_never_replaces_the_terminal_key(self):
@@ -827,7 +851,7 @@ class TransferTests(unittest.TestCase):
             self.assertIn(f"Next: ./loaf restore --archive {shlex.quote(str(moved))}\n", self.output.getvalue())
             self.assertEqual(self.invoke("restore", "--archive", str(moved), custom=False, project=None), 0,
                              self.progress.getvalue())
-        self.assertIn("Next: ./loaf run offline\n", self.output.getvalue())
+        self.assertIn("\nNext step\n  ./loaf run offline\n", self.output.getvalue())
         self.assertEqual(config.load(folder / "config").namespace_name, "v2")
 
     def test_restore_inside_a_backup_folder_restores_into_it_or_changes_nothing(self):
@@ -854,20 +878,24 @@ class TransferTests(unittest.TestCase):
         folder, before = self.copied_bundle("restored backup")
         moved = folder / "backup" / self.bundle.name
         with patch("loaf.cli.assets.system_deployment_installed", return_value=True):
+            with patch.object(Path, "cwd", return_value=folder):
+                for command in ("setup", "restore"):
+                    self.assertEqual(self.invoke(command, custom=False, project=None), 2)
+            self.assertIn(cli.system_restore_hint(folder), self.progress.getvalue())
+            self.assertEqual({path.name: path.read_bytes() for path in folder.iterdir()}, before)
             self.assertEqual(self.invoke("restore", "--dry-run", custom=False, project=folder), 0)
             self.assertIn(f"--system restore --archive {shlex.quote(str(folder))}", self.output.getvalue())
             self.assertEqual(self.invoke("restore", custom=False, project=folder), 0, self.progress.getvalue())
         output = self.output.getvalue()
         # Run from elsewhere, the follow-up names the project; the system hint names the moved backup.
-        self.assertIn(f"Next: {shlex.join(cli.project_command(folder, None, None))} run offline\n", output)
-        self.assertIn("The loaf Debian package is installed. To restore into its system deployment instead, run:\n"
-                      f"  sudo {shlex.join(cli.project_command(folder, None, None, system=True))} restore "
-                      f"--archive {shlex.quote(str(moved))}\n", output)
+        self.assertIn(f"\nNext step\n  {shlex.join(cli.project_command(folder, None, None))} run offline\n", output)
+        self.assertIn(cli.system_restore_hint(moved), output)
+        self.assertFalse((folder / "loaf").exists())
         self.assertEqual({path.name: path.read_bytes() for path in moved.iterdir()}, before)
         self.assertEqual(config.load(folder / "config").port, 8818)
         self.assertEqual((folder / self.toolkit.relative_to(self.project)).read_bytes(), b"fixture deb")
-        self.assertIn(f"Restored config, installers from {folder / 'backup' / self.bundle.name / self.archive.name}",
-                      self.output.getvalue())
+        self.assertIn(f"  Archive     {moved / self.archive.name}\n", output)
+        self.assertIn("  Contents    config, installers\n", output)
 
     def test_source_restore_replaces_archived_files_and_keeps_other_files(self):
         self.assertEqual(self.invoke("backup", "source"), 0, self.progress.getvalue())
@@ -929,14 +957,16 @@ class TransferTests(unittest.TestCase):
 
     def test_verify_lists_types_and_dry_runs_change_nothing(self):
         self.assertEqual(self.invoke("backup", "--dry-run"), 0)
-        self.assertIn("Save source, config, installers, images, models, webui to", self.output.getvalue())
+        self.assertTrue(self.output.getvalue().startswith("Backup preview\n"))
+        self.assertIn("  Contents    source, config, installers, images, models, webui\n", self.output.getvalue())
         self.assertFalse(self.backup_dir.exists())
         self.assertEqual(self.invoke("backup", "project", "images"), 0, self.progress.getvalue())
         created = self.output.getvalue()
         self.docker_calls.clear()
         self.assertEqual(self.invoke("backup", "--verify", "--archive", str(self.bundle), custom=False), 0)
         output = self.output.getvalue()
-        for line in ("Archive format 3", "config", "installers", "images", "loaf/open-webui:latest  linux/amd64"):
+        for line in ("Archive verified\n", "  Format        3", "\nContents\n", "config", "installers", "images",
+                     "\nImage platforms\n", "loaf/open-webui:latest  linux/amd64", "\nSHA-256 checksums\n"):
             self.assertIn(line, output)
         # Backup and verify print the hashes of the archive and the launcher to compare on another channel.
         hashes = [f"{setup.file_digest(path)}  {path}" for path in (self.archive, self.bundle / "loaf")]
@@ -947,7 +977,9 @@ class TransferTests(unittest.TestCase):
         self.assertIn("Compare them with the values recorded when the backup was made", output)
         self.assertEqual(self.invoke("restore", "--dry-run", "--archive", str(self.bundle), custom=False,
                                      project=self.destination), 0)
-        self.assertIn(f"Restore config, installers, images from {self.archive}", self.output.getvalue())
+        self.assertTrue(self.output.getvalue().startswith("Restore preview\n"))
+        self.assertIn(f"  Archive     {self.archive}\n", self.output.getvalue())
+        self.assertIn("  Contents    config, installers, images\n", self.output.getvalue())
         self.assertEqual(self.docker_calls, [])
         self.assertFalse(self.destination.exists())
 

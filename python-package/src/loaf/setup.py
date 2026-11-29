@@ -1,7 +1,9 @@
 """Prepare the launcher and its Debian host installer cache."""
 
 from contextlib import suppress
+from csv import writer
 from hashlib import sha256
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -13,7 +15,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
-from tempfile import NamedTemporaryFile, TemporaryDirectory, mkdtemp, mkstemp
+from tempfile import NamedTemporaryFile, TemporaryDirectory, gettempdir, mkdtemp, mkstemp
 from typing import Iterable, Iterator, Sequence
 from urllib.request import urlopen
 
@@ -22,7 +24,8 @@ from .progress import format_bytes
 
 
 PYTHON_PACKAGE_DIR = Path("python-package")
-INSTALL_CACHE = Path("install-cache")
+INSTALL_CACHE = Path("dist/install-cache")
+LEGACY_INSTALL_CACHE = Path("install-cache")
 PYTHON_WHEEL_DIR = INSTALL_CACHE / "wheels"
 # scripts/build-release.sh keeps its checked standalone Python downloads here for offline builds.
 PYTHON_RUNTIME_DIR = INSTALL_CACHE / "python"
@@ -85,11 +88,12 @@ print(sys.prefix)
 
 
 # A small local APT repository for trying apt in chat containers offline.
-TEST_REPOSITORY_DIR = INSTALL_CACHE / "apt-test-repository"
-TEST_REPOSITORY_SOURCE = Path("config/apt-test-repository.list")
+TEST_REPOSITORY_PREFIX = "loaf-apt-repository-"
+TEST_REPOSITORY_SOURCE = "apt-test-repository.list"
 # Lists the requested packages and marks the directory as loaf's test repository.
 TEST_REPOSITORY_LIST = "packages.txt"
 TEST_REPOSITORY_PACKAGES = ("dnsutils", "vim", "fzf", "python3-venv", "python3-setuptools", "python3-pip")
+TEST_REPOSITORY_PACKAGE_LIST = "\n".join(TEST_REPOSITORY_PACKAGES) + "\n"
 TEST_REPOSITORY_SCRIPT = """\
 set -eu
 export DEBIAN_FRONTEND=noninteractive
@@ -102,8 +106,10 @@ mkdir -p /tmp/archives/partial
 apt-get -q -o Dir::Cache::Archives=/tmp/archives/ install -y --download-only --reinstall "$@"
 cp /tmp/archives/*.deb /repository/
 cd /repository
-# apt tries Packages.xz first and reports every missing compressed index as an error.
-dpkg-scanpackages --multiversion . /dev/null 2>/dev/null | xz > Packages.xz
+# Check the index before compressing it, so xz cannot mask a failed scan.
+dpkg-scanpackages --multiversion . /dev/null > Packages
+test -s Packages
+xz Packages
 chown -R "$owner" /repository
 """
 
@@ -127,32 +133,32 @@ SYSTEM_CONFIG_HEADER = (
     "# config/config.ini overrides them. Uncomment a key to change it for the system deployment.\n"
 )
 SYSTEM_GROUP = "docker"
-# setup config --force keeps a replaced settings file under its name with this suffix.
 PREVIOUS_SUFFIX = ".old"
 
 
-def config_template(header: str, active: dict[tuple[str, str], str] | None = None) -> str:
+def config_template(header: str, displayed_defaults: dict[tuple[str, str], str] | None = None) -> str:
     """Comment out every packaged default so that lower configuration layers stay in effect."""
-    active = dict(active or {})
+    displayed_defaults = dict(displayed_defaults or {})
     lines = header.splitlines()
     section = ""
-    packaged = (assets.DATA_DIR / "config" / config.CONFIG_NAME).read_text(encoding="utf-8").splitlines()
-    for line in packaged[2:]:
-        if line.startswith("["):
-            section = line.strip("[]")
-        elif line and not line.startswith("#") and "=" in line:
-            key = line.split("=", 1)[0].strip()
-            value = active.pop((section, key), None)
-            line = f"{key} = {value}" if value is not None else f"# {line}"
-        lines.append(line)
-    if active:
-        raise ValueError(f"Unknown settings: {sorted(active)}")
+    packaged = (assets.config_dir() / config.CONFIG_NAME).read_text(encoding="utf-8-sig").splitlines()
+    for line in packaged:
+        if header := config.SECTION_LINE.fullmatch(line):
+            section = header["name"].strip()
+        elif section and (setting := config.KEY_LINE.match(line.lstrip())) and not setting["comment"]:
+            key = setting["key"].lower()
+            value = displayed_defaults.pop((section, key), None)
+            line = f"# {key} = {value}" if value is not None else f"# {line}"
+        if section:
+            lines.append(line)
+    if displayed_defaults:
+        raise ValueError(f"Unknown settings: {sorted(displayed_defaults)}")
     return "\n".join(lines) + "\n"
 
 
 def create_file(target: Path, content: str, *, force: bool = False, replacement: str | None = None) -> None:
     """Write a new settings file. An existing one stays unless force replaces it; a replacement names what --force
-    writes. A replaced file stays as NAME.old, which replaces an earlier copy.
+    writes. Save replaced content in a private temporary directory.
     """
     if target.is_symlink() or (target.exists() and not target.is_file()):
         raise SetupError(f"{target} must be a file.")
@@ -160,17 +166,20 @@ def create_file(target: Path, content: str, *, force: bool = False, replacement:
         if replacement is not None:
             print(f"Keep the existing {target}. Add --force to replace it with {replacement}.")
         return
-    previous = target.with_name(target.name + PREVIOUS_SUFFIX)
     replaced = target.exists()
-    if replaced and (previous.is_symlink() or (previous.exists() and not previous.is_file())):
-        raise SetupError(f"{previous} must be a file: setup keeps the replaced {target.name} there.")
+    previous = None
     with NamedTemporaryFile("w", encoding="utf-8", dir=target.parent, prefix=f".{target.name}.", delete=False) as output:
         output.write(content)
     try:
         if replaced:
             # Copy first, so that the settings file exists at every moment.
+            previous = Path(mkdtemp(prefix="loaf-config-")) / (target.name + PREVIOUS_SUFFIX)
             shutil.copy2(target, previous)
         Path(output.name).replace(target)
+    except BaseException:
+        if previous is not None:
+            shutil.rmtree(previous.parent, ignore_errors=True)
+        raise
     finally:
         Path(output.name).unlink(missing_ok=True)
     print(f"Replaced {target}. The previous file is {previous}." if replaced else f"Created {target}.")
@@ -299,6 +308,17 @@ def cache_directory(project: Path, relative: Path) -> Path:
     return directory
 
 
+def migrate_install_cache(project: Path) -> None:
+    """Move the old cache when the new location has yet to be created."""
+    previous = project / LEGACY_INSTALL_CACHE
+    if not previous.is_dir() or previous.is_symlink():
+        return
+    target = cache_directory(project, INSTALL_CACHE)
+    if not target.exists():
+        target.parent.mkdir(exist_ok=True)
+        previous.rename(target)
+
+
 def toolkit_files(project: Path, *, download_to: Path | None = None) -> list[Path]:
     """Locate the installed package versions, or a complete prepared toolkit."""
     if not shutil.which("dpkg-deb"):
@@ -354,7 +374,7 @@ def add_nvidia_repository() -> None:
 
 def install_toolkit(project: Path, *, allow_downloads: bool = True) -> None:
     cache = cache_directory(project, TOOLKIT_DIR)
-    with TemporaryDirectory(prefix=".loaf-toolkit-", dir=project) as folder:
+    with TemporaryDirectory(prefix="loaf-toolkit-", dir=assets.disk_temp_dir()) as folder:
         staging = Path(folder)
         installed = installed_toolkit()
         if not shutil.which("nvidia-ctk") or not all(name in installed for name in TOOLKIT_PACKAGES):
@@ -389,10 +409,10 @@ def install_toolkit(project: Path, *, allow_downloads: bool = True) -> None:
             target = cache / path.name
             if target.is_file() and not target.is_symlink() and target.samefile(path):
                 continue
-            temporary = staging / path.name
-            if path != temporary:
+            with TemporaryDirectory(prefix=".loaf-toolkit-", dir=cache) as pending:
+                temporary = Path(pending) / path.name
                 shutil.copyfile(path, temporary)
-            temporary.replace(target)
+                temporary.replace(target)
     print(f"NVIDIA toolkit installers ready in {cache}")
 
 
@@ -770,8 +790,18 @@ def install_python(project: Path) -> None:
         base = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
         ensure_venv_support(base)
         if environment.exists():
-            previous = Path(mkdtemp(prefix=".venv-before-install-", dir=project)) / ".venv"
-            environment.rename(previous)
+            device = project.stat().st_dev
+            staging = assets.disk_temp_dir()
+            if staging.stat().st_dev != device:
+                # Renaming the old environment requires staging on the same filesystem.
+                temporary = Path(gettempdir()).resolve()
+                staging = temporary if temporary.stat().st_dev == device else project
+            previous = Path(mkdtemp(prefix=".loaf-venv-", dir=staging)) / ".venv"
+            try:
+                environment.rename(previous)
+            except OSError:
+                previous.parent.rmdir()
+                raise
     try:
         if rebuild:
             print("Create the project virtualenv…", file=sys.stderr, flush=True)
@@ -816,18 +846,7 @@ def install_python(project: Path) -> None:
     if previous:
         print(f"Previous virtualenv saved in {previous}")
     print(f"Python wheels ready in {wheels}")
-    print(f"Launcher ready: {shlex.quote(str(link_checkout_launcher(project)))}")
-
-
-CHECKOUT_LAUNCHER = Path(".venv/bin/loaf")
-
-
-def link_checkout_launcher(project: Path) -> Path:
-    """Give a checkout the same ./loaf entry point as standalone and restored deployments."""
-    launcher = project / "loaf"
-    if not (launcher.exists() or launcher.is_symlink()):
-        launcher.symlink_to(CHECKOUT_LAUNCHER)
-    return launcher
+    print(f"Launcher ready: {shlex.quote(str(environment / 'bin/loaf'))}")
 
 
 # The setup parts that prepare host packages and a source checkout's virtualenv, in their order.
@@ -855,50 +874,81 @@ def install(project: Path, parts: Sequence[str] = ("venv", "toolkit"), *, allow_
         install_toolkit(project)
 
 
-def create_test_repository(project: Path, image: str, *, force: bool = False) -> None:
-    """Download the test packages and the dependencies that the terminal image lacks into a flat APT repository.
+def test_repository_hint(target: Path, config_file: Path) -> str:
+    return (f"To use the repository, edit {config_file} and set:\n"
+            f"  [terminal_server]\n  apt_repository_dir = {target}\n"
+            f"Optional APT source file: {target / TEST_REPOSITORY_SOURCE}\n"
+            "Loaf uses the repository directly. Set apt_source_file to that file if you want to use it explicitly.\n"
+            "For offline use with only this repository, set apt_keep_default_sources = false.\n"
+            "Apply the settings with loaf restart or loaf run. In the chat terminal, run:\n"
+            f"  apt-get update && apt-get install {' '.join(TEST_REPOSITORY_PACKAGES)}")
 
-    An existing test repository stays unless force downloads it again.
-    """
-    cache = cache_directory(project, INSTALL_CACHE)
-    target = cache / TEST_REPOSITORY_DIR.name
-    if (target.exists() or target.is_symlink()) and not (
-        target.is_dir() and not target.is_symlink() and (target / TEST_REPOSITORY_LIST).is_file()
-    ):
-        raise SetupError(f"{target} exists and is not a loaf test repository. Move it away first.")
-    if target.exists() and not force:
-        print(f"Keep the existing {target}. Add --force to download it again.")
-        return
-    if subprocess.run(["docker", "image", "inspect", image], stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL).returncode:
+
+def create_test_repository(image: str, config_file: Path, *, directory: Path | None = None,
+                           force: bool = False) -> None:
+    """Download packages into a flat APT repository and print how to configure it."""
+    target = directory
+    if target is not None:
+        marker = target / TEST_REPOSITORY_LIST
+        if target.is_symlink() or (target.exists() and not (
+            target.is_dir() and marker.is_file() and not marker.is_symlink()
+            and marker.read_text(encoding="utf-8", errors="replace") == TEST_REPOSITORY_PACKAGE_LIST
+        )):
+            raise SetupError(f"{target} exists and is not a loaf test repository. Choose another directory.")
+        if target.exists() and not force:
+            if not all((target / name).is_file() for name in ("Packages.xz", TEST_REPOSITORY_SOURCE)):
+                raise SetupError(f"{target} is incomplete. Use --force to rebuild it.")
+            print(f"Keep the existing {target}. Add --force to download it again.")
+            print(test_repository_hint(target, config_file))
+            return
+    inspect = subprocess.run(["docker", "image", "inspect", image], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.PIPE, text=True)
+    if inspect.returncode:
+        detail = (inspect.stderr or "").strip()
+        if detail and "No such image" not in detail and "No such object" not in detail:
+            raise SetupError(f"Cannot inspect the terminal image {image}: {detail}")
         raise SetupError(f"The terminal image {image} is missing. Enable [terminal_server] and run loaf build first.")
     packages = " ".join(TEST_REPOSITORY_PACKAGES)
     print(f"Download {packages} and the dependencies that {image} lacks…", file=sys.stderr, flush=True)
-    cache.mkdir(exist_ok=True)
-    with TemporaryDirectory(prefix=".loaf-repository-", dir=cache) as folder:
-        staging = Path(folder) / TEST_REPOSITORY_DIR.name
+    parent = target.parent if target is not None else Path(gettempdir()).resolve()
+    parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".loaf-repository-", dir=parent) as folder:
+        staging = Path(folder) / "repository"
         staging.mkdir()
+        mount = StringIO()
+        writer(mount, lineterminator="").writerow(["type=bind", f"source={staging}", "target=/repository"])
         # Chat containers run the terminal image: the same Debian release, architecture and installed packages.
         subprocess.run([
             "docker", "run", "--rm", "--pull", "never", "--user", "0:0", "--entrypoint", "/bin/sh",
-            "--mount", f"type=bind,source={staging},target=/repository", image, "-c", TEST_REPOSITORY_SCRIPT,
+            "--mount", mount.getvalue(), image, "-c", TEST_REPOSITORY_SCRIPT,
             "loaf-test-repository", f"{os.getuid()}:{os.getgid()}", *TEST_REPOSITORY_PACKAGES,
         ], check=True)
         files = [path.stat().st_size for path in staging.glob("*.deb")]
-        (staging / TEST_REPOSITORY_LIST).write_text("".join(f"{name}\n" for name in TEST_REPOSITORY_PACKAGES),
-                                                    encoding="utf-8")
-        if target.exists():
-            shutil.rmtree(target)
-        staging.rename(target)
-    source = project / TEST_REPOSITORY_SOURCE
-    source.parent.mkdir(parents=True, exist_ok=True)
-    create_file(source, "deb [trusted=yes] file:/run/loaf-apt/repository ./\n",
-                force=force, replacement="the generated repository source")
+        if not files or not (staging / "Packages.xz").is_file():
+            raise SetupError("The terminal image did not produce an APT repository.")
+        (staging / TEST_REPOSITORY_LIST).write_text(TEST_REPOSITORY_PACKAGE_LIST, encoding="utf-8")
+        (staging / TEST_REPOSITORY_SOURCE).write_text("deb [trusted=yes] file:/run/loaf-apt/repository ./\n",
+                                                     encoding="utf-8")
+        staging.chmod(0o755)
+        if target is None:
+            target = Path(mkdtemp(prefix=TEST_REPOSITORY_PREFIX, dir=parent))
+            try:
+                staging.replace(target)
+            except BaseException:
+                target.rmdir()
+                raise
+        else:
+            previous = Path(folder) / "previous"
+            if target.exists():
+                target.rename(previous)
+            try:
+                staging.rename(target)
+            except BaseException:
+                if previous.exists():
+                    previous.rename(target)
+                raise
     print(f"Test APT repository in {target}: {len(files)} Debian package{'' if len(files) == 1 else 's'}, "
           f"{format_bytes(sum(files))}.\nIt holds these packages and the dependencies that the terminal image lacks:")
     for package in TEST_REPOSITORY_PACKAGES:
         print(f"  {package}")
-    print(f"Use it for apt in chat containers with these settings in {project / 'config' / config.CONFIG_NAME}:\n"
-          f"  [terminal_server]\n  apt_source_file = {TEST_REPOSITORY_SOURCE.as_posix()}\n"
-          f"  apt_repository_dir = {TEST_REPOSITORY_DIR.as_posix()}\n"
-          f"Then run loaf run offline or loaf run online and ask the model to run: apt-get install {packages}")
+    print(test_repository_hint(target, config_file))

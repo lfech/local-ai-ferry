@@ -3,19 +3,17 @@
 [Project overview](../README.md)
 
 Run `loaf backup` on the source and copy the entire dated backup folder to the
-destination. The folder holds the archive and the standalone Linux amd64
-launcher that can restore it. Run `./loaf setup` and
-`./loaf restore` inside the folder. The folder becomes the project, and the
-backup moves unchanged to its `backup/` directory. To keep the backup on
-read-only media, run its `loaf` from the project directory instead.
+destination. The folder holds the archive and a standalone Linux amd64
+fallback launcher. The installed Debian launcher can restore directly from
+the copied folder or its original media.
 
 [Debian restore](#debian-restore)
 
 ## Debian backup
 
 ```bash
-./loaf backup
-./loaf run offline
+loaf backup
+loaf run offline
 ```
 
 Use the account that created the backup when copying it. New backups are
@@ -23,9 +21,18 @@ readable and writable by their owner on filesystems that enforce Unix permission
 
 ## Debian restore
 
-Copy the complete trusted backup folder to the destination, where it
-becomes the project, and [check its hashes](#check-a-copied-backup). Use a
-login with Docker access. On Debian 12 or 13, use
+Use the installed Debian launcher to restore the complete trusted backup.
+Check the copy's hashes and use a login with Docker access.
+[Check a copied backup](#check-a-copied-backup)
+
+```bash
+sudo /usr/bin/loaf --system restore --archive /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
+/usr/bin/loaf run offline
+```
+
+### Fallback without the Debian package
+
+On Debian 12 or 13, use
 `./loaf setup all docker-deps toolkit` in place of the first setup command
 when installing Docker and the NVIDIA toolkit from the backup's matching
 Debian package cache.
@@ -51,11 +58,6 @@ folder. They list the typical next steps, the alternative of running the
 backup's `loaf` from a new project directory, and `./loaf docs` for the
 guides.
 
-When the loaf Debian package is installed, setup and restore still make the
-folder the project. They also print the command for the system deployment:
-`sudo ./loaf --system restore --archive PATH`, with the backup's path after
-the move.
-
 To leave the backup on its media, create the project directory and run the
 backup's `loaf` by its full path from there:
 
@@ -77,7 +79,7 @@ it replaced. Backups leave the host-specific virtualenv behind. Run
 rebuild `.venv` from the restored wheels when you develop there.
 
 ```bash
-./loaf restore --project-dir ~/src/local-ai-ferry
+loaf restore --project-dir ~/src/local-ai-ferry
 ```
 
 [Docker access](debian.md#docker-access) ·
@@ -106,7 +108,7 @@ applicable.
 `loaf.json` and the hashes it records travel with the archive. They reveal a
 damaged or truncated copy, but not a deliberate change: whoever can change the
 transfer media can replace the archive, `loaf.json` and the launcher together.
-`loaf backup` therefore ends with the SHA-256 of the archive and the launcher,
+The **SHA-256 checksums** section shows the archive and launcher hashes
 in the format of `sha256sum`. Record these lines apart from the media, for
 example on paper or in a separate message, and compare them on the destination
 before the first restore. `backup --verify` prints the same lines.
@@ -130,7 +132,7 @@ available type and restore recovers everything in the archive.
 | --- | --- | --- |
 | `source` | Git history and working files of a source checkout, without settings, installer caches or the virtualenv | The project directory, replacing existing files with the archived ones |
 | `config` | Settings, saved Modelfiles and APT source files from `config/`, with links to other files there | The configuration directory |
-| `installers` | Cached Python wheels, NVIDIA and Docker Debian packages and the standalone Python runtime downloads from `install-cache/` | The project's `install-cache/` |
+| `installers` | Cached Python wheels, NVIDIA and Docker Debian packages and the standalone Python runtime downloads from `dist/install-cache/` | The project's `dist/install-cache/` |
 | `images` | The three core images, plus the selected Open Terminal and MCPO images when available locally | The Docker image store |
 | `models` | Ollama blobs, manifests and saved Modelfiles | The Ollama volume, merged |
 | `webui` | The Open WebUI volume with accounts, chats, settings, [saved functions](open-webui.md#move-installed-functions) and terminal connections | A new or empty volume |
@@ -339,7 +341,7 @@ release download keeps its own `SHA256SUMS` for the release files.
 
 In a source checkout, backup builds `dist/loaf` from the current working
 files before accessing Docker. The first build needs a connected machine;
-later builds reuse the downloads cached in `install-cache/python/`.
+later builds reuse the downloads cached in `dist/install-cache/python/`.
 
 `loaf.json` also lists the archive's types. loaf reads it
 before any payload, so it can refuse an unsupported archive or a missing type
@@ -399,26 +401,28 @@ cache record for `installers`. Backup reuses a current cache and refreshes it
 with package indexes disabled when the package source or Python environment
 changes. Run `loaf install` while connected to populate the cache before your
 first backup from Debian. Building `dist/loaf` caches its checked standalone
-Python downloads in `install-cache/python/`, so later builds and backups from
+Python downloads in `dist/install-cache/python/`, so later builds and backups from
 the checkout work offline; `installers` carries them.
 
-On Debian, run `loaf setup` while connected to fill `install-cache/deb/nvidia/`.
+On Debian, run `loaf setup` while connected to fill `dist/install-cache/deb/nvidia/`.
 Backup includes packages matching the installed NVIDIA toolkit or a complete
 prepared set for the host architecture. Without them, backup warns that the
 destination needs the toolkit for GPU inference and names the command that
 caches its packages for each installation type. On Debian 12 or 13, run
 `loaf setup docker-deps` to include Docker's cached `.deb` files and local APT
-index under `install-cache/deb/docker/`. Use compatible wheels and Debian
+index under `dist/install-cache/deb/docker/`. Use compatible wheels and Debian
 packages on the destination.
 
 Backup stages each member, records its size and SHA-256 hash, and publishes
 the folder only after the archive is complete. More than one backup in a
 minute gets numbered suffixes such as `-2`. Archives use gzip level 4 by
 default. Set `compression_level` under `[transfer]` in `config/config.ini` to
-choose a level from 0 through 9. Allow disk space for the uncompressed members
-and the compressed archive during backup. Restore stages the selected
-members in the writable project directory, and the model volume needs room
-for the new blobs.
+choose a level from 0 through 9. Backup and restore stage uncompressed
+members in `/var/tmp` when it is available. Set `TMPDIR` to use a different
+temporary filesystem with enough free space. Allow additional space for the
+compressed archive at the backup destination and for new blobs in the model
+volume. Publishing files and rolling back a source restore can require
+short-lived staging on the destination filesystem.
 
 Both commands report per-member progress on standard error. Interactive
 terminals show a live bar and ETA when the total is known. Docker exports

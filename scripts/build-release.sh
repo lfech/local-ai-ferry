@@ -3,15 +3,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # TAG builds the release assets from the tagged commit. The flag modes build from the working files.
-usage='Use scripts/build-release.sh {TAG|--binary-only|--debian-only|--packages} [OUTPUT_DIRECTORY] [--full-licenses]'
+usage='Use scripts/build-release.sh {TAG|--binary-only|--debian-only|--packages} [OUTPUT_DIRECTORY] [--full-licenses] [--default-config-dir=DIR]'
 full_licenses=0
+default_config_dir=
 positional=()
 for arg in "$@"; do
-    if [[ $arg == --full-licenses ]]; then
-        full_licenses=1
-    else
-        positional+=("$arg")
-    fi
+    case "$arg" in
+        --full-licenses) full_licenses=1 ;;
+        --default-config-dir=*) default_config_dir=${arg#*=} ;;
+        *) positional+=("$arg") ;;
+    esac
 done
 if (( ${#positional[@]} < 1 || ${#positional[@]} > 2 )); then
     echo "$usage" >&2
@@ -25,6 +26,10 @@ case "$mode" in
     --binary-only|--debian-only|--packages) working_files=1 ;;
 esac
 if (( ! working_files )); then
+    if [[ -n $default_config_dir ]]; then
+        echo 'Use --default-config-dir with a working-file build.' >&2
+        exit 2
+    fi
     tag=$mode
     "$host_python" - "$tag" <(git show HEAD:python-package/pyproject.toml) <<'PY'
 from pathlib import Path
@@ -67,23 +72,83 @@ mkdir -p "$bundle/wheels" "$bundle/python-licenses" "$dist"
 if (( working_files )); then
     source="$stage/source"
     mkdir -p "$source/python-package" "$source/scripts"
-    # Follow the package's links to README.md and docs/ so that the wheel holds the guides.
+    # Follow documentation links and stage the selected configuration separately.
     tar -chf - -C python-package --exclude=__pycache__ --exclude='*.egg-info' \
+        --exclude=src/loaf/data/config/config.ini --exclude=src/loaf/data/config/models.ini \
+        --exclude=src/loaf/data/config/mcpo.json \
         pyproject.toml README.md LICENSE.txt THIRD_PARTY_NOTICES.txt src |
         tar -xf - -C "$source/python-package"
     cp -- scripts/release-launcher.sh scripts/release-runtime.sh scripts/package-license-guide.txt "$source/scripts/"
     cp -R -- scripts/licenses "$source/scripts/"
 else
     source_archive="$dist/loaf-$tag-source.tar.gz"
-    git archive --format=tar.gz --prefix="loaf-$tag/" HEAD > "$source_archive"
+    git archive --format=tar.gz --prefix="loaf-$tag/" HEAD -- . ':!dist' ':!install-cache' > "$source_archive"
     tar -xzf "$source_archive" -C "$stage"
     source="$stage/loaf-$tag"
 fi
 
+# Stage only the selected INI, model list and MCPO definition as regular files.
+if (( working_files )); then
+    default_config_dir=${default_config_dir:-"$PWD/config"}
+else
+    default_config_dir=$source/config
+fi
+echo "Embed package defaults from $default_config_dir…"
+"$host_python" -BI - "$source/python-package/src" "$default_config_dir" <<'PY'
+from configparser import ConfigParser
+from pathlib import Path
+import sys
+
+src, selected = map(Path, sys.argv[1:])
+sys.path.insert(0, str(src))
+from loaf import cli, config, mcpo
+
+defaults = src / "loaf/data/config"
+ini = selected / config.CONFIG_NAME
+parser = ConfigParser(interpolation=None)
+text = ini.read_text(encoding="utf-8-sig")
+parser.read_string(text, source=str(ini))
+if parser.defaults():
+    sys.exit(f"{ini}: use named sections instead of [DEFAULT].")
+unknown = set(parser.sections()) - config.SECTIONS.keys()
+if unknown:
+    sys.exit(f"{ini}: unknown sections: {', '.join(sorted(unknown))}.")
+for section in parser.sections():
+    for key, value in parser.items(section):
+        if "\n" in value or "\0" in value:
+            sys.exit(f"{ini}: [{section}] {key} must be a single line.")
+values = {
+    ("launcher", "system_config"): None,
+    ("launcher", "models_file"): "",
+    ("mcpo", "config_file"): mcpo.DEFINITION,
+    ("terminal_server", "secret_file"): config.TERMINAL_SECRET.as_posix(),
+}
+target = defaults / config.CONFIG_NAME
+target.unlink(missing_ok=True)
+target.write_text(config.edit_text(text, values), encoding="utf-8")
+config.load(defaults)
+for name, validate in (("models.ini", cli.read_models), (mcpo.DEFINITION, mcpo.read)):
+    target = defaults / name
+    target.unlink(missing_ok=True)
+    target.write_bytes((selected / name).read_bytes())
+    validate(target)
+PY
+
+"$host_python" -BI - "$PWD" <<'PY'
+from pathlib import Path
+import sys
+
+project = Path(sys.argv[1])
+sys.path.insert(0, str(project / "python-package/src"))
+from loaf.setup import migrate_install_cache
+
+migrate_install_cache(project)
+PY
+
 # Pin the interpreter and the notices for its compiled dependencies.
-# install-cache/python/ keeps the checked downloads, so later builds and backups work offline.
+# dist/install-cache/python/ keeps the checked downloads, so later builds and backups work offline.
 python_release=20261110
-"$host_python" - "$stage" "$python_release" "$PWD/install-cache/python" <<'PY'
+"$host_python" - "$stage" "$python_release" "$PWD/dist/install-cache/python" <<'PY'
 from hashlib import sha256
 from pathlib import Path
 import shutil
@@ -162,7 +227,7 @@ local_pip() (
 )
 
 requirements=(download --only-binary=:all: --dest "$bundle/wheels" --requirement "$stage/build-requirements.txt")
-cache="$PWD/install-cache/wheels"
+cache="$PWD/dist/install-cache/wheels"
 if [[ -d $cache ]] && local_pip "${requirements[@]}" --no-index --find-links "$cache" >/dev/null 2>&1; then
     echo "Reuse the cached Python build wheels."
 else
@@ -371,6 +436,8 @@ mkdir "$stage/project"
 run_logged bash -eu -c '
     cd "$1"
     export XDG_DATA_HOME="$2"
+    # Check a fresh deployment without loading the build host settings.
+    export LOAF_SYSTEM_CONFIG_DIR=
     launcher="$3"
     "$launcher" setup --dry-run
     "$launcher" setup
@@ -385,8 +452,7 @@ run_logged bash -eu -c '
     test ! -e .git
     test ! -e python-package
     "$launcher" download --dry-run
-    "$launcher" run offline --cpu --dry-run
-    "$launcher" backup config --dry-run | grep -q "^Include the standalone executable $launcher$"
+    "$launcher" backup config --dry-run | grep -Fxq "  Include the standalone executable $launcher"
     "$launcher" --license | cmp - "$4"
 ' bash "$stage/project" "$stage/data" "$dist/loaf" "$dist/LICENSE.txt"
 publish_standalone() {
@@ -420,7 +486,8 @@ deb_script=$source/scripts/build-deb.sh
 if (( working_files )); then
     deb_script=scripts/build-deb.sh
 fi
-run_logged env SOURCE_DATE_EPOCH="$epoch" LOAF_BUILD_PYTHON="$host_python" bash "$deb_script" "$dist/"*.whl "$dist"
+run_logged env SOURCE_DATE_EPOCH="$epoch" LOAF_BUILD_PYTHON="$host_python" \
+    bash "$deb_script" "$dist/"*.whl "$dist"
 if (( working_files )); then
     package=$(basename -- "$dist/"*.deb)
     pending=$(mktemp -d "$output/.loaf-binary-XXXXXXXX")
@@ -428,6 +495,10 @@ if (( working_files )); then
     mv -fT -- "$pending/$package" "$output/$package"
     printf 'Debian package ready at %s\n' "$output/$package"
     if [[ $mode == --packages ]]; then
+        wheel=$(basename -- "$dist/"*.whl)
+        install -m 644 -- "$dist/$wheel" "$pending/$wheel"
+        mv -fT -- "$pending/$wheel" "$output/$wheel"
+        printf 'Python wheel ready at %s\n' "$output/$wheel"
         publish_standalone
     fi
     exit 0

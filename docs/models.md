@@ -9,14 +9,14 @@ a 223 MB chat model that can call tools. It is the smallest well-known model
 whose tool calls Ollama recognizes and returns reliably. Qwen3 0.6B in
 Q4_K_M, at 397 MB, is the next size, with more precise tool arguments.
 
-The [16 GB VRAM selection](../config/model-examples/models.16gb.ini),
-[8 GB VRAM selection](../config/model-examples/models.8gb.ini) and
-[6 GB VRAM selection](../config/model-examples/models.6gb.ini) are ready to use. Each
+The [16 GB VRAM selection](examples/models/models.16gb.ini),
+[8 GB VRAM selection](examples/models/models.8gb.ini) and
+[6 GB VRAM selection](examples/models/models.6gb.ini) are ready to use. Each
 selected model is downloaded in turn.
 
 ```bash
 loaf build
-loaf download --models-file config/model-examples/models.16gb.ini
+loaf download --models-file docs/examples/models/models.16gb.ini
 loaf run offline
 ```
 
@@ -47,7 +47,7 @@ Select the Ministral 3B Reasoning example explicitly to download it as
 `Ministral-3B-Terminal`.
 
 ```bash
-loaf download --models-file config/model-examples/models.terminal.ini
+loaf download --models-file docs/examples/models/models.terminal.ini
 ```
 
 To use it as the project's persistent model selection, set `[launcher]
@@ -102,7 +102,7 @@ The 8 GB VRAM selections are estimates.
 
 The single-model profile selects Ministral-3B-Reasoning in Q4_K_M, a fast
 reasoning model with a vision projector. In the checkout, use
-`loaf download --models-file config/model-examples/models.6gb.ini`. To
+`loaf download --models-file docs/examples/models/models.6gb.ini`. To
 select it persistently, set `models_file = model-examples/models.6gb.ini`
 under `[launcher]` in `config/config.ini`. The launcher also finds the INI in
 the packaged configuration directory. Start with temperature `0.7`.

@@ -14,7 +14,7 @@ import unittest
 from unittest.mock import patch
 
 from loaf import cli, transfer
-from tests import DATA, ROOT
+from tests import DATA, ROOT, StockDefaultsTestCase
 
 
 # --- Model-list grammar and Windows-compatible text encodings ---
@@ -68,7 +68,7 @@ class ModelListTests(unittest.TestCase):
                 self.read(data, "models.ini")
 
     def test_all_supplied_lists_parse(self):
-        lists = [DATA / 'config/models.ini', *ROOT.glob('config/model-examples/*.ini')]
+        lists = [DATA / 'config/models.ini', *ROOT.glob('docs/examples/models/*.ini')]
         for path in lists:
             with self.subTest(path=path):
                 self.assertTrue(cli.read_models(path))
@@ -298,22 +298,24 @@ class CommandDisplayTests(unittest.TestCase):
         with patch('loaf.cli.sys.platform','linux'):
             self.assertEqual(shlex.split(cli.display_command(arguments)),arguments)
 
-    def test_follow_up_commands_use_the_checkout_launcher_or_the_active_virtualenv(self):
+    def test_follow_up_commands_use_the_active_virtualenv(self):
         with tempfile.TemporaryDirectory() as folder:
             project = Path(folder).resolve()
-            (project / ".venv/bin").mkdir(parents=True)
-            (project / ".venv/bin/loaf").touch()
+            entry = project / ".venv/bin/loaf"
+            entry.parent.mkdir(parents=True)
+            entry.touch(mode=0o700)
             long_form = shlex.join([sys.executable, "-m", "loaf", "--project-dir", str(project), "run", "offline"])
             with patch("loaf.cli.sys.platform", "linux"), patch.dict("os.environ", {"VIRTUAL_ENV": ""}):
                 with patch.object(Path, "cwd", return_value=project):
                     self.assertEqual(cli.next_command(project, None, None, "run", "offline"), long_form)
                     (project / "loaf").symlink_to(".venv/bin/loaf")
-                    self.assertEqual(cli.next_command(project, None, None, "run", "offline"), "./loaf run offline")
-                    config_dir = project / "settings"
-                    self.assertEqual(cli.next_command(project, config_dir, None, "setup", "terminal-server-key"),
-                                     f"./loaf --config-dir {config_dir} setup terminal-server-key")
+                    self.assertEqual(cli.next_command(project, None, None, "run", "offline"), long_form)
                 # Elsewhere, the activated virtualenv's loaf is on PATH.
                 self.assertEqual(cli.next_command(project, None, None, "run", "offline"), long_form)
+                (project / "python-package").mkdir()
+                (project / "python-package/pyproject.toml").touch()
+                self.assertEqual(cli.next_command(project, None, None, "run", "offline"),
+                                 f"{entry} --project-dir {project} run offline")
                 with patch.dict("os.environ", {"VIRTUAL_ENV": sys.prefix}):
                     self.assertEqual(cli.next_command(project, None, None, "run", "offline"),
                                      f"loaf --project-dir {project} run offline")
@@ -423,7 +425,7 @@ class HelpTests(unittest.TestCase):
         self.assertNotIn("\nOptions:\n", self.read_help("integration", "tether", "--help"))
 
 
-class CliTests(unittest.TestCase):
+class CliTests(StockDefaultsTestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="loaf-cli-test-")
         self.addCleanup(folder.cleanup)
@@ -441,6 +443,8 @@ class CliTests(unittest.TestCase):
         package = self.project / "python-package"
         package.mkdir()
         (package / "pyproject.toml").touch()
+        for name in ("models.ini", "mcpo.json"):
+            (self.project / "config" / name).touch()
 
     def test_package_binary_previews_and_builds_the_selected_source_directory(self):
         self.make_source_directory()
@@ -494,6 +498,30 @@ class CliTests(unittest.TestCase):
             self.assertEqual(self.invoke("package", "debian"), 1)
         run.assert_not_called()
         self.assertIn("requires dpkg-deb", errors.getvalue())
+
+    def test_package_accepts_default_and_explicit_settings_directories(self):
+        self.make_source_directory()
+        for target, options, directory in (
+            ("debian", (), "config"),
+            ("binary", ("--default-config-dir", "custom settings"), "custom settings"),
+        ):
+            with self.subTest(target=target, directory=directory):
+                settings = self.project / directory
+                settings.mkdir(exist_ok=True)
+                for name in ("config.ini", "models.ini", "mcpo.json"):
+                    (settings / name).touch()
+                with (
+                    patch("loaf.cli.subprocess.run") as run,
+                    patch("loaf.cli.shutil.which", return_value="/usr/bin/dpkg-deb"),
+                    redirect_stdout(io.StringIO()) as output,
+                ):
+                    self.assertEqual(self.invoke("package", target, *options, "--dry-run"), 0)
+                    self.assertIn(str(settings), output.getvalue())
+                    run.assert_not_called()
+                    run.return_value.returncode = 0
+                    self.assertEqual(self.invoke("package", target, *options), 0)
+                expected = f"--default-config-dir={settings}" if options else str(self.project / "dist")
+                self.assertEqual(run.call_args.args[0][-1], expected)
 
     def test_package_defaults_to_both_targets_and_propagates_failure(self):
         self.make_source_directory()

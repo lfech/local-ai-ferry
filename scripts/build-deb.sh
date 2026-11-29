@@ -4,6 +4,7 @@ set -euo pipefail
 wheel=$(readlink -f -- "${1:?Use scripts/build-deb.sh WHEEL [OUTPUT_DIRECTORY]}")
 output=$(mkdir -p -- "${2:-dist}" && readlink -f -- "${2:-dist}")
 cd "$(dirname "$0")/.."
+debian=python-package/src/loaf/data/packaging/debian
 host_python=${LOAF_BUILD_PYTHON:-python3}
 maintainer=${LOAF_DEB_MAINTAINER:-Local AI Ferry maintainers <maintainers@local-ai-ferry.invalid>}
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || date +%s)}
@@ -34,10 +35,12 @@ for license in sorted((info / "licenses").iterdir()):
 (site / "loaf/data/debian-package").write_text("Installed by the loaf Debian package.\n", encoding="utf-8")
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(site))
-from loaf import completion, docs, setup
+from loaf import completion, config, docs, setup
 
-secret = {("terminal_server", "secret_file"): "/etc/loaf/terminal-server.key"}
-(root / "etc/loaf/config.ini").write_text(setup.config_template(setup.SYSTEM_CONFIG_HEADER, secret), encoding="utf-8")
+system_key = {("terminal_server", "secret_file"): str(config.SYSTEM_CONFIG_DIR / config.TERMINAL_SECRET.name)}
+(root / "etc/loaf/config.ini").write_text(
+    setup.config_template(setup.SYSTEM_CONFIG_HEADER, system_key), encoding="utf-8",
+)
 with gzip.GzipFile(root / "usr/share/man/man1/loaf.1.gz", "wb", 9, mtime=0) as manual:
     manual.write(docs.manual_page().encode("utf-8"))
 # bash-completion loads it on first use; dpkg removes it with the package.
@@ -56,11 +59,11 @@ homepage=$(cat "$stage/homepage")
 
 printf '#!/bin/sh\n# Isolated mode keeps the working directory and user site out of the module path.\nexec /usr/bin/python3 -I -m loaf "$@"\n' \
     > "$root/usr/bin/loaf"
-install -m 644 packaging/debian/loaf.service "$root/usr/lib/systemd/system/loaf.service"
-install -m 644 packaging/debian/README.Debian "$root/usr/share/doc/loaf/README.Debian"
+install -m 644 "$debian/loaf.service" "$root/usr/lib/systemd/system/loaf.service"
+install -m 644 "$debian/README.Debian" "$root/usr/share/doc/loaf/README.Debian"
 install -m 644 THIRD_PARTY_NOTICES.txt "$root/usr/share/doc/loaf/THIRD_PARTY_NOTICES.txt"
 install -d "$root/usr/share/lintian/overrides"
-install -m 644 packaging/debian/lintian-overrides "$root/usr/share/lintian/overrides/loaf"
+install -m 644 "$debian/lintian-overrides" "$root/usr/share/lintian/overrides/loaf"
 {
     printf 'Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n'
     printf 'Upstream-Name: Local AI Ferry\nSource: %s\n\nFiles: *\n' "$homepage"
@@ -74,8 +77,13 @@ install -m 644 packaging/debian/lintian-overrides "$root/usr/share/lintian/overr
     printf ' -- %s  %s\n' "$maintainer" "$(date -u -R -d "@$SOURCE_DATE_EPOCH")"
 } | gzip -9n > "$root/usr/share/doc/loaf/changelog.gz"
 
-install -m 755 packaging/debian/postinst packaging/debian/prerm packaging/debian/postrm "$root/DEBIAN/"
-printf '/etc/loaf/config.ini\n' > "$root/DEBIAN/conffiles"
+install -m 755 "$debian/postinst" "$debian/prerm" "$debian/postrm" "$root/DEBIAN/"
+install -m 644 "$site/loaf/data/config/models.ini" "$root/etc/loaf/models.ini"
+printf '%s\n' /etc/loaf/config.ini /etc/loaf/models.ini > "$root/DEBIAN/conffiles"
+if [[ -f "$site/loaf/data/config/mcpo.json" ]]; then
+    install -m 644 "$site/loaf/data/config/mcpo.json" "$root/etc/loaf/mcpo.json"
+    printf '%s\n' /etc/loaf/mcpo.json >> "$root/DEBIAN/conffiles"
+fi
 find "$root" -path "$root/DEBIAN" -prune -o -type d -exec chmod 755 {} +
 find "$root" -path "$root/DEBIAN" -prune -o -type f -exec chmod 644 {} +
 chmod 755 "$root/usr/bin/loaf"
@@ -88,7 +96,7 @@ fi
     xargs -0 md5sum) > "$root/DEBIAN/md5sums"
 installed_size=$(du -sk --exclude=DEBIAN "$root" | cut -f1)
 sed -e "s|@VERSION@|$version|" -e "s|@MAINTAINER@|$maintainer|" -e "s|@INSTALLED_SIZE@|$installed_size|" \
-    -e "s|@HOMEPAGE@|$homepage|" packaging/debian/control.in > "$root/DEBIAN/control"
+    -e "s|@HOMEPAGE@|$homepage|" "$debian/control.in" > "$root/DEBIAN/control"
 find "$root" -exec touch --no-dereference -d "@$SOURCE_DATE_EPOCH" {} +
 package="$output/loaf_${version}_all.deb"
 dpkg-deb --root-owner-group -Zxz --build "$root" "$package" >/dev/null

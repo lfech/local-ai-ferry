@@ -21,12 +21,12 @@ the Compose project and configuration defaults. The test suite lives in
 
 ```bash
 PYTHONPATH=python-package/src python3 -m loaf install
-./loaf --help
+source .venv/bin/activate
+loaf --help
 ```
 
-After source setup, run `source .venv/bin/activate` or call `./loaf` directly. Source setup
-links `./loaf` to `.venv/bin/loaf` unless that path exists, so a checkout uses
-the same command as standalone and restored deployments. Source setup runs
+After source setup, run `source .venv/bin/activate` or call `.venv/bin/loaf`
+directly. Source setup runs
 under the checkout lock; run it as the checkout's owner, because the APT
 steps use `sudo`.
 
@@ -37,7 +37,7 @@ package metadata. The `loaf` command and `python -m loaf` call the same launcher
 registered through a [console entry point](https://setuptools.pypa.io/en/latest/userguide/entry_point.html#console-scripts).
 
 `loaf --help` lists commands and global flags. Use `loaf COMMAND --help` for
-command flags. On Debian, use `./loaf` with a login that has
+command flags. On Debian, use `loaf` with a login that has
 Docker access.
 
 [What setup prepares](cli-help.md#setup) · [Command reference](cli-help.md) ·
@@ -46,7 +46,7 @@ Docker access.
 ### Prepare Python installation offline
 
 On Debian, run `loaf setup` or `loaf install` to prepare the launcher wheel and
-its declared build and runtime requirements in `install-cache/wheels/`. The
+its declared build and runtime requirements in `dist/install-cache/wheels/`. The
 bootstrap, setup and backup reuse the cache when it matches the checkout and
 Python environment. Setup tries local wheels first and fetches missing
 requirements through pip's configured sources. Older caches without a cache
@@ -60,10 +60,12 @@ for recovery.
 
 After recovering a Debian checkout, run the same bootstrap command. A
 complete wheel directory for the selected Python lets pip work offline.
+Setup moves a legacy `install-cache/` into `dist/` when the new cache is absent.
 
 ```bash
 PYTHONPATH=python-package/src python3 -m loaf install
-./loaf --help
+source .venv/bin/activate
+loaf --help
 ```
 
 The launcher and its build backend use pure-Python wheels. The destination
@@ -71,7 +73,7 @@ Python must meet the packages' version requirements. To install the recovered
 launcher wheel into an existing virtualenv, activate that environment and run:
 
 ```bash
-python -m pip install --no-index --find-links install-cache/wheels local-ai-ferry
+python -m pip install --no-index --find-links dist/install-cache/wheels local-ai-ferry
 ```
 
 Outside a source checkout, `loaf setup` from a wheel installation prepares a
@@ -88,11 +90,11 @@ Run `loaf setup tests` with the virtualenv that runs `loaf test`. It
 requires Python 3.11 or newer and a source checkout. It caches the pinned
 packages from
 [`tests/requirements.txt`](../python-package/tests/requirements.txt) and
-their requirements as wheels in `install-cache/wheels/`, with a separate
+their requirements as wheels in `dist/install-cache/wheels/`, with a separate
 cache record. Then it installs them from that directory only.
 
 ```bash
-./loaf setup tests
+loaf setup tests
 ```
 
 Repeat runs reuse the cache when the pins and Python are unchanged. Setup
@@ -108,15 +110,12 @@ platform can install them offline. Some wheels are platform-specific.
 
 ## Standalone executable
 
-Download `loaf`, `LICENSE.txt`, and `SHA256SUMS` from Releases. From the
-download directory, verify the downloads and set up a project.
+Use the Linux amd64 launcher in a transferred backup when the Debian
+package is unavailable. The release executable is also available from
+Releases with `LICENSE.txt` and `SHA256SUMS` for verifying the binary.
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
-chmod +x loaf
-mkdir loaf-project
-cd loaf-project
-../loaf setup
 ```
 
 The executable supplies CPython, the launcher, deployment assets, and
@@ -126,9 +125,7 @@ recreates the runtime after `loaf clean` and uses `flock` to coordinate
 cleanup with other invocations. Generated systemd units refer to the
 original executable.
 
-Continue with the [Quick Setup](../README.md#quick-setup) for a fresh
-deployment, or restore a backup as [Debian restore](transfer.md#debian-restore)
-shows.
+Restore the backup using the [Debian restore guide](transfer.md#debian-restore).
 
 [Python Build Standalone release](https://github.com/astral-sh/python-build-standalone/releases/tag/20261110) ·
 [What setup prepares](cli-help.md#setup) · [Debian setup](debian.md)
@@ -184,16 +181,16 @@ and the Docker volumes with models and chats remain.
 ## Disconnected Debian installation
 
 Copy the trusted backup folder to the destination and restore it there, as
-[Debian restore](transfer.md#debian-restore) shows. The folder's `loaf`
-brings its own Python. For a fresh deployment, use the
-[release executable](#standalone-executable) instead.
+[Debian restore](transfer.md#debian-restore) shows. The folder's fallback
+launcher brings its own Python. For a fresh deployment, use the
+[Debian package](#debian-package).
 
 The destination needs Docker access for your login and, for GPU inference, a
-compatible NVIDIA driver. On Debian 12 or 13, `./loaf setup all docker-deps toolkit`
-installs Docker and the NVIDIA toolkit from a backup that holds their
-installers for the same release and architecture. After a fresh Docker
-install, enable it; register the NVIDIA runtime once, when it is safe to
-restart Docker.
+compatible NVIDIA driver. On Debian 12 or 13 without the Loaf Debian package,
+`./loaf setup all docker-deps toolkit` uses the backup's fallback launcher to
+install Docker and the NVIDIA Toolkit from a cache for the same release and
+architecture. After a fresh Docker install, enable it and register the NVIDIA
+runtime when it is safe to restart Docker.
 
 ```bash
 sudo systemctl enable --now docker

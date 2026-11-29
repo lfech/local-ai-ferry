@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 # --- Distribution metadata and command registration ---
 [project]
 name = "local-ai-ferry"
-version = "0.7.0"
+version = "0.8.0"
 description = "Local AI Ferry prepares, transfers and runs offline Ollama and Open WebUI deployments."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -41,6 +41,7 @@ loaf = [
     "data/compose.terminal-webui.yml",
     "data/compose.mcpo-webui.yml",
     "data/config/*.ini",
+    "data/config/mcpo.json",
     "data/docker/*/Dockerfile",
     "data/docker/*/.dockerignore",
     "data/docker/*/*.sh",
@@ -49,7 +50,7 @@ loaf = [
     "data/docker/mcpo/*.py",
     # Only release builds add the standalone executable, which backups carry.
     "data/standalone/loaf",
-    # Links to the repository's README.md, docs/ and config/model-examples/ in a checkout; the built package
+    # Links to the repository's README.md and docs/ in a checkout; the built package
     # holds the files.
     "data/config/model-examples/*.ini",
     "data/README.md",
@@ -58,6 +59,7 @@ loaf = [
     "data/docs/specification/testing.md",
     "data/docs/examples/*",
     "data/docs/examples/functions/*",
+    "data/docs/examples/models/*.ini",
 ]
 
 [tool.setuptools.exclude-package-data]

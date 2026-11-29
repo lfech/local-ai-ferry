@@ -151,6 +151,7 @@ def rehearse(executable, root, compression, retain, *, chat_only, ollama_image, 
         f"[launcher]\nnamespace = {version}\nwait_timeout = 120\n"
         f"[images]\nollama_image = {ollama_image}\nwebui_image = {WEBUI_IMAGE}\n"
         f"[webui]\nport = {port}\n[ollama]\ncontext_length = 1024\n"
+        "[terminal_server]\nenabled = false\n[mcpo]\nenabled = false\n"
     )
     settings += f"[transfer]\ncompression_level = {compression}\n"
     (source / "config/config.ini").write_text(settings, encoding="utf-8")

@@ -3,26 +3,19 @@ __pycache__/
 *.py[co]
 *.egg-info/
 .venv/
-.venv-before-install-*/
 /python-package/build/
 /python-package/dist/
-
-# Release builds add the standalone executable to the package data of their own copy.
-/python-package/src/loaf/data/standalone/
 /dist/
-/loaf
+/config-default/
 
-# Installer cache and launcher state
+# Installer cache and generated setup files
 /install-cache/
-/docker-project
 .run.lock
-/.loaf-terminal-runtime/
-.test-artifacts/
+/config/apt-test-repository.list
 
 # Environment overrides and terminal credentials
 .env
 .env.*
-.test-*
 !.env.example
 terminal-server.key
 /config/**/*.key
@@ -35,11 +28,5 @@ local-ai-ferry.tar.gz
 *_local-ai-ferry/
 *_local-ai-ferry-[0-9]*/
 
-# Generated test APT repository
-/apt-test-repository/
-/config/apt-test-repository.list
-
-# Other agent related config files
-CLAUDE.md
 # Temporary release message
-release.md
+/release.md

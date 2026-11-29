@@ -9,10 +9,10 @@ import unittest
 from unittest.mock import patch
 
 from loaf import cli
-from tests import ROOT
+from tests import DATA, StockDefaultsTestCase
 
 
-class IntegrationTests(unittest.TestCase):
+class IntegrationTests(StockDefaultsTestCase):
     def setUp(self):
         folder = TemporaryDirectory(prefix="loaf % $ project ")
         self.addCleanup(folder.cleanup)
@@ -89,7 +89,7 @@ class IntegrationTests(unittest.TestCase):
         # Like the packaged unit, it needs Docker and leaves the terminal server time to stop its chats.
         self.assertIn("Requires=docker.service\nAfter=docker.service network-online.target\n", unit)
         self.assertIn("TimeoutStopSec=90\n", unit)
-        packaged = (ROOT / "packaging/debian/loaf.service").read_text(encoding="utf-8")
+        packaged = (DATA / "packaging/debian/loaf.service").read_text(encoding="utf-8")
         self.assertIn("TimeoutStopSec=90\n", packaged)
         # A host without NVIDIA GPU access serves on CPU.
         start, = [line for line in self.generate("systemd", "--cpu").splitlines() if line.startswith("ExecStart=")]

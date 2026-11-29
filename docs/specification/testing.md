@@ -6,7 +6,8 @@ Run the tests in Debian or Debian in WSL2, from the project directory with the
 [editable package installed in `.venv`](../installation.md#source-checkout).
 The suite uses Python's standard `unittest` runner.
 See the [verification record](../records/verification.md) for dated results.
-Run `./loaf setup tests` once to install the packages for the
+Activate the virtualenv with `source .venv/bin/activate`.
+Run `loaf setup tests` once to install the packages for the
 terminal server API tests.
 
 [Test packages](../installation.md#test-packages)
@@ -14,8 +15,8 @@ terminal server API tests.
 ## Run the fast suite
 
 ```bash
-./loaf test
-./loaf test -v
+loaf test
+loaf test -v
 ```
 
 The default report shows the count, duration, outcome and skips. Use `-v`
@@ -50,7 +51,7 @@ For a configured deployment, `loaf status` checks serving prerequisites and
 lists its containers. `loaf run offline` prints its browser address.
 
 ```bash
-./loaf docker ps
+loaf docker ps
 docker exec loaf-ollama-offline-1 nvidia-smi
 docker exec loaf-ollama-offline-1 ollama list
 curl -fsS http://localhost:3000/health
@@ -76,8 +77,8 @@ loaded.
 Build the images while connected, then enable the Docker checks.
 
 ```bash
-./loaf build
-RUN_DOCKER_TESTS=1 ./loaf test -v
+loaf build
+RUN_DOCKER_TESTS=1 loaf test -v
 ```
 
 Use a local Docker daemon and the three project images. The Compose contract
@@ -109,14 +110,14 @@ and disk space for the model and staged copies. The suite downloads
 Granite 4.0 H 350M Q4_K_M (223 MB) and exports its Modelfiles once. Each
 serving workflow starts from a copy in its own volume and Compose project.
 Fixture services probe readiness every second using the packaged health
-checks. The transfer case stages the model store beside its compressed
-archive, then stages it again during restore. Allow at least 1 GB
-in `.test-artifacts/` as well as space for the model volumes in Docker.
-`loaf clean` removes the artifact directory.
+checks. The model fixtures stage their data in `/var/tmp` by default, or
+`/tmp` when `[tests] use_memory_tmp` is enabled. Allow at least 1 GB in the
+selected scratch filesystem and space for the model volumes in Docker.
+[Model test scratch space](../configuration.md#model-test-scratch-space)
 [IBM Granite GGUF weights](https://huggingface.co/ibm-granite/granite-4.0-h-350m-GGUF)
 
 ```bash
-RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 ./loaf test -v
+RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 loaf test -v
 ```
 
 The individual cases check the source and alias Modelfiles, recovery of a
@@ -137,7 +138,7 @@ placement and the configured context. The model download and disk
 requirements apply to both modes.
 
 ```bash
-RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1 ./loaf test --cpu -v
+RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1 loaf test --cpu -v
 ```
 
 [GPU cases](../../python-package/tests/test_docker_gpu.py)
@@ -268,13 +269,13 @@ This network test requests small public Ollama manifests for the distinct
 specifiers in the packaged model INIs and checkout examples.
 
 ```bash
-RUN_CATALOG_TESTS=1 ./loaf test -v
+RUN_CATALOG_TESTS=1 loaf test -v
 ```
 
 Run all opt-in checks together.
 
 ```bash
-RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1 ./loaf test -v
+RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1 RUN_MCPO_TESTS=1 loaf test -v
 ```
 
 ## Check a release candidate
@@ -345,7 +346,7 @@ on optional packages and count toward the Open Terminal badge if they run.
 
 ```bash
 RUN_DOCKER_TESTS=0 RUN_GPU_TESTS=0 RUN_TERMINAL_SERVER_TESTS=0 \
-    RUN_CPU_TESTS=0 RUN_CATALOG_TESTS=0 ./loaf test --badges
+    RUN_CPU_TESTS=0 RUN_CATALOG_TESTS=0 loaf test --badges
 ```
 
 Use the following selectors from `python-package/` to count each advanced
@@ -374,11 +375,11 @@ or override them for a run with the flags below. Transfer tests require Git.
 
 | Group | Coverage |
 | --- | --- |
-| Launcher and package | Top-level and command help, rejected option combinations and abbreviations, model-list parsing, Compose command order, `run` with its two profiles and the pointer from the former `offline` and `online` commands, `restart` with a profile and without one, where it restarts the profile that serves and refuses when none or both serve or in a dry run, keeps CPU inference that serves and reports an unreachable Docker daemon with Docker's message, `stop` of one profile that keeps the terminal server while the other one serves, the questions to Docker under the project lock, the running services and their CPU environment as Docker reports them, the project `.env` that Compose reads only with `docker_env_enable` and that `status` then lists, foreground log following, default container removal and its only opt-out `--no-remove-containers`, `--wait-timeout 0` without a limit and refused negative values, `run` refusing `--models-file`, the note for a connected terminal network, dry runs that report a missing backup or a missing standalone executable, the follow-up command that names `--namespace` only when the settings select another one and uses `./loaf` in a checkout with its launcher link or `loaf` in an activated virtualenv, the dry run that refuses a missing terminal key and names `setup terminal-server-key` with `--config-dir`, the pointers from the former setup options and from `link-docker-project`, `package debian` through the release build, default and verbose output, deployment links, failure handling, concurrency, shell quoting, the installed entry points and test output. |
+| Launcher and package | Top-level and command help, rejected option combinations and abbreviations, model-list parsing, Compose command order, `run` with its two profiles and the pointer from the former `offline` and `online` commands, `restart` with a profile and without one, where it restarts the profile that serves and refuses when none or both serve or in a dry run, keeps CPU inference that serves and reports an unreachable Docker daemon with Docker's message, `stop` of one profile that keeps the terminal server while the other one serves, the questions to Docker under the project lock, the running services and their CPU environment as Docker reports them, the project `.env` that Compose reads only with `docker_env_enable` and that `status` then lists, foreground log following, default container removal and its only opt-out `--no-remove-containers`, `--wait-timeout 0` without a limit and refused negative values, `run` refusing `--models-file`, the note for a connected terminal network, dry runs that report a missing backup or a missing standalone executable, the follow-up command that names `--namespace` only when the settings select another one and uses `loaf` in an activated virtualenv or the backup fallback when Debian's launcher is absent, the dry run that refuses a missing terminal key and names `setup terminal-server-key` with `--config-dir`, the pointers from the former setup options and from `link-docker-project`, `package debian` through the release build, default and verbose output, deployment links, failure handling, concurrency, shell quoting, the installed entry points and test output. |
 | Bash completion | Runs the generated script in Bash for commands, subcommands, serving profiles, types, guide names, short and negative options, and positionals already selected. Checks directory and file values in both `--name value` and `--name=value` forms and the empty `--namespace=` value. Also checks per-user script discovery and ownership, `BASH_COMPLETION_USER_DIR`, and the Debian package's system script and purge. |
 | Docker resources | Uses a simulated Docker daemon. Checks that `loaf docker ps` lists only the selected deployment's containers, images, volumes and networks in aligned tables, including the terminal server's chat containers and networks. Checks `--namespace`, chat containers that inherit the provisioner image's Compose labels, the confirmation prompt, `--force` and the pointer from the former `--yes`, the refusal of networks, volumes and images while containers remain, the graceful stop and removal order, a network that disappears after the listing, and that a dry run calls no Docker. Also checks the Compose labels on volumes that loaf creates. |
-| Cleanup | Checks both scopes, dry-run, lock contention, symlink boundaries, the question before `--full` removes `install-cache/` with `--force` and without a terminal, the cached Python runtime downloads that do not protect it, and preservation of Git work, credentials and backup archives. |
-| Host setup | Checks APT-managed and pyenv interpreters, wheel reuse and refresh, virtualenv recovery, setup diagnostics, the refusal of source setup as root without `--allow-root`, the hint for a virtualenv owned by another user, standalone setup from a wheel installation outside a checkout, the setup parts with `all` as the default and only the named parts otherwise, the refusal of `docs` in a checkout and of `venv` outside one, the default `config.ini` and model list in the selected `--config-dir`, existing settings and keys that stay until `--force` replaces them for named parts, `--force` refused without part names or with `all`, replaced settings kept as `NAME.old` and no write through a link at that path, a key only with `terminal-server-key`, the virtualenv activation hint, and the NVIDIA toolkit cache. Also checks that Docker setup is opt-in and uses only the prepared APT source when the cache is present. |
+| Cleanup | Checks both scopes, dry-run, lock contention, symlink boundaries, the question before `--full` removes `dist/install-cache/` with `--force` and without a terminal, the cached Python runtime downloads that do not protect it, and preservation of Git work, credentials and backup archives. |
+| Host setup | Checks APT-managed and pyenv interpreters, wheel reuse and refresh, virtualenv recovery, setup diagnostics, the refusal of source setup as root without `--allow-root`, the hint for a virtualenv owned by another user, standalone setup from a wheel installation outside a checkout, the setup parts with `all` as the default and only the named parts otherwise, the refusal of `docs` in a checkout and of `venv` outside one, the default `config.ini` and model list in the selected `--config-dir`, existing settings and keys that stay until `--force` replaces them for named parts, `--force` refused without part names or with `all`, replaced settings kept as `NAME.old` in a private temporary directory and preservation of legacy backup symlinks, a key only with `terminal-server-key`, the virtualenv activation hint, and the NVIDIA toolkit cache. Also checks that Docker setup is opt-in and uses only the prepared APT source when the cache is present. |
 | Configuration | Checks packaged defaults and their Compose and Dockerfile fallbacks, local overrides, model file selection, INI validation including the renamed `[launcher] version`, `docker_env_enable` and `command_wait_seconds`, single-line edits that keep comments, and resolved Compose settings. Checks subagent, Pyodide and media settings in both WebUI profiles. |
 | Host integrations | Checks the generated systemd unit, with its Docker dependency and stop timeout like the packaged unit and `--cpu`, and the Continue YAML with its default roles and commented capabilities, against project paths, namespace, WebUI settings and model selection. Checks that the Tether command prints installation steps and the official downloads link. Checks that the nginx and Apache templates use the selected WebUI address and port, include WebSocket directives and give placeholders for the hostname and TLS files. |
 | Transfer | Uses real project files and archives with simulated Docker calls. Checks that `loaf.json` comes first and lists every member's size and hash and the launcher's, the restore of every type into a new project, type and alias selection with aliases limited to the archive's types, that a release download folder is no backup folder and an older folder's `SHA256SUMS` moves with it, a launcher with another hash that only warns, recompressed archives that verify and truncated ones that fail, Docker checks before the archive is read, a warning instead of a failure without NVIDIA toolkit packages, the command that resumes serving after a backup, the terminal round trip with the user volume's labels and the key, the Compose labels on restored volumes, restores into the same and another namespace, config links that stay links and links outside their scope that backup and restore refuse, `--verify` running restore's checks without temporary copies, refused populated or mislabeled target volumes before any change, `--no-terminal-server` backups that restore with the terminal disabled and its saved connection removed, single-line settings edits, dry runs that report missing backups, types and checkouts, a mistyped project directory that restore does not create, the cached Python runtime in `installers`, the default settings after restore into a project without them, the guides that standalone setup exported giving way to a restored checkout's `docs/`, the archive and launcher hashes that backup and `--verify` print, the `setup terminal-server-key` hint for a missing key, the `--cpu` hint after a CPU replay, setup and restore inside a backup folder that becomes the project, source restores over existing files with rollback, and the rejection of changed, older, newer and unsafe archives before any change. Also checks Modelfile replay, v1 and v2 model archives, and that the model scripts stream the store and import it without a second copy. The Docker suite merges and mirrors models into another namespace through the CLI. |

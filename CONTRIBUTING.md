@@ -40,4 +40,6 @@ Keep related code, tests and guide updates together. In the pull request,
 describe behavior changes and list the verification you ran, including skips.
 Add dated entries to the [development record](docs/records/development.md)
 and [verification record](docs/records/verification.md) in newest-first order.
+`loaf test --badges` writes its automated report to the
+[test run record](docs/records/testing.md).
 Leave existing entries intact.

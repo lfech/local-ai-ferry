@@ -8,6 +8,7 @@ from math import isfinite
 import os
 from pathlib import Path
 import re
+from typing import Sequence
 from urllib.parse import urlsplit
 
 
@@ -360,11 +361,12 @@ SECTION_LINE = re.compile(r"\s*\[(?P<name>[^]]+)\]\s*")
 KEY_LINE = re.compile(r"(?P<comment>[#;]\s*)?(?P<key>[A-Za-z0-9_.-]+)\s*[=:]")
 
 
-def edit_text(text: str, values: dict[tuple[str, str], str]) -> str:
+def edit_text(text: str, values: dict[tuple[str, str], str | None]) -> str:
     """Set settings in config.ini text by changing single lines; comments and all other lines stay.
 
     A value replaces the key's line in its section, or else the commented default (# key = ...), or else
-    follows the section header; a missing section is appended. Lines of renamed settings get the current name.
+    follows the section header; a missing section is appended. None removes an active setting.
+    Lines of renamed settings get the current name.
     """
     lines = text.splitlines(keepends=True)
     if lines and not lines[-1].endswith("\n"):
@@ -375,17 +377,24 @@ def edit_text(text: str, values: dict[tuple[str, str], str]) -> str:
         for index, line in enumerate(lines):
             if header := SECTION_LINE.fullmatch(line.rstrip("\r\n")):
                 section = header["name"].strip()
-            elif match := KEY_LINE.match(line):
+            elif match := KEY_LINE.match(line.lstrip()):
                 yield index, section, match["key"].lower(), bool(match["comment"])
 
     for (section, old), new in RENAMED.items():
         for index, found, key, commented in list(entries()):
             if (found, key, commented) == (section, old, False):
-                lines[index] = new + lines[index][len(old):]
+                line = lines[index]
+                indent = len(line) - len(line.lstrip())
+                lines[index] = line[:indent] + new + line[indent + len(old):]
     for (section, key), value in values.items():
+        matches = [(index, commented) for index, found, name, commented in entries() if (found, name) == (section, key)]
+        if value is None:
+            for index, commented in reversed(matches):
+                if not commented:
+                    del lines[index]
+            continue
         if "\n" in value or "\r" in value:
             raise ValueError(f"[{section}] {key} must be a single line.")
-        matches = [(index, commented) for index, found, name, commented in entries() if (found, name) == (section, key)]
         target = next((index for index, commented in sorted(matches, key=lambda match: match[1])), None)
         if target is not None:
             ending = lines[target][len(lines[target].rstrip("\r\n")):]
@@ -401,10 +410,22 @@ def edit_text(text: str, values: dict[tuple[str, str], str]) -> str:
     return "".join(lines)
 
 
-def load(*directories: Path) -> Settings:
+def select_file(directories: Sequence[Path], name: str | Path) -> Path:
+    """Find the file in the highest configuration layer, including a broken link for diagnostics."""
+    for directory in reversed(directories):
+        candidate = directory / name
+        if candidate.exists() or candidate.is_symlink():
+            return candidate
+    return directories[-1] / name
+
+
+def load(*directories: Path, system: bool = False) -> Settings:
     """Apply settings from each directory in order, starting with the built-ins."""
     values = {}
     for directory in dict.fromkeys(directories):
+        if (system and directory == directories[-1]
+                and values.get("terminal_server_secret_file", TERMINAL_SECRET) == TERMINAL_SECRET):
+            values["terminal_server_secret_file"] = directory / TERMINAL_SECRET.name
         values.update(_read_values(directory / CONFIG_NAME))
     # system_config selects a layer and is not a deployment setting.
     values.pop("system_config", None)

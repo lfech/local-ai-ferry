@@ -16,13 +16,24 @@ loaf docs readme | head -1 | grep -q '^# Local AI Ferry' || fail "README guide"
 [ "$(stat -c %a:%U /var/lib/loaf)" = 2770:root ] || fail "/var/lib/loaf permissions"
 [ "$(stat -c %a /var/lib/loaf/backup)" = 2770 ] || fail "shared backup directory permissions"
 [ "$(stat -c %a /etc/loaf/terminal-server.key)" = 640 ] || fail "terminal key permissions"
-grep -qx 'secret_file = /etc/loaf/terminal-server.key' /etc/loaf/config.ini || fail "system key setting"
-grep -qx '# ollama_image = loaf-ollama-cuda13' /etc/loaf/config.ini || fail "commented defaults"
+python3 - <<'PY'
+from configparser import ConfigParser
+
+settings = ConfigParser(interpolation=None)
+settings.read("/etc/loaf/config.ini")
+assert settings.sections() and all(not settings[section] for section in settings.sections())
+PY
+grep -qx '# secret_file = /etc/loaf/terminal-server.key' /etc/loaf/config.ini || fail "commented system key setting"
+defaults=/usr/lib/python3/dist-packages/loaf/data/config
+cmp "$defaults/models.ini" /etc/loaf/models.ini || fail "system model list differs from the packaged default"
+if [ -f "$defaults/mcpo.json" ]; then
+    cmp "$defaults/mcpo.json" /etc/loaf/mcpo.json || fail "system MCPO definition differs from the packaged default"
+fi
 loaf --system setup terminal-server-key --dry-run | grep -q '/etc/loaf/terminal-server.key' || fail "key setup preview"
 # Backups of the system deployment carry the packaged standalone executable.
 standalone=/usr/lib/python3/dist-packages/loaf/data/standalone/loaf
 [ -x "$standalone" ] || fail "standalone executable"
-loaf --system backup config --dry-run | grep -qx "Include the standalone executable $standalone" || fail "backup preview"
+loaf --system backup config --dry-run | grep -Fxq "  Include the standalone executable $standalone" || fail "backup preview"
 if [ "$(uname -m)" = x86_64 ]; then
     XDG_DATA_HOME=/tmp/standalone "$standalone" version | grep -q '^Installation: standalone executable ' \
         || fail "packaged standalone executable"

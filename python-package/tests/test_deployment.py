@@ -13,9 +13,10 @@ import unittest
 from unittest.mock import patch
 
 from loaf import assets, cli, config, docs, locks, setup
+from tests import StockDefaultsTestCase
 
 
-class DeploymentFilesTests(unittest.TestCase):
+class DeploymentFilesTests(StockDefaultsTestCase):
     """Every installation uses its own deployment files; a project holds settings and data."""
 
     def setUp(self):
@@ -120,7 +121,7 @@ class SettingsLayerTests(unittest.TestCase):
         self.assertIn("same Docker namespace", errors.getvalue())
 
 
-class SystemModeTests(unittest.TestCase):
+class SystemModeTests(StockDefaultsTestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="loaf-system-")
         self.addCleanup(folder.cleanup)
@@ -187,7 +188,7 @@ class SystemModeTests(unittest.TestCase):
     def test_system_setup_creates_a_group_readable_key(self):
         group = grp.getgrgid(os.getgid()).gr_name
         (self.system_config / "config.ini").write_text(
-            f"[terminal_server]\nsecret_file = {self.system_config / 'terminal-server.key'}\n", encoding="utf-8",
+            "[terminal_server]\n# secret_file = config/terminal-server.key\n", encoding="utf-8",
         )
         key = self.system_config / "terminal-server.key"
         with patch.object(setup, "SYSTEM_GROUP", group):
@@ -313,17 +314,6 @@ class GuideTests(unittest.TestCase):
 
 
 class CheckoutLauncherTests(unittest.TestCase):
-    def test_setup_links_loaf_to_the_virtualenv_and_keeps_an_existing_launcher(self):
-        with tempfile.TemporaryDirectory() as folder:
-            project = Path(folder)
-            launcher = setup.link_checkout_launcher(project)
-            self.assertEqual(launcher.readlink(), Path(".venv/bin/loaf"))
-            self.assertEqual(setup.link_checkout_launcher(project), launcher)
-            launcher.unlink()
-            launcher.symlink_to("dist/loaf")
-            setup.link_checkout_launcher(project)
-            self.assertEqual(launcher.readlink(), Path("dist/loaf"))
-
     def test_full_cleanup_removes_the_virtualenv_link_with_the_virtualenv(self):
         from loaf import cleanup
 
@@ -332,7 +322,7 @@ class CheckoutLauncherTests(unittest.TestCase):
             (project / "python-package/src/loaf").mkdir(parents=True)
             (project / "python-package/src/loaf/__init__.py").touch()
             (project / ".venv/bin").mkdir(parents=True)
-            setup.link_checkout_launcher(project)
+            (project / "loaf").symlink_to(".venv/bin/loaf")
             runtime = project / "runtime"
             self.assertIn(project / "loaf", cleanup.project_targets(project, runtime, True))
             self.assertNotIn(project / "loaf", cleanup.project_targets(project, runtime, False))

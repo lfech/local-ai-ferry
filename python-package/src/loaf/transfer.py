@@ -25,7 +25,8 @@ import zlib
 from . import assets, config, docs, locks, mcpo
 from .progress import Progress, TrackedStream
 from .setup import (
-    INSTALL_CACHE, PYTHON_PACKAGE_DIR, PYTHON_RUNTIME_DIR, PYTHON_WHEEL_DIR, SYSTEM_GROUP, TEST_WHEEL_RECORD,
+    INSTALL_CACHE, LEGACY_INSTALL_CACHE, PYTHON_PACKAGE_DIR, PYTHON_RUNTIME_DIR, PYTHON_WHEEL_DIR, SYSTEM_GROUP,
+    TEST_WHEEL_RECORD,
     TOOLKIT_DIR, TOOLKIT_PACKAGES, WHEEL_CACHE_RECORD, SetupError, docker_installer_files, file_digest,
     prepare_python_wheels, protect_terminal_key, toolkit_files,
 )
@@ -36,6 +37,7 @@ ARCHIVE_VERSION = config.ARCHIVE_VERSION
 MANIFEST = "loaf.json"
 MANIFEST_LIMIT = 1024 * 1024
 BUNDLE_NAME = "local-ai-ferry"
+INSTALLER_ARCHIVE_ROOT = PurePosixPath("install-cache")
 # Backup folders before 0.5.0 also held a SHA256SUMS file. loaf.json records every hash now; a release download
 # folder keeps its own SHA256SUMS for the release files.
 CHECKSUMS = "SHA256SUMS"
@@ -271,8 +273,8 @@ def find_bundle(directory: Path, selection: Path | None) -> Path | None:
     return None
 
 
-def adopt_bundle(folder: Path) -> Path:
-    """Make a backup folder a project: move the backup to backup/<name>/ and keep a launcher copy at the root."""
+def adopt_bundle(folder: Path, *, keep_launcher: bool = True) -> Path:
+    """Move a backup to backup/<name>/ and optionally keep its fallback launcher at the project root."""
     found = bundle_archive(folder)
     if found is None:
         raise TransferError(f"{folder} is not a backup folder with {LAUNCHER} and one loaf archive.")
@@ -288,15 +290,17 @@ def adopt_bundle(folder: Path) -> Path:
     with ExitStack() as rollback:
         target.mkdir()
         rollback.callback(target.rmdir)
-        copy = folder / f".loaf-launcher-{os.getpid()}"
-        rollback.callback(copy.unlink, missing_ok=True)
-        shutil.copyfile(launcher, copy)
-        copy.chmod(file_modes(folder)[1])
+        if keep_launcher:
+            copy = folder / f".loaf-launcher-{os.getpid()}"
+            rollback.callback(copy.unlink, missing_ok=True)
+            shutil.copyfile(launcher, copy)
+            copy.chmod(file_modes(folder)[1])
         # The moved backup stays complete: loaf.json records the original launcher's hash.
         for name in names:
             (folder / name).rename(target / name)
             rollback.callback((target / name).rename, folder / name)
-        copy.rename(launcher)
+        if keep_launcher:
+            copy.rename(launcher)
         rollback.pop_all()
     return target
 
@@ -312,14 +316,14 @@ def standalone_executable(path: Path) -> bool:
 def release_executable(project: Path) -> Path:
     """The standalone executable a backup folder carries: the running one, the installed one, then the project's."""
     configured = os.environ.get("LOAF_RELEASE_EXECUTABLE")
-    candidates = [Path(configured)] if configured else [assets.STANDALONE_EXECUTABLE, project / "loaf",
-                                                        project / "dist/loaf"]
+    candidates = [Path(configured)] if configured else [assets.STANDALONE_EXECUTABLE, project / "dist/loaf",
+                                                        project / LAUNCHER]
     for candidate in candidates:
         if standalone_executable(candidate):
             return candidate
     raise TransferError(
         f"A backup carries the standalone loaf executable, but this loaf has none. Run backup with the release "
-        f"executable, or put that executable at {project / 'loaf'}.")
+        f"executable, or build the source checkout's executable at {project / 'dist/loaf'}.")
 
 
 def file_modes(directory: Path) -> tuple[int, int]:
@@ -514,7 +518,7 @@ def check_member(name: str, stream):
         elif name == "config.tar":
             check_files(stream, "config", name)
         elif name == "installers.tar":
-            check_files(stream, INSTALL_CACHE.as_posix(), name)
+            check_files(stream, INSTALLER_ARCHIVE_ROOT.as_posix(), name)
         elif name == "source.tar":
             check_checkout(stream, name)
         elif name == TERMINAL_KEY and not config.TERMINAL_KEY_PATTERN.fullmatch(stream.read(515)):
@@ -558,7 +562,7 @@ def unpack(archive: Archive, staging: Path | None, select: set[str], *, digest=N
                         target = (staging / member.name).open("xb") if stage else nullcontext()
                         with (
                             target as output,
-                            Progress(f"{'Unpack' if stage else 'Check'} {member.name}", member.size) as progress,
+                            Progress(f"  {'Unpack' if stage else 'Check'} {member.name}", member.size) as progress,
                             members.extractfile(member) as payload,
                         ):
                             reader = HashingReader(payload, progress, output)
@@ -594,7 +598,7 @@ def unpack(archive: Archive, staging: Path | None, select: set[str], *, digest=N
 def member_record(staging: Path, path: str) -> dict:
     file = staging / path
     size = file.stat().st_size
-    with Progress(f"Hash {path}", size) as progress, file.open("rb") as payload:
+    with Progress(f"  Hash {path}", size) as progress, file.open("rb") as payload:
         reader = HashingReader(payload, progress)
         while reader.read(COPY_BUFFER):
             pass
@@ -630,7 +634,7 @@ def write_archive(staging: Path, pending: Path, manifest: dict, compression_leve
             for item in manifest["items"]:
                 for member in item["members"]:
                     entry = archive.gettarinfo(staging / member["path"], arcname=member["path"])
-                    with (Progress(f"Compress {member['path']}", entry.size) as progress,
+                    with (Progress(f"  Compress {member['path']}", entry.size) as progress,
                           (staging / member["path"]).open("rb") as payload):
                         archive.addfile(entry, TrackedStream(payload, progress))
     return hashed.digest.hexdigest()
@@ -749,7 +753,7 @@ def checkout_paths(project: Path) -> set[Path] | None:
 
 
 def write_tar(destination: Path, label: str, entries) -> None:
-    with Progress(label) as progress, destination.open("wb") as output:
+    with Progress(f"  {label}") as progress, destination.open("wb") as output:
         stream = TrackedStream(output, progress)
         with tarfile.open(fileobj=stream, mode="w|", bufsize=COPY_BUFFER, copybufsize=COPY_BUFFER) as archive:
             for path, name in entries:
@@ -817,9 +821,10 @@ def archive_installers(project: Path, destination: Path, *, exclude_file: Path |
     # The checked standalone Python runtime downloads that scripts/build-release.sh caches.
     paths.update(path.relative_to(project) for path in (project / PYTHON_RUNTIME_DIR).glob("*.tar.gz")
                  if path.is_file() and not path.is_symlink())
-    entries = [(package.resolve(), (TOOLKIT_DIR / package.name).as_posix())
+    entries = [(package.resolve(), (INSTALLER_ARCHIVE_ROOT / TOOLKIT_DIR.relative_to(INSTALL_CACHE) / package.name).as_posix())
                for package in packages if package.resolve() != exclude_file]
-    entries += [(project / relative, relative.as_posix()) for relative in sorted(paths)]
+    entries += [(project / relative, (INSTALLER_ARCHIVE_ROOT / relative.relative_to(INSTALL_CACHE)).as_posix())
+                for relative in sorted(paths)]
     write_tar(destination, "Archive installers.tar", entries)
 
 
@@ -831,7 +836,7 @@ def archive_source(project: Path, destination: Path, *, exclude_file: Path | Non
     # Skip backup folders kept inside the checkout.
     bundle_dirs = {path.parent for path in paths
                    if path.name == CHECKSUMS and path.parent != Path(".") and (project / path.parent / LAUNCHER).is_file()}
-    project_parts = {"config", INSTALL_CACHE.name, ".venv"}
+    project_parts = CHECKOUT_RESERVED_PATHS | {"config", LEGACY_INSTALL_CACHE.name, ".venv", ".test-artifacts"}
 
     def checked(member):
         if project / member.name == exclude_file:
@@ -842,17 +847,16 @@ def archive_source(project: Path, destination: Path, *, exclude_file: Path | Non
                                 "A source backup keeps only links that stay inside it.")
         return member
 
-    with Progress("Archive source.tar") as progress, destination.open("wb") as output:
+    with Progress("  Archive source.tar") as progress, destination.open("wb") as output:
         stream = TrackedStream(output, progress)
         with tarfile.open(fileobj=stream, mode="w|", bufsize=COPY_BUFFER, copybufsize=COPY_BUFFER) as archive:
             archive.add(project / ".git", arcname=".git", filter=checked)
             for relative in sorted(paths):
                 path = project / relative
                 # Staging folders of this and other loaf operations stay out, like the backup folders.
-                if (relative.parts[0] in project_parts or any(part.startswith(".loaf-") for part in relative.parts)
+                if (relative.parts[0] in project_parts or relative.parts[0].startswith(".venv-before-install-")
+                        or any(part.startswith(".loaf-") for part in relative.parts)
                         or path == exclude_file or any(relative.is_relative_to(bundle) for bundle in bundle_dirs)):
-                    continue
-                if relative == Path(LAUNCHER) and path.is_symlink():
                     continue
                 if path.exists() or path.is_symlink():
                     archive.add(path, arcname=relative.as_posix(), recursive=False, filter=checked)
@@ -1095,7 +1099,7 @@ def docker_archive(project: Path, command: list[str], path: Path, label: str, *,
     with TemporaryFile() as log:
         try:
             with (
-                Progress(label, total, docker=True) as progress,
+                Progress(f"  {label}", total, docker=True) as progress,
                 path.open("rb" if send else "wb", buffering=COPY_BUFFER) as payload,
                 subprocess.Popen(
                     command, cwd=project, stdin=subprocess.PIPE if send else subprocess.DEVNULL,
@@ -1119,7 +1123,7 @@ def docker_archive(project: Path, command: list[str], path: Path, label: str, *,
         finally:
             log.seek(0)
             for line in log:
-                sys.stderr.write(line.decode("utf-8", errors="replace"))
+                sys.stderr.write("    " + line.decode("utf-8", errors="replace"))
             sys.stderr.flush()
 
 
@@ -1699,14 +1703,15 @@ def backup(
         mcpo.prepare(project, namespace, definition, mcpo_registry, online=False)
     destination.parent.mkdir(parents=True, exist_ok=True)
     items = []
-    with TemporaryDirectory(prefix=".loaf-backup-", dir=destination.parent) as folder:
+    with TemporaryDirectory(prefix="loaf-backup-", dir=assets.disk_temp_dir()) as folder:
         staging = Path(folder)
 
         def add(kind: str, *paths: str, **metadata) -> None:
             items.append({"type": kind, **metadata, "members": [member_record(staging, path) for path in paths]})
 
+        if {"source", "config", "installers"} & set(types):
+            print("\nCollect project files", file=sys.stderr, flush=True)
         if "source" in types:
-            print("Collecting source files…", file=sys.stderr, flush=True)
             archive_source(project, staging / "source.tar", exclude_file=terminal_key)
             add("source", "source.tar")
         if "config" in types:
@@ -1714,10 +1719,11 @@ def backup(
                            mcpo_definition=mcpo_definition)
             add("config", "config.tar")
         if "installers" in types:
-            print("Collecting cached installers…", file=sys.stderr, flush=True)
+            print("  Collecting cached installers…", file=sys.stderr, flush=True)
             archive_installers(project, staging / "installers.tar", exclude_file=terminal_key)
             add("installers", "installers.tar")
         if "images" in types:
+            print("\nSave Docker images", file=sys.stderr, flush=True)
             images = image_names(namespace)
             if not skip_terminal_server:
                 terminal_image = image_names(namespace, include_terminal=True)[-1]
@@ -1732,7 +1738,8 @@ def backup(
             docker_archive(project, ["docker", "image", "save", *images], staging / "images.tar", "Save images.tar")
             add("images", "images.tar", images=list(images))
         if {"models", *SERVICE_TYPES} & set(types):
-            print("Preparing services for the backup…", file=sys.stderr, flush=True)
+            print("\nSave Docker volumes", file=sys.stderr, flush=True)
+            print("  Preparing services for the backup…", file=sys.stderr, flush=True)
             prepare_services()
         if "models" in types:
             docker_archive(project, model_volume_command(project, namespace), staging / "models.tar", "Save models.tar")
@@ -1779,10 +1786,12 @@ def backup(
         }
         # Publish only after all payloads are complete, preserving any old backup
         # if a command fails or the operation is interrupted.
-        pending = staging / destination.name
-        digest = write_archive(staging, pending, manifest, compression_level)
-        pending.chmod(file_modes(destination.parent)[0])
-        pending.replace(destination)
+        print("\nWrite backup archive", file=sys.stderr, flush=True)
+        with TemporaryDirectory(prefix=".loaf-backup-", dir=destination.parent) as publish:
+            pending = Path(publish) / destination.name
+            digest = write_archive(staging, pending, manifest, compression_level)
+            pending.chmod(file_modes(destination.parent)[0])
+            pending.replace(destination)
     return digest
 
 
@@ -1817,47 +1826,51 @@ def backup_bundle(project: Path, destination: Path, prepare_services: Callable[[
 
 # --- Verify and restore ---
 
-def describe(archive: Archive) -> list[str]:
-    lines = [f"Archive format {archive.manifest['version']}, created {archive.manifest.get('created', 'unknown')} "
-             f"by loaf {archive.manifest.get('loaf', 'unknown')} for "
-             f"namespace {config.namespace(archive.namespace_name)}."]
-    for item in archive.manifest["items"]:
-        size = sum(member["size"] for member in item["members"])
-        lines.append(f"  {item['type']:<10} {size:>15,} bytes")
-    if archive.skip_terminal_server:
-        lines.append("  Made with --no-terminal-server: restore disables the terminal server.")
-    if archive.skip_mcpo:
-        lines.append("  MCPO excluded: restore disables MCPO in the restored settings.")
-    return lines
+def report(title: str, *fields: tuple[str, str | Path]) -> str:
+    """Format a transfer summary with aligned labels."""
+    width = max(len(label) for label, _ in fields)
+    return "\n".join([title, *(f"  {label:<{width}}  {value}" for label, value in fields)])
 
 
 def verify_backup(archive: Archive, namespace: str) -> None:
     """Run restore's archive checks on the stream, without Docker or temporary copies."""
+    print(report("Check backup archive", ("Archive", archive.path)), file=sys.stderr, flush=True)
     digest = sha256()
     checked = unpack(archive, None, set(), digest=digest)
     platforms = check_image_tags(checked["images.tar"][0], namespace, skip_mcpo=archive.skip_mcpo) \
         if "images.tar" in checked else {}
     check_mcpo_members(checked, namespace)
-    print(f"Verified SHA-256 hashes and contents of all members of {archive.path}")
-    if archive.launcher_matches:
-        print(f"The launcher {archive.executable} matches the hash that {MANIFEST} records.")
-    elif archive.executable is not None and archive.launcher_matches is None:
-        print(f"{MANIFEST} records no launcher hash: the backup is from a loaf release before 0.5.0.")
-    for line in describe(archive):
-        print(line)
-    for image, supported in sorted(platforms.items()):
-        print(f"  {image}  {', '.join(sorted(supported))}")
+    manifest = archive.manifest
+    print(report("Archive verified", ("Archive", archive.path), ("Format", str(manifest["version"])),
+                 ("Created", manifest.get("created", "unknown")), ("Loaf version", manifest.get("loaf", "unknown")),
+                 ("Deployment", config.namespace(archive.namespace_name))))
+    if archive.executable is not None:
+        status = {True: f"Hash matches {MANIFEST}", False: f"Hash differs from {MANIFEST}",
+                  None: f"{MANIFEST} records no launcher hash"}[archive.launcher_matches]
+        print(report("\nFallback launcher", ("File", archive.executable), ("Status", status)))
+    print("\nContents")
+    for item in manifest["items"]:
+        size = sum(member["size"] for member in item["members"])
+        print(f"  {item['type']:<10} {size:>15,} bytes")
+    if archive.skip_terminal_server:
+        print("  Restore disables the terminal server.")
+    if archive.skip_mcpo:
+        print("  Restore disables MCPO.")
+    if platforms:
+        print("\nImage platforms")
+        for image, supported in sorted(platforms.items()):
+            print(f"  {image}  {', '.join(sorted(supported))}")
     hashes = {str(archive.path): digest.hexdigest()}
     if archive.executable is not None:
         hashes[str(archive.executable)] = launcher_record(archive.executable)["sha256"]
-    print(file_hashes(hashes))
+    print("\n" + file_hashes(hashes))
 
 
 def file_hashes(hashes: dict[str, str], *, created: bool = False) -> str:
     """The SHA-256 lines of a backup in sha256sum's format, with why to compare them on another channel."""
-    advice = ("Record them apart from the transfer media and compare them before a restore" if created
+    advice = ("Record them apart from the transfer media on a trusted channel and compare them before a restore" if created
               else "Compare them with the values recorded when the backup was made")
-    return (f"SHA-256 as sha256sum prints it. loaf.json reveals damage, not deliberate changes. {advice}:\n"
+    return (f"SHA-256 checksums\n  {advice}.\n\n"
             + "\n".join(f"{digest}  {path}" for path, digest in hashes.items()))
 
 
@@ -1866,12 +1879,12 @@ def setup_from_archive(archive: Archive, project: Path, *, installers: bool) -> 
     items = archive.items
     if installers and "installers" not in items:
         raise TransferError("The backup has no installers type containing cached host installers.")
-    with TemporaryDirectory(prefix=".loaf-restore-", dir=project) as folder:
+    with TemporaryDirectory(prefix="loaf-restore-", dir=assets.disk_temp_dir()) as folder:
         staging = Path(folder)
         unpack(archive, staging, {TERMINAL_KEY, *(("installers.tar",) if installers else ())})
         if installers:
-            stage_files(staging / "installers.tar", staging / "files", INSTALL_CACHE.as_posix())
-            publish_project_files(project_file_targets(staging / "files", project))
+            stage_files(staging / "installers.tar", staging / "files", INSTALLER_ARCHIVE_ROOT.as_posix())
+            publish_project_files(project_file_targets(staging / "files" / INSTALLER_ARCHIVE_ROOT, project / INSTALL_CACHE))
         key = staging / TERMINAL_KEY
         if key.is_file():
             data = key.read_bytes()
@@ -1939,10 +1952,9 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | None = Non
                             "Restore the images too.")
     model_command = model_volume_command(project, namespace, restore=True, delete=delete) if "models" in requested else None
 
-    # Stage files in the project so the archive can stay on read-only media.
-    with TemporaryDirectory(prefix=".loaf-restore-", dir=project) as folder:
-        staging = Path(folder)
-        print(f"Checking and unpacking {archive.path}…", file=sys.stderr, flush=True)
+    with ExitStack() as stack:
+        staging = Path(stack.enter_context(TemporaryDirectory(prefix="loaf-restore-", dir=assets.disk_temp_dir())))
+        print(report("Check backup archive", ("Archive", archive.path)), file=sys.stderr, flush=True)
         checked = unpack(archive, staging, {member["path"] for kind in requested for member in items[kind]["members"]})
 
         # The content checks also run before the first change. unpack checked each member.
@@ -1968,9 +1980,12 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | None = Non
             if not any(item == platform or item.startswith(platform + "/") for item in candidates):
                 raise TransferError(f"The backup has no MCPO image for the target Docker platform {platform}.")
         terminal = read_terminal(items["terminal"], staging) if "terminal" in requested else None
-        checkout = staging / "checkout"
+        checkout_staging = staging
         if "source" in requested:
-            stage_checkout(staging / "source.tar", checkout)
+            # Publishing the checkout and its rollback copies uses atomic renames.
+            if staging.stat().st_dev != project.stat().st_dev:
+                checkout_staging = Path(stack.enter_context(TemporaryDirectory(prefix=".loaf-restore-", dir=project)))
+            stage_checkout(staging / "source.tar", checkout_staging / "checkout")
         files = staging / "files"
         restored_settings = None
         if "config" in requested:
@@ -1988,10 +2003,10 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | None = Non
                 disable_terminal=archive.skip_terminal_server, restore_mcpo=restores_mcpo,
                 disable_mcpo=archive.skip_mcpo)
         if "installers" in requested:
-            stage_files(staging / "installers.tar", files, INSTALL_CACHE.as_posix())
-        checkout_entries = checkout_targets(checkout, project) if "source" in requested else []
+            stage_files(staging / "installers.tar", files, INSTALLER_ARCHIVE_ROOT.as_posix())
+        checkout_entries = checkout_targets(checkout_staging / "checkout", project) if "source" in requested else []
         config_targets = project_file_targets(files / "config", config_dir)
-        installer_targets = project_file_targets(files / INSTALL_CACHE, project / INSTALL_CACHE)
+        installer_targets = project_file_targets(files / INSTALLER_ARCHIVE_ROOT, project / INSTALL_CACHE)
         terminal_key = config.terminal_secret_path(project, settings.terminal_server_secret_file)
         # The key keeps its own content and mode; a restored settings file never replaces it.
         if any(path == terminal_key for _, path in config_targets + installer_targets):
@@ -2004,11 +2019,22 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | None = Non
             check_volume_settings(existing_users, terminal_volume_labels(namespace),
                                   settings.terminal_server_volume_driver, users_options)
 
-        publish_checkout(checkout_entries, staging / "replaced")
+        if checkout_entries or config_targets or installer_targets:
+            print("\nRestore project files", file=sys.stderr, flush=True)
+            if checkout_entries:
+                print("  Apply source checkout", file=sys.stderr, flush=True)
+            if config_targets:
+                print("  Apply settings and configuration files", file=sys.stderr, flush=True)
+            if installer_targets:
+                print("  Restore cached installers", file=sys.stderr, flush=True)
+        publish_checkout(checkout_entries, checkout_staging / "replaced")
         publish_project_files(config_targets, config_dir.stat().st_gid if system else None)
         publish_project_files(installer_targets, project.stat().st_gid if system else None)
         if "images" in requested:
+            print("\nLoad Docker images", file=sys.stderr, flush=True)
             docker_archive(project, ["docker", "image", "load"], staging / "images.tar", "Load images.tar", send=True)
+        if {"models", *SERVICE_TYPES} & set(requested):
+            print("\nRestore volumes and runtime data", file=sys.stderr, flush=True)
         if model_command is not None:
             ensure_compose_volume(project, namespace, "ollama")
             docker_archive(project, model_command, staging / "models.tar", "Restore models.tar", send=True)
@@ -2028,13 +2054,11 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | None = Non
                 if terminal.users:
                     docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={users: "users"}),
                                    staging / TERMINAL_VOLUME, f"Restore {TERMINAL_VOLUME}", send=True)
-            print(f"Terminal server key available at {terminal_key}.")
+            print(f"  Terminal server key available at {terminal_key}.", file=sys.stderr, flush=True)
         if restores_mcpo:
             ensure_compose_volume(project, namespace, "mcpo")
             volume, = json.loads(subprocess.check_output(["docker", "volume", "inspect", mcpo_volume], cwd=project))
             check_mcpo_volume(volume, namespace)
             docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={mcpo_volume: "mcpo"}),
                            staging / "mcpo.tar", "Restore mcpo.tar", send=True)
-        if archive.skip_terminal_server and restored_settings is not None:
-            print("The backup leaves out the terminal server. The restored settings disable it.", flush=True)
         return RestoredBackup(requested, restored_settings)

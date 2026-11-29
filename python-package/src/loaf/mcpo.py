@@ -116,13 +116,10 @@ def generation(definition: dict, image_id: str) -> str:
 
 
 def docker_run(project: Path, image: str, mode: str, *arguments: str, network: str = "none",
-               namespace: str | None = None, writable: bool = False, check: bool = True,
-               entrypoint: str | None = None, **streams):
+               namespace: str | None = None, writable: bool = False, check: bool = True, **streams):
     command = ["docker", "run", "--rm", "--init", "--pull", "never", "--network", network,
                "--security-opt", "no-new-privileges", "--cap-drop", "ALL", "--pids-limit", "128",
                "--memory", "768m", "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m", "-i"]
-    if entrypoint is not None:
-        command += ["--entrypoint", entrypoint]
     if writable:
         command += ["--user", "0:0", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE"]
     if namespace:
@@ -162,21 +159,18 @@ def prepare(project: Path, namespace: str, definition: dict, registry: str, *, o
     if not online:
         raise config.ConfigError("MCPO has no prepared tools for this definition and image. "
                                  "Run 'loaf download mcpo' on a connected host.")
-    if any(server["command"] == "uvx" for server in definition["mcpServers"].values()):
-        supported = docker_run(project, image_id, "-c", "import shutil, sys; sys.exit(0 if shutil.which('uv') else 3)",
-                               entrypoint="python3", check=False)
-        if supported.returncode == 3:
-            raise config.ConfigError(f"The MCPO image {image} lacks Python tool support. Run 'loaf build' "
-                                     "or restore a compatible MCPO image, then retry 'loaf download mcpo'.")
-        supported.check_returncode()
-    print("Prepare and verify the MCPO tools…", flush=True)
     if archive is not None:
         locks = docker_run(project, image_id, "locks", registry, namespace=namespace, stdout=subprocess.PIPE)
         request["locks"] = json.loads(locks.stdout)
     with TemporaryFile() as payload:
-        docker_run(project, image_id, "prepare", network="bridge", input=json_bytes(request), stdout=payload)
-        payload.seek(0)
-        docker_run(project, image_id, "probe", key, stdin=payload)
+        try:
+            docker_run(project, image_id, "prepare", network="bridge", input=json_bytes(request), stdout=payload)
+            payload.seek(0)
+            docker_run(project, image_id, "probe", key, stdin=payload)
+        except subprocess.CalledProcessError as exc:
+            if exc.returncode == 1:
+                raise config.ConfigError("MCPO preparation failed. Fix the errors above and retry 'loaf download mcpo'.") from exc
+            raise
         payload.seek(0)
         if archive is None:
             subprocess.run(["docker", "volume", "create", "--label", f"com.docker.compose.project={namespace}",

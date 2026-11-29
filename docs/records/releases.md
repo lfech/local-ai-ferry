@@ -1,5 +1,22 @@
 # Releases of Local AI Ferry
 
+## Unreleased — Local AI Ferry v0.8.0
+
+Shared package defaults for Debian, the wheel, and the standalone executable.
+Moved installer caches under `dist/`, grouped backup and restore progress,
+and made MCPO downloads continue after reporting individual failures.
+Added configurable temporary APT test repositories and restored the LAN guide.
+The full GPU-enabled checkout run passed all 376 tests.
+[Test run](testing.md#2026-11-29-230306-0100--test-badge-run)
+
+## 2026-11-29 — Local AI Ferry v0.7.0
+
+Added offline MCPO tools for Open WebUI with explicit downloads, configurable
+display names, and backup and restore support. Open Terminal switched to
+scripts bundled in its image. Added combined standalone and Debian builds,
+organized third-party licenses for commercial review, and expanded Open
+WebUI documentation and function examples.
+
 ## 2026-11-28 19:04 CET — Local AI Ferry v0.6.0
 
 Improved small-model tool calling, terminal output streaming, four network modes, offline APT, CPU-only restarts and deployment validation. Replaces `connected` with `internet` (default); forced setup requires explicit parts. Standalone executable reduced by 21.4%.

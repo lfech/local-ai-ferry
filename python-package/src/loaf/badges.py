@@ -11,6 +11,7 @@ import shutil
 from tempfile import TemporaryDirectory
 import unittest
 
+from . import assets
 from .config import TEST_FLAGS
 
 
@@ -24,9 +25,10 @@ GROUPS = {
 }
 DOCKER_CASES = {"ComposeContractTests", "BuiltImageTests", "ShellHelperTests", "DockerTests"}
 TERMINAL_CASES = {"TerminalServerDockerTests", "ProvisionerTests", "RunnerTests"}
+TEST_RECORD = "docs/records/testing.md"
 BADGE_LINK = re.compile(
     r"(?m)^\[!\[[^\]\n]*\]\(docs/badges/([a-z-]+)\.svg\)\]"
-    r"\(docs/records/verification\.md(?:#[^)\n]+)?\)"
+    r"\(docs/records/(?:testing|verification)\.md(?:#[^)\n]+)?\)"
 )
 
 
@@ -112,9 +114,9 @@ def update_badges(project: Path, result: BadgeResult) -> None:
         now = datetime.now().astimezone()
         directory = project / "docs/badges"
         directory.mkdir(parents=True, exist_ok=True)
-        record_path = directory.parent / "records/verification.md"
+        record_path = project / TEST_RECORD
         record_path.parent.mkdir(exist_ok=True)
-        record = record_path.read_text(encoding="utf-8") if record_path.exists() else "# Verification record\n"
+        record = record_path.read_text(encoding="utf-8") if record_path.exists() else "# Test run record\n"
         title = f"{now:%Y-%m-%d %H:%M:%S %z} — Test badge run"
         for number in count(1):
             heading = title if number == 1 else f"{title} {number}"
@@ -141,7 +143,7 @@ def update_badges(project: Path, result: BadgeResult) -> None:
             contents[directory / f"{group}.svg"] = badge_svg(label, timestamp, text, left, right, passed=passed == total)
             entry.append(f"| {label} | {passed}/{total} |")
             alt = f"{label} · {timestamp} — {text}"
-            links[group] = f"[![{alt}](docs/badges/{group}.svg)](docs/records/verification.md#{anchor})"
+            links[group] = f"[![{alt}](docs/badges/{group}.svg)]({TEST_RECORD}#{anchor})"
 
         first_entry = re.search(r"(?m)^## ", record)
         at = first_entry.start() if first_entry else len(record)
@@ -154,7 +156,10 @@ def update_badges(project: Path, result: BadgeResult) -> None:
             updated = BADGE_LINK.sub(lambda match: links.get(match[1], match[0]), readme)
             if updated != readme:
                 contents[readme_path] = updated
-        with TemporaryDirectory(prefix=".loaf-badges-", dir=project) as folder:
+        scratch = assets.disk_temp_dir()
+        if scratch.stat().st_dev != project.stat().st_dev:
+            scratch = project
+        with TemporaryDirectory(prefix=".loaf-badges-", dir=scratch) as folder:
             staged = {}
             for index, (path, text) in enumerate(contents.items()):
                 temporary = Path(folder) / str(index)

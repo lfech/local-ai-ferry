@@ -1,13 +1,13 @@
 # Local AI Ferry
 
-> ℹ️ [AI and Development Disclosure](#development-disclosure)
+> ℹ️ [AI and Development Disclosure](#development-disclosure)&nbsp;&nbsp;-&nbsp;&nbsp;Read before use
 
-[![CLI baseline · 2026-11-28 18:46:25 — 289/289 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-11-28-184625-0100--test-badge-run)&nbsp;&nbsp;&nbsp; This is software not production-ready - use for testing only.
+[![CLI baseline · 2026-11-29 23:03:06 — 311/311 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-11-29-230306-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
 
-[![Docker · 2026-11-28 18:46:25 — 36/36 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-11-28-184625-0100--test-badge-run)
-[![Open Terminal · 2026-11-28 18:46:25 — 22/22 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-11-28-184625-0100--test-badge-run)
-[![GPU inference · 2026-11-28 18:46:25 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-11-28-184625-0100--test-badge-run)
-[![Model catalog · 2026-11-28 18:46:25 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-11-28-184625-0100--test-badge-run)
+[![Docker · 2026-11-29 23:03:06 — 36/36 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-11-29-230306-0100--test-badge-run)
+[![Open Terminal · 2026-11-29 23:03:06 — 22/22 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-11-29-230306-0100--test-badge-run)
+[![GPU inference · 2026-11-29 23:03:06 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-11-29-230306-0100--test-badge-run)
+[![Model catalog · 2026-11-29 23:03:06 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-11-29-230306-0100--test-badge-run)
 
 Local AI Ferry prepares and runs local AI deployments and transfers them to
 offline or air-gapped machines (web-connected usage is also supported). 
@@ -26,8 +26,8 @@ host.
 On Debian amd64, the release executable includes Python and the deployment
 files. On Debian 12 or 13, the Debian package installs `loaf` as a system
 application instead.
-Run `loaf setup` to prepare the default configuration. If you
-copied a backup, follow setup with `loaf restore`.
+Run `loaf setup` to prepare the default configuration. For a copied backup,
+follow the [restore guide](docs/transfer.md#debian-restore).
 
 [Debian package](docs/installation.md#debian-package) ·
 [Download and bootstrap](docs/installation.md#standalone-executable)
@@ -49,41 +49,42 @@ PYTHONPATH=python-package/src python3 -m loaf setup
 ```
 
 Setup installs `loaf` into `.venv`, caches Python wheels and prepares the NVIDIA
-Toolkit installers under the Git-ignored `install-cache/` directory. Then
-activate the virtualenv with `source .venv/bin/activate`, or run `./loaf` from
-the checkout root as below. On Debian 12 or 13, add the `docker-deps` part,
+Toolkit installers under the Git-ignored `dist/install-cache/` directory. Then
+activate the virtualenv with `source .venv/bin/activate` to run `loaf` from
+the checkout root. On Debian 12 or 13, add the `docker-deps` part,
 `setup all docker-deps`, to prepare and install Docker Engine, its CLI,
 Compose, and Buildx. Configure the NVIDIA container runtime before starting GPU
 inference.
 
-The optional terminal server gives models a terminal in a container per chat.
-It stays off until `[terminal_server] enabled = true` and needs a bearer key
-from `./loaf setup terminal-server-key`.
-
-Build the images, download the selected models, and start offline serving.
+The checkout enables Open Terminal, which gives models a terminal in a
+container per chat. Create its key, build the images, and download the
+selected models and enabled MCPO tools before starting offline serving.
 
 ```bash
-./loaf build
-./loaf download
-./loaf run offline
+loaf setup terminal-server-key
+loaf build
+loaf download
+loaf run offline
 ```
 
 On a preparation machine without NVIDIA GPU access, use
-`./loaf run offline --cpu` or `./loaf run online --cpu`.
+`loaf run offline --cpu` or `loaf run online --cpu`.
 Test a chat on CPU and then back up the same deployment for the GPU target.
 
-Use `./loaf upgrade` in place of `build` to refresh upstream images.
+Use `loaf upgrade` in place of `build` to refresh upstream images.
 Edit `config/config.ini` for deployment settings or `config/models.ini` for
 the model selection.
 
 Open the printed WebUI address, which defaults to **http://localhost:3000**.
 With the default settings, create the first admin account and send a test
 message to **Granite-4.0-H-350M**.
+To open WebUI from another device on the same network, follow the
+[LAN setup for Debian and WSL2](docs/local-network.md).
 
 Once the test succeeds, create the transfer archive.
 
 ```bash
-./loaf backup
+loaf backup
 ```
 
 Backup saves a folder in `backup/` and prints the command that resumes
@@ -101,14 +102,14 @@ serving.
 
 Fix the reported issue and retry the command that failed. Docker and Ollama
 can reuse completed layers and model files.
-Use `./loaf -v run offline` to include the exact Compose commands in the output.
+Use `loaf -v run offline` to include the exact Compose commands in the output.
 
 | Failure | Where to check |
 | --- | --- |
 | Docker socket or Compose error | Check `docker version` and `docker compose version`. [Docker access](docs/debian.md#docker-access) |
 | Python, toolkit, or build error | Check the host prerequisites and Buildx. [Debian host setup](docs/debian.md) |
 | Model download or export fails | Check network access and the selected model INI. [Model troubleshooting](docs/troubleshooting.md#downloads-and-selection-files) |
-| Offline services fail to start | Run `./loaf status`. Check [GPU access](docs/troubleshooting.md#gpu-access) and [import logs](docs/troubleshooting.md#imports-and-startup). |
+| Offline services fail to start | Run `loaf status`. Check [GPU access](docs/troubleshooting.md#gpu-access) and [import logs](docs/troubleshooting.md#imports-and-startup). |
 | WebUI is unreachable | Use the printed address and check the configured port. [Browser connection](docs/open-webui.md#browser-connection) |
 
 Use the [disconnected installation guide](docs/installation.md#disconnected-debian-installation)
@@ -168,6 +169,7 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [Models](docs/models.md) | 16 GB VRAM/8 GB VRAM specifiers, sizes and resource guidance |
 | [Configuration](docs/configuration.md) | Settings layers, Ollama images, deployment networking and storage |
 | [Open WebUI](docs/open-webui.md) | Sign-in, model settings, functions, browser access and desktop and editor integrations |
+| [Local network access](docs/local-network.md) | Publish Open WebUI on Debian or WSL2 and return to loopback access |
 | [Backup and transfer](docs/transfer.md) | Full Debian deployment recovery and model-only archives |
 | [Upgrade](docs/upgrade.md) | New releases of each installation channel and of the terminal server, and the old deployment names |
 | [Terminal server setup](docs/terminal-server.md) | Optional per-user Open Terminal workspaces, credentials and acceptance checks |
@@ -177,13 +179,13 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [CLI reference](docs/cli-help.md) | Every command and its options, the one place that explains them |
 | [Architecture](docs/specification/architecture.md) | Launcher, CPU and GPU serving, Compose networks, Open Terminal and transfer design |
 | [Verification guide](docs/specification/testing.md) | Unit, Docker and GPU checks, compact images and release handoff |
-| [Verification record](docs/records/testing.md) | Dated test results |
+| [Test run record](docs/records/testing.md) | Automated `loaf test --badges` results |
 | [Releases](docs/releases.md) | Version tags, GitHub and Gitea drafts, and release assets |
 | [Commercial use](docs/commercial-use.md) | Internal production use and checks before redistributing to customers |
 | [Development workflow](docs/specification/development.md) | Development and independent verification process |
 | [Development record](docs/records/development.md) | Dated implementation milestones |
 | [Release Record](docs/records/releases.md) | Release records with explanations |
-| [Verification Record](docs/records/verification.md) | Verification records with descriptions |
+| [Verification record](docs/records/verification.md) | Verification scope, findings and follow-up checks |
 | [Problems](docs/issues/issues.md) | Active issues |
 | [Resolutions](docs/issues/resolutions.md) | Decisions for active issues |
 | [To-do](docs/specification/todo.md) | Features planned for the current development cycle |

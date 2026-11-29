@@ -59,7 +59,9 @@ class Progress:
         self.started = monotonic()
         self.last_update = self.started
         self.last_bytes = 0
-        self.render(self.started)
+        # Logs only need a single line for short file operations. A terminal redraws the start in place.
+        if self.terminal or self.docker:
+            self.render(self.started)
         if self.docker:
             self.finished = Event()
             self.reporter = Thread(target=self.refresh, daemon=True)

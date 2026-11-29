@@ -48,8 +48,9 @@ the default, holds the parts that the installation needs, and the others run
 when named. A part keeps what exists unless `--force` replaces it, the flag
 that also confirms removals in `clean --full` and `docker rm`. `--force`
 applies only to the parts named on the command line, so setup refuses it
-without part names or with `all`. A replaced settings file stays beside the
-new one as `NAME.old`; replaced guides go as a whole.
+without part names or with `all`. Setup saves a replaced settings file as
+`NAME.old` in a private system temporary directory and prints its path.
+Replaced guides go as a whole.
 
 The [command reference](../cli-help.md) explains every command and option.
 `loaf run offline` and `loaf run online` start a serving profile, `loaf stop`
@@ -171,9 +172,10 @@ networks.
 
 ## Open Terminal workspaces
 
-Only `[terminal_server] enabled = true` turns the terminal server on; the
-packaged and the checkout's settings leave it off, and the other
-`[terminal_server]` settings, such as `network`, have no effect until then.
+Only `[terminal_server] enabled = true` turns the terminal server on. The
+checkout's `config/config.ini` enables it and supplies the defaults for
+packages built from the checkout. Set `enabled = false` in the active
+configuration to disable the service.
 When enabled, the launcher requires WebUI authentication and validates the
 configured bearer key before serving, also in dry runs.
 Open WebUI reaches the provisioner at `http://terminal-server:8000` over
@@ -221,7 +223,7 @@ The provisioner and runner come from the terminal image. Build or load an
 updated image before restarting the service with new scripts. The
 provisioner passes the configured APT source and repository as read-only
 mounts. The launcher saves a generated source for the repository in
-`install-cache/`, which the provisioner mounts read-only as well.
+`dist/install-cache/`, which the provisioner mounts read-only as well.
 A container records its APT settings and network policy. A policy or mount
 change replaces it on the next start. Updated source contents at the same
 paths apply when the container starts again.
@@ -286,7 +288,7 @@ comparison over another channel. A backup made with `--no-terminal-server` recor
 | --- | --- | --- |
 | `source` | Git history and working files of a source checkout, without settings, installer caches or the virtualenv. | Into the project directory, replacing archived files and keeping others. |
 | `config` | Settings, saved Modelfiles and APT source files, without the terminal key. Links stay links and must point to another archived configuration file. | Into the configuration directory by single-line edits, keeping the backup's namespace and, in the system deployment, its terminal key path. |
-| `installers` | Python wheels, NVIDIA and Docker Debian packages, and the standalone Python runtime downloads of a source checkout's executable builds, the same for every channel. | Into `install-cache/`. |
+| `installers` | Python wheels, NVIDIA and Docker Debian packages, and the standalone Python runtime downloads of a source checkout's executable builds, the same for every channel. | Into `dist/install-cache/`. |
 | `images` | The three core Docker images and the matching shared Open Terminal image when available locally. | `docker image load`. |
 | `models` | The Ollama manifests and saved Modelfiles, streamed before the blobs they name. | Unpacked inside the volume, new blobs renamed into place, the rest merged by `rsync`; `--delete` mirrors. |
 | `webui` | The Open WebUI volume. | Into a new or empty volume. |
@@ -335,29 +337,25 @@ owner-only in a project and readable by root and the `docker` group in the
 system deployment, like the key that the package creates. Compose, run by
 that group, reads it. A settings file is never restored at the key's path.
 
-Setup and restore run in a backup folder make it the project. They move the
-archive and its launcher unchanged to
-`backup/<archive name>/`, where later restores find it, and keep a copy of
-the launcher at the root. Restore creates the default settings in a project
-without them. Both end with the command to run next. Other
-commands, and a missing command, refuse a backup folder as the project and
-print the typical next steps with a pointer to `loaf docs`. With the loaf
-Debian package installed, setup and restore still use the folder and also
-print the `--system` restore command; loaf never selects the system
-deployment by itself. To keep the backup on its media, run its launcher from
-the project directory. Only `setup terminal-server-key` creates a bearer
-key, from the backup when run in its folder; restore brings the key of the
-`terminal` type. Standalone setup recovers `installers` for its
-`docker-deps` and `toolkit` parts and copies the launcher into the project.
+The Debian package restores a transferred backup into its system deployment.
+When the package is unavailable, setup and restore in a backup folder use
+the included launcher as a fallback. They make the folder the project,
+move the archive and its launcher unchanged to `backup/<archive name>/`,
+and keep a fallback copy at the root. Restore creates the default settings
+in a project without them. To keep the backup on its media, run its launcher
+from the project directory. Only `setup terminal-server-key` creates a bearer
+key during setup. Restore brings the key of the `terminal` type. Standalone
+setup recovers `installers` for its `docker-deps` and `toolkit` parts.
 Restoring `source` replaces existing files with the archived ones and puts
 them back if publishing fails; guides that standalone setup exported give way
 to the checkout's `docs/` as a whole. Standalone setup exports guides only
 outside a source checkout.
 
-Source setup caches Python wheels in `install-cache/wheels/` and matching
-NVIDIA Toolkit installers in `install-cache/deb/nvidia/`. On Debian 12 or 13,
+Source setup installs `loaf` in the checkout's virtualenv and caches Python
+wheels in `dist/install-cache/wheels/` and matching
+NVIDIA Toolkit installers in `dist/install-cache/deb/nvidia/`. On Debian 12 or 13,
 the `docker-deps` part prepares Engine, CLI, Compose, Buildx and their
-required packages with a local APT index under `install-cache/deb/docker/`.
+required packages with a local APT index under `dist/install-cache/deb/docker/`.
 Debian 13 uses its own Docker packages. Debian 12 uses Docker's repository,
 trusted through a pinned key, with a private APT state. Each Docker cache targets one Debian release and
 package architecture. Standalone setup can install matching packages from
