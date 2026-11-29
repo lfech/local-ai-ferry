@@ -68,5 +68,6 @@ jobs:
           test -f config/config.ini
           "$wheel_env/bin/python" -c "from loaf import assets; assert (assets.DATA_DIR / 'docker/terminal-server/provisioner.py').is_file()"
           "$wheel_env/bin/loaf" download --dry-run
+          "$wheel_env/bin/loaf" setup terminal-server-key
           "$wheel_env/bin/loaf" run offline --cpu --dry-run
           "$wheel_env/bin/loaf" integration tether

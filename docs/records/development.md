@@ -7,6 +7,13 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-11-29 23:16 CET — Create the terminal key in the GitHub wheel smoke test
+
+The Verify workflow runs `loaf setup terminal-server-key` before previewing
+offline CPU serving from the installed wheel. This exercises the packaged
+defaults, which enable Open Terminal.
+[GitHub Verify workflow](../../.github/workflows/verify.yml)
+
 ## 2026-11-29 22:53 CET — Keep virtualenv rollback staging on the project filesystem
 
 Virtualenv rebuilds try disk-backed temporary storage and then the system

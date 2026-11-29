@@ -7,6 +7,13 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-11-29 23:16:51 +0100 — Verify the wheel smoke test with Open Terminal enabled
+
+Reproduced the missing terminal-key error by replaying the original Verify
+wheel step on Python 3.10. The updated step passed on Python 3.10, 3.11, and
+3.13 from clean source archives using cached build wheels. Each run created
+the key with mode `0600` and included Open Terminal in the offline CPU plan.
+
 ## 2026-11-29 22:53:01 +0100 — Verify cross-filesystem virtualenv rollback
 
 - The previously failing rollback test passed with `TMPDIR` unset while
