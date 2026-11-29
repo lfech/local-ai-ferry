@@ -158,12 +158,14 @@ class ConfigTests(unittest.TestCase):
         start = cli.Step(("terminal",), ("up", "--no-build", "--pull", "never", "terminal-server"))
         stop = cli.Step(("terminal",), ("stop", "terminal-server"))
         build = cli.Step(("terminal",), ("build", "terminal-server"))
-        overlays = [str(cli.assets.DATA_DIR / name) for name in
-                    ("compose.terminal-runtime.yml", "compose.terminal-apt-source.yml", "compose.terminal-apt-repository.yml")]
+        overlay = str(cli.assets.DATA_DIR / "compose.terminal-apt-source.yml")
+        repository_overlay = str(cli.assets.DATA_DIR / "compose.terminal-apt-repository.yml")
         command = compose.command(start)
-        self.assertTrue(all(overlay in command for overlay in overlays))
+        self.assertIn(overlay, command)
+        self.assertIn(repository_overlay, command)
         for step in (stop, build):
-            self.assertFalse(set(overlays) & set(compose.command(step)))
+            self.assertNotIn(overlay, compose.command(step))
+            self.assertNotIn(repository_overlay, compose.command(step))
             self.assertFalse([name for name in compose.variables(step) if "APT" in name])
         with self.assertRaisesRegex(FileNotFoundError, "APT source file is missing"):
             compose.variables(start)
@@ -181,12 +183,13 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(before["LOAF_TERMINAL_APT_SOURCE_FILE"], str(source))
         self.assertEqual(before["LOAF_TERMINAL_APT_SOURCE_FORMAT"], "sources")
         self.assertEqual(before["LOAF_TERMINAL_APT_REPOSITORY_DIR"], str(repository))
-        # Each setting brings its own file: the launcher writes the repository's source beside the configured one.
-        self.assertEqual(compose.repository_source(repository), "deb [trusted=yes] file:/run/loaf-apt/repository ./\n")
-        compose.stage_terminal_runtime()
-        written = self.project / cli.TERMINAL_RUNTIME_DIR / cli.REPOSITORY_SOURCE
-        self.assertEqual(written.read_text(), compose.repository_source(repository))
-        self.assertEqual(before["LOAF_TERMINAL_APT_REPOSITORY_SOURCE_HASH"], sha256(written.read_bytes()).hexdigest())
+        self.assertEqual(before["LOAF_TERMINAL_APT_REPOSITORY_SOURCE"],
+                         "deb [trusted=yes] file:/run/loaf-apt/repository ./\n")
+        generated = Path(before["LOAF_TERMINAL_APT_REPOSITORY_FILE"])
+        self.assertFalse(generated.exists())
+        self.assertEqual(generated.parent, self.project / "install-cache")
+        compose.prepare_step(start)
+        self.assertEqual(generated.read_text(), before["LOAF_TERMINAL_APT_REPOSITORY_SOURCE"])
         # A changed source changes the terminal server's label, so the next start recreates it.
         source.write_text("Types: deb\nURIs: http://other.test/debian\nSuites: trixie\nComponents: main\n")
         self.assertNotEqual(before["LOAF_TERMINAL_APT_SOURCE_HASH"],
@@ -194,14 +197,15 @@ class ConfigTests(unittest.TestCase):
         # A source that names the repository itself keeps APT from seeing it twice.
         source.write_text("Types: deb\nURIs: file:/run/loaf-apt/repository\nSuites: ./\nTrusted: yes\n")
         self.assertTrue(compose.repository_source(repository).startswith("#"))
+        self.assertNotEqual(compose.prepare_step(start)["LOAF_TERMINAL_APT_REPOSITORY_HASH"],
+                            before["LOAF_TERMINAL_APT_REPOSITORY_HASH"])
+        self.assertEqual(generated.read_text(), "# apt_source_file names this repository.\n")
         # The repository applies on its own, and the flag can keep the image's APT sources.
         self.path.write_text("[terminal_server]\nenabled = true\napt_repository_dir = mirror\n"
                              "apt_keep_default_sources = true\n")
         alone = cli.Compose(self.project, settings=config.load(self.config_dir))
-        command = alone.command(start)
-        self.assertIn(overlays[0], command)
-        self.assertNotIn(overlays[1], command)
-        self.assertIn(overlays[2], command)
+        self.assertNotIn(overlay, alone.command(start))
+        self.assertIn(repository_overlay, alone.command(start))
         self.assertEqual(alone.variables(start)["LOAF_TERMINAL_APT_REPOSITORY_DIR"], str(repository))
         self.assertNotIn("LOAF_TERMINAL_APT_SOURCE_FILE", alone.variables(start))
         self.assertEqual(alone.variables(start)["LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES"], "true")
@@ -212,10 +216,9 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(network=network):
                 self.path.write_text(f"[terminal_server]\nenabled = true\nnetwork = {network}\n")
                 plain = cli.Compose(self.project, settings=config.load(self.config_dir))
-                self.assertIn(overlays[0], plain.command(start))
-                self.assertFalse(set(overlays[1:]) & set(plain.command(start)))
-                plain.stage_terminal_runtime()
-                self.assertFalse(written.exists())
+                self.assertNotIn(overlay, plain.command(start))
+                self.assertNotIn(repository_overlay, plain.command(start))
+                self.assertNotIn("LOAF_TERMINAL_APT_REPOSITORY_FILE", plain.variables(start))
 
     def test_repository_sources_cover_flat_and_suite_repositories(self):
         compose = cli.Compose(self.project, settings=config.Settings())
@@ -462,12 +465,13 @@ class ConfigTests(unittest.TestCase):
     def test_verification_environment_overrides_ini_opt_ins(self):
         self.path.write_text(
             "[launcher]\nnamespace = v2\n[tests]\nrun_docker_tests = true\nrun_gpu_tests = true\n"
-            "allow_legacy_terminal_bridge = true\n",
+            "allow_legacy_terminal_bridge = true\nuse_memory_tmp = true\n",
             encoding="utf-8",
         )
         (self.project / "python-package/tests").mkdir(parents=True)
         env = {key: value for key, value in os.environ.items() if key not in (
             "RUN_DOCKER_TESTS", "RUN_GPU_TESTS", "RUN_CATALOG_TESTS", "ALLOW_LEGACY_TERMINAL_BRIDGE",
+            "USE_MEMORY_TMP",
         )}
         env["RUN_GPU_TESTS"] = "0"
         with (
@@ -481,6 +485,7 @@ class ConfigTests(unittest.TestCase):
             ["1", "0", "0"],
         )
         self.assertEqual(child_env["ALLOW_LEGACY_TERMINAL_BRIDGE"], "1")
+        self.assertEqual(child_env["USE_MEMORY_TMP"], "1")
 
     def test_verification_cpu_overrides_gpu_settings(self):
         (self.project / "python-package/tests").mkdir(parents=True)

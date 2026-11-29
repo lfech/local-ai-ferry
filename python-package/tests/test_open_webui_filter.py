@@ -7,7 +7,7 @@ import unittest
 from tests import ROOT
 
 
-Filter = run_path(str(ROOT / "docs/examples/ollama_tool_history.py"))["Filter"]
+Filter = run_path(str(ROOT / "docs/examples/functions/ollama_tool_history.py"))["Filter"]
 OLLAMA = {"owned_by": "ollama"}
 USER = {"role": "user", "content": "Check the status."}
 CALL = {

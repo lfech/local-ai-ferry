@@ -1,0 +1,104 @@
+Third-party licenses and commercial use
+=======================================
+
+The BSD 3-Clause license above covers Local AI Ferry's own work. Please
+also take into consideration the third-party licenses below. Each component
+carries its own terms. Internal use here means running software within
+your organization. Redistribution includes giving or selling copies,
+including copies inside an installer, image, or backup.
+
+1. Review for commercial applications
+=====================================
+
+Check the conditions below for the activity you plan. Several components in
+this group permit internal use and impose additional terms on distribution.
+
+1.1 Included in the standalone executable
+-----------------------------------------
+
+SOURCE CONDITIONS — Berkeley DB (Sleepycat), linked into CPython's _dbm
+  Commercial use: Internal use is permitted.
+  Commercial redistribution: Keep the notices and tell recipients how
+  to get complete source for Berkeley DB and accompanying software that
+  uses it. The source must be freely redistributable under reasonable
+  terms and included or available within the license's cost limit. Check
+  these obligations for the standalone executable and any package that
+  embeds it. If you need different terms, see Oracle's licensing options.
+  https://www.oracle.com/database/technologies/related/berkeleydb-downloads.html
+
+SOURCE CONDITIONS — MPL 2.0 and LGPL 3.0 components
+  The MPL notices cover Python Build Standalone build files, pip's certifi
+  certificate bundle and code from validate-pyproject in setuptools.
+  The setuptools wheel also carries autocommand under LGPL 3.0.
+  Commercial use: Permitted under their terms.
+  Commercial redistribution: Preserve the notices and comply with
+  applicable source requirements for the covered code and any changes.
+  If you convey a combined work using an LGPL library, check the license
+  conditions for letting recipients use a modified version of the library.
+  The LGPL 3.0 incorporates the GPL 3.0 terms included with the notices.
+  https://www.mozilla.org/en-US/MPL/2.0/
+  https://www.gnu.org/licenses/lgpl-3.0.html
+
+1.2 Acquired separately or included in a deployment or backup
+-------------------------------------------------------------
+
+BRANDING CONDITIONS — Open WebUI
+  Commercial use and redistribution: Permitted under its license. Keep
+  the Open WebUI branding visible unless a license exception applies or
+  you have permission that covers the change. Use or distribution above
+  the license's 50-person limit in a rolling 30-day period requires such
+  permission to change the branding.
+  https://docs.openwebui.com/license/
+
+SEPARATE PERMISSION REQUIRED — Open WebUI Tether
+  Commercial use: Production use requires an Enterprise License covering
+  Tether and the applicable seats. The free personal-use exception applies
+  to non-commercial use on your own behalf.
+  Commercial redistribution: The published terms prohibit selling or
+  distributing Tether itself. Obtain separate rights to include it.
+  https://github.com/open-webui/tether/blob/main/LICENSE
+
+CHECK THE ITEMS YOU SHIP — Container images, host installers, NVIDIA
+drivers and CUDA components, MCP tools, models, and optional integrations
+  Commercial use and redistribution: Follow the terms for the exact
+  artifacts you run or transfer, including their dependencies. Verify
+  the full contents of any image, installer or backup you redistribute.
+  The project notices below include upstream links for common choices.
+
+2. Permissive for commercial use
+================================
+
+The licenses in this group allow commercial use and redistribution under
+their standard terms. Keep required copyright notices, license texts and
+attributions. Follow any applicable requirements for modified versions.
+
+2.1 Included in the standalone executable
+-----------------------------------------
+
+  - Local AI Ferry's own code — BSD 3-Clause, reproduced above.
+  - CPython — Python Software Foundation license and historical terms.
+  - pip and setuptools project code — MIT.
+  - Open WebUI function examples by Fu-Jie — MIT.
+  - Other reviewed runtime notices are listed under group 2 below.
+
+The permissive terms for CPython, pip and setuptools cover their own code.
+See group 1 for separately licensed dependencies carried with them.
+
+2.2 Acquired separately
+-----------------------
+
+  - Ollama and Open Terminal project code — MIT.
+  - Docker Compose, Docker Buildx and NVIDIA Container Toolkit — Apache 2.0.
+  - Continue IDE integration — Apache 2.0.
+  - Default IBM Granite 4.0 H 350M GGUF model — Apache 2.0.
+  https://huggingface.co/ibm-granite/granite-4.0-h-350m-GGUF
+
+For complete deployment artifacts, use the component checks in group 1.
+
+AI assistance and human oversight
+---------------------------------
+
+AI assisted in preparing this guide. The original license terms govern.
+This guide is for information only. Have a qualified person review the
+license terms for your exact versions and planned use or distribution.
+Have a person verify AI-generated results before relying on them.

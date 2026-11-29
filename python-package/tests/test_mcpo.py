@@ -1,13 +1,14 @@
-"""Verify the MCPO definition, Compose integration and disconnected npm tools."""
+"""Verify the MCPO definition, Compose integration and disconnected tools."""
 
 import importlib.util
-from contextlib import closing
-from io import BytesIO
+from contextlib import closing, redirect_stdout
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
@@ -24,13 +25,52 @@ def example():
 
 
 class McpoDefinitionTests(unittest.TestCase):
-    def test_definition_only_accepts_pinned_npm_stdio(self):
+    def test_definition_only_accepts_pinned_package_stdio(self):
         self.assertEqual(mcpo.parse(mcpo.json_bytes(example())), example())
         for spec in ("foo", "foo@latest", "foo@^1.0.0", "git+https://example/foo", "./foo@1.0.0"):
             with self.subTest(spec=spec), self.assertRaisesRegex(ValueError, "package@X.Y.Z"):
                 mcpo.parse(mcpo.json_bytes({"mcpServers": {"sample": {"command": "npx", "args": ["-y", spec]}}}))
         with self.assertRaisesRegex(ValueError, "duplicate"):
             mcpo.parse(b'{"mcpServers":{},"mcpServers":{}}')
+        for args in (["--from", "mcp-server-time==2026.11.11", "mcp-server-time"],
+                     ["--from", "mcp-server-time==2026.11.11", "python", "-m", "mcp_server_time"]):
+            definition = {"mcpServers": {"sample": {"command": "uvx", "args": args}}}
+            self.assertEqual(mcpo.parse(mcpo.json_bytes(definition)), definition)
+        for args in (["--from", "mcp-server-time", "mcp-server-time"],
+                     ["--from", "mcp-server-time==2025.8.4", "../other"],
+                     ["--from", "mcp-server-time==2025.8.4", "python", "-c", "print(1)"]):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                mcpo.parse(mcpo.json_bytes({"mcpServers": {"sample": {"command": "uvx", "args": args}}}))
+
+        for name in (None, "", " ", "First line\nSecond line"):
+            definition = {"mcpServers": {"sample": {
+                "command": "npx", "args": ["-y", "package@1.0.0"], "displayName": name,
+            }}}
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "displayName"):
+                mcpo.parse(mcpo.json_bytes(definition))
+
+    def test_cli_prepares_only_selected_downloads_and_serving_checks_only(self):
+        with TemporaryDirectory() as folder:
+            project = Path(folder)
+            (project / "config").mkdir()
+            (project / "config/config.ini").write_text("[mcpo]\nenabled = true\n", encoding="utf-8")
+            (project / "config/mcpo.json").write_bytes(mcpo.json_bytes(example()))
+            for arguments, prepares, modes in (
+                (["download", "mcpo"], True, ()),
+                (["download", "models"], None, ("ollama-online",)),
+                (["download"], True, ("ollama-online",)),
+                (["run", "online"], False, ("mcpo", "open-webui-online")),
+                (["run", "offline"], False, ("mcpo", "open-webui")),
+            ):
+                with (self.subTest(arguments=arguments), patch.object(mcpo, "prepare") as prepare,
+                      patch.object(cli, "execute_plan") as execute, redirect_stdout(StringIO())):
+                    self.assertEqual(cli.main(["--project-dir", folder, *arguments]), 0)
+                    if prepares is None:
+                        prepare.assert_not_called()
+                    else:
+                        self.assertIs(prepare.call_args.kwargs["online"], prepares)
+                    started = [step.arguments[-1] for step in execute.call_args.args[1] if step.arguments[0] == "up"]
+                    self.assertEqual(started, list(modes))
 
     def test_plans_start_mcpo_before_webui_and_stop_disabled_service(self):
         for profile in cli.SERVING:
@@ -50,7 +90,18 @@ class McpoDefinitionTests(unittest.TestCase):
                 mcpo.prepare(ROOT, "loaf", example(), config.NPM_REGISTRY, online=False)
             run.assert_not_called()
 
-    def test_preserves_unmanaged_connections_and_saved_access_grants(self):
+    def test_download_reports_an_mcpo_image_without_python_support(self):
+        with (patch.object(mcpo.subprocess, "check_output", side_effect=["1.45", "sha256:fixture", ""]),
+              patch.object(mcpo.subprocess, "run", return_value=subprocess.CompletedProcess([], 3)) as run):
+            with self.assertRaisesRegex(config.ConfigError, "lacks Python tool support.*loaf build"):
+                mcpo.prepare(ROOT, "loaf", example(), config.NPM_REGISTRY, online=True)
+        run.assert_called_once()
+        command = run.call_args.args[0]
+        self.assertEqual(command[command.index("--network") + 1], "none")
+        self.assertEqual(command[command.index("--entrypoint") + 1], "python3")
+        self.assertNotIn("--mount", command)
+
+    def test_configured_display_name_updates_without_losing_saved_settings(self):
         module = DATA / "docker/open-webui/mcpo_connections.py"
         spec = importlib.util.spec_from_file_location("loaf_mcpo_connections_test", module)
         connections = importlib.util.module_from_spec(spec)
@@ -59,15 +110,20 @@ class McpoDefinitionTests(unittest.TestCase):
             path = Path(folder) / "webui.db"
             with closing(sqlite3.connect(path)) as db:
                 db.execute("CREATE TABLE config (key TEXT, value JSON)")
-                managed = {"info": {"id": "loaf-mcpo-design"}, "key": "old", "config": {"enable": False}}
+                managed = {"info": {"id": "loaf-mcpo-design", "name": "Existing design name"}, "key": "old",
+                           "config": {"enable": False, "access_grants": [{"principal_id": "engineers"}]}}
                 other = {"info": {"id": "other"}, "url": "http://other"}
                 db.execute("INSERT INTO config VALUES (?, ?)",
                            (connections.CONFIG_KEY, json.dumps([managed, other])))
                 db.commit()
-                desired = [{**managed, "key": "new", "config": {"enable": True}}]
+                desired = [{"info": {"id": "loaf-mcpo-design"}, "key": "new", "config": {"enable": True}}]
                 self.assertTrue(connections.sync_database(desired, path))
                 actual = json.loads(db.execute("SELECT value FROM config").fetchone()[0])
                 self.assertEqual(actual, [{**managed, "key": "new"}, other])
+                desired[0]["info"]["name"] = "Design Review"
+                self.assertTrue(connections.sync_database(desired, path))
+                actual = json.loads(db.execute("SELECT value FROM config").fetchone()[0])
+                self.assertEqual(actual, [{**managed, "key": "new", "info": desired[0]["info"]}, other])
                 connections.sync_database([], path)
                 self.assertEqual(json.loads(db.execute("SELECT value FROM config").fetchone()[0]), [other])
 
@@ -135,7 +191,7 @@ class McpoWorkflowTests(unittest.TestCase):
 
             webui_volume = f"{namespace}-open-webui"
             self.addCleanup(remove, "image", "rm", image, helper, backend, webui_image)
-            self.addCleanup(remove, "volume", "rm", volume, webui_volume)
+            self.addCleanup(remove, "volume", "rm", volume, webui_volume, f"{namespace}-ollama")
             self.addCleanup(remove, "network", "rm", *(f"{namespace}_{key}" for key in (
                 "mcpo-control", "inference", "web", "terminal-control",
             )))
@@ -147,11 +203,12 @@ class McpoWorkflowTests(unittest.TestCase):
             config_dir = project / "config"
             config_dir.mkdir()
             definition = example()
-            definition["mcpServers"]["planning"] = {
-                "command": "npx", "args": ["-y", "@modelcontextprotocol/server-sequential-thinking@2.2.0"],
+            definition["mcpServers"]["clock-module"] = {
+                "command": "uvx", "args": ["--from", "mcp-server-time==2026.11.11", "python", "-m", "mcp_server_time"],
             }
             selected = config_dir / "alternate.json"
             selected.write_bytes(mcpo.json_bytes(definition))
+            (config_dir / "config.ini").write_text("[mcpo]\nenabled = true\nconfig_file = alternate.json\n")
 
             start = cli.Step(("mcpo",), ("up", "-d", "--wait", "--wait-timeout", "45", "--no-build", "mcpo"))
             start_webui = cli.Step(("offline",), ("up", "-d", "--wait", "--wait-timeout", "100",
@@ -178,6 +235,50 @@ key = Path('/srv/mcpo/key').read_text().strip()
 headers = {'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'}
 with urlopen(Request(base + '/openapi.json', headers=headers), timeout=3) as response:
     assert '/create_entities' in json.load(response)['paths']
+for alias in ('clock', 'clock-module'):
+    url = f'http://127.0.0.1:8000/{alias}/get_current_time'
+    with urlopen(Request(url, headers=headers, data=b'{"timezone":"UTC"}'), timeout=3) as response:
+        assert 'UTC' in response.read().decode()
+url = 'http://127.0.0.1:8000/clock/convert_time'
+conversion = b'{"source_timezone":"UTC","time":"08:00","target_timezone":"Asia/Kolkata"}'
+with urlopen(Request(url, headers=headers, data=conversion), timeout=3) as response:
+    assert '13:30' in response.read().decode()
+tasks = 'http://127.0.0.1:8000/review-tasks'
+with urlopen(Request(tasks + '/openapi.json', headers=headers), timeout=3) as response:
+    paths = json.load(response)['paths']
+    assert '/list_todos' in paths and '/delete_todo' not in paths
+if sys.argv[1] == 'fresh':
+    task = b'{"description":"Review timing report","priority":"high","category":"testing"}'
+    with urlopen(Request(tasks + '/add_todo', headers=headers, data=task), timeout=3) as response:
+        assert 'Review timing report' in response.read().decode()
+with urlopen(Request(tasks + '/list_todos', headers=headers, data=b'{}'), timeout=3) as response:
+    assert 'Review timing report' in response.read().decode()
+plan = b'{"thought":"Compare timing reports from two builds.","thoughtNumber":1,"totalThoughts":1,"nextThoughtNeeded":false}'
+with urlopen(Request('http://127.0.0.1:8000/troubleshooting-plan/sequentialthinking', headers=headers, data=plan),
+             timeout=3) as response:
+    assert 'thoughtNumber' in response.read().decode()
+bench = 'http://127.0.0.1:8000/bench-results'
+with urlopen(Request(bench + '/openapi.json', headers=headers), timeout=3) as response:
+    paths = json.load(response)['paths']
+    assert '/execute_read_query' in paths
+    assert {'/drop_table', '/execute_write_query', '/execute_schema_query', '/import_schema'}.isdisjoint(paths)
+if sys.argv[1] == 'fresh':
+    with urlopen(Request(bench + '/create_database', headers=headers, data=b'{"path":"timing.db"}'),
+                 timeout=3) as response:
+        assert 'timing.db' in response.read().decode()
+    table = {"database_name": "timing.db", "name": "runs", "columns": [{"name": "elapsed_ms", "type": "INTEGER"}]}
+    with urlopen(Request(bench + '/create_table', headers=headers, data=json.dumps(table).encode()),
+                 timeout=3) as response:
+        assert 'runs' in response.read().decode()
+    measurement = b'{"database_name":"timing.db","table":"runs","data":[{"elapsed_ms":42}]}'
+    with urlopen(Request(bench + '/bulk_insert', headers=headers, data=measurement), timeout=3) as response:
+        assert response.status == 200
+with urlopen(Request(bench + '/list_databases', headers=headers, data=b'{}'), timeout=3) as response:
+    assert 'timing.db' in response.read().decode()
+query = b'{"database_name":"timing.db","query":"SELECT elapsed_ms FROM runs"}'
+with urlopen(Request(bench + '/execute_read_query', headers=headers, data=query), timeout=3) as response:
+    rows = response.read().decode()
+    assert 'elapsed_ms' in rows and '42' in rows, rows
 with urlopen(Request(base + '/read_graph', headers=headers, data=b'{}'), timeout=3) as response:
     assert ('board-rev-a' in response.read().decode()) == (sys.argv[1] == 'restored')
 with urlopen(Request(base + '/create_entities', headers=headers, data=json.dumps({
@@ -193,7 +294,13 @@ import json, sqlite3
 from urllib.request import Request, urlopen
 with sqlite3.connect('file:/app/backend/data/webui.db?mode=ro', uri=True) as db:
     row = db.execute("SELECT value FROM config WHERE key = 'tool_server.connections'").fetchone()
-    tool, = [tool for tool in json.loads(row[0]) if tool['info']['id'] == 'loaf-mcpo-design-traceability']
+    tools = {tool['info']['id']: tool for tool in json.loads(row[0])}
+assert tools['loaf-mcpo-review-tasks']['info']['name'] == 'Review Tasks'
+assert tools['loaf-mcpo-clock']['info']['name'] == 'Time Zones'
+assert tools['loaf-mcpo-clock-module']['info']['name'] == 'clock module'
+assert tools['loaf-mcpo-troubleshooting-plan']['info']['name'] == 'Troubleshooting Plan'
+assert tools['loaf-mcpo-bench-results']['info']['name'] == 'Bench Results (SQLite)'
+tool = tools['loaf-mcpo-design-traceability']
 assert tool['config']['access_grants'] == []
 with urlopen(Request(tool['url'] + '/' + tool['path'], headers={'Authorization': 'Bearer ' + tool['key']}),
              timeout=5) as response:
@@ -203,12 +310,12 @@ with urlopen(Request(tool['url'] + '/' + tool['path'], headers={'Authorization':
 
             with self.assertRaisesRegex(config.ConfigError, "no prepared tools"):
                 mcpo.prepare(project, namespace, definition, config.NPM_REGISTRY, online=False)
-            compose.mcpo_generation = mcpo.prepare(project, namespace, definition, config.NPM_REGISTRY, online=True)
+            command([sys.executable, "-m", "loaf", "--project-dir", folder, "--namespace",
+                     config.namespace_name(namespace), "download", "mcpo"])
             unreachable_registry = "http://127.0.0.1:1/"
-            self.assertEqual(mcpo.prepare(project, namespace, definition, unreachable_registry, online=False),
-                             compose.mcpo_generation)
+            compose.mcpo_generation = mcpo.prepare(project, namespace, definition, unreachable_registry, online=False)
             changed = json.loads(mcpo.json_bytes(definition))
-            changed["mcpServers"]["planning"]["disabledTools"] = ["other"]
+            changed["mcpServers"]["troubleshooting-plan"]["disabledTools"] = ["other"]
             with self.assertRaisesRegex(config.ConfigError, "no prepared tools"):
                 mcpo.prepare(project, namespace, changed, unreachable_registry, online=False)
             start_and_verify()

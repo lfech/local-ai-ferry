@@ -92,7 +92,7 @@ serving.
 [Terminal server setup](docs/terminal-server.md#enable-and-connect) ·
 [CPU serving](docs/launcher.md#serve-on-cpu) · [Model selection](docs/launcher.md#select-models) ·
 [Local configuration](docs/configuration.md#project-configuration) ·
-[WebUI settings](docs/configuration.md#webui-settings) · [What a backup holds](docs/transfer.md) ·
+[WebUI settings](docs/open-webui.md#webui-settings) · [What a backup holds](docs/transfer.md) ·
 [backup options](docs/cli-help.md#backup)
 
 ### If a command fails
@@ -107,7 +107,7 @@ Use `./loaf -v run offline` to include the exact Compose commands in the output.
 | Python, toolkit, or build error | Check the host prerequisites and Buildx. [Debian host setup](docs/debian.md) |
 | Model download or export fails | Check network access and the selected model INI. [Model troubleshooting](docs/troubleshooting.md#downloads-and-selection-files) |
 | Offline services fail to start | Run `./loaf status`. Check [GPU access](docs/troubleshooting.md#gpu-access) and [import logs](docs/troubleshooting.md#imports-and-startup). |
-| WebUI is unreachable | Use the printed address and check the configured port. [Browser connection](docs/troubleshooting.md#browser-connection) |
+| WebUI is unreachable | Use the printed address and check the configured port. [Browser connection](docs/open-webui.md#browser-connection) |
 
 Use the [disconnected installation guide](docs/installation.md#disconnected-debian-installation)
 when starting from a prepared archive.
@@ -144,7 +144,7 @@ examples need an explicit `num_ctx`.
 
 [Model selection](docs/launcher.md#select-models) ·
 [Example lists for 6, 8 and 16 GB of VRAM](docs/models.md) ·
-[WebUI settings](docs/configuration.md#webui-settings)
+[WebUI settings](docs/open-webui.md#webui-settings)
 
 ## Data, stopping and transfer
 
@@ -161,27 +161,28 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | Guide | What you will find |
 | --- | --- |
 | [Installation](docs/installation.md) | Source checkout, standalone executable, Debian package and disconnected installation |
-| [Debian](docs/debian.md) | Host preparation: NVIDIA driver, Docker, Docker access, WSL2 and SSH browser access |
+| [Debian](docs/debian.md) | Host preparation: NVIDIA driver, Docker, Docker access and WSL2 |
 | [Serving and model selection](docs/launcher.md) | Model selection, serving modes, containers, namespaces and failure handling |
 | [Models](docs/models.md) | 16 GB VRAM/8 GB VRAM specifiers, sizes and resource guidance |
-| [Configuration](docs/configuration.md) | Settings layers, image recipes, WebUI, networking and storage |
+| [Configuration](docs/configuration.md) | Settings layers, Ollama images, deployment networking and storage |
+| [Open WebUI](docs/open-webui.md) | Sign-in, model settings, functions, browser access and desktop and editor integrations |
 | [Backup and transfer](docs/transfer.md) | Full Debian deployment recovery and model-only archives |
 | [Upgrade](docs/upgrade.md) | New releases of each installation channel and of the terminal server, and the old deployment names |
 | [Terminal server setup](docs/terminal-server.md) | Optional per-user Open Terminal workspaces, credentials and acceptance checks |
-| [Host integrations](docs/integrations.md) | systemd, Continue, Tether and reverse proxy configurations |
-| [MCPO tool server](docs/mcpo.md) | Prepare and transfer pinned npm tools for Open WebUI |
-| [Local network access](docs/local-network.md) | Publish or remove LAN access on native Debian and Debian in WSL 2 |
-| [Troubleshooting](docs/troubleshooting.md) | Context errors, GPU access, imports and connection checks |
+| [Host integrations](docs/integrations.md) | Run loaf as a systemd service |
+| [MCPO tool server](docs/mcpo.md) | Prepare and transfer pinned npm and Python tools for Open WebUI |
+| [Troubleshooting](docs/troubleshooting.md) | GPU access, imports and deployment failures |
 | [CLI reference](docs/cli-help.md) | Every command and its options, the one place that explains them |
 | [Architecture](docs/specification/architecture.md) | Launcher, CPU and GPU serving, Compose networks, Open Terminal and transfer design |
 | [Verification guide](docs/specification/testing.md) | Unit, Docker and GPU checks, compact images and release handoff |
 | [Verification record](docs/records/testing.md) | Dated test results |
 | [Releases](docs/releases.md) | Version tags, GitHub and Gitea drafts, and release assets |
+| [Commercial use](docs/commercial-use.md) | Internal production use and checks before redistributing to customers |
 | [Development workflow](docs/specification/development.md) | Development and independent verification process |
 | [Development record](docs/records/development.md) | Dated implementation milestones |
 | [Release Record](docs/records/releases.md) | Release records with explanations |
 | [Verification Record](docs/records/verification.md) | Verification records with descriptions |
-| [Problems](docs/issues/problems.md) | Active issues |
+| [Problems](docs/issues/issues.md) | Active issues |
 | [Resolutions](docs/issues/resolutions.md) | Decisions for active issues |
 | [To-do](docs/specification/todo.md) | Features planned for the current development cycle |
 
@@ -209,7 +210,7 @@ The Local AI Ferry source is distributed under the BSD 3-Clause license.
 Third-party components carry their own license terms.
 
 [Project license](LICENSE.txt) · [Third-party notices](THIRD_PARTY_NOTICES.txt) ·
-[Standalone license](docs/releases.md#standalone-license)
+[Standalone license](docs/releases.md#standalone-license) · [Commercial use](docs/commercial-use.md)
 
 ## Badges refresh
 

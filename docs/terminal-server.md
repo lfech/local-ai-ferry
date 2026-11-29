@@ -197,7 +197,7 @@ dir=$(mktemp -d "$HOME/hello-check.XXXXXX") && cd "$dir" && printf '%s\n' '#incl
 [Open WebUI terminal pane](https://docs.openwebui.com/features/open-terminal/terminal-pane) ·
 [Open WebUI model settings](https://docs.openwebui.com/features/workspace/models/) ·
 [Open Terminal execute timeout](https://docs.openwebui.com/features/open-terminal/advanced/configuration) ·
-[Conversation roles must alternate](troubleshooting.md#conversation-roles-must-alternate) ·
+[Conversation roles must alternate](open-webui.md#conversation-roles-must-alternate) ·
 [Open WebUI working directory picker](https://docs.openwebui.com/features/open-terminal/file-browser/#working-directory) ·
 [Open WebUI file browser root](https://docs.openwebui.com/features/open-terminal/terminals/orchestration/file-browser-home-boundary/)
 
@@ -299,9 +299,9 @@ deb [trusted=yes] file:/run/loaf-apt/repository ./
 ```
 
 To try this, run `loaf setup create-file-repository` while connected after
-building the terminal image. Then ask the
-model to install one of the tools that it prints. The repository directory is
-not part of any backup type.
+building the terminal image. Apply the printed settings, then ask the model
+to install one of the tools listed. Copy the repository separately for
+offline use. [Setup part](cli-help.md#setup)
 
 APT refuses an unsigned repository unless the source marks it trusted, as
 above. A flat repository built with `dpkg-scanpackages` has no signature.
@@ -445,11 +445,19 @@ contents. New chat containers use the current settings
 with the loaded Open Terminal image. Run `loaf run offline` or `loaf run online`
 if the deployment is stopped. [Restart options](cli-help.md#restart)
 
+The provisioner and runner come from the terminal image. Rebuild or load
+an updated image to apply changes to the provisioner and to new workspaces.
+Existing compatible workspaces keep the image they started from.
+[Upgrade older terminal workspaces](upgrade.md#upgrade-an-existing-terminal-deployment)
+
 Loaf mounts the configured file read-only at
 `/etc/apt/sources.list.d/apt_source_file.sources` or
 `/etc/apt/sources.list.d/apt_source_file.list`. Keep mirror credentials out
 of this file because terminal users can read it. Loaf adds the local
-repository's generated source in `apt_repository_dir.list` when configured.
+repository's generated source in `apt_repository_dir.list` as a read-only
+mount from `install-cache/`. If `loaf clean --full` removed the cache,
+restart serving to regenerate the source after making the repository
+available again.
 
 An existing chat keeps its container, `/home/chat` folder and installed
 packages when only the source file's contents change. The container binds

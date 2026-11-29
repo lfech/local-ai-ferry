@@ -49,6 +49,7 @@ class CompletionScriptTests(unittest.TestCase):
     def test_commands_subcommands_and_types(self):
         for words, expected in (
             (("",), list(cli.COMMAND_HELP)),
+            (("link",), []),
             (("doc",), ["docs", "docker"]),
             (("docker", ""), ["ps", "rm"]),
             (("docker", "rm", ""), ["all", "containers", "images", "volumes", "networks"]),
@@ -57,7 +58,14 @@ class CompletionScriptTests(unittest.TestCase):
             (("completion", ""), ["install", "remove", "print"]),
             (("docs", "rea"), ["readme"]),
             (("package", ""), ["binary", "debian"]),
+            (("download", ""), ["models", "mcpo"]),
+            (("download", "mcpo", ""), ["models"]),
+            (("setup", ""), ["all", *cli.SETUP_PARTS, "tests"]),
+            (("install", ""), ["all", *cli.SETUP_PARTS, "tests"]),
+            (("setup", "link"), []),
+            (("install", "link"), []),
             (("setup", "t"), ["toolkit", "terminal-server-key", "tests"]),
+            (("setup", "test-"), []),
             (("backup", "models", "vo"), ["volumes"]),
         ):
             with self.subTest(words=words):
@@ -70,8 +78,7 @@ class CompletionScriptTests(unittest.TestCase):
                           "--verbose"])
         self.assertIn("--no-remove-containers", self.complete("stop", "-"))
         self.assertNotIn("-n", self.complete("stop", "-"))
-        # A command without positional words offers its options right away; run and stop offer profiles.
-        self.assertIn("--wait-timeout", self.complete("download", ""))
+        self.assertIn("--wait-timeout", self.complete("download", "--"))
         self.assertEqual(self.complete("run", ""), ["offline", "online"])
         self.assertEqual(self.complete("stop", "on"), ["online"])
         self.assertEqual(self.complete("restart", ""), ["offline", "online"])
@@ -85,6 +92,17 @@ class CompletionScriptTests(unittest.TestCase):
         self.assertEqual(self.complete("integration", "nginx", "--c"), ["--config-dir"])
         self.assertIn("-a", self.complete("run", "offline", "-"))
         self.assertNotIn("--project-dir", self.complete("completion", "install", "--"))
+        self.assertEqual(self.complete("setup", "--link"), [])
+        self.assertEqual(self.complete("install", "--link"), [])
+        self.assertEqual(self.complete("download", "mcpo", "--m"), [])
+        self.assertEqual(self.complete("download", "mcpo", "models", "--m"), ["--models-file"])
+        self.assertEqual(self.complete("download", "mcpo", "-a"), [])
+        self.assertEqual(self.complete("backup", "--verify", "--a"), ["--archive"])
+        self.assertEqual(self.complete("backup", "--verify", "mo"), [])
+        for command in cli.INSTALL_MODES:
+            with self.subTest(command=command):
+                self.assertEqual(self.complete(command, "tests", "--"),
+                                 ["--dry-run", "--help", "--project-dir", "--verbose"])
 
     def test_completion_respects_consumed_positionals(self):
         for words, option in ((("run", "offline", ""), "--cpu"), (("docs", "readme", ""), "--help")):

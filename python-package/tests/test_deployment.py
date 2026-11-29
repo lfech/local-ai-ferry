@@ -231,7 +231,7 @@ class GuideTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(["docs"]), 0)
         listing = output.getvalue()
-        for name in ("readme", "installation", "configuration", "transfer", "architecture", "loaf.1"):
+        for name in ("readme", "installation", "configuration", "open-webui", "transfer", "architecture", "loaf.1"):
             self.assertRegex(listing, rf"(?m)^  {name} ")
         self.assertNotIn("record", listing)
         with redirect_stderr(io.StringIO()) as errors:
@@ -268,7 +268,12 @@ class GuideTests(unittest.TestCase):
                 docs.export(project)
                 stamp = project / "docs" / docs.STAMP
                 self.assertEqual(stamp.read_text().strip(), assets.release_version())
-                self.assertTrue((project / "docs/examples").is_dir())
+                functions = project / "docs/examples/functions"
+                for name in ("ollama_tool_history.py", "markdown_normalizer.py", "metadata_id_debug.py",
+                             "LICENSE.fu-jie.txt"):
+                    self.assertTrue((functions / name).is_file(), name)
+                self.assertIn("(examples/functions/ollama_tool_history.py)",
+                              (project / "docs/open-webui.md").read_text(encoding="utf-8"))
                 self.assertTrue((project / "docs/loaf.1").is_file())
                 self.assertFalse(list(project.glob("docs/*-record.md")))
                 # Guides of another release and directories without a stamp stay unless force replaces them.

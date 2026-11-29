@@ -247,28 +247,19 @@ class TerminalServerSettingsTests(unittest.TestCase):
             self.assertIn("compose.terminal-apt-repository.yml", output)
             self.assertNotIn("compose.terminal-apt-source.yml", output)
 
-    def test_runtime_scripts_stay_at_one_project_path_across_releases(self):
+    def test_start_uses_the_terminal_image_without_staging_runtime_scripts(self):
         with TemporaryDirectory() as folder:
             project = Path(folder)
             source = project / "mirror.list"
-            source.write_text("deb http://mirror.invalid/debian trixie main\n")
+            source.write_text("deb https://mirror.invalid/debian trixie main\n")
             compose = cli.Compose(project, files=[DATA / "compose.yml"], settings=config.Settings(
                 terminal_server_enabled=True, terminal_server_apt_source_file=source))
             step = cli.Step(("terminal",), ("up", "-d", "terminal-server"))
-            runtime = project / cli.TERMINAL_RUNTIME_DIR
-            self.assertEqual(compose.variables(step)["LOAF_TERMINAL_RUNTIME_DIR"], str(runtime))
-            digest = compose.variables(step)["LOAF_TERMINAL_PROVISIONER_HASH"]
-            compose.stage_terminal_runtime()
-            self.assertEqual(digest, hashlib.sha256((runtime / "provisioner.py").read_bytes()).hexdigest())
-            for name in cli.TERMINAL_RUNTIME_FILES:
-                self.assertEqual((runtime / name).read_bytes(), (DATA / "docker/terminal-server" / name).read_bytes())
-            # Another release replaces changed files at the same path, so chat containers keep their mounts.
-            (runtime / "runner.py").write_text("# an earlier release\n")
-            inode = (runtime / "provisioner.py").stat().st_ino
-            compose.stage_terminal_runtime()
-            self.assertEqual((runtime / "runner.py").read_bytes(), (DATA / "docker/terminal-server/runner.py").read_bytes())
-            self.assertEqual((runtime / "provisioner.py").stat().st_ino, inode)
-            self.assertEqual(sorted(path.name for path in runtime.iterdir()), sorted(cli.TERMINAL_RUNTIME_FILES))
+            variables = compose.variables(step)
+            with patch.object(compose, "variables", return_value=variables), patch("loaf.cli.subprocess.run") as run:
+                compose.execute(step)
+            self.assertIn(str(DATA / "compose.terminal-apt-source.yml"), run.call_args.args[0])
+            self.assertEqual(list(project.iterdir()), [source])
 
     def test_verbose_apt_build_keeps_source_text_out_of_preview_and_execution(self):
         with TemporaryDirectory() as folder:
@@ -631,49 +622,21 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
                 str(etc / "sources.list.d/debian.sources"),
             ])
 
-    def test_runtime_revision_follows_the_mounts_and_not_the_file_contents(self):
+    def test_workspace_binds_the_source_and_masks_inherited_files(self):
         module = self.module
         source = "/etc/apt/sources.list.d/apt_source_file.list"
 
-        def control(directory, *, source_file=True, repository=False):
-            targets = {module.RUNTIME_RUNNER: "runner.py", module.NO_APT_SOURCE: "no-apt-source.list"}
-            if source_file:
-                targets[source] = "mirror.list"
-            if repository:
-                targets[module.REPOSITORY_SOURCE] = "apt_repository_dir.list"
-            return {"Mounts": [{"Destination": target, "Source": f"{directory}/{name}", "Type": "bind", "RW": False}
-                               for target, name in targets.items()]}
-
-        # The files are not read: a new loaf release changes them at the same stable paths.
-        runtime = "/project/.loaf-terminal-runtime"
-        mounts, revision = module.workspace_runtime_mounts(control(runtime), "list")
-        self.assertEqual(module.workspace_runtime_mounts(control(runtime), "list"), (mounts, revision))
-        self.assertNotEqual(module.workspace_runtime_mounts(control("/elsewhere"), "list")[1], revision)
-        self.assertEqual([mount["Target"] for mount in mounts[:2]], [source, module.RUNTIME_RUNNER])
-        self.assertEqual(mounts[1], {"Type": "bind", "Source": f"{runtime}/runner.py",
-                                     "Target": module.RUNTIME_RUNNER, "ReadOnly": True})
-        # Each source setting brings its own file. The default-source policy applies to either one.
-        both, both_revision = module.workspace_runtime_mounts(control(runtime, repository=True), "list")
-        self.assertEqual([mount["Target"] for mount in both[:3]], [source, module.REPOSITORY_SOURCE, module.RUNTIME_RUNNER])
-        self.assertNotEqual(both_revision, revision)
-        alone, _ = module.workspace_runtime_mounts(control(runtime, source_file=False, repository=True), None)
-        # Failing for now. Update when apt_keep_defeault_sources is implemented.
-        #self.assertEqual([mount["Target"] for mount in alone], [module.REPOSITORY_SOURCE, module.RUNTIME_RUNNER])
+        control = {"Mounts": [{"Destination": source, "Source": "/project/mirror.list", "Type": "bind", "RW": False}]}
         inherited = "/etc/apt/sources.list.d/debian.sources"
         with patch.object(module, "inherited_apt_sources", return_value=[inherited]):
-            bare = control(runtime, source_file=False)
-            self.assertEqual(module.workspace_runtime_mounts(bare, None, hide_inherited=False), ((), None))
-            hidden, hidden_revision = module.workspace_runtime_mounts(bare, None)
-            self.assertIsNotNone(hidden_revision)
-            self.assertEqual(hidden[-1], {"Type": "bind", "Source": f"{runtime}/no-apt-source.list",
-                                          "Target": inherited, "ReadOnly": True})
-            custom = control(runtime, repository=True)
-            kept, kept_revision = module.workspace_runtime_mounts(custom, "list", hide_inherited=False)
-            hidden, hidden_revision = module.workspace_runtime_mounts(custom, "list")
-            self.assertEqual(kept, hidden[:-1])
-            self.assertNotEqual(kept_revision, hidden_revision)
+            configured = {"Type": "bind", "Source": "/project/mirror.list", "Target": source, "ReadOnly": True}
+            mask = {"Type": "bind", "Source": "/dev/null", "Target": inherited, "ReadOnly": True}
+            self.assertEqual(module.workspace_apt_mounts(control, "list"), [configured, mask])
+            self.assertEqual(module.workspace_apt_mounts(control, "list", hide_inherited=False), [configured])
+            self.assertEqual(module.workspace_apt_mounts(control, None), [mask])
+            self.assertEqual(module.workspace_apt_mounts(control, None, hide_inherited=False), [])
         with self.assertRaisesRegex(ValueError, "read-only runtime bind mount at " + source):
-            module.workspace_runtime_mounts(control(runtime, source_file=False), "list")
+            module.workspace_apt_mounts({"Mounts": []}, "list")
 
     async def test_open_resumes_a_stopped_container_or_recreates_it_after_a_change(self):
         module = self.module
@@ -700,8 +663,16 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(("POST", "/containers/stopped/start", None), docker.calls)
         self.assertFalse([call for call in docker.calls if call[1] == "/containers/create"])
 
-        # A container from another configuration is replaced, after creating the account's folder.
         stopped["Config"]["Labels"][module.REVISION] = "earlier"
+        stopped["Config"]["Entrypoint"] = ["/usr/local/bin/python", "/run/loaf-terminal/runner.py"]
+        docker.calls.clear()
+        with self.assertRaises(web.HTTPServiceUnavailable) as unavailable:
+            await manager.open(key, owner_key, "chat-1")
+        self.assertIn("previous terminal runtime", unavailable.exception.text)
+        self.assertEqual(docker.calls, [("GET", f"/containers/{name}/json", None)])
+
+        # A current-format container from another configuration is replaced.
+        stopped["Config"].pop("Entrypoint")
         docker.calls.clear()
         docker.responses.update({
             ("GET", f"/networks/{name}"): [None, None, network], ("POST", "/containers/create"): [
@@ -730,11 +701,14 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
         for session, running, revision in (("chat-running", True, manager.revision),
                                            ("chat-extra", True, manager.revision),
                                            ("temporary:chat", False, manager.revision),
-                                           ("chat-changed", False, "earlier"), ("", False, manager.revision)):
+                                           ("chat-changed", False, "earlier"), ("chat-legacy", True, "earlier"),
+                                           ("", False, manager.revision)):
             key = module.workspace_key(owner_key, session)
             labels = policy.container_labels(key, owner_key, session, revision)
             containers[key] = {"Id": session or "draft", "State": {"Running": running}, "Config": {"Labels": labels},
                                "Names": ["/" + policy.asset_name(key)], "Labels": labels}
+        legacy = containers[module.workspace_key(owner_key, "chat-legacy")]
+        legacy["Config"]["Entrypoint"] = ["/usr/local/bin/python", "/run/loaf-terminal/runner.py"]
         foreign = {**containers[module.workspace_key(owner_key, "chat-running")], "Id": "foreign",
                    "Names": ["/someone-else"]}
 
@@ -750,9 +724,12 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
         manager.recover = AsyncMock(return_value="recovered")
         manager.park = AsyncMock()
         manager.remove = AsyncMock()
-        await manager.initialize()
+        with self.assertLogs(module.LOG, level="WARNING") as messages:
+            await manager.initialize()
+        self.assertIn("Preserved older terminal workspace", messages.output[0])
         self.assertEqual(manager.active, {module.workspace_key(owner_key, "chat-running"): "recovered"})
-        self.assertEqual(sorted(call.args[1] for call in manager.park.await_args_list), ["chat-extra", "draft"])
+        self.assertEqual(sorted(call.args[1] for call in manager.park.await_args_list),
+                         ["chat-extra", "chat-legacy", "draft"])
         self.assertEqual(sorted(call.args[0] for call in manager.remove.await_args_list),
                          ["chat-changed", "temporary:chat"])
 
@@ -854,6 +831,19 @@ class TerminalServerDockerTests(unittest.TestCase):
     image = os.environ.get("LOAF_TEST_TERMINAL_IMAGE", "loaf/open-terminal:latest")
 
     @staticmethod
+    def run_control_client(project, script, *args, timeout=180):
+        return command(["docker", "exec", "-i", f"{project}-terminal-server-1", "/usr/bin/python3", "-", *args],
+                       input=script, timeout=timeout)
+
+    @staticmethod
+    def fixture_compose(project, namespace, settings):
+        services = {"terminal-server": {"healthcheck": {"retries": 5}}}
+        poll_fixture_health(services)
+        override = project / "terminal-test-health.json"
+        override.write_text(json.dumps({"services": services}))
+        return cli.Compose(project, files=(DATA / "compose.yml", override), namespace=namespace, settings=settings)
+
+    @staticmethod
     def remove_terminal_assets(project):
         """Remove the chat containers, networks and user volume that the provisioner keeps for later use."""
         label = f"label={transfer.WORKSPACE_PROJECT_LABEL}={project}"
@@ -868,7 +858,6 @@ class TerminalServerDockerTests(unittest.TestCase):
         if not shutil.which("dpkg-deb"):
             self.skipTest("dpkg-deb is required to create the local APT fixture.")
         project_name = f"loaf-test-apt-{uuid4().hex}"
-        control = f"{project_name}_terminal-control"
         image = transfer.image_names(project_name, include_terminal=True)[-1]
         webui = f"{project_name}-open-webui"
         command(["docker", "image", "tag", self.image, image])
@@ -884,11 +873,10 @@ class TerminalServerDockerTests(unittest.TestCase):
             source = project / "offline.sources"
             source.write_text("Types: deb\nURIs: file:/run/loaf-apt/repository\nSuites: ./\nTrusted: yes\n")
             self.create_apt_repository(project, repository)
-            compose = cli.Compose(project, files=[DATA / "compose.yml"], namespace=project_name,
-                                  settings=config.Settings(terminal_server_enabled=True,
-                                                           terminal_server_secret_file=key,
-                                                           terminal_server_apt_source_file=source,
-                                                           terminal_server_apt_repository_dir=repository))
+            settings = config.Settings(terminal_server_enabled=True, terminal_server_secret_file=key,
+                                       terminal_server_apt_source_file=source,
+                                       terminal_server_apt_repository_dir=repository)
+            compose = self.fixture_compose(project, project_name, settings)
 
             def invoke(*arguments):
                 return compose_command(compose, cli.Step(("terminal",), arguments))
@@ -900,9 +888,7 @@ class TerminalServerDockerTests(unittest.TestCase):
                          f"    db.executescript({statement!r})\n")
 
             def check(script):
-                command(["docker", "run", "--rm", "-i", "--pull", "never", "--network", control,
-                         "--mount", f"type=bind,source={key},target=/test.key,readonly",
-                         "--entrypoint", "/usr/bin/python3", image, "-"], input="""\
+                self.run_control_client(project_name, """\
 import json
 from pathlib import Path
 from urllib.error import HTTPError
@@ -911,7 +897,7 @@ from urllib.request import Request, urlopen
 def request(path, body=None, *, chat='first', user='alice', status=200):
     req = Request('http://terminal-server:8000' + path,
                   data=json.dumps(body).encode() if body is not None else None,
-                  headers={'Authorization': 'Bearer ' + Path('/test.key').read_text(),
+                  headers={'Authorization': 'Bearer ' + Path('/run/secrets/terminal-server-key').read_text().strip(),
                            'X-User-Id': user, 'X-Session-Id': chat, 'Content-Type': 'application/json'})
     try:
         with urlopen(req, timeout=120) as response:
@@ -996,24 +982,19 @@ run('printf temporary > /home/chat/note.txt', chat='temporary:first')
                          f"SHA256: {hashlib.sha256(payload).hexdigest()}\n\n")
         (repository / "Packages.xz").write_bytes(lzma.compress("".join(index).encode()))
 
-    @staticmethod
-    def open_workspace(project, image, key, session=""):
-        command([
-            "docker", "run", "--rm", "--pull", "never", "--network", f"{project}_terminal-control", "-i",
-            "--mount", f"type=bind,source={key},target=/test.key,readonly",
-            "--entrypoint", "/usr/bin/python3", image, "-", session,
-        ], input="""\
+    def open_workspace(self, project, session=""):
+        self.run_control_client(project, """\
 from pathlib import Path
 import sys
 from urllib.request import Request, urlopen
 
-key = Path("/test.key").read_text()
+key = Path("/run/secrets/terminal-server-key").read_text().strip()
 request = Request("http://terminal-server:8000/files/cwd", headers={
     "Authorization": "Bearer " + key, "X-User-Id": "runtime-mirror-test", "X-Session-Id": sys.argv[1],
 })
 with urlopen(request, timeout=45) as response:
     assert response.status == 200
-""")
+""", session)
         runner, = command(["docker", "ps", "-q", "--filter",
                            f"label={transfer.WORKSPACE_PROJECT_LABEL}={project}"]).split()
         return runner
@@ -1042,8 +1023,8 @@ with urlopen(request, timeout=45) as response:
                         settings = config.Settings(terminal_server_enabled=True, terminal_server_secret_file=key,
                                                    terminal_server_apt_source_file=source,
                                                    terminal_server_apt_keep_default_sources=keep_defaults)
-                        compose_command(cli.Compose(project, namespace=namespace, settings=settings), start)
-                        runner = self.open_workspace(namespace, image, key, f"temporary:{keep_defaults}")
+                        compose_command(self.fixture_compose(project, namespace, settings), start)
+                        runner = self.open_workspace(namespace, f"temporary:{keep_defaults}")
                         details, = json.loads(command(["docker", "inspect", runner]))
                         networks = details["NetworkSettings"]["Networks"]
                         self.assertIn(bridge, networks)
@@ -1077,7 +1058,7 @@ with urlopen(request, timeout=45) as response:
             settings = {"terminal_server_enabled": True, "terminal_server_secret_file": key,
                         "terminal_server_network": "host"}
             bridge = f"{namespace}-terminal-host"
-            compose = cli.Compose(project, namespace=namespace, settings=config.Settings(**settings))
+            compose = self.fixture_compose(project, namespace, config.Settings(**settings))
             start = cli.Step(("terminal",), ("up", "-d", "--no-build", "--pull", "never", "--wait",
                                              "--wait-timeout", "60", "terminal-server"))
             try:
@@ -1092,8 +1073,8 @@ with urlopen(request, timeout=45) as response:
                         source = project / "host.list"
                         source.write_text(f"deb [trusted=yes] http://host.docker.internal:{mirror.server_port} ./\n")
                         configured = config.Settings(**settings, terminal_server_apt_source_file=source)
-                        compose_command(cli.Compose(project, namespace=namespace, settings=configured), start)
-                        runner = self.open_workspace(namespace, image, key, "temporary:host")
+                        compose_command(self.fixture_compose(project, namespace, configured), start)
+                        runner = self.open_workspace(namespace, "temporary:host")
                         compose_info, = json.loads(command(["docker", "inspect", runner]))
                         networks = compose_info["NetworkSettings"]["Networks"]
                         self.assertIn(bridge, networks)
@@ -1145,7 +1126,7 @@ with urlopen(request, timeout=45) as response:
                 )
 
             def check_chat(session, source, repository):
-                runner = self.open_workspace(namespace, image, key, f"temporary:{session}")
+                runner = self.open_workspace(namespace, f"temporary:{session}")
                 details, = json.loads(command(["docker", "inspect", runner]))
                 mounts = {mount["Destination"]: mount for mount in details["Mounts"]}
                 apt_sources = "/etc/apt/sources.list.d"
@@ -1194,17 +1175,20 @@ with urlopen(request, timeout=45) as response:
             key.chmod(0o600)
             source = project / "offline mirror.sources"
             source.write_text("Types: deb\nURIs: http://first.invalid/debian\nSuites: trixie\nComponents: main\n")
-            compose = cli.Compose(project, files=[DATA / "compose.yml"], namespace=project_name,
-                                  settings=config.Settings(terminal_server_enabled=True,
-                                                           terminal_server_secret_file=key,
-                                                           terminal_server_apt_source_file=source))
+            repository = project / "mirror"
+            repository.mkdir()
+            (repository / "Packages").touch()
+            settings = config.Settings(terminal_server_enabled=True, terminal_server_secret_file=key,
+                                       terminal_server_apt_source_file=source,
+                                       terminal_server_apt_repository_dir=repository)
+            compose = self.fixture_compose(project, project_name, settings)
             apt_target = "/etc/apt/sources.list.d/apt_source_file.sources"
 
             def invoke(*arguments):
                 return compose_command(compose, cli.Step(("terminal",), arguments))
 
             def check_workspace():
-                runner = self.open_workspace(project_name, image, key)
+                runner = self.open_workspace(project_name)
                 details, = json.loads(command(["docker", "inspect", runner]))
                 mounts = {mount["Destination"]: mount for mount in details["Mounts"]}
                 self.assertEqual(mounts[apt_target]["Source"], str(source))
@@ -1223,25 +1207,29 @@ with urlopen(request, timeout=45) as response:
                 start = ("up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "60", "terminal-server")
                 invoke(*start)
                 first = check_workspace()
+                command(["docker", "exec", first, "touch", "/home/chat/keep.txt"])
                 source.write_text(source.read_text().replace("first.invalid", "live-edit.invalid"))
                 self.assertEqual(command(["docker", "exec", first, "/bin/cat", apt_target]), source.read_text())
                 replacement = source.with_name("replace.sources")
-                replacement.write_text(source.read_text().replace("live-edit.invalid", "second.invalid"))
+                replacement.write_text("Types: deb\nURIs: file:/run/loaf-apt/repository\nSuites: ./\nTrusted: yes\n")
                 replacement.replace(source)
                 # The chat keeps its container, files and packages; its next start binds the replaced file.
                 invoke(*start)
                 self.assertEqual(check_workspace(), first)
+                generated = "/etc/apt/sources.list.d/apt_repository_dir.list"
+                self.assertEqual(command(["docker", "exec", first, "cat", generated]),
+                                 "# apt_source_file names this repository.\n")
+                command(["docker", "exec", first, "test", "-f", "/home/chat/keep.txt"])
                 control = f"{project_name}-terminal-server-1"
-                later_assets = project / "updated-assets"
-                shutil.copytree(DATA, later_assets, ignore=shutil.ignore_patterns("__pycache__"))
-                script = later_assets / "docker/terminal-server/provisioner.py"
-                with patch.object(cli.assets, "DATA_DIR", later_assets):
-                    invoke(*start)
-                    before = command(["docker", "inspect", "--format", "{{.Id}}", control])
-                    script.write_bytes(script.read_bytes() + b"\n# Provisioner update fixture\n")
-                    invoke(*start)
+                before = command(["docker", "inspect", "--format", "{{.Id}}", control])
+                command(["docker", "build", "--tag", image, "-"], input=f"""\
+FROM {self.image}
+RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisioner.py
+""")
+                invoke(*start)
                 self.assertNotEqual(command(["docker", "inspect", "--format", "{{.Id}}", control]), before)
                 self.assertEqual(check_workspace(), first)
+                self.assertFalse((project / ".loaf-terminal-runtime").exists())
             finally:
                 invoke("down", "--volumes", "--timeout", "45")
 
@@ -1349,7 +1337,7 @@ with urlopen(request, timeout=45) as response:
         env.update(LOAF_TERMINAL_SECRET_FILE=str(key), LOAF_TERMINAL_COMMAND_SECONDS="15",
                    LOAF_TERMINAL_NETWORK="isolated")
         step = cli.Step(profiles, ("config", "--format", "json"))
-        return key, json.loads(compose_command(packaged, step, env=env))
+        return json.loads(compose_command(packaged, step, env=env))
 
     def check_profile(self, profile, webui, *, bridge_options):
         project = f"loaf-test-webui-{uuid4().hex}"
@@ -1360,7 +1348,7 @@ with urlopen(request, timeout=45) as response:
         with TemporaryDirectory() as temporary:
             folder = Path(temporary)
             profiles = (profile, "terminal")
-            key, original = self.render_with_key(folder, project, profiles)
+            original = self.render_with_key(folder, project, profiles)
 
             # Use the packaged services with disposable data and a closed network.
             # This test exercises the WebUI connection without starting inference.
@@ -1401,11 +1389,8 @@ with urlopen(request, timeout=45) as response:
                 return compose_command(compose, cli.Step(profiles, arguments))
 
             def check(phase, *args):
-                mount = ["--mount", f"type=bind,source={key},target=/test.key,readonly"] if phase == "seed" else []
-                output = command([
-                    "docker", "run", "--rm", "--pull", "never", "--network", control, *mount,
-                    "--entrypoint", "/usr/bin/python3", "-i", services["terminal-server"]["image"], "-", webui, phase, *args,
-                ], input=Path(__file__).with_name("terminal_server_checks.py").read_text(encoding="utf-8"), timeout=270)
+                script = Path(__file__).with_name("terminal_server_checks.py").read_text(encoding="utf-8")
+                output = self.run_control_client(project, script, webui, phase, *args, timeout=270)
                 retained = json.loads(output) if phase == "seed" else None
                 expected = [retained] if retained else []
                 deadline = monotonic() + 15

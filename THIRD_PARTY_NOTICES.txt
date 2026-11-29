@@ -8,8 +8,12 @@ the BSD 3-Clause terms for this project.
   https://github.com/ollama/ollama/blob/main/LICENSE
 - Open WebUI — Open WebUI License (includes branding terms)
   https://github.com/open-webui/open-webui/blob/main/LICENSE
+- Open WebUI example functions by Fu-Jie — MIT
+  https://github.com/Fu-Jie/openwebui-extensions/blob/3c16fbf5effdbdd444b0bb4abd3907fab3c205c2/LICENSE
 - Open Terminal 0.17.20 — MIT
   https://github.com/open-webui/open-terminal/blob/v0.17.20/LICENSE
+- uv 0.13.10 — Apache-2.0 or MIT
+  https://github.com/astral-sh/uv#license
 - NVIDIA Container Toolkit and libnvidia-container — Apache-2.0
   https://github.com/NVIDIA/nvidia-container-toolkit/blob/main/LICENSE
   https://github.com/NVIDIA/libnvidia-container/blob/main/LICENSE

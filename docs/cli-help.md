@@ -69,7 +69,7 @@ part to them. Parts run in the order of the list below.
 | `config` | Creates the project's settings: a `config.ini` with every key commented out and a copy of the model list in effect. [Settings files](configuration.md#project-configuration) | Yes |
 | `docs` | Outside a source checkout: writes the guides of the release to `docs/`. A source checkout carries its own guides. | Outside a checkout |
 | `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with a backup folder, it takes the backup's key, which the backup's Open WebUI data uses. [Terminal server key](terminal-server.md#enable-and-connect) | No |
-| `create-file-repository` | Creates a local APT file repository for testing `apt` in chat containers. It downloads a fixed set of command-line tools with the dependencies that the terminal image lacks into `apt-test-repository/`, writes `config/apt-test-repository.list` and prints the settings that use them. It needs the built terminal image and network access. [Install packages in a chat](terminal-server.md#install-packages-in-a-chat) | No |
+| `create-file-repository` | Creates a local APT file repository for testing `apt` in chat containers. It downloads a fixed set of command-line tools with the dependencies that the terminal image lacks into `install-cache/apt-test-repository/`, writes `config/apt-test-repository.list` and prints the settings that use them. It needs the built terminal image and network access. [Install packages in a chat](terminal-server.md#install-packages-in-a-chat) | No |
 
 A part keeps what already exists: settings files, guides, a key or a test
 repository. It says so and names `--force`, which replaces them for the
@@ -108,9 +108,10 @@ former options `--with-docker-deps`, `--terminal-server-key` and
 `link-docker-project` and `--link-docker-project` explain that loaf needs no
 `docker-project` link.
 
-`loaf setup tests` caches the pinned test packages as wheels and installs
-them into the virtualenv that runs `loaf`. It needs Python 3.11 or newer and
-a source checkout, and accepts only `--dry-run` and the global options.
+`loaf setup tests` caches the pinned test packages as wheels
+and installs them into the virtualenv that runs `loaf`. It needs Python
+3.11 or newer and a source checkout. Name this part on its own. Use
+`--project-dir` to select the checkout and `--dry-run` to preview the operation.
 
 [Inspect the containers](launcher.md#inspect-the-containers) ·
 [Debian restore](transfer.md#debian-restore) · [Test packages](installation.md#test-packages)
@@ -121,13 +122,14 @@ Alias for [`setup`](#setup) with the same options.
 
 ### package
 
-Build release files from the working source checkout into `dist/`. Name one
-or both targets; they run in the given order and stop at the first failure.
-Both run `scripts/build-release.sh` and need Linux on amd64. Uses `--dry-run`.
+Build release files from the working source checkout into `dist/`. Omit
+targets to build both, or name a target to build it alone. A combined build
+uses the same standalone executable in both artifacts. Builds need Linux
+on amd64. Use `--dry-run` to preview them.
 
 - `binary` builds or replaces the standalone executable `dist/loaf` and its `dist/LICENSE.txt`.
 - `debian` builds `dist/loaf_<version>_all.deb` with the standalone executable that system backups carry. It needs `dpkg-deb`.
-- `--full-licenses` reproduces the bundled license texts in the generated standalone `LICENSE.txt`. The default is an index of links. The option applies to the standalone executable produced by either target.
+- `--full-licenses` adds the bundled notice texts to the generated `LICENSE.txt`. Both formats include the project's license, a commercial-use and redistribution guide, source locations and a notice index. The option applies to the standalone executable produced by either target.
 
 [Local builds](releases.md#build-and-check-locally) · [Standalone license](releases.md#standalone-license)
 
@@ -213,13 +215,21 @@ Pull updated upstream base images and rebuild the same local images as
 
 ### download
 
-Stop the serving services, start the downloader and pull the selected models
-into the shared Ollama store. A model with a `name` gets that name, and its
-long `hf.co/…` name is removed. Prints the command that starts offline serving
-next. Uses `--models-file PATH`, `--config-dir PATH`, `--namespace NAME`,
-`--dry-run`, `--wait-timeout SECONDS`, and `-a` or `--attach`.
+Omit parts to download the selected models and prepare MCPO tools when
+`[mcpo] enabled = true`. Name `models`, `mcpo` or both.
 
-[Model selection](launcher.md#select-models)
+- `models` stops serving, starts the downloader and pulls into the shared
+  Ollama store. A model with a `name` gets that name and its long
+  `hf.co/…` name is removed. This part accepts `--models-file PATH`,
+  `--wait-timeout SECONDS` and `-a` or `--attach`.
+- `mcpo` requires MCPO to be enabled. It prepares missing tools for the
+  selected definition and image without switching serving profiles. When
+  both parts run, MCPO preparation runs first.
+
+Both parts accept `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
+The command prints how to start offline serving after the downloads.
+
+[Model selection](launcher.md#select-models) · [MCPO setup](mcpo.md)
 
 ### run
 
@@ -353,8 +363,8 @@ records the hash of every member and of the executable. At the end, backup
 prints the SHA-256 of the archive and the executable to record apart from the
 transfer media.
 
-Name the types `source`, `config`, `installers`, `images`, `models`, `webui`
-and `terminal`, or the aliases `project` and `volumes`, or omit them to save
+Name the types `source`, `config`, `installers`, `images`, `models`, `webui`,
+`terminal` and `mcpo`, or the aliases `project` and `volumes`, or omit them to save
 every available type. `source` is available in a source checkout; `terminal`
 adds `webui`. Without type names, `terminal` is included when the terminal
 server is enabled and `[terminal_server] include_in_backup` is true, the
@@ -381,11 +391,11 @@ and `-a` or `--attach`.
   image, the `terminal` type with its user volume and bearer key. Restoring
   such a backup disables the terminal server in the restored settings and
   removes loaf's saved terminal connection from the restored WebUI data.
+  Without the option, backup includes the matching local terminal image when
+  it exists.
 - `--no-mcpo` leaves out the MCPO image and the `mcpo` type. Restore
   disables the service in restored settings and removes its managed
   connections from restored WebUI data. [MCPO transfer](mcpo.md#transfer-the-tools)
-  Without the option, backup includes the matching local terminal image when
-  it exists.
 - `--export`, `--no-export` enable or disable refreshing the selected
   Modelfiles from the cached models before saving `models`. The default comes
   from `[transfer] export_models`.
@@ -451,32 +461,36 @@ Uses `--config-dir PATH` and `--namespace NAME`.
 Print Continue YAML for the selected models. Uses `--config-dir PATH` and
 `--models-file PATH`.
 
-[Continue setup](integrations.md#continue-for-vs-code)
+[Continue setup](open-webui.md#continue-for-vs-code)
 
 #### integration tether
 
 Print Open WebUI Tether installation instructions. Takes the global options.
 
-[Tether setup](integrations.md#open-webui-tether)
+[Tether setup](open-webui.md#open-webui-tether)
 
 #### integration nginx
 
 Print an nginx HTTPS reverse proxy configuration for the selected Open WebUI
 address. Uses `--config-dir PATH`.
 
-[Reverse proxy setup](integrations.md#reverse-proxy-for-open-webui)
+[Reverse proxy setup](open-webui.md#reverse-proxy-for-open-webui)
 
 #### integration apache2
 
 Print an Apache HTTPS reverse proxy configuration for the selected Open WebUI
 address. Uses `--config-dir PATH`.
 
-[Reverse proxy setup](integrations.md#reverse-proxy-for-open-webui)
+[Reverse proxy setup](open-webui.md#reverse-proxy-for-open-webui)
 
 ### test
 
 Run the checkout's unittest suite. Uses `--config-dir PATH` to select the
-test settings. Use `-v` for individual case names.
+test settings. Each group starts with a heading and reports its result.
+Local checks run before integration and end-to-end workflows. Use `-v`
+to see each case name and result on one line. Terminals show green for
+passes, yellow for skips and expected failures, and red for failures.
+Set `NO_COLOR` for plain output.
 
 - `--badges` records the run and refreshes badges for the groups that ran.
 - `--cpu` enables Docker checks and runs the model workflows with CPU inference.

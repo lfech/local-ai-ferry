@@ -2,8 +2,12 @@
 
 from copy import deepcopy
 import json
+from math import ceil
+import os
 from pathlib import Path
 from secrets import token_urlsafe
+import shutil
+import sys
 import tempfile
 from textwrap import dedent
 import unittest
@@ -11,7 +15,6 @@ import urllib.request
 from uuid import uuid4
 
 from loaf import cli, transfer
-from tests import ARTIFACTS
 from tests.docker_support import (
     CPU_TESTS, DEFAULT_IMAGES, GPU_TESTS, command, compose_command, compose_config, poll_fixture_health,
 )
@@ -21,6 +24,9 @@ from tests.webui_chat import WebUIChat
 CACHED_MODEL = "hf.co/ibm-granite/granite-4.0-h-350m-GGUF:Q4_K_M"
 DISPLAY_NAME = "Granite-4.0-H-350M:latest"
 SELECTION = (cli.Model(CACHED_MODEL), cli.Model(CACHED_MODEL, DISPLAY_NAME))
+MIB = 1024 ** 2
+# The 223 MB model can be staged beside its archive during backup and restore.
+MODEL_WORKFLOW_SPACE = 1024 * MIB
 OLLAMA_REQUEST = dedent("""\
     import sys
     from urllib.request import Request, urlopen
@@ -33,12 +39,30 @@ OLLAMA_REQUEST = dedent("""\
 """)
 
 
+def model_scratch_directory() -> Path:
+    memory = os.environ.get("USE_MEMORY_TMP") == "1"
+    directory = Path("/tmp" if memory else "/var/tmp")
+    usage = shutil.disk_usage(directory)
+    if usage.free < MODEL_WORKFLOW_SPACE:
+        # Show the warning even when unittest buffers a successful run's output.
+        stream = sys.__stderr__
+        print(f"Warning: model workflow tests may need about 1 GiB in {directory}. "
+              f"Free space is {usage.free / MIB:.0f} MiB.", file=stream)
+        if memory:
+            # A remount sets total capacity, so account for existing files.
+            size_mib = ceil((usage.used + MODEL_WORKFLOW_SPACE) * 1.2 / MIB)
+            print("To extend /tmp when it is mounted as tmpfs, run as root:\n"
+                  f"  mount -o remount,size={size_mib}M /tmp", file=stream)
+    return directory
+
+
 @unittest.skipUnless(CPU_TESTS or GPU_TESTS, "Enable the CPU or GPU Docker model workflow.")
 class ModelWorkflowTests(unittest.TestCase):
     cpu = CPU_TESTS
 
     @classmethod
     def setUpClass(cls):
+        cls.scratch_directory = model_scratch_directory()
         cls.template = compose_config(cpu=cls.cpu)
         poll_fixture_health(cls.template["services"])
         for service in cls.template["services"].values():
@@ -69,9 +93,7 @@ class ModelWorkflowTests(unittest.TestCase):
         for kind in ("networks", "volumes"):
             for key, resource in config[kind].items():
                 resource["name"] = f"{project}-{key}"
-        # The transfer test stages another copy of the store beside the archive.
-        ARTIFACTS.mkdir(exist_ok=True)
-        folder = tempfile.TemporaryDirectory(prefix="loaf-model-", dir=ARTIFACTS)
+        folder = tempfile.TemporaryDirectory(prefix="loaf-model-", dir=cls.scratch_directory)
         add_cleanup(folder.cleanup)
         root = Path(folder.name)
         compose_file = root / "compose.json"

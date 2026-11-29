@@ -807,7 +807,7 @@ class SetupTests(unittest.TestCase):
 
 
 class TestRepositoryTests(unittest.TestCase):
-    def create_file_repository_holds_the_packages_and_replaces_only_its_own_directory(self):
+    def test_create_file_repository_holds_the_packages_and_replaces_only_its_own_directory(self):
         calls = []
 
         def docker(command, **kwargs):
@@ -844,15 +844,15 @@ class TestRepositoryTests(unittest.TestCase):
             self.assertIn(f"Test APT repository in {repository}: 2 Debian packages, 14 B.\n", output.getvalue())
             self.assertIn("  dnsutils\n  vim\n  fzf\n  python3-venv\n  python3-setuptools\n  python3-pip\n",
                           output.getvalue())
-            self.assertIn("apt_repository_dir = apt-test-repository", output.getvalue())
+            self.assertIn("apt_repository_dir = install-cache/apt-test-repository", output.getvalue())
             self.assertIn("apt-get install dnsutils vim fzf python3-venv python3-setuptools python3-pip",
                           output.getvalue())
-            self.assertFalse(list(project.glob(".loaf-repository-*")))
+            self.assertFalse(list((project / setup.INSTALL_CACHE).glob(".loaf-repository-*")))
 
             with patch.object(setup.subprocess, "run", side_effect=docker), self.assertRaisesRegex(
                 setup.SetupError, "terminal image loaf/missing:latest is missing",
             ):
-                setup.create_test_repository(project, "loaf/missing:latest")
+                setup.create_test_repository(project, "loaf/missing:latest", force=True)
             (repository / setup.TEST_REPOSITORY_LIST).unlink()
             calls.clear()
             with patch.object(setup.subprocess, "run", side_effect=docker), self.assertRaisesRegex(

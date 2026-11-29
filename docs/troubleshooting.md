@@ -6,66 +6,8 @@ Run commands from the project directory unless a step says otherwise. The
 Docker examples use the container names of the default namespace `loaf`;
 `loaf docker ps` lists those of yours.
 
-[Inspect the containers](launcher.md#inspect-the-containers)
-
-## Context limits
-
-If `hello :)` gives a message such as `7008 tokens exceeds 4096`, the whole
-request is larger than the active context. System instructions, tools, history
-and attachments count too.
-
-Set the model/chat's `num_ctx` to `16384` in WebUI, or clear a small override
-when using a model with no larger preset. Check [context precedence](configuration.md#webui-settings).
-The Qwen3 examples need an explicit 16384 setting to override their 40960 preset.
-
-Inspect the loaded model after making a request:
-
-```bash
-docker exec loaf-ollama-offline-1 ollama ps
-```
-
-The `CONTEXT` column shows the active context. A larger value uses more memory.
-
-## Reasoning without a final answer
-
-Thinking consumes output tokens too. A small maximum can stop a reasoning model
-before its final answer. Start with 4096 output tokens and the recommended
-sampling values in [WebUI settings](configuration.md#webui-settings). A test at
-zero temperature with only 1024 output tokens hit that limit; subsequent tests
-with temperature 0.7 and a larger allowance completed.
-
-## Conversation roles must alternate
-
-Ollama renders chats using the selected model's template. Some older GGUF
-templates, including the cached Ministral 3 3B Reasoning template, require an
-assistant reply before the next user turn. A reply can end on a tool result
-when Open WebUI stops it to answer a queued follow-up. The strict template
-then rejects a new user message before inference. The same failure has been
-reported with larger models.
-
-Use the optional Ollama Tool History Compatibility filter for an affected
-model. It adds an empty assistant turn to the request when a user follows
-tool results from an unfinished turn. It preserves the tool calls and results
-and applies the change only to the outgoing request.
-
-1. As an Open WebUI admin, open **Admin Panel → Functions** and create a
-   function. Enter the ID **ollama_tool_history** and the name **Ollama Tool
-   History Compatibility**. Paste the contents of the Python file and save.
-   Turn on the function and leave its **Global** switch off.
-2. In **Workspace → Models**, edit the affected Ollama model and select
-   the function under **Filters**. Leave **Start enabled in new chats** off for
-   manual use, or turn it on for this model.
-3. Reload the chat after saving the model settings. In the chat input's **+**
-   menu, turn on **Ollama Tool History Compatibility** before sending or
-   retrying the follow-up. Use the same switch to turn it off.
-
-The filter uses the Open WebUI v0.13.4 request hook. You can copy the Python
-file to a disconnected host and set it up there.
-
-[Open WebUI message queue](https://docs.openwebui.com/features/chat-conversations/chat-features/message-queue/) ·
-[Mistral Vibe issue](https://github.com/mistralai/mistral-vibe/issues/1006) ·
-[Filter source](examples/ollama_tool_history.py) ·
-[Manage Open WebUI filters](https://docs.openwebui.com/features/extensibility/plugin/functions/filter/)
+[Inspect the containers](launcher.md#inspect-the-containers) ·
+[Open WebUI troubleshooting](open-webui.md#troubleshooting)
 
 ## GPU access
 
@@ -136,16 +78,6 @@ after removing an entry from the selection.
 
 [Model selection](launcher.md#select-models)
 
-## Browser connection
-
-Open the address printed by `loaf run offline` or `loaf run online`. The default is
-`http://localhost:3000`. In WebUI, check that the Ollama URL is
-`http://ollama-offline:11434`. Offline WebUI uses the internal inference
-network for Ollama and the `web` bridge for host port publishing. Online WebUI
-uses the `connected` bridge.
-A remote Debian UI can use the [SSH forward](debian.md#verify-and-open-webui).
-Saved WebUI connection settings can override environment defaults.
-
 ## Terminal connection
 
 Run `loaf status` with the terminal server enabled. Check its image under
@@ -154,6 +86,14 @@ runtime health in the container list. In Open WebUI, verify the direct connectio
 `http://terminal-server:8000` and check the user's access grant. Open WebUI
 starts with this connection only if it had none stored; a WebUI that first
 ran without the terminal server needs it added in its admin settings.
+
+If the terminal server becomes unhealthy after a launcher upgrade, check
+`docker logs loaf-terminal-server-1` for the default deployment. A message
+such as `Start the terminal server with loaf to use network = local` can
+come from an older image that expects host-staged scripts. Rebuild with
+`loaf build` while connected or load a current terminal image from a backup.
+[Terminal upgrade](upgrade.md#upgrade-an-existing-terminal-deployment)
+
 If the
 terminal works in the Files tab but the model answers with instructions,
 check the model's Terminal capability, function calling mode and selected

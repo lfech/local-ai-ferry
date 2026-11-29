@@ -211,6 +211,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b'Ran 2 tests', result.stderr)
         self.assertIn(b'OK (skipped=1)', result.stderr)
+        self.assertIn(b'Other checkout tests\n  OK (1 passed, 1 skipped)', result.stderr)
         self.assertNotIn(b'test_example', result.stderr)
         self.assertEqual(result.stdout, b'')
         self.assertNotIn(b'fixture stderr', result.stderr)
@@ -224,26 +225,35 @@ class PackageTests(unittest.TestCase):
                 with self.subTest(flag=flag):
                     result = self.invoke(folder, 'test', flag)
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn(b'test_example', result.stderr)
+                    self.assertEqual(result.stderr.count(b'tests.test_fixture.FixtureTests.test_example'), 1)
+                    self.assertIn(b'test_example ... PASS', result.stderr)
+                    self.assertIn(b'test_skipped ... SKIP (fixture skip)', result.stderr)
                     self.assertEqual(result.stdout, b'')
                     self.assertNotIn(b'fixture stderr', result.stderr)
 
     def test_test_command_preserves_failure_status_and_traceback(self):
         with tempfile.TemporaryDirectory() as folder:
             self.fixture_suite(folder, fails=True)
-            result = self.invoke(folder, 'test')
-        self.assertEqual(result.returncode, 1)
-        self.assertIn(b'FAILED (failures=1, skipped=1)', result.stderr)
-        self.assertIn(b'AssertionError', result.stderr)
-        self.assertIn(b'fixture stdout', result.stderr)
-        self.assertIn(b'fixture stderr', result.stderr)
+            for options in ((), ("-v",)):
+                with self.subTest(options=options):
+                    result = self.invoke(folder, 'test', *options)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn(b'FAILED (failures=1, skipped=1)', result.stderr)
+                    self.assertEqual(result.stderr.count(b'tests.test_fixture.FixtureTests.test_example'), 1)
+                    self.assertIn(b'AssertionError', result.stderr)
+                    self.assertEqual(result.stderr.count(b'fixture stdout'), 1)
+                    self.assertEqual(result.stderr.count(b'fixture stderr'), 1)
 
     def test_badges_refresh_only_groups_with_executed_tests(self):
         with tempfile.TemporaryDirectory() as folder:
             tests = self.fixture_suite(folder)
             (tests / "test_docker.py").write_text(
-                "import unittest\n"
+                "import sys, unittest\n"
                 "class DockerTests(unittest.TestCase):\n"
+                "    @classmethod\n"
+                "    def setUpClass(cls): print('setup Docker fixture', file=sys.__stderr__)\n"
+                "    @classmethod\n"
+                "    def tearDownClass(cls): print('teardown Docker fixture', file=sys.__stderr__)\n"
                 "    def test_volumes(self): pass\n"
                 "    def test_unavailable_images(self): self.skipTest('no images')\n",
                 encoding="utf-8",
@@ -281,6 +291,13 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b"Ran 6 tests", result.stderr)
             self.assertIn(b"OK (skipped=3)", result.stderr)
+            self.assertLess(result.stderr.index(b"Other checkout tests"),
+                            result.stderr.index(b"Docker and Debian package workflows"))
+            self.assertLess(result.stderr.index(b"Docker and Debian package workflows"),
+                            result.stderr.index(b"setup Docker fixture"))
+            self.assertLess(result.stderr.index(b"teardown Docker fixture"),
+                            result.stderr.index(b"Model serving and transfer"))
+            self.assertEqual(result.stderr.count(b"teardown Docker fixture"), 1)
             self.assertIn(b"Updated test badges for CLI baseline, Docker.", result.stdout)
             self.assertCountEqual([path.name for path in badges.iterdir()], ["cli.svg", "docker.svg", "gpu.svg"])
             self.assertIn("1/1 passed", (badges / "cli.svg").read_text(encoding="utf-8"))
@@ -311,6 +328,7 @@ class PackageTests(unittest.TestCase):
             result = self.invoke(folder, "test", "--badges")
             self.assertEqual(result.returncode, 1)
             self.assertIn(b"failed subtest", result.stderr)
+            self.assertEqual(result.stderr.count(b"tests.test_fixture.FixtureTests.test_failure"), 1)
             badge = Path(folder) / "docs/badges/cli.svg"
             svg = badge.read_text(encoding="utf-8")
             self.assertIn("1/2 passed", svg)

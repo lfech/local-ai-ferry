@@ -85,7 +85,7 @@ print(sys.prefix)
 
 
 # A small local APT repository for trying apt in chat containers offline.
-TEST_REPOSITORY_DIR = Path("apt-test-repository")
+TEST_REPOSITORY_DIR = INSTALL_CACHE / "apt-test-repository"
 TEST_REPOSITORY_SOURCE = Path("config/apt-test-repository.list")
 # Lists the requested packages and marks the directory as loaf's test repository.
 TEST_REPOSITORY_LIST = "packages.txt"
@@ -860,7 +860,8 @@ def create_test_repository(project: Path, image: str, *, force: bool = False) ->
 
     An existing test repository stays unless force downloads it again.
     """
-    target = project / TEST_REPOSITORY_DIR
+    cache = cache_directory(project, INSTALL_CACHE)
+    target = cache / TEST_REPOSITORY_DIR.name
     if (target.exists() or target.is_symlink()) and not (
         target.is_dir() and not target.is_symlink() and (target / TEST_REPOSITORY_LIST).is_file()
     ):
@@ -873,7 +874,8 @@ def create_test_repository(project: Path, image: str, *, force: bool = False) ->
         raise SetupError(f"The terminal image {image} is missing. Enable [terminal_server] and run loaf build first.")
     packages = " ".join(TEST_REPOSITORY_PACKAGES)
     print(f"Download {packages} and the dependencies that {image} lacks…", file=sys.stderr, flush=True)
-    with TemporaryDirectory(prefix=".loaf-repository-", dir=project) as folder:
+    cache.mkdir(exist_ok=True)
+    with TemporaryDirectory(prefix=".loaf-repository-", dir=cache) as folder:
         staging = Path(folder) / TEST_REPOSITORY_DIR.name
         staging.mkdir()
         # Chat containers run the terminal image: the same Debian release, architecture and installed packages.
@@ -890,7 +892,8 @@ def create_test_repository(project: Path, image: str, *, force: bool = False) ->
         staging.rename(target)
     source = project / TEST_REPOSITORY_SOURCE
     source.parent.mkdir(parents=True, exist_ok=True)
-    source.write_text("deb [trusted=yes] file:/run/loaf-apt/repository ./\n", encoding="utf-8")
+    create_file(source, "deb [trusted=yes] file:/run/loaf-apt/repository ./\n",
+                force=force, replacement="the generated repository source")
     print(f"Test APT repository in {target}: {len(files)} Debian package{'' if len(files) == 1 else 's'}, "
           f"{format_bytes(sum(files))}.\nIt holds these packages and the dependencies that the terminal image lacks:")
     for package in TEST_REPOSITORY_PACKAGES:

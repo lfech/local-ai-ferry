@@ -1,22 +1,53 @@
 """Check Compose contracts, images, and disposable Docker workflows."""
 
+from concurrent.futures import ThreadPoolExecutor
 import dataclasses
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
 from loaf import cli, config, transfer
-from tests import DATA, TESTS_DIR
+from tests import DATA, TESTS_DIR, test_docker_gpu
 from tests.docker_support import DEFAULT_IMAGES, DOCKER_TESTS, command, compose_command, compose_config
 
 
 DOCKER_DIR = DATA / "docker"
+
+
+class ModelScratchTests(unittest.TestCase):
+    def test_space_warning_and_remount_size_follow_the_selected_directory(self):
+        mib = 1024 ** 2
+        for memory, free, expected_path in (
+            ("0", 1024, "/var/tmp"), ("0", 512, "/var/tmp"),
+            ("1", 1024, "/tmp"), ("1", 512, "/tmp"),
+        ):
+            with self.subTest(memory=memory, free=free):
+                usage = SimpleNamespace(used=512 * mib, free=free * mib)
+                output = io.StringIO()
+                with (
+                    patch.dict(os.environ, USE_MEMORY_TMP=memory),
+                    patch.object(test_docker_gpu.shutil, "disk_usage", return_value=usage) as disk_usage,
+                    patch.object(sys, "__stderr__", output),
+                ):
+                    self.assertEqual(test_docker_gpu.model_scratch_directory(), Path(expected_path))
+                disk_usage.assert_called_once_with(Path(expected_path))
+                warning = output.getvalue()
+                if free >= 1024:
+                    self.assertEqual(warning, "")
+                else:
+                    self.assertIn(f"1 GiB in {expected_path}", warning)
+                    if memory == "1":
+                        self.assertIn("mount -o remount,size=1844M /tmp", warning)
+                    else:
+                        self.assertNotIn("mount -o", warning)
 
 
 class CommandRunnerTests(unittest.TestCase):
@@ -468,7 +499,7 @@ class DockerTests(unittest.TestCase):
             self.assertEqual(store_shell(target_volume, "ls /ollama/config").split(), ["source.model"])
 
     def start_stop_fixture(self):
-        """A deployment with settings whose downloader runs from the packaged Compose file in its own namespace."""
+        """Start the packaged downloader service with a lightweight process in a disposable namespace."""
         folder = tempfile.TemporaryDirectory(prefix="loaf-stop-")
         self.addCleanup(folder.cleanup)
         project = Path(folder.name)
@@ -480,7 +511,11 @@ class DockerTests(unittest.TestCase):
         image = transfer.image_names(namespace)[0]
         command(["docker", "image", "tag", DEFAULT_IMAGES[0], image])
         self.addCleanup(command, ["docker", "image", "rm", image])
-        compose = cli.Compose(project, namespace=namespace)
+        override = project / "stop-fixture.json"
+        override.write_text(json.dumps({"services": {"ollama-online": {
+            "entrypoint": ["/bin/sleep", "180"], "init": True, "healthcheck": {"disable": True},
+        }}}))
+        compose = cli.Compose(project, namespace=namespace, files=[DATA / "compose.yml", override])
 
         def invoke(*args):
             return compose_command(compose, cli.Step(("download",), args))
@@ -488,7 +523,7 @@ class DockerTests(unittest.TestCase):
         self.addCleanup(invoke, "down", "--volumes", "--timeout", "5")
         invoke("up", "-d", "--no-build", "--pull", "never", "ollama-online")
         stop = [sys.executable, "-m", "loaf", "--namespace", version, "stop"]
-        return invoke, stop, project, volume
+        return invoke, stop, project, volume, f"{namespace}-ollama-online-1"
 
     def test_docker_rm_removes_exactly_the_deployments_resources(self):
         version = f"resource-test-{uuid4().hex}"
@@ -534,30 +569,25 @@ class DockerTests(unittest.TestCase):
         command(["docker", "image", "inspect", DEFAULT_IMAGES[0]])
 
     def test_stop_keeps_container_when_removal_is_disabled(self):
-        invoke, stop, project, _ = self.start_stop_fixture()
-        container = invoke("ps", "--quiet", "ollama-online").strip()
-        self.assertTrue(container)
+        _, stop, project, _, container = self.start_stop_fixture()
+        before = command(["docker", "inspect", "--format", "{{.Id}}", container])
         command([*stop, "--no-remove-containers"], cwd=project)
-        self.assertEqual(invoke("ps", "--all", "--quiet", "ollama-online").strip(), container)
-        self.assertEqual(
-            command(["docker", "inspect", "--format", "{{.State.Running}}", container]).strip(),
-            "false",
-        )
+        after = command(["docker", "inspect", "--format", "{{.Id}} {{.State.Running}}", container])
+        self.assertEqual(after.split(), [before.strip(), "false"])
 
     def test_stop_removes_container_and_preserves_its_named_volume(self):
-        invoke, stop, project, volume = self.start_stop_fixture()
-        peer, _, _, _ = self.start_stop_fixture()
-        container = invoke("ps", "--quiet", "ollama-online").strip()
-        peer_container = peer("ps", "--quiet", "ollama-online").strip()
-        self.assertTrue(container)
-        self.assertTrue(peer_container)
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            first, second = (executor.submit(self.start_stop_fixture) for _ in range(2))
+            invoke, stop, project, volume, container = first.result()
+            _, _, _, _, peer = second.result()
+        before, peer_before = command(["docker", "inspect", "--format", "{{.Id}}", container, peer]).split()
         invoke("exec", "-T", "ollama-online", "sh", "-c", "printf persisted >/ollama/marker")
         command(stop, cwd=project)
         self.assertEqual(invoke("ps", "--all", "--quiet", "ollama-online").strip(), "")
-        self.assertEqual(peer("ps", "--quiet", "ollama-online").strip(), peer_container)
+        self.assertEqual(command(["docker", "inspect", "--format", "{{.Id}} {{.State.Running}}", peer]).split(),
+                         [peer_before, "true"])
         self.assertEqual(command(["docker", "volume", "inspect", "--format", "{{.Name}}", volume]).strip(), volume)
         invoke("up", "-d", "--no-build", "--pull", "never", "ollama-online")
-        replacement = invoke("ps", "--quiet", "ollama-online").strip()
-        self.assertTrue(replacement)
-        self.assertNotEqual(replacement, container)
+        replacement = command(["docker", "inspect", "--format", "{{.Id}}", container]).strip()
+        self.assertNotEqual(replacement, before)
         self.assertEqual(invoke("exec", "-T", "ollama-online", "cat", "/ollama/marker"), "persisted")

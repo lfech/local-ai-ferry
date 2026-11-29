@@ -1292,14 +1292,14 @@ def validate_volume_payload(source, volumes: set[str], label: str | None = None,
 
 def validate_mcpo_payload(source) -> dict[str, str]:
     """Return the verified prepared generation IDs and their runtime image IDs."""
-    entries, metadata, definitions, executables = set(), {}, {}, {}
+    entries, metadata, definitions, executables = {}, {}, {}, {}
     key_valid = state_valid = False
 
     def inspect(archive, member, name):
         nonlocal key_valid, state_valid
         parts = name.parts
         if member.isfile():
-            entries.add(name)
+            entries[name] = member.mode
         if parts == ("mcpo", "state"):
             state_valid = member.isdir() and member.uid == 10000 and member.mode & 0o077 == 0
         if parts == ("mcpo", "key"):
@@ -1333,10 +1333,17 @@ def validate_mcpo_payload(source) -> dict[str, str]:
                     or mcpo.generation(definition, image_id) != identity):
                 raise ValueError("generation identity does not match its definition and image")
             root = PurePosixPath("mcpo", "prepared", identity)
-            for alias in definition["mcpServers"]:
-                script = root / executables[identity, alias]
-                if not script.is_relative_to(root / "tools" / alias / "node_modules") or script not in entries:
-                    raise ValueError(f"missing or invalid prepared executable for {alias}")
+            for alias, server in definition["mcpServers"].items():
+                tool = root / "tools" / alias
+                if server["command"] == "uvx":
+                    python = tool / "venv/bin/python"
+                    if not (entries.get(python, 0) & 0o111 and tool / "venv/pyvenv.cfg" in entries
+                            and tool / "requirements.txt" in entries):
+                        raise ValueError(f"missing or invalid prepared Python environment for {alias}")
+                else:
+                    script = root / executables.get((identity, alias), "")
+                    if not script.is_relative_to(tool / "node_modules") or script not in entries:
+                        raise ValueError(f"missing or invalid prepared executable for {alias}")
             verified[identity] = image_id
         return verified
     except (ValueError, TypeError, KeyError) as exc:

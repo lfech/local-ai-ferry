@@ -1,11 +1,144 @@
 # Development record
 
-[Project overview](../../README.md) · [Development backlog](../specification/development.md) ·
+[Project overview](../../README.md) · [Development backlog](../specification/todo.md) ·
 [Verification record](verification.md)
 
 Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
+
+## 2026-11-29 18:18 CET — Restore the setup tests spelling
+
+`loaf setup tests` is again the test package setup part. Help and Bash
+completion use it. The installation guide now explains that a default
+backup includes the installer cache with any cached test wheels.
+[Test packages](../installation.md#test-packages)
+
+## 2026-11-29 18:15 CET — Name the test dependency setup command
+
+`loaf setup test-dependencies` is the name shown in help, user guides,
+and Bash completion. The former `setup tests` spelling remains accepted.
+The command reuses the same test wheel cache that installer backups carry.
+[Test packages](../installation.md#test-packages)
+
+## 2026-11-29 18:05 CET — Group and color verification output
+
+`loaf test` runs local configuration, deployment, and unit checks before
+the catalog and live Docker workflows. It prints a heading before each
+group's fixtures run. The verbose report shows each case once with a
+colored terminal status, including a single result for cases with
+subtests. Captured diagnostics appear with their case.
+[Test command](../cli-help.md#test)
+
+## 2026-11-29 17:54 CET — Select scratch space for model workflow tests
+
+`[tests] use_memory_tmp` selects `/tmp` when enabled and `/var/tmp` by
+default. The CPU and GPU fixtures check for about 1 GiB free before
+starting and print the estimated tmpfs remount size if needed.
+[Model test scratch space](../configuration.md#model-test-scratch-space)
+
+## 2026-11-29 17:39 CET — Document commercial license review
+
+Documented the conditions for company-internal production and the
+checks needed before commercial redistribution. Recorded the scope of
+the optional Tether integration and the source, attribution, and image
+review items. [Commercial use and redistribution](../commercial-use.md)
+
+## 2026-11-29 17:29 CET — Align Bash completion with the current CLI
+
+Kept the retired Docker project link spelling out of suggestions and
+added regression coverage. Completion follows the available options for
+`setup tests`, MCPO-only downloads, and backup verification. The
+standalone generator includes `--license`. Updated the refresh instructions
+for each local installation channel.
+[Bash completion](../launcher.md#bash-completion)
+
+## 2026-11-29 17:25 CET — Group package licenses by commercial terms
+
+The generated guide and notice index put commercial review first and
+permissive terms second. The guide distinguishes bundled components
+from deployment choices within each group. New or changed notice texts
+go into the review group until checked.
+[Standalone license](../releases.md#standalone-license)
+
+## 2026-11-29 17:19 CET — Restore Debian package build inputs
+
+Restored the seven tracked Debian packaging files from Git after
+`loaf package` stopped at the missing `loaf.service` file. Rebuilt
+the Debian package, standalone executable, and license from the checkout.
+[Local package builds](../releases.md#build-and-check-locally)
+
+## 2026-11-29 17:08 CET — Package licensing and Open WebUI documentation
+
+- The generated license starts with the project's BSD 3-Clause terms.
+  It then summarizes commercial use and redistribution, includes a human
+  review notice, and groups the source locations and bundled notices.
+  Removed six notices for dependencies absent from the pinned Linux
+  runtime. Added missed vendored notices, the GPL text incorporated by
+  the LGPL, and the shipped functions' MIT notice.
+  [Standalone license](../releases.md#standalone-license)
+- Consolidated Open WebUI settings, functions, LAN and SSH access, proxies,
+  integrations and browser troubleshooting into one guide. Added local
+  and URL-based function installation steps and model assignment.
+  [Open WebUI guide](../open-webui.md)
+
+## 2026-11-29 12:12 CET — Recover terminal startup after an image upgrade
+
+Rebuilt the default Open Terminal image from the current Compose context.
+The previous image required the host-staged runtime for local networking.
+Added that startup symptom and its recovery to the troubleshooting guide.
+[Terminal connection](../troubleshooting.md#terminal-connection)
+
+## 2026-11-29 12:08 CET — MCP tools and Open WebUI function examples
+
+- Added pinned Sequential Thinking and SQLite tools to both MCPO
+  definitions. They support planning terminal checks and sharing bench
+  measurements across chats. The default deployment prepared the new
+  generation. [MCPO examples](../mcpo.md#examples-to-use-alongside-open-terminal)
+- Downloaded Markdown Normalizer and Metadata ID Debug with their MIT
+  license and moved the Ollama tool-history filter into the same folder.
+  The Python wheel and exported guides include the function files.
+  [Open WebUI examples](../open-webui.md#open-webui-example-functions)
+
+## 2026-11-29 11:55 CET — Detect older MCPO images
+
+`loaf download mcpo` checks for Python tool support in a network-disabled
+container before preparing a definition that uses `uvx`. Older npm-only
+images now produce a rebuild or restore hint. The default MCPO image was
+rebuilt and the checkout's configured tools were prepared.
+[MCPO setup](../mcpo.md)
+
+## 2026-11-29 11:45 CET — MCPO examples and display names
+
+- Added pinned Review Tasks and Time Zones entries alongside Design
+  Traceability. The examples pair terminal work with a review queue shared
+  across chats and offline time-zone conversion.
+  [MCPO examples](../mcpo.md#examples-to-use-alongside-open-terminal)
+- Added the optional `displayName` field for Open WebUI labels. A configured
+  label updates the existing connection identified by its alias.
+  [Definition fields](../mcpo.md#definition-fields)
+
+## 2026-11-29 — Explicit downloads, local packages and terminal startup
+
+- Added `models` and `mcpo` download parts. A default download prepares models
+  and enabled MCPO tools. Both serving profiles require prepared tools.
+  MCPO accepts pinned Python wheels alongside npm packages, with a separate
+  environment per Python tool and support for console scripts and modules.
+  [Download command](../cli-help.md#download) · [MCPO definitions](../mcpo.md)
+- Made the default `loaf package` build both artifacts under `dist/`. The
+  Debian package embeds the same standalone executable.
+  [Local package builds](../releases.md#build-and-check-locally)
+- Removed terminal script staging and moved the test APT repository under
+  `install-cache/`. During audit, upgrading with old mounts would have
+  erased chat workspaces, and refreshing generated APT contents would have
+  replaced new ones. The provisioner now keeps old workspaces stopped for
+  recovery and uses a stable read-only path for the generated APT source.
+  [Terminal upgrade](../upgrade.md#upgrade-an-existing-terminal-deployment) ·
+  [APT source refresh](../terminal-server.md#edit-an-apt-source-on-the-offline-host)
+- Reduced fixture startup overhead in the Docker stop checks and terminal
+  APT checks. The terminal probes use the already running provisioner and
+  check readiness every second in the disposable Compose fixtures.
+  [Verification](verification.md)
 
 ## 2026-11-28 23:28 CET — MCPO and documentation layout
 
@@ -30,7 +163,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 - Bash completion follows positive and negative CLI options, skips selected
   positionals and handles explicit empty namespaces. Added nginx and Apache
   HTTPS templates that use the configured WebUI backend address.
-  [CLI reference](../cli-help.md) · [Reverse proxies](../integrations.md#reverse-proxy-for-open-webui)
+  [CLI reference](../cli-help.md) · [Reverse proxies](../open-webui.md#reverse-proxy-for-open-webui)
 - The standalone build defaults to a license index. GitHub and Gitea
   builds use `--full-licenses`. Both formats carry the original notices
   in the executable payload. [Standalone license](../releases.md#standalone-license)
@@ -39,7 +172,7 @@ Earlier entries use the current names for commands, paths and artifacts.
   slot limit defaults to one. Added image and video feature settings for
   both profiles. Upstream keeps settings already saved through its admin
   panel. Enabling images starts with administrator-configured connections.
-  [WebUI settings](../configuration.md#subagents-python-and-media-generation)
+  [WebUI settings](../open-webui.md#subagents-python-and-media-generation)
 - Confirmed the existing WebUI backup includes the database that holds
   saved filters, pipes and actions. Proposed optional MCPO preparation,
   serving, backup and restore for pinned npm tools.
@@ -71,7 +204,7 @@ The ToDo list and problems register now reflect the verified audit fixes.
 Items 1–3 and 5–10 are resolved or accepted. Item 4 remains open because
 Ministral still called a tool for three of 24 ordinary questions after the
 prompt change. The problem numbers carry over from the audit.
-[Problems](../issues/problems.md) ·
+[Problems](../issues/issues.md) ·
 [Verification](verification.md#2026-11-28-181819-0100--reconcile-the-audit-backlog)
 
 ## 2026-11-28 18:09 CET — Terminal network, tool and APT audit fixes
@@ -112,7 +245,7 @@ network mode. It also exercised a signed APT repository offline, reproduced
 APT source selection and build trace issues, and checked two open problems
 from the previous audit against the current working tree. The findings and
 proposed resolutions are merged under the existing problem numbers.
-[Problems](../issues/problems.md) ·
+[Problems](../issues/issues.md) ·
 [Verification](verification.md#2026-11-28-171032-0100--deep-verification-of-the-working-tree)
 
 ## 2026-11-28 17:01 CET — Terminal network modes and APT defaults
@@ -190,7 +323,7 @@ while the command runs and its output only at the end.
 
 The author asked for an independent audit after the implementation: to fill
 gaps in testing and verification and to propose resolutions for problems. The
-open problems with their proposals are in [Problems](../issues/problems.md);
+open problems with their proposals are in [Problems](../issues/issues.md);
 the implemented decisions and core tasks left
 [Development](../specification/development.md).
 
@@ -221,7 +354,7 @@ the implemented decisions and core tasks left
 ## 2026-11-28 14:55 CET — Fixes for the audit of commit efc1df5, one tool call per command and small models
 
 The author decided how to resolve the problems of the audit of commit efc1df5
-in [Problems](../issues/problems.md) in [Development](../specification/development.md),
+in [Problems](../issues/issues.md) in [Development](../specification/development.md),
 asked for them to be fixed with the audit's proposals where no decision was
 given, and for the three core tasks there. The numbers are those of the
 problem list.
@@ -364,7 +497,7 @@ without the project-root Compose file either. The author also asked for
 ## 2026-11-28 11:35 CET — Fixes for the audit of commit c223ab7
 
 The author decided how to resolve the problems of the audit of commit c223ab7
-in [Problems](../issues/problems.md) in [Development](../specification/development.md)
+in [Problems](../issues/issues.md) in [Development](../specification/development.md)
 and asked for them to be fixed, with the audit's proposals where no decision
 was given. The numbers are those of the problem list; both lists are cleared.
 
@@ -448,7 +581,7 @@ behavior, and for a shorter `AGENTS.md` with an unchanged development style.
   `SHA256SUMS`, model transfer without a staging copy, chat containers at
   stable runtime paths, the explicit key step, and a link to the command
   reference in place of its command table. The implemented decisions and the
-  core task left `development.md`; `problems.md` keeps only the README badges.
+  core task left `development.md`; `issues.md` keeps only the README badges.
 - **AGENTS.md.** The development style stays word for word. The rest became
   one list of working rules, with the rule to read `cli.py` only in parts and
   the rule to explain each behavior in one place, and a shorter map that names
@@ -457,7 +590,7 @@ behavior, and for a shorter `AGENTS.md` with an unchanged development style.
 ## 2026-11-28 04:00 CET — Fixes for the audit of commit 7263cf5
 
 The author decided how to resolve the problems in
-[Problems](../issues/problems.md) in [Development](../specification/development.md)
+[Problems](../issues/issues.md) in [Development](../specification/development.md)
 and asked for them to be fixed, with the audit's proposals where no decision
 was given. The numbers are those of the problem list.
 
@@ -531,7 +664,7 @@ was given. The numbers are those of the problem list.
 ## 2026-11-27 23:25 CET — Repository-root links in the documentation checks
 
 The author asked for `test_fences_and_local_links` to accept the
-repository-root links that [Problems](../issues/problems.md) uses.
+repository-root links that [Problems](../issues/issues.md) uses.
 
 - **Link checks.** A link that starts with `/` resolves from the repository
   root, as GitHub resolves it; other links stay relative to their file. A
@@ -546,7 +679,7 @@ repository-root links that [Problems](../issues/problems.md) uses.
 ## 2026-11-27 22:30 CET — Fixes for the audit of commit 0c47cf0
 
 The author decided how to resolve the 23 audit problems in
-[Problems](../issues/problems.md) and asked for the remaining ones to be
+[Problems](../issues/issues.md) and asked for the remaining ones to be
 fixed as proposed. The decisions are implemented, and the decision list in
 [Development](../specification/development.md) is cleared.
 
@@ -1063,7 +1196,7 @@ The author's decisions D1 to D5 replace the terminal design.
   Compose and Dockerfile fallbacks match, and a Docker-free test compares
   them. Documented the NVIDIA driver 580 requirement and the features that
   slim omits. [Ollama build selection](../configuration.md#select-an-ollama-build-recipe) ·
-  [WebUI image](../configuration.md#select-the-webui-image)
+  [WebUI image](../open-webui.md#select-the-webui-image)
 
 ## 2026-11-26 00:33 CET — Releases v0.2.0 to v0.2.2
 
@@ -1125,7 +1258,7 @@ The author's decisions D1 to D5 replace the terminal design.
 - Corrected archive verification and restore behavior, and documented the
   loopback publishing limitation on older Docker Engine releases.
   [Restore behavior](../transfer.md#restore-behavior) ·
-  [Local network access](../local-network.md#remove-local-network-publishing)
+  [Local network access](../open-webui.md#remove-local-network-publishing)
 
 ## 2026-11-25 16:55 CET — Chat-scoped APT packages
 
@@ -1197,7 +1330,7 @@ The author's decisions D1 to D5 replace the terminal design.
 - Added the operator responsibility warning and instructions for publishing
   and removing WebUI access on native Debian and on Windows with WSL 2.
   The WSL guide covers NAT port forwarding, mirrored networking and reversal.
-  [Local network access](../local-network.md)
+  [Local network access](../open-webui.md#local-network-access)
 
 ## 2026-11-23 22:51 CET — Clean the current installer layout
 
@@ -1224,7 +1357,7 @@ The author's decisions D1 to D5 replace the terminal design.
   the outgoing request and keeps completed tool calls and results available.
 - Administrators select the filter per model and can set a default for new
   chats. Each chat can also opt in from the input menu.
-  [Setup and troubleshooting](../troubleshooting.md#conversation-roles-must-alternate)
+  [Setup and troubleshooting](../open-webui.md#conversation-roles-must-alternate)
 
 ## 2026-11-23 17:43 CET — Include standalone license notices and sources
 
@@ -1505,14 +1638,14 @@ The author's decisions D1 to D5 replace the terminal design.
 ## 2026-11-22 11:32 CET — Tether installation command
 
 - Added `loaf integration tether` to print desktop installation and sign-in steps
-  with the official releases URL. [Tether guide](../integrations.md#open-webui-tether)
+  with the official releases URL. [Tether guide](../open-webui.md#open-webui-tether)
 
 ## 2026-11-22 11:18 CET — Host integration commands and Tether
 
 - Grouped the existing configuration generators under `loaf integration systemd`
   and `loaf integration continue`. Updated the launcher examples and added a
   desktop installation and connection guide. [Host integrations](../integrations.md)
-  · [Open WebUI Tether](../integrations.md#open-webui-tether)
+  · [Open WebUI Tether](../open-webui.md#open-webui-tether)
 
 ## 2026-11-22 01:27 CET — Terminal backup and package mirrors
 

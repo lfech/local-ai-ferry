@@ -165,7 +165,9 @@ first time you press Tab after `loaf` or `./loaf`. Debian's default
 `bash-completion` if it is missing. Without it, add
 `source ~/.local/share/bash-completion/completions/loaf` to `~/.bashrc`.
 
-Run `install` again after updating a local installation.
+After updating a source checkout, run `./loaf completion install` from
+that checkout. For standalone or wheel installations, run
+`loaf completion install` with the updated release on your path.
 
 [completion commands](cli-help.md#completion)
 

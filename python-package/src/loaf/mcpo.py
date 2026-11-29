@@ -17,6 +17,8 @@ VOLUME = "/srv/mcpo"
 LIMIT = 1024 * 1024
 ALIAS = re.compile(r"[a-z][a-z0-9_-]{0,47}")
 PACKAGE = re.compile(r"(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*@(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}")
+PYTHON_PACKAGE = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9._-]*[a-zA-Z0-9])?==[0-9]+(?:\.[0-9]+)*")
+PYTHON_MODULE = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*")
 ENV = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 FILE = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")
 
@@ -55,14 +57,15 @@ def parse(data: bytes) -> dict:
     for alias, server in servers.items():
         if not ALIAS.fullmatch(alias) or alias in {"docs", "redoc", "openapi", "health"}:
             raise ValueError(f"invalid MCPO server name {alias!r}")
-        if not isinstance(server, dict) or server.keys() - {"command", "args", "bin", "disabledTools", "env", "env_files"}:
+        fields = {"command", "args", "bin", "displayName", "disabledTools", "env", "env_files"}
+        if not isinstance(server, dict) or server.keys() - fields:
             raise ValueError(f"{alias}: unsupported MCPO definition fields")
+        if "displayName" in server:
+            name = server["displayName"]
+            if not isinstance(name, str) or not name.strip() or not name.isprintable():
+                raise ValueError(f"{alias}: displayName must be nonempty single-line text")
         args = server.get("args")
-        if (server.get("command") != "npx" or not string_list(args) or len(args) < 2
-                or args[0] != "-y" or not PACKAGE.fullmatch(args[1])):
-            raise ValueError(f"{alias}: use npx with args beginning [-y, package@X.Y.Z]")
-        if "bin" in server and (not isinstance(server["bin"], str) or not FILE.fullmatch(server["bin"])):
-            raise ValueError(f"{alias}: bin must name an executable from package.json")
+        validate_command(alias, server, args)
         if not string_list(server.get("disabledTools", [])):
             raise ValueError(f"{alias}: disabledTools must be an array of strings")
         public, files = server.get("env", {}), server.get("env_files", {})
@@ -75,6 +78,25 @@ def parse(data: bytes) -> dict:
         if public.keys() & files.keys() or any(not FILE.fullmatch(value) for value in files.values()):
             raise ValueError(f"{alias}: env_files values must be protected filenames without directories")
     return definition
+
+
+def validate_command(alias: str, server: dict, args) -> None:
+    command = server.get("command")
+    if not string_list(args):
+        raise ValueError(f"{alias}: args must be an array of strings")
+    if command == "npx":
+        if len(args) < 2 or args[0] != "-y" or not PACKAGE.fullmatch(args[1]):
+            raise ValueError(f"{alias}: use npx with args beginning [-y, package@X.Y.Z]")
+        if "bin" in server and (not isinstance(server["bin"], str) or not FILE.fullmatch(server["bin"])):
+            raise ValueError(f"{alias}: bin must name an executable from package.json")
+    elif command == "uvx":
+        if (len(args) < 3 or args[0] != "--from" or not PYTHON_PACKAGE.fullmatch(args[1])
+                or not FILE.fullmatch(args[2]) or "bin" in server):
+            raise ValueError(f"{alias}: use uvx with args beginning [--from, package==VERSION, console-script]")
+        if args[2] == "python" and (len(args) < 5 or args[3] != "-m" or not PYTHON_MODULE.fullmatch(args[4])):
+            raise ValueError(f"{alias}: use python -m MODULE after the pinned package")
+    else:
+        raise ValueError(f"{alias}: use npx or uvx")
 
 
 def read(path: Path) -> dict:
@@ -94,10 +116,13 @@ def generation(definition: dict, image_id: str) -> str:
 
 
 def docker_run(project: Path, image: str, mode: str, *arguments: str, network: str = "none",
-               namespace: str | None = None, writable: bool = False, check: bool = True, **streams):
+               namespace: str | None = None, writable: bool = False, check: bool = True,
+               entrypoint: str | None = None, **streams):
     command = ["docker", "run", "--rm", "--init", "--pull", "never", "--network", network,
                "--security-opt", "no-new-privileges", "--cap-drop", "ALL", "--pids-limit", "128",
                "--memory", "768m", "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m", "-i"]
+    if entrypoint is not None:
+        command += ["--entrypoint", entrypoint]
     if writable:
         command += ["--user", "0:0", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE"]
     if namespace:
@@ -107,7 +132,7 @@ def docker_run(project: Path, image: str, mode: str, *arguments: str, network: s
 
 
 def prepare(project: Path, namespace: str, definition: dict, registry: str, *, online: bool) -> str:
-    """Return a verified generation, preparing it in disposable containers on an online run."""
+    """Return a verified generation, allowing networked preparation only when requested."""
     api = subprocess.check_output(["docker", "version", "--format", "{{.Server.APIVersion}}"],
                                   cwd=project, text=True).strip()
     if not re.fullmatch(r"[0-9]+\.[0-9]+", api) or tuple(map(int, api.split("."))) < (1, 45):
@@ -136,7 +161,14 @@ def prepare(project: Path, namespace: str, definition: dict, registry: str, *, o
             existing.check_returncode()
     if not online:
         raise config.ConfigError("MCPO has no prepared tools for this definition and image. "
-                                 "Run 'loaf run online' with the configured npm registry reachable.")
+                                 "Run 'loaf download mcpo' on a connected host.")
+    if any(server["command"] == "uvx" for server in definition["mcpServers"].values()):
+        supported = docker_run(project, image_id, "-c", "import shutil, sys; sys.exit(0 if shutil.which('uv') else 3)",
+                               entrypoint="python3", check=False)
+        if supported.returncode == 3:
+            raise config.ConfigError(f"The MCPO image {image} lacks Python tool support. Run 'loaf build' "
+                                     "or restore a compatible MCPO image, then retry 'loaf download mcpo'.")
+        supported.check_returncode()
     print("Prepare and verify the MCPO tools…", flush=True)
     if archive is not None:
         locks = docker_run(project, image_id, "locks", registry, namespace=namespace, stdout=subprocess.PIPE)

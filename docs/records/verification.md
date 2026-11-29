@@ -4,6 +4,220 @@
 
 Older entries use the current command and project names in examples.
 
+## 2026-11-29 18:18:00 +0100 — Verify the restored setup tests command
+
+- On Debian 13 amd64, all 128 focused checks passed. The default backup
+  preview listed `installers`, and the archive regression checked the
+  installer and test wheel records. `setup tests` also ran from a
+  disposable wheel cache with package indexes disabled.
+- Both package targets rebuilt. The standalone accepted `setup tests`
+  and rejected the removed spelling. The extracted Debian completion
+  advertised `tests` and passed Bash syntax checking.
+  `git diff --check` passed.
+
+## 2026-11-29 18:15:31 +0100 — Verify the test dependency command
+
+- On Debian 13 amd64 with Python 3.13.5, all 127 setup, completion,
+  launcher, and documentation tests passed. The new spelling and legacy
+  alias previewed the same operation.
+- In a disposable virtualenv with package indexes disabled, the new
+  command reused the copied wheel cache and installed all four pinned
+  top-level packages. Both package targets rebuilt from cached inputs.
+  `git diff --check` passed.
+
+## 2026-11-29 18:05:39 +0100 — Verify grouped test reporting
+
+- On Debian 13 amd64 with Python 3.13.5, all 34 focused cases passed.
+  They checked group ordering around fixture setup and teardown,
+  single case reports, captured diagnostics, and badge counts.
+  A pseudo-terminal showed colored statuses and plain output with
+  `NO_COLOR`.
+- The checkout suite reported 372 cases with 303 passes, 68 skips,
+  and one failure. The resource-table test also failed under direct
+  unittest because it expects `terminal connected` and the command
+  prints `terminal-connected`. Docker and catalog workflows were
+  disabled for this run.
+- Rebuilt both packages. The standalone reported a disposable fixture
+  suite and preserved its failure exit status. The Debian archive
+  carried the same executable and the new runner. `git diff --check`
+  passed.
+
+## 2026-11-29 17:54:49 +0100 — Verify model test scratch selection
+
+- On Debian 13 amd64, 28 focused tests passed and the six opt-in Docker
+  model workflows were skipped. Tests covered both directory selections,
+  the low-space threshold, and the tmpfs size calculation.
+- A disposable project verified that `loaf test` passes the INI value
+  to the test process and honors an environment override. A model fixture
+  created and removed its Compose directory under `/tmp` with Docker
+  calls mocked.
+- Rebuilt both package targets. The standalone passed the same
+  configuration smoke test, and the Debian package carried the updated
+  defaults and executable. `git diff --check` passed.
+
+## 2026-11-29 17:39:20 +0100 — Verify commercial-use guidance
+
+- On Debian 13 amd64, examined the 0.6.0 standalone and Debian builds.
+  The printed license matched the generated file, the Debian package
+  contained the same embedded executable, and the bundled CPython
+  reported Berkeley DB as its `dbm.ndbm` library. Confirmed the Debian
+  copyright scope and the optional Tether instructions. Cross-checked
+  the findings against the original license terms and release recipes.
+- All 11 documentation and guide-export tests passed. The new guide
+  rendered through `loaf docs` and exported with the expected sections
+  and links. `git diff --check` passed. The Docker socket was unavailable
+  in the workspace, and published artifacts and customer payloads were
+  outside the review.
+
+## 2026-11-29 17:29:47 +0100 — Verify current Bash completion
+
+- On Debian 13 amd64 with Bash 5.2.37, all 109 completion, launcher,
+  deployment, and documentation tests passed. A fresh Bash session loaded
+  the regenerated per-user script after replacing a stale test copy.
+- Rebuilt both package targets. The Debian archive's completion matched
+  the generator, both generated scripts passed Bash syntax checks, and
+  only the standalone script offered `--license`. The deployed Debian
+  package and live shells were outside this check.
+- `git diff --check` passed.
+
+## 2026-11-29 17:25:31 +0100 — Verify commercial license groups
+
+- On Debian 13 amd64, `loaf package` refreshed both targets and
+  `LICENSE.txt` from cached inputs. A temporary full-text standalone
+  build also passed. Both formats preserve the BSD text at the start,
+  put the review group first, and match their embedded copies.
+- Checked all 47 indexed notice paths and found seven in the review
+  group and 40 in the permissive group. A modified license text in an
+  isolated runtime moved from permissive to review. The Debian archive
+  contained the rebuilt standalone executable.
+- All 98 documentation, launcher, and deployment tests passed.
+  Shell syntax and `git diff --check` passed. Package installation
+  was outside this check.
+
+## 2026-11-29 17:19:38 +0100 — Verify Debian package build recovery
+
+- On Debian 13 amd64, the restored packaging files matched Git and
+  `loaf package` built both targets from cached inputs as the workspace user.
+- Extracted the package and verified the systemd unit, maintainer scripts,
+  Open WebUI guide, and embedded standalone executable. The executable
+  printed the same license as `dist/LICENSE.txt`. Package installation
+  and service startup were outside this check.
+- All 85 documentation, integration, and launcher tests passed.
+  `git diff --check` passed.
+
+## 2026-11-29 17:08:49 +0100 — Verify package licensing and Open WebUI guides
+
+- On Debian 13 amd64, the documentation, deployment, launcher and WebUI
+  filter suites passed all 103 cases. All 108 focused cases, including
+  integrations, passed in a temporary copy with the Debian templates
+  from Git. Function setup labels and slim image capabilities were
+  checked against the publisher's documentation. Browser setup was
+  outside this run.
+- The cached standalone build refreshed `dist/loaf` and `dist/LICENSE.txt`.
+  The combined full-text build passed in the temporary copy. Both formats
+  begin with the repository's exact BSD license and match their embedded
+  copies. The index paths resolved inside the runtime and wheels. The
+  full-text output included the vendored LGPL/GPL and example MIT texts.
+  The extracted Debian package carried the same full-text license and
+  the new guide. The notice metadata test passed against the fresh bundle.
+- The broad suite stalled at the terminal deleted-chat test and was
+  interrupted. The verbose run also showed the missing
+  `packaging/debian/loaf.service` and stale notice metadata in the existing
+  editable install. Docker integration checks were disabled.
+
+## 2026-11-29 12:12:28 +0100 — Verify the rebuilt terminal image
+
+- The original unhealthy container was absent when inspected. Its local
+  image contained the older provisioner's host-staged runtime check.
+  After a targeted build, the image's provisioner hash matched the checkout.
+- The Docker terminal test reached healthy startup and opened a workspace
+  using local networking in a disposable namespace. The default offline
+  startup preview passed. The documentation suite reported five passes and
+  the existing missing `packaging/debian/` target. `git diff --check` passed.
+
+## 2026-11-29 12:09:25 +0100 — Verify MCP and Open WebUI examples
+
+- All 11 MCPO cases passed. A disposable deployment called Sequential
+  Thinking, inserted a measurement into SQLite and queried it after
+  disconnected restore. The first run used an outdated database argument
+  name. The rerun passed with the pinned server's `database_name` field.
+  The project's own MCPO download prepared the new generation, and the
+  next invocation reused it.
+- The downloaded filters and license match the pinned upstream files.
+  In a read-only WebUI container with networking disabled, Markdown
+  Normalizer repaired a synthetic heading and Metadata ID Debug emitted
+  the expected chat ID for the browser console. Browser installation was
+  outside this run.
+- All ten filter and guide-export cases passed. A wheel built from the
+  local cache included all three functions and the MIT license at the
+  new paths. Five of six documentation checks passed. The link check
+  still reports the existing missing `packaging/debian/` target.
+
+## 2026-11-29 11:55:44 +0100 — Verify the MCPO image fix
+
+- The prior `loaf/mcpo:latest` reported missing Python tool support before
+  downloading tools. Rebuilding the MCPO image and running
+  `loaf download mcpo` prepared the configured Design Traceability,
+  Review Tasks and Time Zones tools in `loaf-mcpo`. A second invocation
+  reused the generation. Docker reported zero containers at the end.
+- All ten local MCPO cases passed. Five of six documentation checks passed.
+  The link check reports that `packaging/debian/`, linked from
+  `AGENTS.md`, is missing in the working tree. `git diff --check` passed.
+
+## 2026-11-29 11:45:04 +0100 — Verify MCPO examples and display names
+
+- All ten MCPO cases passed, including the live Docker workflow in a
+  disposable namespace. It verified the configured labels and alias fallback
+  in the WebUI database, converted 08:00 UTC to 13:30 in Asia/Kolkata and
+  retrieved a pending review task after the disconnected restore. The task
+  server's OpenAPI schema excluded permanent deletion.
+- The local database test confirmed that renaming a connection kept its
+  disabled state and access grants. The baseline passed 317 of 370 cases
+  with 53 opt-in skips. All six documentation checks passed separately.
+
+[MCPO examples](../mcpo.md#examples-to-use-alongside-open-terminal)
+
+## 2026-11-29 11:35:06 +0100 — Verify the development cycle
+
+The test host was Debian 13.8 in WSL2 with Python 3.13.5, Docker Engine
+26.1.5 and Compose 2.26.1. Docker tests used isolated namespaces and a
+separate terminal image tag.
+
+- The baseline passed 317 of 370 discovered cases with 53 opt-in skips.
+  The six documentation checks and shell syntax and diff checks passed.
+  The initial baseline exposed two broken workflow links and fixtures
+  that needed to check APT validation and the HTTP response body. The
+  corrected assertions passed.
+- All 41 Docker and Compose checks passed. The two stop cases took
+  10.3 s from the previous checkout and 8.2 s with the revised fixtures
+  when run back to back. The two terminal APT network cases took 41.8 s
+  from the previous checkout and 23.0 s in the revised run.
+- All seven Docker-backed terminal cases passed. The combined-source
+  refresh rerun kept the workspace ID and a file under `/home/chat`.
+  The local provisioner and runner checks passed after fixing the
+  migration assertion. The independent audit reproduced the startup
+  deletion of a legacy workspace, then verified that the migration
+  check parks it and returns recovery instructions without removing it.
+- All ten MCPO cases passed. The live check prepared two pinned npm
+  tools and a pinned Python package, then invoked its console script
+  and module over authenticated OpenAPI before and after a disconnected
+  restore. Earlier runs found an incompatible upstream Time package
+  version, the virtual environment's extra symbolic link and the
+  archive validator's npm-only entry point check. The final run covered
+  the corrected wheel and Python archive validation.
+- `loaf setup create-file-repository` downloaded 43 packages and wrote
+  `Packages.xz` under `install-cache/apt-test-repository/` in a temporary
+  project. Both Debian package cases passed, including install and purge
+  on Debian 12 and 13. The default package build produced the standalone
+  and Debian package in `dist/`, and the embedded executable matched
+  the standalone byte for byte.
+- Six GPU model workflows, six CPU model workflows and the model catalog
+  check passed. Interactive browser checks, native Debian GPU inference
+  and the tagged release handoff were outside this cycle's verification.
+
+[Test totals](testing.md#2026-11-29--development-cycle-tests) ·
+[Implementation](development.md#2026-11-29--explicit-downloads-local-packages-and-terminal-startup)
+
 ## 2026-11-28 23:30:18 +0100 — Verify MCPO and relocated documentation
 
 - The Docker-free baseline passed 315 of 368 discovered tests with 53
@@ -161,7 +375,7 @@ Older entries use the current command and project names in examples.
   APT entries suppressed the generated binary source. Verbose build preview
   printed a dummy mirror credential, and a non-UTF-8 source produced a
   traceback. The unavailable-socket probe confirmed the difference in CLI
-  diagnostics. [Open problems and resolutions](../issues/problems.md)
+  diagnostics. [Open problems and resolutions](../issues/issues.md)
 - Documentation tests passed **6 tests**. Release scripts passed `bash -n`
   and `git diff HEAD --check` passed. This audit skipped a new large-model
   tool-call comparison, a separate CPU run of the full model-workflow
@@ -586,7 +800,7 @@ Older entries use the current command and project names in examples.
   only the BuildKit cache (3.2 GB) remains.
 - Docker-free suite: **323 tests, 1 failed, 48 skipped** before the change in
   the next point: `test_fences_and_local_links` for
-  `docs/instructions/problems.md`. After the author's edit of that file and
+  `docs/issues/issues.md`. After the author's edit of that file and
   the link-checker change, `tests.test_documentation` and
   `tests.test_deployment` passed (25 tests).
 - With `RUN_DOCKER_TESTS=1`, `ComposeContractTests`, `BuiltImageTests`,
@@ -631,7 +845,7 @@ Older entries use the current command and project names in examples.
   `PYTHONDONTWRITEBYTECODE=1` because `src/loaf/__pycache__` belongs to root.
 - Docker-free suite: **323 tests, 322 passed, 1 failed, 48 skipped**. The
   failure is `test_fences_and_local_links` for
-  `docs/instructions/problems.md`, whose links start at the repository root
+  `docs/issues/issues.md`, whose links start at the repository root
   instead of the file's directory. It failed the same way before these
   changes and was left unchanged, since the file belongs to the author.
 - New or changed tests cover config links through backup, `--verify` without

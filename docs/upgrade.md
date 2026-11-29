@@ -49,6 +49,18 @@ A change to mounts or network policy can replace a chat's
 container and its `/home/chat` files and installed packages.
 [Terminal network modes](terminal-server.md#network-access)
 
+This version uses the terminal image's own scripts. Before upgrading a
+deployment that uses `.loaf-terminal-runtime/`, copy files you want to keep
+from `/home/chat` to `/home/user` in the chat and note the packages to reinstall.
+The upgraded provisioner stops workspaces with the old runtime mounts and
+logs their Docker container names. To recover files after upgrading, use
+`docker cp CONTAINER:/home/chat ./saved-chat` with the name from
+`docker logs loaf-terminal-server-1` for the default deployment. Once you have the files you need,
+remove that stopped container with `docker container rm CONTAINER`.
+Opening the chat then creates a workspace from the new image.
+After retiring the old workspaces in every deployment that uses the project,
+you can remove the obsolete runtime directory.
+
 Releases before v1.0.0 do not migrate terminal data. This release ignores the
 per-account volumes, per-chat volumes and chat package images of earlier
 releases. Copy the files you need from them, then remove them. Move the user

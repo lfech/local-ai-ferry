@@ -19,6 +19,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+from tempfile import NamedTemporaryFile
 from typing import Iterator, Sequence
 import zlib
 
@@ -42,10 +43,11 @@ MODES = ("build", "upgrade", "download", "online", "offline", "status", "stop", 
 COMPOSE_COMMANDS = ("build", "upgrade", "download", "run", "restart", "status", "stop")
 TRANSFER_MODES = ("backup", "restore")
 INSTALL_MODES = ("setup", "install")
-# Package targets and the source checkout scripts that build them into dist/.
+# The checkout's release builder writes both package targets to dist/.
 DIST_DIR = Path("dist")
-# The Debian package carries the standalone executable, so both targets run the release build.
-PACKAGE_SCRIPTS = {"binary": Path("scripts/build-release.sh"), "debian": Path("scripts/build-release.sh")}
+PACKAGE_SCRIPT = Path("scripts/build-release.sh")
+PACKAGE_TARGETS = ("binary", "debian")
+DOWNLOAD_PARTS = ("models", "mcpo")
 # Tags may be quantization names or complete GGUF filenames. This conservative
 # grammar checks syntax locally; repository/tag availability is a separate check.
 MODEL_PATTERN = re.compile(
@@ -55,47 +57,21 @@ MODEL_PATTERN = re.compile(
 DEFAULT_MODEL_SECTION = "models.default"
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,127})?")
 TESTS_DIR = Path("python-package/tests")
-# The terminal scripts that chat containers bind when an APT source replaces the image's sources.
-TERMINAL_RUNTIME_DIR = ".loaf-terminal-runtime"
-TERMINAL_RUNTIME_FILES = ("provisioner.py", "runner.py", "no-apt-source.list")
-# The source that the launcher writes for [terminal_server] apt_repository_dir, named after the setting.
-REPOSITORY_SOURCE = "apt_repository_dir.list"
-APT_BUILD_SECRETS = {"LOAF_TERMINAL_BUILD_APT_SOURCE", "LOAF_TERMINAL_BUILD_APT_REPOSITORY_SOURCE"}
+# Omit APT source contents from command traces.
+APT_SOURCE_TEXT = {"LOAF_TERMINAL_BUILD_APT_SOURCE", "LOAF_TERMINAL_BUILD_APT_REPOSITORY_SOURCE",
+                   "LOAF_TERMINAL_APT_REPOSITORY_SOURCE"}
 # Chat containers and builds with --with-apt-repos mount apt_repository_dir here.
 APT_REPOSITORY = str(apt.REPOSITORY)
 # A flat repository has its index at the root, a suite repository below dists/.
 FLAT_APT_INDEXES = ("Release", "InRelease", *(f"Packages{suffix}" for suffix in ("", ".gz", ".xz", ".bz2", ".lz4", ".zst")))
 TEST_RUNNER = """\
-from pathlib import Path
 import sys
-import unittest
 
-write_badges = len(sys.argv) == 4
-if write_badges:
-    # Load the same launcher package and preserve discovery's import path.
-    sys.path.insert(0, sys.argv[3])
-    from loaf.badges import BadgeResult, update_badges
-    from loaf.locks import AlreadyRunningError
-    sys.path.remove(sys.argv[3])
-
-tests_dir = Path(sys.argv[1])
-suite = unittest.defaultTestLoader.discover(str(tests_dir), top_level_dir=str(tests_dir.parent))
-if not suite.countTestCases():
-    print(f"No tests discovered in {tests_dir}.", file=sys.stderr)
-    sys.exit(5)
-runner = unittest.TextTestRunner(
-    verbosity=int(sys.argv[2]), warnings=None if sys.warnoptions else "default", buffer=True,
-)
-if write_badges:
-    runner.resultclass = BadgeResult
-result = runner.run(suite)
-if write_badges:
-    try:
-        update_badges(tests_dir.parent.parent, result)
-    except (OSError, UnicodeError, AlreadyRunningError) as exc:
-        print(f"Could not update test badges: {exc}", file=sys.stderr)
-        sys.exit(1)
-sys.exit(not result.wasSuccessful())
+# Load the same launcher package and preserve discovery's import path.
+sys.path.insert(0, sys.argv[1])
+from loaf.testing import run
+sys.path.pop(0)
+sys.exit(run(sys.argv[2], verbose=sys.argv[3] == "1", write_badges=sys.argv[4] == "1"))
 """
 
 
@@ -347,8 +323,7 @@ class Compose:
             files += (assets.DATA_DIR / "compose.terminal-webui.yml",)
         if self.settings.mcpo_enabled:
             files += (assets.DATA_DIR / "compose.mcpo-webui.yml",)
-        if self.uses_terminal_runtime(step):
-            files += (assets.DATA_DIR / "compose.terminal-runtime.yml",)
+        if self.starts_terminal(step):
             if self.settings.terminal_server_apt_source_file is not None:
                 files += (assets.DATA_DIR / "compose.terminal-apt-source.yml",)
             if self.settings.terminal_server_apt_repository_dir is not None:
@@ -396,55 +371,51 @@ class Compose:
                                  LOAF_TERMINAL_BUILD_APT_REPOSITORY_SOURCE=text,
                                  LOAF_TERMINAL_BUILD_APT_REPOSITORY_SOURCE_HASH=sha256(text.encode()).hexdigest())
             return variables
-        if not self.uses_terminal_runtime(step):
+        if not self.starts_terminal(step):
             return {}
         source, repository = self.terminal_apt_inputs(serving=True)
-        provisioner = assets.DATA_DIR / "docker/terminal-server/provisioner.py"
-        variables = {"LOAF_TERMINAL_RUNTIME_DIR": str(self.terminal_runtime_dir()),
-                     "LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES": keep_defaults,
-                     "LOAF_TERMINAL_PROVISIONER_HASH": setup.file_digest(provisioner)}
+        variables = {"LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES": keep_defaults, "LOAF_TERMINAL_APT_REPOSITORY_DIR": ""}
         if source is not None:
             variables.update(LOAF_TERMINAL_APT_SOURCE_FILE=str(source.path),
                              LOAF_TERMINAL_APT_SOURCE_FORMAT=source.suffix[1:],
                              LOAF_TERMINAL_APT_SOURCE_HASH=sha256(source.text.encode()).hexdigest())
         if repository is not None:
+            text = self.repository_source(repository, source)
             variables.update(LOAF_TERMINAL_APT_REPOSITORY_DIR=str(repository),
-                             LOAF_TERMINAL_APT_REPOSITORY_SOURCE_HASH=sha256(
-                                 self.repository_source(repository, source).encode()).hexdigest())
+                             LOAF_TERMINAL_APT_REPOSITORY_FILE=str(self.terminal_repository_file()),
+                             LOAF_TERMINAL_APT_REPOSITORY_SOURCE=text,
+                             LOAF_TERMINAL_APT_REPOSITORY_HASH=sha256(text.encode()).hexdigest())
         return variables
+
+    def prepare_step(self, step: Step) -> dict[str, str]:
+        variables = self.variables(step)
+        if "LOAF_TERMINAL_APT_REPOSITORY_FILE" in variables:
+            target = Path(variables["LOAF_TERMINAL_APT_REPOSITORY_FILE"])
+            data = variables.pop("LOAF_TERMINAL_APT_REPOSITORY_SOURCE").encode()
+            if not target.exists() or target.read_bytes() != data:
+                target.parent.mkdir(exist_ok=True)
+                with NamedTemporaryFile(dir=target.parent, prefix=".loaf-repository-", delete=False) as pending:
+                    temporary = Path(pending.name)
+                    try:
+                        pending.write(data)
+                        os.fchmod(pending.fileno(), 0o644)
+                        pending.close()
+                        temporary.replace(target)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+        return variables
+
+    def terminal_repository_file(self) -> Path:
+        cache = setup.cache_directory(self.project_dir, setup.INSTALL_CACHE)
+        target = cache / f".{self.namespace}-terminal-apt.list"
+        if target.is_symlink() or (target.exists() and not target.is_file()):
+            raise OSError(f"{target} must be a regular file.")
+        return target
 
     def terminal_secret_file(self) -> Path:
         return config.terminal_secret_path(self.project_dir, self.settings.terminal_server_secret_file)
 
-    def terminal_runtime_dir(self) -> Path:
-        return self.project_dir / TERMINAL_RUNTIME_DIR
-
-    def stage_terminal_runtime(self) -> None:
-        """Copy the bundled terminal scripts to a project path that stays the same across loaf releases.
-
-        Chat containers bind them from there, so a new release changes what they run, not their mounts.
-        """
-        target = self.terminal_runtime_dir()
-        if target.is_symlink() or (target.exists() and not target.is_dir()):
-            raise OSError(f"{target} must be a local directory.")
-        target.mkdir(exist_ok=True)
-        files = {name: (assets.DATA_DIR / "docker/terminal-server" / name).read_bytes() for name in TERMINAL_RUNTIME_FILES}
-        source, repository = self.terminal_apt_inputs(serving=True)
-        if repository is not None:
-            files[REPOSITORY_SOURCE] = self.repository_source(repository, source).encode()
-        else:
-            (target / REPOSITORY_SOURCE).unlink(missing_ok=True)
-        for name, data in files.items():
-            path = target / name
-            if path.is_file() and not path.is_symlink() and path.read_bytes() == data:
-                continue
-            pending = target / f".{name}.{os.getpid()}"
-            pending.write_bytes(data)
-            pending.chmod(0o644)
-            pending.replace(path)
-
-    def uses_terminal_runtime(self, step: Step) -> bool:
-        """Start the provisioner from this launcher so loaded images use the current policy."""
+    def starts_terminal(self, step: Step) -> bool:
         return (self.settings.terminal_server_enabled and step.arguments[0] == "up"
                 and "terminal-server" in step.arguments)
 
@@ -521,7 +492,7 @@ class Compose:
         if "LOAF_TERMINAL_BUILD_APT_SOURCE" in values:
             print(f"Terminal APT source file {self.settings.terminal_server_apt_source_file}", flush=True)
         for name, value in values.items():
-            if name in APT_BUILD_SECRETS:
+            if name in APT_SOURCE_TEXT:
                 continue
             if value == defaults.get(name) and name not in os.environ:
                 continue
@@ -540,9 +511,7 @@ class Compose:
 
     def execute(self, step: Step) -> None:
         action = step.arguments[0]
-        if self.uses_terminal_runtime(step):
-            self.stage_terminal_runtime()
-        variables = self.variables(step)
+        variables = self.prepare_step(step)
         if self.verbose:
             self.trace(step, variables)
         elif step.description and action not in ("config", "ps"):
@@ -682,6 +651,7 @@ PROJECTLESS_COMMANDS = ("version", "docs", "completion")
 DEPLOYMENT_OPTIONS = ("--config-dir", "--namespace", "--dry-run")
 COMPOSE_OPTIONS = (*DEPLOYMENT_OPTIONS, "--attach")
 START_OPTIONS = (*COMPOSE_OPTIONS, "--wait-timeout")
+DOWNLOAD_MODEL_OPTIONS = ("--attach", "--wait-timeout", "--models-file")
 TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--backup-dir", "--archive")
 SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--force", "--allow-root")
 # Setup parts in the order they run. all selects the default parts of the installation; the others run when named.
@@ -703,16 +673,17 @@ ADOPT_NOTE = "Run inside a copied backup folder to make it the project. The back
 SETUP_NOTES = (
     "Parts are all, docker-deps, venv, toolkit, config, docs, terminal-server-key,\n"
     "create-file-repository and tests. all is the default: venv, toolkit and config\n"
-    "in a source checkout, config and docs elsewhere. Name the others to run them.\n"
-    "An existing file stays; --force replaces it. 'setup tests' caches and installs\n"
-    "the test packages and takes no other part.\n" + ADOPT_NOTE.rstrip("\n")
+    "in a source checkout, config and docs elsewhere.\n"
+    "Use --force to replace existing files for the selected setup parts.\n"
+    "'setup tests' caches and installs the test packages. Name it alone.\n"
+    + ADOPT_NOTE.rstrip("\n")
 )
 COMMAND_HELP = {
     "setup": CommandHelp("Prepare a deployment or install loaf from source.", SETUP_OPTIONS, SETUP_NOTES),
     "install": CommandHelp("Alias for setup.", SETUP_OPTIONS, SETUP_NOTES),
     "package": CommandHelp(
-        "Build the standalone executable or Debian package into dist/.", ("--dry-run", "--full-licenses"),
-        "Targets are binary (dist/loaf) and debian (dist/loaf_VERSION_all.deb).\n"
+        "Build the standalone executable and Debian package into dist/.", ("--dry-run", "--full-licenses"),
+        "Targets are binary (dist/loaf) and debian (dist/loaf_VERSION_all.deb). Omit targets to build both.\n"
         "Run from the loaf source directory or select it with --project-dir.",
     ),
     "clean": CommandHelp(
@@ -728,7 +699,10 @@ COMMAND_HELP = {
     "completion": CommandHelp("Install, remove or print Bash completion for loaf."),
     "build": CommandHelp("Build the local deployment images.", (*COMPOSE_OPTIONS, "--with-apt-repos")),
     "upgrade": CommandHelp("Pull updated base images and rebuild local images.", (*COMPOSE_OPTIONS, "--with-apt-repos")),
-    "download": CommandHelp("Pull the selected Ollama models.", (*START_OPTIONS, "--models-file")),
+    "download": CommandHelp(
+        "Download selected Ollama models and prepare enabled MCPO tools.", (*DEPLOYMENT_OPTIONS, *DOWNLOAD_MODEL_OPTIONS),
+        "Parts are models and mcpo. Omit the parts to download models and prepare tools if MCPO is enabled.",
+    ),
     "run": CommandHelp(
         "Start Ollama and WebUI: offline for disconnected use, online with internet access.",
         (*START_OPTIONS, "--cpu"), "Profiles are offline and online. Starting one stops the other.",
@@ -840,7 +814,7 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--badges", action="store_true", help="Record test results and update badges for the groups that ran.")
     add("--full", action="store_true", help="Also remove generated installation files.")
     add("--full-licenses", action="store_true",
-        help="Include the license texts in the standalone's master LICENSE.txt instead of an index of links.")
+        help="Include full bundled notice texts in the standalone's LICENSE.txt.")
     add("-f", "--force", action="store_true",
         help="Replace what the named setup parts would keep, or remove without asking for confirmation.")
     add("--wait-timeout", type=wait_timeout_option, metavar="SECONDS",
@@ -865,10 +839,10 @@ def command_arguments(command: str, subcommand: str | None = None) -> str:
     """The arguments that a command or a subcommand takes after its name, for its usage line."""
     if command in TRANSFER_MODES:
         return "[OPTIONS] [TYPE ...]"
-    if command in INSTALL_MODES:
+    if command in (*INSTALL_MODES, "download"):
         return "[OPTIONS] [PART ...]"
     if command == "package":
-        return "[OPTIONS] TARGET ..."
+        return "[OPTIONS] [TARGET ...]"
     if command == "run":
         return "[OPTIONS] PROFILE"
     if command in ("stop", "restart"):
@@ -1001,9 +975,8 @@ def clean_confirmation(force: bool):
     return confirm
 
 
-def package_script(project: Path, target: str) -> Path | None:
-    """Return the source checkout's build script for a package target, or None outside a checkout."""
-    script = project / PACKAGE_SCRIPTS[target]
+def package_script(project: Path) -> Path | None:
+    script = project / PACKAGE_SCRIPT
     package = project / setup.PYTHON_PACKAGE_DIR
     return script if script.is_file() and (package / "pyproject.toml").is_file() else None
 
@@ -1052,19 +1025,6 @@ def run_build_script(project: Path, command: list[str], *, verbose: bool) -> int
 def build_executable(project: Path, script: Path, *, verbose: bool, full_licenses: bool = False) -> int:
     options = ["--full-licenses"] if full_licenses else []
     return run_build_script(project, ["bash", str(script), "--binary-only", *options], verbose=verbose)
-
-
-def build_debian_package(project: Path, script: Path, *, verbose: bool, full_licenses: bool = False) -> int:
-    """Build the Debian package with the standalone executable, which backups of the system deployment carry."""
-    if shutil.which("dpkg-deb") is None:
-        raise setup.SetupError("package debian requires dpkg-deb. Run it on Debian or Ubuntu.")
-    options = ["--full-licenses"] if full_licenses else []
-    return run_build_script(
-        project, ["bash", str(script), "--debian-only", str(project / DIST_DIR), *options], verbose=verbose,
-    )
-
-
-PACKAGE_BUILDERS = {"binary": build_executable, "debian": build_debian_package}
 
 
 def docker_resources(command: str, types: Sequence[str], namespace: str, lock_path: Path, *, dry_run: bool, force: bool,
@@ -1232,6 +1192,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     docker_types = ()
     completion_command = None
     targets = ()
+    download_parts = ()
     components = tuple(args.arguments) if args.mode in TRANSFER_MODES and args.arguments else None
     setup_tests = args.mode in INSTALL_MODES and args.arguments == ["tests"]
     parts = ()
@@ -1269,12 +1230,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         if len(args.arguments) != 1 or args.arguments[0] not in SERVING:
             parser.error(f"{args.mode} takes one profile: offline or online.")
         serving = args.arguments[0]
-    elif args.mode == "package" and args.arguments:
-        targets = tuple(args.arguments)
-        if not set(targets) <= set(PACKAGE_SCRIPTS):
+    elif args.mode == "package":
+        targets = tuple(args.arguments) or PACKAGE_TARGETS
+        if not set(targets) <= set(PACKAGE_TARGETS):
             parser.error("invalid package target. Use binary, debian or both.")
         if len(set(targets)) != len(targets):
             parser.error("Specify each package target once.")
+    elif args.mode == "download":
+        download_parts = tuple(args.arguments) or DOWNLOAD_PARTS
+        if not set(download_parts) <= set(DOWNLOAD_PARTS):
+            parser.error("Invalid download part. Use models, mcpo or both.")
+        if len(set(download_parts)) != len(download_parts):
+            parser.error("Specify each download part once.")
+        if "models" not in download_parts and (args.models_file is not None or args.wait_timeout is not None
+                                               or args.attach):
+            parser.error("--models-file, --wait-timeout and --attach require the models part of download.")
     elif components is None and args.arguments and args.mode not in INSTALL_MODES and docs_name is None:
         if args.arguments[0] in INTEGRATION_HELP:
             parser.error("Use the integration name with loaf integration.")
@@ -1293,8 +1263,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("run requires a profile: offline or online.")
     if args.mode == "restart" and serving is None and args.dry_run:
         parser.error("A dry run cannot ask Docker which profile serves. Name offline or online.")
-    if args.mode == "package" and not targets:
-        parser.error("package requires a target: binary, debian or both.")
     if args.mode == "docker" and docker_command is None:
         parser.error("docker requires a command: ps or rm.")
     if args.mode == "completion" and completion_command is None:
@@ -1432,8 +1400,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.mode == "clean":
                 cleanup.clean(project_dir, full=args.full, dry_run=args.dry_run, confirm=clean_confirmation(args.force))
                 return 0
-            scripts = {target: package_script(project_dir, target) for target in targets}
-            if None in scripts.values():
+            script = package_script(project_dir)
+            if script is None:
                 parser.error("package requires the loaf source directory. Select it with --project-dir.")
             if args.dry_run:
                 for target in targets:
@@ -1442,14 +1410,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if args.full_licenses:
                     print("Include the full license texts in the standalone's master LICENSE.txt.")
                 return 0
+            if "debian" in targets and shutil.which("dpkg-deb") is None:
+                raise setup.SetupError("The Debian package requires dpkg-deb. Run this build on Debian or Ubuntu.")
+            mode = "--packages" if len(targets) == 2 else f"--{targets[0]}-only"
+            options = ["--full-licenses"] if args.full_licenses else []
             with project_lock(project_dir / PROJECT_LOCK):
-                for target in targets:
-                    result = PACKAGE_BUILDERS[target](
-                        project_dir, scripts[target], verbose=args.verbose, full_licenses=args.full_licenses,
-                    )
-                    if result:
-                        return result
-            return 0
+                return run_build_script(project_dir, ["bash", str(script), mode, str(project_dir / DIST_DIR), *options],
+                                        verbose=args.verbose)
         except (OSError, config.ConfigError, setup.SetupError, AlreadyRunningError, subprocess.CalledProcessError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
@@ -1555,6 +1522,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         settings.import_models if args.import_models is None else args.import_models
     )
     workflow_mode = serving if args.mode in ("run", "restart") else args.mode
+    if args.mode == "download" and "models" not in download_parts:
+        workflow_mode = None
+    if "mcpo" in download_parts and args.arguments and not settings.mcpo_enabled:
+        parser.error("The mcpo download part requires [mcpo] enabled = true in config.ini.")
     if export_models:
         workflow_mode = "download"
     elif import_models:
@@ -1593,9 +1564,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error(f"No tests directory at {tests_dir}.")
         # A child isolates suite imports. Require a nonempty suite on every
         # supported Python version.
-        command = [sys.executable, "-c", TEST_RUNNER, str(tests_dir), "2" if args.verbose else "0"]
-        if args.badges:
-            command.append(str(Path(__file__).resolve().parents[1]))
+        command = [sys.executable, "-c", TEST_RUNNER, str(Path(__file__).resolve().parents[1]),
+                   str(tests_dir), str(int(bool(args.verbose))), str(int(args.badges))]
         env = dict(os.environ)
         for flag in config.TEST_FLAGS:
             env.setdefault(flag.upper(), "1" if getattr(settings, flag) else "0")
@@ -1654,10 +1624,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0
         if settings.terminal_server_enabled and args.mode in ("run", "restart") and not settings.auth:
             parser.error("The terminal server requires [webui] auth = true.")
-        if settings.mcpo_enabled and args.mode in ("run", "restart") and not settings.auth:
+        mcpo_download = settings.mcpo_enabled and "mcpo" in download_parts
+        mcpo_serving = settings.mcpo_enabled and args.mode in ("run", "restart")
+        if mcpo_serving and not settings.auth:
             parser.error("MCPO requires [webui] auth = true.")
         mcpo_path = config_dir / settings.mcpo_config_file
-        mcpo_definition = mcpo.read(mcpo_path) if settings.mcpo_enabled and args.mode in ("run", "restart") else None
+        mcpo_definition = mcpo.read(mcpo_path) if mcpo_download or mcpo_serving else None
         timeout = args.wait_timeout if args.wait_timeout is not None else settings.wait_timeout
         terminal = settings.terminal_server_enabled
         if workflow_mode in MODES and (args.mode != "restore" or args.dry_run) and not ask_docker:
@@ -1713,6 +1685,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             source, repository = compose.terminal_apt_inputs(serving=not args.with_apt_repos)
             if repository is not None:
                 compose.repository_source(repository, source)
+                if not args.with_apt_repos:
+                    compose.terminal_repository_file()
         if args.mode in ("build", "upgrade") and not args.with_apt_repos and settings.terminal_server_enabled and (
                 settings.terminal_server_apt_source_file or settings.terminal_server_apt_repository_dir):
             print("Note: the terminal image builds with its base image's APT sources. Add --with-apt-repos to build "
@@ -1739,7 +1713,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         # A model snapshot tolerates the serving backend, not the downloader.
                         steps += [*(() if steps else (VALIDATE,)), STOP_DOWNLOADER]
                     # A checkout builds the executable that the folder carries; other installations need one.
-                    script = package_script(project_dir, "binary")
+                    script = package_script(project_dir)
                     executable = None if script is not None else transfer.release_executable(project_dir)
                     # Name the namespace in follow-up commands only when the project's settings select another one.
                     followup_name = None if namespace_name == settings.namespace_name else namespace_name
@@ -1883,7 +1857,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                              stop_terminal=other not in state.profiles, mcpo_server=settings.mcpo_enabled)
                 if mcpo_definition is not None:
                     compose.mcpo_generation = mcpo.prepare(
-                        project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry, online=serving == "online",
+                        project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry, online=False,
                     )
                 note_terminal_network(settings, args.mode, serving)
                 execute_plan(compose, steps, lock_path=None)
@@ -1891,13 +1865,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             note_terminal_network(settings, args.mode, serving)
             if mcpo_definition is not None:
                 if args.dry_run:
-                    print(f"Check prepared MCPO tools for {mcpo_path}"
-                          + (" and prepare missing tools from npm" if serving == "online" else " (no downloads)"))
+                    action = "Prepare missing" if mcpo_download else "Check prepared"
+                    print(f"{action} MCPO tools for {mcpo_path}.")
                 else:
                     with project_lock(lock_path):
                         compose.mcpo_generation = mcpo.prepare(
                             project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry,
-                            online=serving == "online",
+                            online=mcpo_download,
                         )
                         execute_plan(compose, steps, lock_path=None)
             if mcpo_definition is None or args.dry_run:

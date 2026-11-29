@@ -92,20 +92,24 @@ Build Standalone release.
 
 ## Standalone license
 
-The build generates one `LICENSE.txt` for the executable. By default it
-indexes the bundled license and notice files, and gives matching source
-locations for the runtime. Paths in the index are relative to the extracted
-runtime under `${XDG_DATA_HOME:-$HOME/.local/share}/loaf/runtime/`. The
-executable also embeds the index and prints it with `./loaf --license`.
+The build starts `LICENSE.txt` with the project's BSD 3-Clause license.
+The guide and bundled notice index list terms that need commercial review
+first, followed by permissive terms. New or changed bundled notices
+appear in the review group pending review of their exact text. Source
+locations are included for the runtime.
+Paths in the index are relative to the extracted runtime under
+`${XDG_DATA_HOME:-$HOME/.local/share}/loaf/runtime/`. Run
+`./loaf --license` to read the same document from the executable.
 
-The GitHub and Gitea release builds use the full-text format. It reproduces
-the bundled notices, including the project's BSD license and the Berkeley DB
-and CPython licenses, and preserves the matching source locations. Keep
-`LICENSE.txt` with the executable when redistributing it. The matching source
-must remain available while the binary is distributed.
+GitHub and Gitea release builds use `--full-licenses`, which reproduces
+the bundled notice texts under the index entries. Keep `LICENSE.txt`
+with the executable when redistributing it. Follow the applicable source
+terms, including making the matching source available as required by the
+Berkeley DB license.
 
 [Package license option](cli-help.md#package) ·
-[Berkeley DB license](https://github.com/astral-sh/python-build-standalone/blob/20261110/LICENSE.bdb.txt)
+[Berkeley DB license](https://github.com/astral-sh/python-build-standalone/blob/20261110/LICENSE.bdb.txt) ·
+[Commercial redistribution](commercial-use.md#commercial-redistribution)
 
 ## Push a version tag
 
@@ -161,11 +165,12 @@ large enough for the executable.
 ## Build and check locally
 
 `loaf package` builds release files from your working files into the ignored
-`dist/` directory. Name one or both targets. From a fresh checkout, run
-`PYTHONPATH=python-package/src python3 -m loaf package binary debian`.
+`dist/` directory. The default builds both targets with a single standalone
+build. From a fresh checkout, run
+`PYTHONPATH=python-package/src python3 -m loaf package`.
 
 ```bash
-loaf package binary debian
+loaf package
 ```
 
 `binary` builds or updates `dist/loaf` and `dist/LICENSE.txt` on a Linux

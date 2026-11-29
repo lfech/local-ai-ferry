@@ -349,7 +349,7 @@ async def main(service, phase, saved_chat=None):
     async with ClientSession(timeout=ClientTimeout(total=90), cookie_jar=DummyCookieJar()) as session:
         webui = WebUI(session, f"http://{service}:8080")
         if phase == "seed":
-            accounts = await configure(webui, Path("/test.key").read_text().strip())
+            accounts = await configure(webui, Path("/run/secrets/terminal-server-key").read_text().strip())
             await check_access(webui, accounts)
             await check_live_command_output(webui, accounts[0])
             await asyncio.gather(*(check_draft_directories(webui, account) for account in accounts[:2]))

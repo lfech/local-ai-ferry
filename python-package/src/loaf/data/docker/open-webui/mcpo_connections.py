@@ -29,10 +29,13 @@ def merge(current, desired):
         if not managed(item):
             result.append(item)
         elif replacement := pending.pop(connection_id(item), None):
-            # An administrator's access grants, enabled state and display name survive a refresh.
+            # Access grants and enabled state are managed in WebUI. A configured name overrides the saved label.
             result.append({**item, **replacement, "config": item.get("config", replacement["config"]),
-                           "info": {**replacement["info"], **item["info"]}})
-    return result + list(pending.values())
+                           "info": {**item["info"], **replacement["info"]}})
+    for identity, item in pending.items():
+        default_name = identity.removeprefix(PREFIX).replace("-", " ")
+        result.append({**item, "info": {"name": default_name, **item["info"]}})
+    return result
 
 
 def sync_database(desired, database=DATABASE):
@@ -62,8 +65,8 @@ def connections(generation, root=ROOT):
     return [{
         "url": f"http://mcpo:8000/{alias}", "type": "openapi", "path": "openapi.json", "spec_type": "url",
         "auth_type": "bearer", "key": key, "config": {"enable": True, "access_grants": []},
-        "info": {"id": PREFIX + alias, "name": alias.replace("-", " ")},
-    } for alias in definition["mcpServers"]]
+        "info": {"id": PREFIX + alias, **({"name": server["displayName"]} if "displayName" in server else {})},
+    } for alias, server in definition["mcpServers"].items()]
 
 
 def environment(environ):

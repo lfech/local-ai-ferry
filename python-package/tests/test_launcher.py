@@ -437,8 +437,7 @@ class CliTests(unittest.TestCase):
 
     def make_source_directory(self):
         (self.project / "scripts").mkdir()
-        for script in cli.PACKAGE_SCRIPTS.values():
-            (self.project / script).touch()
+        (self.project / cli.PACKAGE_SCRIPT).touch()
         package = self.project / "python-package"
         package.mkdir()
         (package / "pyproject.toml").touch()
@@ -454,11 +453,11 @@ class CliTests(unittest.TestCase):
 
             run.return_value.returncode = 0
             self.assertEqual(self.invoke("package", "binary"), 0)
-        self.assertEqual(run.call_args.args[0], ["bash", str(script), "--binary-only"])
+        self.assertEqual(run.call_args.args[0], ["bash", str(script), "--binary-only", str(self.project / "dist")])
         self.assertEqual(run.call_args.kwargs["cwd"], self.project)
         self.assertEqual(run.call_args.kwargs["env"]["LOAF_BUILD_PYTHON"], sys.executable)
 
-    def test_package_passes_full_license_option_to_each_builder(self):
+    def test_package_passes_full_license_option_to_the_combined_build(self):
         self.make_source_directory()
         with (
             patch("loaf.cli.subprocess.run") as run,
@@ -466,7 +465,8 @@ class CliTests(unittest.TestCase):
         ):
             run.return_value.returncode = 0
             self.assertEqual(self.invoke("package", "binary", "debian", "--full-licenses"), 0)
-        self.assertEqual([call.args[0][-1] for call in run.call_args_list], ["--full-licenses", "--full-licenses"])
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][-3:], ["--packages", str(self.project / "dist"), "--full-licenses"])
 
     def test_package_debian_builds_the_package_and_its_executable_from_the_working_files(self):
         self.make_source_directory()
@@ -495,16 +495,18 @@ class CliTests(unittest.TestCase):
         run.assert_not_called()
         self.assertIn("requires dpkg-deb", errors.getvalue())
 
-    def test_package_runs_targets_in_order_and_stops_at_the_first_failure(self):
+    def test_package_defaults_to_both_targets_and_propagates_failure(self):
         self.make_source_directory()
-        with patch("loaf.cli.subprocess.run") as run, redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(self.invoke("package", "debian", "binary", "--dry-run"), 0)
+        with (patch("loaf.cli.subprocess.run") as run,
+              patch("loaf.cli.shutil.which", return_value="/usr/bin/dpkg-deb"),
+              redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(self.invoke("package", "--dry-run"), 0)
             lines = output.getvalue().splitlines()
-            self.assertIn("Debian package", lines[0])
-            self.assertIn("standalone executable", lines[1])
+            self.assertIn("standalone executable", lines[0])
+            self.assertIn("Debian package", lines[1])
 
             run.return_value.returncode = 3
-            self.assertEqual(self.invoke("package", "binary", "debian"), 3)
+            self.assertEqual(self.invoke("package"), 3)
         run.assert_called_once()
 
     def test_live_command_trace_requires_verbose(self):
@@ -854,7 +856,6 @@ class CliTests(unittest.TestCase):
             (("run",), "run requires a profile"),
             (("status", "systemd"), "Use the integration name with loaf integration"),
             (("integration",), "integration requires a name"),
-            (("package",), "package requires a target: binary, debian or both"),
             (("package", "images"), "invalid package target"),
             (("package", "binary", "binary"), "Specify each package target once"),
             (("package", "debian", "--namespace", "v2"), "Unexpected option for package"),
@@ -885,6 +886,7 @@ class CliTests(unittest.TestCase):
             (("setup", "config", "config"), "Specify each setup part once"),
             (("setup", "tests", "config"), "setup tests installs only the test packages. Name it alone"),
             (("setup", "tests", "--force"), "setup tests installs only the test packages. Omit --archive and --force"),
+            (("setup", "test-dependencies"), "invalid setup part"),
             (("setup", "config", "--namespace", "v2"), "Omit --namespace"),
             (("run", "offline", "--badges"), "--badges is only supported by test"),
             (("run", "offline", "--full"), "--full is only supported by clean"),

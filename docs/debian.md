@@ -155,21 +155,9 @@ and give your login [Docker access](#docker-access).
 [Docker's Debian repository](https://docs.docker.com/engine/install/debian/) ·
 [Offline installation](installation.md#disconnected-debian-installation)
 
-## Verify and open WebUI
+## Verify the deployment
 
 Run the [Debian smoke checks](specification/testing.md#debian-smoke-checks).
-
-Open the address printed by the launcher, **http://localhost:3000** by default.
-Sign in with the restored account, or create the first account if none exists.
-Use [WebUI settings](configuration.md#webui-settings)
-and the model from your list. The server default is 16384 context tokens;
-explicit model/chat settings can override it.
-
-From a Debian or WSL2 shell, open an SSH forward to a headless host.
-
-```bash
-ssh -N -L 3001:127.0.0.1:3000 user@debian-host
-```
-
-Keep that terminal open and browse to **http://localhost:3001**. Use a free local port for the forward.
-To publish WebUI directly to the LAN, follow the [local network guide](local-network.md).
+Then [open Open WebUI](open-webui.md#webui-settings) from the host or
+[forward its browser port over SSH](open-webui.md#ssh-forwarding) from another
+computer.

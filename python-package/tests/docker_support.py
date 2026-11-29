@@ -39,11 +39,8 @@ def command(args, *, input=None, timeout=180, decode_errors="strict", env=None, 
 
 
 def compose_command(compose, step, *, env=None, **options):
-    # Like Compose.execute, stage the scripts that the terminal runtime override binds.
-    if compose.uses_terminal_runtime(step):
-        compose.stage_terminal_runtime()
     if env is None:
-        env = dict(os.environ, **compose.variables(step))
+        env = dict(os.environ, **compose.prepare_step(step))
     return command(compose.command(step), env=env, cwd=compose.project_dir, **options)
 
 

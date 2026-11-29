@@ -55,7 +55,8 @@ def project_targets(project: Path, runtime: Path, full: bool) -> set[Path]:
     targets = {project / ".test-artifacts", project / "__pycache__"}
     for directory in (
         project, project / "backup", project / "config", project / "dist",
-        project / setup.PYTHON_WHEEL_DIR, project / setup.DOCKER_DEB_DIR, project / setup.PYTHON_RUNTIME_DIR,
+        project / setup.INSTALL_CACHE, project / setup.PYTHON_WHEEL_DIR, project / setup.DOCKER_DEB_DIR,
+        project / setup.PYTHON_RUNTIME_DIR,
     ):
         if local_directory(directory):
             targets.update(path for path in directory.iterdir() if path.name.startswith(STAGING_PREFIXES))

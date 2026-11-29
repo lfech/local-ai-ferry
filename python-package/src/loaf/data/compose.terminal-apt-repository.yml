@@ -1,11 +1,11 @@
-# The source that the launcher writes for [terminal_server] apt_repository_dir.
+# Generated source for [terminal_server] apt_repository_dir.
 services:
   terminal-server:
     labels:
-      loaf.terminal.runtime-apt-repository: ${LOAF_TERMINAL_APT_REPOSITORY_SOURCE_HASH:?}
+      loaf.terminal.runtime-apt-repository: ${LOAF_TERMINAL_APT_REPOSITORY_HASH:?}
     volumes:
       - type: bind
-        source: ${LOAF_TERMINAL_RUNTIME_DIR:?}/apt_repository_dir.list
+        source: ${LOAF_TERMINAL_APT_REPOSITORY_FILE:?}
         target: /etc/apt/sources.list.d/apt_repository_dir.list
         read_only: true
         bind:

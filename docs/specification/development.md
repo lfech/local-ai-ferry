@@ -6,14 +6,17 @@ design, and the [development record](../records/development.md) and
 
 ## Workflow
 
-1. Resolve and carry out [problem fixes](#problem-fixes).
+See the [development rules](#development-rules).
+
+1. Resolve and carry out [problem fixes](#issue-fixing).
 2. Implement new [core functionality](#core-functionality). 
 3. Test according to [testing](#testing)
 4. Run the additional [audit](#audit)
+5. Update record entries as necessary in the folder [Records](../records/)
 
-### Problem Fixes
+### Issue Fixing
 
-Match the numbered [problem fix decisions](../issues/resolutions.md#problem-fix-decisions) to the [active issues](../issues/problems.md). Any missing items shall mean to carry out your proposed fix. Skip empty steps and report any resolution that cannot be matched to an issue before changing the issue or its resolution.
+Match the numbered [problem fix decisions](../issues/resolutions.md#problem-fix-decisions) to the [active issues](../issues/issues.md). Any missing items shall mean to carry out your proposed fix. Skip empty steps and report any resolution that cannot be matched to an issue before changing the issue or its resolution.
 
 ### Core functionality
 
@@ -33,3 +36,14 @@ You are an independent auditor. Forget all you know about this repository and cl
 2. Try to fill any gaps in the testing and verification that has been done.
 3. Review this repository and propose resolutions for any problems arising.
 ```
+
+## Development Rules
+- Explain each behavior in one place and link to it from elsewhere: commands and options in
+  [CLI reference](../cli-help.md), every other topic in the guide that the repository map names.
+  Change that guide and its examples together with the behavior.
+- Record verification with timestamp, timezone, scope, outcome and skips, and keep implementation,
+  expected behavior and observed results apart. Check changing upstream claims against the
+  official project or publisher.
+- Run the documentation checks from `python-package/` with
+  `../.venv/bin/python -m unittest tests.test_documentation`; the verification guide lists the
+  other suites. Respect session instructions about running Docker or interfering with active builds.

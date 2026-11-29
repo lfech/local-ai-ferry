@@ -217,15 +217,16 @@ mode for chat containers and builds with `--with-apt-repos`. It defaults to
 HTTP(S) source at `host.docker.internal` or a mounted file source. `isolated`
 accepts mounted file repositories. The launcher uses `apt-get` to check
 source syntax and enabled targets without downloading indexes.
-At startup, the launcher copies the current provisioner and runner to
-`.loaf-terminal-runtime/` in the project, and Compose mounts them read-only.
-The provisioner digest in the Compose service configuration causes a new
-script to take effect on `loaf run` or `loaf restart`.
-Chat containers bind the runner from that directory when the launcher
-overrides APT. The provisioner mounts an `apt_repository_dir` read-only at
-`/run/loaf-apt/repository`. A container records its runtime mount paths,
-repository and network policy. A policy or mount change replaces it on the
-next start. Updated contents at the same paths apply when it starts again.
+The provisioner and runner come from the terminal image. Build or load an
+updated image before restarting the service with new scripts. The
+provisioner passes the configured APT source and repository as read-only
+mounts. The launcher saves a generated source for the repository in
+`install-cache/`, which the provisioner mounts read-only as well.
+A container records its APT settings and network policy. A policy or mount
+change replaces it on the next start. Updated source contents at the same
+paths apply when the container starts again.
+During the transition from host-staged scripts, the provisioner parks old
+saved workspaces for file recovery. [Terminal upgrade](../upgrade.md#upgrade-an-existing-terminal-deployment)
 
 | Folder | Storage and lifetime |
 | --- | --- |
@@ -258,9 +259,10 @@ Releases before v1.0.0 migrate no terminal data from earlier layouts.
 
 ## MCPO tools
 
-An enabled online start installs pinned npm packages in a disposable
-preparation container. A second network-disabled container probes them
-before publication. The runtime mounts the prepared generation read-only
+The MCPO part of `loaf download` installs pinned npm packages and Python
+wheels in a disposable preparation container. A second network-disabled
+container probes them before publication. Both serving profiles use the
+prepared generation. The runtime mounts it read-only
 from the deployment's `mcpo` volume and mounts its state directory
 separately for writes. Open WebUI connects over an internal bridge using
 the deployment's bearer key. [MCPO setup and definitions](../mcpo.md)

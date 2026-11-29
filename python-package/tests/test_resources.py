@@ -151,8 +151,8 @@ Volumes (2)
 Networks (3)
   PURPOSE             INTERNAL  NAME
   inference           yes       loaf_inference
-  terminal workspace  yes       loaf-terminal-{KEY}
-  terminal connected  no        loaf-terminal-connected
+  terminal-workspace  yes       loaf-terminal-{KEY}
+  terminal-connected  no        loaf-terminal-connected
 """)
         self.assertEqual(self.docker.removals(), [])
 

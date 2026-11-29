@@ -1,7 +1,8 @@
-"""Install, probe, publish and serve pinned npm MCP packages."""
+"""Install, probe, publish and serve pinned npm and Python MCP packages."""
 
 import asyncio
 from hashlib import sha256
+from importlib.metadata import distribution
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,7 @@ UID = 10000
 NODE = "/usr/local/bin/node"
 KEY = re.compile(r"[0-9a-f]{64}")
 READY = "ready.json"
+RUNTIME = "/opt/loaf-mcpo/runtime.py"
 
 
 def read(path):
@@ -53,39 +55,64 @@ def check_lock(lock, registry, name, version):
             raise ValueError(f"dependency {path} lacks an integrity hash or uses a different npm registry")
 
 
+def prepare_python(project, spec):
+    requirements = project / "requirements.in"
+    requirements.write_text(spec + "\n", encoding="ascii")
+    lock = project / "requirements.txt"
+    environment = project / "venv"
+    python = environment / "bin/python"
+    subprocess.run([sys.executable, "-m", "venv", "--copies", "--without-pip", str(environment)],
+                   check=True, stdout=sys.stderr, timeout=30)
+    # Python creates a redundant lib64 link on Linux. MCPO archives carry regular files and directories.
+    (environment / "lib64").unlink(missing_ok=True)
+    uv = ["uv", "--no-config", "--no-python-downloads", "--cache-dir", "/tmp/uv-cache", "pip"]
+    subprocess.run([*uv, "compile", "--python", str(python), "--no-build", "--generate-hashes",
+                    "--output-file", str(lock), str(requirements)], stdout=subprocess.DEVNULL, check=True, timeout=300)
+    subprocess.run([*uv, "sync", "--python", str(python), "--no-build", "--require-hashes",
+                    "--link-mode", "copy", str(lock)], stdout=sys.stderr, check=True, timeout=300)
+
+
+def prepare_npm(project, alias, server, registry, lock):
+    spec = server["args"][1]
+    name, version = spec.rsplit("@", 1)
+    write(project / "package.json", {"private": True, "dependencies": {name: version}})
+    lock_path = project / "package-lock.json"
+    if lock is None:
+        npm(project, registry, "install", "--package-lock-only")
+        lock = read(lock_path)
+    check_lock(lock, registry, name, version)
+    write(lock_path, lock)
+    npm(project, registry, "ci", "--omit=dev")
+    # npm's executable links are unnecessary: we run the checked script directly with Node.
+    shutil.rmtree(project / "node_modules/.bin", ignore_errors=True)
+    package = project / "node_modules" / name
+    metadata = read(package / "package.json")
+    if metadata.get("name") != name or metadata.get("version") != version:
+        raise ValueError(f"installed package does not match {spec}")
+    bins = metadata.get("bin", {})
+    if isinstance(bins, str):
+        bins = {name.rsplit("/", 1)[-1]: bins}
+    selected = server.get("bin")
+    if selected is None and len(bins) == 1:
+        selected, = bins
+    if selected not in bins:
+        raise ValueError(f"{alias}: name an executable with bin")
+    script = (package / bins[selected]).resolve()
+    if not script.is_relative_to(package.resolve()) or not script.is_file():
+        raise ValueError(f"{alias}: invalid npm executable path")
+    return script
+
+
 def prepare(request, target):
     for alias, server in request["definition"]["mcpServers"].items():
         spec = server["args"][1]
-        name, version = spec.rsplit("@", 1)
         project = target / "tools" / alias
         project.mkdir(parents=True)
-        write(project / "package.json", {"private": True, "dependencies": {name: version}})
-        lock_path = project / "package-lock.json"
-        lock = request.get("locks", {}).get(spec)
-        if lock is None:
-            npm(project, request["registry"], "install", "--package-lock-only")
-            lock = read(lock_path)
-        check_lock(lock, request["registry"], name, version)
-        write(lock_path, lock)
-        npm(project, request["registry"], "ci", "--omit=dev")
-        # npm's executable links are unnecessary: we run the checked script directly with Node.
-        shutil.rmtree(project / "node_modules/.bin", ignore_errors=True)
-        package = project / "node_modules" / name
-        metadata = read(package / "package.json")
-        if metadata.get("name") != name or metadata.get("version") != version:
-            raise ValueError(f"installed package does not match {spec}")
-        bins = metadata.get("bin", {})
-        if isinstance(bins, str):
-            bins = {name.rsplit("/", 1)[-1]: bins}
-        selected = server.get("bin")
-        if selected is None and len(bins) == 1:
-            selected, = bins
-        if selected not in bins:
-            raise ValueError(f"{alias}: name an executable with bin")
-        script = (package / bins[selected]).resolve()
-        if not script.is_relative_to(package.resolve()) or not script.is_file():
-            raise ValueError(f"{alias}: invalid npm executable path")
-        write(project / "entrypoint.json", script.relative_to(target.resolve()).as_posix())
+        if server["command"] == "uvx":
+            prepare_python(project, spec)
+        else:
+            script = prepare_npm(project, alias, server, request["registry"], request.get("locks", {}).get(spec))
+            write(project / "entrypoint.json", script.relative_to(target.resolve()).as_posix())
     write(target / "definition.json", request["definition"])
     write(target / READY, {key: request[key] for key in ("generation", "image", "registry")})
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as tar:
@@ -100,12 +127,24 @@ def extract(target, generation):
         raise ValueError("prepared generation does not match")
 
 
-def executable(root, alias):
-    script = root / read(root / "tools" / alias / "entrypoint.json")
-    if (not script.resolve().is_relative_to((root / "tools" / alias / "node_modules").resolve())
-            or not script.is_file()):
+def launch_arguments(root, alias, server):
+    project = root / "tools" / alias
+    args = server["args"]
+    if server["command"] == "uvx":
+        script = project / "venv/bin/python"
+        allowed = project / "venv"
+        if args[2] == "python":
+            command = [str(script), "-I", *args[3:]]
+        else:
+            name = args[1].split("==", 1)[0]
+            command = [str(script), "-I", RUNTIME, "console", name, *args[2:]]
+    else:
+        script = root / read(project / "entrypoint.json")
+        allowed = project / "node_modules"
+        command = [NODE, str(script), *args[2:]]
+    if not script.resolve().is_relative_to(allowed.resolve()) or not script.is_file():
         raise ValueError(f"{alias}: invalid prepared executable")
-    return script
+    return command
 
 
 def server_config(root, state, *, probe=False):
@@ -113,7 +152,7 @@ def server_config(root, state, *, probe=False):
     for alias, server in read(root / "definition.json")["mcpServers"].items():
         cwd = state / alias
         cwd.mkdir(mode=0o700, parents=True, exist_ok=True)
-        script = executable(root, alias)
+        command, *arguments = launch_arguments(root, alias, server)
         env = {name: value.replace("{state}", str(cwd)) for name, value in server.get("env", {}).items()}
         env["HOME"] = str(cwd)
         for name, filename in server.get("env_files", {}).items():
@@ -123,7 +162,7 @@ def server_config(root, state, *, probe=False):
                 if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
                     raise ValueError(f"{alias}: credential file {filename} must be a protected regular file")
                 env[name] = path.read_text(encoding="utf-8").rstrip("\r\n")
-        servers[alias] = {"command": NODE, "args": [str(script), *server["args"][2:]], "cwd": str(cwd),
+        servers[alias] = {"command": command, "args": arguments, "cwd": str(cwd),
                           "env": env, "disabledTools": server.get("disabledTools", [])}
     return servers
 
@@ -178,7 +217,8 @@ def locks(registry):
             continue
         definition = read(folder / "definition.json")
         for alias, server in definition["mcpServers"].items():
-            found.setdefault(server["args"][1], read(folder / "tools" / alias / "package-lock.json"))
+            if server["command"] == "npx":
+                found.setdefault(server["args"][1], read(folder / "tools" / alias / "package-lock.json"))
     print(json.dumps(found))
 
 
@@ -200,13 +240,20 @@ def check(generation):
     if (metadata["generation"] != generation or sha256(payload).hexdigest() != generation
             or not (VOL / "state").is_dir() or not token()):
         raise ValueError("invalid MCPO preparation")
-    for alias in definition["mcpServers"]:
-        executable(root, alias)
+    for alias, server in definition["mcpServers"].items():
+        launch_arguments(root, alias, server)
     return True
 
 
 def run():
     mode = sys.argv[1]
+    if mode == "console":
+        package, name, *arguments = sys.argv[2:]
+        entry = next(iter(distribution(package).entry_points.select(group="console_scripts", name=name)), None)
+        if entry is None:
+            raise ValueError(f"{package} does not provide console script {name}")
+        sys.argv = [name, *arguments]
+        return entry.load()()
     generation = sys.argv[2] if len(sys.argv) > 2 else os.environ.get("LOAF_MCPO_GENERATION", "")
     if mode in {"publish", "probe", "check", "serve", "health"} and not KEY.fullmatch(generation):
         raise ValueError("missing or invalid MCPO generation")

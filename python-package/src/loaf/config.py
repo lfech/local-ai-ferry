@@ -28,7 +28,7 @@ COMMAND_WAIT_MAX = 240
 TERMINAL_KEY_PATTERN = re.compile(rb"[!-~]{32,512}(?:\r?\n)?")
 TEST_FLAGS = (
     "run_docker_tests", "run_gpu_tests", "run_cpu_tests", "run_catalog_tests", "run_terminal_server_tests",
-    "run_mcpo_tests", "allow_legacy_terminal_bridge",
+    "run_mcpo_tests", "allow_legacy_terminal_bridge", "use_memory_tmp",
 )
 NPM_REGISTRY = "https://registry.npmjs.org/"
 
@@ -99,6 +99,7 @@ class Settings:
     run_terminal_server_tests: bool = False
     run_mcpo_tests: bool = False
     allow_legacy_terminal_bridge: bool = False
+    use_memory_tmp: bool = False
 
     def compose_variables(self) -> dict[str, str]:
         return {

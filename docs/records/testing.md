@@ -1,3 +1,37 @@
+## 2026-11-29 12:09 CET — MCP and Open WebUI examples
+
+All 11 MCPO cases and ten filter and guide-export cases passed. The wheel
+and offline filter smoke checks passed. The documentation suite reported
+five passes and one existing broken packaging link.
+[Verification details](verification.md#2026-11-29-120925-0100--verify-mcp-and-open-webui-examples)
+
+## 2026-11-29 11:45 CET — MCPO examples and display names
+
+The baseline passed 317 of 370 cases with 53 opt-in skips. The separate
+MCPO run passed 10 of 10 cases and the documentation run passed 6 of 6.
+[Verification details](verification.md#2026-11-29-114504-0100--verify-mcpo-examples-and-display-names)
+
+## 2026-11-29 — Development cycle tests
+
+Debian 13.8 in WSL2, Python 3.13.5, Docker Engine 26.1.5 and Compose
+2.26.1. Test groups were run separately and their counts overlap.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 317/317 |
+| Documentation | 6/6 |
+| Docker and Compose | 41/41 |
+| Open Terminal | 32/32 |
+| MCPO | 10/10 |
+| Debian package | 2/2 |
+| CPU model workflows | 6/6 |
+| GPU model workflows | 6/6 |
+| Model catalog | 1/1 |
+
+The baseline discovered 370 cases with 53 opt-in skips. The Open Terminal
+count combines the Docker cases with the corrected local migration
+assertion. [Verification record](verification.md)
+
 ## 2026-11-28 18:46:25 +0100 — Test badge run
 
 `loaf test --badges` passed on Linux with Python 3.13.2.

@@ -1,4 +1,4 @@
-# Configuration and WebUI
+# Configuration
 
 [Project overview](../README.md)
 
@@ -80,6 +80,7 @@ and backup selection. [MCPO setup](mcpo.md)
 [System deployment](installation.md#debian-package) ·
 [Model selection syntax](launcher.md#select-models) ·
 [Archive contents](transfer.md#archive-contents) ·
+[Open WebUI settings](open-webui.md) ·
 [Terminal server settings](terminal-server.md#workspace-policy)
 
 ### Select an Ollama build recipe
@@ -107,17 +108,6 @@ images used by the selected recipe.
 [Ollama NVIDIA requirements](https://docs.ollama.com/gpu) ·
 [Docker multi-stage builds](https://docs.docker.com/build/building/multi-stage/)
 
-### Select the WebUI image
-
-The default `webui_image` is Open WebUI v0.13.4 slim. It supports accounts,
-chats and Ollama models with the default SQLite database. It omits local
-embeddings, speech and PDF or Office document processing. Its retrieval
-features need PostgreSQL with pgvector. Select
-`ghcr.io/open-webui/open-webui:main` for the full image before preparing a
-host that needs these features offline.
-
-[Open WebUI image variants](https://docs.openwebui.com/getting-started/quick-start/#image-variants)
-
 ### Overrides
 
 - CLI options override the matching INI values. Use `--no-export` and
@@ -139,7 +129,8 @@ host that needs these features offline.
   is on, Compose can also read `CUDA_VISIBLE_DEVICES` from `.env`. Use
   comma-separated NVIDIA device IDs or UUIDs.
 - For `loaf test`, an exported `RUN_DOCKER_TESTS`, `RUN_GPU_TESTS`, `RUN_CPU_TESTS`,
-  `RUN_CATALOG_TESTS`, `RUN_TERMINAL_SERVER_TESTS`, or `ALLOW_LEGACY_TERMINAL_BRIDGE`
+  `RUN_CATALOG_TESTS`, `RUN_TERMINAL_SERVER_TESTS`, `RUN_MCPO_TESTS`,
+  `ALLOW_LEGACY_TERMINAL_BRIDGE`, or `USE_MEMORY_TMP`
   overrides its matching INI key. The value `1` enables the option. The
   CPU and GPU model workflows also require the Docker check. The legacy bridge option runs the
   terminal-server test with ordinary internal bridges on Docker Engine 26 or 27.
@@ -148,6 +139,19 @@ host that needs these features offline.
 [Compose interpolation](https://docs.docker.com/reference/compose-file/interpolation/) ·
 [Ollama GPU selection](https://docs.ollama.com/gpu#gpu-selection) ·
 [Terminal server acceptance checks](terminal-server.md#acceptance-checks)
+
+### Model test scratch space
+
+The opt-in CPU and GPU model workflows create temporary projects under
+`/var/tmp` by default. Set `[tests] use_memory_tmp = true` to use `/tmp`
+instead. `USE_MEMORY_TMP=1` also works with a direct `unittest` run.
+The fixtures remove their temporary directories when they finish.
+
+Allow roughly 1 GiB free for the current model and its staged archives.
+The workflow warns if the selected directory has less free space.
+If `/tmp` is mounted as tmpfs, the warning prints a
+`mount -o remount,size=... /tmp` command with a total size based on the
+space already used, the estimate, and 20% headroom.
 
 ### Applying changes
 
@@ -167,130 +171,22 @@ To apply changed Modelfiles, run `loaf restart`, which starts the serving
 profile with new containers. To keep the stopped containers' logs, run
 `loaf stop --no-remove-containers` and then `loaf run PROFILE` instead.
 
-## WebUI settings
-
-Open the address printed by `loaf run online` or `loaf run offline`. The default is
-**http://localhost:3000**. With authentication enabled, create the first admin
-account or sign in. Check the Ollama connection and select your model.
-
-| Setting | Starting value |
-| --- | --- |
-| Ollama URL | `http://ollama-offline:11434` |
-| Model | Full `hf.co/...` name from your list, or an existing local alias |
-| Context length (`num_ctx`) | Explicitly `16384` for the Qwen3 examples |
-| Maximum output tokens | Initially `4096`, including reasoning |
-| Temperature | Upstream defaults, or `0.6` for Qwen3 / `0.7` for Ministral reasoning |
-
-Connection settings are in the admin area. Model and chat Advanced Params hold
-context and sampling settings. Saved WebUI preferences can override environment
-defaults.
-
-Ministral without a saved context override uses the configured server context.
-Qwen3's published presets request 40960 context tokens and 32768 output tokens;
-explicitly override them for the memory estimates in [the model guide](models.md).
-See [Open WebUI's context settings](https://docs.openwebui.com/getting-started/quick-start/connect-a-provider/starting-with-ollama/#context-length-num_ctx-and-ollama_context_length).
-
-Enable the optional tool history filter in WebUI's model settings when an
-Ollama model rejects a follow-up after tool results.
-
-Open WebUI signs sign-in sessions with a key that loaf keeps in the WebUI
-volume as `.webui_secret_key`, through Open WebUI's `WEBUI_SECRET_KEY_FILE`.
-Sign-ins therefore survive new containers, switches between the `online` and
-`offline` profiles, and a restore of the `webui` type on another host. Open WebUI
-creates the key on its first start. Outside its volume, Open WebUI writes only
-Python bytecode during ordinary use. Functions that install dependencies
-can also write to the container's Python environment.
-
-[Conversation roles must alternate](troubleshooting.md#conversation-roles-must-alternate)
-
-### Subagents, Python and media generation
-
-These `[webui]` settings apply to both serving profiles.
-
-| Setting | Default | Effect |
-| --- | --- | --- |
-| `subagents` | `true` | Enables Open WebUI subagents for models that use native tool calling in saved chats. |
-| `subagents_max_concurrent` | `2` | Maximum simultaneous foreground subagents per WebUI worker. |
-| `subagents_background` | `false` | Allows the parent chat to continue while a subagent runs. |
-| `subagents_max_background` | `1` | Maximum simultaneous background subagents per WebUI worker. |
-| `code_execution` | `true` | Enables browser-based Python code execution and the code interpreter with Pyodide. |
-| `image_generation` | `false` | Enables image generation. |
-| `image_prompt_generation` | `true` | Lets Open WebUI generate an image prompt from the conversation. |
-| `video_generation` | `false` | Enables video generation. |
-| `video_timeout`, `video_poll_interval` | `900`, `5` | Sets the video job timeout and polling interval in seconds. |
-
-Open WebUI seeds its database with the subagent, code and media defaults when
-their settings are missing. If a deployment already has those settings, use
-the Open WebUI admin panel to change them. The video job timeout and poll
-interval are read each time Open WebUI starts. Restart WebUI after changing
-the foreground concurrency limit in the admin panel.
-
-Set up image and video connections in **Settings → Images & Videos** in
-the admin area. Select the default models and set the image dimensions and
-steps for providers that accept them. For offline use, the provider must
-be reachable from the offline WebUI container. Pyodide runs in the browser
-and loads its runtime from WebUI. With the slim image, the browser can
-fetch extra Pyodide packages from jsDelivr. Use the standard Open WebUI
-image if you need its bundled Pyodide packages offline.
-
-[Open WebUI configuration in v0.13.4](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/config.py) ·
-[Subagents](https://github.com/open-webui/docs/blob/main/docs/features/chat-conversations/chat-features/subagents.mdx) ·
-[Image connections](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/utils/images/connections.py) ·
-[Open WebUI slim images](https://github.com/open-webui/docs/blob/main/docs/getting-started/quick-start/tab-docker/ManualDocker.md) ·
-[Video connections](https://docs.openwebui.com/features/chat-conversations/image-generation-and-editing/video-generation/)
-
-### Run without signing in
-
-`auth = true` is the default. To run without sign-in, set `auth = false` under
-`[webui]` in `config.ini` and run `loaf run offline` or `loaf run online`. This sets
-`WEBUI_AUTH=false` when Compose creates the WebUI container.
-
-Choose the authentication mode before creating users in a fresh WebUI volume.
-A separate namespace gives you a fresh volume for single-user mode.
-Anyone who can reach an instance without sign-in can use it. Keep the default
-loopback binding and check the Docker version's loopback behavior before using
-this mode on a connected host.
-
-[Open WebUI single-user mode](https://docs.openwebui.com/getting-started/quick-start/#single-user-mode-no-login) ·
-[Docker loopback publishing](local-network.md#remove-local-network-publishing)
-
 ## Networking and offline operation
 
-The downloader uses a bridge with internet access. In `loaf run online`, both Ollama
-and WebUI use the `connected` bridge. By default, `ollama_cloud` and
-`webui_downloads` are enabled in the online profile. Turning off
-`webui_downloads` enables WebUI's offline settings for automatic downloads
-and update checks while keeping its network connection.
-Offline Ollama uses only the internal inference network. No Ollama service
-publishes a host port.
-By default, the serving backends request NVIDIA devices through `gpus: all`
-and a device reservation for older Compose releases. The host NVIDIA driver
-and container runtime must already work. With `--cpu`, the launcher adds the
-packaged `compose.cpu.yml` override, which removes the device requests and
-hides CUDA devices.
+The downloader uses a bridge with internet access. For online serving, Ollama
+and Open WebUI use the `connected` bridge. The online profile enables
+`ollama_cloud` by default. Offline Ollama uses only the internal inference
+network. Ollama services publish no host ports.
 
-Both WebUI services can reach the terminal server on the internal
-`terminal-control` network. The terminal server publishes no host port.
-On first terminal use, it creates a separate runner and network for the
-account and chat. Its read-only WebUI data mount supplies saved chat ownership
-and deletion checks.
+Both serving backends request NVIDIA devices by default. With `--cpu`, the
+launcher adds the packaged `compose.cpu.yml` override, which removes the device
+requests and hides CUDA devices. The optional terminal server connects to Open
+WebUI through the internal `terminal-control` network.
 
-WebUI connects to Ollama at the same URL in both modes, including connections
-saved to its database. Offline WebUI uses a regular `web` bridge for
-localhost publishing. The default host binding is `127.0.0.1:3000` and the
-container port is `8080`. Set `[webui]` `bind_address` to an IP address on
-the host and `port` to a free port. For remote access through the default
-binding, use an [SSH forward](debian.md#verify-and-open-webui).
-For direct access from other devices, see the [local network guide](local-network.md).
-
-WebUI's offline settings suppress automatic downloads and update checks.
-Both serving profiles inherit the image defaults that disable OpenAI connections
-and opt out of telemetry. Offline WebUI's bridge can still provide outbound
-access while the host is connected. Physical disconnection isolates the
-computer from external networks.
-
+[Open WebUI ports and downloads](open-webui.md#network-and-offline-access) ·
 [Compose compatibility](debian.md#prepare-debian-before-disconnecting-it) ·
-[CPU serving](launcher.md#serve-on-cpu) · [Workspace isolation](terminal-server.md#workspace-policy)
+[CPU serving](launcher.md#serve-on-cpu) ·
+[Workspace isolation](terminal-server.md#workspace-policy)
 
 ## Services and storage
 
@@ -315,16 +211,3 @@ Separate namespaces use separate volume names such as `loaf-v1-2-3-ollama`
 with the same mount paths.
 
 [Separate namespaces](launcher.md#run-a-separate-namespace) · [Docker resources](cli-help.md#docker)
-
-## Extra features
-
-Basic chat uses the downloaded Ollama model. The default slim WebUI image
-has no local embedding, speech or document processing.
-With the full image, custom embeddings, speech models, tools, Python
-requirements and document features may need additional caches or packages
-prepared before disconnection. See the
-[Open WebUI offline guide](https://docs.openwebui.com/tutorials/maintenance/offline-mode/).
-Image input is a separate functional check even when a vision projector is
-present in the model.
-
-[WebUI image](#select-the-webui-image)

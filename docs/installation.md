@@ -97,8 +97,10 @@ cache record. Then it installs them from that directory only.
 
 Repeat runs reuse the cache when the pins and Python are unchanged. Setup
 tries local wheels first and fetches missing packages through pip's
-configured sources. Backups from the checkout carry the test wheels and
-their record. A recovered checkout with the same Python version and
+configured sources. A default `loaf backup` includes the `installers`
+type, which carries the cached test wheels and their record. Use
+`loaf backup installers` to save just the installer cache.
+A recovered checkout with the same Python version and
 platform can install them offline. Some wheels are platform-specific.
 `loaf clean --full` asks before it removes them with the rest of the install cache.
 

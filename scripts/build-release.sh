@@ -2,9 +2,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-# TAG builds the release assets from the tagged commit. --binary-only and --debian-only build the standalone
-# executable or the Debian package from the current working files.
-usage='Use scripts/build-release.sh {TAG|--binary-only|--debian-only} [OUTPUT_DIRECTORY] [--full-licenses]'
+# TAG builds the release assets from the tagged commit. The flag modes build from the working files.
+usage='Use scripts/build-release.sh {TAG|--binary-only|--debian-only|--packages} [OUTPUT_DIRECTORY] [--full-licenses]'
 full_licenses=0
 positional=()
 for arg in "$@"; do
@@ -21,7 +20,11 @@ fi
 mode=${positional[0]}
 output=${positional[1]:-dist}
 host_python=${LOAF_BUILD_PYTHON:-python3}
-if [[ $mode != --binary-only && $mode != --debian-only ]]; then
+working_files=0
+case "$mode" in
+    --binary-only|--debian-only|--packages) working_files=1 ;;
+esac
+if (( ! working_files )); then
     tag=$mode
     "$host_python" - "$tag" <(git show HEAD:python-package/pyproject.toml) <<'PY'
 from pathlib import Path
@@ -61,14 +64,15 @@ run_logged() {
 bundle="$stage/bundle"
 dist="$stage/dist"
 mkdir -p "$bundle/wheels" "$bundle/python-licenses" "$dist"
-if [[ $mode == --binary-only || $mode == --debian-only ]]; then
+if (( working_files )); then
     source="$stage/source"
     mkdir -p "$source/python-package" "$source/scripts"
     # Follow the package's links to README.md and docs/ so that the wheel holds the guides.
     tar -chf - -C python-package --exclude=__pycache__ --exclude='*.egg-info' \
         pyproject.toml README.md LICENSE.txt THIRD_PARTY_NOTICES.txt src |
         tar -xf - -C "$source/python-package"
-    cp -- scripts/release-launcher.sh scripts/release-runtime.sh "$source/scripts/"
+    cp -- scripts/release-launcher.sh scripts/release-runtime.sh scripts/package-license-guide.txt "$source/scripts/"
+    cp -R -- scripts/licenses "$source/scripts/"
 else
     source_archive="$dist/loaf-$tag-source.tar.gz"
     git archive --format=tar.gz --prefix="loaf-$tag/" HEAD > "$source_archive"
@@ -130,7 +134,10 @@ for name, cached_name, url, expected in downloads:
     shutil.copyfile(cached, stage / name)
 PY
 tar -xzf "$stage/python.tar.gz" -C "$bundle"
+# The pinned Linux runtime uses zlib. Tcl/Tk and its X11 libraries are pruned below.
 tar -xzf "$stage/licenses.tar.gz" -C "$bundle/python-licenses" --strip-components=1 --wildcards \
+    --exclude='*/LICENSE.libX11.txt' --exclude='*/LICENSE.libXau.txt' --exclude='*/LICENSE.libxcb.txt' \
+    --exclude='*/LICENSE.tcl.txt' --exclude='*/LICENSE.tix.txt' --exclude='*/LICENSE.zlib-ng.txt' \
     '*/LICENSE' '*/LICENSE.*.txt'
 
 python="$bundle/python/bin/python3"
@@ -170,16 +177,18 @@ echo "Assemble the standalone executable…"
 run_logged local_pip install --no-index --no-deps --no-compile "$dist/"*.whl
 # The executable carries this wheel. The release wheel built below carries the executable instead.
 rm -- "$dist/"*.whl
-"$python" -I - "$source/python-package" "$bundle" "$stage/licenses.tar.gz" "$python_release" "$full_licenses" <<'PY'
-from pathlib import Path
+"$python" -I - "$source" "$bundle" "$stage/licenses.tar.gz" "$python_release" "$full_licenses" <<'PY'
+from hashlib import sha256
+from pathlib import Path, PurePosixPath
 import json
 import platform
+import shutil
 import sys
 import sysconfig
 import tarfile
 from zipfile import ZipFile
 
-package, bundle, upstream = map(Path, sys.argv[1:4])
+project, bundle, upstream = map(Path, sys.argv[1:4])
 release = sys.argv[4]
 full_licenses = sys.argv[5] == "1"
 with tarfile.open(upstream, "r:gz") as source:
@@ -198,65 +207,56 @@ if not berkeley_license.stat().st_size:
 stdlib = Path(sysconfig.get_path("stdlib"))
 site = Path(sysconfig.get_path("purelib"))
 project_notices, = site.glob("local_ai_ferry-*.dist-info/licenses")
-third_party = package / "THIRD_PARTY_NOTICES.txt"
 cpython_license = stdlib / "LICENSE.txt"
 upstream_licenses = f"https://github.com/astral-sh/python-build-standalone/blob/{release}"
+wheels = sorted((bundle / "wheels").glob("*.whl"))
+permissive_hashes = {
+    line.split(maxsplit=1)[0]
+    for line in (project / "scripts/licenses/permissive-notices.sha256").read_text(encoding="utf-8").splitlines()
+    if line.strip() and not line.lstrip().startswith("#")
+}
+groups = (
+    (False, "1. Review for commercial applications"),
+    (True, "2. Permissive for commercial use"),
+)
+
+
+def is_notice(name):
+    return PurePosixPath(name).name.partition(".")[0] in {"LICENSE", "COPYING", "NOTICE"}
+
 
 with (bundle / "LICENSE.txt").open("wb") as output:
     seen = set()
+    notices = {permissive: {} for permissive, _ in groups}
 
-    def section(title, text):
-        output.write(f"\n\n--- {title} ---\n".encode("utf-8"))
-        output.write(text)
+    def write(text):
+        output.write(text.encode("utf-8"))
 
-    def append_license(path, url=None):
-        title = path.relative_to(bundle).as_posix()
-        if not full_licenses:
-            output.write(f"{title}\n".encode("utf-8"))
-            if url:
-                output.write(f"  {url}\n".encode("utf-8"))
-            return
-        append_text(title, path.read_bytes())
+    def heading(title, underline="-"):
+        write(f"\n{title}\n{underline * len(title)}\n\n")
 
-    def append_text(title, text):
+    def add_notice(section, location, text, url=None):
         if text in seen:
             return
         seen.add(text)
-        section(title, text)
+        permissive = sha256(text).hexdigest() in permissive_hashes
+        notices[permissive].setdefault(section, []).append((location, text, url))
 
-    if full_licenses:
-        project_license = (package / "LICENSE.txt").read_bytes()
-        output.write(project_license)
-        seen.add(project_license)
-        append_text("Third-party notices", third_party.read_bytes())
-        append_text("Berkeley DB license", berkeley_license.read_bytes())
-        append_text("Bundled CPython license", cpython_license.read_bytes())
-    else:
-        output.write(b"Local AI Ferry license index\n\n"
-                     b"File links are relative to the extracted loaf runtime.\n"
-                     b"A wheel link is followed by the path of its license inside the wheel.\n\n")
-        for name in ("LICENSE.txt", "THIRD_PARTY_NOTICES.txt"):
-            append_license(project_notices / name)
-        for line in third_party.read_text(encoding="utf-8").splitlines():
-            if line.strip().startswith("https://"):
-                output.write(f"  {line.strip()}\n".encode("utf-8"))
-        append_license(cpython_license, f"https://github.com/python/cpython/blob/v{cpython['version']}/LICENSE")
-    for notice in sorted(licenses.glob("LICENSE*")):
-        append_license(notice, f"{upstream_licenses}/{notice.name}")
-    for notice in sorted(site.glob("*.dist-info/licenses/**/*")):
-        if notice.is_file() and notice.parent != project_notices:
-            append_license(notice)
-    for wheel in sorted((bundle / "wheels").glob("*.whl")):
-        with ZipFile(wheel) as archive:
-            for member in sorted(archive.namelist()):
-                if ".dist-info/licenses/" in member and not member.endswith("/"):
-                    location = f"{wheel.relative_to(bundle)} / {member}"
-                    if full_licenses:
-                        append_text(location, archive.read(member))
-                    else:
-                        output.write(f"{location}\n".encode("utf-8"))
+    def add_license(section, path, url=None):
+        add_notice(section, path.relative_to(bundle).as_posix(), path.read_bytes(), url)
 
-    source_locations = (
+    project_license = (project_notices / "LICENSE.txt").read_bytes()
+    output.write(project_license)
+    seen.add(project_license)
+    write("\n")
+    output.write((project / "scripts/package-license-guide.txt").read_bytes())
+
+    heading("Reference", "=")
+    heading("Project notices for additional deployment components")
+    write(f"  {(project_notices / 'THIRD_PARTY_NOTICES.txt').relative_to(bundle)}\n")
+
+    heading("Source locations for the bundled runtime")
+    write(
         f"Berkeley DB {bdb['version']}, linked into CPython's _dbm extension (dbm.ndbm).\n"
         f"  {bdb['url']}\n  SHA-256 {bdb['sha256']}\n\n"
         f"CPython {cpython['version']}, including the _dbm extension source.\n"
@@ -267,7 +267,65 @@ with (bundle / "LICENSE.txt").open("wb") as output:
         f"pip {downloads['pip']['version']} source, including its vendored components.\n"
         f"  https://pypi.org/project/pip/{downloads['pip']['version']}/#files\n"
     )
-    section("Source locations for the bundled runtime", source_locations.encode("utf-8"))
+    for wheel in wheels:
+        name, version, *_ = wheel.stem.split("-")
+        write(f"\n{name} {version} build wheel source.\n  https://pypi.org/project/{name}/{version}/#files\n")
+
+    section = "CPython and Python Build Standalone dependencies"
+    add_license(section, cpython_license, f"https://github.com/python/cpython/blob/v{cpython['version']}/LICENSE")
+    for notice in sorted(licenses.glob("LICENSE*")):
+        add_license(section, notice, f"{upstream_licenses}/{notice.name}")
+
+    section = "Installed Python packages and their vendored notices"
+    for notice in sorted(site.glob("*.dist-info/licenses/**/*")):
+        if notice.is_file() and not notice.is_relative_to(project_notices):
+            add_license(section, notice)
+    for notice in sorted((site / "pip/_vendor").rglob("*")):
+        if notice.is_file() and is_notice(notice.name):
+            add_license(section, notice)
+
+    section = "Bundled build wheels and their vendored notices"
+    needs_gpl = False
+    for wheel in wheels:
+        with ZipFile(wheel) as archive:
+            for member in sorted(archive.namelist()):
+                if not member.endswith("/") and (".dist-info/licenses/" in member or is_notice(member)):
+                    text = archive.read(member)
+                    add_notice(section, f"{wheel.relative_to(bundle)} / {member}", text)
+                    license_header = text.lstrip().splitlines()[:2]
+                    if (b"GNU LESSER GENERAL PUBLIC LICENSE" in license_header
+                            and any(line.strip() == b"Version 3, 29 June 2007" for line in license_header)):
+                        needs_gpl = True
+    if needs_gpl:
+        # The LGPL v3 incorporates the GPL v3 terms.
+        companion = licenses / "LICENSE.GPL-3.0.txt"
+        shutil.copyfile(project / "scripts/licenses/GPL-3.0.txt", companion)
+        add_license(section, companion, "https://www.gnu.org/licenses/gpl-3.0.html")
+
+    for notice in sorted((site / "loaf/data/docs/examples/functions").glob("LICENSE.*")):
+        add_license("Shipped Open WebUI function examples", notice)
+
+    heading("Bundled third-party notices")
+    write("Paths are relative to the extracted loaf runtime. Wheel paths include the\n"
+          "member name after the wheel filename. Identical notice texts appear once.\n"
+          "New or changed notice texts are listed in group 1 pending review.\n")
+    if not full_licenses:
+        write("Use the listed files for the full texts, or build with --full-licenses\n"
+              "to reproduce them here.\n")
+
+    for permissive, title in groups:
+        heading(title, "~")
+        for section, entries in notices[permissive].items():
+            write(f"{section}\n\n")
+            for location, text, url in entries:
+                write(f"{location}\n")
+                if url:
+                    write(f"  {url}\n")
+                if full_licenses:
+                    write("\n")
+                    output.write(text)
+                    write("\n\n")
+            write("\n")
 PY
 cp -- "$bundle/LICENSE.txt" "$dist/LICENSE.txt"
 
@@ -331,14 +389,18 @@ run_logged bash -eu -c '
     "$launcher" backup config --dry-run | grep -q "^Include the standalone executable $launcher$"
     "$launcher" --license | cmp - "$4"
 ' bash "$stage/project" "$stage/data" "$dist/loaf" "$dist/LICENSE.txt"
-mkdir -p -- "$output"
-if [[ $mode == --binary-only ]]; then
-    pending=$(mktemp -d "$output/.loaf-binary-XXXXXXXX")
+publish_standalone() {
     install -m 644 -- "$dist/LICENSE.txt" "$pending/LICENSE.txt"
     install -m 755 -- "$dist/loaf" "$pending/loaf"
     mv -fT -- "$pending/LICENSE.txt" "$output/LICENSE.txt"
     mv -fT -- "$pending/loaf" "$output/loaf"
     printf 'Standalone executable ready at %s\n' "$output/loaf"
+}
+
+mkdir -p -- "$output"
+if [[ $mode == --binary-only ]]; then
+    pending=$(mktemp -d "$output/.loaf-binary-XXXXXXXX")
+    publish_standalone
     exit 0
 fi
 
@@ -348,21 +410,26 @@ echo "Build the release wheel with the standalone executable…"
 install -D -m 755 -- "$dist/loaf" "$source/python-package/src/loaf/data/standalone/loaf"
 run_logged local_pip wheel --no-index --no-deps --find-links "$bundle/wheels" --wheel-dir "$dist" "$source/python-package"
 echo "Build the Debian package…"
-if [[ $mode == --debian-only ]]; then
+if (( working_files )); then
     epoch=$(git log -1 --format=%ct HEAD 2>/dev/null || date +%s)
 else
     epoch=$(git log -1 --format=%ct HEAD)
 fi
 # The tagged source archive holds the packaging files; working-file builds use the checkout's own.
 deb_script=$source/scripts/build-deb.sh
-[[ $mode == --debian-only ]] && deb_script=scripts/build-deb.sh
+if (( working_files )); then
+    deb_script=scripts/build-deb.sh
+fi
 run_logged env SOURCE_DATE_EPOCH="$epoch" LOAF_BUILD_PYTHON="$host_python" bash "$deb_script" "$dist/"*.whl "$dist"
-if [[ $mode == --debian-only ]]; then
+if (( working_files )); then
     package=$(basename -- "$dist/"*.deb)
     pending=$(mktemp -d "$output/.loaf-binary-XXXXXXXX")
     install -m 644 -- "$dist/$package" "$pending/$package"
     mv -fT -- "$pending/$package" "$output/$package"
     printf 'Debian package ready at %s\n' "$output/$package"
+    if [[ $mode == --packages ]]; then
+        publish_standalone
+    fi
     exit 0
 fi
 (

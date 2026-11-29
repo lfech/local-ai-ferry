@@ -13,8 +13,6 @@ import re
 import secrets
 import signal
 import sqlite3
-import subprocess
-from tempfile import TemporaryDirectory
 from time import monotonic
 from urllib.parse import quote
 
@@ -46,11 +44,7 @@ BRIDGE_NAME = "com.docker.network.bridge.name"
 INTER_CONTAINER = "com.docker.network.bridge.enable_icc"
 KEY_FILE = Path("/run/secrets/terminal-server-key")
 CHAT_DB = Path("/var/lib/loaf-webui/webui.db")
-RUNTIME_RUNNER = "/run/loaf-terminal/runner.py"
-# An empty source that hides each inherited APT source unless explicitly kept.
-NO_APT_SOURCE = "/run/loaf-terminal/no-apt-source.list"
-# The APT files of the [terminal_server] settings, each named after its setting: the configured source as
-# apt_source_file.list or apt_source_file.sources, and the source that the launcher writes for apt_repository_dir.
+# APT files of [terminal_server] settings have reserved names.
 APT_SOURCES = "/etc/apt/sources.list.d"
 SETTING_SOURCES = ("apt_source_file.", "apt_repository_dir.")
 REPOSITORY_SOURCE = APT_SOURCES + "/apt_repository_dir.list"
@@ -146,6 +140,10 @@ def valid_session(value):
 
 def saved_chat(session):
     return bool(session) and not session.startswith(NON_SAVED_PREFIXES)
+
+
+def legacy_runner(container):
+    return "/run/loaf-terminal/runner.py" in (container["Config"].get("Entrypoint") or ())
 
 
 @dataclass(frozen=True)
@@ -270,7 +268,7 @@ class Workspaces:
     account's folder in the shared user volume. Idle containers stop and give up their network.
     """
 
-    def __init__(self, policy, docker, client, provisioner, image_id, chats, *, runtime_mounts=(), runtime_revision=None,
+    def __init__(self, policy, docker, client, provisioner, image_id, chats, *, apt_mounts=(),
                  repository=None, configured_apt_source=False):
         self.policy = policy
         self.docker = docker
@@ -278,8 +276,7 @@ class Workspaces:
         self.provisioner = provisioner
         self.image_id = image_id
         self.chats = chats
-        self.runtime_mounts = runtime_mounts
-        self.runtime_revision = runtime_revision
+        self.apt_mounts = apt_mounts
         self.repository = repository
         self.host_gateway = None
         self.package_source = (repository is not None or (policy.outbound and policy.apt_keep_default_sources)
@@ -297,7 +294,10 @@ class Workspaces:
 
     @property
     def revision(self):
-        mounted = [self.runtime_revision, self.repository, self.policy.network]
+        apt_revision = None
+        if self.apt_mounts:
+            apt_revision = hashlib.sha256(json.dumps(self.apt_mounts).encode()).hexdigest()
+        mounted = [apt_revision, self.repository, self.policy.network]
         if self.host_gateway:
             mounted.append(self.host_gateway)
         return hashlib.sha256(json.dumps(mounted).encode()).hexdigest()
@@ -325,7 +325,12 @@ class Workspaces:
         for key, session, container_id in await self.owned_containers():
             container = await self.docker.call("GET", f"/containers/{container_id}/json")
             temporary = bool(session) and not saved_chat(session)
-            if temporary or container["Config"]["Labels"].get(REVISION) != self.revision:
+            if not temporary and legacy_runner(container):
+                # Keep the writable layer available to the administrator during the image transition.
+                await self.park(key, container_id)
+                LOG.warning("Preserved older terminal workspace %s. See 'loaf docs upgrade'.",
+                            self.policy.asset_name(key))
+            elif temporary or container["Config"]["Labels"].get(REVISION) != self.revision:
                 # Temporary chats end with the provisioner. Changed mounts or network access need a new container.
                 await self.remove(container_id, key)
             elif container["State"]["Running"] and self.has_slot(key):
@@ -446,6 +451,9 @@ class Workspaces:
             identity = self.policy.container_identity(existing["Config"]["Labels"] or {}, [existing["Name"]])
             if identity != (key, session):
                 raise RuntimeError("Workspace container ownership mismatch")
+            if legacy_runner(existing):
+                raise web.HTTPServiceUnavailable(text="This workspace uses the previous terminal runtime. "
+                                                      "Ask the administrator to migrate it using 'loaf docs upgrade'.")
             if existing["Config"]["Labels"].get(REVISION) == self.revision:
                 return await self.resume(key, existing)
             await self.remove(existing["Id"], key)
@@ -484,10 +492,7 @@ class Workspaces:
         # Only the account's own folder of the shared user volume is visible.
         mounts = [{"Type": "volume", "Source": self.policy.users_volume, "Target": WORKSPACE_HOME,
                    "VolumeOptions": {"Subpath": owner_key}}]
-        runner = "/opt/loaf-terminal/runner.py"
-        if self.runtime_mounts:
-            mounts.extend(self.runtime_mounts)
-            runner = RUNTIME_RUNNER
+        mounts.extend(self.apt_mounts)
         if self.repository:
             mounts.append({"Type": "bind", "Source": self.repository, "Target": APT_REPOSITORY, "ReadOnly": True})
         host = {
@@ -511,7 +516,7 @@ class Workspaces:
             # Open Terminal uses the process working directory as its single-user home. The account's folder keeps
             # dotfiles across chats; lease() starts a chat in /home/chat.
             "Image": self.image_id, "Labels": labels, "User": "0:0", "WorkingDir": WORKSPACE_HOME,
-            "Entrypoint": ["/usr/local/bin/python", runner], "Cmd": [],
+            "Entrypoint": ["/usr/local/bin/python", "/opt/loaf-terminal/runner.py"], "Cmd": [],
             "Env": [
                 f"HOME={WORKSPACE_HOME}", f"OPEN_TERMINAL_START_DIR={WORKSPACE_HOME}",
                 f"OPEN_TERMINAL_FILE_BROWSER_ROOT={WORKSPACE_ROOT}", "OPEN_TERMINAL_API_KEY=" + credential,
@@ -968,61 +973,26 @@ def inherited_apt_sources(etc=Path("/etc/apt")):
     return [str(path) for path in candidates if path.is_file() and not path.name.startswith(SETTING_SOURCES)]
 
 
-def workspace_runtime_mounts(container, source_format, *, hide_inherited=True):
-    """The runner and APT files that a chat binds from the terminal server's mounts when it overrides APT.
-
-    source_format is the suffix of apt_source_file, or None without one. The source for apt_repository_dir comes
-    with the terminal server's mount of it. Inherited sources are hidden unless explicitly kept.
-    """
+def workspace_apt_mounts(container, source_format, *, repository=False, hide_inherited=True):
+    """Bind the configured sources read-only and mask inherited files with /dev/null."""
     if source_format not in (None, "list", "sources"):
         raise ValueError("Use a .list or .sources file for the runtime APT source.")
-    actual = {mount["Destination"]: mount for mount in container["Mounts"]}
-    source_file = f"{APT_SOURCES}/apt_source_file.{source_format}" if source_format else None
-    targets = [source_file] if source_file else []
-    if REPOSITORY_SOURCE in actual:
+    mounts = []
+    targets = []
+    if source_format is not None:
+        targets.append(f"{APT_SOURCES}/apt_source_file.{source_format}")
+    if repository:
         targets.append(REPOSITORY_SOURCE)
-    if not targets and not hide_inherited:
-        return (), None
-    sources = {}
-    # The launcher keeps these sources at paths that stay the same across loaf releases. A container binds them
-    # when it starts, so changed contents apply on its next start; only changed mounts replace it.
-    revision = hashlib.sha256()
-    for target in (*targets, RUNTIME_RUNNER, *((NO_APT_SOURCE,) if hide_inherited else ())):
-        mount = actual.get(target, {})
-        source = sources[target] = mount.get("Source", "")
+    for target in targets:
+        mount = next((item for item in container["Mounts"] if item["Destination"] == target), {})
+        source = mount.get("Source", "")
         if mount.get("Type") != "bind" or mount.get("RW") is not False or not Path(source).is_absolute():
             raise ValueError(f"Expected a read-only runtime bind mount at {target}.")
-        revision.update(os.fsencode(source) + b"\0" + os.fsencode(target) + b"\0")
-    hidden = inherited_apt_sources() if hide_inherited else []
-    revision.update(json.dumps(hidden).encode())
-    mounts = [{"Type": "bind", "Source": sources[target], "Target": target, "ReadOnly": True}
-              for target in (*targets, RUNTIME_RUNNER)]
-    mounts += [{"Type": "bind", "Source": sources[NO_APT_SOURCE], "Target": target, "ReadOnly": True} for target in hidden]
-    return tuple(mounts), revision.hexdigest()
-
-
-def read_metadata(*, runtime):
-    baked = Path("/opt/loaf-terminal/metadata.json")
-    if not runtime or baked.is_file():
-        return json.loads(baked.read_text())
-    # A runtime overlay can use an already-loaded image that supplies Open Terminal.
-    with TemporaryDirectory() as folder:
-        metadata = Path(folder) / "metadata.json"
-        subprocess.run([
-            "/usr/local/bin/python", "-c", """\
-import asyncio
-import json
-import sys
-
-from open_terminal.main import app, get_config
-
-with open(sys.argv[1], "w", encoding="utf-8") as output:
-    json.dump({"config": asyncio.run(get_config()), "schema": app.openapi()}, output)
-""",
-            str(metadata),
-        ], env={**os.environ, "HOME": folder, "OPEN_TERMINAL_API_KEY": "metadata-only"},
-            stdout=subprocess.DEVNULL, check=True, timeout=30)
-        return json.loads(metadata.read_text())
+        mounts.append({"Type": "bind", "Source": source, "Target": target, "ReadOnly": True})
+    if hide_inherited:
+        mounts.extend({"Type": "bind", "Source": "/dev/null", "Target": target, "ReadOnly": True}
+                      for target in inherited_apt_sources())
+    return mounts
 
 
 def read_terminal_key(path):
@@ -1035,9 +1005,8 @@ def read_terminal_key(path):
 
 async def serve(*, allow_legacy_bridge=False):
     secret = read_terminal_key(KEY_FILE)
-    runtime = os.environ.get("LOAF_TERMINAL_RUNTIME") == "1"
     source_format = os.environ.get("LOAF_TERMINAL_RUNTIME_APT_SOURCE_FORMAT") or None
-    metadata = read_metadata(runtime=runtime)
+    metadata = json.loads(Path("/opt/loaf-terminal/metadata.json").read_text())
 
     async def reject_redirect(*_):
         raise ClientError("Workspace redirects are disabled")
@@ -1069,14 +1038,11 @@ async def serve(*, allow_legacy_bridge=False):
         address = ipaddress.IPv4Address(endpoint["IPAddress"])
         network = ipaddress.IPv4Network((address, endpoint["IPPrefixLen"]), strict=False)
         policy = Policy.load(project, os.environ, bridge_options=bridge_options)
-        if policy.network in ("host", "local") and not runtime:
-            raise ValueError(f"Start the terminal server with loaf to use network = {policy.network}.")
-        mounts, revision = (workspace_runtime_mounts(control, source_format,
-                                                     hide_inherited=not policy.apt_keep_default_sources)
-                            if runtime else ((), None))
         repository = os.environ.get("LOAF_TERMINAL_APT_REPOSITORY_DIR") or None
+        mounts = workspace_apt_mounts(control, source_format, repository=repository is not None,
+                                      hide_inherited=not policy.apt_keep_default_sources)
         workspaces = Workspaces(policy, docker, runners, control["Id"], control["Image"], Chats(CHAT_DB),
-                                runtime_mounts=mounts, runtime_revision=revision, repository=repository,
+                                apt_mounts=mounts, repository=repository,
                                 configured_apt_source=source_format is not None)
         await workspaces.initialize()
         runner = web.AppRunner(application(workspaces, secret, metadata, network), access_log=None, shutdown_timeout=5)
@@ -1096,6 +1062,6 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     try:
         asyncio.run(serve())
-    except (KeyError, OSError, ValueError, RuntimeError, ClientError, TimeoutError, subprocess.SubprocessError) as error:
+    except (KeyError, OSError, ValueError, RuntimeError, ClientError, TimeoutError) as error:
         LOG.error("Terminal server startup failed: %s", error)
         raise SystemExit(1)

@@ -133,20 +133,14 @@ available type and restore recovers everything in the archive.
 | `installers` | Cached Python wheels, NVIDIA and Docker Debian packages and the standalone Python runtime downloads from `install-cache/` | The project's `install-cache/` |
 | `images` | The three core images, plus the selected Open Terminal and MCPO images when available locally | The Docker image store |
 | `models` | Ollama blobs, manifests and saved Modelfiles | The Ollama volume, merged |
-| `webui` | The Open WebUI volume with accounts, chats, settings, saved functions and terminal connections | A new or empty volume |
+| `webui` | The Open WebUI volume with accounts, chats, settings, [saved functions](open-webui.md#move-installed-functions) and terminal connections | A new or empty volume |
 | `terminal` | The user volume with each account's `/home/user` folder, and the terminal bearer key | A new or empty user volume and the configured key file |
-| `mcpo` | The selected definition, prepared npm packages, tool state and bearer key | A new or empty MCPO volume and `mcpo.json` in the selected configuration directory |
+| `mcpo` | The selected definition, prepared npm and Python tools, tool state and bearer key | A new or empty MCPO volume and `mcpo.json` in the selected configuration directory |
 
 | Alias | Types |
 | --- | --- |
 | `project` | `config`, `installers` |
 | `volumes` | `models`, `webui`, and the optional `terminal` and `mcpo` volumes when enabled. Restore selects the types the archive contains. |
-
-Open WebUI stores saved filters, pipes and actions in its bundled SQLite
-database. Back up and restore the `webui` type to move them with the rest of
-the WebUI data. Prepare dependencies used by those functions on the
-destination before disconnecting it.
-[Open WebUI function storage](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/models/functions.py)
 
 `source` exists only in a source checkout. Backups without names include
 `terminal` when the terminal server is enabled and `[terminal_server]
@@ -311,8 +305,9 @@ printed next command, normally `loaf run offline`, and open the printed address
 to sign in or create the first account. When the restored settings enable the
 terminal server but its key is missing, the next command is
 `loaf setup terminal-server-key`. A restored `apt_repository_dir` setting
-needs its repository directory, which no archive type carries; copy it or
-create it again with `loaf setup create-file-repository`.
+needs its repository directory. Copy it to the configured path, or use
+`loaf setup create-file-repository` to create a test repository and apply
+the settings it prints.
 
 Add `--import` or set `import_models = true` under `[transfer]` to start offline
 Ollama and import all saved Modelfiles after restoring `models`.
