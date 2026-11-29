@@ -6,6 +6,7 @@ __pycache__/
 .venv-before-install-*/
 /python-package/build/
 /python-package/dist/
+
 # Release builds add the standalone executable to the package data of their own copy.
 /python-package/src/loaf/data/standalone/
 /dist/
@@ -40,5 +41,5 @@ local-ai-ferry.tar.gz
 
 # Other agent related config files
 CLAUDE.md
-# Release message
+# Temporary release message
 release.md
