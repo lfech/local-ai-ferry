@@ -7,6 +7,11 @@ from pathlib import Path
 
 TETHER_INSTRUCTIONS = """Install Open WebUI Tether
 
+Check the following license information - no warranty!
+Running Tether in a company context requires you to posses a
+    Open WebUI Enterprise License with Tether access
+Personal use has an exception to that rule and is free.
+
 1. On your desktop computer, download the installer for your OS and CPU.
    https://github.com/open-webui/tether/releases
 2. On Debian, Ubuntu or Mint, run sudo apt install ./tether_amd64.deb

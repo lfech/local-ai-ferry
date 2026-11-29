@@ -7,6 +7,26 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-11-30 00:03:21 +0100 — Verify the Open Terminal tool palettes
+
+- The baseline `loaf test` completed 377 cases with 324 passes and 53 opt-in
+  skips. All six documentation checks passed.
+- A disposable image built from the cached Open Terminal image and the
+  checkout's provisioner passed the offline and online Open WebUI workspace
+  test. Both profiles discovered all 16 standard tools. The test wrote
+  quoted multiline text, found it with structured searches, rejected an
+  ambiguous replacement, applied an exact edit and verified its contents.
+  The file was private to its chat and writes from another account were
+  rejected. The offline profile switched to the five-tool reduced palette
+  at restart and reopened its saved workspace.
+- A CPU-only first-call probe used the default Granite 4.0 H 350M and the
+  actual tool definitions converted by Open WebUI. Granite chose direct
+  read, write and shell tools and answered a general question without a
+  tool. It omitted one requested line when writing, chose a full rewrite
+  for a targeted edit and supplied a glob as a directory argument in a
+  search. The reduced palette selected `run_command` for `pwd`. The probe
+  inspected the calls without executing them.
+
 ## 2026-11-29 23:41:00 +0100 — Verify Debian deployment selection
 
 - Built the Debian package and installed and purged it in clean Debian 12 and

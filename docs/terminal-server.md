@@ -111,7 +111,7 @@ request itself, without a chat container, so the instructions also arrive
 with a chat's first message, while its container still starts:
 
 ```text
-You have a Linux terminal: this chat's own Debian container, where you are root. When the user asks you to run, check, install, build, create, read or change something on the computer, do it yourself with the terminal tools instead of describing it or asking the user to do it: run_command runs shell commands for file work, searches and checks. Use get_process_status for a running command and display_file to show an artifact. Answer from the tool results. Install packages with apt update, then apt install PACKAGE. /home/chat is deleted with the chat; keep lasting files in /home/user. Answer general questions directly.
+You have a Linux terminal: this chat's own Debian container, where you are root. Do the requested work with the terminal tools. Use list_files for folders, glob_search for names, and grep_search for text. Use read_file to inspect a file, write_file for new files or full rewrites, and replace_file_content for targeted edits. Use run_command for builds, tests, and other shell work, get_process_status for running commands, and display_file to show an artifact. Answer from the tool results. Install packages with apt update, then apt install PACKAGE. /home/chat is deleted with the chat; keep lasting files in /home/user. Answer general questions directly.
 ```
 
 The provisioner adjusts the APT guidance to the workspace's package sources.
@@ -120,16 +120,37 @@ installed programs. [Network access](#network-access)
 
 ### Terminal tools
 
+`tool_palette = standard` publishes the Open Terminal tools available in the
+bundled image. It includes file edits, structured search and process control.
+
 | Tool | Use |
 | --- | --- |
-| `run_command` | Run shell commands for builds, tests and file operations. Use `ls` or `find` to list files, `grep` to search, and `sed` or `cat` to read text. |
+| `list_files` | List the entries in a directory. |
+| `glob_search` | Find files and directories by name or path pattern. |
+| `grep_search` | Find matching text with file paths and line numbers. |
+| `search_files` | Find files and directories by name. |
+| `match_files` | Search names, paths and contents with ranked results. |
+| `read_file` | Read a file, optionally limiting text to a line range. |
+| `write_file` | Write text exactly as supplied, including multiline content. Creates missing directories and replaces an existing file in full. |
+| `replace_file_content` | Make targeted replacements using exact text. Narrow a repeated match to a line range or explicitly allow multiple matches. |
+| `run_command` | Run shell commands for builds, tests, package installation and scripted operations. |
+| `list_processes` | List commands started through `run_command`. |
 | `get_process_status` | Read output from a running command by its ID and wait for completion. |
+| `send_process_input` | Send input to a command started through `run_command`. |
+| `kill_process` | Stop a running command by its ID. |
 | `display_file` | Present an artifact from the workspace in the chat. |
 | `read_user_terminal` | Read the output of the user's shared interactive terminal when Open WebUI makes it available. |
 | `send_user_terminal_input` | Send input to that interactive terminal. |
 
-The Files tab, interactive terminal and command streams keep their workspace
-APIs. The reduced tool list applies to all models using this connection.
+Relative file paths use the chat's selected working directory, shared with the
+Files tab and shell commands.
+
+For a smaller tool list, set `tool_palette = reduced` under `[terminal_server]`.
+It gives the model `run_command`, `get_process_status`, `display_file`,
+`read_user_terminal` and `send_user_terminal_input`. The Files tab uses the
+same workspace APIs in both modes. Run `loaf restart` to apply a palette
+change. For an upgrade from an image built before this setting, build or load
+the updated image first.
 
 `run_command` waits up to `command_wait_seconds`, 120 by default, for the
 command to finish and returns its output and exit code, so the chat shows a
@@ -216,8 +237,10 @@ do the rest:
 2. **One call per command.** With `command_wait_seconds`, `run_command`
    returns the output instead of a command ID, so no second call is needed
    for a usual command.
-3. **Shell operations.** The model can use `run_command` for file reads,
-   writes, searches and build commands. [Terminal tools](#terminal-tools)
+3. **Dedicated file tools.** In the standard palette, the model can send
+   file content and edits as structured arguments and narrow searches to a
+   directory or reads to a line range. Use `run_command` for builds and tests.
+   [Terminal tools](#terminal-tools)
 4. **Fewer tool definitions.** Every enabled tool adds a definition to each
    request, and studies of tool selection report that small models choose
    better among fewer tools. In the model's settings, turn off the built-in
@@ -325,6 +348,7 @@ All settings below belong to `[terminal_server]` in `config/config.ini`.
 | `apt_keep_default_sources` | `false` | Keep the image's inherited APT sources alongside any configured sources. [Install packages in a chat](#install-packages-in-a-chat) |
 | `network` | `local` | Choose `isolated`, `host` or `local`. [Network access](#network-access) |
 | `webui_access` | `admins` | Accounts that may use the connection that Open WebUI starts with: `admins`, or `users` for every account. [Enable and connect](#enable-and-connect) |
+| `tool_palette` | `standard` | Publish the standard or reduced model tool list. [Terminal tools](#terminal-tools) |
 | `cpus` | `2` | CPU limit per container. |
 | `memory_mib` | `2048` | Memory limit per container. |
 | `max_workspaces` | `4` | Limit on running containers, one per chat or account draft. |

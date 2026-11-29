@@ -80,6 +80,7 @@ class Settings:
     terminal_server_network: str = "local"
     # Open WebUI accounts that may use the preset terminal connection: admins, or users for every account.
     terminal_server_webui_access: str = "admins"
+    terminal_server_tool_palette: str = "standard"
     terminal_server_cpus: int = 2
     terminal_server_memory_mib: int = 2048
     terminal_server_max_workspaces: int = 4
@@ -135,6 +136,7 @@ class Settings:
             "LOAF_TERMINAL_VOLUME_OPTIONS": self.terminal_server_volume_options,
             "LOAF_TERMINAL_NETWORK": self.terminal_server_network,
             "LOAF_TERMINAL_WEBUI_ACCESS": self.terminal_server_webui_access,
+            "LOAF_TERMINAL_TOOL_PALETTE": self.terminal_server_tool_palette,
         }
 
     def webui_url(self, *, numeric_loopback: bool = False) -> str:
@@ -288,6 +290,12 @@ def terminal_webui_access_value(value: str) -> str:
     return value
 
 
+def terminal_tool_palette_value(value: str) -> str:
+    if value not in ("standard", "reduced"):
+        raise ValueError("expected standard or reduced")
+    return value
+
+
 def terminal_network_value(value: str) -> str:
     if value == "internet":
         # Old configuration files used a separate name for the same outbound bridge.
@@ -338,6 +346,7 @@ SECTIONS = {
         "apt_keep_default_sources": boolean_value,
         "network": terminal_network_value,
         "webui_access": terminal_webui_access_value,
+        "tool_palette": terminal_tool_palette_value,
         "cpus": positive_int,
         "memory_mib": positive_int,
         "max_workspaces": positive_int,

@@ -59,8 +59,13 @@ FOLDER_HISTORY_MAX_BYTES = 1024 * 1024
 NON_SAVED_PREFIXES = ("temporary:", "local:", "channel:")
 PORT = 8000
 PROXY_ROOTS = {"api", "events", "execute", "files", "git", "info", "skills", "system"}
-MODEL_TOOLS = {"/execute": "post", "/execute/{process_id}/status": "get", "/files/display": "get",
-               "/api/terminals/user/output": "get", "/api/terminals/user/input": "post"}
+REDUCED_MODEL_TOOLS = {
+    "/execute": "post",
+    "/execute/{process_id}/status": "get",
+    "/files/display": "get",
+    "/api/terminals/user/output": "get",
+    "/api/terminals/user/input": "post",
+}
 REQUEST_HEADERS = ("Accept", "Content-Type", "If-Modified-Since", "If-None-Match", "Range", "X-Session-Id")
 RESPONSE_HEADERS = (
     "Accept-Ranges", "Cache-Control", "Content-Disposition", "Content-Encoding", "Content-Length",
@@ -161,6 +166,7 @@ class Policy:
     # Seconds that run_command and get_process_status wait for a command when the call names no wait.
     command_wait: int = 0
     apt_keep_default_sources: bool = False
+    tool_palette: str = "standard"
 
     @classmethod
     def load(cls, project, env, *, bridge_options):
@@ -182,9 +188,12 @@ class Policy:
         keep_default_sources = env.get("LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES", "false").lower()
         if keep_default_sources not in ("true", "false"):
             raise ValueError("LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES must be true or false.")
+        tool_palette = env.get("LOAF_TERMINAL_TOOL_PALETTE", "standard")
+        if tool_palette not in ("standard", "reduced"):
+            raise ValueError("LOAF_TERMINAL_TOOL_PALETTE must be standard or reduced.")
         return cls(project, *numbers, env["LOAF_TERMINAL_VOLUME_DRIVER"], options, network=network,
                    bridge_options=bridge_options, command_wait=command_wait,
-                   apt_keep_default_sources=keep_default_sources == "true")
+                   apt_keep_default_sources=keep_default_sources == "true", tool_palette=tool_palette)
 
     @property
     def outbound(self):
@@ -282,6 +291,7 @@ class Workspaces:
         self.package_source = (repository is not None or (policy.outbound and policy.apt_keep_default_sources)
                                or (policy.network != "isolated" and configured_apt_source))
         self.command_wait = policy.command_wait
+        self.tool_palette = policy.tool_palette
         # Running containers by workspace key. Each occupies one of the policy's slots.
         self.active = {}
         # Temporary chats by key with their last use. Their containers end when idle and at shutdown.
@@ -743,18 +753,24 @@ def permitted_path(path):
     return parts[0] != "api" or path == "/api/terminals" or path.startswith("/api/terminals/")
 
 
-def system_prompt(package_source):
+def system_prompt(package_source, *, palette="standard"):
     """Instructions for the model, which Open WebUI adds to the system prompt of every chat with the terminal.
 
     Short and explicit, so that small models act with the tools instead of describing what to do.
     """
     install = ("Install packages with apt update, then apt install PACKAGE." if package_source
                else "No package source is reachable; use the installed programs.")
+    if palette == "reduced":
+        actions = ("When the user asks you to run, check, install, build, create, read or change something on the "
+                   "computer, do it yourself with the terminal tools instead of describing it or asking the user to do it: "
+                   "run_command runs shell commands for file work, searches and checks.")
+    else:
+        actions = ("Do the requested work with the terminal tools. Use list_files for folders, glob_search for names, "
+                   "and grep_search for text. Use read_file to inspect a file, write_file for new files or full rewrites, "
+                   "and replace_file_content for targeted edits. Use run_command for builds, tests, and other shell work.")
     return ("You have a Linux terminal: this chat's own Debian container, where you are root. "
-            "When the user asks you to run, check, install, build, create, read or change something on the "
-            "computer, do it yourself with the terminal tools instead of describing it or asking the user to do it: "
-            "run_command runs shell commands for file work, searches and checks. Use get_process_status for a "
-            "running command and display_file to show an artifact. Answer from the tool results. "
+            f"{actions} Use get_process_status for a running command and display_file to show an artifact. "
+            "Answer from the tool results. "
             f"{install} /home/chat is deleted with the chat; keep lasting files in /home/user. "
             "Answer general questions directly.")
 
@@ -770,10 +786,13 @@ def command_description(wait):
             f"{result} Run commands yourself; never ask the user to run them.")
 
 
-def tool_schema(paths, wait):
+def tool_schema(paths, wait, *, palette):
     """Publish the model tools while leaving the authenticated workspace APIs available to Open WebUI."""
-    tools = {path: {method: paths[path][method]} for path, method in MODEL_TOOLS.items()
-             if method in paths.get(path, {})}
+    if palette == "reduced":
+        tools = {path: {method: paths[path][method]} for path, method in REDUCED_MODEL_TOOLS.items()
+                 if method in paths.get(path, {})}
+    else:
+        tools = {path: methods for path, methods in paths.items() if permitted_path(path)}
     run = tools.get("/execute", {}).get("post")
     if isinstance(run, dict):
         run["description"] = command_description(wait)
@@ -908,8 +927,8 @@ def application(workspaces, secret, metadata, control_network=None):
     # The terminal server answers /system itself, so Open WebUI gets the prompt without waiting for a container.
     config["features"].update(agents=False, system=True)
     schema = metadata["schema"]
-    schema["paths"] = tool_schema(schema["paths"], workspaces.command_wait)
-    prompt = {"prompt": system_prompt(workspaces.package_source)}
+    schema["paths"] = tool_schema(schema["paths"], workspaces.command_wait, palette=workspaces.tool_palette)
+    prompt = {"prompt": system_prompt(workspaces.package_source, palette=workspaces.tool_palette)}
 
     async def dispatch(request):
         if control_network is not None and (

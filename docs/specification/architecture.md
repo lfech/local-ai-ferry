@@ -194,11 +194,13 @@ corresponding runner.
 Compose mounts the Docker socket in the provisioner so it can create a
 container and internal bridge for each chat. Draft requests use one container
 per account. The account's own requests and the model's tool calls reach the
-same container. The provisioner publishes command execution and status, file
-display, and shared interactive terminal input and output as model tools at
-their upstream paths. The WebUI continues using the workspace APIs. It answers
-Open WebUI's request for the terminal's system prompt
-itself, without a container, with short instructions to act with the tools,
+same container. The provisioner publishes the `standard` Open Terminal tool
+palette by default, using the workspace routes in the upstream OpenAPI schema.
+`[terminal_server] tool_palette = reduced` advertises command execution and
+status, file display and shared interactive terminal input and output. Open
+WebUI uses the same workspace APIs with either palette. The provisioner answers
+the system prompt request without a container and supplies instructions for
+the selected palette. It directs text edits to the file tools in `standard`
 and describes `run_command` for this container. It adds a wait of
 `[terminal_server] command_wait_seconds` to command calls that name none, so
 that a command's output comes in the same tool call. Containers start from the provisioner's image. Commands run as root

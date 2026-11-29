@@ -7,6 +7,15 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-11-30 00:02 CET — Publish Open Terminal's standard tool palette
+
+The provisioner publishes the bundled Open Terminal tools at their upstream
+workspace routes, including file reads, writes, targeted edits, directory and
+content search, and process control. Under `[terminal_server]`,
+`tool_palette = reduced` restores the previous five model tools. The terminal
+prompt names the file and shell tools for the selected palette.
+[Terminal tools](../terminal-server.md#terminal-tools)
+
 ## 2026-11-29 23:41 CET — Prefer local settings in the Debian launcher
 
 The Debian launcher selects the current project when it has `config/config.ini`

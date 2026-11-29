@@ -76,7 +76,7 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             project = Path(folder)
             (project / "config").mkdir()
             (project / "config/config.ini").write_text(
-                "[terminal_server]\nenabled=true\nsecret_file=private/terminal-server.key\ncpus=3\n"
+                "[terminal_server]\nenabled=true\nsecret_file=private/terminal-server.key\ncpus=3\ntool_palette=reduced\n"
             )
             # A dry run refuses a missing key like a real run, and names the command that creates it.
             with redirect_stderr(io.StringIO()) as errors:
@@ -89,6 +89,8 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             self.assertEqual(compose.variables()["LOAF_TERMINAL_SECRET_FILE"], str(project / "private/terminal-server.key"))
             self.assertEqual(compose.variables()["LOAF_TERMINAL_CPUS"], "3")
             self.assertEqual(compose.variables()["LOAF_TERMINAL_WEBUI_ACCESS"], "admins")
+            self.assertEqual(compose.variables()["LOAF_TERMINAL_TOOL_PALETTE"], "reduced")
+            self.assertEqual(config.Settings().terminal_server_tool_palette, "standard")
             for mode in ("online", "offline", "build", "stop"):
                 with self.subTest(mode=mode), redirect_stdout(io.StringIO()) as output:
                     command = ["run", mode] if mode in cli.SERVING else [mode]
@@ -348,6 +350,7 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
                     self.leases = []
                     self.package_source = True
                     self.command_wait = 30
+                    self.tool_palette = "standard"
 
                 @asynccontextmanager
                 async def lease(self, user, session=""):
@@ -371,9 +374,17 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
                                       "parameters": [dict(wait, schema=dict(wait["schema"]))]}}, "/agents": {},
                 "/execute/{process_id}/status": {"get": {"operationId": "get_process_status", "parameters": [wait]}},
                 "/files/list": {"get": {"operationId": "list_files"}},
+                "/files/read": {"get": {"operationId": "read_file"}},
+                "/files/write": {"post": {"operationId": "write_file"}},
+                "/files/replace": {"post": {"operationId": "replace_file_content"}},
+                "/files/glob": {"get": {"operationId": "glob_search"}},
+                "/files/grep": {"get": {"operationId": "grep_search"}},
                 "/api/terminals/user/output": {"get": {"operationId": "read_user_terminal"}},
                 "/api/v1/terminals/templates": {},
             }}}
+            reduced = module.tool_schema(metadata["schema"]["paths"], 30, palette="reduced")
+            self.assertEqual(set(reduced), {"/execute", "/execute/{process_id}/status", "/api/terminals/user/output"})
+            self.assertEqual(set(reduced["/execute"]), {"post"})
             headers = {"Authorization": "Bearer " + self.secret}
             identity = {"X-User-Id": "account-a", "X-Session-Id": "chat-a"}
             authorized = {**headers, **identity}
@@ -384,8 +395,10 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
                 async with client.get("/openapi.json", headers=headers) as result:
                     paths = (await result.json())["paths"]
                 # Model tools keep Open Terminal's own paths; the chat's single container serves them.
-                self.assertEqual(set(paths), {"/execute", "/execute/{process_id}/status", "/api/terminals/user/output"})
-                self.assertEqual(set(paths["/execute"]), {"post"})
+                self.assertEqual(set(paths), {"/execute", "/execute/{process_id}/status", "/api/terminals/user/output",
+                                              "/files/list", "/files/read", "/files/write", "/files/replace",
+                                              "/files/glob", "/files/grep"})
+                self.assertEqual(set(paths["/execute"]), {"get", "post"})
                 description = paths["/execute"]["post"]["description"]
                 self.assertEqual(description, module.command_description(30))
                 for operation in (paths["/execute"]["post"], paths["/execute/{process_id}/status"]["get"]):
@@ -566,13 +579,19 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(manager.package_source, package_source)
         available, unavailable = module.system_prompt(True), module.system_prompt(False)
         for prompt in (available, unavailable):
-            self.assertIn("do it yourself with the terminal tools instead of describing it", prompt)
-            self.assertIn("run_command runs shell commands", prompt)
+            for instruction in ("Do the requested work with the terminal tools", "list_files for folders",
+                                "glob_search for names", "grep_search for text", "read_file to inspect a file",
+                                "write_file for new files or full rewrites", "replace_file_content for targeted edits",
+                                "run_command for builds, tests, and other shell work"):
+                self.assertIn(instruction, prompt)
             self.assertIn("/home/chat is deleted with the chat; keep lasting files in /home/user.", prompt)
             self.assertIn("Answer general questions directly.", prompt)
             self.assertLess(len(prompt), 700)
         self.assertIn("apt update, then apt install PACKAGE", available)
         self.assertIn("No package source is reachable; use the installed programs.", unavailable)
+        reduced = module.system_prompt(True, palette="reduced")
+        self.assertIn("run_command runs shell commands for file work", reduced)
+        self.assertNotIn("replace_file_content", reduced)
         for wait, text in ((120, "still running after 120 seconds returns status running"),
                            (0, "It returns at once with the command's id")):
             description = module.command_description(wait)
@@ -596,6 +615,7 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
                "LOAF_TERMINAL_VOLUME_DRIVER": "local"}
         default = module.Policy.load("p", env, bridge_options={})
         self.assertEqual(default.network, "local")
+        self.assertEqual(default.tool_palette, "standard")
         self.assertFalse(default.apt_keep_default_sources)
         for mode in ("isolated", "host", "local"):
             policy = module.Policy.load("p", {**env, "LOAF_TERMINAL_NETWORK": mode}, bridge_options={})
@@ -606,6 +626,10 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
         key = "LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES"
         self.assertTrue(module.Policy.load("p", {**env, key: "true"}, bridge_options={}).apt_keep_default_sources)
         with self.assertRaisesRegex(ValueError, "must be true or false"):
+            module.Policy.load("p", {**env, key: "unknown"}, bridge_options={})
+        key = "LOAF_TERMINAL_TOOL_PALETTE"
+        self.assertEqual(module.Policy.load("p", {**env, key: "reduced"}, bridge_options={}).tool_palette, "reduced")
+        with self.assertRaisesRegex(ValueError, "standard or reduced"):
             module.Policy.load("p", {**env, key: "unknown"}, bridge_options={})
         self.assertEqual(module.Policy.load("p", env, bridge_options={}).command_wait, 0)
         self.assertEqual(module.Policy.load("p", {**env, "LOAF_TERMINAL_COMMAND_WAIT_SECONDS": "240"},
@@ -1463,9 +1487,12 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
                 self.assertEqual(command(["docker", "ps", "-q", "--filter", label]).strip(), "")
                 self.assertEqual(len(command(["docker", "ps", "-aq", "--filter", label]).split()), 3)
                 networks.pop("connected", None)
+                # Exercise a palette change without replacing the saved chat's workspace.
+                palette = "reduced" if profile == "offline" else "standard"
+                services["terminal-server"]["environment"]["LOAF_TERMINAL_TOOL_PALETTE"] = palette
                 path.write_text(json.dumps(fixture), encoding="utf-8")
                 self.assertEqual(webui_networks(start()), {control})
-                check("reopen", retained)
+                check("reopen", retained, palette)
             finally:
                 invoke("down", "--volumes", "--timeout", "45")
 

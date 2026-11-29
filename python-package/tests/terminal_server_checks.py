@@ -139,7 +139,7 @@ async def configure(webui, key):
     return accounts
 
 
-async def check_access(webui, accounts):
+async def check_access(webui, accounts, *, palette="standard"):
     alice, bob, denied = accounts
     for account in (alice, bob):
         connections = await webui.request("GET", TERMINALS, account)
@@ -150,12 +150,18 @@ async def check_access(webui, accounts):
     assert metadata["features"]["terminal"] and metadata["features"]["system"], metadata
     schema = await webui.request("GET", WORKSPACE + "/openapi.json", alice)
     tools = {operation["operationId"] for methods in schema["paths"].values() for operation in methods.values()}
-    assert tools == {"run_command", "get_process_status", "display_file", "read_user_terminal", "send_user_terminal_input"}, tools
+    expected = {"run_command", "get_process_status", "display_file", "read_user_terminal", "send_user_terminal_input"}
+    if palette == "standard":
+        expected.update({"list_files", "glob_search", "grep_search", "read_file", "write_file", "replace_file_content",
+                         "match_files", "search_files", "list_processes", "send_process_input", "kill_process"})
+    assert tools == expected, tools
     description = schema["paths"]["/execute"]["post"]["description"]
     assert "return its output and exit code" in description and "background" not in description, description
     # The terminal server answers the system prompt, which Open WebUI adds to every chat with the terminal.
     prompt = await webui.request("GET", WORKSPACE + "/system", alice)
-    assert "run_command runs shell commands" in prompt["prompt"], prompt
+    guidance = ("replace_file_content for targeted edits" if palette == "standard"
+                else "run_command runs shell commands for file work")
+    assert guidance in prompt["prompt"], prompt
     # A command without a wait returns its output in the same call, as a model's tool call does.
     result = await webui.request("POST", WORKSPACE + "/execute", alice, json={"command": "sleep 0.25; echo inline"})
     assert result["status"] == "done" and result["exit_code"] == 0, result
@@ -246,12 +252,31 @@ async def check_chat_directories(webui, account, other_account):
     selected = await webui.request("POST", WORKSPACE + "/files/cwd", account, headers=chat_header,
                                    json={"path": chats[0]["chat"]["working_directory"]})
     assert selected["cwd"] == "/home/chat", selected
-    await webui.run(account, """set -eu
-mkdir project
-printf first > project/model.txt
-""", chat=ids[0])
+    # Use the advertised file operations with the same session the model uses.
+    path = "project/model.txt"
+    content = "quote: 'unchanged'\nvalue: $HOME\nrepeat\nrepeat\n"
+    written = await webui.request("POST", WORKSPACE + "/files/write", account, headers=chat_header,
+                                  json={"path": path, "content": content})
+    assert written["created"] and written["path"] == f"/home/chat/{path}", written
     assert (await entries(webui, first, account))["project"] == "directory"
     assert (await entries(webui, first, account, "project"))["model.txt"] == "file"
+
+    names = await webui.request("GET", WORKSPACE + "/files/glob", account, headers=chat_header,
+                                params={"path": "project", "pattern": "*.txt"})
+    assert [match["path"] for match in names["matches"]] == ["model.txt"], names
+    matches = await webui.request("GET", WORKSPACE + "/files/grep", account, headers=chat_header,
+                                  params={"path": "project", "query": "value: $HOME", "regex": "false"})
+    assert [(match["file"], match["line"]) for match in matches["matches"]] == [(f"/home/chat/{path}", 2)], matches
+
+    await webui.request("POST", WORKSPACE + "/files/replace", account, headers=chat_header, status=400,
+                        json={"path": path, "replacements": [{"target": "repeat", "replacement": "wrong"}]})
+    await webui.request("POST", WORKSPACE + "/files/replace", account, headers=chat_header,
+                        json={"path": path, "replacements": [{"target": "$HOME", "replacement": "$PWD"}]})
+    edited = await webui.request("GET", WORKSPACE + "/files/read", account, headers=chat_header, params={"path": path})
+    assert edited["content"] == content.replace("$HOME", "$PWD"), edited
+    await webui.request("GET", second + "/files/read", account, status=404, params={"path": f"/home/chat/{path}"})
+    await webui.request("POST", first + "/files/write", other_account, status=403,
+                        json={"path": path, "content": "unauthorized"})
 
     selected = await webui.request("POST", WORKSPACE + "/files/cwd", account, headers=chat_header,
                                    json={"path": "/home/user"})
@@ -345,12 +370,12 @@ async def reopen_workspaces(webui, alice, bob):
     await webui.check_docs(alice, "Revised offline example.")
 
 
-async def main(service, phase, saved_chat=None):
+async def main(service, phase, saved_chat=None, palette="standard"):
     async with ClientSession(timeout=ClientTimeout(total=90), cookie_jar=DummyCookieJar()) as session:
         webui = WebUI(session, f"http://{service}:8080")
         if phase == "seed":
             accounts = await configure(webui, Path("/run/secrets/terminal-server-key").read_text().strip())
-            await check_access(webui, accounts)
+            await check_access(webui, accounts, palette=palette)
             await check_live_command_output(webui, accounts[0])
             await asyncio.gather(*(check_draft_directories(webui, account) for account in accounts[:2]))
             await check_picker_choices(webui, *accounts[:2])
@@ -363,7 +388,7 @@ async def main(service, phase, saved_chat=None):
                 await webui.request("POST", "/api/v1/auths/signin", json=credentials(name))
                 for name in ("alice", "bob", "denied")
             ]
-            await check_access(webui, accounts)
+            await check_access(webui, accounts, palette=palette)
             await asyncio.gather(*(check_draft_directories(webui, account) for account in accounts[:2]))
             await reopen_workspaces(webui, *accounts[:2])
             alice = accounts[0]
