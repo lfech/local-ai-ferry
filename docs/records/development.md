@@ -7,6 +7,11 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-11-30 21:07 CET — Handle stdout indentation in the subtest log check
+
+The Docker-free regression checks for captured stdout under its log heading
+and accepts the indentation Python adds when the output is inside a traceback.
+
 ## 2026-11-30 20:55 CET — Make the test log path configurable
 
 `[tests] log_file` selects the non-verbose test log. Relative paths start

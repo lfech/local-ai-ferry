@@ -553,7 +553,8 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(result.stderr.count(b"tests.test_fixture.FixtureTests.test_failure"), 1)
             log = (Path(folder) / "dist/tests/test.log").read_text(encoding="utf-8")
             self.assertIn("Traceback (most recent call last):", log)
-            self.assertIn("Stdout:\noutput after a failure", log)
+            # unittest can include stdout in the indented traceback or a separate log block.
+            self.assertRegex(log, r"(?m)^[ \t]*Stdout:\n[ \t]*output after a failure$")
             badge = Path(folder) / "docs/badges/cli.svg"
             svg = badge.read_text(encoding="utf-8")
             self.assertIn("1/2 passed", svg)

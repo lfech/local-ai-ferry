@@ -7,6 +7,15 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-11-30 21:07:54 +0100 — Verify subtest log output across Python versions
+
+- Reproduced the reported assertion failure on Python 3.10.22. The log contained
+  the expected traceback and captured stdout, with indentation on the stdout
+  line. The updated assertion passed with both log formats.
+- The Docker-free suite passed on Python 3.10.22 with 319 passes and 79 skips,
+  Python 3.11.18 with 329 passes and 69 skips, and Python 3.13.5 with 346 passes
+  and 53 skips. The Python 3.13 environment used the pinned test dependencies.
+
 ## 2026-11-30 20:55:40 +0100 — Verify configurable test log paths
 
 - CLI fixtures wrote logs at a relative path with spaces and an absolute

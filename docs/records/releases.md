@@ -1,6 +1,15 @@
 # Releases of Local AI Ferry
 
-## Unreleased — Local AI Ferry v0.8.0
+## Unreleased — Local AI Ferry v0.9.0
+
+Debian defaults to the system deployment. Added signed runtimes, Kilo Code
+integration, and test progress with detailed logs.
+
+## 2026-11-30 — Local AI Ferry v0.8.1
+
+Fixed Debian deployment selection and restored Open Terminal's full tool palette.
+
+## 2026-11-29 — Local AI Ferry v0.8.0
 
 Shared package defaults for Debian, the wheel, and the standalone executable.
 Moved installer caches under `dist/`, grouped backup and restore progress,

@@ -30,5 +30,5 @@ local-ai-ferry.tar.gz
 *_local-ai-ferry/
 *_local-ai-ferry-[0-9]*/
 
-# Temporary release message
-/release.md
+# Temporary release notes
+/release*.md
