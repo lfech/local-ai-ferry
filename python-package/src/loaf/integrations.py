@@ -168,6 +168,9 @@ def kilo_config(webui_url: str, models: Iterable[tuple[str, str]], context_lengt
     entries = {model_id: {"name": name, "limit": limit} for model_id, name in editor_models(models)}
     default_model = "loaf/" + next(iter(entries))
     settings = {
+        "enabled_providers": [
+            "loaf"
+        ],
         "model": default_model,
         "small_model": default_model,
         "default_agent": "code",
