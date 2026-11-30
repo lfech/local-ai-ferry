@@ -46,7 +46,7 @@ Docker access.
 ### Prepare Python installation offline
 
 On Debian, run `loaf setup` or `loaf install` to prepare the launcher wheel and
-its declared build and runtime requirements in `dist/install-cache/wheels/`. The
+its declared build and runtime requirements in `data/install-cache/wheels/`. The
 bootstrap, setup and backup reuse the cache when it matches the checkout and
 Python environment. Setup tries local wheels first and fetches missing
 requirements through pip's configured sources. Older caches without a cache
@@ -60,7 +60,9 @@ for recovery.
 
 After recovering a Debian checkout, run the same bootstrap command. A
 complete wheel directory for the selected Python lets pip work offline.
-Setup moves a legacy `install-cache/` into `dist/` when the new cache is absent.
+In a checkout, setup reuses a cache from the previous
+`dist/install-cache/` or `install-cache/` location when
+`data/install-cache/` is absent.
 
 ```bash
 PYTHONPATH=python-package/src python3 -m loaf install
@@ -73,7 +75,7 @@ Python must meet the packages' version requirements. To install the recovered
 launcher wheel into an existing virtualenv, activate that environment and run:
 
 ```bash
-python -m pip install --no-index --find-links dist/install-cache/wheels local-ai-ferry
+python -m pip install --no-index --find-links data/install-cache/wheels local-ai-ferry
 ```
 
 Outside a source checkout, `loaf setup` from a wheel installation prepares a
@@ -86,12 +88,22 @@ does not. Use the source checkout for host setup when installing from a wheel.
 ### Test packages
 
 The terminal server API tests need `aiohttp`, `httpx` and Open Terminal.
-Run `loaf setup tests` with the virtualenv that runs `loaf test`. It
-requires Python 3.11 or newer and a source checkout. It caches the pinned
-packages from
+Run `.venv/bin/loaf setup tests` to prepare checkout tests, or
+`/usr/bin/loaf setup tests` to prepare the bundled Debian suite from any
+directory. Both require Python 3.11 or newer. System setup tries to install
+`python3-aiohttp`,
+`python3-httpx` and `python3-yarl` through APT. This may prompt for `sudo`.
+Run setup as the same user who runs the tests so the suite can use that
+user's virtualenv. It sees the system packages and uses wheels for missing
+packages or versions that differ from the pins. Setup continues with the
+wheel cache if APT fails.
+
+Setup caches the pinned packages from
 [`tests/requirements.txt`](../python-package/tests/requirements.txt) and
-their requirements as wheels in `dist/install-cache/wheels/`, with a separate
-cache record. Then it installs them from that directory only.
+their requirements as wheels in the installer cache, with a separate
+cache record. In a checkout the cache is `data/install-cache/wheels/`.
+The system deployment uses `dist/install-cache/wheels/` under its data directory.
+Setup installs test packages from that cache.
 
 ```bash
 loaf setup tests
@@ -130,6 +142,9 @@ Restore the backup using the [Debian restore guide](transfer.md#debian-restore).
 [Python Build Standalone release](https://github.com/astral-sh/python-build-standalone/releases/tag/20261110) ·
 [What setup prepares](cli-help.md#setup) · [Debian setup](debian.md)
 
+Both the Debian package and the standalone executable require OpenSSL 3
+on the launch host. [Release signatures](releases.md#release-signatures)
+
 ## Debian package
 
 On Debian 12 or 13, install the release's `loaf_<version>_all.deb` with apt.
@@ -144,9 +159,11 @@ loaf version
 ```
 
 To build the package from a source checkout, run `loaf package debian`.
+The paths below are the defaults for the Debian package. Select custom
+paths before building it. [Debian build settings](configuration.md#debian-package-build-settings)
 
-The Debian launcher uses the current directory when it has `config/config.ini`.
-Otherwise it selects the system deployment, which keeps its settings in
+The Debian launcher defaults to the system deployment regardless of the
+current directory. It keeps its settings in
 `/etc/loaf` and its data, backups and lock in `/var/lib/loaf`. Root, members of the
 `docker` group and the `loaf` systemd service can operate it. Its backups in
 `/var/lib/loaf/backup` are readable by that group, so any member can restore
@@ -155,8 +172,8 @@ includes. The package creates the terminal server key
 `/etc/loaf/terminal-server.key`. Select a portable deployment directory with
 `loaf --project-dir PATH`. A portable deployment reads `/etc/loaf` below its
 own `config/config.ini`. From an activated virtualenv, use `/usr/bin/loaf`
-to invoke the Debian launcher. `/usr/bin/loaf --system status` selects the
-system deployment from any directory.
+to invoke the Debian launcher. `/usr/bin/loaf test` runs the bundled suite
+from any directory. [Test command](cli-help.md#test)
 
 To restore a copied backup into the system deployment, run
 `sudo /usr/bin/loaf --system restore --archive PATH` with the backup folder. Settings in
@@ -173,8 +190,8 @@ sudo systemctl enable --now loaf.service
 `man loaf` and `loaf docs` show the documentation for the installed release.
 The package also installs Bash completion for `loaf`, which bash-completion
 loads in new shells.
-Purging the package removes the generated key and empty directories. Backups
-and the Docker volumes with models and chats remain.
+Purging the package removes the active key and empty directories. Backups,
+a previous key saved by restore and Docker volumes with models and chats remain.
 
 [Docker installation](debian.md#install-docker-from-dockers-repository) ·
 [Local builds](releases.md#build-and-check-locally) ·

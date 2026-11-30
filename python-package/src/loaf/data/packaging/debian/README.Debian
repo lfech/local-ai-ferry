@@ -1,23 +1,24 @@
 loaf for Debian
 ===============
 
-The Debian launcher uses the current project when it has config/config.ini.
-Otherwise it operates the system deployment, with settings in /etc/loaf and
-data, backups and the lock in /var/lib/loaf. Use --system to select the system
-deployment from any directory. Settings layer in this order,
-and later layers override earlier ones:
+The Debian launcher defaults to the system deployment from any directory.
+It uses settings in @SYSTEM_CONFIG_DIR@ and data, backups and the lock in
+@SYSTEM_DATA_DIR@. Use --project-dir or --config-dir to select a local project.
+Settings layer in this order, and later layers override earlier ones:
 
   1. the packaged defaults, shown with 'loaf docs configuration'
-  2. /etc/loaf/config.ini and an optional /etc/loaf/models.ini
+  2. @SYSTEM_CONFIG_DIR@/config.ini and an optional @SYSTEM_CONFIG_DIR@/models.ini
   3. the selected portable deployment's config/config.ini
 
 Root, members of the docker group and the loaf systemd service can operate the
-system deployment. Backups in /var/lib/loaf/backup are readable by that group,
+system deployment. Backups in @SYSTEM_DATA_DIR@/backup are readable by that group,
 so any member can restore them. Each backup folder includes the standalone
-executable that the package carries, so it restores on hosts without loaf. Restoring settings into /etc/loaf needs root:
+executable that the package carries, so it restores on hosts without loaf. Restoring settings into @SYSTEM_CONFIG_DIR@ needs root:
 'sudo /usr/bin/loaf --system restore --archive PATH'. Restored settings, installers and the
 terminal server key stay readable by the docker group. The terminal server key
-is /etc/loaf/terminal-server.key.
+is @SYSTEM_CONFIG_DIR@/terminal-server.key.
+When restore replaces it, the previous key is kept as
+@SYSTEM_CONFIG_DIR@/terminal-server.key.old.
 
 Start the offline deployment at boot after building or restoring its images:
 
@@ -28,6 +29,8 @@ On a host without NVIDIA GPU access, replace the unit with a CPU one first:
   /usr/bin/loaf --system integration systemd --cpu | sudo tee /etc/systemd/system/loaf.service
 
 Read the guides with 'loaf docs' and the manual page with 'man loaf'.
+Run the installed verification suite with 'loaf test'. Timings and
+test reports are saved in @SYSTEM_DATA_DIR@/tests.
 Bash completion for loaf is in /usr/share/bash-completion/completions/loaf and
 loads in new shells with the bash-completion package.
 Docker Engine 26 or newer and Compose 2.26.1 or newer are required. Debian 12
@@ -37,5 +40,5 @@ build, ollama_image = loaf-ollama-cuda12, needs driver 550 or newer, such as
 Debian 13's own nvidia-driver package.
 
 Purging the package removes the terminal server key and empty directories.
-Backups in /var/lib/loaf/backup and the Docker volumes with models and chats
+Backups in @SYSTEM_DATA_DIR@/backup and the Docker volumes with models and chats
 remain.

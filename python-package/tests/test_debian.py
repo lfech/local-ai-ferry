@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -9,20 +10,39 @@ from tempfile import TemporaryDirectory
 import unittest
 from pathlib import Path
 
+from loaf import assets
+from loaf.testing import Precondition
 from tests import ROOT, TESTS_DIR
-from tests.docker_support import DOCKER_TESTS, command
+from tests.docker_support import DOCKER_ENGINE, DOCKER_TESTS, command
+
+
+def check_debian_build_host():
+    if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
+        raise AssertionError("The Debian package test builds the standalone executable on Linux amd64.")
+    missing = [tool for tool in ("bash", "openssl") if not shutil.which(tool)]
+    if missing:
+        raise AssertionError(f"Install the Debian package build tools: {', '.join(missing)}.")
 
 
 @unittest.skipUnless(DOCKER_TESTS and shutil.which("dpkg-deb"), "Set RUN_DOCKER_TESTS=1 on a host with dpkg-deb.")
 class DebianPackageTests(unittest.TestCase):
+    preconditions = (DOCKER_ENGINE, Precondition("Debian package build host", check_debian_build_host))
+
     @classmethod
     def setUpClass(cls):
         folder = TemporaryDirectory(prefix="loaf-deb-")
         cls.addClassCleanup(folder.cleanup)
         cls.output = Path(folder.name)
+        source = ROOT
+        if assets.debian_package():
+            # The installed verification sources are read-only. Build in a disposable copy.
+            source = cls.output / "source"
+            shutil.copytree(ROOT, source, symlinks=True)
         # The release build gives the package the standalone executable that system backups carry.
-        command(["bash", str(ROOT / "scripts/build-release.sh"), "--debian-only", str(cls.output)], timeout=900,
-                env={**os.environ, "LOAF_BUILD_PYTHON": sys.executable})
+        environment = dict(os.environ, LOAF_BUILD_PYTHON=sys.executable)
+        environment.pop("LOAF_SIGNING_KEY_FILE", None)
+        command(["bash", str(source / "scripts/build-release.sh"), "--debian-only", str(cls.output)], timeout=900,
+                cwd=source, env=environment)
         package, = cls.output.glob("loaf_*_all.deb")
         shutil.copyfile(package, cls.output / "loaf.deb")
         cls.package = package
@@ -35,6 +55,7 @@ class DebianPackageTests(unittest.TestCase):
         for path in ("./usr/bin/loaf", "./etc/loaf/config.ini", "./etc/loaf/models.ini", "./usr/share/man/man1/loaf.1.gz",
                      "./usr/share/bash-completion/completions/loaf",
                      "./usr/lib/systemd/system/loaf.service", "./usr/share/doc/loaf/copyright",
+                     "./usr/share/doc/loaf/THIRD_PARTY_NOTICES.txt",
                      "./usr/lib/python3/dist-packages/loaf/data/debian-package",
                      "./usr/lib/python3/dist-packages/loaf/data/standalone/loaf",
                      "./usr/lib/python3/dist-packages/loaf/data/docs/installation.md"):

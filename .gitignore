@@ -5,11 +5,12 @@ __pycache__/
 .venv/
 /python-package/build/
 /python-package/dist/
-/dist/
+
+# Generated data and config defaults for packaging
+/data/
 /config-default/
 
 # Installer cache and generated setup files
-/install-cache/
 .run.lock
 /config/apt-test-repository.list
 
@@ -18,6 +19,7 @@ __pycache__/
 .env.*
 !.env.example
 terminal-server.key
+terminal-server.key.old
 /config/**/*.key
 
 # Deployment backups and model exports

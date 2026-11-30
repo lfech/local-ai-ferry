@@ -7,6 +7,116 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-11-30 20:55 CET — Make the test log path configurable
+
+`[tests] log_file` selects the non-verbose test log. Relative paths start
+at the project directory or the Debian system data directory. A blank
+setting uses the default under `tests/` in the deployment data directory.
+
+## 2026-11-30 20:47 CET — Save detailed test logs
+
+Non-verbose test runs write `test.log` in the Debian system data directory
+or in `data/tests/` for a checkout. The log records case results, buffered
+test output, and tracebacks. The terminal prints the path and shows progress.
+Each run replaces the previous log under a file lock.
+
+## 2026-11-30 20:37 CET — Require complete timings for test estimates
+
+Each group shows an ETA when every enabled case has a recorded runtime.
+The total requires timings for every enabled case in the run. Tests disabled
+for that run contribute zero. A non-verbose run records timings for later runs.
+
+## 2026-11-30 20:27 CET — Select the Debian deployment by launcher
+
+The Debian launcher uses the system deployment by default, including from
+a directory with project configuration. The same selection controls the
+code-signature policy. `loaf test` uses the bundled suite by default. Local
+deployments use `--project-dir`, `--config-dir`, or `restore --with-project`,
+and package builds use a source checkout.
+
+## 2026-11-30 20:09 CET — Keep the package reset test quiet
+
+The reset test captures the real command's output and checks the success
+message there. This keeps the test subprocess from writing over the
+progress bar.
+
+## 2026-11-30 20:05 CET — Select test setup by launcher installation
+
+`loaf setup tests` uses the installation reported by `loaf version`. The
+Debian launcher prepares the system test environment through APT and the
+pinned wheel cache, including in a configured checkout. The checkout launcher
+uses its own virtualenv. A checkout selected explicitly with `--project-dir`
+uses that checkout's editable virtualenv.
+
+## 2026-11-30 19:51 CET — Number local package builds
+
+Local package builds reserve a checkout-specific number and append
+`+build.N` to the version in the staged metadata. The standalone executable,
+wheel, and Debian package from the same run share the version. Tagged
+releases use the tag version, and guide links use the base release version.
+`loaf package --reset-version-counter` restarts numbering at `1`, with a
+preview under `--dry-run`. Local builds and resets share a lock.
+
+## 2026-11-30 19:38 CET — Prepare system test dependencies with APT
+
+On a Debian system deployment, `loaf setup tests` tries to install
+`python3-aiohttp`, `python3-httpx`, and `python3-yarl` through APT. The per-user
+test virtualenv can use matching system packages and installs the remaining
+pins from the wheel cache. APT errors lead to the same wheel installation
+path. The setup preview lists the APT packages for a system deployment.
+
+## 2026-11-30 19:31 CET — Check test prerequisites first
+
+`loaf test` now runs a `Test Precondition` group when enabled cases declare
+prerequisites. It reports failed checks with their diagnostics and stops before
+the remaining suites. Shared checks run once, and checks that depend on a
+failed prerequisite are skipped. The Docker workflows declare their required
+tools, local images, and model resources. The Open Terminal runner test checks
+its pinned API dependency. Badges count the suite cases that ran.
+
+## 2026-11-30 19:13 CET — Show overall test progress
+
+The non-verbose test runner shows an overall bar with the total count and
+ETA. It uses a second line when both bars would exceed the terminal width.
+
+## 2026-11-30 19:07 CET — Keep test failure diagnostics together
+
+The test runner pauses progress updates while it prints a failure or
+fixture error and its traceback. The CLI assertion follows the current
+progress format.
+
+## 2026-11-30 19:01 CET — Keep successful GPG verification quiet
+
+The signed-tag smoke test captures Git and GPG output and reports it when
+signature verification fails.
+
+## 2026-11-30 18:59 CET — Isolate signing in test fixtures
+
+Temporary Git repositories use isolated Git settings. The signed release
+smoke test creates and verifies a tag with a disposable GPG key and keyring.
+Debian package smoke builds generate their own signing key.
+[Release signatures](../releases.md#release-signatures)
+
+## 2026-11-30 18:45 CET — Complete the Debian, CLI and release development cycle
+
+Debian builds accept configurable system directories and can include a
+local APT test repository. Installed packages run the bundled verification
+suite, and installers and the test repository transfer through backups.
+System and virtualenv restores save a replaced terminal server key as
+`terminal-server.key.old`. [Debian build settings](../configuration.md#debian-package-build-settings) ·
+[Restore behavior](../transfer.md#restore-behavior)
+
+Commands that select parts accept ordered additions and removals.
+The quiet runner saves per-case runtime estimates and uses them to show
+section progress and an overall ETA. Checkout caches and timing history
+now live under `data/`, with release artifacts under `data/dist/`.
+[Part selection](../cli-help.md#select-command-parts) · [Test command](../cli-help.md#test)
+
+The Kilo Code integration emits workspace permissions for the Code agent.
+Standalone and Debian builds validate signed files at startup. The GitHub
+release workflow attaches provenance for both artifact formats.
+[Kilo Code](../integrations.md#kilo-code-for-vs-code) · [Release signatures](../releases.md#release-signatures)
+
 ## 2026-11-30 13:59 CET — Enable Open WebUI API keys and preselect MCPO tools
 
 Both serving profiles apply `[webui] api_keys_enable` on startup. With MCPO

@@ -305,7 +305,8 @@ class CommandDisplayTests(unittest.TestCase):
             entry.parent.mkdir(parents=True)
             entry.touch(mode=0o700)
             long_form = shlex.join([sys.executable, "-m", "loaf", "--project-dir", str(project), "run", "offline"])
-            with patch("loaf.cli.sys.platform", "linux"), patch.dict("os.environ", {"VIRTUAL_ENV": ""}):
+            with (patch("loaf.cli.sys.platform", "linux"), patch("loaf.cli.assets.debian_package", return_value=False),
+                  patch.dict("os.environ", {"VIRTUAL_ENV": ""})):
                 with patch.object(Path, "cwd", return_value=project):
                     self.assertEqual(cli.next_command(project, None, None, "run", "offline"), long_form)
                     (project / "loaf").symlink_to(".venv/bin/loaf")
@@ -452,14 +453,35 @@ class CliTests(StockDefaultsTestCase):
         with patch("loaf.cli.subprocess.run") as run, redirect_stdout(io.StringIO()) as output:
             self.assertEqual(self.invoke("package", "binary", "--dry-run"), 0)
             run.assert_not_called()
-            self.assertIn(str(self.project / "dist/loaf"), output.getvalue())
-            self.assertFalse((self.project / "dist").exists())
+            self.assertIn(str(self.project / "data/dist/loaf"), output.getvalue())
+            self.assertFalse((self.project / "data/dist").exists())
 
             run.return_value.returncode = 0
             self.assertEqual(self.invoke("package", "binary"), 0)
-        self.assertEqual(run.call_args.args[0], ["bash", str(script), "--binary-only", str(self.project / "dist")])
+        self.assertEqual(run.call_args.args[0], ["bash", str(script), "--binary-only", str(self.project / "data/dist")])
         self.assertEqual(run.call_args.kwargs["cwd"], self.project)
         self.assertEqual(run.call_args.kwargs["env"]["LOAF_BUILD_PYTHON"], sys.executable)
+
+    def test_package_reset_previews_without_building_and_resets_the_checkout_counter(self):
+        self.make_source_directory()
+        (self.project / cli.PACKAGE_SCRIPT).write_bytes((ROOT / cli.PACKAGE_SCRIPT).read_bytes())
+        counter = self.project / "data/package-version-counter"
+        counter.parent.mkdir()
+        counter.write_text("19\n", encoding="ascii")
+        with patch("loaf.cli.subprocess.run") as run, redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.invoke("package", "--reset-version-counter", "--dry-run"), 0)
+            run.assert_not_called()
+        self.assertIn("The next local build will use build number 1.", output.getvalue())
+        self.assertEqual(counter.read_text(encoding="ascii"), "19\n")
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.invoke("package", "binary", "--reset-version-counter")
+        result = subprocess.run([
+            sys.executable, "-m", "loaf", "--project-dir", str(self.project), "package", "--reset-version-counter",
+        ], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Package version counter reset.", result.stdout)
+        self.assertFalse(counter.exists())
+        self.assertFalse((self.project / "data/dist").exists())
 
     def test_package_passes_full_license_option_to_the_combined_build(self):
         self.make_source_directory()
@@ -470,7 +492,7 @@ class CliTests(StockDefaultsTestCase):
             run.return_value.returncode = 0
             self.assertEqual(self.invoke("package", "binary", "debian", "--full-licenses"), 0)
         run.assert_called_once()
-        self.assertEqual(run.call_args.args[0][-3:], ["--packages", str(self.project / "dist"), "--full-licenses"])
+        self.assertEqual(run.call_args.args[0][-3:], ["--packages", str(self.project / "data/dist"), "--full-licenses"])
 
     def test_package_debian_builds_the_package_and_its_executable_from_the_working_files(self):
         self.make_source_directory()
@@ -481,11 +503,11 @@ class CliTests(StockDefaultsTestCase):
         ):
             self.assertEqual(self.invoke("package", "debian", "--dry-run"), 0)
             run.assert_not_called()
-            self.assertIn(f"Debian package in {self.project / 'dist'}", output.getvalue())
+            self.assertIn(f"Debian package in {self.project / 'data/dist'}", output.getvalue())
 
             run.return_value.returncode = 0
             self.assertEqual(self.invoke("package", "debian"), 0)
-        self.assertEqual(run.call_args.args[0], ["bash", str(script), "--debian-only", str(self.project / "dist")])
+        self.assertEqual(run.call_args.args[0], ["bash", str(script), "--debian-only", str(self.project / "data/dist")])
         self.assertEqual(run.call_args.kwargs["cwd"], self.project)
         self.assertEqual(run.call_args.kwargs["env"]["LOAF_BUILD_PYTHON"], sys.executable)
 
@@ -520,7 +542,7 @@ class CliTests(StockDefaultsTestCase):
                     run.assert_not_called()
                     run.return_value.returncode = 0
                     self.assertEqual(self.invoke("package", target, *options), 0)
-                expected = f"--default-config-dir={settings}" if options else str(self.project / "dist")
+                expected = f"--default-config-dir={settings}" if options else str(self.project / "data/dist")
                 self.assertEqual(run.call_args.args[0][-1], expected)
 
     def test_package_defaults_to_both_targets_and_propagates_failure(self):

@@ -170,6 +170,30 @@ def kilo_config(webui_url: str, models: Iterable[tuple[str, str]], context_lengt
     settings = {
         "model": default_model,
         "small_model": default_model,
+        "default_agent": "code",
+        "permission": {
+            "*": "ask",
+            "read": "allow",
+            "glob": "allow",
+            "grep": "allow",
+            "list": "allow",
+            "lsp": "allow",
+            "todoread": "allow",
+            "todowrite": "allow",
+            "task": {"*": "ask", "explore": "allow"},
+            "edit": "ask",
+            "write": "ask",
+            "apply_patch": "ask",
+            "external_directory": "ask",
+            "bash": {
+                "*": "ask",
+                "pwd": "allow",
+                "git --no-optional-locks -c core.fsmonitor=false status": "allow",
+                "git --no-optional-locks -c core.fsmonitor=false status --short": "allow",
+                "git --no-pager diff --no-ext-diff --no-textconv --stat": "allow",
+                "git --no-pager diff --no-ext-diff --no-textconv --check": "allow",
+            },
+        },
         "provider": {
             "loaf": {
                 "name": "Local AI Ferry",
@@ -183,6 +207,7 @@ def kilo_config(webui_url: str, models: Iterable[tuple[str, str]], context_lengt
         "// Create an Open WebUI API key under Settings > Account.\n"
         "// Set OPEN_WEBUI_API_KEY in VS Code's environment.\n"
         "// Merge this file into Kilo Code's Global Config and select a Local AI Ferry model.\n"
+        "// The Code agent asks before editing or accessing paths outside the workspace.\n"
         "// Run loaf docs integrations for setup details.\n"
         + json.dumps(settings, indent=2) + "\n"
     )

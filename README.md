@@ -2,10 +2,10 @@
 
 > ℹ️ [AI and Development Disclosure](#development-disclosure)&nbsp;&nbsp;-&nbsp;&nbsp;Read before use
 
-[![CLI baseline · 2026-11-29 23:03:06 — 311/311 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-11-29-230306-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
+[![CLI baseline · 2026-11-30 20:55:16 — 330/330 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-11-30-205516-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
 
 [![Docker · 2026-11-29 23:03:06 — 36/36 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-11-29-230306-0100--test-badge-run)
-[![Open Terminal · 2026-11-29 23:03:06 — 22/22 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-11-29-230306-0100--test-badge-run)
+[![Open Terminal · 2026-11-30 20:55:16 — 15/15 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-11-30-205516-0100--test-badge-run)
 [![GPU inference · 2026-11-29 23:03:06 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-11-29-230306-0100--test-badge-run)
 [![Model catalog · 2026-11-29 23:03:06 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-11-29-230306-0100--test-badge-run)
 
@@ -49,7 +49,7 @@ PYTHONPATH=python-package/src python3 -m loaf setup
 ```
 
 Setup installs `loaf` into `.venv`, caches Python wheels and prepares the NVIDIA
-Toolkit installers under the Git-ignored `dist/install-cache/` directory. Then
+Toolkit installers under the Git-ignored `data/install-cache/` directory. Then
 activate the virtualenv with `source .venv/bin/activate` to run `loaf` from
 the checkout root. On Debian 12 or 13, add the `docker-deps` part,
 `setup all docker-deps`, to prepare and install Docker Engine, its CLI,

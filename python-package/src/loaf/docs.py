@@ -53,7 +53,8 @@ def release_url() -> str | None:
     for entry in metadata.get_all("Project-URL") or ():
         label, _, url = entry.partition(",")
         if label.strip() == "Repository":
-            return f"{url.strip()}/blob/v{assets.release_version()}"
+            version, _, _ = assets.release_version().partition("+")
+            return f"{url.strip()}/blob/v{version}"
     return None
 
 
@@ -184,8 +185,8 @@ def manual_page() -> str:
             "loaf runs Ollama and Open WebUI with Docker Compose on Debian, prepares models while connected "
             "and moves complete deployments to offline hosts. A deployment reads the packaged defaults, then "
             "the system settings in /etc/loaf, then the project's config/config.ini. Later layers override "
-            "earlier ones. The Debian launcher selects the current project when it has config/config.ini. "
-            "It uses the system deployment otherwise. Use --system to select the system deployment explicitly."
+            "earlier ones. The Debian launcher defaults to the system deployment from any directory. "
+            "Use --project-dir or --config-dir to select a local project."
         ),
         ".SH COMMANDS",
     ]

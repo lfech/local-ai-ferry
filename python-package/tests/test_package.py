@@ -3,26 +3,29 @@
 # suites are tiny and separate from this suite, preventing recursive `loaf test`.
 
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 import importlib.metadata
 from io import StringIO
 import json
+from os import environ, terminal_size
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import sysconfig
 import tempfile
+from textwrap import dedent
 import unittest
 from unittest.mock import patch
 
-from loaf import badges, cli, transfer
+from loaf import assets, badges, cli, testing, transfer
 from tests import DATA, ROOT, TESTS_DIR
 
 
 # --- The installed command must belong to the interpreter running these tests ---
-COMMAND = Path(sysconfig.get_path('scripts')) / ('loaf.exe' if sys.platform == 'win32' else 'loaf')
+COMMAND = (assets.SYSTEM_LAUNCHER if assets.debian_package() else
+           Path(sysconfig.get_path('scripts')) / ('loaf.exe' if sys.platform == 'win32' else 'loaf'))
 
 
 class PackageTests(unittest.TestCase):
@@ -30,6 +33,11 @@ class PackageTests(unittest.TestCase):
         return subprocess.run(
             [str(COMMAND), *arguments], cwd=folder, capture_output=True, timeout=60,
         )
+
+    def invoke_project(self, folder, *arguments):
+        if assets.debian_package():
+            arguments = ("--project-dir", ".", *arguments)
+        return self.invoke(folder, *arguments)
 
     def project(self, folder):
         root = Path(folder)
@@ -64,12 +72,21 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(entry.name, 'loaf')
         self.assertIs(entry.load(), cli.main)
         self.assertFalse(distribution.requires)
-        self.assertTrue(json.loads(distribution.read_text('direct_url.json'))['dir_info']['editable'])
-        self.assertTrue(Path(cli.__file__).resolve().is_relative_to(ROOT/'python-package'/'src'))
+        if assets.debian_package():
+            self.assertEqual(distribution.read_text("INSTALLER").strip(), "debian")
+        else:
+            self.assertTrue(json.loads(distribution.read_text('direct_url.json'))['dir_info']['editable'])
+            self.assertTrue(Path(cli.__file__).resolve().is_relative_to(ROOT/'python-package'/'src'))
 
     def test_installed_package_contains_repository_license_files(self):
         distribution = importlib.metadata.distribution("local-ai-ferry")
         self.assertEqual(distribution.metadata["License-Expression"], "BSD-3-Clause")
+        if assets.debian_package():
+            directory = Path("/usr/share/doc/loaf")
+            self.assertIn("License: BSD-3-Clause", (directory / "copyright").read_text(encoding="utf-8"))
+            if (notices := directory / "THIRD_PARTY_NOTICES.txt").is_file():
+                self.assertEqual(notices.read_bytes(), (ROOT / "THIRD_PARTY_NOTICES.txt").read_bytes())
+            return
         for name in ("LICENSE.txt", "THIRD_PARTY_NOTICES.txt"):
             with self.subTest(file=name):
                 license_file, = [path for path in distribution.files if path.parts[-2:] == ("licenses", name)]
@@ -84,21 +101,25 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(console.stdout, module.stdout)
         self.assertIn(b'usage: loaf', console.stdout)
 
-    # --- Paths come from cwd or an explicit override, never the installation ---
-    def test_every_workflow_defaults_to_current_directory(self):
+    # --- Project paths come from cwd for the checkout launcher or from explicit options ---
+    def test_every_workflow_can_use_the_current_directory(self):
         with tempfile.TemporaryDirectory(prefix='loaf project with spaces ') as folder, ThreadPoolExecutor(4) as workers:
             root = self.project(folder)
             # Backup previews need the standalone executable that the folder carries, like a real backup.
-            result = self.invoke(folder, 'backup', '--dry-run')
-            self.assertEqual(result.returncode, 1, result.stdout)
-            self.assertIn(f'build the source checkout\'s executable at {root.resolve() / "dist/loaf"}'.encode(),
-                          result.stderr)
+            result = self.invoke_project(folder, 'backup', '--dry-run')
+            if assets.debian_package():
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(str(assets.STANDALONE_EXECUTABLE).encode(), result.stdout)
+            else:
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f'build the source checkout\'s executable at {root.resolve() / "dist/loaf"}'.encode(),
+                              result.stderr)
             (root / 'dist').mkdir()
             (root / 'dist/loaf').write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
             # Restore previews need a backup; without one they fail like a real restore.
             previews = {
                 mode: workers.submit(
-                    self.invoke, folder, mode, *(('offline',) if mode in ('run', 'restart') else ()), '--dry-run',
+                    self.invoke_project, folder, mode, *(('offline',) if mode in ('run', 'restart') else ()), '--dry-run',
                 )
                 for mode in (*cli.COMPOSE_COMMANDS, "backup")
             }
@@ -110,7 +131,7 @@ class PackageTests(unittest.TestCase):
                     self.assertIn(str(root.resolve()), output)
                     if mode == 'download':
                         self.assertIn('hf.co/test/cwd-selected:Q4_K_M', output)
-            result = self.invoke(folder, 'restore', '--dry-run')
+            result = self.invoke_project(folder, 'restore', '--dry-run')
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn(f'No backup found in {root.resolve() / "backup"}'.encode(), result.stderr)
             self.assertFalse((root/'.run.lock').exists())
@@ -118,7 +139,7 @@ class PackageTests(unittest.TestCase):
     def test_verbose_dry_run_prints_copyable_compose_commands(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
-            result = self.invoke(folder, '-v', 'run', 'offline', '--dry-run')
+            result = self.invoke_project(folder, '-v', 'run', 'offline', '--dry-run')
             self.assertEqual(result.returncode, 0, result.stderr)
             commands = result.stdout.splitlines()
             self.assertEqual(len(commands), 3)
@@ -134,17 +155,33 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b'hf.co/test/cwd-selected:Q4_K_M', result.stdout)
 
+    def test_part_selection_accepts_signed_names_with_interspersed_options(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = self.project(folder)
+            (root / "dist").mkdir()
+            (root / "dist/loaf").write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
+            result = self.invoke_project(folder, "backup", "+project", "--dry-run", "-installers")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b"Contents    config\n", result.stdout)
+            result = self.invoke_project(folder, "download", "-mcpo", "--dry-run", "+models")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b"hf.co/test/cwd-selected:Q4_K_M", result.stdout)
+            result = self.invoke_project(folder, "setup", "-config", "+docs", "--dry-run")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn(b"Create ", result.stdout)
+            self.assertIn(b"Write the guides", result.stdout)
+
     def test_explicit_model_ini_replaces_the_project_default(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
             (root / 'config/models.ini').write_text('[models.default]\nmodel = hf.co/test/default\n', encoding='utf-8')
             (root / 'other models.ini').write_text('[models.chat]\nmodel = hf.co/test/alternate\n', encoding='utf-8')
-            default = self.invoke(folder, 'download', '--dry-run')
+            default = self.invoke_project(folder, 'download', '--dry-run')
             self.assertEqual(default.returncode, 0, default.stderr)
             self.assertIn(b'hf.co/test/default', default.stdout)
             self.assertNotIn(b'hf.co/test/cwd-selected', default.stdout)
 
-            alternate = self.invoke(folder, 'download', '--models-file', 'other models.ini', '--dry-run')
+            alternate = self.invoke_project(folder, 'download', '--models-file', 'other models.ini', '--dry-run')
             self.assertEqual(alternate.returncode, 0, alternate.stderr)
             self.assertIn(b'hf.co/test/alternate', alternate.stdout)
             self.assertNotIn(b'hf.co/test/default', alternate.stdout)
@@ -158,7 +195,7 @@ class PackageTests(unittest.TestCase):
                 (('--models-file', 'missing.ini'), b'Cannot read model list'),
             ):
                 with self.subTest(options=options):
-                    result = self.invoke(folder, 'download', '--dry-run', *options)
+                    result = self.invoke_project(folder, 'download', '--dry-run', *options)
                     self.assertEqual(result.returncode, 2, result.stderr)
                     self.assertIn(message, result.stderr)
                     self.assertEqual(result.stdout, b'')
@@ -178,7 +215,7 @@ class PackageTests(unittest.TestCase):
 
     def test_missing_compose_fails_before_docker(self):
         with tempfile.TemporaryDirectory() as folder:
-            result = self.invoke(folder, 'run', 'offline', '--dry-run')
+            result = self.invoke(folder, '--project-dir', '.', 'run', 'offline', '--dry-run')
         self.assertEqual(result.returncode, 2)
         self.assertIn(b'has no settings in', result.stderr)
         self.assertIn(b'Run loaf setup there', result.stderr)
@@ -191,7 +228,7 @@ class PackageTests(unittest.TestCase):
             (Path(folder) / 'python-package/pyproject.toml').touch()
             (Path(folder) / 'python-package/src/loaf/data/compose.yml').write_text('services: {}\n', encoding='utf-8')
             (Path(folder) / 'compose.yml').write_text('services: {}\n', encoding='utf-8')
-            result = self.invoke(folder, '-v', 'download', '--dry-run')
+            result = self.invoke(folder, '--project-dir', '.', '-v', 'download', '--dry-run')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f"--file {DATA / 'compose.yml'}".encode(), result.stdout)
             self.assertIn(cli.read_models(DATA / 'config/models.ini')[0].source.encode(), result.stdout)
@@ -209,14 +246,125 @@ class PackageTests(unittest.TestCase):
     def test_test_command_prints_summary_and_skip_count(self):
         with tempfile.TemporaryDirectory() as folder:
             self.fixture_suite(folder)
-            result = self.invoke(folder, 'test')
+            result = self.invoke_project(folder, 'test')
+            path = Path(folder).resolve() / "dist/tests/test.log"
+            log = path.read_text(encoding="utf-8")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b'Ran 2 tests', result.stderr)
         self.assertIn(b'OK (skipped=1)', result.stderr)
-        self.assertIn(b'Other checkout tests\n  OK (1 passed, 1 skipped)', result.stderr)
+        self.assertIn(b'Other checkout tests\n', result.stderr)
+        self.assertIn(b'  OK (1 passed, 1 skipped)', result.stderr)
+        self.assertIn(b'ETA is n/a', result.stderr)
+        self.assertIn(b'[##########] 2/2 | 1 ok  1 skipped  0 failed', result.stderr)
+        self.assertIn(b'Total [##########] 2/2 ETA n/a', result.stderr)
         self.assertNotIn(b'test_example', result.stderr)
         self.assertEqual(result.stdout, b'')
         self.assertNotIn(b'fixture stderr', result.stderr)
+        self.assertIn(f"Detailed test log at {path}".encode(), result.stderr)
+        self.assertIn("FixtureTests.test_example ... PASS", log)
+        self.assertIn("FixtureTests.test_skipped ... SKIP (fixture skip)", log)
+        self.assertIn("Stdout:\nfixture stdout", log)
+        self.assertIn("Stderr:\nfixture stderr", log)
+        self.assertIn("Ran 2 tests", log)
+        self.assertNotIn("Total [", log)
+
+    def test_test_log_path_can_be_configured(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve() / "project"
+            root.mkdir()
+            self.fixture_suite(root)
+            settings = self.project(root) / "config/config.ini"
+            for path in (Path("reports/last run.log"), root.parent / "outside/test-report.txt"):
+                with self.subTest(path=path):
+                    settings.write_text(f"[tests]\nlog_file = {path}\n", encoding="utf-8")
+                    result = self.invoke_project(root, "test")
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(f"Detailed test log at {root / path}".encode(), result.stderr)
+                    self.assertIn("FixtureTests.test_example ... PASS", (root / path).read_text(encoding="utf-8"))
+                    self.assertFalse((root / "dist/tests/test.log").exists())
+
+    def test_non_verbose_testing_reuses_timings_keeps_skips_and_prunes_removed_cases(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tests = self.fixture_suite(folder)
+            result = self.invoke_project(folder, "test")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            timing = Path(folder) / "dist/tests/runtime_measurements.json"
+            case = "tests.test_fixture.FixtureTests.test_"
+            first_times = json.loads(timing.read_text())
+            self.assertGreaterEqual(first_times[case + "example"], 0)
+            self.assertIsNone(first_times[case + "skipped"])
+            timing.write_text(json.dumps({case + "example": 8, case + "skipped": 3, case + "removed": 4}))
+            log = timing.with_name("test.log")
+            log.write_text("Previous test log\n", encoding="utf-8")
+            result = self.invoke_project(folder, "test")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b"Total [----------] 0/2 ETA 8s", result.stderr)
+            self.assertNotIn("Previous test log", log.read_text(encoding="utf-8"))
+            stored = json.loads(timing.read_text())
+            self.assertAlmostEqual(stored[case + "example"], 6, places=1)
+            self.assertEqual(stored[case + "skipped"], 3)
+            self.assertNotIn(case + "removed", stored)
+            with (tests / "test_fixture.py").open("a", encoding="utf-8") as fixture:
+                fixture.write("    def test_new(self): pass\n")
+            result = self.invoke_project(folder, "test")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(b"ETA n/a | Total [----------] 0/3 ETA n/a", result.stderr)
+            self.assertIn(case + "new", json.loads(timing.read_text()))
+
+    def test_enabling_an_unmeasured_test_hides_its_group_and_total_estimates(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tests = self.fixture_suite(folder)
+            (tests / "test_catalog.py").write_text(dedent('''\
+                import os
+                import unittest
+
+                @unittest.skipUnless(os.environ.get("RUN_CATALOG_TESTS") == "1", "Fixture disabled")
+                class CatalogTests(unittest.TestCase):
+                    def test_manifest(self): pass
+                '''), encoding="utf-8")
+            timing = Path(folder) / "dist/tests/runtime_measurements.json"
+            timing.parent.mkdir(parents=True)
+            measured = "tests.test_fixture.FixtureTests.test_example"
+            optional = "tests.test_catalog.CatalogTests.test_manifest"
+            timing.write_text(json.dumps({measured: 8, optional: None}), encoding="utf-8")
+
+            with patch.dict(environ, RUN_CATALOG_TESTS="0"):
+                disabled = self.invoke_project(folder, "test")
+            self.assertEqual(disabled.returncode, 0, disabled.stderr)
+            self.assertIn(b"ETA 8s | Total [----------] 0/3 ETA 8s", disabled.stderr)
+            self.assertIsNone(json.loads(timing.read_text(encoding="utf-8"))[optional])
+
+            with patch.dict(environ, RUN_CATALOG_TESTS="1"):
+                enabled = self.invoke_project(folder, "test")
+                repeated = self.invoke_project(folder, "test")
+            self.assertEqual(enabled.returncode, 0, enabled.stderr)
+            self.assertRegex(enabled.stderr, rb"ETA \d+s \| Total \[----------\] 0/3 ETA n/a")
+            self.assertIn(b"Model catalog\n  [----------] 0/1 | 0 ok  0 skipped  0 failed  ETA n/a", enabled.stderr)
+            self.assertIn(b"Total [##########] 3/3 ETA n/a", enabled.stderr)
+            self.assertEqual(repeated.returncode, 0, repeated.stderr)
+            self.assertNotIn(b"ETA n/a", repeated.stderr)
+
+    def test_overall_progress_wraps_and_clears_before_diagnostics(self):
+        case = unittest.TestCase()
+        later = unittest.FunctionTestCase(lambda: None)
+        output = StringIO()
+        with redirect_stderr(output), patch.object(testing, "get_terminal_size") as size:
+            size.return_value = terminal_size((120, 24))
+            progress = testing.TestProgress([("first", [case]), ("next", [later])], {})
+            progress.terminal = True
+            progress.start_group("first")
+            self.assertIn("ETA n/a | Total [----------] 0/2 ETA n/a", output.getvalue())
+
+            size.return_value = terminal_size((70, 24))
+            progress.render(force=True)
+            self.assertIn("ETA n/a\n  Total [----------] 0/2 ETA n/a", output.getvalue())
+            with progress.diagnostic_output():
+                output.write("failure details\n")
+            self.assertTrue(output.getvalue().endswith("\r\x1b[2K\x1b[1A\r\x1b[2Kfailure details\n"))
+
+            progress.finish_test(case.id(), "FAIL")
+            progress.finish_group()
+            self.assertIn("1 failed  ETA n/a\n  Total [#####-----] 1/2 ETA n/a\n", output.getvalue())
 
     def test_verbose_and_repeated_v_show_test_names(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -225,26 +373,89 @@ class PackageTests(unittest.TestCase):
             # extra v's intentionally add no new verbosity machinery.
             for flag in ('-v','-vv','-vvv'):
                 with self.subTest(flag=flag):
-                    result = self.invoke(folder, 'test', flag)
+                    result = self.invoke_project(folder, 'test', flag)
                     self.assertEqual(result.returncode, 0, result.stderr)
                     self.assertEqual(result.stderr.count(b'tests.test_fixture.FixtureTests.test_example'), 1)
                     self.assertIn(b'test_example ... PASS', result.stderr)
                     self.assertIn(b'test_skipped ... SKIP (fixture skip)', result.stderr)
                     self.assertEqual(result.stdout, b'')
                     self.assertNotIn(b'fixture stderr', result.stderr)
+            self.assertFalse((Path(folder) / "dist/tests/test.log").exists())
 
     def test_test_command_preserves_failure_status_and_traceback(self):
         with tempfile.TemporaryDirectory() as folder:
             self.fixture_suite(folder, fails=True)
             for options in ((), ("-v",)):
                 with self.subTest(options=options):
-                    result = self.invoke(folder, 'test', *options)
+                    result = self.invoke_project(folder, 'test', *options)
                     self.assertEqual(result.returncode, 1)
                     self.assertIn(b'FAILED (failures=1, skipped=1)', result.stderr)
                     self.assertEqual(result.stderr.count(b'tests.test_fixture.FixtureTests.test_example'), 1)
                     self.assertIn(b'AssertionError', result.stderr)
                     self.assertEqual(result.stderr.count(b'fixture stdout'), 1)
                     self.assertEqual(result.stderr.count(b'fixture stderr'), 1)
+                    if not options:
+                        log = (Path(folder) / "dist/tests/test.log").read_text(encoding="utf-8")
+                        self.assertIn("test_example ... FAIL\n", log)
+                        self.assertIn("Traceback (most recent call last):", log)
+                        self.assertEqual(log.count("fixture stdout"), 1)
+                        self.assertEqual(log.count("fixture stderr"), 1)
+                        self.assertIn("FAILED (failures=1, skipped=1)", log)
+                        diagnostics = result.stderr.split(b'test_example ... FAIL\n', 1)[1]
+                        trace, _, progress = diagnostics.partition(b'\n  [##########]')
+                        self.assertIn(b'Stderr:\n    fixture stderr', trace)
+                        self.assertTrue(progress)
+                        self.assertNotRegex(trace, rb'\[[#-]{10}\]')
+
+    def test_test_preconditions_gate_only_enabled_workflows(self):
+        for enabled, broken in ((False, True), (True, True), (True, False)):
+            with self.subTest(enabled=enabled, broken=broken), tempfile.TemporaryDirectory() as folder:
+                tests = self.fixture_suite(folder)
+                (tests / "test_opt_in.py").write_text(dedent('''\
+                    import os
+                    import unittest
+                    from loaf.testing import Precondition
+
+                    def check_engine():
+                        if os.environ['BROKEN_TEST_ENGINE'] == '1':
+                            raise AssertionError('Start the fixture engine.')
+
+                    engine = Precondition('Fixture engine', check_engine)
+                    image = Precondition('Fixture image', lambda: None, (engine,))
+                    compose = Precondition('Fixture Compose', lambda: None)
+
+                    @unittest.skipUnless(os.environ['RUN_DOCKER_TESTS'] == '1', 'Disabled')
+                    class OptIn(unittest.TestCase):
+                        preconditions = (image, compose)
+
+                        def test_first(self): pass
+                        def test_second(self): pass
+                    '''), encoding="utf-8")
+                with patch.dict(environ, RUN_DOCKER_TESTS=str(int(enabled)), BROKEN_TEST_ENGINE=str(int(broken))):
+                    result = self.invoke_project(folder, "test", "-v", "--badges")
+                output = result.stderr.decode()
+                record = Path(folder) / "docs/records/testing.md"
+                if enabled and broken:
+                    self.assertEqual(result.returncode, 1, output)
+                    self.assertIn("Fixture engine ... FAIL", output)
+                    self.assertIn("Start the fixture engine.", output)
+                    self.assertIn("Fixture image ... SKIP (Requires Fixture engine.)", output)
+                    self.assertIn("Fixture Compose ... PASS", output)
+                    self.assertNotIn("Other checkout tests", output)
+                    self.assertFalse(record.exists())
+                else:
+                    self.assertEqual(result.returncode, 0, output)
+                    self.assertIn("FixtureTests.test_example ... PASS", output)
+                    self.assertIn(f"| CLI baseline | {3 if enabled else 1}/{3 if enabled else 1} |",
+                                  record.read_text(encoding="utf-8"))
+                if enabled:
+                    self.assertEqual(output.count("Fixture engine ..."), 1)
+                    self.assertIn("\nTest Precondition\n", output)
+                else:
+                    self.assertNotIn("Test Precondition", output)
+                if enabled and not broken:
+                    self.assertLess(output.index("Test Precondition"), output.index("Other checkout tests"))
+                    self.assertIn("OptIn.test_first ... PASS", output)
 
     def test_badges_refresh_only_groups_with_executed_tests(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -328,6 +539,7 @@ class PackageTests(unittest.TestCase):
                 "    def test_failure(self):\n"
                 "        with self.subTest(value=1): self.assertTrue(True)\n"
                 "        with self.subTest(value=2): self.fail('failed subtest')\n"
+                "        print('output after a failure')\n"
                 "    def test_partial_skip(self):\n"
                 "        with self.subTest(value=1): self.assertTrue(True)\n"
                 "        with self.subTest(value=2): self.skipTest('skipped subtest')\n"
@@ -335,10 +547,13 @@ class PackageTests(unittest.TestCase):
                 "        with self.subTest(value=1): self.skipTest('no tests ran')\n",
                 encoding="utf-8",
             )
-            result = self.invoke(folder, "test", "--badges")
+            result = self.invoke_project(folder, "test", "--badges")
             self.assertEqual(result.returncode, 1)
             self.assertIn(b"failed subtest", result.stderr)
             self.assertEqual(result.stderr.count(b"tests.test_fixture.FixtureTests.test_failure"), 1)
+            log = (Path(folder) / "dist/tests/test.log").read_text(encoding="utf-8")
+            self.assertIn("Traceback (most recent call last):", log)
+            self.assertIn("Stdout:\noutput after a failure", log)
             badge = Path(folder) / "docs/badges/cli.svg"
             svg = badge.read_text(encoding="utf-8")
             self.assertIn("1/2 passed", svg)
@@ -378,14 +593,14 @@ class PackageTests(unittest.TestCase):
                 "    def test_skipped(self): pass\n",
                 encoding="utf-8",
             )
-            result = self.invoke(folder, "test", "--badges")
+            result = self.invoke_project(folder, "test", "--badges")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b"No executed tests", result.stdout)
             self.assertFalse((Path(folder) / "docs").exists())
 
     def test_missing_test_directory_is_reported(self):
         with tempfile.TemporaryDirectory() as folder:
-            result = self.invoke(folder, 'test')
+            result = self.invoke(folder, 'test', '--project-dir', '.')
         self.assertEqual(result.returncode, 2)
         self.assertIn(b'No tests directory', result.stderr)
 
@@ -394,7 +609,7 @@ class PackageTests(unittest.TestCase):
             suite = Path(folder) / "python-package/tests"
             suite.mkdir(parents=True)
             (suite / "__init__.py").touch()
-            result = self.invoke(folder, "test")
+            result = self.invoke_project(folder, "test")
         self.assertEqual(result.returncode, 5, result.stderr)
         self.assertIn(b"No tests discovered", result.stderr)
 

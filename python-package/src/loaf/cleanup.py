@@ -15,10 +15,12 @@ from . import assets, config, locks, setup, transfer
 STAGING_PREFIXES = (".loaf-backup-", ".loaf-restore-", ".loaf-toolkit-", ".loaf-badges-", ".loaf-bootstrap-",
                     ".loaf-terminal-key-", ".loaf-wheels-", ".loaf-docker-", ".loaf-binary-", ".loaf-link-", ".loaf-docs-",
                     ".loaf-repository-", ".loaf-download-")
-FULL_PATHS = (".venv", "dist", setup.INSTALL_CACHE, setup.LEGACY_INSTALL_CACHE, "python-package/build", "python-package/dist")
+FULL_PATHS = (".venv", "dist", setup.INSTALL_CACHE, setup.LEGACY_INSTALL_CACHE,
+              "python-package/build", "python-package/dist")
 # Full paths that an offline host cannot download again; clean asks before removing them.
 OFFLINE_ONLY_PATHS = (setup.INSTALL_CACHE, setup.LEGACY_INSTALL_CACHE)
-PROTECTED_NAMES = {".git", "backup", transfer.CHECKSUMS, ".env", config.TERMINAL_SECRET.name}
+PROTECTED_NAMES = {".git", "backup", transfer.CHECKSUMS, ".env", config.TERMINAL_SECRET.name,
+                   "terminal-server.key.old"}
 # Staged archive members inside backup and restore directories.
 STAGED_MEMBERS = {Path(name).name for name in transfer.MEMBER_NAMES}
 ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar")
@@ -48,20 +50,24 @@ def retired_launcher(project: Path) -> Path | None:
     return launcher if launcher.is_symlink() and launcher.readlink() == Path(".venv/bin/loaf") else None
 
 
-def project_targets(project: Path, runtime: Path, full: bool) -> set[Path]:
+def project_targets(project: Path, runtime: Path, full: bool, *, system: bool = False) -> set[Path]:
     link = managed_link(project, runtime)
     package = project / setup.PYTHON_PACKAGE_DIR
     source = local_directory(package) and (package / "src/loaf/__init__.py").is_file()
     # Standalone setup leaves settings; a project from before 0.5.0 may only have the docker-project link.
     settings = (project / "config" / config.CONFIG_NAME).is_file()
-    if not (source or link or settings or transfer.is_bundle(project)):
+    if not (system or source or link or settings or transfer.is_bundle(project)):
         return set()
 
     targets = {project / ".test-artifacts", project / "__pycache__"}
+    checkout_cache = setup.data_path(project, setup.INSTALL_CACHE)
+    release = project / setup.RELEASE_DIR if checkout_cache != project / setup.INSTALL_CACHE else project / "dist"
     for directory in (
-        project, project / "backup", project / "config", project / "dist",
+        project, project / "backup", project / "config", project / "dist", release,
         project / setup.INSTALL_CACHE, project / setup.PYTHON_WHEEL_DIR, project / setup.DOCKER_DEB_DIR,
-        project / setup.PYTHON_RUNTIME_DIR,
+        project / setup.PYTHON_RUNTIME_DIR, checkout_cache,
+        setup.data_path(project, setup.PYTHON_WHEEL_DIR), setup.data_path(project, setup.DOCKER_DEB_DIR),
+        setup.data_path(project, setup.PYTHON_RUNTIME_DIR),
     ):
         if local_directory(directory):
             targets.update(path for path in directory.iterdir() if path.name.startswith(STAGING_PREFIXES))
@@ -85,6 +91,7 @@ def project_targets(project: Path, runtime: Path, full: bool) -> set[Path]:
                 targets.add(path)
     if full:
         targets.update(project / name for name in FULL_PATHS)
+        targets.update((release, checkout_cache))
         dist, cache = project / "dist", project / setup.INSTALL_CACHE
         if local_directory(dist) and (cache.exists() or cache.is_symlink()):
             targets.discard(dist)
@@ -124,11 +131,13 @@ def checkout_files(project: Path, retired_links: tuple[Path, ...] = ()) -> set[P
     return {project / os.fsdecode(entry) for entry in entries.split(b"\0") if entry}
 
 
-def protected_files(project: Path, runtime: Path) -> set[Path]:
+def protected_files(project: Path, runtime: Path, system_config: Path | None = None) -> set[Path]:
     retired = tuple(link for link in (managed_link(project, runtime), retired_launcher(project)) if link is not None)
     paths = checkout_files(project, retired)
     # An unreadable configuration can hide a key inside a cleanup target.
-    settings = config.load(*config.layers(assets.config_dir(), project / "config"))
+    defaults = assets.config_dir()
+    layers = (defaults, system_config) if system_config is not None else config.layers(defaults, project / "config")
+    settings = config.load(*layers, system=system_config is not None)
     paths.add(config.terminal_secret_path(project, settings.terminal_server_secret_file))
     return paths
 
@@ -195,7 +204,8 @@ def contains_saved_data(path: Path, runtime: Path, downloads: Path | None = None
     return False
 
 
-def clean(project: Path, *, full: bool, dry_run: bool, confirm: Callable[[Path], bool] = lambda path: False) -> None:
+def clean(project: Path, *, full: bool, dry_run: bool, confirm: Callable[[Path], bool] = lambda path: False,
+          system_config: Path | None = None) -> None:
     """Remove regenerable state. confirm decides about paths an offline host cannot download again."""
     home = locks.data_home().resolve()
     runtime = home / "loaf"
@@ -212,24 +222,24 @@ def clean(project: Path, *, full: bool, dry_run: bool, confirm: Callable[[Path],
     with ExitStack() as stack:
         if not dry_run and home_exists:
             stack.enter_context(locks.runtime_cleanup_lock(home))
-        targets = project_targets(project, runtime, full)
+        targets = project_targets(project, runtime, full, system=system_config is not None)
         if targets and not dry_run:
             stack.enter_context(locks.project_lock(project / locks.PROJECT_LOCK))
-            targets = project_targets(project, runtime, full)
+            targets = project_targets(project, runtime, full, system=system_config is not None)
         if home_exists and runtime.exists():
             targets.add(runtime)
-        protected = protected_files(project, runtime) if targets else set()
+        protected = protected_files(project, runtime, system_config) if targets else set()
         planned = []
+        caches = {project / name for name in OFFLINE_ONLY_PATHS} | {setup.data_path(project, setup.INSTALL_CACHE)}
+        runtime_downloads = setup.PYTHON_RUNTIME_DIR.relative_to(setup.INSTALL_CACHE)
         for path in sorted(targets, key=lambda path: (path == runtime, len(path.parts), path)):
             if not (path.exists() or path.is_symlink()) or any(path.is_relative_to(item) for item in planned):
                 continue
-            downloads = project / setup.PYTHON_RUNTIME_DIR
-            if path == project / setup.LEGACY_INSTALL_CACHE:
-                downloads = path / setup.PYTHON_RUNTIME_DIR.relative_to(setup.INSTALL_CACHE)
+            downloads = path / runtime_downloads if path in caches else setup.data_path(project, setup.PYTHON_RUNTIME_DIR)
             if any(item.is_relative_to(path) for item in protected) or contains_saved_data(path, runtime, downloads):
                 print(f"Keep {path} (protected Git work, backup, credentials or mount).")
                 continue
-            if path in {project / name for name in OFFLINE_ONLY_PATHS}:
+            if path in caches:
                 if dry_run:
                     print(f"Would ask before removing {path}, whose installers an offline host cannot download again")
                     continue

@@ -7,7 +7,7 @@ Wants=network-online.target
 
 [Service]
 Type=exec
-WorkingDirectory=/var/lib/loaf
+WorkingDirectory=@SYSTEM_DATA_DIR@
 ExecStart=/usr/bin/loaf --system run offline --attach
 ExecStop=/usr/bin/loaf --system stop
 StandardOutput=null

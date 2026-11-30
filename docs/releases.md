@@ -53,6 +53,36 @@ the first push.
 [GitHub commit email guidance](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address) ·
 [GitHub CLI reference](https://cli.github.com/manual/gh_release_edit)
 
+## Release signatures
+
+The build signs a manifest of the standalone runtime and a manifest of the
+Debian program files with Ed25519. It uses OpenSSL and generates a temporary
+signing key. Set `LOAF_SIGNING_KEY_FILE` to an absolute path to use an existing
+Ed25519 private key. The built files contain the manifest, signature and public
+key. The launchers verify these files offline with OpenSSL 3 on each run.
+Verification uses the release's program files and leaves deployment settings
+editable. [Code signature failures](configuration.md#code-signature-failures) ·
+[OpenSSL signature verification](https://docs.openssl.org/3.3/man1/openssl-pkeyutl/)
+
+The signed-tag smoke test generates a temporary GPG key without a passphrase
+in an isolated keyring. Package smoke builds use their own temporary build
+signing key, including when `LOAF_SIGNING_KEY_FILE` is set for a release.
+
+The GitHub release workflow also attests the complete standalone executable
+and Debian package. Verify the downloaded file against the repository before
+running the executable or installing the package. Replace `OWNER/REPO`
+with the GitHub repository from which you obtained it.
+
+```bash
+gh attestation verify ./loaf --repo OWNER/REPO
+```
+
+GitHub releases include `loaf-provenance.jsonl` for offline verification.
+Prepare the trusted roots on a connected host first. The runtime check uses
+the public key inside the release, so the GitHub attestation supplies the
+independently verifiable origin of the complete download.
+[GitHub offline verification](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline)
+
 ## Executable size
 
 The executable holds a compressed runtime: CPython, pip, the setuptools
@@ -169,7 +199,7 @@ large enough for the executable.
 build. From a fresh checkout, run
 `PYTHONPATH=python-package/src python3 -m loaf package`.
 
-The installer cache at `dist/install-cache/` is local build input. The
+The installer cache at `data/install-cache/` is local build input. The
 release workflow publishes the named release artifacts and excludes cache
 directories from the source archive.
 
@@ -177,13 +207,13 @@ directories from the source archive.
 loaf package
 ```
 
-`binary` builds or updates `dist/loaf` and `dist/LICENSE.txt` on a Linux
+`binary` builds or updates `data/dist/loaf` and `data/dist/LICENSE.txt` on a Linux
 amd64 machine. It fetches the pinned standalone Python runtime and its license
-sources, checks their SHA-256 hashes and keeps them in `dist/install-cache/python/`,
+sources, checks their SHA-256 hashes and keeps them in `data/install-cache/python/`,
 so later builds work offline. The `installers` backup type carries them.
 Source checkout backups run this build automatically.
 
-`debian` builds `dist/loaf_<version>_all.deb` with
+`debian` builds `data/dist/loaf_<version>_all.deb` with
 `scripts/build-release.sh --debian-only`: the standalone executable, a wheel
 that carries it, and the package from that wheel with
 [`scripts/build-deb.sh`](../scripts/build-deb.sh). It needs `dpkg-deb` and a
@@ -192,9 +222,28 @@ The Debian build reads its templates and maintainer scripts from the source
 tree. [Debian package sources](../python-package/src/loaf/data/packaging/debian/)
 
 Both targets use compatible build wheels, including setuptools, from
-`dist/install-cache/wheels/` when available. They fetch the build requirements
+`data/install-cache/wheels/` when available. They fetch the build requirements
 when the cache cannot satisfy them. The terminal shows each build step
 and prints pip's output if a step fails.
+
+### Local build versions
+
+Each local package build adds a suffix such as `+build.1` to the version
+in `pyproject.toml`. All artifacts from the same run share the number.
+It appears in `loaf version`, the Debian package version and filename, and
+the wheel metadata and filename. The counter lives in
+`data/package-version-counter` in that checkout. A build that fails after
+reserving a number can leave a gap. Tagged builds use the release version
+from the tag.
+
+```bash
+loaf package --reset-version-counter
+```
+
+The next local build uses `1`. Reset when you are ready to reuse the numbers.
+Installing a lower-numbered build over a higher-numbered one with the same
+base version counts as a downgrade to package managers. A local build
+also sorts after the tagged package with the same base version.
 
 ### Build with packaged defaults
 
@@ -209,12 +258,12 @@ loaf package
 The build embeds the selected INI, model list and MCPO definition as regular
 files. It uses the installation's own
 key path and omits the project-only `system_config` setting. Debian installs
-`/etc/loaf/config.ini` as a commented template and places editable copies
-of `models.ini` and `mcpo.json` beside it. Run the system deployment with
-`loaf` from the Debian installation and use `/etc/loaf` for overrides.
+`config.ini` as a commented template and places editable copies of
+`models.ini` and `mcpo.json` beside it. Choose the system paths and optional
+test repository with `[package]`. [Debian build settings](configuration.md#debian-package-build-settings)
 Debian creates its terminal-server key at install time if needed. The Python
 wheel and standalone executable use the same packaged defaults in new projects.
-For local Python use, install the wheel from `dist/` in a virtualenv.
+For local Python use, install the wheel from `data/dist/` in a virtualenv.
 [MCPO settings and protected values](mcpo.md#definition-fields)
 
 To keep a stable set of package defaults while experimenting in `config/`,
@@ -235,8 +284,8 @@ uses the committed files. Use a separate output directory to keep the
 release checksums with those assets.
 
 ```bash
-bash scripts/build-release.sh v0.1.0 dist/release --full-licenses
-(cd dist/release && sha256sum -c SHA256SUMS)
+bash scripts/build-release.sh v0.1.0 data/dist/release --full-licenses
+(cd data/dist/release && sha256sum -c SHA256SUMS)
 ```
 
 The release build also creates the Debian package from the release wheel,
@@ -247,7 +296,7 @@ package's `Maintainer` field. The release workflows install the package in
 the disconnected handoff destination.
 
 ```bash
-bash scripts/build-deb.sh dist/release/local_ai_ferry-0.1.0-py3-none-any.whl dist/release
+bash scripts/build-deb.sh data/dist/release/local_ai_ferry-0.1.0-py3-none-any.whl data/dist/release
 ```
 
 To use the optional wheel with an existing Python installation, verify the

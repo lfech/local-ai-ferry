@@ -26,7 +26,7 @@ def shared_directory(path: Path) -> bool:
 
 
 @contextmanager
-def lock_file(path: Path, message: str) -> Iterator[None]:
+def lock_file(path: Path, message: str) -> Iterator[int]:
     # Do not follow symlinks or open special files when taking a lock.
     if path.is_symlink():
         raise OSError(f"Lock file must be a regular file: {path}")
@@ -51,7 +51,7 @@ def lock_file(path: Path, message: str) -> Iterator[None]:
                 raise AlreadyRunningError(message) from exc
         else:
             exclusive_lock(descriptor, message)
-        yield
+        yield descriptor
     finally:
         os.close(descriptor)
     # Closing releases ownership. Keep the file so waiters share its inode.

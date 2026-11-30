@@ -198,7 +198,7 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertEqual(cli.main(["--project-dir", directory, "install", "tests"]), 0)
             packages.assert_called_once_with(project)
             full_setup.assert_not_called()
-            self.assertIn(str(project / setup.PYTHON_WHEEL_DIR), output.getvalue())
+            self.assertIn(str(setup.data_path(project, setup.PYTHON_WHEEL_DIR)), output.getvalue())
             self.assertFalse((project / cli.config.TERMINAL_SECRET).exists())
 
     def test_setup_tests_reports_unusable_environments(self):
@@ -229,7 +229,7 @@ class SetupTests(StockDefaultsTestCase):
             requirements = project / setup.TEST_REQUIREMENTS
             requirements.parent.mkdir(parents=True)
             requirements.write_text("aiohttp==1\n", encoding="utf-8")
-            wheels = project / setup.PYTHON_WHEEL_DIR
+            wheels = setup.data_path(project, setup.PYTHON_WHEEL_DIR)
             calls = []
 
             def pip(command, **kwargs):
@@ -280,6 +280,38 @@ class SetupTests(StockDefaultsTestCase):
         )
         self.assertEqual(set(pins), {"aiohttp", "yarl", "httpx", "open-terminal"})
         self.assertEqual(pins["open-terminal"], cli.config.OPEN_TERMINAL_IMAGE.rsplit(":", 1)[1].removesuffix("-slim"))
+
+    @unittest.skipIf(sys.version_info < (3, 11), "setup tests requires Python 3.11 or newer.")
+    def test_system_setup_tests_attempts_apt_and_installs_the_pinned_wheels(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            environment = setup.system_test_environment(project)
+            python = setup.venv_python(environment)
+            python.parent.mkdir(parents=True)
+            python.touch()
+            (environment / "pyvenv.cfg").touch()
+            apt_args = ("install", "--no-install-recommends", "python3-aiohttp", "python3-httpx", "python3-yarl")
+
+            for error in (None, subprocess.CalledProcessError(100, "apt-get"), FileNotFoundError("sudo")):
+                with (
+                    self.subTest(error=error),
+                    patch.object(setup, "trusted_system_test_environment", return_value=environment),
+                    patch.object(setup.assets, "SYSTEM_TEST_SOURCE", ROOT),
+                    patch.object(setup, "apt", side_effect=error) as apt,
+                    patch.object(setup, "wheels_are_current", return_value=True),
+                    redirect_stdout(StringIO()), redirect_stderr(StringIO()) as status,
+                ):
+                    def pip(command, **kwargs):
+                        apt.assert_called_once_with(*apt_args)
+                        self.assertEqual(command[0], str(python))
+                        self.assertIn("--no-index", command)
+                        self.assertEqual(command[-1], str(ROOT / setup.TEST_REQUIREMENTS))
+                        return subprocess.CompletedProcess(command, 0)
+
+                    with patch.object(setup, "run_python_step", side_effect=pip) as install:
+                        setup.install_test_packages(project, system=True)
+                    install.assert_called_once()
+                    self.assertEqual("after the APT install failed" in status.getvalue(), error is not None)
 
     def test_setup_opts_in_to_docker_dependencies(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -440,7 +472,7 @@ class SetupTests(StockDefaultsTestCase):
         for suite in ("trixie", "bookworm"):
             with self.subTest(suite=suite), tempfile.TemporaryDirectory(prefix="checkout with spaces ") as directory:
                 project = Path(directory)
-                cache = project / setup.DOCKER_DEB_DIR / f"{suite}-amd64"
+                cache = setup.data_path(project, setup.DOCKER_DEB_DIR) / f"{suite}-amd64"
                 cache.mkdir(parents=True)
                 (cache / "Packages").touch()
 
@@ -467,7 +499,7 @@ class SetupTests(StockDefaultsTestCase):
         key = b"-----BEGIN PGP PUBLIC KEY BLOCK-----\nfixture\n"
         for suite in ("trixie", "bookworm"):
             with self.subTest(suite=suite), tempfile.TemporaryDirectory() as directory:
-                cache = Path(directory) / setup.DOCKER_DEB_DIR / f"{suite}-amd64"
+                cache = setup.data_path(Path(directory), setup.DOCKER_DEB_DIR) / f"{suite}-amd64"
                 calls = []
 
                 def run(command, **kwargs):
@@ -573,7 +605,7 @@ class SetupTests(StockDefaultsTestCase):
     def test_setup_installs_cached_debs_with_package_sources_disabled(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
-            cache = project / setup.TOOLKIT_DIR
+            cache = setup.data_path(project, setup.TOOLKIT_DIR)
             cache.mkdir(parents=True)
             packages = [cache / f"{name}_1.20.1-1_amd64.deb" for name in setup.TOOLKIT_PACKAGES]
             for package in packages:
@@ -602,7 +634,7 @@ class SetupTests(StockDefaultsTestCase):
     def test_setup_downloads_missing_debs_and_reuses_them_on_retry(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
-            cache = project / setup.TOOLKIT_DIR
+            cache = setup.data_path(project, setup.TOOLKIT_DIR)
             version, arch = "1.20.1-1", "amd64"
             installed = dict.fromkeys(setup.TOOLKIT_PACKAGES, (version, arch))
             names = {name: f"{name}_{version}_{arch}.deb" for name in installed}
@@ -635,7 +667,7 @@ class SetupTests(StockDefaultsTestCase):
     def test_install_uses_the_wheel_cache_and_installs_dependencies(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
-            wheels = project / setup.PYTHON_WHEEL_DIR
+            wheels = setup.data_path(project, setup.PYTHON_WHEEL_DIR)
             python = setup.venv_python(project / ".venv")
             package = project / setup.PYTHON_PACKAGE_DIR
             package.mkdir()
@@ -674,7 +706,7 @@ class SetupTests(StockDefaultsTestCase):
             (previous / "installer").write_bytes(b"cached")
 
             setup.migrate_install_cache(project)
-            current = project / setup.INSTALL_CACHE
+            current = setup.data_path(project, setup.INSTALL_CACHE)
             self.assertEqual((current / "installer").read_bytes(), b"cached")
             self.assertFalse(previous.exists())
 
@@ -687,7 +719,7 @@ class SetupTests(StockDefaultsTestCase):
     def test_failed_pip_install_displays_the_captured_log(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
-            wheels = project / setup.PYTHON_WHEEL_DIR
+            wheels = setup.data_path(project, setup.PYTHON_WHEEL_DIR)
             wheels.mkdir(parents=True)
             package = project / setup.PYTHON_PACKAGE_DIR
             package.mkdir()
@@ -710,11 +742,11 @@ class SetupTests(StockDefaultsTestCase):
     def test_only_install_retries_wheel_resolution_with_downloads(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
-            wheel_dir = project / setup.PYTHON_WHEEL_DIR
-            wheel_dir.mkdir(parents=True)
             package = project / setup.PYTHON_PACKAGE_DIR
             package.mkdir()
             (package / "pyproject.toml").touch()
+            wheel_dir = setup.data_path(project, setup.PYTHON_WHEEL_DIR)
+            wheel_dir.mkdir(parents=True)
 
             def run_wheel(command, **kwargs):
                 stage = Path(command[command.index("--wheel-dir") + 1])
@@ -751,11 +783,11 @@ class SetupTests(StockDefaultsTestCase):
     def test_reuses_current_wheels_and_refreshes_after_changes_or_damage(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
-            wheels = project / setup.PYTHON_WHEEL_DIR
             package = project / setup.PYTHON_PACKAGE_DIR
             package.mkdir()
             metadata = package / "pyproject.toml"
             metadata.touch()
+            wheels = setup.data_path(project, setup.PYTHON_WHEEL_DIR)
             module = package / "launcher.py"
             module.write_text("before", encoding="utf-8")
             wheel = wheels / "launcher-1-py3-none-any.whl"
@@ -774,7 +806,7 @@ class SetupTests(StockDefaultsTestCase):
                 tests = package / "tests"
                 tests.mkdir()
                 (tests / "test_launcher.py").touch()
-                deb_cache = project / setup.TOOLKIT_DIR
+                deb_cache = setup.data_path(project, setup.TOOLKIT_DIR)
                 deb_cache.mkdir(parents=True)
                 (deb_cache / "nvidia-container-toolkit_example.deb").touch()
                 setup.prepare_python_wheels(project, Path(sys.executable))

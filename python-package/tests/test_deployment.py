@@ -132,7 +132,7 @@ class SystemModeTests(StockDefaultsTestCase):
         self.state.mkdir()
         for patcher in (
             patch.dict(os.environ, {"LOAF_SYSTEM_CONFIG_DIR": str(self.system_config)}),
-            patch.object(assets, "SYSTEM_PROJECT_DIR", self.state),
+            patch.object(assets, "system_directories", return_value=(self.system_config, self.state)),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -156,7 +156,7 @@ class SystemModeTests(StockDefaultsTestCase):
         self.assertEqual(compose.settings.port, 3111)
         self.assertEqual(execute.call_args.kwargs["lock_path"], self.state / ".run.lock")
 
-    def test_debian_prefers_a_configured_project_and_falls_back_to_the_system_deployment(self):
+    def test_debian_defaults_to_system_and_accepts_explicit_project_selection(self):
         (self.system_config / "config.ini").write_text("[webui]\nport = 3111\n", encoding="utf-8")
         project = self.root / "portable"
         (project / "config").mkdir(parents=True)
@@ -165,9 +165,12 @@ class SystemModeTests(StockDefaultsTestCase):
         with patch.object(assets, "debian_package", return_value=True):
             for cwd, arguments, expected_project, port in (
                 (self.root, ("status", "--dry-run"), self.state, 3111),
-                (project, ("status", "--dry-run"), project, 3222),
+                (project, ("status", "--dry-run"), self.state, 3111),
+                (project, ("download", "--dry-run"), self.state, 3111),
+                (project, ("run", "offline", "--dry-run"), self.state, 3111),
                 (project, ("--system", "run", "offline"), self.state, 3111),
                 (self.root, ("--project-dir", str(project), "run", "offline"), project, 3222),
+                (project, ("--config-dir", str(project / "config"), "download", "--dry-run"), project, 3222),
             ):
                 with self.subTest(arguments=arguments, cwd=cwd):
                     status, execute, _, _ = self.run_cli(*arguments, cwd=cwd)
@@ -177,9 +180,12 @@ class SystemModeTests(StockDefaultsTestCase):
             self.assertEqual(cli.project_command(self.state, None, None, system=True),
                              [str(assets.SYSTEM_LAUNCHER), "--system"])
 
-    def test_debian_test_uses_the_selected_checkouts_virtualenv(self):
+    def test_debian_test_commands_use_the_selected_checkouts_virtualenv(self):
         checkout = self.root / "source checkout"
         (checkout / cli.TESTS_DIR).mkdir(parents=True)
+        (checkout / setup.TEST_REQUIREMENTS).touch()
+        (checkout / "config").mkdir()
+        (checkout / "config/config.ini").touch()
         environment = checkout / ".venv"
         python = setup.venv_python(environment)
         python.parent.mkdir(parents=True)
@@ -192,20 +198,67 @@ class SystemModeTests(StockDefaultsTestCase):
         ):
             run.return_value.returncode = 5
             for cwd, arguments in (
-                (checkout, ("test",)),
+                (checkout, ("test", "--config-dir", str(checkout / "config"))),
                 (self.root, ("test", "--project-dir", str(checkout), "--config-dir", "settings",
                              "-v", "--badges", "--cpu")),
+                (self.root, ("--project-dir", str(checkout), "setup", "tests")),
             ):
                 with self.subTest(arguments=arguments):
                     status, _, _, _ = self.run_cli(*arguments, cwd=cwd)
                     self.assertEqual(status, 5)
                     run.assert_called_once_with([str(python), "-I", "-m", "loaf", *arguments], check=False)
                     run.reset_mock()
+            status, _, output, _ = self.run_cli("--project-dir", str(checkout), "setup", "tests", "--dry-run")
+            self.assertEqual(status, 0)
+            self.assertIn(f"install them into {environment}.", output)
+            run.assert_not_called()
+
+    def test_debian_test_uses_the_bundled_suite_inside_a_checkout(self):
+        (self.root / cli.TESTS_DIR).mkdir(parents=True)
+        (self.root / "python-package/pyproject.toml").touch()
+        (self.root / "config").mkdir()
+        (self.root / "config/config.ini").touch()
+        verification = self.root / "installed verification"
+        tests = verification / cli.TESTS_DIR
+        tests.mkdir(parents=True)
+        with (
+            patch.object(assets, "debian_package", return_value=True),
+            patch.object(assets, "SYSTEM_TEST_SOURCE", verification),
+            patch.object(cli.subprocess, "run") as run,
+        ):
+            run.return_value.returncode = 0
+            self.assertEqual(self.run_cli("test")[0], 0)
+            command = run.call_args.args[0]
+            self.assertIn(str(tests), command)
+            self.assertEqual(command[-3:], [str(self.state / "tests")] * 2 + [str(self.state / "tests/test.log")])
+            self.assertEqual(run.call_args.kwargs["cwd"], verification)
+
+            (self.system_config / "config.ini").write_text("[tests]\nlog_file = reports/run.log\n", encoding="utf-8")
+            self.assertEqual(self.run_cli("test")[0], 0)
+            self.assertEqual(run.call_args.args[0][-1], str(self.state / "reports/run.log"))
+
+    def test_debian_setup_tests_uses_the_installed_environment_inside_a_checkout(self):
+        (self.root / cli.TESTS_DIR).mkdir(parents=True)
+        (self.root / setup.TEST_REQUIREMENTS).touch()
+        (self.root / "config").mkdir()
+        (self.root / "config/config.ini").touch()
+        with (
+            patch.object(assets, "debian_package", return_value=True),
+            patch.object(setup, "install_test_packages") as install,
+        ):
+            status, _, output, _ = self.run_cli("setup", "tests", "--dry-run")
+            self.assertEqual(status, 0)
+            self.assertIn("with APT", output)
+            self.assertIn(f"install them into {setup.system_test_environment(self.state)}.", output)
+            install.assert_not_called()
+            self.assertEqual(self.run_cli("setup", "tests")[0], 0)
+            install.assert_called_once_with(self.state, system=True)
 
     def test_debian_test_reports_how_to_prepare_a_missing_virtualenv(self):
         (self.root / cli.TESTS_DIR).mkdir(parents=True)
+        (self.root / "python-package/pyproject.toml").touch()
         with patch.object(assets, "debian_package", return_value=True), patch.object(cli.subprocess, "run") as run:
-            status, _, _, errors = self.run_cli("test")
+            status, _, _, errors = self.run_cli("test", "--project-dir", str(self.root))
         self.assertEqual(status, 1)
         self.assertIn(str(self.root / ".venv"), errors)
         self.assertIn("python3 -m loaf setup venv", errors)
@@ -224,7 +277,6 @@ class SystemModeTests(StockDefaultsTestCase):
         for arguments, message in (
             (("--system", "--project-dir", ".", "status"), "Omit --project-dir and --config-dir"),
             (("--system", "setup", "--with-docker-deps"), "uses the Debian package's dependencies"),
-            (("--system", "setup", "tests"), "uses the Debian package's dependencies"),
         ):
             with self.subTest(arguments=arguments), self.assertRaises(SystemExit):
                 self.run_cli(*arguments)
@@ -232,6 +284,10 @@ class SystemModeTests(StockDefaultsTestCase):
         with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
             cli.main(["--system", "setup", "--force"])
         self.assertIn("for example: loaf setup terminal-server-key --force", errors.getvalue())
+        status, _, output, _ = self.run_cli("--system", "setup", "tests", "--dry-run")
+        self.assertEqual(status, 0)
+        self.assertIn("Try to install python3-aiohttp python3-httpx python3-yarl with APT.", output)
+        self.assertIn(str(setup.system_test_environment(self.state)), output)
         self.state.rmdir()
         status, _, _, errors = self.run_cli("--system", "status")
         self.assertEqual(status, 1)
@@ -268,7 +324,7 @@ class SystemModeTests(StockDefaultsTestCase):
 
 class GuideTests(unittest.TestCase):
     def test_version_reports_the_release_installation_and_default_deployment(self):
-        with redirect_stdout(io.StringIO()) as output:
+        with patch.object(assets, "debian_package", return_value=False), redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(["version"]), 0)
         report = output.getvalue()
         self.assertIn(f"loaf {assets.release_version()}\n", report)
@@ -277,8 +333,13 @@ class GuideTests(unittest.TestCase):
         with patch.object(assets, "debian_package", return_value=True), redirect_stdout(io.StringIO()) as output:
             cli.main(["version"])
         self.assertIn("Installation: Debian package", output.getvalue())
+        self.assertIn("Default deployment: system deployment", output.getvalue())
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             cli.main(["version", "--dry-run"])
+
+    def test_documentation_links_to_the_release_for_a_local_build(self):
+        with patch.object(assets, "release_version", return_value="0.8.1+build.17"):
+            self.assertTrue(docs.release_url().endswith("/blob/v0.8.1"))
 
     def test_docs_list_every_user_guide_and_refuse_unknown_names(self):
         with redirect_stdout(io.StringIO()) as output:

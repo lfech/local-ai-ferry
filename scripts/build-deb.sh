@@ -2,7 +2,7 @@
 # Build the loaf Debian package from a built wheel: scripts/build-deb.sh WHEEL [OUTPUT_DIRECTORY]
 set -euo pipefail
 wheel=$(readlink -f -- "${1:?Use scripts/build-deb.sh WHEEL [OUTPUT_DIRECTORY]}")
-output=$(mkdir -p -- "${2:-dist}" && readlink -f -- "${2:-dist}")
+output=$(mkdir -p -- "${2:-data/dist}" && readlink -f -- "${2:-data/dist}")
 cd "$(dirname "$0")/.."
 debian=python-package/src/loaf/data/packaging/debian
 host_python=${LOAF_BUILD_PYTHON:-python3}
@@ -12,12 +12,18 @@ stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 root="$stage/root"
 site="$root/usr/lib/python3/dist-packages"
-mkdir -p "$site" "$root/DEBIAN" "$root/usr/bin" "$root/etc/loaf" "$root/usr/share/doc/loaf" \
+signing_key=${LOAF_SIGNING_KEY_FILE:-"$stage/signing-key.pem"}
+if [[ -z ${LOAF_SIGNING_KEY_FILE:-} ]]; then
+    (umask 077; openssl genpkey -algorithm ED25519 -out "$signing_key")
+fi
+mkdir -p "$site" "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/doc/loaf" \
     "$root/usr/share/man/man1" "$root/usr/share/bash-completion/completions" "$root/usr/lib/systemd/system"
 
 # Install the wheel as a Debian system package and generate the system files from it.
 "$host_python" -I - "$wheel" "$site" "$root" <<'PY'
 import gzip
+import json
+import shutil
 import sys
 import zipfile
 from pathlib import Path
@@ -32,15 +38,56 @@ for license in sorted((info / "licenses").iterdir()):
     license.unlink()
 (info / "licenses").rmdir()
 (info / "INSTALLER").write_text("debian\n", encoding="utf-8")
-(site / "loaf/data/debian-package").write_text("Installed by the loaf Debian package.\n", encoding="utf-8")
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(site))
-from loaf import completion, config, docs, setup
+from loaf import assets, completion, config, docs, setup, transfer
 
-system_key = {("terminal_server", "secret_file"): str(config.SYSTEM_CONFIG_DIR / config.TERMINAL_SECRET.name)}
-(root / "etc/loaf/config.ini").write_text(
-    setup.config_template(setup.SYSTEM_CONFIG_HEADER, system_key), encoding="utf-8",
+defaults = assets.config_dir()
+settings = config.load(defaults)
+config_dir, data_dir = config.package_directories(settings)
+package_config = root / config_dir.relative_to("/")
+package_config.mkdir(parents=True)
+system_key = config_dir / config.TERMINAL_SECRET.name
+(package_config / "config.ini").write_text(setup.config_template(
+    setup.SYSTEM_CONFIG_HEADER, {("terminal_server", "secret_file"): str(system_key)},
+), encoding="utf-8")
+conffiles = [config_dir / "config.ini"]
+for name in ("models.ini", "mcpo.json"):
+    if (defaults / name).is_file():
+        shutil.copyfile(defaults / name, package_config / name)
+        conffiles.append(config_dir / name)
+(root / "DEBIAN/conffiles").write_text("".join(f"{name}\n" for name in conffiles), encoding="utf-8")
+(assets.DATA_DIR / "debian-package").write_text(
+    json.dumps({"config": str(config_dir), "data": str(data_dir)}) + "\n", encoding="utf-8",
 )
+for name, destination, mode in (
+    ("postinst", "DEBIAN/postinst", 0o755),
+    ("postrm", "DEBIAN/postrm", 0o755),
+    ("loaf.service", "usr/lib/systemd/system/loaf.service", 0o644),
+    ("README.Debian", "usr/share/doc/loaf/README.Debian", 0o644),
+):
+    template = (Path("python-package/src/loaf/data/packaging/debian") / name).read_text(encoding="utf-8")
+    target = root / destination
+    target.write_text(template.replace("@SYSTEM_CONFIG_DIR@", str(config_dir))
+                      .replace("@SYSTEM_DATA_DIR@", str(data_dir)), encoding="utf-8")
+    target.chmod(mode)
+if settings.package_system_create_test_repository:
+    setup.create_test_repository(transfer.image_names(config.namespace(settings.namespace_name),
+                                                      include_terminal=True)[-1], config_dir / "config.ini",
+                                 directory=root / data_dir.relative_to("/") / setup.TEST_REPOSITORY_DIR)
+
+# Keep the tests and their fixtures root-owned, even though the deployment data directory is group-writable.
+verification = root / assets.SYSTEM_TEST_SOURCE.relative_to("/")
+verification.mkdir(parents=True)
+for name in (".gitignore", "AGENTS.md", "CONTRIBUTING.md", "LICENSE.txt", "README.md", "SECURITY.md",
+             "THIRD_PARTY_NOTICES.txt"):
+    shutil.copyfile(name, verification / name)
+for name in (".github", ".gitea", "docs", "python-package/src", "python-package/tests", "scripts"):
+    shutil.copytree(name, verification / name, symlinks=True,
+                    ignore=shutil.ignore_patterns("__pycache__", "*.egg-info", ".loaf-*", "*.key", "*.key.old"))
+for name in ("LICENSE.txt", "README.md", "THIRD_PARTY_NOTICES.txt", "pyproject.toml"):
+    shutil.copyfile(Path("python-package") / name, verification / "python-package" / name)
+shutil.copytree(defaults, verification / "config", ignore=shutil.ignore_patterns("model-examples"))
 with gzip.GzipFile(root / "usr/share/man/man1/loaf.1.gz", "wb", 9, mtime=0) as manual:
     manual.write(docs.manual_page().encode("utf-8"))
 # bash-completion loads it on first use; dpkg removes it with the package.
@@ -51,6 +98,8 @@ homepage = next(entry.split(", ", 1)[1] for entry in metadata.splitlines()
                 if entry.startswith("Project-URL: Repository, "))
 (root.parent / "version").write_text(fields["Version"], encoding="utf-8")
 (root.parent / "homepage").write_text(homepage, encoding="utf-8")
+(root.parent / "config-dir").write_text(str(config_dir), encoding="utf-8")
+(root.parent / "data-dir").write_text(str(data_dir), encoding="utf-8")
 PY
 version=$(cat "$stage/version")
 # Debian packages ship sources; Python compiles them as needed.
@@ -65,10 +114,8 @@ import sys
 sys.path.append("/usr/lib/python3/dist-packages")
 from loaf.cli import main
 
-raise SystemExit(main())
+raise SystemExit(main(verify_code="debian"))
 PY
-install -m 644 "$debian/loaf.service" "$root/usr/lib/systemd/system/loaf.service"
-install -m 644 "$debian/README.Debian" "$root/usr/share/doc/loaf/README.Debian"
 install -m 644 THIRD_PARTY_NOTICES.txt "$root/usr/share/doc/loaf/THIRD_PARTY_NOTICES.txt"
 install -d "$root/usr/share/lintian/overrides"
 install -m 644 "$debian/lintian-overrides" "$root/usr/share/lintian/overrides/loaf"
@@ -85,25 +132,32 @@ install -m 644 "$debian/lintian-overrides" "$root/usr/share/lintian/overrides/lo
     printf ' -- %s  %s\n' "$maintainer" "$(date -u -R -d "@$SOURCE_DATE_EPOCH")"
 } | gzip -9n > "$root/usr/share/doc/loaf/changelog.gz"
 
-install -m 755 "$debian/postinst" "$debian/prerm" "$debian/postrm" "$root/DEBIAN/"
-install -m 644 "$site/loaf/data/config/models.ini" "$root/etc/loaf/models.ini"
-printf '%s\n' /etc/loaf/config.ini /etc/loaf/models.ini > "$root/DEBIAN/conffiles"
-if [[ -f "$site/loaf/data/config/mcpo.json" ]]; then
-    install -m 644 "$site/loaf/data/config/mcpo.json" "$root/etc/loaf/mcpo.json"
-    printf '%s\n' /etc/loaf/mcpo.json >> "$root/DEBIAN/conffiles"
-fi
+install -m 755 "$debian/prerm" "$root/DEBIAN/"
 find "$root" -path "$root/DEBIAN" -prune -o -type d -exec chmod 755 {} +
 find "$root" -path "$root/DEBIAN" -prune -o -type f -exec chmod 644 {} +
 chmod 755 "$root/usr/bin/loaf"
+find "$root/usr/share/loaf/verification" -type f \( -name '*.sh' -o -name 'release.py' \) -exec chmod 755 {} +
 find "$site/loaf/data/docker" -name "*.sh" -exec chmod 755 {} +
 # The standalone executable from the release wheel, which backups of the system deployment include.
 if [[ -f "$site/loaf/data/standalone/loaf" ]]; then
     chmod 755 "$site/loaf/data/standalone/loaf"
 fi
-(cd "$root" && find . -path ./DEBIAN -prune -o -path ./etc -prune -o -type f -printf '%P\0' | sort -z |
+"$host_python" -BI - "$site" "$root" "$signing_key" <<'PY'
+from pathlib import Path
+import sys
+
+site, root, key = map(Path, sys.argv[1:])
+sys.path.insert(0, str(site))
+from loaf import assets, signing
+
+paths = [Path("usr/bin/loaf"), (site / "loaf").relative_to(root), assets.SYSTEM_TEST_SOURCE.relative_to("/")]
+signing.sign_installation(root, assets.DATA_DIR / signing.SIGNATURE_DIR, paths, key)
+PY
+(cd "$root" && find . -path ./DEBIAN -prune -o -path ".$(cat "$stage/config-dir")" -prune -o -type f -printf '%P\0' | sort -z |
     xargs -0 md5sum) > "$root/DEBIAN/md5sums"
 installed_size=$(du -sk --exclude=DEBIAN "$root" | cut -f1)
 sed -e "s|@VERSION@|$version|" -e "s|@MAINTAINER@|$maintainer|" -e "s|@INSTALLED_SIZE@|$installed_size|" \
+    -e "s|@SYSTEM_CONFIG_DIR@|$(cat "$stage/config-dir")|" -e "s|@SYSTEM_DATA_DIR@|$(cat "$stage/data-dir")|" \
     -e "s|@HOMEPAGE@|$homepage|" "$debian/control.in" > "$root/DEBIAN/control"
 find "$root" -exec touch --no-dereference -d "@$SOURCE_DATE_EPOCH" {} +
 package="$output/loaf_${version}_all.deb"

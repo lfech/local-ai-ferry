@@ -16,7 +16,9 @@ from uuid import uuid4
 
 from loaf import cli, config, transfer
 from tests import DATA, TESTS_DIR, test_docker_gpu
-from tests.docker_support import DEFAULT_IMAGES, DOCKER_TESTS, command, compose_command, compose_config
+from tests.docker_support import (
+    DEFAULT_IMAGES, DOCKER_COMPOSE, DOCKER_TESTS, PROJECT_IMAGES, command, compose_command, compose_config,
+)
 
 
 DOCKER_DIR = DATA / "docker"
@@ -90,6 +92,8 @@ class CommandRunnerTests(unittest.TestCase):
 
 @unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 to enable Docker tests.")
 class ComposeContractTests(unittest.TestCase):
+    preconditions = (DOCKER_COMPOSE,)
+
     @classmethod
     def setUpClass(cls):
         cls.rendered = compose_config()
@@ -339,6 +343,8 @@ class ComposeContractTests(unittest.TestCase):
 
 @unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 to enable Docker tests.")
 class BuiltImageTests(unittest.TestCase):
+    preconditions = PROJECT_IMAGES
+
     def assert_image_config(self, image, environment, *, entrypoint=None):
         [details] = json.loads(command(["docker", "image", "inspect", image]))
         image_config = details["Config"]
@@ -367,6 +373,8 @@ class BuiltImageTests(unittest.TestCase):
 
 @unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 to enable Docker tests.")
 class ShellHelperTests(unittest.TestCase):
+    preconditions = PROJECT_IMAGES[:1]
+
     def check_script(self, case):
         command([
             "docker", "run", "--rm", "--pull", "never", "--network", "none", "-i",
@@ -421,6 +429,8 @@ class ShellHelperTests(unittest.TestCase):
 
 @unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 to enable Docker tests.")
 class DockerTests(unittest.TestCase):
+    preconditions = (DOCKER_COMPOSE, *PROJECT_IMAGES)
+
     def test_archive_round_trip_preserves_model_names_and_webui_data(self):
         prefix = f"loaf-archive-test-{uuid4().hex}"
         fixture = (TESTS_DIR / "archive_checks.sh").read_text(encoding="utf-8")

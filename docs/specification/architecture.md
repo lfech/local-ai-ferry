@@ -15,11 +15,12 @@ Three channels deliver the same launcher: the repository for development,
 the standalone executable for portable deployment directories, and the
 Debian package for the system deployment. The release wheel and the Debian
 package carry the standalone executable, which every backup folder includes.
-The Debian launcher uses the current project when it has `config/config.ini`.
-Otherwise it selects the system deployment, with settings in `/etc/loaf`
-and data, backups and the lock in `/var/lib/loaf`. Use `--project-dir` or
-`--config-dir` to select a project explicitly. `--system` selects the system
-deployment from any channel.
+The Debian launcher defaults to the system deployment from any directory,
+with settings in `/etc/loaf` and data, backups and the lock in `/var/lib/loaf`.
+It runs its bundled tests by default. Use `--project-dir` or `--config-dir`
+to select a local project explicitly. Use `restore --with-project` to restore
+into the current directory. `--system` selects the system deployment from
+any channel. `loaf package` uses a source checkout for its build inputs.
 Settings layer as packaged defaults, then `/etc/loaf`, then a project's
 `config/config.ini`, and later layers override earlier ones. Only a project
 can move or skip the system layer. Exported `OLLAMA_IMAGE`,
@@ -227,7 +228,7 @@ The provisioner and runner come from the terminal image. Build or load an
 updated image before restarting the service with new scripts. The
 provisioner passes the configured APT source and repository as read-only
 mounts. The launcher saves a generated source for the repository in
-`dist/install-cache/`, which the provisioner mounts read-only as well.
+the installer cache, which the provisioner mounts read-only as well.
 A container records its APT settings and network policy. A policy or mount
 change replaces it on the next start. Updated source contents at the same
 paths apply when the container starts again.
@@ -292,7 +293,7 @@ comparison over another channel. A backup made with `--no-terminal-server` recor
 | --- | --- | --- |
 | `source` | Git history and working files of a source checkout, without settings, installer caches or the virtualenv. | Into the project directory, replacing archived files and keeping others. |
 | `config` | Settings, saved Modelfiles and APT source files, without the terminal key. Links stay links and must point to another archived configuration file. | Into the configuration directory by single-line edits, keeping the backup's namespace and, in the system deployment, its terminal key path. |
-| `installers` | Python wheels, NVIDIA and Docker Debian packages, and the standalone Python runtime downloads of a source checkout's executable builds, the same for every channel. | Into `dist/install-cache/`. |
+| `installers` | Python wheels, NVIDIA and Docker Debian packages, and the standalone Python runtime downloads of a source checkout's executable builds, the same for every channel. | Into `data/install-cache/` in a checkout or `dist/install-cache/` in other deployments. |
 | `images` | The three core Docker images and the matching shared Open Terminal image when available locally. | `docker image load`. |
 | `models` | The Ollama manifests and saved Modelfiles, streamed before the blobs they name. | Unpacked inside the volume, new blobs renamed into place, the rest merged by `rsync`; `--delete` mirrors. |
 | `webui` | The Open WebUI volume. | Into a new or empty volume. |
@@ -356,14 +357,17 @@ to the checkout's `docs/` as a whole. Standalone setup exports guides only
 outside a source checkout.
 
 Source setup installs `loaf` in the checkout's virtualenv and caches Python
-wheels in `dist/install-cache/wheels/` and matching
-NVIDIA Toolkit installers in `dist/install-cache/deb/nvidia/`. On Debian 12 or 13,
+wheels in `data/install-cache/wheels/` and matching
+NVIDIA Toolkit installers in `data/install-cache/deb/nvidia/`. On Debian 12 or 13,
 the `docker-deps` part prepares Engine, CLI, Compose, Buildx and their
-required packages with a local APT index under `dist/install-cache/deb/docker/`.
+required packages with a local APT index under the installer cache's `deb/docker/`.
 Debian 13 uses its own Docker packages. Debian 12 uses Docker's repository,
 trusted through a pinned key, with a private APT state. Each Docker cache targets one Debian release and
 package architecture. Standalone setup can install matching packages from
 the backup with the same parts.
+
+Checkout builds publish release artifacts in `data/dist/`. The checkout
+test runner stores its timing history in `data/tests/`.
 
 [Model transfer](../transfer.md#transfer-models-between-existing-deployments) ·
 [Backup and restore](../transfer.md) · [Restore behavior](../transfer.md#restore-behavior) ·

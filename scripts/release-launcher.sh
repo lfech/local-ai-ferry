@@ -26,11 +26,17 @@ if [[ ! -x "$runtime/python/bin/python3" ]]; then
         mv -T --no-clobber -- "$staging" "$runtime"
     )
 fi
+export LOAF_RELEASE_EXECUTABLE LOAF_RELEASE_PAYLOAD_SHA256
+LOAF_RELEASE_EXECUTABLE=$(readlink -f -- "$0")
+LOAF_RELEASE_PAYLOAD_SHA256=@BUNDLE_ID@
 if [[ $# == 1 && $1 == --license ]]; then
+    "$runtime/python/bin/python3" -I -c '
+from pathlib import Path
+from loaf.signing import check
+raise SystemExit(not check("standalone", project=Path.cwd(), config_dir=None, system=False))
+'
     exec cat -- "$runtime/LICENSE.txt"
 fi
-export LOAF_RELEASE_EXECUTABLE
-LOAF_RELEASE_EXECUTABLE=$(readlink -f -- "$0")
 # Python writes the bytecode of the modules it imports into this runtime cache, once.
-exec "$runtime/python/bin/python3" -I -m loaf "$@"
+exec "$runtime/python/bin/python3" -I -c 'from loaf.cli import main; raise SystemExit(main(verify_code="standalone"))' "$@"
 __LOAF_PAYLOAD__

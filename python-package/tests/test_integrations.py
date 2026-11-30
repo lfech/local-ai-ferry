@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from loaf import cli
-from tests import DATA, StockDefaultsTestCase
+from tests import ROOT, StockDefaultsTestCase
 
 
 class IntegrationTests(StockDefaultsTestCase):
@@ -90,7 +90,7 @@ class IntegrationTests(StockDefaultsTestCase):
         # Like the packaged unit, it needs Docker and leaves the terminal server time to stop its chats.
         self.assertIn("Requires=docker.service\nAfter=docker.service network-online.target\n", unit)
         self.assertIn("TimeoutStopSec=90\n", unit)
-        packaged = (DATA / "packaging/debian/loaf.service").read_text(encoding="utf-8")
+        packaged = (ROOT / "python-package/src/loaf/data/packaging/debian/loaf.service").read_text(encoding="utf-8")
         self.assertIn("TimeoutStopSec=90\n", packaged)
         # A host without NVIDIA GPU access serves on CPU.
         start, = [line for line in self.generate("systemd", "--cpu").splitlines() if line.startswith("ExecStart=")]
@@ -137,6 +137,16 @@ class IntegrationTests(StockDefaultsTestCase):
         settings = parse(output)
         self.assertEqual(settings["model"], "loaf/Chat:latest")
         self.assertEqual(settings["small_model"], settings["model"])
+        self.assertEqual(settings["default_agent"], "code")
+        permissions = settings["permission"]
+        self.assertEqual(next(iter(permissions.items())), ("*", "ask"))
+        for tool in ("read", "glob", "grep", "list", "lsp", "todoread", "todowrite"):
+            self.assertEqual(permissions[tool], "allow")
+        for tool in ("edit", "write", "apply_patch", "external_directory"):
+            self.assertEqual(permissions[tool], "ask")
+        self.assertEqual(list(permissions["task"].items()), [("*", "ask"), ("explore", "allow")])
+        self.assertEqual(next(iter(permissions["bash"].items())), ("*", "ask"))
+        self.assertEqual(permissions["bash"]["git --no-optional-locks -c core.fsmonitor=false status --short"], "allow")
         provider = settings["provider"]["loaf"]
         self.assertEqual(provider["npm"], "@ai-sdk/openai-compatible")
         self.assertEqual(provider["options"], {

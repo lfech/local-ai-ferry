@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from loaf import cli, locks, transfer
-from tests import ROOT, StockDefaultsTestCase
+from tests import ROOT, StockDefaultsTestCase, git_fixture_environment
 
 
 class CleanupTests(StockDefaultsTestCase):
@@ -28,11 +28,13 @@ class CleanupTests(StockDefaultsTestCase):
         data = self.runtime / "runtime/hash/python/lib/python3.13/site-packages/loaf/data"
         data.mkdir(parents=True)
         self.put(data / "compose.yml")
-        env = patch.dict(os.environ, XDG_DATA_HOME=str(self.home), LOAF_RUNTIME_LOCK_FD="")
+        environment = dict(git_fixture_environment(), XDG_DATA_HOME=str(self.home), LOAF_RUNTIME_LOCK_FD="")
+        env = patch.dict(os.environ, environment, clear=True)
         env.start()
         self.addCleanup(env.stop)
         shutil.copyfile(ROOT / ".gitignore", self.project / ".gitignore")
         self.put(self.project / "python-package/src/loaf/__init__.py")
+        self.put(self.project / "python-package/pyproject.toml")
         self.put(self.project / "config/config.ini", b"[webui]\nport = 8818\n")
         self.git("init", "-q")
         self.git("add", ".")
@@ -55,11 +57,11 @@ class CleanupTests(StockDefaultsTestCase):
     def test_clean_removes_runtime_and_temporaries(self):
         staged = self.put(self.project / "backup/.loaf-backup-dead/users.tar")
         bytecode = self.put(self.project / "python-package/src/loaf/__pycache__/cli.pyc")
-        download = self.put(self.project / "dist/install-cache/wheels/.loaf-wheels-dead/package.whl")
+        download = self.put(self.project / "data/install-cache/wheels/.loaf-wheels-dead/package.whl")
         self.put(self.runtime / ".build-interrupted/python.tar.gz")
         self.put(self.runtime / "runtime/resource.dat.gz", gzip.compress(b"data, not an archive"))
         editable = self.put(self.project / ".venv/pyvenv.cfg")
-        cache = self.put(self.project / "dist/install-cache/wheels/setuptools.whl")
+        cache = self.put(self.project / "data/install-cache/wheels/setuptools.whl")
         self.assertEqual(self.invoke("--dry-run")[0], 0)
         self.assertTrue(self.runtime.is_dir())
         self.assertTrue(staged.is_file())
@@ -78,11 +80,11 @@ class CleanupTests(StockDefaultsTestCase):
         custom_key = self.put(self.project / "python-package/dist/private")
         source = self.put(self.project / "working-notes")
         self.put(self.project / ".venv/pyvenv.cfg")
-        self.put(self.project / "dist/install-cache/wheels/setuptools.whl")
-        self.put(self.project / "dist/install-cache/deb/docker/example.deb")
+        self.put(self.project / "data/install-cache/wheels/setuptools.whl")
+        self.put(self.project / "data/install-cache/deb/docker/example.deb")
         self.put(self.project / "python-package/build/launcher")
         backup = self.put(self.project / "backup/saved/backup.json")
-        dist_backup = self.put(self.project / "dist/another-models.data")
+        dist_backup = self.put(self.project / "data/dist/another-models.data")
         with tarfile.open(dist_backup, "w:gz") as payload:
             entry = tarfile.TarInfo("models")
             entry.type = tarfile.DIRTYPE
@@ -98,7 +100,7 @@ class CleanupTests(StockDefaultsTestCase):
         self.assertEqual(dist_backup.read_bytes(), custom_archive)
         self.assertEqual((self.project / "config/config.ini").read_bytes(), overrides)
         self.assertEqual(self.git("status", "--porcelain"), before.replace(b"?? docker-project\n", b""))
-        for path in (".venv", "dist/install-cache", "python-package/build", "docker-project"):
+        for path in (".venv", "data/install-cache", "python-package/build", "docker-project"):
             self.assertFalse(os.path.lexists(self.project / path), path)
 
     def test_full_preserves_a_tracked_legacy_link(self):
@@ -106,9 +108,15 @@ class CleanupTests(StockDefaultsTestCase):
         self.assertEqual(self.invoke("--full")[0], 0)
         self.assertTrue((self.project / "docker-project").is_symlink())
 
+    def test_full_keeps_checkout_release_paths_in_a_portable_project(self):
+        (self.project / "python-package/pyproject.toml").unlink()
+        unrelated = self.put(self.project / "data/dist/saved-file.txt")
+        self.assertEqual(self.invoke("--full", "--force")[0], 0)
+        self.assertEqual(unrelated.read_bytes(), b"fixture")
+
     def test_full_asks_before_removing_installers_an_offline_host_cannot_download(self):
-        cached = self.put(self.project / "dist/install-cache/wheels/setuptools.whl")
-        release = self.put(self.project / "dist/loaf")
+        cached = self.put(self.project / "data/install-cache/wheels/setuptools.whl")
+        release = self.put(self.project / "data/dist/loaf")
         self.put(self.project / ".venv/pyvenv.cfg")
         # Without a terminal and without --force, the installers stay.
         with patch("sys.stdin.isatty", return_value=False):
@@ -129,14 +137,14 @@ class CleanupTests(StockDefaultsTestCase):
 
     def test_full_removes_the_cached_runtime_downloads_with_the_installers(self):
         # The executable build's checked downloads are archives, but no backups.
-        runtime = self.put(self.project / "dist/install-cache/python/cpython-3.13.18-install_only_stripped.tar.gz")
+        runtime = self.put(self.project / "data/install-cache/python/cpython-3.13.18-install_only_stripped.tar.gz")
         with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value="y"):
             status, output = self.invoke("--full")
         self.assertEqual(status, 0, output)
         self.assertNotIn("Keep", output)
         self.assertFalse(runtime.exists())
         # Another archive in the cache still protects it.
-        backup = self.put(self.project / "dist/install-cache/deb/saved_local-ai-ferry.tar.gz")
+        backup = self.put(self.project / "data/install-cache/deb/saved_local-ai-ferry.tar.gz")
         with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value="y"):
             status, output = self.invoke("--full")
         self.assertIn("Keep", output)
@@ -151,9 +159,9 @@ class CleanupTests(StockDefaultsTestCase):
         self.assertEqual(notes.read_bytes(), b"fixture")
 
     def test_full_refuses_to_remove_caches_with_invalid_configuration(self):
-        key = self.put(self.project / "dist/install-cache/private", b"k" * 32)
+        key = self.put(self.project / "data/install-cache/private", b"k" * 32)
         self.put(self.project / "config/config.ini",
-                 b"[terminal_server]\nsecret_file = dist/install-cache/private\n[webui]\nport = invalid\n")
+                 b"[terminal_server]\nsecret_file = data/install-cache/private\n[webui]\nport = invalid\n")
         for options in (("--dry-run",), ()):
             with self.subTest(options=options):
                 status, output = self.invoke("--full", *options)

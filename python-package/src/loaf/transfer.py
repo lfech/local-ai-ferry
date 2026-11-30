@@ -24,10 +24,11 @@ import zlib
 
 from . import assets, config, docs, locks, mcpo
 from .progress import Progress, TrackedStream
+from .selection import Selection
 from .setup import (
-    INSTALL_CACHE, LEGACY_INSTALL_CACHE, PYTHON_PACKAGE_DIR, PYTHON_RUNTIME_DIR, PYTHON_WHEEL_DIR, SYSTEM_GROUP,
-    TEST_WHEEL_RECORD,
-    TOOLKIT_DIR, TOOLKIT_PACKAGES, WHEEL_CACHE_RECORD, SetupError, docker_installer_files, file_digest,
+    INSTALL_CACHE, LEGACY_INSTALL_CACHE, PYTHON_PACKAGE_DIR, PYTHON_RUNTIME_DIR, PYTHON_WHEEL_DIR, RELEASE_DIR, SYSTEM_GROUP,
+    TEST_REPOSITORY_DIR, TEST_REPOSITORY_LIST, TEST_REPOSITORY_SOURCE, TEST_WHEEL_RECORD,
+    TOOLKIT_DIR, TOOLKIT_PACKAGES, WHEEL_CACHE_RECORD, SetupError, data_path, docker_installer_files, file_digest,
     prepare_python_wheels, protect_terminal_key, toolkit_files,
 )
 
@@ -48,6 +49,7 @@ PAYLOAD_MARKER = b"\n__LOAF_PAYLOAD__\n\x1f\x8b"
 # Archive types in backup and restore order. Each type has one destination.
 TYPES = ("source", "config", "installers", "images", "models", "webui", "terminal", "mcpo")
 ALIASES = {"project": ("config", "installers"), "volumes": ("models", "webui", "terminal", "mcpo")}
+REQUIRED_TYPES = {"terminal": ("webui",)}
 # Types without namespaced Docker resources or settings can restore into another namespace.
 PORTABLE_TYPES = ("source", "installers", "models")
 # Types whose capture requires stopped services. Models use a consistent snapshot instead.
@@ -57,6 +59,7 @@ TERMINAL_KEY = "terminal/terminal-server.key"
 MCPO_DEFINITION = "mcpo/definition.json"
 MEMBER_NAMES = frozenset({*(f"{kind}.tar" for kind in TYPES), TERMINAL_VOLUME, TERMINAL_KEY, MCPO_DEFINITION})
 CHECKOUT_RESERVED_PATHS = {CHECKSUMS, "backup", "dist", "docker-project", LAUNCHER, ".run.lock"}
+CHECKOUT_GENERATED_PATHS = tuple(map(PurePosixPath, ("data/dist", "data/install-cache", "data/tests")))
 CONFIG_SUFFIXES = {".ini", ".model", ".list", ".sources"}
 TERMINAL_KEY_STAGING = ".loaf-terminal-key-"
 # The core image repositories; the namespace name or latest tags them.
@@ -177,21 +180,21 @@ def ensure_compose_volume(project: Path, namespace: str, key: str) -> None:
                                  "--label", f"{COMPOSE_VOLUME_LABEL}={key}", name], cwd=project)
 
 
-def expand_types(names, *, terminal_available: bool = True, mcpo_available: bool = False) -> tuple[str, ...]:
+def type_selection(names) -> Selection:
+    try:
+        return Selection(names, TYPES, label="archive type", aliases=ALIASES,
+                         unknown=f"Unknown archive type {{name}}. Use {', '.join(TYPES)}, project or volumes.")
+    except ValueError as exc:
+        raise TransferError(str(exc)) from exc
+
+
+def expand_types(names, *, terminal_available: bool = True, mcpo_available: bool = False,
+                 defaults=()) -> tuple[str, ...]:
     """Resolve archive types and aliases. The terminal type needs the WebUI data that owns its accounts."""
-    selected = set()
     unavailable = {kind for kind, available in (("terminal", terminal_available), ("mcpo", mcpo_available))
                    if not available}
-    for name in names:
-        if name in ALIASES:
-            selected.update(kind for kind in ALIASES[name] if kind not in unavailable)
-        elif name in TYPES:
-            selected.add(name)
-        else:
-            raise TransferError(f"Unknown archive type {name}. Use {', '.join(TYPES)}, project or volumes.")
-    if "terminal" in selected:
-        selected.add("webui")
-    return tuple(kind for kind in TYPES if kind in selected)
+    selection = names if isinstance(names, Selection) else type_selection(names)
+    return selection.resolve(defaults, aliases=ALIASES, available=set(TYPES) - unavailable, requires=REQUIRED_TYPES)
 
 
 def default_backup_types(project: Path, *, terminal: bool, mcpo_enabled: bool = False) -> tuple[str, ...]:
@@ -316,14 +319,17 @@ def standalone_executable(path: Path) -> bool:
 def release_executable(project: Path) -> Path:
     """The standalone executable a backup folder carries: the running one, the installed one, then the project's."""
     configured = os.environ.get("LOAF_RELEASE_EXECUTABLE")
-    candidates = [Path(configured)] if configured else [assets.STANDALONE_EXECUTABLE, project / "dist/loaf",
-                                                        project / LAUNCHER]
+    candidates = [Path(configured)] if configured else [
+        assets.STANDALONE_EXECUTABLE, project / RELEASE_DIR / LAUNCHER, project / "dist/loaf", project / LAUNCHER,
+    ]
     for candidate in candidates:
         if standalone_executable(candidate):
             return candidate
+    output = project / RELEASE_DIR / LAUNCHER if (project / PYTHON_PACKAGE_DIR / "pyproject.toml").is_file() \
+        else project / "dist/loaf"
     raise TransferError(
         f"A backup carries the standalone loaf executable, but this loaf has none. Run backup with the release "
-        f"executable, or build the source checkout's executable at {project / 'dist/loaf'}.")
+        f"executable, or build the source checkout's executable at {output}.")
 
 
 def file_modes(directory: Path) -> tuple[int, int]:
@@ -717,6 +723,7 @@ def check_checkout_members(members: Iterable[tarfile.TarInfo], label: str) -> No
         path = PurePosixPath(member.name)
         if (not path.parts or path.is_absolute() or ".." in path.parts or path in seen
                 or path.parts[0] in CHECKOUT_RESERVED_PATHS or path.parts[0].startswith(".loaf-")
+                or any(path.is_relative_to(directory) for directory in CHECKOUT_GENERATED_PATHS)
                 or not (member.isfile() or member.isdir() or member.issym() or member.islnk())):
             raise TransferError(f"Invalid checkout path in {label}: {member.name!r}")
         if member.issym() and link_target(path, member.linkname) is None:
@@ -784,7 +791,7 @@ def archive_config(config_dir: Path, destination: Path, *, exclude_file: Path | 
 def toolkit_warning(project: Path, problem: str | None) -> str:
     """Explain how each installation type caches the NVIDIA Container Toolkit packages that GPU inference needs."""
     packages = " ".join(TOOLKIT_PACKAGES)
-    cache = project / TOOLKIT_DIR
+    cache = data_path(project, TOOLKIT_DIR)
     return "\n".join([
         "Warning: The installers type holds no NVIDIA Container Toolkit packages"
         + (f": {problem}" if problem else "."),
@@ -797,34 +804,42 @@ def toolkit_warning(project: Path, problem: str | None) -> str:
     ])
 
 
-def archive_installers(project: Path, destination: Path, *, exclude_file: Path | None) -> None:
+def archive_installers(project: Path, destination: Path, *, exclude_file: Path | None,
+                       prepare_wheels: bool = True) -> None:
     """Archive the cached installers: Python wheels, NVIDIA and Docker Debian packages.
 
     Missing NVIDIA toolkit packages only cause a warning: the backup still serves CPU inference.
     """
     paths = set()
+    cache = data_path(project, INSTALL_CACHE)
     try:
         packages, problem = toolkit_files(project), None
     except SetupError as exc:
         packages, problem = [], str(exc)
     if not packages:
         print(toolkit_warning(project, problem), file=sys.stderr, flush=True)
-    wheels = project / PYTHON_WHEEL_DIR
-    if (project / PYTHON_PACKAGE_DIR / "pyproject.toml").is_file():
+    wheels = data_path(project, PYTHON_WHEEL_DIR)
+    if prepare_wheels and (project / PYTHON_PACKAGE_DIR / "pyproject.toml").is_file():
         prepare_python_wheels(project)
     # The optional test wheels from loaf setup tests share the cache with their own record.
     for record in (wheels / WHEEL_CACHE_RECORD, wheels / TEST_WHEEL_RECORD):
         if record.is_file() and not record.is_symlink():
-            paths.add(record.relative_to(project))
-    paths.update(path.relative_to(project) for path in wheels.glob("*.whl") if path.is_file() and not path.is_symlink())
-    paths.update(path.relative_to(project) for path in docker_installer_files(project))
+            paths.add(record)
+    paths.update(path for path in wheels.glob("*.whl") if path.is_file() and not path.is_symlink())
+    paths.update(docker_installer_files(project))
+    repository = data_path(project, TEST_REPOSITORY_DIR)
+    if repository.is_dir() and not repository.is_symlink() and (repository / TEST_REPOSITORY_LIST).is_file():
+        for path in (*repository.glob("*.deb"), *(repository / name
+                     for name in ("Packages.xz", TEST_REPOSITORY_LIST, TEST_REPOSITORY_SOURCE))):
+            if path.is_file() and not path.is_symlink():
+                paths.add(path)
     # The checked standalone Python runtime downloads that scripts/build-release.sh caches.
-    paths.update(path.relative_to(project) for path in (project / PYTHON_RUNTIME_DIR).glob("*.tar.gz")
+    paths.update(path for path in data_path(project, PYTHON_RUNTIME_DIR).glob("*.tar.gz")
                  if path.is_file() and not path.is_symlink())
     entries = [(package.resolve(), (INSTALLER_ARCHIVE_ROOT / TOOLKIT_DIR.relative_to(INSTALL_CACHE) / package.name).as_posix())
                for package in packages if package.resolve() != exclude_file]
-    entries += [(project / relative, (INSTALLER_ARCHIVE_ROOT / relative.relative_to(INSTALL_CACHE)).as_posix())
-                for relative in sorted(paths)]
+    entries += [(path, (INSTALLER_ARCHIVE_ROOT / path.relative_to(cache)).as_posix())
+                for path in sorted(paths) if path.resolve() != exclude_file]
     write_tar(destination, "Archive installers.tar", entries)
 
 
@@ -856,7 +871,9 @@ def archive_source(project: Path, destination: Path, *, exclude_file: Path | Non
                 # Staging folders of this and other loaf operations stay out, like the backup folders.
                 if (relative.parts[0] in project_parts or relative.parts[0].startswith(".venv-before-install-")
                         or any(part.startswith(".loaf-") for part in relative.parts)
-                        or path == exclude_file or any(relative.is_relative_to(bundle) for bundle in bundle_dirs)):
+                        or any(relative.is_relative_to(directory) for directory in CHECKOUT_GENERATED_PATHS)
+                        or path == exclude_file or path.name == "terminal-server.key.old"
+                        or any(relative.is_relative_to(bundle) for bundle in bundle_dirs)):
                     continue
                 if path.exists() or path.is_symlink():
                     archive.add(path, arcname=relative.as_posix(), recursive=False, filter=checked)
@@ -956,24 +973,36 @@ def stage_configuration(recovered: Path, lower: tuple[Path, ...], destination: P
 
 
 def stage_checkout(source: Path, checkout: Path) -> None:
-    """Extract source files into a private tree and refuse writes through archive links."""
-    data_filter = getattr(tarfile, "data_filter", None)
-    if data_filter is None:
-        raise TransferError("Source recovery requires the standalone loaf executable or a Python with tar extraction filters.")
-
-    def checked_member(member, directory):
-        path = PurePosixPath(member.name)
-        target = checkout / path
-        if target.is_symlink() or target.resolve() != target:
-            raise TransferError(f"Checkout path goes through a link: {member.name!r}")
-        checked = data_filter(member, directory)
-        return checked if member.issym() else checked.replace(mode=member.mode & 0o777)
-
+    """Extract validated source members without following archive links or restoring ownership."""
     checkout.mkdir()
-    with tarfile.open(source, "r:") as archive:
+    directories = []
+    links = []
+    with tarfile.open(source, "r") as archive:
         members = archive.getmembers()
         check_checkout_members(members, source.name)
-        archive.extractall(checkout, members=members, filter=checked_member)
+        for member in members:
+            target = checkout / PurePosixPath(member.name)
+            if target.is_symlink() or target.resolve() != target:
+                raise TransferError(f"Checkout path goes through a link: {member.name!r}")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if member.isdir():
+                target.mkdir(exist_ok=True)
+                directories.append((target, member.mode & 0o777))
+            elif member.issym():
+                target.symlink_to(member.linkname)
+                links.append(target)
+            elif member.islnk():
+                # Validation requires a previously extracted regular file.
+                os.link(checkout / PurePosixPath(member.linkname), target)
+            else:
+                with target.open("xb") as output, archive.extractfile(member) as payload:
+                    shutil.copyfileobj(payload, output, COPY_BUFFER)
+                target.chmod(member.mode & 0o777)
+    for link in links:
+        if not link.resolve().is_relative_to(checkout):
+            raise TransferError(f"Checkout link leaves the checkout: {link.relative_to(checkout)}.")
+    for directory, mode in sorted(directories, key=lambda entry: len(entry[0].parts), reverse=True):
+        directory.chmod(mode)
 
 
 def checkout_targets(checkout: Path, project: Path) -> list[tuple[Path, Path]]:
@@ -1608,7 +1637,26 @@ def matching_terminal_key(path: Path, key: bytes) -> bool:
 
 
 @contextmanager
-def restore_terminal_key(path: Path, key: bytes, *, group: str | None = None):
+def restore_terminal_key(path: Path, key: bytes, *, group: str | None = None, previous_path: Path | None = None):
+    if previous_path is not None and path.exists():
+        previous = config.read_terminal_secret(path)
+        if previous.rstrip(b"\r\n") == key.rstrip(b"\r\n"):
+            yield
+            return
+        # Keep the old key active while restoring the offline volumes.
+        with (TemporaryDirectory(dir=path.parent, prefix=TERMINAL_KEY_STAGING) as directory,
+              TemporaryDirectory(dir=previous_path.parent, prefix=TERMINAL_KEY_STAGING) as backup):
+            pending = Path(directory) / "key"
+            old = Path(backup) / "key"
+            for target, content in ((pending, key), (old, previous)):
+                target.write_bytes(content)
+                target.chmod(0o600)
+                protect_terminal_key(target, group)
+            yield
+            old.replace(previous_path)
+            pending.replace(path)
+        print(f"  Previous terminal server key saved at {previous_path}.", file=sys.stderr, flush=True)
+        return
     if matching_terminal_key(path, key):
         yield
         return
@@ -1617,19 +1665,12 @@ def restore_terminal_key(path: Path, key: bytes, *, group: str | None = None):
         pending.write(key)
         pending.flush()
         protect_terminal_key(pending.name, group)
+        yield
         try:
             # Publish a complete key file without replacing an existing credential.
             os.link(pending.name, path)
         except FileExistsError:
             if not matching_terminal_key(path, key):
-                raise
-            yield
-        else:
-            try:
-                yield
-            except BaseException:
-                if path.exists() and path.samefile(pending.name):
-                    path.unlink()
                 raise
 
 
@@ -1683,6 +1724,7 @@ def backup(
     mcpo_registry: str = config.NPM_REGISTRY,
     config_dir: Path | None = None,
     launcher: dict | None = None,
+    system: bool = False,
 ) -> str:
     """Write one archive: loaf.json first, then the members of each selected type.
 
@@ -1720,7 +1762,8 @@ def backup(
             add("config", "config.tar")
         if "installers" in types:
             print("  Collecting cached installers…", file=sys.stderr, flush=True)
-            archive_installers(project, staging / "installers.tar", exclude_file=terminal_key)
+            archive_installers(project, staging / "installers.tar", exclude_file=terminal_key,
+                               prepare_wheels=not system)
             add("installers", "installers.tar")
         if "images" in types:
             print("\nSave Docker images", file=sys.stderr, flush=True)
@@ -1884,7 +1927,8 @@ def setup_from_archive(archive: Archive, project: Path, *, installers: bool) -> 
         unpack(archive, staging, {TERMINAL_KEY, *(("installers.tar",) if installers else ())})
         if installers:
             stage_files(staging / "installers.tar", staging / "files", INSTALLER_ARCHIVE_ROOT.as_posix())
-            publish_project_files(project_file_targets(staging / "files" / INSTALLER_ARCHIVE_ROOT, project / INSTALL_CACHE))
+            publish_project_files(project_file_targets(staging / "files" / INSTALLER_ARCHIVE_ROOT,
+                                                       data_path(project, INSTALL_CACHE)))
         key = staging / TERMINAL_KEY
         if key.is_file():
             data = key.read_bytes()
@@ -1900,23 +1944,20 @@ def requested_types(archive: Archive, types) -> tuple[str, ...]:
     An alias selects the types of its group that the archive contains. A named type must be in the archive.
     """
     items = archive.items
-    if not types:
-        return tuple(kind for kind in TYPES if kind in items)
-    named = [name for name in types if name not in ALIASES]
-    grouped = {kind for name in types if name in ALIASES for kind in ALIASES[name] if kind in items}
-    requested = expand_types([*named, *grouped])
+    selection = types if isinstance(types, Selection) else type_selection(types or ())
+    requested = selection.resolve(items, aliases=ALIASES, available=items, requires=REQUIRED_TYPES)
     missing = [kind for kind in requested if kind not in items]
     if missing:
         raise TransferError(f"{archive.path.name} does not contain {', '.join(missing)}.")
     if not requested:
-        raise TransferError(f"{archive.path.name} contains none of {', '.join(types)}.")
+        raise TransferError(f"No archive types selected from {archive.path.name}.")
     return requested
 
 
-def restore(project: Path, archive: Archive, types: tuple[str, ...] | None = None, *,
+def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection | None = None, *,
             namespace: str = config.DEPLOYMENT,
             settings: config.Settings | None = None, configuration: tuple[tuple[Path, ...], Path, str] | None = None,
-            delete: bool = False, system: bool = False) -> RestoredBackup:
+            delete: bool = False, system: bool = False, rotate_terminal_key: bool = False) -> RestoredBackup:
     """Verify the whole archive, then restore the selected types in order.
 
     The system deployment shares restored settings and installers with its directories' group,
@@ -1926,6 +1967,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | None = Non
     items = archive.items
     requested = requested_types(archive, types)
     settings = settings or config.Settings()
+    active_key = config.terminal_secret_path(project, settings.terminal_server_secret_file)
     config_dir = configuration[1] if configuration else project / "config"
     project.mkdir(parents=True, exist_ok=True)
 
@@ -2006,18 +2048,32 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | None = Non
             stage_files(staging / "installers.tar", files, INSTALLER_ARCHIVE_ROOT.as_posix())
         checkout_entries = checkout_targets(checkout_staging / "checkout", project) if "source" in requested else []
         config_targets = project_file_targets(files / "config", config_dir)
-        installer_targets = project_file_targets(files / INSTALLER_ARCHIVE_ROOT, project / INSTALL_CACHE)
+        cache = data_path(project, INSTALL_CACHE, checkout=(not system) if "source" in requested else None)
+        installer_targets = project_file_targets(files / INSTALLER_ARCHIVE_ROOT, cache)
         terminal_key = config.terminal_secret_path(project, settings.terminal_server_secret_file)
+        previous_key = ((config_dir if system else terminal_key.parent) / "terminal-server.key.old"
+                        if rotate_terminal_key and terminal_key == active_key else None)
         # The key keeps its own content and mode; a restored settings file never replaces it.
-        if any(path == terminal_key for _, path in config_targets + installer_targets):
+        if any(path in (active_key, terminal_key, previous_key)
+               for _, path in config_targets + installer_targets + checkout_entries):
             raise TransferError("The backup uses the terminal key path for a configuration file.")
         if terminal is not None:
-            matching_terminal_key(terminal_key, terminal.key)
+            if previous_key is None:
+                matching_terminal_key(terminal_key, terminal.key)
+            elif terminal_key.exists():
+                current = config.read_terminal_secret(terminal_key)
+                if current.rstrip(b"\r\n") != terminal.key.rstrip(b"\r\n") and (
+                        terminal_key == previous_key or (previous_key.exists() and not previous_key.is_file())):
+                    raise TransferError(f"Cannot save the previous terminal server key at {previous_key}.")
         # The restored settings decide the user volume's storage.
         users_options = json.loads(settings.terminal_server_volume_options)
         if existing_users is not None:
             check_volume_settings(existing_users, terminal_volume_labels(namespace),
                                   settings.terminal_server_volume_driver, users_options)
+        if terminal is not None:
+            # Stage credential changes before publishing settings or volumes. Commit when restore succeeds.
+            stack.enter_context(restore_terminal_key(terminal_key, terminal.key, group=SYSTEM_GROUP if system else None,
+                                                     previous_path=previous_key))
 
         if checkout_entries or config_targets or installer_targets:
             print("\nRestore project files", file=sys.stderr, flush=True)
@@ -2050,15 +2106,14 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | None = Non
             if terminal.users:
                 create_labeled_volume(project, users, terminal_volume_labels(namespace),
                                       settings.terminal_server_volume_driver, users_options)
-            with restore_terminal_key(terminal_key, terminal.key, group=SYSTEM_GROUP if system else None):
-                if terminal.users:
-                    docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={users: "users"}),
-                                   staging / TERMINAL_VOLUME, f"Restore {TERMINAL_VOLUME}", send=True)
-            print(f"  Terminal server key available at {terminal_key}.", file=sys.stderr, flush=True)
+                docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={users: "users"}),
+                               staging / TERMINAL_VOLUME, f"Restore {TERMINAL_VOLUME}", send=True)
         if restores_mcpo:
             ensure_compose_volume(project, namespace, "mcpo")
             volume, = json.loads(subprocess.check_output(["docker", "volume", "inspect", mcpo_volume], cwd=project))
             check_mcpo_volume(volume, namespace)
             docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={mcpo_volume: "mcpo"}),
                            staging / "mcpo.tar", "Restore mcpo.tar", send=True)
-        return RestoredBackup(requested, restored_settings)
+    if terminal is not None:
+        print(f"  Terminal server key available at {terminal_key}.", file=sys.stderr, flush=True)
+    return RestoredBackup(requested, restored_settings)

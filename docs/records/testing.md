@@ -3,6 +3,223 @@
 `loaf test --badges` writes dated suite reports here. The
 [verification record](verification.md) describes verification scope and findings.
 
+## 2026-11-30 20:55:16 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 399 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 330/330 |
+| Open Terminal | 15/15 |
+
+## 2026-11-30 20:47:30 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 398 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 329/329 |
+| Open Terminal | 15/15 |
+
+## 2026-11-30 20:45:17 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 398 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 329/329 |
+| Open Terminal | 15/15 |
+
+## 2026-11-30 20:35:35 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 398 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 329/329 |
+| Open Terminal | 15/15 |
+
+## 2026-11-30 20:24:39 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 397 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 328/328 |
+| Open Terminal | 15/15 |
+
+## 2026-11-30 20:09:48 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 396 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 327/327 |
+| Open Terminal | 15/15 |
+
+## 2026-11-30 20:05:18 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 396 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 327/327 |
+| Open Terminal | 15/15 |
+
+## 2026-11-30 20:03:12 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 395 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 326/326 |
+| Open Terminal | 15/15 |
+
+## 2026-11-30 19:49:48 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 395 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 326/326 |
+| Open Terminal | 15/15 |
+
+## 2026-11-30 19:38:05 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 393 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 324/324 |
+| Open Terminal | 15/15 |
+
+## 2026-11-30 19:31:43 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 392 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 323/323 |
+| Open Terminal | 15/15 |
+
+## 2026-11-30 19:30:01 +0100 — Test badge run
+
+`loaf test --badges` failed on Linux with Python 3.13.5.
+Unittest reported 391 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 323/323 |
+| Open Terminal | 14/15 |
+
+## 2026-11-30 19:29:27 +0100 — Test badge run
+
+`loaf test --badges` failed on Linux with Python 3.13.5.
+Unittest reported 391 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 323/323 |
+| Open Terminal | 14/15 |
+
+## 2026-11-30 19:12:57 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 390 cases and 68 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 322/322 |
+
+## 2026-11-30 19:07:18 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 389 cases and 68 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 321/321 |
+
+## 2026-11-30 18:58:49 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 389 cases and 68 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 321/321 |
+
+## 2026-11-30 18:44:12 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 388 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 320/320 |
+| Open Terminal | 15/15 |
+
+## 2026-11-30 18:41:07 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 386 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 318/318 |
+| Open Terminal | 15/15 |
+
+## 2026-11-30 18:39:27 +0100 — Test badge run
+
+`loaf test --badges` failed on Linux with Python 3.13.5.
+Unittest reported 386 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 314/318 |
+| Open Terminal | 15/15 |
+
+## 2026-11-30 18:31:34 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 385 cases and 53 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 317/317 |
+| Open Terminal | 15/15 |
+
 ## 2026-11-29 23:03:06 +0100 — Test badge run
 
 `loaf test --badges` passed on Linux with Python 3.13.5.

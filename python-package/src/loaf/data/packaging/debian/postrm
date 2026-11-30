@@ -2,8 +2,8 @@
 # Purge removes the generated key and empty directories. Backups and Docker volumes stay.
 set -e
 if [ "$1" = purge ]; then
-    rm -f /etc/loaf/terminal-server.key /var/lib/loaf/.run.lock
-    rmdir --ignore-fail-on-non-empty /etc/loaf /var/lib/loaf/backup /var/lib/loaf 2>/dev/null || true
+    rm -f @SYSTEM_CONFIG_DIR@/terminal-server.key @SYSTEM_DATA_DIR@/.run.lock
+    rmdir --ignore-fail-on-non-empty @SYSTEM_CONFIG_DIR@ @SYSTEM_DATA_DIR@/backup @SYSTEM_DATA_DIR@/tests @SYSTEM_DATA_DIR@ 2>/dev/null || true
 fi
 if [ -d /run/systemd/system ]; then
     systemctl --system daemon-reload >/dev/null || true

@@ -52,7 +52,8 @@ class BadgeResult(unittest.TextTestResult):
 
     def startTest(self, test):
         super().startTest(test)
-        self.started.add(test)
+        if getattr(test, "record_badge", True):
+            self.started.add(test)
 
     def addSuccess(self, test):
         super().addSuccess(test)

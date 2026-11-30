@@ -12,6 +12,7 @@ import re
 import secrets
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import sysconfig
@@ -20,17 +21,18 @@ from typing import Iterable, Iterator, Sequence
 from urllib.request import urlopen
 
 from . import assets, config, docs
+from .assets import INSTALL_CACHE, LEGACY_INSTALL_CACHE, data_path
 from .progress import format_bytes
 
 
 PYTHON_PACKAGE_DIR = Path("python-package")
-INSTALL_CACHE = Path("dist/install-cache")
-LEGACY_INSTALL_CACHE = Path("install-cache")
+RELEASE_DIR = assets.CHECKOUT_STORAGE / "dist"
 PYTHON_WHEEL_DIR = INSTALL_CACHE / "wheels"
 # scripts/build-release.sh keeps its checked standalone Python downloads here for offline builds.
 PYTHON_RUNTIME_DIR = INSTALL_CACHE / "python"
 TOOLKIT_DIR = INSTALL_CACHE / "deb/nvidia"
 DOCKER_DEB_DIR = INSTALL_CACHE / "deb/docker"
+TEST_REPOSITORY_DIR = INSTALL_CACHE / "deb/test-repository"
 DOCKER_PACKAGES = {
     # Debian 13 packages Docker Engine 26, Compose 2.26 and Buildx itself.
     "trixie": ("docker-cli", "docker-compose", "docker.io", "docker-buildx"),
@@ -45,6 +47,7 @@ DOCKER_KEY_SHA256 = "1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b
 WHEEL_CACHE_RECORD = ".loaf-wheel-cache.json"
 TEST_REQUIREMENTS = PYTHON_PACKAGE_DIR / "tests/requirements.txt"
 TEST_WHEEL_RECORD = ".loaf-test-wheel-cache.json"
+TEST_APT_PACKAGES = ("python3-aiohttp", "python3-httpx", "python3-yarl")
 TOOLKIT_PACKAGES = (
     "nvidia-container-toolkit",
     "nvidia-container-toolkit-base",
@@ -156,7 +159,8 @@ def config_template(header: str, displayed_defaults: dict[tuple[str, str], str] 
     return "\n".join(lines) + "\n"
 
 
-def create_file(target: Path, content: str, *, force: bool = False, replacement: str | None = None) -> None:
+def create_file(target: Path, content: str, *, force: bool = False, replacement: str | None = None,
+                group: int | None = None) -> None:
     """Write a new settings file. An existing one stays unless force replaces it; a replacement names what --force
     writes. Save replaced content in a private temporary directory.
     """
@@ -175,6 +179,9 @@ def create_file(target: Path, content: str, *, force: bool = False, replacement:
             # Copy first, so that the settings file exists at every moment.
             previous = Path(mkdtemp(prefix="loaf-config-")) / (target.name + PREVIOUS_SUFFIX)
             shutil.copy2(target, previous)
+        if group is not None:
+            os.chown(output.name, -1, group)
+            os.chmod(output.name, 0o640)
         Path(output.name).replace(target)
     except BaseException:
         if previous is not None:
@@ -186,7 +193,7 @@ def create_file(target: Path, content: str, *, force: bool = False, replacement:
 
 
 def prepare_configuration(directory: Path, lower: Sequence[Path], models_name: str | None = "models.ini", *,
-                          force: bool = False, hint: bool = True) -> None:
+                          force: bool = False, hint: bool = True, system: bool = False) -> None:
     """Create config.ini with every default commented out and the model list in effect.
 
     The model list is a copy of the highest lower layer's, so the deployment starts with the same selection.
@@ -195,13 +202,15 @@ def prepare_configuration(directory: Path, lower: Sequence[Path], models_name: s
     if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
         raise SetupError(f"{directory} must be a local configuration directory.")
     directory.mkdir(parents=True, exist_ok=True)
-    create_file(directory / config.CONFIG_NAME, config_template(LOCAL_CONFIG_HEADER), force=force,
-                replacement="the commented defaults" if hint else None)
+    group = directory.stat().st_gid if system else None
+    header = SYSTEM_CONFIG_HEADER if system else LOCAL_CONFIG_HEADER
+    create_file(directory / config.CONFIG_NAME, config_template(header), force=force,
+                replacement="the commented defaults" if hint else None, group=group)
     if models_name is not None:
         source = next((layer / models_name for layer in reversed(lower) if (layer / models_name).is_file()), None)
         if source is not None:
             create_file(directory / models_name, source.read_text(encoding="utf-8"), force=force,
-                        replacement=f"a copy of {source}" if hint else None)
+                        replacement=f"a copy of {source}" if hint else None, group=group)
 
 
 def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group: str | None = None,
@@ -302,7 +311,7 @@ def staged_toolkit(directories: Iterable[Path]) -> list[Path]:
 
 
 def cache_directory(project: Path, relative: Path) -> Path:
-    directory = project / relative
+    directory = data_path(project, relative)
     if directory.resolve() != directory.absolute() or (directory.exists() and not directory.is_dir()):
         raise SetupError(f"{directory} must be a local directory.")
     return directory
@@ -310,13 +319,15 @@ def cache_directory(project: Path, relative: Path) -> Path:
 
 def migrate_install_cache(project: Path) -> None:
     """Move the old cache when the new location has yet to be created."""
-    previous = project / LEGACY_INSTALL_CACHE
-    if not previous.is_dir() or previous.is_symlink():
-        return
     target = cache_directory(project, INSTALL_CACHE)
-    if not target.exists():
-        target.parent.mkdir(exist_ok=True)
-        previous.rename(target)
+    if target.exists():
+        return
+    for relative in (INSTALL_CACHE, LEGACY_INSTALL_CACHE):
+        previous = project / relative
+        if previous != target and previous.is_dir() and previous.resolve() == previous.absolute():
+            target.parent.mkdir(exist_ok=True)
+            previous.rename(target)
+            return
 
 
 def toolkit_files(project: Path, *, download_to: Path | None = None) -> list[Path]:
@@ -740,16 +751,55 @@ def publish_wheels(staging: Path, wheels: Path, record_name: str, inputs: dict) 
     record.replace(wheels / record.name)
 
 
-def install_test_packages(project: Path) -> None:
-    """Cache the optional test packages as wheels and install them into the running virtualenv."""
-    requirements = project / TEST_REQUIREMENTS
+def system_test_environment(project: Path) -> Path:
+    return project / f".test-venv-{os.geteuid()}"
+
+
+def trusted_system_test_environment(project: Path) -> Path:
+    """Locate the user's private test environment inside package-owned directories."""
+    environment = system_test_environment(project)
+    info = project.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or not info.st_mode & stat.S_ISVTX:
+        raise SetupError(f"Expected a package-owned sticky directory at {project}.")
+    if environment.is_symlink() or (environment.exists() and (
+            not environment.is_dir() or environment.stat().st_uid != os.geteuid()
+            or environment.stat().st_mode & 0o077)):
+        raise SetupError(f"Expected an owner-only test environment at {environment}.")
+    return environment
+
+
+def install_test_packages(project: Path, *, system: bool = False) -> None:
+    """Prepare the pinned dependencies for the selected test environment."""
+    requirements = (assets.SYSTEM_TEST_SOURCE if system else project) / TEST_REQUIREMENTS
     if not requirements.is_file():
         raise SetupError(f"No test requirements at {requirements}. Run setup tests in the loaf source checkout.")
     if sys.version_info < (3, 11):
         raise SetupError("The terminal server API tests require Python 3.11 or newer, like the terminal image.")
-    if sys.prefix == sys.base_prefix:
+    if sys.prefix == sys.base_prefix and not system:
         raise SetupError("Run setup tests with the virtualenv that runs loaf test, for example .venv/bin/loaf setup tests.")
     python = Path(sys.executable)
+    environment = trusted_system_test_environment(project) if system else Path(sys.prefix)
+    if system:
+        if environment.exists() and not (environment / "pyvenv.cfg").is_file():
+            raise SetupError(f"{environment} is not a local Python virtualenv.")
+        if not venv_python(environment).is_file():
+            ensure_venv_support(python)
+            created = not environment.exists()
+            try:
+                environment.mkdir(mode=0o700, exist_ok=True)
+                subprocess.run([str(python), "-I", "-m", "venv", "--system-site-packages", str(environment)],
+                               check=True)
+            except BaseException:
+                if created:
+                    shutil.rmtree(environment, ignore_errors=True)
+                raise
+        python = venv_python(environment)
+        print("Install Debian test packages with APT…", file=sys.stderr, flush=True)
+        try:
+            apt("install", "--no-install-recommends", *TEST_APT_PACKAGES)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            print(f"Continuing with the test wheel cache after the APT install failed: {exc}",
+                  file=sys.stderr, flush=True)
     wheels = cache_directory(project, PYTHON_WHEEL_DIR)
     inputs = {
         "requirements": file_digest(requirements),
@@ -773,7 +823,7 @@ def install_test_packages(project: Path) -> None:
     check_python_step(run_python_step([
         *pip_command(python), "install", "--no-index", "--find-links", str(wheels), "--requirement", str(requirements),
     ], env=local_pip_environment()))
-    print(f"Test packages ready in {sys.prefix}")
+    print(f"Test packages ready in {environment}")
 
 
 def install_python(project: Path) -> None:

@@ -26,6 +26,7 @@ import zlib
 from . import apt, assets, cleanup, completion, config, docs, integrations, mcpo, readiness, resources, setup, transfer
 from .locks import AlreadyRunningError, PROJECT_LOCK, project_lock
 from .progress import wait_status
+from .selection import Selection
 
 
 # --- Command names and model-list grammar ---
@@ -44,7 +45,7 @@ COMPOSE_COMMANDS = ("build", "upgrade", "download", "run", "restart", "status", 
 TRANSFER_MODES = ("backup", "restore")
 INSTALL_MODES = ("setup", "install")
 # The checkout's release builder writes both package targets to dist/.
-DIST_DIR = Path("dist")
+DIST_DIR = setup.RELEASE_DIR
 PACKAGE_SCRIPT = Path("scripts/build-release.sh")
 PACKAGE_TARGETS = ("binary", "debian")
 DOWNLOAD_PARTS = ("models", "mcpo")
@@ -71,7 +72,8 @@ import sys
 sys.path.insert(0, sys.argv[1])
 from loaf.testing import run
 sys.path.pop(0)
-sys.exit(run(sys.argv[2], verbose=sys.argv[3] == "1", write_badges=sys.argv[4] == "1"))
+sys.exit(run(sys.argv[2], verbose=sys.argv[3] == "1", write_badges=sys.argv[4] == "1",
+             runtime_dir=sys.argv[5], badges_dir=sys.argv[6], log_file=sys.argv[7]))
 """
 
 
@@ -411,11 +413,7 @@ class Compose:
         return config.terminal_secret_path(self.project_dir, self.settings.terminal_server_secret_file)
 
     def terminal_apt_path(self, configured: Path) -> Path:
-        path = (self.project_dir / configured.expanduser()).resolve()
-        legacy = self.project_dir / setup.LEGACY_INSTALL_CACHE
-        if not path.exists() and path.is_relative_to(legacy):
-            return (self.project_dir / setup.INSTALL_CACHE / path.relative_to(legacy)).resolve()
-        return path
+        return assets.deployment_path(self.project_dir, configured)
 
     def starts_terminal(self, step: Step) -> bool:
         return (self.settings.terminal_server_enabled and step.arguments[0] == "up"
@@ -660,7 +658,27 @@ SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--force", "--allow-r
 SETUP_PARTS = ("docker-deps", "venv", "toolkit", "config", "docs", "terminal-server-key", "create-file-repository")
 CHECKOUT_PARTS = ("venv", "toolkit", "config")
 STANDALONE_PARTS = ("config", "docs")
-SYSTEM_PARTS = ("terminal-server-key", "create-file-repository")
+SYSTEM_PARTS = ("docker-deps", "toolkit", "config", "docs", "terminal-server-key", "create-file-repository")
+SELECTABLE_PARTS = {
+    **{command: ("all", *SETUP_PARTS) for command in INSTALL_MODES},
+    "package": PACKAGE_TARGETS,
+    "download": DOWNLOAD_PARTS,
+    **{command: (*transfer.TYPES, *transfer.ALIASES) for command in TRANSFER_MODES},
+    "docker rm": resources.SELECTABLE,
+}
+PART_NAMES = set().union(*SELECTABLE_PARTS.values())
+PART_SELECTION_HELP = ("Use PART or +PART to add to an empty selection, or start with -PART to exclude from the default set. "
+                       "Apply further additions and removals in order.")
+
+
+class ArgumentParser(argparse.ArgumentParser):
+    def _parse_optional(self, arg_string):
+        # Single-dash part names can be interspersed with ordinary options.
+        if arg_string.startswith("-") and arg_string[1:] in PART_NAMES:
+            return None
+        return super()._parse_optional(arg_string)
+
+
 # loaf uses the deployment files of its installation; the docker-project link of earlier releases is gone.
 NO_DOCKER_PROJECT = ("loaf uses the deployment files of its own installation, so there is no docker-project link "
                      "anymore. List the containers with 'loaf docker ps' and use 'docker logs' or 'docker exec' "
@@ -685,14 +703,15 @@ COMMAND_HELP = {
     "setup": CommandHelp("Prepare a deployment or install loaf from source.", SETUP_OPTIONS, SETUP_NOTES),
     "install": CommandHelp("Alias for setup.", SETUP_OPTIONS, SETUP_NOTES),
     "package": CommandHelp(
-        "Build the standalone executable and Debian package into dist/.",
-        ("--dry-run", "--full-licenses", "--default-config-dir"),
-        "Targets are binary (dist/loaf) and debian (dist/loaf_VERSION_all.deb). Omit targets to build both.\n"
+        "Build the standalone executable and Debian package into data/dist/.",
+        ("--dry-run", "--full-licenses", "--default-config-dir", "--reset-version-counter"),
+        "Targets are binary (data/dist/loaf) and debian (data/dist/loaf_VERSION_all.deb). Omit targets to build both.\n"
+        "Use --reset-version-counter by itself to restart local build numbering at 1.\n"
         "Run from the loaf source directory or select it with --project-dir.",
     ),
     "clean": CommandHelp(
         "Remove generated temporary files and the runtime cache.", ("--dry-run", "--full", "--force"),
-        "--full asks before it removes dist/install-cache/, whose installers an offline host cannot download again.",
+        "--full asks before it removes cached installers, which an offline host cannot download again.",
     ),
     "version": CommandHelp("Show the loaf release, installation and default deployment."),
     "docs": CommandHelp(
@@ -740,7 +759,7 @@ COMMAND_HELP = {
     ),
     "integration": CommandHelp("Print a host integration."),
     "test": CommandHelp(
-        "Run the checkout's verification suite.", ("--config-dir", "--cpu", "--badges"),
+        "Run the verification suite from the checkout or Debian package.", ("--config-dir", "--cpu", "--badges"),
         "Use --cpu to run the Docker and model workflow tests with CPU inference.",
     ),
 }
@@ -793,11 +812,10 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
             parser.add_argument(*flags, **settings)
 
     add("-h", "--help", action="store_true", help="Show help and exit.")
-    add("--project-dir", type=Path, metavar="PATH",
-        help="Use PATH as the project (default: current directory).")
-    add("--system", action="store_true", help="Use the system deployment: settings in /etc/loaf, data in /var/lib/loaf.")
+    add("--project-dir", type=Path, metavar="PATH", help="Select PATH as the local project.")
+    add("--system", action="store_true", help="Use the installed Debian package's system configuration and data paths.")
     add("-v", "--verbose", action="store_true", help="Show external commands or individual test names.")
-    add("--config-dir", type=Path, metavar="PATH", help="Use PATH for settings (default: project config/).")
+    add("--config-dir", type=Path, metavar="PATH", help="Select PATH as the local project's settings directory.")
     add("--namespace", dest="namespace_name", metavar="NAME",
         help="Select the deployment namespace loaf-NAME. Use --namespace= for the default namespace loaf.")
     add("--dry-run", action="store_true", help="Preview without running Docker or changing the project.")
@@ -827,6 +845,7 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
         help="Include full bundled notice texts in the standalone's LICENSE.txt.")
     add("--default-config-dir", type=Path, metavar="DIR",
         help="Build with defaults from DIR (default: config/ in the source checkout).")
+    add("--reset-version-counter", action="store_true", help="Reset the local package build counter.")
     add("--repository-dir", type=Path, metavar="DIR",
         help="Create the APT test repository in DIR (default: a new directory in system temporary storage).")
     add("-f", "--force", action="store_true",
@@ -888,6 +907,8 @@ def show_help(command: str | None, subcommand: str | None) -> None:
     else:
         details = COMMAND_HELP[command] if subcommand is None else SUBCOMMAND_HELP[command][subcommand]
         description, options, notes = details.summary, details.options, details.notes
+        if (f"{command} {subcommand}" if subcommand else command) in SELECTABLE_PARTS:
+            notes += "\n" + PART_SELECTION_HELP
     parser = argparse.ArgumentParser(
         prog=prog, usage=usage, description=description, epilog=notes, add_help=False,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -999,11 +1020,7 @@ def package_script(project: Path) -> Path | None:
     return script if script.is_file() and (package / "pyproject.toml").is_file() else None
 
 
-def default_system_deployment() -> bool:
-    return assets.debian_package() and not (Path.cwd() / "config" / config.CONFIG_NAME).is_file()
-
-
-def run_debian_checkout_tests(checkout: Path, arguments: Sequence[str]) -> int:
+def run_debian_checkout_test_command(checkout: Path, arguments: Sequence[str]) -> int:
     environment = checkout / ".venv"
     python = setup.venv_python(environment)
     # If this virtualenv resolves loaf to the Debian package, stop the delegation here.
@@ -1022,9 +1039,10 @@ def run_debian_checkout_tests(checkout: Path, arguments: Sequence[str]) -> int:
 
 
 def version_report() -> str:
-    if default_system_deployment():
-        system_config = config.system_directory() or config.SYSTEM_CONFIG_DIR
-        deployment = f"system deployment ({system_config}, {assets.SYSTEM_PROJECT_DIR})"
+    if assets.debian_package():
+        default_config, data_dir = assets.system_directories()
+        system_config = config.system_directory() or default_config
+        deployment = f"system deployment ({system_config}, {data_dir})"
     else:
         deployment = "current directory"
     return (
@@ -1168,7 +1186,7 @@ def setup_command(args, parts: Sequence[str], *, project: Path, config_dir: Path
         try:
             if host_parts:
                 setup.migrate_install_cache(project)
-            if host_parts and standalone:
+            if host_parts and (standalone or system):
                 if archive is not None:
                     transfer.setup_from_archive(archive, project, installers=True)
                 if "docker-deps" in host_parts:
@@ -1181,10 +1199,12 @@ def setup_command(args, parts: Sequence[str], *, project: Path, config_dir: Path
             print("See docs/debian.md for Debian host setup.", file=sys.stderr)
             raise
         if "config" in parts:
-            setup.prepare_configuration(config_dir, layer_dirs[:-1], models_name, force=force)
+            options = {"system": True} if system else {}
+            setup.prepare_configuration(config_dir, layer_dirs[:-1], models_name, force=force, **options)
         if "docs" in parts:
             docs.export(project, force=force)
         if "terminal-server-key" in parts:
+            key_path = config.terminal_secret_path(project, settings.terminal_server_secret_file)
             # In a backup folder, the backup's key: its Open WebUI data uses it.
             from_backup = archive is not None and "terminal" in archive.items and (force or not key_path.exists())
             archived_key = transfer.setup_from_archive(archive, project, installers=False) if from_backup else None
@@ -1222,13 +1242,26 @@ def setup_command(args, parts: Sequence[str], *, project: Path, config_dir: Path
     return 0
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -> int:
     # Only full option names: a prefix such as --all must not select --allow-root.
-    parser = argparse.ArgumentParser(prog="loaf", usage=CLI_USAGE, add_help=False, allow_abbrev=False)
+    parser = ArgumentParser(prog="loaf", usage=CLI_USAGE, add_help=False, allow_abbrev=False)
     parser.add_argument("mode", nargs="?")
     parser.add_argument("arguments", nargs="*")
     add_options(parser)
     args = parser.parse_intermixed_args(argv)
+    setup_tests = args.mode in INSTALL_MODES and args.arguments in (["tests"], ["+tests"])
+    # Package builds use a source checkout. Restore can explicitly adopt the current directory.
+    system_mode = args.system or (
+        assets.debian_package() and args.mode != "package" and args.project_dir is None
+        and args.config_dir is None and not args.with_project
+    )
+    if verify_code:
+        from . import signing
+
+        signature_project = (args.project_dir or Path.cwd()).resolve()
+        if not signing.check(verify_code, project=signature_project, config_dir=args.config_dir,
+                             system=system_mode):
+            return 1
     for flag, replacement in RENAMED_OPTIONS.items():
         if getattr(args, f"renamed_{flag[2:].replace('-', '_')}"):
             parser.error(f"{flag} is now {replacement}.")
@@ -1244,20 +1277,26 @@ def main(argv: Sequence[str] | None = None) -> int:
     docker_types = ()
     completion_command = None
     targets = ()
-    download_parts = ()
-    components = tuple(args.arguments) if args.mode in TRANSFER_MODES and args.arguments else None
-    setup_tests = args.mode in INSTALL_MODES and args.arguments == ["tests"]
-    parts = ()
+    components = None
+    setup_selection = None
+
+    def selection(words, parts, label, aliases=()):
+        try:
+            return Selection(words, parts, label=label, aliases=aliases)
+        except ValueError as exc:
+            parser.error(str(exc))
+
     if args.mode in INSTALL_MODES and not setup_tests:
-        parts = tuple(args.arguments) or ("all",)
-        if "tests" in parts:
+        if any(word.lstrip("+-") == "tests" for word in args.arguments):
             parser.error("setup tests installs only the test packages. Name it alone.")
-        if "link-docker-project" in parts:
+        if "link-docker-project" in args.arguments:
             parser.error(NO_DOCKER_PROJECT)
-        if not set(parts) <= {"all", *SETUP_PARTS}:
-            parser.error(f"invalid setup part. Use all, {', '.join(SETUP_PARTS)} or tests.")
-        if len(set(parts)) != len(parts):
-            parser.error("Specify each setup part once.")
+        setup_selection = selection(args.arguments, SETUP_PARTS, "setup part", ("all",))
+    if args.mode in TRANSFER_MODES:
+        try:
+            components = transfer.type_selection(args.arguments)
+        except transfer.TransferError as exc:
+            parser.error(str(exc))
     docs_name = args.arguments[0] if args.mode == "docs" and len(args.arguments) == 1 else None
     if args.mode == "integration" and args.arguments:
         if len(args.arguments) != 1 or args.arguments[0] not in INTEGRATION_HELP:
@@ -1269,11 +1308,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("invalid docker command. Use ps or rm.")
         if docker_command == "ps" and docker_types:
             parser.error("docker ps takes no arguments. See 'loaf docker ps --help'.")
-        if not set(docker_types) <= set(resources.SELECTABLE):
-            parser.error("invalid resource type. Use all, containers, images, volumes or networks.")
-        if len(set(docker_types)) != len(docker_types):
-            parser.error("Specify each resource type once.")
-        docker_types = tuple(kind for kind in resources.KINDS if "all" in docker_types or kind in docker_types)
+        if docker_command == "rm" and docker_types:
+            docker_types = selection(docker_types, resources.KINDS, "resource type", ("all",)).resolve(
+                resources.KINDS, aliases={"all": resources.KINDS})
     elif args.mode == "completion" and args.arguments:
         if len(args.arguments) != 1 or args.arguments[0] not in COMPLETION_HELP:
             parser.error("invalid completion command. Use install, remove or print.")
@@ -1283,19 +1320,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error(f"{args.mode} takes one profile: offline or online.")
         serving = args.arguments[0]
     elif args.mode == "package":
-        targets = tuple(args.arguments) or PACKAGE_TARGETS
-        if not set(targets) <= set(PACKAGE_TARGETS):
-            parser.error("invalid package target. Use binary, debian or both.")
-        if len(set(targets)) != len(targets):
-            parser.error("Specify each package target once.")
+        if args.reset_version_counter:
+            if args.arguments or args.full_licenses or args.default_config_dir is not None:
+                parser.error("Use --reset-version-counter without package targets or build options.")
+        else:
+            targets = selection(args.arguments, PACKAGE_TARGETS, "package target").resolve(PACKAGE_TARGETS)
+            if not targets:
+                parser.error("No package targets selected.")
     elif args.mode == "download":
-        download_parts = tuple(args.arguments) or DOWNLOAD_PARTS
-        if not set(download_parts) <= set(DOWNLOAD_PARTS):
-            parser.error("Invalid download part. Use models, mcpo or both.")
-        if len(set(download_parts)) != len(download_parts):
-            parser.error("Specify each download part once.")
-        if "models" not in download_parts and (args.models_file is not None or args.wait_timeout is not None
-                                               or args.attach):
+        download_selection = selection(args.arguments, DOWNLOAD_PARTS, "download part")
+        if "models" not in download_selection.resolve(DOWNLOAD_PARTS) and (
+                args.models_file is not None or args.wait_timeout is not None or args.attach):
             parser.error("--models-file, --wait-timeout and --attach require the models part of download.")
     elif components is None and args.arguments and args.mode not in INSTALL_MODES and docs_name is None:
         if args.arguments[0] in INTEGRATION_HELP:
@@ -1327,17 +1362,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             and args.mode not in INSTALL_MODES:
         parser.error("--force is only supported by setup, docker rm and clean --full.")
     editor_integration = integration in ("continue", "kilo")
-    named = ()
-    if components:
-        if len(set(components)) != len(components):
-            parser.error("Specify each archive type once.")
-        try:
-            named = transfer.expand_types(components)
-        except transfer.TransferError as exc:
-            parser.error(str(exc))
+    named = (transfer.expand_types(components, mcpo_available=True, defaults=transfer.TYPES)
+             if components is not None and args.arguments else ())
     # Named types decide these options before any backup is searched; the defaults are checked later.
-    if args.mode == "backup" and args.no_terminal_server and "terminal" in (components or ()):
-        parser.error("--no-terminal-server leaves out the terminal type. Omit one of them.")
     if args.mode == "backup" and args.export_models and named and "models" not in named:
         parser.error("--export requires the models type.")
     if args.mode == "restore" and named and "models" not in named:
@@ -1350,14 +1377,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     remove_containers = args.remove_containers is not False
     if args.verify and args.mode != "backup":
         parser.error("--verify is only supported by backup.")
-    if args.verify and components:
+    if args.verify and args.arguments:
         parser.error("--verify checks the whole archive. Omit the types.")
     if args.no_terminal_server and (args.mode != "backup" or args.verify):
         parser.error("--no-terminal-server is only supported when creating a backup.")
     if args.no_mcpo and (args.mode != "backup" or args.verify):
         parser.error("--no-mcpo is only supported when creating a backup.")
-    if args.no_mcpo and "mcpo" in (components or ()):
-        parser.error("--no-mcpo leaves out the mcpo type. Omit one of them.")
     if args.allow_root and args.mode not in INSTALL_MODES:
         parser.error("--allow-root is only supported by setup and install.")
     if args.delete and args.mode != "restore":
@@ -1376,8 +1401,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--full-licenses is only supported by package.")
     if args.default_config_dir is not None and args.mode != "package":
         parser.error("--default-config-dir is only supported by package.")
-    if args.repository_dir is not None and "create-file-repository" not in parts:
-        parser.error("--repository-dir requires setup create-file-repository.")
+    if args.reset_version_counter and args.mode != "package":
+        parser.error("--reset-version-counter is only supported by package.")
     if args.backup_dir is not None and args.mode not in TRANSFER_MODES:
         parser.error("--backup-dir is only supported by backup and restore.")
     if args.attach and (args.verify or args.mode not in (*COMPOSE_COMMANDS, *TRANSFER_MODES)):
@@ -1389,7 +1414,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("--with-project selects the current directory. Omit --system and --project-dir.")
         args.project_dir = Path.cwd()
     if args.system and (args.project_dir is not None or args.config_dir is not None):
-        parser.error("--system uses /etc/loaf and /var/lib/loaf. Omit --project-dir and --config-dir.")
+        parser.error("--system selects the installed deployment. Omit --project-dir and --config-dir.")
     unexpected = any(value is not None for value in (
         args.config_dir, args.namespace_name, args.models_file, args.backup_dir, args.archive,
         args.export_models, args.import_models, args.wait_timeout,
@@ -1418,32 +1443,35 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         return 0
     if args.mode == "test":
-        if args.system:
-            parser.error("test requires a source checkout. Omit --system and use the checkout directory or --project-dir.")
         if args.dry_run or args.namespace_name is not None:
-            parser.error("test supports --project-dir, --config-dir, -v, --cpu and --badges. See 'loaf test --help'.")
-        checkout = (args.project_dir or Path.cwd()).resolve()
-        tests_dir = checkout / TESTS_DIR
+            parser.error("test supports --system, --project-dir, --config-dir, -v, --cpu and --badges.")
+        if args.system and not assets.debian_package() and assets.system_deployment_installed():
+            arguments = sys.argv[1:] if argv is None else argv
+            try:
+                return subprocess.run([str(assets.SYSTEM_LAUNCHER), *arguments], check=False).returncode
+            except OSError as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 1
+            except KeyboardInterrupt:
+                return 130
+        tests_project = assets.SYSTEM_TEST_SOURCE if system_mode else (args.project_dir or Path.cwd()).resolve()
+        tests_dir = tests_project / TESTS_DIR
         if not tests_dir.is_dir():
             parser.error(f"No tests directory at {tests_dir}. Run test from the source checkout or use --project-dir.")
-        if assets.debian_package():
-            return run_debian_checkout_tests(checkout, sys.argv[1:] if argv is None else argv)
-    # Package builds use the working checkout even when invoked with Debian's launcher.
-    system_mode = args.system or (args.mode != "package" and args.project_dir is None and args.config_dir is None
-                                  and default_system_deployment())
-    if system_mode and args.mode in INSTALL_MODES and (
-        setup_tests or not set(parts) <= {"all", *SYSTEM_PARTS} or args.archive is not None
-    ):
-        parser.error("The Debian package prepares the system deployment. Use all, terminal-server-key or create-file-repository "
-                     "and omit --archive, or select a project with --project-dir.")
-    if args.force and "all" in parts:
+        if assets.debian_package() and not system_mode and (
+                (tests_project / setup.PYTHON_PACKAGE_DIR / "pyproject.toml").is_file()
+                or (tests_project / ".venv").is_dir()):
+            return run_debian_checkout_test_command(tests_project, sys.argv[1:] if argv is None else argv)
+    if args.force and setup_selection is not None and (
+            not setup_selection.operations or not setup_selection.operations[0][0]
+            or (True, "all") in setup_selection.operations):
         # Replacing settings or guides needs the part named, so a plain setup never discards them.
         parser.error("--force replaces only what the parts named on the command line would keep. Name the parts "
                      "instead of all, for example: loaf setup "
                      + ("terminal-server-key" if system_mode else "config") + " --force")
     adopt_backup = False
     if system_mode:
-        project_dir = assets.SYSTEM_PROJECT_DIR
+        project_dir = assets.system_directories()[1]
         if not project_dir.is_dir():
             print(f"Error: The system deployment directory {project_dir} is missing. "
                   "Install the Debian package, or omit --system.", file=sys.stderr)
@@ -1463,28 +1491,53 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error(f"Unexpected option for {args.mode}. See 'loaf {args.mode} --help'.")
         try:
             if setup_tests:
+                checkout_setup = (not system_mode and assets.debian_package()
+                                  and (project_dir / setup.TEST_REQUIREMENTS).is_file())
                 if args.dry_run:
-                    print(f"Cache the test package wheels in {project_dir / setup.PYTHON_WHEEL_DIR} "
-                          f"and install them into {sys.prefix}.")
+                    if system_mode:
+                        environment = setup.system_test_environment(project_dir)
+                        print(f"Try to install {' '.join(setup.TEST_APT_PACKAGES)} with APT.")
+                    else:
+                        environment = project_dir / ".venv" if checkout_setup else Path(sys.prefix)
+                    print(f"Cache the test package wheels in {setup.data_path(project_dir, setup.PYTHON_WHEEL_DIR)} "
+                          f"and install them into {environment}.")
                     return 0
+                if checkout_setup:
+                    return run_debian_checkout_test_command(project_dir, sys.argv[1:] if argv is None else argv)
                 with project_lock(project_dir / PROJECT_LOCK):
                     setup.migrate_install_cache(project_dir)
-                    setup.install_test_packages(project_dir)
+                    setup.install_test_packages(project_dir, **({"system": True} if system_mode else {}))
                 return 0
             if args.mode == "clean":
-                cleanup.clean(project_dir, full=args.full, dry_run=args.dry_run, confirm=clean_confirmation(args.force))
+                system_config = (config.system_directory() or assets.system_directories()[0]) if system_mode else None
+                cleanup.clean(project_dir, full=args.full, dry_run=args.dry_run, confirm=clean_confirmation(args.force),
+                              system_config=system_config)
                 return 0
             script = package_script(project_dir)
             if script is None:
                 parser.error("package requires the loaf source directory. Select it with --project-dir.")
+            if args.reset_version_counter:
+                if args.dry_run:
+                    print(f"Reset the package version counter in {project_dir}. The next local build will use build number 1.")
+                    return 0
+                with project_lock(project_dir / PROJECT_LOCK):
+                    return run_build_script(project_dir, ["bash", str(script), "--reset-version-counter"],
+                                            verbose=args.verbose)
             default_config_dir = (project_dir / (args.default_config_dir or "config")).resolve()
             for name in (config.CONFIG_NAME, "models.ini", mcpo.DEFINITION):
                 if not (default_config_dir / name).is_file():
                     raise setup.SetupError(f"Package defaults file is missing: {default_config_dir / name}.")
+            if "debian" in targets:
+                package_settings = config.load(default_config_dir)
+                system_config, system_data = config.package_directories(package_settings)
             if args.dry_run:
                 for target in targets:
                     print(f"Build the standalone executable at {project_dir / DIST_DIR / 'loaf'}."
                           if target == "binary" else f"Build the Debian package in {project_dir / DIST_DIR}.")
+                if "debian" in targets:
+                    print(f"Install Debian settings in {system_config} and use {system_data} for system data.")
+                    if package_settings.package_system_create_test_repository:
+                        print(f"Include the APT test repository at {system_data / setup.TEST_REPOSITORY_DIR}.")
                 if args.full_licenses:
                     print("Include the full license texts in the standalone's master LICENSE.txt.")
                 print(f"Embed config.ini, models.ini and mcpo.json from {default_config_dir}.")
@@ -1508,7 +1561,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     defaults_dir = assets.config_dir()
     if system_mode:
         # The system deployment's own settings are its top layer.
-        config_dir = config.system_directory() or config.SYSTEM_CONFIG_DIR
+        config_dir = config.system_directory() or assets.system_directories()[0]
         layer_dirs = (defaults_dir, config_dir)
     else:
         config_dir = args.config_dir.resolve() if args.config_dir else project_dir / "config"
@@ -1520,16 +1573,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     standalone_setup = (args.mode in INSTALL_MODES and (setup.bundled_release() is not None or not source_checkout)
                         and not system_mode)
     setup_parts = ()
-    if parts:
+    if setup_selection is not None:
         # A source checkout carries its own guides; only its source setup prepares its virtualenv.
         defaults = (() if system_mode else CHECKOUT_PARTS if not standalone_setup
                     else ("config",) if source_checkout else STANDALONE_PARTS)
-        setup_parts = tuple(part for part in SETUP_PARTS if part in parts or ("all" in parts and part in defaults))
-        if "venv" in parts and standalone_setup:
+        setup_parts = setup_selection.resolve(defaults, aliases={"all": defaults})
+        if system_mode and (set(setup_parts) - set(SYSTEM_PARTS) or args.archive is not None):
+            parser.error("The Debian package prepares the system deployment. Omit venv and --archive, "
+                         "or select a project with --project-dir.")
+        if "venv" in setup_parts and standalone_setup:
             parser.error("setup venv prepares a source checkout's virtualenv with the checkout's own setup command. "
                          "See docs/debian.md.")
-        if "docs" in parts and source_checkout:
+        if "docs" in setup_parts and source_checkout:
             parser.error("A source checkout carries its own guides in docs/. Omit docs.")
+    if args.repository_dir is not None and "create-file-repository" not in setup_parts:
+        parser.error("--repository-dir requires setup create-file-repository.")
     if args.backup_dir is not None and args.archive is not None:
         parser.error("Use either --backup-dir or --archive.")
     if args.archive is not None and args.mode != "restore" and not (args.verify or standalone_setup):
@@ -1561,22 +1619,28 @@ def main(argv: Sequence[str] | None = None) -> int:
                 if args.namespace_name is None or args.namespace_name == archive.namespace_name:
                     namespace_name = archive.namespace_name
                     namespace = config.namespace(namespace_name)
-                elif not (args.mode == "restore" and named and set(named) <= set(transfer.PORTABLE_TYPES)):
-                    raise transfer.TransferError(
-                        f"The backup is of namespace {config.namespace(archive.namespace_name)}. Select the matching "
-                        f"--namespace, or restore only {', '.join(transfer.PORTABLE_TYPES)} into another namespace.")
         selected = ()
         if args.mode == "backup" and not args.verify:
             terminal = settings.terminal_server_enabled and not args.no_terminal_server
             mcpo_available = settings.mcpo_enabled and not args.no_mcpo
-            selected = (transfer.expand_types(components, terminal_available=terminal,
-                                              mcpo_available=mcpo_available) if components else
-                        transfer.default_backup_types(
-                            project_dir, terminal=terminal and settings.terminal_server_include_in_backup,
-                            mcpo_enabled=mcpo_available and settings.mcpo_include_in_backup))
+            defaults = (transfer.default_backup_types(
+                project_dir, terminal=terminal and settings.terminal_server_include_in_backup,
+                mcpo_enabled=mcpo_available and settings.mcpo_include_in_backup)
+                if not components.operations or not components.operations[0][0] else ())
+            selected = transfer.expand_types(components, terminal_available=terminal,
+                                             mcpo_available=mcpo_available, defaults=defaults)
+            if args.no_terminal_server and "terminal" in selected:
+                parser.error("--no-terminal-server leaves out the terminal type. Omit one of them.")
+            if args.no_mcpo and "mcpo" in selected:
+                parser.error("--no-mcpo leaves out the mcpo type. Omit one of them.")
         elif args.mode == "restore":
             # Restore always has an archive by now: a missing backup ended above, also in dry runs.
             selected = transfer.requested_types(archive, components)
+        if archive is not None and args.namespace_name is not None and args.namespace_name != archive.namespace_name:
+            if not (args.mode == "restore" and set(selected) <= set(transfer.PORTABLE_TYPES)):
+                raise transfer.TransferError(
+                    f"The backup is of namespace {config.namespace(archive.namespace_name)}. Select the matching "
+                    f"--namespace, or restore only {', '.join(transfer.PORTABLE_TYPES)} into another namespace.")
     except (OSError, transfer.TransferError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -1603,10 +1667,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         settings.import_models if args.import_models is None else args.import_models
     )
     workflow_mode = serving if args.mode in ("run", "restart") else args.mode
-    if args.mode == "download" and "models" not in download_parts:
-        workflow_mode = None
-    if "mcpo" in download_parts and args.arguments and not settings.mcpo_enabled:
-        parser.error("The mcpo download part requires [mcpo] enabled = true in config.ini.")
+    download_parts = ()
+    if args.mode == "download":
+        download_parts = download_selection.resolve(DOWNLOAD_PARTS if settings.mcpo_enabled else ("models",))
+        if not download_parts:
+            parser.error("No enabled download parts selected.")
+        if "models" not in download_parts:
+            workflow_mode = None
+        if "mcpo" in download_parts and not settings.mcpo_enabled:
+            parser.error("The mcpo download part requires [mcpo] enabled = true in config.ini.")
     if export_models:
         workflow_mode = "download"
     elif import_models:
@@ -1637,15 +1706,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.mode == "test":
         # A child isolates suite imports. Require a nonempty suite on every
         # supported Python version.
-        command = [sys.executable, "-c", TEST_RUNNER, str(Path(__file__).resolve().parents[1]),
-                   str(tests_dir), str(int(bool(args.verbose))), str(int(args.badges))]
+        runtime_dir = project_dir / "tests" if system_mode else setup.data_path(project_dir, Path("dist/tests"))
+        log_file = runtime_dir / "test.log" if settings.log_file is None else project_dir / settings.log_file
+        python = Path(sys.executable)
+        if system_mode and setup.system_test_environment(project_dir).exists():
+            try:
+                environment = setup.venv_python(setup.trusted_system_test_environment(project_dir))
+                if environment.is_file():
+                    python = environment
+            except (OSError, setup.SetupError) as exc:
+                print(f"Using system Python for the tests. {exc}", file=sys.stderr)
+        command = [str(python), "-IB", "-c", TEST_RUNNER, str(Path(__file__).resolve().parents[1]), str(tests_dir),
+                   str(int(args.verbose)), str(int(args.badges)), str(runtime_dir),
+                   str(runtime_dir if system_mode else project_dir), str(log_file)]
         env = dict(os.environ)
         for flag in config.TEST_FLAGS:
             env.setdefault(flag.upper(), "1" if getattr(settings, flag) else "0")
         if args.cpu:
             env.update(RUN_DOCKER_TESTS="1", RUN_CPU_TESTS="1", RUN_GPU_TESTS="0")
         try:
-            return subprocess.run(command, cwd=project_dir, check=False, env=env).returncode
+            return subprocess.run(command, cwd=tests_project,
+                                  check=False, env=env).returncode
         except OSError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
@@ -1798,7 +1879,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         # A model snapshot tolerates the serving backend, not the downloader.
                         steps += [*(() if steps else (VALIDATE,)), STOP_DOWNLOADER]
                     # A checkout builds the executable that the folder carries; other installations need one.
-                    script = package_script(project_dir)
+                    script = None if system_mode else package_script(project_dir)
                     executable = None if script is not None else transfer.release_executable(project_dir)
                     skip_mcpo = args.no_mcpo or (settings.mcpo_enabled and not settings.mcpo_include_in_backup
                                                 and "mcpo" not in selected)
@@ -1843,6 +1924,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                             include_mcpo_image=settings.mcpo_enabled,
                             mcpo_definition=mcpo_path,
                             mcpo_registry=settings.mcpo_npm_registry,
+                            system=system_mode,
                         )
                         print("\n" + transfer.report("Backup complete", ("Folder", destination),
                                                      ("Deployment", namespace), ("Contents", ", ".join(selected))),
@@ -1881,7 +1963,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     restored = transfer.restore(
                         project_dir, archive, components, namespace=namespace, settings=settings,
                         configuration=(layer_dirs[:-1], config_dir, namespace_name), delete=args.delete,
-                        system=system_mode,
+                        system=system_mode, rotate_terminal_key=system_mode or assets.standalone_executable() is None,
                     )
                     if not system_mode and not project_ready(project_dir, config_dir):
                         # A project without settings gets the default ones, like after standalone setup.

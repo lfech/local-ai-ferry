@@ -7,6 +7,177 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-11-30 20:55:40 +0100 — Verify configurable test log paths
+
+- CLI fixtures wrote logs at a relative path with spaces and an absolute
+  path outside the project. The Debian launcher test checked resolution
+  of a relative path under the system data directory.
+- The checkout baseline passed 346 checks with 53 skips and wrote
+  `data/tests/test.log`. The separate root-owned timings file rejected updates.
+- The Debian 13 install and purge smoke test passed and verified the default
+  `/var/lib/loaf/tests/test.log`. The bundled suite passed 328 checks with
+  70 skips. Both baselines used the default test opt-ins.
+
+## 2026-11-30 20:47:35 +0100 — Verify detailed test logs
+
+- CLI fixtures checked passing and skipped results, captured stdout and stderr,
+  failure tracebacks, and output produced after a subtest failure. A failed
+  precondition kept its terminal diagnostic concise and recorded the traceback
+  in the file. The fixtures also checked replacement of the previous log.
+- The checkout baseline passed 345 checks with 53 skips and wrote
+  `data/tests/test.log`. The separate root-owned timings file rejected updates
+  from the test user.
+- A disposable Debian 13 install and purge smoke test passed and checked
+  `/var/lib/loaf/test.log` after the bundled suite ran. The bundled suite passed
+  327 checks with 70 skips. Both baselines used the default test opt-ins.
+
+## 2026-11-30 20:37:14 +0100 — Verify estimates for new and opt-in tests
+
+- CLI fixtures added a new case and enabled a previously skipped opt-in case.
+  The affected group and total showed `n/a`, the measured group kept its ETA,
+  and repeating the opt-in run restored the estimates.
+- The checkout baseline passed 345 checks with 53 skips. Its root-owned timing
+  file could not be updated by the test user. In a disposable checkout, the
+  first non-verbose run recorded the timings and the next showed a total ETA.
+  Both runs passed 345 checks with 53 skips.
+
+## 2026-11-30 20:27:32 +0100 — Verify Debian deployment selection
+
+- Reproduced the checkout selection with the installed launcher's download
+  preview. A rebuilt, signature-verified package selected `/var/lib/loaf`
+  for build, download, status and stop from that directory and used the
+  checkout when selected with `--project-dir`.
+- The Debian 13 install and purge smoke test passed. It checked the bundled
+  test suite from a directory with checkout tests, explicit local settings,
+  and that only the system configuration could override code-signature
+  failures for a bare system command. The bundled suite passed 326 checks
+  with 70 skips.
+- The checkout baseline with pinned dependencies passed 344 checks with
+  53 skips. Docker and network test opt-ins were disabled for both baselines.
+
+## 2026-11-30 20:09:48 +0100 — Verify progress during the package reset test
+
+- The focused reset test checked the command's success message in captured
+  output and confirmed the fixture counter was reset.
+- Ran non-verbose `loaf test --badges` in a 100-column pseudo-terminal.
+  The section and total progress bars appeared, and the reset message was
+  absent from the transcript. The baseline passed 343 checks with 53 skips.
+
+## 2026-11-30 20:05:27 +0100 — Verify test setup selects the launcher installation
+
+- The installed package reproduced the issue from the checkout by planning
+  to install test wheels into `/usr`. A rebuilt, signature-verified Debian
+  package previewed APT and the per-user system test virtualenv from the same
+  directory. The explicit `--project-dir` preview and the checkout launcher
+  selected the respective checkout virtualenvs.
+- The focused tests exercised dependency setup dispatch and dry-run output.
+  The checkout baseline passed 343 checks with 53 skips. Docker and network
+  workflows were disabled.
+
+## 2026-11-30 19:51:09 +0100 — Verify local build numbering and release versions
+
+- Built the standalone executable, wheel, and Debian package in a disposable
+  checkout. Each reported `0.8.1+build.1`, and the Debian package carried the
+  same standalone executable. A second build produced `0.8.1+build.2`.
+  The reset preview kept the stored count, the build lock blocked a concurrent
+  reset, and the next build after reset reported `0.8.1+build.1` again.
+- Built a temporary `v0.8.1` tag with an existing local counter. The artifacts
+  used version `0.8.1`, the counter stayed at `23`, and `SHA256SUMS` verified.
+  `dpkg` ranked build `10` above build `9` and `0.8.2` above both.
+- The checkout baseline passed 342 checks with 53 skips. Docker and network
+  workflows were disabled.
+
+## 2026-11-30 19:38:15 +0100 — Verify APT setup for system tests
+
+- The setup and deployment tests checked that the system preview lists
+  the APT packages and that wheel installation follows a successful APT
+  run, an APT error, and a missing `sudo` executable.
+- APT simulation on Debian 13 resolved the three packages with no removals.
+  The host package set was left unchanged.
+- The checkout baseline with the pinned wheels in a disposable virtualenv
+  passed 340 checks with 53 skips. Docker and network workflows were disabled.
+
+## 2026-11-30 19:31:56 +0100 — Verify test preconditions
+
+- The CLI fixture covered disabled checks, shared checks, an independent
+  check continuing after a prerequisite failure, and continuation after all
+  checks passed. It also checked the badge counts.
+- The local Docker run reported missing `loaf/ollama-online:latest`,
+  `loaf/ollama-offline:latest`, and `loaf/open-webui:latest` and stopped after
+  the precondition group. GPU access was skipped because its image was absent.
+  A CPU run checked scratch space and reported a deliberately missing Open
+  Terminal image override. The Docker workflows require the local images
+  before further verification.
+- With the checkout virtualenv's Open Terminal 0.18.9, the runner unit test
+  failed to end its subprocess. The new check reported the 0.17.20 requirement
+  before starting the suite. A disposable virtualenv with the cached pinned
+  test wheels ran `loaf test -v --badges` with 339 passes and 53 skips.
+
+## 2026-11-30 19:13:10 +0100 — Verify overall test progress
+
+- Ran the CLI with stderr attached to pseudo-terminals of 65 and 120
+  columns. The half-complete overall bar appeared on a second line at 65
+  columns and beside the section bar at 120 columns. The package tests
+  checked resizing and clearing the two progress rows before diagnostics.
+- The checkout suite passed 322 cases with 68 skips. All 31 packaging
+  and documentation checks passed in the focused run.
+
+## 2026-11-30 19:07:19 +0100 — Verify progress and failure output
+
+- Reproduced the failing CLI assertion for the missing separator. The
+  packaging and documentation suites passed all 30 cases after the fix.
+  A forced concurrent refresh stayed outside failure and fixture error
+  tracebacks in both terminal and redirected output.
+- The checkout suite passed 321 cases with 68 skips. File permissions
+  prevented this run from updating the checkout's timing cache. The
+  disposable CLI tests passed their timing persistence checks.
+
+## 2026-11-30 19:01:51 +0100 — Verify quiet GPG smoke output
+
+- All eight release tests passed with verbose unittest output and buffering
+  disabled. A successful verification printed no GPG messages. Replacing
+  the fixture tag with an unsigned tag reported the missing signature.
+
+## 2026-11-30 18:59:21 +0100 — Verify disposable smoke signing keys
+
+- Reproduced the cleanup and transfer fixture failures using a simulated
+  host Git signing configuration. With fixture isolation, the checkout
+  suite passed 321 of 389 cases and never called the simulated host signer.
+  The signed-tag smoke case generated a key in a temporary GPG keyring and
+  verified the tag. The 68 skips covered opt-in workloads and optional Open
+  Terminal dependencies.
+- The Debian package build and archive checks passed while
+  `LOAF_SIGNING_KEY_FILE` pointed to a missing release key. All six
+  documentation checks passed.
+
+## 2026-11-30 18:45:11 +0100 — Verify the Debian, CLI and release development cycle
+
+- The final checkout suite ran 388 cases with 335 passes and 53 opt-in
+  skips. The six documentation checks passed separately. A fresh quiet
+  run explained its unavailable ETA, and a later run showed section and
+  overall estimates from `data/tests/runtime_measurements.json`. Cases
+  covered missing and skipped measurements and preservation of unrelated
+  files during portable deployment cleanup.
+- All 14 Compose contract checks and both Debian package checks passed.
+  The latter installed the signed package, ran its bundled suite and
+  recorded timings and badges, rejected a missing installation marker and
+  modified program data, honored the explicit signature override with a
+  warning, and purged the package in disposable Debian 12 and 13 containers.
+- A build with custom system directories produced the configured conffiles
+  and systemd working directory. A disposable Debian-based terminal image
+  generated the optional APT repository. Its package index and source
+  files round-tripped through the installers archive.
+- A standalone executable passed normal startup and license output.
+  Missing runtime metadata, an altered launcher header and a changed
+  payload each failed verification. The explicit override retained the
+  warning and allowed startup. The GitHub attestation workflow passed
+  local YAML parsing. GitHub did not run a tagged release in this cycle.
+- Kilo Code 7.8.40 loaded the generated configuration. Independent
+  verification covered signed selectors, system and virtualenv key
+  rotation and failure handling, Debian 12 source extraction, and
+  checkout and portable layouts. The live model, WebUI, Open Terminal
+  workspace and MCPO deployment workflows were outside this run.
+
 ## 2026-11-30 13:59:50 +0100 — Verify WebUI API keys and MCPO tool defaults
 
 - Checked the API key and model defaults against Open WebUI v0.13.4.

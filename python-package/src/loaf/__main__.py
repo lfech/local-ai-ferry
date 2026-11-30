@@ -3,6 +3,8 @@
 
 # --- Delegate to the same callable registered as the console script ---
 from .cli import main
+from . import assets
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    debian = assets.DATA_DIR == assets.SYSTEM_PACKAGE_MARKER.parent or assets.debian_package()
+    raise SystemExit(main(verify_code="debian" if debian else None))

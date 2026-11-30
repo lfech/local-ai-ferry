@@ -476,7 +476,7 @@ Loaf mounts the configured file read-only at
 `/etc/apt/sources.list.d/apt_source_file.list`. Keep mirror credentials out
 of this file because terminal users can read it. Loaf adds the local
 repository's generated source in `apt_repository_dir.list` as a read-only
-mount from `dist/install-cache/`. If `loaf clean --full` removed the cache,
+mount from the deployment's installer cache. If `loaf clean --full` removed the cache,
 restart serving to regenerate the source after making the repository
 available again.
 

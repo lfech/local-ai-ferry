@@ -6,6 +6,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -30,14 +32,23 @@ jobs:
         run: |
           python3 python-package/tests/release_handoff.py "$RUNNER_TEMP/loaf-release/loaf" \
             --deb "$RUNNER_TEMP/loaf-release/"loaf_*_all.deb
+      - name: Attest the release binaries
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            ${{ runner.temp }}/loaf-release/loaf
+            ${{ runner.temp }}/loaf-release/loaf_*_all.deb
       - name: Attach assets to a draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          LOAF_PROVENANCE: ${{ steps.provenance.outputs.bundle-path }}
         run: |
           cd "$RUNNER_TEMP/loaf-release"
+          cp -- "$LOAF_PROVENANCE" loaf-provenance.jsonl
           if draft=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
             if [ "$draft" = true ]; then
-              gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber ./loaf LICENSE.txt ./*.whl ./*.deb ./*.tar.gz SHA256SUMS
+              gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber ./loaf LICENSE.txt ./*.whl ./*.deb ./*.tar.gz SHA256SUMS loaf-provenance.jsonl
             else
               echo "Release $GITHUB_REF_NAME is already published."
             fi
@@ -47,5 +58,5 @@ jobs:
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --notes "$notes" \
               "$RUNNER_TEMP/loaf-release/loaf" "$RUNNER_TEMP/loaf-release/LICENSE.txt" "$RUNNER_TEMP/loaf-release/"*.whl \
               "$RUNNER_TEMP/loaf-release/"*.deb \
-              "$RUNNER_TEMP/loaf-release/"*.tar.gz "$RUNNER_TEMP/loaf-release/SHA256SUMS"
+              "$RUNNER_TEMP/loaf-release/"*.tar.gz "$RUNNER_TEMP/loaf-release/SHA256SUMS" "$RUNNER_TEMP/loaf-release/loaf-provenance.jsonl"
           fi

@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 # TAG builds the release assets from the tagged commit. The flag modes build from the working files.
-usage='Use scripts/build-release.sh {TAG|--binary-only|--debian-only|--packages} [OUTPUT_DIRECTORY] [--full-licenses] [--default-config-dir=DIR]'
+usage='Use scripts/build-release.sh {TAG|--binary-only|--debian-only|--packages} [OUTPUT_DIRECTORY] [--full-licenses] [--default-config-dir=DIR], or scripts/build-release.sh --reset-version-counter'
 full_licenses=0
 default_config_dir=
 positional=()
@@ -19,12 +19,38 @@ if (( ${#positional[@]} < 1 || ${#positional[@]} > 2 )); then
     exit 2
 fi
 mode=${positional[0]}
-output=${positional[1]:-dist}
+output=${positional[1]:-data/dist}
 host_python=${LOAF_BUILD_PYTHON:-python3}
 working_files=0
 case "$mode" in
-    --binary-only|--debian-only|--packages) working_files=1 ;;
+    --binary-only|--debian-only|--packages|--reset-version-counter) working_files=1 ;;
 esac
+if [[ $mode == --reset-version-counter ]] && (( $# != 1 )); then
+    echo "$usage" >&2
+    exit 2
+fi
+
+counter_file=
+if (( working_files )); then
+    counter_file=data/package-version-counter
+    counter_lock="$counter_file.lock"
+    mkdir -p -- data
+    if [[ -L $counter_lock || ( -e $counter_lock && ! -f $counter_lock ) ]]; then
+        echo "The package build lock must be a regular file: $counter_lock" >&2
+        exit 1
+    fi
+    exec {package_lock_fd}>>"$counter_lock"
+    if ! flock --exclusive --nonblock "$package_lock_fd"; then
+        echo 'A local package build is already running. Wait for it to finish.' >&2
+        exit 1
+    fi
+fi
+if [[ $mode == --reset-version-counter ]]; then
+    rm -f -- "$counter_file"
+    echo 'Package version counter reset. The next local build will use build number 1.'
+    exit 0
+fi
+
 if (( ! working_files )); then
     if [[ -n $default_config_dir ]]; then
         echo 'Use --default-config-dir with a working-file build.' >&2
@@ -82,7 +108,7 @@ if (( working_files )); then
     cp -R -- scripts/licenses "$source/scripts/"
 else
     source_archive="$dist/loaf-$tag-source.tar.gz"
-    git archive --format=tar.gz --prefix="loaf-$tag/" HEAD -- . ':!dist' ':!install-cache' > "$source_archive"
+    git archive --format=tar.gz --prefix="loaf-$tag/" HEAD -- . ':!data' ':!dist' ':!install-cache' > "$source_archive"
     tar -xzf "$source_archive" -C "$stage"
     source="$stage/loaf-$tag"
 fi
@@ -134,21 +160,24 @@ for name, validate in (("models.ini", cli.read_models), (mcpo.DEFINITION, mcpo.r
     validate(target)
 PY
 
-"$host_python" -BI - "$PWD" <<'PY'
+# Reuse local inputs from an older checkout layout.
+checkout_cache=$("$host_python" -BI - "$source/python-package/src" "$PWD" <<'PY'
 from pathlib import Path
 import sys
 
-project = Path(sys.argv[1])
-sys.path.insert(0, str(project / "python-package/src"))
-from loaf.setup import migrate_install_cache
+source, project = map(Path, sys.argv[1:])
+sys.path.insert(0, str(source))
+from loaf import setup
 
-migrate_install_cache(project)
+setup.migrate_install_cache(project)
+print(setup.cache_directory(project, setup.INSTALL_CACHE))
 PY
+)
 
 # Pin the interpreter and the notices for its compiled dependencies.
-# dist/install-cache/python/ keeps the checked downloads, so later builds and backups work offline.
+# data/install-cache/python/ keeps the checked downloads, so later builds and backups work offline.
 python_release=20261110
-"$host_python" - "$stage" "$python_release" "$PWD/dist/install-cache/python" <<'PY'
+"$host_python" - "$stage" "$python_release" "$checkout_cache/python" <<'PY'
 from hashlib import sha256
 from pathlib import Path
 import shutil
@@ -206,15 +235,50 @@ tar -xzf "$stage/licenses.tar.gz" -C "$bundle/python-licenses" --strip-component
     '*/LICENSE' '*/LICENSE.*.txt'
 
 python="$bundle/python/bin/python3"
-version_tag=$("$python" -I - "$source/python-package/pyproject.toml" "$stage/build-requirements.txt" <<'PY'
+version_tag=$("$python" -I - "$source/python-package/pyproject.toml" "$stage/build-requirements.txt" "$counter_file" <<'PY'
 from pathlib import Path
+import re
 import sys
+from tempfile import NamedTemporaryFile
 import tomllib
 
-metadata = tomllib.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+metadata_path = Path(sys.argv[1])
+source = metadata_path.read_text(encoding="utf-8")
+metadata = tomllib.loads(source)
 requirements = metadata["build-system"]["requires"]
 Path(sys.argv[2]).write_text("\n".join(requirements) + "\n", encoding="utf-8")
-print("v" + metadata["project"]["version"])
+version = metadata["project"]["version"]
+if sys.argv[3]:
+    counter = Path(sys.argv[3])
+    if counter.is_symlink() or (counter.exists() and not counter.is_file()):
+        sys.exit(f"The package version counter must be a regular file: {counter}")
+    try:
+        previous = counter.read_text(encoding="utf-8").strip()
+        if not re.fullmatch(r"[0-9]+", previous):
+            raise ValueError("Invalid build number")
+        number = int(previous) + 1
+    except FileNotFoundError:
+        number = 1
+    except ValueError:
+        sys.exit(f"Invalid package version counter in {counter}. Run 'loaf package --reset-version-counter'.")
+    separator = "." if "+" in version else "+"
+    build_version = f"{version}{separator}build.{number}"
+    source, changes = re.subn(rf'(?m)^version[ \t]*=[ \t]*"{re.escape(version)}"[ \t]*$',
+                             f'version = "{build_version}"', source)
+    if changes != 1:
+        sys.exit(f"Expected a single project version in {metadata_path}.")
+    metadata_path.write_text(source, encoding="utf-8")
+    with NamedTemporaryFile(mode="w", encoding="ascii", prefix=".loaf-package-counter-",
+                            dir=counter.parent, delete=False) as handle:
+        temporary = Path(handle.name)
+        try:
+            handle.write(f"{number}\n")
+            handle.flush()
+            temporary.replace(counter)
+        finally:
+            temporary.unlink(missing_ok=True)
+    version = build_version
+print("v" + version)
 PY
 )
 pip=("$python" -Im pip --disable-pip-version-check --no-cache-dir --no-input)
@@ -227,7 +291,7 @@ local_pip() (
 )
 
 requirements=(download --only-binary=:all: --dest "$bundle/wheels" --requirement "$stage/build-requirements.txt")
-cache="$PWD/dist/install-cache/wheels"
+cache="$checkout_cache/wheels"
 if [[ -d $cache ]] && local_pip "${requirements[@]}" --no-index --find-links "$cache" >/dev/null 2>&1; then
     echo "Reuse the cached Python build wheels."
 else
@@ -235,7 +299,7 @@ else
     run_logged "${pip[@]}" "${requirements[@]}"
 fi
 
-echo "Build the loaf wheel…"
+echo "Build the loaf $version_tag wheel…"
 run_logged local_pip wheel --no-index --no-deps --find-links "$bundle/wheels" --wheel-dir "$dist" "$source/python-package"
 
 echo "Assemble the standalone executable…"
@@ -415,9 +479,7 @@ run_logged "$python" -IB -c 'import loaf.cli, unittest, sqlite3, ssl, venv, urll
 run_logged "$python" -IB -m pip --version
 find "$bundle/python" -name __pycache__ -prune -exec rm -rf -- {} +
 printf '%s\n' "$version_tag" > "$bundle/.loaf-release"
-tar -cf - -C "$bundle" .loaf-release LICENSE.txt python python-licenses wheels | gzip -9n > "$stage/payload.tar.gz"
-bundle_id=$(sha256sum "$stage/payload.tar.gz" | cut -d ' ' -f 1)
-"$host_python" - "$source/scripts" "$bundle_id" > "$dist/loaf" <<'PY'
+"$host_python" - "$source/scripts" > "$stage/launcher.in" <<'PY'
 from pathlib import Path
 import sys
 
@@ -426,8 +488,30 @@ launcher = (scripts / "release-launcher.sh").read_text(encoding="utf-8")
 marker = "# LOAF_RUNTIME_LOCK"
 if marker in launcher:
     launcher = launcher.replace(marker, (scripts / "release-runtime.sh").read_text(encoding="utf-8").rstrip())
-sys.stdout.write(launcher.replace("@BUNDLE_ID@", sys.argv[2]))
+sys.stdout.write(launcher)
 PY
+sha256sum "$stage/launcher.in" | cut -d ' ' -f 1 > "$bundle/.loaf-launcher.sha256"
+echo "Sign the standalone runtime…"
+signing_key=${LOAF_SIGNING_KEY_FILE:-"$stage/signing-key.pem"}
+if [[ -z ${LOAF_SIGNING_KEY_FILE:-} ]]; then
+    (umask 077; openssl genpkey -algorithm ED25519 -out "$signing_key")
+fi
+signing_key=$(readlink -f -- "$signing_key")
+"$host_python" -BI - "$source/python-package/src" "$bundle" "$signing_key" <<'PY'
+from pathlib import Path
+import sys
+
+source, bundle, key = map(Path, sys.argv[1:])
+sys.path.insert(0, str(source))
+from loaf import signing
+
+paths = list(map(Path, (".loaf-release", ".loaf-launcher.sha256", "LICENSE.txt", "python", "python-licenses", "wheels")))
+signing.sign_installation(bundle, bundle / signing.SIGNATURE_DIR, paths, key)
+PY
+tar -cf - -C "$bundle" .loaf-release .loaf-launcher.sha256 .loaf-signature LICENSE.txt python python-licenses wheels |
+    gzip -9n > "$stage/payload.tar.gz"
+bundle_id=$(sha256sum "$stage/payload.tar.gz" | cut -d ' ' -f 1)
+sed "s/@BUNDLE_ID@/$bundle_id/g" "$stage/launcher.in" > "$dist/loaf"
 cat "$stage/payload.tar.gz" >> "$dist/loaf"
 chmod 755 "$dist/loaf"
 
@@ -446,7 +530,9 @@ run_logged bash -eu -c '
     test -f config/models.ini
     test -f docs/README.md
     test -f docs/.loaf-docs
-    "$launcher" version | grep -q "^Installation: standalone executable "
+    version_report=$("$launcher" version)
+    grep -Fxq "loaf ${5#v}" <<< "$version_report"
+    grep -q "^Installation: standalone executable " <<< "$version_report"
     "$launcher" docs readme | grep -q "^# Local AI Ferry"
     test ! -e .venv
     test ! -e .git
@@ -454,7 +540,7 @@ run_logged bash -eu -c '
     "$launcher" download --dry-run
     "$launcher" backup config --dry-run | grep -Fxq "  Include the standalone executable $launcher"
     "$launcher" --license | cmp - "$4"
-' bash "$stage/project" "$stage/data" "$dist/loaf" "$dist/LICENSE.txt"
+' bash "$stage/project" "$stage/data" "$dist/loaf" "$dist/LICENSE.txt" "$version_tag"
 publish_standalone() {
     install -m 644 -- "$dist/LICENSE.txt" "$pending/LICENSE.txt"
     install -m 755 -- "$dist/loaf" "$pending/loaf"
@@ -486,7 +572,7 @@ deb_script=$source/scripts/build-deb.sh
 if (( working_files )); then
     deb_script=scripts/build-deb.sh
 fi
-run_logged env SOURCE_DATE_EPOCH="$epoch" LOAF_BUILD_PYTHON="$host_python" \
+run_logged env SOURCE_DATE_EPOCH="$epoch" LOAF_BUILD_PYTHON="$host_python" LOAF_SIGNING_KEY_FILE="$signing_key" \
     bash "$deb_script" "$dist/"*.whl "$dist"
 if (( working_files )); then
     package=$(basename -- "$dist/"*.deb)

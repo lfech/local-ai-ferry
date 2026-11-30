@@ -26,8 +26,8 @@ loaf integration systemd --help
 | Option | Effect |
 | --- | --- |
 | `-h`, `--help` | Print help for `loaf`, a command, an integration or a `docker` command and exit. |
-| `--project-dir PATH` | Select the checkout or deployment. Defaults to the current directory. Setup and restore make a backup folder the project; other commands refuse one and print the typical next steps. [Debian restore](transfer.md#debian-restore) |
-| `--system` | Operate the system deployment with settings in `/etc/loaf` and data in `/var/lib/loaf`. The Debian launcher uses it automatically when the current directory has no `config/config.ini` and no project is selected explicitly. [Debian package](installation.md#debian-package) |
+| `--project-dir PATH` | Select the checkout or deployment explicitly. The checkout launcher and standalone executable default to the current directory. Setup and restore can adopt a backup folder as the project. [Debian restore](transfer.md#debian-restore) |
+| `--system` | Select the Debian package's system configuration and data directories. This is the Debian launcher's default from any directory. [Debian package](installation.md#debian-package) |
 | `-v`, `--verbose` | Show external commands where available. With `test`, show individual test names. |
 
 The standalone executable also accepts `./loaf --license` to print its
@@ -53,6 +53,27 @@ Each command lists the shared options it uses.
 During a run, `loaf` reports the major steps and keeps the progress of Docker
 and Ollama visible. Transfers report bytes and throughput.
 
+## Select command parts
+
+Use a bare name or `+NAME` to add a part, archive type, resource type or
+package target. Start with `-NAME` to remove a part from the command's
+default set. Starting with an addition selects from an empty set. Further
+additions and removals are applied in order. The selected parts execute in
+the command's usual order.
+
+```bash
+loaf backup -models --dry-run
+loaf restore +project --archive /media/ferry/backup-folder --dry-run
+loaf download -mcpo --dry-run
+loaf setup -toolkit --dry-run
+loaf package -binary --dry-run
+loaf docker rm -volumes --dry-run
+```
+
+Selecting `terminal` also selects `webui`. Removing `webui` also removes
+`terminal`. The `--no-terminal-server` and `--no-mcpo` backup options
+also affect the saved images and what restore disables.
+
 ## Commands
 
 ### setup
@@ -65,7 +86,7 @@ part to them. Parts run in the order of the list below.
 | --- | --- | --- |
 | `docker-deps` | Caches Docker Engine, Compose and Buildx packages on Debian 12 or 13 and installs them as needed. [Docker packages](debian.md#install-docker-and-cache-its-packages) | No |
 | `venv` | Source checkout: installs `loaf` into `.venv`, caches the Python wheels and prints the virtualenv activation command. [Debian host setup](debian.md#install-the-loaf-command) | Checkout |
-| `toolkit` | Caches the NVIDIA Container Toolkit packages in `dist/install-cache/` and installs them as needed. | Checkout |
+| `toolkit` | Caches the NVIDIA Container Toolkit packages in the installer cache and installs them as needed. | Checkout |
 | `config` | Creates the project's settings: a `config.ini` with every key commented out and a copy of the model list in effect. [Settings files](configuration.md#project-configuration) | Yes |
 | `docs` | Outside a source checkout: writes the guides of the release to `docs/`. A source checkout carries its own guides. | Outside a checkout |
 | `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with a backup folder, it takes the backup's key, which the backup's Open WebUI data uses. [Terminal server key](terminal-server.md#enable-and-connect) | No |
@@ -102,18 +123,21 @@ that `setup config` creates make one.
   existing Loaf test repository at that path.
 
 Uses `--config-dir PATH` and `--dry-run`. In the system deployment, the Debian
-package prepares the settings, directories and key. Setup accepts `all`,
-which reports this, `terminal-server-key`, which makes the key readable by
-root and the `docker` group, and `create-file-repository`. `--archive` needs a project. The
+package prepares the settings, directories and key. Running setup without
+parts reports the paths. Explicit parts can cache host installers, create
+settings, export docs, create a key or prepare a test repository. The
+system key is readable by root and the `docker` group. `--archive` needs a project. The
 former options `--with-docker-deps`, `--terminal-server-key` and
 `--create-file-repository` name the part that replaced them;
 `link-docker-project` and `--link-docker-project` explain that loaf needs no
 `docker-project` link.
 
-`loaf setup tests` caches the pinned test packages as wheels
-and installs them into the virtualenv that runs `loaf`. It needs Python
-3.11 or newer and a source checkout. Name this part on its own. Use
-`--project-dir` to select the checkout and `--dry-run` to preview the operation.
+`loaf setup tests` prepares the pinned packages for the installation shown by
+`loaf version`. The checkout launcher uses its virtualenv. The Debian launcher
+tries APT and prepares `.test-venv-UID` under the system data directory, even
+when run from a checkout. Setup needs Python 3.11 or newer. Name this part on
+its own. Use `--project-dir` to select a checkout explicitly or `--dry-run` to
+preview setup.
 
 [Inspect the containers](launcher.md#inspect-the-containers) ·
 [Debian restore](transfer.md#debian-restore) · [Test packages](installation.md#test-packages)
@@ -124,15 +148,16 @@ Alias for [`setup`](#setup) with the same options.
 
 ### package
 
-Build release files from the working source checkout into `dist/`. Omit
+Build release files from the working source checkout into `data/dist/`. Omit
 targets to build both, or name a target to build it alone. A combined build
 also publishes a Python wheel. Builds need Linux
 on amd64. Use `--dry-run` to preview them.
 
-- `binary` builds or replaces the standalone executable `dist/loaf` and its `dist/LICENSE.txt`.
-- `debian` builds `dist/loaf_<version>_all.deb` with the standalone executable that system backups carry. It needs `dpkg-deb`.
+- `binary` builds or replaces the standalone executable `data/dist/loaf` and its `data/dist/LICENSE.txt`.
+- `debian` builds `data/dist/loaf_<version>_all.deb` with the standalone executable that system backups carry. It needs `dpkg-deb`. [Debian build settings](configuration.md#debian-package-build-settings)
 - `--default-config-dir DIR` selects package defaults from `DIR` instead of the checkout's `config/`. Relative directories are resolved from the checkout. [Build with packaged defaults](releases.md#build-with-packaged-defaults)
 - `--full-licenses` adds the bundled notice texts to the generated `LICENSE.txt`. Both formats include the project's license, a commercial-use and redistribution guide, source locations and a notice index. The option applies to the standalone executable produced by either target.
+- `--reset-version-counter` resets the checkout's local build number so the next build uses `1`. Use it on its own or with `--dry-run`. [Local build versions](releases.md#local-build-versions)
 
 [Local builds](releases.md#build-and-check-locally) · [Standalone license](releases.md#standalone-license)
 
@@ -144,22 +169,23 @@ the selected project. Uses `--dry-run`.
 
 - `--full` also removes the project virtualenv, generated build and release
   files and the `docker-project` link of an earlier release. It asks before it removes
-  `dist/install-cache/`, whose installers an offline host cannot download again,
-  and keeps it without a terminal.
-- `-f`, `--force` with `--full` removes `dist/install-cache/` without asking. The former `--yes` names it.
+  cached installers, which an offline host cannot download again,
+  and keeps them without a terminal.
+- `-f`, `--force` with `--full` removes cached installers without asking. The former `--yes` names it.
 
 Both modes keep Git history and working files, saved backups, settings,
 credentials and Docker data. A generated directory that holds Git work, a
 backup archive or a mount stays, with a note; the checked Python downloads in
-`dist/install-cache/python/` are no backups. Lock files stay so that commands can
+the installer cache are build inputs. Lock files stay so that commands can
 coordinate. Cleanup resolves the configured terminal key path first, so an
 invalid configuration stops it. After a full clean, run setup again with the
 original standalone executable, or the source setup command in a checkout.
 
 ### version
 
-Print the loaf release, how it was installed, the Python interpreter, the
-deployment data directory and the default deployment. Takes the global options.
+Print the loaf version, including the build suffix for local packages, how it
+was installed, the Python interpreter, the deployment data directory and the
+default deployment. Takes the global options.
 
 ### docs
 
@@ -414,8 +440,8 @@ and `-a` or `--attach`.
 Check a backup and restore its types. All members are checked against the
 hashes in `loaf.json` before the first change, and Docker preconditions, such
 as empty target volumes, before the archive is read. Name the types as for
-`backup`, or omit them to restore everything in the archive. A named type
-must be in the archive; an alias selects the types of its group that the
+`backup`, or omit them to restore everything in the archive. A type added
+by name must be in the archive. An alias selects the types of its group that the
 archive contains.
 
 - `models` merge into the Ollama store; `--delete` mirrors them.
@@ -442,9 +468,8 @@ directory; without one, restore names a backup of another namespace to select
 with `--archive`.
 
 - `--delete` mirrors the archived models by removing destination-only blobs, manifests and Modelfiles.
-- `--with-project` restores into the current directory as a project, even when
-  the Debian launcher would default to the system deployment. Omit `--system`
-  and `--project-dir` when using it.
+- `--with-project` restores into the current directory as a project. Omit
+  `--system` and `--project-dir` when using it.
 - `--import`, `--no-import` enable or disable starting offline Ollama to apply saved Modelfiles after restoring `models`. The default comes from `[transfer] import_models`.
 - `--cpu` uses CPU inference when starting Ollama to apply Modelfiles.
 - `--wait-timeout SECONDS` applies when starting Ollama to import Modelfiles.
@@ -501,17 +526,41 @@ address. Uses `--config-dir PATH`.
 
 ### test
 
-Run the checkout's unittest suite in its editable virtualenv. Run from the
-checkout or select it with `--project-dir PATH`. The Debian launcher uses
-the selected checkout's `.venv` automatically. Use `--config-dir PATH` to
-select the test settings. Each group starts with a heading and reports its result.
+Run the unittest suite. The Debian launcher uses its bundled suite by
+default. To run checkout tests, use the checkout's launcher or select the
+checkout with `--project-dir PATH`. The Debian launcher uses the selected
+checkout's editable virtualenv. Use `--config-dir PATH` to select test
+settings for a project.
+Each group and the full run have a progress bar and an ETA. The overall
+bar moves to the next line when there is too little room in the terminal.
+A group displays `n/a` if any enabled test in that group lacks a recorded
+timing. The total displays `n/a` if any enabled test lacks a timing. Tests
+disabled for the run contribute zero. Non-verbose runs save timings in
+`tests/runtime_measurements.json`
+under the system data directory or in `data/tests/` for a checkout.
+Each new run contributes a quarter of the moving average. Skipped tests
+keep their previous timing, and removed cases are dropped.
+Each non-verbose run replaces its log. The Debian default is `tests/test.log`
+under the system data directory, and the checkout default is
+`data/tests/test.log`. The file records individual results, captured test
+output, and failure tracebacks. The terminal prints the log path.
+[Configure the test log](configuration.md#test-log)
+
+If an enabled suite declares prerequisites, `Test Precondition` runs first.
+Checks cover the Docker and Compose requirements, local images, GPU access,
+scratch space, and the pinned dependencies for the Open Terminal runner API
+as needed by the selected tests. A failed check reports what to fix and
+stops the run before the test suites start.
+
 Local checks run before integration and end-to-end workflows. Use `-v`
 to see each case name and result on one line. Terminals show green for
 passes, yellow for skips and expected failures, and red for failures.
 Set `NO_COLOR` for plain output.
 
-- `--badges` records the run in the [test run record](records/testing.md)
-  and refreshes badges for the groups that ran.
+- `--badges` records the run and refreshes badges for the groups that ran.
+  In a checkout, it updates the [test run record](records/testing.md) and
+  README links. The bundled suite writes reports and badges under
+  `tests/docs/` in the deployment data directory.
 - `--cpu` enables Docker checks and runs the model workflows with CPU inference.
 
 [Verification guide](specification/testing.md)

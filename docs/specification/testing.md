@@ -244,8 +244,8 @@ placement. Use the full [model workflow](#full-isolated-gpu-workflow) for
 long-context inference and model transfer regression checks.
 
 ```bash
-python3 python-package/tests/release_handoff.py dist/loaf --chat-only
-python3 python-package/tests/release_handoff.py dist/loaf --chat-only --gpu
+python3 python-package/tests/release_handoff.py data/dist/loaf --chat-only
+python3 python-package/tests/release_handoff.py data/dist/loaf --chat-only --gpu
 ```
 
 The fixture selects the candidate's bundled `loaf-ollama-cpu` or
@@ -289,7 +289,7 @@ store, and no external network. The outer daemon must allow the
 destination container to run its nested daemon with `--privileged`.
 
 ```bash
-python3 python-package/tests/release_handoff.py dist/loaf
+python3 python-package/tests/release_handoff.py data/dist/loaf
 ```
 
 The check copies a real backup through a read-only mount. The destination
@@ -308,7 +308,7 @@ executable's default backup level.
 
 ```bash
 mkdir -p backup
-python3 python-package/tests/release_handoff.py dist/loaf \
+python3 python-package/tests/release_handoff.py data/dist/loaf \
     --keep backup/release-handoff-fixture
 ```
 
@@ -378,7 +378,7 @@ or override them for a run with the flags below. Transfer tests require Git.
 | Launcher and package | Top-level and command help, rejected option combinations and abbreviations, model-list parsing, Compose command order, `run` with its two profiles and the pointer from the former `offline` and `online` commands, `restart` with a profile and without one, where it restarts the profile that serves and refuses when none or both serve or in a dry run, keeps CPU inference that serves and reports an unreachable Docker daemon with Docker's message, `stop` of one profile that keeps the terminal server while the other one serves, the questions to Docker under the project lock, the running services and their CPU environment as Docker reports them, the project `.env` that Compose reads only with `docker_env_enable` and that `status` then lists, foreground log following, default container removal and its only opt-out `--no-remove-containers`, `--wait-timeout 0` without a limit and refused negative values, `run` refusing `--models-file`, the note for a connected terminal network, dry runs that report a missing backup or a missing standalone executable, the follow-up command that names `--namespace` only when the settings select another one and uses `loaf` in an activated virtualenv or the backup fallback when Debian's launcher is absent, the dry run that refuses a missing terminal key and names `setup terminal-server-key` with `--config-dir`, the pointers from the former setup options and from `link-docker-project`, `package debian` through the release build, default and verbose output, deployment links, failure handling, concurrency, shell quoting, the installed entry points and test output. |
 | Bash completion | Runs the generated script in Bash for commands, subcommands, serving profiles, types, guide names, short and negative options, and positionals already selected. Checks directory and file values in both `--name value` and `--name=value` forms and the empty `--namespace=` value. Also checks per-user script discovery and ownership, `BASH_COMPLETION_USER_DIR`, and the Debian package's system script and purge. |
 | Docker resources | Uses a simulated Docker daemon. Checks that `loaf docker ps` lists only the selected deployment's containers, images, volumes and networks in aligned tables, including the terminal server's chat containers and networks. Checks `--namespace`, chat containers that inherit the provisioner image's Compose labels, the confirmation prompt, `--force` and the pointer from the former `--yes`, the refusal of networks, volumes and images while containers remain, the graceful stop and removal order, a network that disappears after the listing, and that a dry run calls no Docker. Also checks the Compose labels on volumes that loaf creates. |
-| Cleanup | Checks both scopes, dry-run, lock contention, symlink boundaries, the question before `--full` removes `dist/install-cache/` with `--force` and without a terminal, the cached Python runtime downloads that do not protect it, and preservation of Git work, credentials and backup archives. |
+| Cleanup | Checks both scopes, dry-run, lock contention, symlink boundaries, the question before `--full` removes the installer cache with `--force` and without a terminal, the cached Python runtime downloads that do not protect it, and preservation of Git work, credentials and backup archives. |
 | Host setup | Checks APT-managed and pyenv interpreters, wheel reuse and refresh, virtualenv recovery, setup diagnostics, the refusal of source setup as root without `--allow-root`, the hint for a virtualenv owned by another user, standalone setup from a wheel installation outside a checkout, the setup parts with `all` as the default and only the named parts otherwise, the refusal of `docs` in a checkout and of `venv` outside one, the default `config.ini` and model list in the selected `--config-dir`, existing settings and keys that stay until `--force` replaces them for named parts, `--force` refused without part names or with `all`, replaced settings kept as `NAME.old` in a private temporary directory and preservation of legacy backup symlinks, a key only with `terminal-server-key`, the virtualenv activation hint, and the NVIDIA toolkit cache. Also checks that Docker setup is opt-in and uses only the prepared APT source when the cache is present. |
 | Configuration | Checks packaged defaults and their Compose and Dockerfile fallbacks, local overrides, model file selection, INI validation including the renamed `[launcher] version`, `docker_env_enable` and `command_wait_seconds`, single-line edits that keep comments, and resolved Compose settings. Checks subagent, Pyodide and media settings in both WebUI profiles. |
 | Host integrations | Checks the generated systemd unit, with its Docker dependency and stop timeout like the packaged unit and `--cpu`, and the Continue YAML with its default roles and commented capabilities, against project paths, namespace, WebUI settings and model selection. Checks that the Tether command prints installation steps and the official downloads link. Checks that the nginx and Apache templates use the selected WebUI address and port, include WebSocket directives and give placeholders for the hostname and TLS files. |

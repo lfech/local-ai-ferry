@@ -1,6 +1,5 @@
 """Exercise release tagging with temporary Git repositories."""
 
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -8,7 +7,7 @@ import sys
 import tempfile
 import unittest
 
-from tests import ROOT
+from tests import ROOT, git_fixture_environment
 
 
 @unittest.skipUnless(sys.version_info >= (3, 11), "The release helper requires Python 3.11 or newer.")
@@ -25,7 +24,7 @@ class ReleaseTests(unittest.TestCase):
         (self.project / "scripts").mkdir(parents=True)
         self.script = self.project / "scripts/release.py"
         shutil.copyfile(ROOT / "scripts/release.py", self.script)
-        self.env = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+        self.env = git_fixture_environment()
         self.metadata = self.project / "python-package/pyproject.toml"
         self.metadata.parent.mkdir()
         self.write_version("1.2.3")
@@ -78,6 +77,39 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", f"{self.ref}^{{}}"), self.git("rev-parse", "HEAD"))
         self.assertEqual(self.git("for-each-ref", "--format=%(contents)", self.ref), notes)
         self.assertEqual(self.git("for-each-ref", cwd=origin), "")
+
+    def test_signs_and_verifies_a_release_tag_with_a_smoke_key(self):
+        gpg = shutil.which("gpg")
+        gpgconf = shutil.which("gpgconf")
+        if gpg is None or gpgconf is None:
+            self.skipTest("GnuPG is required for the signed release smoke test.")
+        keyring = self.root / "gnupg"
+        keyring.mkdir(mode=0o700)
+        self.env["GNUPGHOME"] = str(keyring)
+        agent = [gpgconf, "--homedir", str(keyring)]
+        self.addCleanup(subprocess.run, [*agent, "--kill", "gpg-agent"], env=self.env,
+                        capture_output=True, check=False, timeout=15)
+        probe = subprocess.run([*agent, "--launch", "gpg-agent"], env=self.env,
+                               capture_output=True, check=False, timeout=15)
+        if probe.returncode:
+            self.skipTest("GnuPG could not start an agent for the temporary test keyring.")
+
+        email = "loaf-smoke@example.invalid"
+        result = subprocess.run(
+            [gpg, "--batch", "--no-tty", "--pinentry-mode", "loopback", "--passphrase", "",
+             "--quick-generate-key", f"Loaf Release Smoke <{email}>", "ed25519", "sign", "1d"],
+            env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.git("config", "gpg.program", gpg)
+        self.git("config", "user.signingkey", email)
+        self.git("config", "tag.gpgsign", "true")
+        self.release("-m", "Smoke release")
+        verification = subprocess.run(
+            ["git", "verify-tag", self.tag], cwd=self.project, env=self.env,
+            capture_output=True, text=True, check=False, timeout=15,
+        )
+        self.assertEqual(verification.returncode, 0, verification.stdout + verification.stderr)
 
     def test_retries_a_failed_push_with_the_same_tag_and_no_other_refs(self):
         origin = self.remote("origin")

@@ -134,7 +134,7 @@ available type and restore recovers everything in the archive.
 | --- | --- | --- |
 | `source` | Git history and working files of a source checkout, without settings, installer caches or the virtualenv | The project directory, replacing existing files with the archived ones |
 | `config` | Settings, saved Modelfiles and APT source files from `config/`, with links to other files there | The configuration directory |
-| `installers` | Cached Python wheels, NVIDIA and Docker Debian packages and the standalone Python runtime downloads from `dist/install-cache/` | The project's `dist/install-cache/` |
+| `installers` | Cached Python wheels, NVIDIA and Docker Debian packages, the standalone Python runtime downloads and the optional APT test repository | `data/install-cache/` in a checkout or `dist/install-cache/` in another deployment. |
 | `images` | The three core images, plus the selected Open Terminal and MCPO images when available locally | The Docker image store |
 | `models` | Ollama blobs, manifests and saved Modelfiles | The Ollama volume, merged |
 | `webui` | The Open WebUI volume with accounts, chats, settings, [saved functions](open-webui.md#move-installed-functions) and terminal connections | A new or empty volume |
@@ -281,14 +281,17 @@ where it is missing. Then it checks every member's hash and content, and the
 user volume's ownership labels and storage settings against the settings in
 effect after the restore. Nothing changes before all checks pass. Restore applies the
 selected types in this order: `source`, `config`, `installers`, `images`,
-`models`, `webui`, `terminal`. Restoring `config` keeps the backup's
+`models`, `webui`, `terminal`, `mcpo`. Restoring `config` keeps the backup's
 namespace and changes only the lines it needs in `config.ini`, so comments
 and other settings stay. A `[launcher] version` line from a backup made
 before the rename becomes `[launcher] namespace`. Restoring `models` or `webui` creates a missing volume with the
 labels that Compose gives its own volumes, so Compose later uses it without a
 warning. Restoring `terminal` creates the user volume with its ownership
-labels and writes the bearer key with owner-only permissions. It refuses a different existing key. Restored
-settings and installers are owner-only as well.
+labels and installs the backup's bearer key. A virtualenv restore that
+replaces the configured key saves the previous value beside it as
+`terminal-server.key.old`. A standalone executable requires a missing or
+matching key. Restored settings and installers have owner-only permissions
+in a project.
 
 In the system deployment, restored settings in `/etc/loaf` and installers
 in `/var/lib/loaf` are readable by the group of those directories, which is
@@ -297,8 +300,12 @@ key keeps its own rule: like the key from `loaf --system setup`, it is
 readable by root and the `docker` group and never by others. Restoring
 `config` keeps the key at `/etc/loaf/terminal-server.key`, even when the
 backup's settings name another path. Writing `/etc/loaf` needs root, so run
-the system restore with `sudo`. In every deployment, restore refuses a
-settings file at the key's path.
+the system restore with `sudo`. A successful replacement saves the old key
+as `terminal-server.key.old` in the system configuration directory, with
+the same restricted access as the active key. A system restore uses the
+package's selected configuration and data paths. Cached installers and
+the optional test APT repository go under the system data directory. Restore
+refuses archived files at the key's path.
 
 Restore starts services only when Modelfile replay is enabled. A project
 without settings gets the default `config.ini` and model list, as from
@@ -341,9 +348,9 @@ restores the archive. A backup folder from a release before 0.5.0 also holds
 a `SHA256SUMS` file, which loaf moves with the folder and no longer reads; a
 release download keeps its own `SHA256SUMS` for the release files.
 
-In a source checkout, backup builds `dist/loaf` from the current working
+In a source checkout, backup builds `data/dist/loaf` from the current working
 files before accessing Docker. The first build needs a connected machine;
-later builds reuse the downloads cached in `dist/install-cache/python/`.
+later builds reuse the downloads cached in `data/install-cache/python/`.
 
 `loaf.json` also lists the archive's types. loaf reads it
 before any payload, so it can refuse an unsupported archive or a missing type
@@ -402,17 +409,17 @@ Source checkout backups prepare the launcher wheel, dependency wheels and wheel
 cache record for `installers`. Backup reuses a current cache and refreshes it
 with package indexes disabled when the package source or Python environment
 changes. Run `loaf install` while connected to populate the cache before your
-first backup from Debian. Building `dist/loaf` caches its checked standalone
-Python downloads in `dist/install-cache/python/`, so later builds and backups from
+first backup from Debian. Building `data/dist/loaf` caches its checked standalone
+Python downloads in `data/install-cache/python/`, so later builds and backups from
 the checkout work offline; `installers` carries them.
 
-On Debian, run `loaf setup` while connected to fill `dist/install-cache/deb/nvidia/`.
+On Debian, run `loaf setup` in the checkout while connected to fill `data/install-cache/deb/nvidia/`.
 Backup includes packages matching the installed NVIDIA toolkit or a complete
 prepared set for the host architecture. Without them, backup warns that the
 destination needs the toolkit for GPU inference and names the command that
 caches its packages for each installation type. On Debian 12 or 13, run
 `loaf setup docker-deps` to include Docker's cached `.deb` files and local APT
-index under `dist/install-cache/deb/docker/`. Use compatible wheels and Debian
+index under the installer cache's `deb/docker/`. Use compatible wheels and Debian
 packages on the destination.
 
 Backup stages each member, records its size and SHA-256 hash, and publishes

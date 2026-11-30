@@ -105,7 +105,7 @@ class CompletionScriptTests(unittest.TestCase):
         for command in cli.INSTALL_MODES:
             with self.subTest(command=command):
                 self.assertEqual(self.complete(command, "tests", "--"),
-                                 ["--dry-run", "--help", "--project-dir", "--verbose"])
+                                 ["--dry-run", "--help", "--project-dir", "--system", "--verbose"])
 
     def test_completion_respects_consumed_positionals(self):
         for words, option in ((("run", "offline", ""), "--cpu"), (("docs", "readme", ""), "--help")):

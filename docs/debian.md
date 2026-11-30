@@ -110,9 +110,9 @@ loaf --help
 
 If you select Python with pyenv, run the first command with that interpreter.
 The bootstrap uses APT for missing venv support only when APT owns that
-Python. It prepares `dist/install-cache/wheels/`, installs the editable launcher
+Python. It prepares `data/install-cache/wheels/`, installs the editable launcher
 in `.venv` from the local wheels, and prepares the NVIDIA Toolkit installers
-in `dist/install-cache/deb/nvidia/`. It ends with the command that activates the
+in `data/install-cache/deb/nvidia/`. It ends with the command that activates the
 virtualenv, `source .venv/bin/activate`; afterwards `loaf` works in that
 shell. `.venv/bin/loaf` also works from the checkout root. Setup uses a complete local set for the host
 architecture or fetches the missing installers on a connected host. Set up the
@@ -145,7 +145,7 @@ own Docker is too old, so setup caches `docker-ce`, `docker-ce-cli`,
 `containerd.io`, `docker-compose-plugin` and `docker-buildx-plugin` from
 Docker's repository. It checks Docker's signing key against a pinned SHA-256
 and resolves the packages with a private APT state, without changing the
-host's sources. The cache is `dist/install-cache/deb/docker/<release>-<architecture>/`.
+host's sources. A checkout caches them in `data/install-cache/deb/docker/<release>-<architecture>/`. Other deployments use `dist/install-cache/`.
 Setup installs Docker from that cache when the Engine, CLI, Compose, or
 Buildx is missing. Use the same Debian release and package architecture on
 the target. The download needs `ca-certificates`.

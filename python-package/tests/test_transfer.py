@@ -23,7 +23,7 @@ from unittest.mock import patch
 
 from loaf import assets, cli, config, docs, setup, transfer
 from loaf.progress import Progress, wait_status
-from tests import DATA, ROOT, StockDefaultsTestCase
+from tests import DATA, ROOT, StockDefaultsTestCase, git_fixture_environment
 
 
 def tar_payload(name, content, **files):
@@ -67,6 +67,9 @@ ACCOUNT = transfer.workspace_prefix("") + OWNER
 @unittest.skipUnless(shutil.which("git"), "Git is required for checkout backup.")
 class TransferTests(StockDefaultsTestCase):
     def setUp(self):
+        environment = patch.dict(os.environ, git_fixture_environment(), clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
         temporary = TemporaryDirectory(prefix="loaf transfer ")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -90,27 +93,28 @@ class TransferTests(StockDefaultsTestCase):
         (self.project / "config/models/blue.model").write_text("FROM model\n", encoding="utf-8")
         self.key = self.project / config.TERMINAL_SECRET
         self.key.write_bytes(KEY)
-        self.wheels = self.project / setup.PYTHON_WHEEL_DIR
-        self.wheels.mkdir(parents=True)
         package = self.project / setup.PYTHON_PACKAGE_DIR
         package.mkdir()
         (package / "pyproject.toml").write_bytes(b"# Exact Python package fixture\n")
+        self.cache = setup.data_path(self.project, setup.INSTALL_CACHE)
+        self.wheels = setup.data_path(self.project, setup.PYTHON_WHEEL_DIR)
+        self.wheels.mkdir(parents=True)
         (self.wheels / "setuptools-example.whl").write_bytes(b"cached build wheel")
         self.launcher_wheel = self.wheels / "local_ai_ferry-example.whl"
         self.fail_wheel_export = False
         (self.project / ".venv").mkdir()
         (self.project / ".venv/pyvenv.cfg").write_text("fixture virtualenv", encoding="utf-8")
-        self.toolkit = self.project / setup.TOOLKIT_DIR / "nvidia-container-toolkit_fixture.deb"
+        self.toolkit = setup.data_path(self.project, setup.TOOLKIT_DIR) / "nvidia-container-toolkit_fixture.deb"
         self.toolkit.parent.mkdir(parents=True)
         self.toolkit.write_bytes(b"fixture deb")
-        self.docker_cache = self.project / setup.DOCKER_DEB_DIR / "trixie-amd64"
+        self.docker_cache = setup.data_path(self.project, setup.DOCKER_DEB_DIR) / "trixie-amd64"
         self.docker_cache.mkdir(parents=True)
         (self.docker_cache / "Packages").write_bytes(b"fixture package index")
         (self.docker_cache / "docker.io_fixture.deb").write_bytes(b"fixture Docker installer")
-        (self.project / setup.INSTALL_CACHE / "scratch.txt").touch()
+        (self.cache / "scratch.txt").touch()
         self.backup_dir = self.root / "transfer disk"
-        self.executable = self.project / "dist/loaf"
-        self.executable.parent.mkdir(exist_ok=True)
+        self.executable = self.project / setup.RELEASE_DIR / "loaf"
+        self.executable.parent.mkdir(parents=True, exist_ok=True)
         self.executable.write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
         executable_patch = patch.dict(os.environ, LOAF_RELEASE_EXECUTABLE=str(self.executable))
         executable_patch.start()
@@ -241,7 +245,7 @@ class TransferTests(StockDefaultsTestCase):
             return json.load(members.extractfile(first))
 
     def archived_installer(self, path):
-        return (transfer.INSTALLER_ARCHIVE_ROOT / path.relative_to(self.project / setup.INSTALL_CACHE)).as_posix()
+        return (transfer.INSTALLER_ARCHIVE_ROOT / path.relative_to(self.cache)).as_posix()
 
     def test_backup_writes_a_typed_archive_and_restore_applies_every_type(self):
         scratch = self.project.parent / "scratch"
@@ -393,14 +397,17 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o600)
         self.assertNotIn(KEY.strip().decode(), self.output.getvalue() + self.progress.getvalue())
 
-        # A different key at the destination stops the restore before any Docker change.
-        key.write_bytes(b"another-terminal-credential-0123456789\n")
+        # A different key at the destination is kept privately after a successful restore.
+        previous = b"another-terminal-credential-0123456789\n"
+        key.write_bytes(previous)
         self.volumes.clear()
         self.received.clear()
         self.assertEqual(self.invoke("restore", "terminal", "--archive", str(self.bundle), custom=False,
-                                     project=self.destination), 1)
-        self.assertIn("differs from the backup", self.progress.getvalue())
-        self.assertEqual((self.volumes, self.received), ({}, []))
+                                     project=self.destination), 0)
+        old_key = key.with_name("terminal-server.key.old")
+        self.assertEqual(key.read_bytes(), KEY)
+        self.assertEqual(old_key.read_bytes(), previous)
+        self.assertEqual(stat.S_IMODE(old_key.stat().st_mode), 0o600)
 
         # A failed user volume restore leaves no new key behind.
         key.unlink()
@@ -408,6 +415,13 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(self.invoke("restore", "terminal", "--archive", str(self.bundle), custom=False,
                                      project=self.root / "third project"), 23)
         self.assertFalse((self.root / "third project" / config.TERMINAL_SECRET).exists())
+        key.write_bytes(previous)
+        old_key.write_bytes(KEY)
+        self.volumes.clear()
+        self.assertEqual(self.invoke("restore", "terminal", "--archive", str(self.bundle), custom=False,
+                                     project=self.destination), 23)
+        self.assertEqual(key.read_bytes(), previous)
+        self.assertEqual(old_key.read_bytes(), KEY)
 
     def test_terminal_backup_without_a_user_volume_saves_only_the_key(self):
         self.settings.write_text("[terminal_server]\nenabled = true\n", encoding="utf-8")
@@ -619,6 +633,8 @@ class TransferTests(StockDefaultsTestCase):
         archive = transfer.open_archive(self.bundle)
         self.assertEqual(transfer.requested_types(archive, ("volumes",)), ("webui",))
         self.assertEqual(transfer.requested_types(archive, ("project",)), ("config",))
+        self.assertEqual(transfer.requested_types(archive, ("-volumes",)), ("config",))
+        self.assertEqual(transfer.requested_types(archive, ("-webui", "+volumes")), ("config", "webui"))
         for types, message in ((("terminal",), "does not contain terminal"), (("models",), "does not contain models"),
                                (("installers",), "does not contain installers")):
             with self.subTest(types=types), self.assertRaisesRegex(transfer.TransferError, message):
@@ -661,7 +677,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertNotIn("Resume serving", self.output.getvalue())
 
     def test_installers_carry_the_cached_python_runtime(self):
-        runtime = self.project / setup.PYTHON_RUNTIME_DIR / "cpython-runtime.tar.gz"
+        runtime = setup.data_path(self.project, setup.PYTHON_RUNTIME_DIR) / "cpython-runtime.tar.gz"
         runtime.parent.mkdir(parents=True)
         runtime.write_bytes(b"checked runtime download")
         (runtime.parent / ".loaf-download-partial").write_bytes(b"partial")
@@ -775,7 +791,7 @@ class TransferTests(StockDefaultsTestCase):
         # The backup's installers supply the host packages without downloads.
         docker.assert_called_once_with(folder, allow_downloads=False)
         toolkit.assert_called_once_with(folder, allow_downloads=False)
-        self.assertEqual((folder / self.docker_cache.relative_to(self.project) / "Packages").read_bytes(),
+        self.assertEqual((setup.data_path(folder, setup.INSTALL_CACHE) / self.docker_cache.relative_to(self.cache) / "Packages").read_bytes(),
                          b"fixture package index")
         self.assertEqual((folder / "loaf").read_bytes(), self.executable.read_bytes())
         self.assertTrue(os.access(folder / "loaf", os.X_OK))
@@ -793,7 +809,7 @@ class TransferTests(StockDefaultsTestCase):
         with (
             patch.object(Path, "cwd", return_value=self.destination),
             patch.object(assets, "debian_package", return_value=True),
-            patch.object(assets, "SYSTEM_PROJECT_DIR", state),
+            patch.object(assets, "system_directories", return_value=(assets.SYSTEM_CONFIG_DIR, state)),
         ):
             arguments = ("restore", "config", "--archive", str(self.bundle))
             self.assertEqual(self.invoke(*arguments, "--dry-run", custom=False, project=None), 0)
@@ -828,11 +844,13 @@ class TransferTests(StockDefaultsTestCase):
         system.mkdir()
         state.mkdir()
         key = system / "terminal-server.key"
+        previous = b"existing-system-terminal-key-0123456789\n"
+        key.write_bytes(previous)
         (system / "config.ini").write_text(f"[terminal_server]\nsecret_file = {key}\n", encoding="utf-8")
         self.volumes.clear()
         with (
             patch.dict(os.environ, LOAF_SYSTEM_CONFIG_DIR=str(system)),
-            patch.object(assets, "SYSTEM_PROJECT_DIR", state),
+            patch.object(assets, "system_directories", return_value=(system, state)),
             patch("loaf.transfer.SYSTEM_GROUP", grp.getgrgid(os.getgid()).gr_name),
         ):
             self.assertEqual(self.invoke("restore", "--system", "--archive", str(self.bundle), custom=False,
@@ -845,7 +863,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(access(system / "config.ini"), (0o640, system.stat().st_gid))
         self.assertEqual(access(system / "models"), (0o750, system.stat().st_gid))
         self.assertEqual(access(system / "models/blue.model"), (0o640, system.stat().st_gid))
-        wheel = state / self.launcher_wheel.relative_to(self.project)
+        wheel = state / setup.INSTALL_CACHE / self.launcher_wheel.relative_to(self.cache)
         self.assertEqual(access(wheel), (0o640, state.stat().st_gid))
         self.assertEqual(access(state / setup.INSTALL_CACHE), (0o750, state.stat().st_gid))
         # The portable settings keep the system key path, and the key follows its own policy.
@@ -853,6 +871,8 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual((settings.port, settings.terminal_server_secret_file), (8818, key))
         self.assertEqual(key.read_bytes(), KEY)
         self.assertEqual(access(key), (0o640, os.getgid()))
+        self.assertEqual((system / "terminal-server.key.old").read_bytes(), previous)
+        self.assertEqual(access(system / "terminal-server.key.old"), (0o640, os.getgid()))
         self.assertFalse((state / config.TERMINAL_SECRET).exists())
         self.assertIn("\nNext step\n  ", self.output.getvalue())
         self.assertIn("--system run offline", self.output.getvalue())
@@ -928,7 +948,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertFalse((folder / "loaf").exists())
         self.assertEqual({path.name: path.read_bytes() for path in moved.iterdir()}, before)
         self.assertEqual(config.load(folder / "config").port, 8818)
-        self.assertEqual((folder / self.toolkit.relative_to(self.project)).read_bytes(), b"fixture deb")
+        self.assertEqual((setup.data_path(folder, setup.INSTALL_CACHE) / self.toolkit.relative_to(self.cache)).read_bytes(), b"fixture deb")
         self.assertIn(f"  Archive     {moved / self.archive.name}\n", output)
         self.assertIn("  Contents    config, installers\n", output)
 
@@ -1433,9 +1453,9 @@ class ArchiveValidationTests(unittest.TestCase):
                 with self.assertRaisesRegex(transfer.TransferError, message):
                     transfer.validate_model_archive(self.path)
 
-    @unittest.skipUnless(hasattr(tarfile, "data_filter"), "Requires Python tar extraction filters.")
     def test_checkout_refuses_reserved_absolute_and_duplicate_paths(self):
-        for name in ("/etc/passwd", "docs/../../outside", "dist/loaf", "backup/x", ".loaf-restore-x/y",
+        for name in ("/etc/passwd", "docs/../../outside", "dist/loaf", "data/dist/loaf", "data/install-cache/pkg",
+                     "data/tests/runtime_measurements.json", "backup/x", ".loaf-restore-x/y",
                      "loaf", "docs"):
             with self.subTest(name):
                 members = [("docs", "dir", None), (name, "dir" if name == "docs" else "file", None if name == "docs" else b"")]
@@ -1444,6 +1464,13 @@ class ArchiveValidationTests(unittest.TestCase):
                 shutil.rmtree(checkout, ignore_errors=True)
                 with self.assertRaisesRegex(transfer.TransferError, "Invalid checkout path"):
                     transfer.stage_checkout(self.path, checkout)
+
+    def test_checkout_refuses_a_chained_symlink_that_resolves_outside(self):
+        write_members(self.path, ("docs/deep", "dir", None), ("docs/deep/alias", "symlink", ".."),
+                      ("docs/escape", "symlink", "deep/alias/../../outside"),
+                      ("python-package/pyproject.toml", "file", b""))
+        with self.assertRaisesRegex(transfer.TransferError, "Checkout link leaves the checkout"):
+            transfer.stage_checkout(self.path, self.root / "checkout")
 
 
 class ProgressTests(unittest.TestCase):

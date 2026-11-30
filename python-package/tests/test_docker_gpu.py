@@ -15,9 +15,12 @@ import urllib.request
 from unittest.mock import patch
 from uuid import uuid4
 
-from loaf import cli, transfer
+from loaf import cli, config, readiness, transfer
+from loaf.testing import Precondition
+from tests import ROOT
 from tests.docker_support import (
-    CPU_TESTS, DEFAULT_IMAGES, GPU_TESTS, command, compose_command, compose_config, poll_fixture_health,
+    CPU_TESTS, DEFAULT_IMAGES, DOCKER_COMPOSE, GPU_TESTS, PROJECT_IMAGES,
+    command, compose_command, compose_config, poll_fixture_health,
 )
 from tests.webui_chat import WebUIChat
 
@@ -40,26 +43,45 @@ OLLAMA_REQUEST = dedent("""\
 """)
 
 
-def model_scratch_directory() -> Path:
+def model_scratch_directory(*, require_space=False) -> Path:
     memory = os.environ.get("USE_MEMORY_TMP") == "1"
     directory = Path("/tmp" if memory else "/var/tmp")
     usage = shutil.disk_usage(directory)
     if usage.free < MODEL_WORKFLOW_SPACE:
-        # Show the warning even when unittest buffers a successful run's output.
-        stream = sys.__stderr__
-        print(f"Warning: model workflow tests may need about 1 GiB in {directory}. "
-              f"Free space is {usage.free / MIB:.0f} MiB.", file=stream)
+        message = (f"Model workflow tests may need about 1 GiB in {directory}. "
+                   f"Free space is {usage.free / MIB:.0f} MiB.")
         if memory:
             # A remount sets total capacity, so account for existing files.
             size_mib = ceil((usage.used + MODEL_WORKFLOW_SPACE) * 1.2 / MIB)
-            print("To extend /tmp when it is mounted as tmpfs, run as root:\n"
-                  f"  mount -o remount,size={size_mib}M /tmp", file=stream)
+            message += ("\nTo extend /tmp when it is mounted as tmpfs, run as root:\n"
+                        f"  mount -o remount,size={size_mib}M /tmp")
+        if require_space:
+            raise AssertionError(message)
+        # Show the warning even when unittest buffers a successful run's output.
+        print(f"Warning: {message}", file=sys.__stderr__)
     return directory
+
+
+def check_model_scratch():
+    with tempfile.TemporaryDirectory(prefix="loaf-model-check-", dir=model_scratch_directory(require_space=True)):
+        pass
+
+
+def check_model_gpu():
+    try:
+        readiness.check_gpu(cli.Compose(ROOT, settings=config.Settings()), DEFAULT_IMAGES[1])
+    except ValueError as exc:
+        raise AssertionError("Docker could not verify NVIDIA GPU access. Run `loaf test --cpu` for CPU workflows.") from exc
+
+
+MODEL_SCRATCH = Precondition("Model test scratch space", check_model_scratch)
+MODEL_GPU = Precondition("NVIDIA GPU access in Docker", check_model_gpu, (PROJECT_IMAGES[1],))
 
 
 @unittest.skipUnless(CPU_TESTS or GPU_TESTS, "Enable the CPU or GPU Docker model workflow.")
 class ModelWorkflowTests(unittest.TestCase):
     cpu = CPU_TESTS
+    preconditions = (DOCKER_COMPOSE, *PROJECT_IMAGES, MODEL_SCRATCH, *((MODEL_GPU,) if GPU_TESTS else ()))
 
     @classmethod
     def setUpClass(cls):

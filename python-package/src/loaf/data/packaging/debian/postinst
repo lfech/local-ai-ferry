@@ -7,13 +7,14 @@ if [ "$1" = configure ]; then
         group=docker
     fi
     # Root, members of the docker group and the systemd service share the system deployment.
-    chown "root:$group" /etc/loaf
-    chmod 0750 /etc/loaf
-    install -d -m 2770 -o root -g "$group" /var/lib/loaf /var/lib/loaf/backup
-    if [ ! -e /etc/loaf/terminal-server.key ]; then
+    chown "root:$group" @SYSTEM_CONFIG_DIR@
+    chmod 0750 @SYSTEM_CONFIG_DIR@
+    install -d -m 3770 -o root -g "$group" @SYSTEM_DATA_DIR@
+    install -d -m 2770 -o root -g "$group" @SYSTEM_DATA_DIR@/backup @SYSTEM_DATA_DIR@/tests
+    if [ ! -e @SYSTEM_CONFIG_DIR@/terminal-server.key ]; then
         /usr/bin/loaf --system setup terminal-server-key >/dev/null
-        chgrp "$group" /etc/loaf/terminal-server.key
-        chmod 0640 /etc/loaf/terminal-server.key
+        chgrp "$group" @SYSTEM_CONFIG_DIR@/terminal-server.key
+        chmod 0640 @SYSTEM_CONFIG_DIR@/terminal-server.key
     fi
     # Compile now so that root never leaves untracked bytecode in dist-packages.
     if command -v py3compile >/dev/null 2>&1; then

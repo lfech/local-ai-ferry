@@ -4,7 +4,8 @@ import json
 import os
 import subprocess
 
-from loaf import cli, config, transfer
+from loaf import cli, config, readiness, transfer
+from loaf.testing import Precondition
 from tests import DATA, ROOT
 
 
@@ -36,6 +37,48 @@ def command(args, *, input=None, timeout=180, decode_errors="strict", env=None, 
         if output:
             details.extend((name, output.decode("utf-8", errors="replace").rstrip()))
     raise AssertionError("\n".join(details))
+
+
+def docker_server_version():
+    return command(["docker", "version", "--format", "{{.Server.Version}}"], timeout=15).strip()
+
+
+def check_docker_engine():
+    try:
+        docker_server_version()
+    except (AssertionError, OSError) as exc:
+        raise AssertionError(f"Start a local Docker Engine and verify your user can access it.\n{exc}") from None
+
+
+def check_docker_engine_26():
+    version = docker_server_version()
+    if int(version.partition(".")[0]) < 26:
+        raise AssertionError(f"Found Docker Engine {version}. Open Terminal and MCPO require Docker Engine 26 or newer.")
+
+
+def check_docker_compose():
+    try:
+        readiness.parse_compose_release(command(["docker", "compose", "version", "--short"], timeout=15).strip())
+    except (AssertionError, OSError, ValueError) as exc:
+        raise AssertionError(f"Install the Docker Compose plugin, version 2.26.1 or newer.\n{exc}") from None
+
+
+def local_image_precondition(image, hint="Run `loaf build --namespace ''` to build the default test images."):
+    def check():
+        result = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", image], timeout=15,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, encoding="utf-8", errors="replace",
+        )
+        if result.returncode:
+            raise AssertionError(f"{result.stderr.strip() or f'Could not inspect {image}.'}\n{hint}")
+
+    return Precondition(f"Docker image {image}", check, (DOCKER_ENGINE,))
+
+
+DOCKER_ENGINE = Precondition("Docker Engine access", check_docker_engine)
+DOCKER_ENGINE_26 = Precondition("Docker Engine 26 or newer", check_docker_engine_26, (DOCKER_ENGINE,))
+DOCKER_COMPOSE = Precondition("Docker Compose", check_docker_compose)
+PROJECT_IMAGES = tuple(local_image_precondition(image) for image in DEFAULT_IMAGES)
 
 
 def compose_command(compose, step, *, env=None, **options):

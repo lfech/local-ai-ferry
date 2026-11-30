@@ -17,7 +17,16 @@ os.environ.pop("VIRTUAL_ENV", None)
 # --- Fixture paths belong to the checkout, independently of the CLI's cwd ---
 TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parent.parent
-DATA = ROOT / "python-package/src/loaf/data"
+DATA = assets.DATA_DIR
+
+
+def git_fixture_environment() -> dict[str, str]:
+    """Run temporary repositories with their own Git configuration."""
+    environment = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+    for name in ("GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_TEMPLATE_DIR",
+                 "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
+        environment.pop(name, None)
+    return environment
 
 
 class StockDefaultsTestCase(unittest.TestCase):
@@ -30,5 +39,6 @@ class StockDefaultsTestCase(unittest.TestCase):
             return TESTS_DIR / "fixtures/defaults" if assets.DATA_DIR == data_dir else assets.DATA_DIR / "config"
 
         with (patch.object(assets, "config_dir", side_effect=default_config),
+              patch.object(assets, "debian_package", return_value=False),
               patch.object(assets, "system_deployment_installed", return_value=False)):
             return super().run(result)

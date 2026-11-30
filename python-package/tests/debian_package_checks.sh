@@ -4,7 +4,7 @@
 set -eu
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq --no-install-recommends python3 groff-base >/dev/null
+apt-get install -y -qq --no-install-recommends python3 git rsync groff-base openssl >/dev/null
 # A locally installed Python package or launcher can take precedence on a host with both channels.
 local_site=$(/usr/bin/python3 -I -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
 mkdir -p "$local_site/loaf" /usr/local/bin
@@ -17,6 +17,8 @@ rm /usr/local/bin/loaf
 fail() { echo "FAIL: $*" >&2; exit 1; }
 cd "$(mktemp -d)"
 loaf version | grep -q '^Installation: Debian package$' || fail "version does not report the Debian package"
+rm "$local_site/loaf/__init__.py"
+rmdir "$local_site/loaf"
 loaf version | grep -q '^Default deployment: system deployment (/etc/loaf, /var/lib/loaf)$' || fail "default deployment"
 for mode in status download stop; do
     loaf "$mode" --dry-run | grep -Fqx 'Plan for /var/lib/loaf (loaf)' || fail "$mode system deployment"
@@ -24,15 +26,25 @@ done
 loaf run offline --cpu --dry-run | grep -Fqx 'Plan for /var/lib/loaf (loaf)' || fail "system serving plan"
 mkdir config
 printf '[launcher]\nnamespace = local-fixture\n' > config/config.ini
-loaf status --dry-run | grep -Fqx "Plan for $PWD (loaf-local-fixture)" || fail "local settings take precedence"
-loaf version | grep -qx 'Default deployment: current directory' || fail "version reports the local deployment"
+for mode in status download stop; do
+    loaf "$mode" --dry-run | grep -Fqx 'Plan for /var/lib/loaf (loaf)' || fail "$mode ignores the current directory's settings"
+done
+loaf --project-dir . status --dry-run | grep -Fqx "Plan for $PWD (loaf-local-fixture)" || fail "explicit project settings"
+loaf --config-dir config download --dry-run | grep -Fqx "Plan for $PWD (loaf-local-fixture)" || fail "explicit download settings"
+loaf version | grep -Fqx 'Default deployment: system deployment (/etc/loaf, /var/lib/loaf)' || fail "version reports the system deployment"
 loaf --system status --dry-run | grep -Fqx 'Plan for /var/lib/loaf (loaf)' || fail "explicit system deployment"
+test_setup=$(loaf setup tests --dry-run)
+printf '%s\n' "$test_setup" | grep -Fq 'Try to install python3-aiohttp python3-httpx python3-yarl with APT.' \
+    || fail "Debian test dependency preview"
+printf '%s\n' "$test_setup" | grep -Fq "install them into /var/lib/loaf/.test-venv-$(id -u)." \
+    || fail "Debian test environment from a configured directory"
 rm config/config.ini
 rmdir config
 loaf docs | grep -q '^  installation ' || fail "guide list"
 loaf docs readme | head -1 | grep -q '^# Local AI Ferry' || fail "README guide"
 [ "$(stat -c %a:%U /etc/loaf)" = 750:root ] || fail "/etc/loaf permissions"
-[ "$(stat -c %a:%U /var/lib/loaf)" = 2770:root ] || fail "/var/lib/loaf permissions"
+[ "$(stat -c %a:%U /var/lib/loaf)" = 3770:root ] || fail "/var/lib/loaf permissions"
+[ "$(stat -c %a:%U /var/lib/loaf/tests)" = 2770:root ] || fail "shared test directory permissions"
 [ "$(stat -c %a /var/lib/loaf/backup)" = 2770 ] || fail "shared backup directory permissions"
 [ "$(stat -c %a /etc/loaf/terminal-server.key)" = 640 ] || fail "terminal key permissions"
 python3 - <<'PY'
@@ -71,6 +83,31 @@ bash -c '. "$1"; compopt() { :; }; COMP_WORDS=(loaf dock); COMP_CWORD=1; _loaf; 
 loaf completion install | grep -q 'Debian package provides Bash completion' || fail "completion install in system mode"
 [ ! -e "$HOME/.local/share/bash-completion/completions/loaf" ] || fail "user completion written beside the package"
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || fail "Python version"
+mkdir -p python-package/tests
+touch python-package/tests/__init__.py
+loaf test --badges || fail "installed test suite from a directory with checkout tests"
+[ -s /var/lib/loaf/tests/test.log ] || fail "system test log"
+grep -q 'Ran .* tests' /var/lib/loaf/tests/test.log || fail "system test log summary"
+[ -s /var/lib/loaf/tests/runtime_measurements.json ] || fail "system test timings"
+[ -s /var/lib/loaf/tests/docs/records/testing.md ] || fail "system test record"
+
+# A damaged installed file stops commands until the operator enables the explicit override.
+mv "$defaults/../debian-package" /tmp/loaf-debian-marker
+if loaf --system version >/tmp/loaf-signature.stdout 2>/tmp/loaf-signature.stderr; then
+    fail "missing installation marker bypassed signature verification"
+fi
+grep -q 'code signature check failed' /tmp/loaf-signature.stderr || fail "missing code signature warning"
+mv /tmp/loaf-debian-marker "$defaults/../debian-package"
+printf '\n# signature verification fixture\n' >> "$defaults/../compose.cpu.yml"
+mkdir config
+printf '[package]\ncode_signature_fail_allow = true\n' > config/config.ini
+if loaf version >/tmp/loaf-signature.stdout 2>/tmp/loaf-signature.stderr; then
+    fail "the current directory overrode the system signature policy"
+fi
+grep -q 'code signature check failed' /tmp/loaf-signature.stderr || fail "missing code signature warning"
+sed -i '/^\[package\]$/a code_signature_fail_allow = true' /etc/loaf/config.ini
+loaf version >/tmp/loaf-signature.stdout 2>/tmp/loaf-signature.stderr || fail "signature override"
+grep -q 'code signature check failed' /tmp/loaf-signature.stderr || fail "signature override hid the warning"
 
 touch /var/lib/loaf/backup/kept
 dpkg --purge loaf >/dev/null

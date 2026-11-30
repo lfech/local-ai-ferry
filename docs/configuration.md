@@ -15,7 +15,7 @@ Settings come in three layers. Later layers override individual keys of
 earlier ones, so the project has the final say:
 
 1. the packaged defaults,
-2. the system settings in `/etc/loaf/config.ini`,
+2. the system settings, by default in `/etc/loaf/config.ini`,
 3. the project's `config/config.ini`.
 
 Only a project's `config.ini` can move the system layer with `[launcher]
@@ -23,9 +23,9 @@ system_config = PATH`. Set it blank to skip the system settings. The model
 list comes from the highest layer that has `models.ini`: the project, then
 `/etc/loaf`, then the packaged list. `--config-dir PATH` selects the project's
 settings directory. `--project-dir PATH` selects its data directory. The
-Debian launcher automatically selects the current project when it has
-`config/config.ini`. Use `--system` to select `/etc/loaf` and `/var/lib/loaf`
-from any directory. `loaf` validates every layer before Docker starts.
+Debian launcher defaults to the installed system paths. See the
+[deployment selection options](cli-help.md#global-options) for selecting a
+local project. `loaf` validates every layer before Docker starts.
 `loaf status` lists the settings files in use.
 
 `loaf setup` creates the project's settings when they are missing and keeps
@@ -87,6 +87,34 @@ and backup selection. [MCPO setup](mcpo.md)
 [Open WebUI settings](open-webui.md) ·
 [Terminal server settings](terminal-server.md#workspace-policy)
 
+### Debian package build settings
+
+Set these values in `[package]` before running `loaf package debian`.
+The build records them in the Debian package.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `system_config_dir` | `/etc/loaf` | System INIs, MCPO definition and the default terminal server key. |
+| `system_data_dir` | `/var/lib/loaf` | Backup folders, installer caches, test results and the deployment lock. |
+| `system_create_test_repository` | `false` | Build and include the APT test repository under `dist/install-cache/deb/test-repository/` in the system data directory. |
+
+Use separate, dedicated absolute directories with no spaces or dot
+segments. To build the optional repository, first build the Open Terminal
+image for the selected namespace and run the package build on a connected
+host. To use the installed repository in chat workspaces, set
+`[terminal_server] apt_repository_dir` to its installed path.
+
+[Build with packaged defaults](releases.md#build-with-packaged-defaults) ·
+[APT file repository test](terminal-server.md#apt-file-repository-test)
+
+### Code signature failures
+
+The Debian launcher and standalone executable use OpenSSL to check
+their signed runtime files on each run. A failed check warns and exits.
+Set `[package] code_signature_fail_allow = true` in the deployment's
+`config.ini` to continue after a warning. The default is `false`.
+[Release signatures](releases.md#release-signatures)
+
 ### Select an Ollama build recipe
 
 Set `[images] ollama_image` in `config/config.ini`, then run `loaf build`
@@ -143,6 +171,13 @@ images used by the selected recipe.
 [Compose interpolation](https://docs.docker.com/reference/compose-file/interpolation/) ·
 [Ollama GPU selection](https://docs.ollama.com/gpu#gpu-selection) ·
 [Terminal server acceptance checks](terminal-server.md#acceptance-checks)
+
+### Test log
+
+Set `[tests] log_file` to choose where non-verbose `loaf test` saves its log.
+Use an absolute path or a path relative to the project directory. For a
+Debian system deployment, relative paths start at the system data directory.
+Leave the setting blank to use the [default test log path](cli-help.md#test).
 
 ### Model test scratch space
 

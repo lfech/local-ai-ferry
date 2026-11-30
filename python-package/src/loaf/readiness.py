@@ -29,6 +29,17 @@ def docker_output(compose: Compose, command: list[str]) -> str:
     return result.stdout.strip()
 
 
+def parse_compose_release(version: str) -> tuple[int, int, int]:
+    match = re.match(r"v?(\d+)\.(\d+)(?:\.(\d+))?(?=$|[-+])", version)
+    if not match:
+        raise ValueError(f"Unrecognized Docker Compose version {version!r}.")
+    major, minor, patch = match.groups()
+    release = int(major), int(minor), int(patch or 0)
+    if release < MINIMUM_COMPOSE:
+        raise ValueError(f"Found {version!r}. Compose 2.26.1 or newer is required.")
+    return release
+
+
 def compose_output(compose: Compose, *arguments: str) -> str:
     from .cli import PROFILES, Step
 
@@ -164,13 +175,7 @@ def check(compose: Compose, *, cpu: bool = False) -> bool:
 
     def compose_version():
         version = docker_output(compose, ["docker", "compose", "version", "--short"])
-        match = re.match(r"v?(\d+)\.(\d+)(?:\.(\d+))?(?=$|[-+])", version)
-        if not match:
-            raise ValueError(f"Unrecognized Docker Compose version {version!r}.")
-        release = tuple(int(part or 0) for part in match.groups())
-        if release < MINIMUM_COMPOSE:
-            raise ValueError(f"Found {version!r}. Compose 2.26.1 or newer is required.")
-        return release, version
+        return parse_compose_release(version), version
 
     def compose_services():
         return json.loads(compose_output(compose, "config", "--format", "json"))["services"]

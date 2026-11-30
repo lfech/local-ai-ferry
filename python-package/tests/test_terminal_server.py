@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager, closing, redirect_stderr, redirect_s
 from functools import partial
 import hashlib
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from importlib.metadata import PackageNotFoundError, version
 import importlib.util
 import io
 import json
@@ -25,8 +26,12 @@ from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 from loaf import cli, config, transfer
+from loaf.testing import Precondition
 from tests import DATA, StockDefaultsTestCase
-from tests.docker_support import command, compose_command, poll_fixture_health
+from tests.docker_support import (
+    DOCKER_COMPOSE, DOCKER_ENGINE_26, PROJECT_IMAGES,
+    command, compose_command, docker_server_version, local_image_precondition, poll_fixture_health,
+)
 
 try:
     from aiohttp import ClientSession, WSMsgType, web
@@ -864,9 +869,32 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(await isolated.connect("workspace", labels), network)
 
 
+TEST_TERMINAL_IMAGE = os.environ.get("LOAF_TEST_TERMINAL_IMAGE", "loaf/open-terminal:latest")
+TERMINAL_IMAGE_CHECK = local_image_precondition(
+    TEST_TERMINAL_IMAGE,
+    "Enable the terminal server and run `loaf build --namespace ''`, or select an image with LOAF_TEST_TERMINAL_IMAGE.",
+)
+
+
+def check_terminal_scripts():
+    """The serving test runs the scripts baked into the image."""
+    for name in ("provisioner.py", "runner.py"):
+        baked = subprocess.run([
+            "docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--entrypoint", "cat",
+            TEST_TERMINAL_IMAGE, f"/opt/loaf-terminal/{name}",
+        ], capture_output=True, timeout=30)
+        if baked.returncode or baked.stdout != (DATA / "docker/terminal-server" / name).read_bytes():
+            raise AssertionError(f"{TEST_TERMINAL_IMAGE} lacks this checkout's {name}. Rebuild it with loaf build, "
+                                 "or select a current image with LOAF_TEST_TERMINAL_IMAGE.")
+
+
 @unittest.skipUnless(os.environ.get("RUN_TERMINAL_SERVER_TESTS") == "1", "Set RUN_TERMINAL_SERVER_TESTS=1 for terminal-server Docker tests.")
 class TerminalServerDockerTests(unittest.TestCase):
-    image = os.environ.get("LOAF_TEST_TERMINAL_IMAGE", "loaf/open-terminal:latest")
+    image = TEST_TERMINAL_IMAGE
+    preconditions = (
+        DOCKER_COMPOSE, DOCKER_ENGINE_26, *PROJECT_IMAGES[1:],
+        Precondition("Open Terminal scripts match the checkout", check_terminal_scripts, (TERMINAL_IMAGE_CHECK,)),
+    )
 
     @staticmethod
     def run_control_client(project, script, *args, timeout=180):
@@ -1334,7 +1362,7 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
     def test_offline_and_connected_workspaces_survive_a_cold_restart(self):
         # Each profile uses its own Compose project, volumes and labels, so both run at once.
         bridge_options = self.bridge_options()
-        self.require_current_scripts()
+        check_terminal_scripts()
         with ThreadPoolExecutor(max_workers=2) as executor:
             checks = {
                 profile: executor.submit(self.check_profile, profile, webui, bridge_options=bridge_options)
@@ -1344,19 +1372,8 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
                 with self.subTest(profile=profile):
                     check.result()
 
-    def require_current_scripts(self):
-        """This test runs the scripts baked into the image, so the image must match the checkout."""
-        for name in ("provisioner.py", "runner.py"):
-            baked = subprocess.run([
-                "docker", "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "cat",
-                self.image, f"/opt/loaf-terminal/{name}",
-            ], capture_output=True)
-            if baked.returncode or baked.stdout != (DATA / "docker/terminal-server" / name).read_bytes():
-                self.fail(f"{self.image} lacks this checkout's {name}. Rebuild it with loaf build, "
-                          "or select a current image with LOAF_TEST_TERMINAL_IMAGE.")
-
     def bridge_options(self):
-        version = command(["docker", "version", "--format", "{{.Server.Version}}"]).strip()
+        version = docker_server_version()
         major = int(version.split(".")[0])
         if major < 26:
             self.skipTest(f"The terminal server requires Docker Engine 26 or newer (found {version}).")
@@ -1523,8 +1540,23 @@ for target in sys.argv[1:]:
 """)
 
 
+def check_runner_api_dependencies():
+    expected = config.OPEN_TERMINAL_IMAGE.rsplit(":", 1)[1].removesuffix("-slim")
+    try:
+        installed = version("open-terminal")
+    except PackageNotFoundError:
+        installed = "no installed distribution"
+    if installed != expected:
+        raise AssertionError(f"The runner API test requires Open Terminal {expected} (found {installed}). "
+                             "Run `loaf setup tests` in the test environment.")
+    if importlib.util.find_spec("httpx") is None:
+        raise AssertionError("The runner API test requires httpx. Run `loaf setup tests` in the test environment.")
+
+
 @unittest.skipUnless(importlib.util.find_spec("open_terminal"), "Install the pinned Open Terminal for API tests.")
 class RunnerTests(unittest.IsolatedAsyncioTestCase):
+    preconditions = (Precondition("Open Terminal runner API dependencies", check_runner_api_dependencies),)
+
     async def test_real_tool_process_exits_when_its_limit_expires(self):
         from httpx import ASGITransport, AsyncClient
 

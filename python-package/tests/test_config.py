@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from loaf import assets, cli, config
+from loaf import assets, cli, config, setup
 from tests import ROOT, StockDefaultsTestCase
 
 
@@ -32,10 +32,32 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertTrue(settings.api_keys_enable)
         self.assertEqual(settings.mcpo_tools, "all")
 
+    def test_managed_cache_paths_follow_a_checkout_move_and_a_portable_restore(self):
+        package = self.project / "python-package"
+        package.mkdir()
+        (package / "pyproject.toml").touch()
+        old = self.project / "dist/install-cache/terminal-server.key"
+        old.parent.mkdir(parents=True)
+        old.write_bytes(b"x" * 32)
+        self.assertEqual(config.terminal_secret_path(self.project, old), old)
+        setup.migrate_install_cache(self.project)
+        current = self.project / "data/install-cache/terminal-server.key"
+        self.assertEqual(config.terminal_secret_path(self.project, old), current)
+        self.assertEqual(current.read_bytes(), b"x" * 32)
+        portable = self.project / "portable"
+        source = Path("data/install-cache/deb/test-repository/apt-test-repository.list")
+        self.assertEqual(assets.deployment_path(portable, source),
+                         portable / "dist/install-cache/deb/test-repository/apt-test-repository.list")
+
     def test_checkout_config_supplies_the_packaged_defaults(self):
         for filename in ("config.ini", "models.ini", "mcpo.json"):
             with self.subTest(filename=filename):
-                self.assertEqual((assets.DATA_DIR / "config" / filename).resolve(), ROOT / "config" / filename)
+                bundled = assets.DATA_DIR / "config" / filename
+                source = ROOT / "config" / filename
+                if bundled.is_symlink():
+                    self.assertEqual(bundled.resolve(), source)
+                else:
+                    self.assertEqual(bundled.read_bytes(), source.read_bytes())
 
     def test_compose_and_dockerfile_fallbacks_match_built_in_defaults(self):
         defaults = config.Settings()

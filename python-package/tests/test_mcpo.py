@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from loaf import cli, config, mcpo, transfer
 from tests import DATA, ROOT, StockDefaultsTestCase
-from tests.docker_support import command, compose_command
+from tests.docker_support import DOCKER_COMPOSE, DOCKER_ENGINE_26, command, compose_command
 
 
 def example():
@@ -270,6 +270,8 @@ class McpoDefinitionTests(StockDefaultsTestCase):
 
 @unittest.skipUnless(os.getenv("RUN_MCPO_TESTS") == "1", "Set RUN_MCPO_TESTS=1 for network and Docker MCPO checks.")
 class McpoWorkflowTests(unittest.TestCase):
+    preconditions = (DOCKER_COMPOSE, DOCKER_ENGINE_26)
+
     def test_prepare_serve_and_restore_without_a_registry(self):
         with TemporaryDirectory(prefix="loaf-mcpo-test-") as folder:
             project = Path(folder)

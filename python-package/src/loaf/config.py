@@ -11,12 +11,14 @@ import re
 from typing import Sequence
 from urllib.parse import urlsplit
 
+from . import assets
+
 
 CONFIG_NAME = "config.ini"
 # The default deployment's namespace. [launcher] namespace = NAME selects the namespace loaf-NAME.
 DEPLOYMENT = "loaf"
 # The system layer between the packaged defaults and a project's config/.
-SYSTEM_CONFIG_DIR = Path("/etc/loaf")
+SYSTEM_CONFIG_DIR = assets.SYSTEM_CONFIG_DIR
 DEFAULT_WAIT_TIMEOUT = 300
 DEFAULT_COMPRESSION_LEVEL = 4
 # The archive format this release writes; [transfer] backup_version_min can raise the oldest accepted one.
@@ -104,6 +106,11 @@ class Settings:
     run_mcpo_tests: bool = False
     allow_legacy_terminal_bridge: bool = False
     use_memory_tmp: bool = False
+    log_file: Path | None = None
+    package_system_config_dir: Path = assets.SYSTEM_CONFIG_DIR
+    package_system_data_dir: Path = assets.SYSTEM_PROJECT_DIR
+    package_system_create_test_repository: bool = False
+    package_code_signature_fail_allow: bool = False
 
     def compose_variables(self) -> dict[str, str]:
         return {
@@ -322,6 +329,25 @@ def apt_source_file_value(value: str) -> Path | None:
     return path
 
 
+def package_directory(value: str) -> Path:
+    path = Path(value)
+    if (not re.fullmatch(r"/[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)+", value)
+            or ".." in path.parts or str(path) != value):
+        raise ValueError("expected a dedicated absolute directory with no spaces or dot segments")
+    return path
+
+
+def package_directories(settings: Settings) -> tuple[Path, Path]:
+    config_dir, data_dir = settings.package_system_config_dir, settings.package_system_data_dir
+    reserved = tuple(map(Path, ("/bin", "/dev", "/proc", "/sys", "/run", "/usr/bin", "/usr/lib",
+                                "/usr/share/bash-completion", "/usr/share/doc", "/usr/share/loaf",
+                                "/usr/share/man", "/var/lib/dpkg", "/var/lib/docker")))
+    for directory, other in ((config_dir, data_dir), (data_dir, config_dir)):
+        if any(directory.is_relative_to(path) or path.is_relative_to(directory) for path in (*reserved, other)):
+            raise ConfigError(f"[package] system directory {directory} overlaps a system or loaf package directory.")
+    return config_dir, data_dir
+
+
 SECTIONS = {
     "launcher": {
         "namespace": namespace_value, "models_file": optional_path_value, "wait_timeout": wait_timeout_value,
@@ -371,7 +397,9 @@ SECTIONS = {
         "enabled": boolean_value, "config_file": mcpo_path_value, "include_in_backup": boolean_value,
         "npm_registry": npm_registry_value,
     },
-    "tests": dict.fromkeys(TEST_FLAGS, boolean_value),
+    "tests": {**dict.fromkeys(TEST_FLAGS, boolean_value), "log_file": optional_path_value},
+    "package": {"system_config_dir": package_directory, "system_data_dir": package_directory,
+                "system_create_test_repository": boolean_value, "code_signature_fail_allow": boolean_value},
 }
 # Settings that were renamed, with their current names.
 RENAMED = {("launcher", "version"): "namespace"}
@@ -456,7 +484,7 @@ def system_directory() -> Path | None:
     """The default system configuration. Tests use LOAF_SYSTEM_CONFIG_DIR to replace it."""
     configured = os.environ.get("LOAF_SYSTEM_CONFIG_DIR")
     if configured is None:
-        return SYSTEM_CONFIG_DIR
+        return assets.system_directories()[0]
     return Path(configured) if configured else None
 
 
@@ -495,7 +523,7 @@ def read_terminal_secret(path: Path) -> bytes:
 
 
 def terminal_secret_path(project: Path, configured: Path) -> Path:
-    return (project / configured.expanduser()).resolve()
+    return assets.deployment_path(project, configured)
 
 
 def _read_values(path: Path) -> dict:
@@ -523,7 +551,7 @@ def _read_values(path: Path) -> dict:
             try:
                 if any(character in value for character in ("\n", "\x00")):
                     raise ValueError("expected a single line of text")
-                setting = (f"{section}_{key}" if section in ("terminal_server", "mcpo")
+                setting = (f"{section}_{key}" if section in ("terminal_server", "mcpo", "package")
                            else "namespace_name" if (section, key) == ("launcher", "namespace") else key)
                 values[setting] = convert(value)
             except ValueError as exc:
