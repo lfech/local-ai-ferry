@@ -289,9 +289,11 @@ bash scripts/build-release.sh v0.1.0 data/dist/release --full-licenses
 ```
 
 The release build also creates the Debian package from the release wheel,
-which carries the standalone executable, as `loaf package debian` does. It
-runs `lintian` when available; the package's lintian overrides explain the
-expected tags. Set `LOAF_DEB_MAINTAINER` to the name and address for the
+which carries the standalone executable, as `loaf package debian` does. The
+Debian package stores the executable with the installed Python package for
+backups and excludes the generated copy from the bundled verification sources.
+The build runs `lintian` when available. The package's Lintian overrides explain
+the expected tags. Set `LOAF_DEB_MAINTAINER` to the name and address for the
 package's `Maintainer` field. The release workflows install the package in
 the disconnected handoff destination.
 

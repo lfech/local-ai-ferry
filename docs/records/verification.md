@@ -7,6 +7,15 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-11-30 21:28:51 +0100 — Check the Debian package with a staged standalone launcher
+
+- Built a Debian package from a staged source archive containing the generated
+  launcher and an existing release wheel. The package contained the executable
+  at its installed path and included the verification tests. The duplicate
+  launcher was absent from the verification sources.
+- Bash syntax and all six documentation tests passed. Lintian was unavailable
+  locally. The full release workflow was skipped.
+
 ## 2026-11-30 21:07:54 +0100 — Verify subtest log output across Python versions
 
 - Reproduced the reported assertion failure on Python 3.10.22. The log contained

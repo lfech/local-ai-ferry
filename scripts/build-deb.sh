@@ -82,9 +82,11 @@ verification.mkdir(parents=True)
 for name in (".gitignore", "AGENTS.md", "CONTRIBUTING.md", "LICENSE.txt", "README.md", "SECURITY.md",
              "THIRD_PARTY_NOTICES.txt"):
     shutil.copyfile(name, verification / name)
+# The generated standalone launcher is already installed from the wheel above.
 for name in (".github", ".gitea", "docs", "python-package/src", "python-package/tests", "scripts"):
     shutil.copytree(name, verification / name, symlinks=True,
-                    ignore=shutil.ignore_patterns("__pycache__", "*.egg-info", ".loaf-*", "*.key", "*.key.old"))
+                    ignore=shutil.ignore_patterns("__pycache__", "*.egg-info", ".loaf-*", "*.key", "*.key.old",
+                                                  "standalone"))
 for name in ("LICENSE.txt", "README.md", "THIRD_PARTY_NOTICES.txt", "pyproject.toml"):
     shutil.copyfile(Path("python-package") / name, verification / "python-package" / name)
 shutil.copytree(defaults, verification / "config", ignore=shutil.ignore_patterns("model-examples"))

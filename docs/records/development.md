@@ -7,6 +7,12 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-11-30 21:28 CET — Exclude the duplicate standalone launcher from Debian verification sources
+
+The Debian build skips the generated standalone launcher when copying the
+verification sources. The launcher installed from the wheel remains available
+for backups.
+
 ## 2026-11-30 21:07 CET — Handle stdout indentation in the subtest log check
 
 The Docker-free regression checks for captured stdout under its log heading
