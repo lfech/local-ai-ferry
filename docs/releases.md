@@ -167,7 +167,8 @@ and its original notes. You can also use the standard Git commands directly,
 such as `git tag -a v0.1.0` and `git push origin refs/tags/v0.1.0`.
 
 Both release jobs run the small disconnected handoff with the executable
-they just built before attaching it to a draft.
+they just built before attaching it to a draft. The destination image installs
+the Debian package's Python, Git and OpenSSL dependencies before going offline.
 
 Rerunning a release job refreshes its build attachments in an existing
 draft. Use a new version and tag for changes after publication.
