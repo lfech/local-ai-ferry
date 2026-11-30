@@ -38,6 +38,17 @@ The `webui` backup type carries the key and the account data to another host.
 [WebUI data in backups](transfer.md#select-archive-types) ·
 [Conversation roles must alternate](#conversation-roles-must-alternate)
 
+### API keys
+
+Loaf enables API keys by default in both serving profiles. Set
+`[webui] api_keys_enable = false` in `config.ini` and restart the deployment
+to disable them. Loaf applies this setting on startup, including when the
+bundled WebUI database already has a different value saved.
+
+Create a key in **Settings → Account** under **Secrets**. An administrator
+must grant the **API Keys** feature permission before a non-admin account
+can create or use a key. [Open WebUI API keys](https://docs.openwebui.com/features/authentication-access/api-keys/)
+
 ### Run without signing in
 
 `auth = true` is the default. To run without sign-in, set `auth = false` under
@@ -251,6 +262,8 @@ responses. The nginx template sets a 100 MiB upload limit.
 
 ## Desktop and editor integrations
 
+[Kilo Code for VS Code](integrations.md#kilo-code-for-vs-code)
+
 ### Open WebUI Tether
 
 Tether is a desktop app that connects to a running Open WebUI deployment.
@@ -330,8 +343,8 @@ to choose another model INI.
 loaf integration continue > continue.yaml
 ```
 
-Enable **API Keys** under **Settings → Authentication** in the Open WebUI
-admin area. For a non-admin account, grant the **API Keys** feature permission.
+Loaf enables API keys by default. Non-admin accounts need the **API Keys**
+feature permission. [API key settings](#api-keys)
 Under **Settings → Account**, click **Show** next to **Secrets** and create a
 key. Replace each `REPLACE_WITH_OPEN_WEBUI_API_KEY` value before merging the
 YAML into your Continue configuration. Each model gets Continue's default

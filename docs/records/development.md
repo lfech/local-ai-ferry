@@ -7,6 +7,44 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-11-30 13:59 CET — Enable Open WebUI API keys and preselect MCPO tools
+
+Both serving profiles apply `[webui] api_keys_enable` on startup. With MCPO
+enabled, `[webui] mcpo_tools` selects all enabled Loaf MCPO connections or
+clears their default selection using `none`. Startup updates the global
+model defaults and explicit saved tool lists while respecting connection
+access grants. [API keys](../open-webui.md#api-keys) ·
+[Default MCPO tools](../mcpo.md#default-tools-in-new-chats)
+
+## 2026-11-30 13:52 CET — Generate Kilo Code configuration for VS Code
+
+`loaf integration kilo` prints JSONC and a short setup note. It uses the
+selected Open WebUI address and Ollama model IDs, with token limits based
+on the configured context. It routes the default and small-model requests
+to the first selected model and references the API key in the VS Code
+environment. [Kilo Code setup](../integrations.md#kilo-code-for-vs-code)
+
+## 2026-11-30 13:37 CET — Document missing systemd terminal authentication
+
+The host integration guide explains how to start the packaged offline
+service with `sudo` when `systemctl` cannot find `pkttyagent` and how to
+read the unit's journal. [Missing `pkttyagent`](../integrations.md#missing-pkttyagent)
+
+## 2026-11-30 13:28 CET — Restore into the current directory explicitly
+
+`loaf restore --with-project` selects the current directory as the project.
+It uses the same archive selection and backup-folder adoption as
+`--project-dir .`. It cannot be combined with another destination option.
+[Restore command](../cli-help.md#restore)
+
+## 2026-11-30 13:18 CET — Run checkout tests in the virtualenv from the Debian launcher
+
+The Debian launcher delegates `loaf test` to the selected checkout's
+editable `.venv` and preserves the original options and exit status. A
+missing virtualenv prompts for source setup. The command requires a checkout
+and reports how to select one when invoked with `--system` or outside the
+source tree. [Test command](../cli-help.md#test)
+
 ## 2026-11-30 00:02 CET — Publish Open Terminal's standard tool palette
 
 The provisioner publishes the bundled Open Terminal tools at their upstream

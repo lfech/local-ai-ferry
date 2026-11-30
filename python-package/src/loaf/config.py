@@ -54,6 +54,8 @@ class Settings:
     bind_address: str = "127.0.0.1"
     port: int = 3000
     auth: bool = True
+    api_keys_enable: bool = True
+    mcpo_tools: str = "all"
     subagents: bool = True
     subagents_max_concurrent: int = 2
     subagents_background: bool = False
@@ -112,6 +114,8 @@ class Settings:
             "LOAF_WEBUI_BIND_ADDRESS": self.bind_address,
             "LOAF_WEBUI_PORT": str(self.port),
             "LOAF_WEBUI_AUTH": str(self.auth).lower(),
+            "LOAF_WEBUI_API_KEYS_ENABLE": str(self.api_keys_enable).lower(),
+            "LOAF_WEBUI_MCPO_TOOLS": self.mcpo_tools,
             "LOAF_WEBUI_SUBAGENTS": str(self.subagents).lower(),
             "LOAF_WEBUI_SUBAGENTS_MAX_CONCURRENT": str(self.subagents_max_concurrent),
             "LOAF_WEBUI_SUBAGENTS_BACKGROUND": str(self.subagents_background).lower(),
@@ -290,6 +294,12 @@ def terminal_webui_access_value(value: str) -> str:
     return value
 
 
+def mcpo_tools_value(value: str) -> str:
+    if value not in ("all", "none"):
+        raise ValueError("expected all or none")
+    return value
+
+
 def terminal_tool_palette_value(value: str) -> str:
     if value not in ("standard", "reduced"):
         raise ValueError("expected standard or reduced")
@@ -323,6 +333,7 @@ SECTIONS = {
     "ollama": {"context_length": positive_int, "startup_timeout": positive_int, "cuda_visible_devices": str},
     "webui": {
         "bind_address": address_value, "port": port_value, "auth": boolean_value,
+        "api_keys_enable": boolean_value, "mcpo_tools": mcpo_tools_value,
         "subagents": boolean_value, "subagents_max_concurrent": positive_int,
         "subagents_background": boolean_value, "subagents_max_background": positive_int,
         "code_execution": boolean_value,

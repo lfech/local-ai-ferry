@@ -24,6 +24,14 @@ def example():
     return json.loads((ROOT / "docs/examples/mcpo.json").read_text(encoding="utf-8"))
 
 
+def webui_connections_module():
+    path = DATA / "docker/open-webui/mcpo_connections.py"
+    spec = importlib.util.spec_from_file_location("loaf_mcpo_connections_test", path)
+    connections = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(connections)
+    return connections
+
+
 class McpoDefinitionTests(StockDefaultsTestCase):
     def test_definition_only_accepts_pinned_package_stdio(self):
         self.assertEqual(mcpo.parse(mcpo.json_bytes(example())), example())
@@ -140,10 +148,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 run.assert_not_called()
 
     def test_configured_display_name_updates_without_losing_saved_settings(self):
-        module = DATA / "docker/open-webui/mcpo_connections.py"
-        spec = importlib.util.spec_from_file_location("loaf_mcpo_connections_test", module)
-        connections = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(connections)
+        connections = webui_connections_module()
         with TemporaryDirectory() as folder:
             path = Path(folder) / "webui.db"
             with closing(sqlite3.connect(path)) as db:
@@ -155,15 +160,66 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                            (connections.CONFIG_KEY, json.dumps([managed, other])))
                 db.commit()
                 desired = [{"info": {"id": "loaf-mcpo-design"}, "key": "new", "config": {"enable": True}}]
-                self.assertTrue(connections.sync_database(desired, path))
+                connections.sync_database(desired, path)
                 actual = json.loads(db.execute("SELECT value FROM config").fetchone()[0])
                 self.assertEqual(actual, [{**managed, "key": "new"}, other])
                 desired[0]["info"]["name"] = "Design Review"
-                self.assertTrue(connections.sync_database(desired, path))
+                connections.sync_database(desired, path)
                 actual = json.loads(db.execute("SELECT value FROM config").fetchone()[0])
                 self.assertEqual(actual, [{**managed, "key": "new", "info": desired[0]["info"]}, other])
                 connections.sync_database([], path)
                 self.assertEqual(json.loads(db.execute("SELECT value FROM config").fetchone()[0]), [other])
+
+    def test_webui_start_applies_api_key_and_model_tool_settings(self):
+        connections = webui_connections_module()
+        desired = [{"info": {"id": "loaf-mcpo-" + alias}, "config": {"enable": True, "access_grants": []}}
+                   for alias in ("clock", "review")]
+        env = {"LOAF_MCPO_GENERATION": "prepared", "LOAF_MCPO_TOOLS": "all", "ENABLE_API_KEYS": "true"}
+        with TemporaryDirectory() as folder, patch.object(connections, "connections", return_value=desired) as load:
+            path = Path(folder) / "webui.db"
+            started = connections.environment(env, path)
+            load.assert_called_once_with("prepared")
+            self.assertFalse(path.exists())
+            self.assertEqual(started["ENABLE_API_KEYS"], "true")
+            self.assertEqual(json.loads(started["DEFAULT_MODEL_METADATA"])["toolIds"], [
+                "server:loaf-mcpo-clock", "server:loaf-mcpo-review",
+            ])
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE config (key TEXT PRIMARY KEY, value JSON)")
+                db.execute("CREATE TABLE model (id TEXT PRIMARY KEY, meta JSON)")
+                disabled = {**desired[1], "config": {"enable": False, "access_grants": [{"principal_id": "reviewers"}]}}
+                db.executemany("INSERT INTO config VALUES (?, ?)", (
+                    (connections.API_KEYS_KEY, "false"),
+                    (connections.CONFIG_KEY, json.dumps([disabled])),
+                    (connections.MODEL_DEFAULTS_KEY, json.dumps({"toolIds": ["server:other", "server:loaf-mcpo-old"]})),
+                ))
+                db.executemany("INSERT INTO model VALUES (?, ?)", (
+                    ("inherits", '{"toolIds":null}'),
+                    ("custom", '{"description":"test","toolIds":["custom-tool","server:openapi:loaf-mcpo-old"]}'),
+                ))
+                db.commit()
+
+                def value(key):
+                    return json.loads(db.execute("SELECT value FROM config WHERE key = ?", (key,)).fetchone()[0])
+
+                def model(identity):
+                    return json.loads(db.execute("SELECT meta FROM model WHERE id = ?", (identity,)).fetchone()[0])
+
+                clock = ["server:loaf-mcpo-clock"]
+                for mode, api_keys, selected in (("all", "true", clock), ("none", "false", []), ("all", "true", clock)):
+                    with self.subTest(mode=mode):
+                        options = {**env, "LOAF_MCPO_TOOLS": mode, "ENABLE_API_KEYS": api_keys}
+                        self.assertEqual(connections.environment(options, path), options)
+                        self.assertIs(value(connections.API_KEYS_KEY), api_keys == "true")
+                        self.assertEqual(value(connections.MODEL_DEFAULTS_KEY)["toolIds"], ["server:other", *selected])
+                        self.assertEqual(model("inherits"), {"toolIds": None})
+                        self.assertEqual(model("custom"), {"description": "test", "toolIds": ["custom-tool", *selected]})
+                        self.assertEqual(value(connections.CONFIG_KEY)[0], disabled)
+                # Starting with MCPO switched off also cleans up previously selected tools.
+                connections.environment({"ENABLE_API_KEYS": "true", "LOAF_MCPO_TOOLS": "all"}, path)
+                self.assertEqual(value(connections.CONFIG_KEY), [])
+                self.assertEqual(value(connections.MODEL_DEFAULTS_KEY)["toolIds"], ["server:other"])
+                self.assertEqual(model("custom")["toolIds"], ["custom-tool"])
 
     def test_backup_type_is_opt_in_and_explicit_selection_is_supported(self):
         self.assertNotIn("mcpo", transfer.expand_types(["volumes"]))

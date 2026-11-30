@@ -442,6 +442,9 @@ directory; without one, restore names a backup of another namespace to select
 with `--archive`.
 
 - `--delete` mirrors the archived models by removing destination-only blobs, manifests and Modelfiles.
+- `--with-project` restores into the current directory as a project, even when
+  the Debian launcher would default to the system deployment. Omit `--system`
+  and `--project-dir` when using it.
 - `--import`, `--no-import` enable or disable starting offline Ollama to apply saved Modelfiles after restoring `models`. The default comes from `[transfer] import_models`.
 - `--cpu` uses CPU inference when starting Ollama to apply Modelfiles.
 - `--wait-timeout SECONDS` applies when starting Ollama to import Modelfiles.
@@ -468,6 +471,14 @@ Print Continue YAML for the selected models. Uses `--config-dir PATH` and
 
 [Continue setup](open-webui.md#continue-for-vs-code)
 
+#### integration kilo
+
+Print Kilo Code JSONC for the selected models. Uses `--config-dir PATH` and
+`--models-file PATH`. Save the output and merge it into Kilo Code's Global
+Config.
+
+[Kilo Code setup](integrations.md#kilo-code-for-vs-code)
+
 #### integration tether
 
 Print Open WebUI Tether installation instructions. Takes the global options.
@@ -490,8 +501,10 @@ address. Uses `--config-dir PATH`.
 
 ### test
 
-Run the checkout's unittest suite. Uses `--config-dir PATH` to select the
-test settings. Each group starts with a heading and reports its result.
+Run the checkout's unittest suite in its editable virtualenv. Run from the
+checkout or select it with `--project-dir PATH`. The Debian launcher uses
+the selected checkout's `.venv` automatically. Use `--config-dir PATH` to
+select the test settings. Each group starts with a heading and reports its result.
 Local checks run before integration and end-to-end workflows. Use `-v`
 to see each case name and result on one line. Terminals show green for
 passes, yellow for skips and expected failures, and red for failures.

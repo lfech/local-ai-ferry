@@ -54,6 +54,15 @@ bearer-authenticated tool connection per alias. Administrators can grant
 access under **Settings → Integrations → External Tool Servers**. Turning MCPO off stops the service and
 removes its managed connections when WebUI next starts.
 
+### Default tools in new chats
+
+With MCPO enabled, `[webui] mcpo_tools = all` preselects every enabled Loaf
+MCPO connection for all models. Existing tool access grants apply. Set
+`mcpo_tools = none` and restart the deployment to clear those preselected
+tools. Users with access can still select MCPO tools for a chat. This works
+with the updated bundled Open WebUI image in both serving profiles.
+[Open WebUI model defaults](https://docs.openwebui.com/features/workspace/models/#model-defaults)
+
 [Configuration](configuration.md) ·
 [Open WebUI tool connections](https://docs.openwebui.com/features/extensibility/mcp/) ·
 [MCPO v0.0.21](https://github.com/open-webui/mcpo/releases/tag/v0.0.21)

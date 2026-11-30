@@ -30,6 +30,8 @@ sudo /usr/bin/loaf --system restore --archive /media/transfer/YYYYMMDD-HHMM_loca
 /usr/bin/loaf --system run offline
 ```
 
+[Restore into the current directory with `--with-project`](cli-help.md#restore)
+
 ### Fallback without the Debian package
 
 On Debian 12 or 13, use

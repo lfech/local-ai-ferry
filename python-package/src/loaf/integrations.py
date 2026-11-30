@@ -115,11 +115,17 @@ Environment=PYTHONUNBUFFERED=1
 """
 
 
+def editor_models(models: Iterable[tuple[str, str]]) -> Iterable[tuple[str, str]]:
+    for alias, source in models:
+        model_id = alias or (source if ":" in source else source + ":latest")
+        yield model_id, (alias or source).removesuffix(":latest")
+
+
 def continue_config(webui_url: str, models: Iterable[tuple[str, str]]) -> str:
     """Render Continue YAML from pairs of Ollama aliases and model references."""
     lines = [
         "# VS Code Continue integration config.",
-        "# Enable API keys in Open WebUI, generate a key and replace each apiKey placeholder.",
+        "# Generate an Open WebUI API key and replace each apiKey placeholder.",
         "#",
         "# Each model starts with Continue's default roles and its detected capabilities. Before you widen them,",
         "# check the model card:",
@@ -134,9 +140,7 @@ def continue_config(webui_url: str, models: Iterable[tuple[str, str]]) -> str:
         "models:",
     ]
     api_base = json.dumps(webui_url + "/api")
-    for alias, source in models:
-        model_id = alias or (source if ":" in source else source + ":latest")
-        name = (alias or source).removesuffix(":latest")
+    for model_id, name in editor_models(models):
         lines.extend([
             f"  - name: {json.dumps(name)}",
             "    provider: openai",
@@ -156,3 +160,29 @@ def continue_config(webui_url: str, models: Iterable[tuple[str, str]]) -> str:
     ):
         lines.append(f"  - provider: {provider}")
     return "\n".join(lines) + "\n"
+
+
+def kilo_config(webui_url: str, models: Iterable[tuple[str, str]], context_length: int) -> str:
+    """Render Kilo Code JSONC with a provider for Open WebUI chat completions."""
+    limit = {"context": context_length, "output": max(1, min(4096, context_length // 4))}
+    entries = {model_id: {"name": name, "limit": limit} for model_id, name in editor_models(models)}
+    default_model = "loaf/" + next(iter(entries))
+    settings = {
+        "model": default_model,
+        "small_model": default_model,
+        "provider": {
+            "loaf": {
+                "name": "Local AI Ferry",
+                "npm": "@ai-sdk/openai-compatible",
+                "options": {"baseURL": webui_url + "/api", "apiKey": "{env:OPEN_WEBUI_API_KEY}"},
+                "models": entries,
+            },
+        },
+    }
+    return (
+        "// Create an Open WebUI API key under Settings > Account.\n"
+        "// Set OPEN_WEBUI_API_KEY in VS Code's environment.\n"
+        "// Merge this file into Kilo Code's Global Config and select a Local AI Ferry model.\n"
+        "// Run loaf docs integrations for setup details.\n"
+        + json.dumps(settings, indent=2) + "\n"
+    )

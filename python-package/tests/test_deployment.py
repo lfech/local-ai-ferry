@@ -177,6 +177,40 @@ class SystemModeTests(StockDefaultsTestCase):
             self.assertEqual(cli.project_command(self.state, None, None, system=True),
                              [str(assets.SYSTEM_LAUNCHER), "--system"])
 
+    def test_debian_test_uses_the_selected_checkouts_virtualenv(self):
+        checkout = self.root / "source checkout"
+        (checkout / cli.TESTS_DIR).mkdir(parents=True)
+        environment = checkout / ".venv"
+        python = setup.venv_python(environment)
+        python.parent.mkdir(parents=True)
+        (environment / "pyvenv.cfg").touch()
+        for executable in (python, environment / "bin/loaf"):
+            executable.touch(mode=0o755)
+        with (
+            patch.object(assets, "debian_package", return_value=True),
+            patch.object(cli.subprocess, "run") as run,
+        ):
+            run.return_value.returncode = 5
+            for cwd, arguments in (
+                (checkout, ("test",)),
+                (self.root, ("test", "--project-dir", str(checkout), "--config-dir", "settings",
+                             "-v", "--badges", "--cpu")),
+            ):
+                with self.subTest(arguments=arguments):
+                    status, _, _, _ = self.run_cli(*arguments, cwd=cwd)
+                    self.assertEqual(status, 5)
+                    run.assert_called_once_with([str(python), "-I", "-m", "loaf", *arguments], check=False)
+                    run.reset_mock()
+
+    def test_debian_test_reports_how_to_prepare_a_missing_virtualenv(self):
+        (self.root / cli.TESTS_DIR).mkdir(parents=True)
+        with patch.object(assets, "debian_package", return_value=True), patch.object(cli.subprocess, "run") as run:
+            status, _, _, errors = self.run_cli("test")
+        self.assertEqual(status, 1)
+        self.assertIn(str(self.root / ".venv"), errors)
+        self.assertIn("python3 -m loaf setup venv", errors)
+        run.assert_not_called()
+
     def test_missing_project_settings_point_to_the_installed_debian_launcher(self):
         with (
             patch.object(assets, "system_deployment_installed", return_value=True),

@@ -7,6 +7,69 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-11-30 13:59:50 +0100 — Verify WebUI API keys and MCPO tool defaults
+
+- Checked the API key and model defaults against Open WebUI v0.13.4.
+  The backend uses `auth.enable_api_keys` and `models.default_metadata`.
+  The frontend uses each model's `toolIds` for new chats.
+  [Open WebUI config](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/config.py) ·
+  [Chat defaults](https://github.com/open-webui/open-webui/blob/v0.13.4/src/lib/components/chat/Chat.svelte)
+- Startup fixtures checked fresh defaults, saved API key settings, `all`
+  and `none` transitions, MCPO shutdown cleanup, and preservation of
+  connection access grants and unrelated tools. All 14 Compose rendering
+  checks passed, including both serving profiles. The baseline suite ran
+  383 cases with 314 passes and 69 skips. The sandbox could not access the
+  Docker daemon to run live WebUI or MCPO workflows.
+
+## 2026-11-30 13:52:09 +0100 — Verify the Kilo Code integration
+
+- Verified the generated JSONC using the VS Code extension's bundled Kilo
+  runtime 7.8.40 in a disposable global config. Kilo reported no config
+  warnings, listed the selected model and resolved a fixture API key from
+  the environment. Upstream Open WebUI v0.13.4 defines both generated API
+  routes.
+- The CLI regression test checked an IPv6 address, custom context length,
+  model aliases and overrides, and exclusion of the key from stdout. The
+  baseline suite ran 382 cases with 313 passes and 69 skips. A live editor
+  request to Open WebUI was outside this run because the sandbox denied
+  network sockets.
+
+## 2026-11-30 13:37:07 +0100 — Verify the systemd authorization guidance
+
+- The packaged and generated units invoke `loaf run offline --attach`.
+  Upstream systemd 257 source confirms that its polkit helper skips agent
+  startup for root clients. Debian 13 lists `pkttyagent` in `polkitd`.
+- All 11 documentation and integration tests passed. The workspace could
+  not access the systemd system bus, so live service startup remains unverified.
+
+## 2026-11-30 13:28:06 +0100 — Verify current-directory restores
+
+- Using simulated Debian deployment selection, restoring `config` with an
+  explicit archive wrote the settings in the current directory and left the
+  fixture's system state empty. A dry run reported the selected destination
+  and created no files. Running `loaf restore --with-project` in a copied
+  backup folder adopted it and preserved the moved backup contents.
+- The checkout suite ran 381 cases with 312 passes and 69 skips, including
+  opt-in workflows and tests needing optional Open Terminal dependencies.
+  All six documentation checks passed. Live Docker was outside this run.
+
+## 2026-11-30 13:18:26 +0100 — Verify checkout tests from the Debian launcher
+
+- Reproduced the repeated `/usr/local/bin/loaf` errors with the installed
+  `/usr/bin/loaf`. The Debian package started the suite with system Python,
+  whose default script directory was `/usr/local/bin`. The suite expects an
+  editable checkout and its console script.
+- Built the updated Debian package offline and ran its extracted launcher
+  with its Python package path redirected to the staging directory. Both
+  the checkout and staged Debian launchers ran 379 cases with 310 passes
+  and 69 skips. Skips included opt-in workflows and optional Open Terminal
+  dependencies.
+- A disposable checkout verified relative project and configuration paths,
+  `--cpu`, verbose output and badge recording. Missing checkout, missing
+  virtualenv and `--system` invocations each returned the expected diagnostic.
+  All six documentation checks passed. Live Docker workflows remain unverified
+  because the sandbox could not reach the Docker socket.
+
 ## 2026-11-30 00:03:21 +0100 — Verify the Open Terminal tool palettes
 
 - The baseline `loaf test` completed 377 cases with 324 passes and 53 opt-in

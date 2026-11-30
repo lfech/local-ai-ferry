@@ -263,6 +263,7 @@ class ComposeContractTests(unittest.TestCase):
                 "webui_image = registry.example/webui:pinned\n"
                 "[ollama]\ncontext_length = 8192\nstartup_timeout = 75\ncuda_visible_devices = 0\n"
                 "[webui]\nbind_address = ::1\nport = 3101\nauth = false\n"
+                "api_keys_enable = false\nmcpo_tools = none\n"
                 "subagents = false\nsubagents_max_concurrent = 3\nsubagents_background = true\n"
                 "subagents_max_background = 2\ncode_execution = false\n"
                 "image_generation = true\nimage_prompt_generation = false\nvideo_generation = true\n"
@@ -309,6 +310,7 @@ class ComposeContractTests(unittest.TestCase):
             self.assertEqual((port["host_ip"], port["published"], port["target"]), ("::1", "3101", 8080))
             environment = services[name]["environment"]
             expected = {
+                "ENABLE_API_KEYS": "false", "LOAF_MCPO_TOOLS": "none",
                 "WEBUI_AUTH": "false", "ENABLE_SUBAGENTS": "false", "SUBAGENTS_MAX_CONCURRENT": "3",
                 "SUBAGENTS_BACKGROUND_ENABLED": "true", "SUBAGENTS_MAX_ASYNC": "2", "ENABLE_CODE_EXECUTION": "false",
                 "CODE_EXECUTION_ENGINE": "pyodide", "ENABLE_CODE_INTERPRETER": "false",

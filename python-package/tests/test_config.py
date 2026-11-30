@@ -29,6 +29,8 @@ class ConfigTests(StockDefaultsTestCase):
         settings = config.load(self.config_dir)
         self.assertEqual(settings, config.Settings())
         self.assertTrue(settings.auth)
+        self.assertTrue(settings.api_keys_enable)
+        self.assertEqual(settings.mcpo_tools, "all")
 
     def test_checkout_config_supplies_the_packaged_defaults(self):
         for filename in ("config.ini", "models.ini", "mcpo.json"):
@@ -441,6 +443,7 @@ class ConfigTests(StockDefaultsTestCase):
     def test_serving_applies_webui_settings(self):
         self.path.write_text(
             "[webui]\nbind_address = ::1\nport = 3100\nauth = false\n"
+            "api_keys_enable = false\nmcpo_tools = none\n"
             "subagents = false\nsubagents_max_concurrent = 3\nsubagents_background = true\n"
             "subagents_max_background = 2\ncode_execution = false\n"
             "image_generation = true\nimage_prompt_generation = false\nvideo_generation = true\n"
@@ -455,6 +458,7 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertEqual(env["LOAF_WEBUI_PORT"], "3100")
         self.assertEqual(env["LOAF_WEBUI_AUTH"], "false")
         for key, value in {
+            "API_KEYS_ENABLE": "false", "MCPO_TOOLS": "none",
             "SUBAGENTS": "false", "SUBAGENTS_MAX_CONCURRENT": "3",
             "SUBAGENTS_BACKGROUND": "true", "SUBAGENTS_MAX_BACKGROUND": "2", "CODE_EXECUTION": "false",
             "IMAGE_GENERATION": "true", "IMAGE_PROMPT_GENERATION": "false", "VIDEO_GENERATION": "true",
@@ -465,6 +469,7 @@ class ConfigTests(StockDefaultsTestCase):
 
     def test_invalid_webui_limits_and_media_settings_are_rejected(self):
         for line in (
+            "api_keys_enable = sometimes", "mcpo_tools = some",
             "subagents_max_concurrent = 0", "subagents_max_background = -1", "image_generation = sometimes",
             "image_prompt_generation = maybe", "video_timeout = 0", "video_poll_interval = nan",
         ):

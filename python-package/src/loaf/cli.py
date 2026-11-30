@@ -732,7 +732,7 @@ COMMAND_HELP = {
     ),
     "restore": CommandHelp(
         "Restore selected types from a backup.",
-        (*TRANSFER_OPTIONS, "--delete", "--import", "--cpu", "--wait-timeout", "--attach"),
+        (*TRANSFER_OPTIONS, "--with-project", "--delete", "--import", "--cpu", "--wait-timeout", "--attach"),
         "Types are those of backup. Omit them to restore everything in the archive.\n"
         "models merge into the model store; add --delete to mirror them. webui and\n"
         "terminal need new or empty volumes. source replaces the archived files in the project.\n"
@@ -747,6 +747,11 @@ COMMAND_HELP = {
 INTEGRATION_HELP = {
     "systemd": CommandHelp("Print a systemd unit for offline serving.", ("--config-dir", "--namespace", "--cpu")),
     "continue": CommandHelp("Print Continue YAML for the selected models.", ("--config-dir", "--models-file")),
+    "kilo": CommandHelp(
+        "Print Kilo Code JSONC for the selected models.", ("--config-dir", "--models-file"),
+        "Save the output and merge it into Kilo Code's Global Config.\n"
+        "Set OPEN_WEBUI_API_KEY in VS Code's environment. See 'loaf docs integrations'.",
+    ),
     "tether": CommandHelp("Print Open WebUI Tether installation instructions."),
     **{server: CommandHelp(f"Print an Open WebUI reverse proxy configuration for {server}.", ("--config-dir",))
        for server in integrations.REVERSE_PROXIES},
@@ -799,6 +804,7 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--models-file", type=Path, metavar="PATH", help="Select the model INI for this run.")
     add("--backup-dir", type=Path, metavar="PATH", help="Override the configured archive directory.")
     add("--archive", type=Path, metavar="PATH", help="Select a backup folder or archive file.")
+    add("--with-project", action="store_true", help="Restore into the current directory as a project.")
     add("--verify", action="store_true", help="Check an existing backup's hashes and image platforms without Docker.")
     add("--no-terminal-server", action="store_true",
         help="Leave out the Open Terminal image, the terminal user volume and the bearer key; restore then disables "
@@ -995,6 +1001,24 @@ def package_script(project: Path) -> Path | None:
 
 def default_system_deployment() -> bool:
     return assets.debian_package() and not (Path.cwd() / "config" / config.CONFIG_NAME).is_file()
+
+
+def run_debian_checkout_tests(checkout: Path, arguments: Sequence[str]) -> int:
+    environment = checkout / ".venv"
+    python = setup.venv_python(environment)
+    # If this virtualenv resolves loaf to the Debian package, stop the delegation here.
+    if (Path(sys.prefix).resolve() == environment.resolve() or not (environment / "pyvenv.cfg").is_file()
+            or not os.access(python, os.X_OK) or not os.access(environment / "bin/loaf", os.X_OK)):
+        print(f"Error: The checkout at {checkout} needs an editable loaf installation in {environment}.\n"
+              "From the checkout, run PYTHONPATH=python-package/src python3 -m loaf setup venv.", file=sys.stderr)
+        return 1
+    try:
+        return subprocess.run([str(python), "-I", "-m", "loaf", *arguments], check=False).returncode
+    except OSError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
 
 
 def version_report() -> str:
@@ -1302,7 +1326,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.force and docker_command != "rm" and not (args.mode == "clean" and args.full) \
             and args.mode not in INSTALL_MODES:
         parser.error("--force is only supported by setup, docker rm and clean --full.")
-    continue_integration = integration == "continue"
+    editor_integration = integration in ("continue", "kilo")
     named = ()
     if components:
         if len(set(components)) != len(components):
@@ -1358,6 +1382,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--backup-dir is only supported by backup and restore.")
     if args.attach and (args.verify or args.mode not in (*COMPOSE_COMMANDS, *TRANSFER_MODES)):
         parser.error("--attach is available for Compose and transfer commands.")
+    if args.with_project:
+        if args.mode != "restore":
+            parser.error("--with-project is only supported by restore.")
+        if args.system or args.project_dir is not None:
+            parser.error("--with-project selects the current directory. Omit --system and --project-dir.")
+        args.project_dir = Path.cwd()
     if args.system and (args.project_dir is not None or args.config_dir is not None):
         parser.error("--system uses /etc/loaf and /var/lib/loaf. Omit --project-dir and --config-dir.")
     unexpected = any(value is not None for value in (
@@ -1387,6 +1417,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
         return 0
+    if args.mode == "test":
+        if args.system:
+            parser.error("test requires a source checkout. Omit --system and use the checkout directory or --project-dir.")
+        if args.dry_run or args.namespace_name is not None:
+            parser.error("test supports --project-dir, --config-dir, -v, --cpu and --badges. See 'loaf test --help'.")
+        checkout = (args.project_dir or Path.cwd()).resolve()
+        tests_dir = checkout / TESTS_DIR
+        if not tests_dir.is_dir():
+            parser.error(f"No tests directory at {tests_dir}. Run test from the source checkout or use --project-dir.")
+        if assets.debian_package():
+            return run_debian_checkout_tests(checkout, sys.argv[1:] if argv is None else argv)
     # Package builds use the working checkout even when invoked with Debian's launcher.
     system_mode = args.system or (args.mode != "package" and args.project_dir is None and args.config_dir is None
                                   and default_system_deployment())
@@ -1570,8 +1611,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         workflow_mode = "download"
     elif import_models:
         workflow_mode = "offline"
-    if args.models_file is not None and not export_models and args.mode != "download" and not continue_integration:
-        parser.error("--models-file is supported by download, backup --export and integration continue.")
+    if args.models_file is not None and not export_models and args.mode != "download" and not editor_integration:
+        parser.error("--models-file is supported by download, backup --export, integration continue and integration kilo.")
     if args.wait_timeout is not None and workflow_mode not in SERVICES and args.mode != "restart":
         parser.error("--wait-timeout is only supported by commands that start services.")
     if args.with_apt_repos and not settings.terminal_server_enabled:
@@ -1594,11 +1635,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("Interrupted.", file=sys.stderr)
             return 130
     if args.mode == "test":
-        if args.dry_run or args.namespace_name is not None:
-            parser.error("test supports --project-dir, --config-dir, -v, --cpu and --badges. See 'loaf test --help'.")
-        tests_dir = project_dir / TESTS_DIR
-        if not tests_dir.is_dir():
-            parser.error(f"No tests directory at {tests_dir}.")
         # A child isolates suite imports. Require a nonempty suite on every
         # supported Python version.
         command = [sys.executable, "-c", TEST_RUNNER, str(Path(__file__).resolve().parents[1]),
@@ -1625,7 +1661,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     # Only the model and volume types stop and inspect Compose services.
     compose_types = {"models", *transfer.SERVICE_TYPES}
-    if not (continue_integration or args.verify or (args.mode == "backup" and not compose_types & set(selected))
+    if not (editor_integration or args.verify or (args.mode == "backup" and not compose_types & set(selected))
             or args.mode in (*INSTALL_MODES, "restore") or system_mode or project_ready(project_dir, config_dir)):
         message = (f"{project_dir} has no settings in {config_dir}. Run loaf setup there, or select a project "
                    "with --project-dir.")
@@ -1658,11 +1694,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                   end="")
             return 0
         models = []
-        if workflow_mode == "download" or continue_integration:
+        if workflow_mode == "download" or editor_integration:
             models_file = select_models_file(layer_dirs, args.models_file, settings.models_file)
             models = read_models(models_file)
-        if continue_integration:
-            print(integrations.continue_config(settings.webui_url(), ((m.name, m.source) for m in models)), end="")
+        if editor_integration:
+            selected_models = ((model.name, model.source) for model in models)
+            webui_url = settings.webui_url()
+            editor_config = (integrations.continue_config(webui_url, selected_models) if integration == "continue"
+                             else integrations.kilo_config(webui_url, selected_models, settings.context_length))
+            print(editor_config, end="")
             return 0
         if settings.terminal_server_enabled and args.mode in ("run", "restart") and not settings.auth:
             parser.error("The terminal server requires [webui] auth = true.")

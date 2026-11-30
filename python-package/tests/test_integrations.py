@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -117,3 +118,36 @@ class IntegrationTests(StockDefaultsTestCase):
         yaml = self.generate("continue", "--models-file", str(override))
         self.assertIn('model: "hf.co/owner/override:latest"', yaml)
         self.assertNotIn('model: "Chat:latest"', yaml)
+
+    def test_kilo_uses_selected_models_and_keeps_the_api_key_out_of_jsonc(self):
+        (self.config / "models.ini").write_text(
+            "[models.chat]\nmodel = hf.co/owner/chat:Q4\nname = Chat\n"
+            "[models.code]\nmodel = hf.co/owner/code\n", encoding="utf-8",
+        )
+        with (self.config / "config.ini").open("a", encoding="utf-8") as settings:
+            settings.write("\n[ollama]\ncontext_length = 8192\n")
+
+        def parse(output):
+            self.assertIn("// Merge this file into Kilo Code's Global Config", output)
+            return json.loads("\n".join(line for line in output.splitlines() if not line.startswith("//")))
+
+        with patch.dict("os.environ", OPEN_WEBUI_API_KEY="fixture-key"):
+            output = self.generate("kilo")
+        self.assertNotIn("fixture-key", output)
+        settings = parse(output)
+        self.assertEqual(settings["model"], "loaf/Chat:latest")
+        self.assertEqual(settings["small_model"], settings["model"])
+        provider = settings["provider"]["loaf"]
+        self.assertEqual(provider["npm"], "@ai-sdk/openai-compatible")
+        self.assertEqual(provider["options"], {
+            "baseURL": "http://[::1]:3100/api", "apiKey": "{env:OPEN_WEBUI_API_KEY}",
+        })
+        self.assertEqual(list(provider["models"]), ["Chat:latest", "hf.co/owner/code:latest"])
+        self.assertEqual(provider["models"]["Chat:latest"], {
+            "name": "Chat", "limit": {"context": 8192, "output": 2048},
+        })
+        override = self.project / "override.ini"
+        override.write_text("[models.default]\nmodel = hf.co/owner/override:Q5\n", encoding="utf-8")
+        settings = parse(self.generate("kilo", "--models-file", str(override)))
+        self.assertEqual(settings["model"], "loaf/hf.co/owner/override:Q5")
+        self.assertEqual(list(settings["provider"]["loaf"]["models"]), ["hf.co/owner/override:Q5"])

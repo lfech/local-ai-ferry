@@ -785,6 +785,41 @@ class TransferTests(StockDefaultsTestCase):
         self.assertFalse(list(folder.glob(".loaf-*")))
         self.assertEqual([call for call in self.docker_calls if call[:2] != ["docker", "compose"]], [])
 
+    def test_debian_restore_with_project_targets_the_current_directory(self):
+        self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
+        self.destination.mkdir()
+        state = self.root / "system state"
+        state.mkdir()
+        with (
+            patch.object(Path, "cwd", return_value=self.destination),
+            patch.object(assets, "debian_package", return_value=True),
+            patch.object(assets, "SYSTEM_PROJECT_DIR", state),
+        ):
+            arguments = ("restore", "config", "--archive", str(self.bundle))
+            self.assertEqual(self.invoke(*arguments, "--dry-run", custom=False, project=None), 0)
+            self.assertIn(f"Project     {state}", self.output.getvalue())
+            self.assertEqual(self.invoke(*arguments, "--with-project", "--dry-run", custom=False, project=None), 0)
+            self.assertIn(f"Project     {self.destination}", self.output.getvalue())
+            self.assertFalse((self.destination / "config").exists())
+            self.assertEqual(self.invoke(*arguments, "--with-project", custom=False, project=None), 0,
+                             self.progress.getvalue())
+        self.assertEqual(config.load(self.destination / "config").port, 8818)
+        self.assertEqual(list(state.iterdir()), [])
+
+    def test_debian_restore_with_project_can_adopt_the_current_backup_folder(self):
+        self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
+        folder, original = self.copied_bundle("copied backup")
+        with (
+            patch.object(Path, "cwd", return_value=folder),
+            patch.object(assets, "debian_package", return_value=True),
+            patch.object(assets, "system_deployment_installed", return_value=True),
+        ):
+            self.assertEqual(self.invoke("restore", "--with-project", custom=False, project=None), 0,
+                             self.progress.getvalue())
+        self.assertEqual(config.load(folder / "config").port, 8818)
+        moved = folder / "backup" / self.bundle.name
+        self.assertEqual({path.name: path.read_bytes() for path in moved.iterdir()}, original)
+
     def test_system_restore_shares_files_with_the_group_and_keeps_the_terminal_key(self):
         self.add_terminal_volume()
         self.settings.write_text("[webui]\nport = 8818\n[terminal_server]\nenabled = true\n", encoding="utf-8")
