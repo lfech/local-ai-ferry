@@ -2,12 +2,12 @@
 
 > ℹ️ [AI and Development Disclosure](#development-disclosure)&nbsp;&nbsp;-&nbsp;&nbsp;Read before use
 
-[![CLI baseline · 2026-11-30 21:06:54 — 330/330 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-11-30-210654-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
+[![CLI baseline · 2026-11-30 21:19:55 — 333/333 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-11-30-211955-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
 
-[![Docker · 2026-11-29 23:03:06 — 36/36 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-11-29-230306-0100--test-badge-run)
-[![Open Terminal · 2026-11-30 21:06:54 — 15/15 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-11-30-210654-0100--test-badge-run)
-[![GPU inference · 2026-11-29 23:03:06 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-11-29-230306-0100--test-badge-run)
-[![Model catalog · 2026-11-29 23:03:06 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-11-29-230306-0100--test-badge-run)
+[![Docker · 2026-11-30 21:19:55 — 36/36 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-11-30-211955-0100--test-badge-run)
+[![Open Terminal · 2026-11-30 21:19:55 — 7/7 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-11-30-211955-0100--test-badge-run)
+[![GPU inference · 2026-11-30 21:19:55 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-11-30-211955-0100--test-badge-run)
+[![Model catalog · 2026-11-30 21:19:55 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-11-30-211955-0100--test-badge-run)
 
 Local AI Ferry prepares and runs local AI deployments and transfers them to
 offline or air-gapped machines (web-connected usage is also supported). 
@@ -192,9 +192,15 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 
 ## Development disclosure
 
-Codex in VS Code assisted with implementation and verification. The author
-guided the system design and reviewed the functional behavior of the Docker
-Compose deployment and the `loaf` CLI.
+Two AI models as agents have assisted with the implementation and verification.
+The author guided the system design and reviewed the functional behavior of the
+Docker Compose deployment and the `loaf` CLI.\
+The author has reviewed but tiny fraction of the code and thus does explicitly
+not state any claim of security, safety, the functional completeness or fitness
+for any type of usage for the software.\
+The project developed solely out of joy from creating things in a fast iterative
+approach with the AI taking the developer role and the author being the system
+engineer.
 
 - Development uses one of the following models:
   + ChatGPT 6.2 Sol with 'Extra High' reasoning effort.
@@ -203,6 +209,10 @@ Compose deployment and the `loaf` CLI.
 - Final verification and testing before each release use:
   + ChatGPT 6.2 Sol with 'Max' reasoning effort.
   + Claude Opus 5.5 with "Max" reasoning effort.
+
+I always enjoy getting feedback on my creations. Feel free to ask me anything,
+but also respect, that I am doing this in my free time and might need time to
+answer.
 
 ## Support and licensing
 
