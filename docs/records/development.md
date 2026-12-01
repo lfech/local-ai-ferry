@@ -7,6 +7,32 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-01 21:32 CET — Propose a keyless web search engine for Open WebUI
+
+The web search proposal recommends a pinned SearXNG service, the only mature
+keyless self-hosted option that Open WebUI speaks to natively and that restores
+web search with the slim image's missing DuckDuckGo. It covers a `[web_search]`
+setting, the `web-search` Compose profile and internal network, WebUI's
+`searxng` env wiring, the global model capability through the startup sync, and
+the online/offline transfer type. Author decisions are listed in the proposal.
+[Proposal](../proposals/web-search-engine.md)
+
+## 2026-12-01 20:59 CET — Make Open Terminal the default machine for every model
+
+While the terminal server is enabled, the WebUI startup sync writes loaf's
+terminal connection id into Open WebUI's global model defaults and sets the
+terminal capability there. Tool-capable models then reach the terminal without
+per-model setup; a model's own machine or capability still overrides the
+default. Without the preset connection the sync removes loaf's default machine
+again, so a disabled terminal server leaves no dangling reference.
+
+## 2026-12-01 20:54 CET — Align the Kilo integration test with the simplified permissions
+
+The Kilo config commit kept only the nested `bash` permissions and added the
+schema, indexing and experimental blocks. The integration test still asserted
+the previous flat permission layout. The test now checks the `bash` map and its
+allow-listed status command, matching the generated config.
+
 ## 2026-11-30 21:28 CET — Exclude the duplicate standalone launcher from Debian verification sources
 
 The Debian build skips the generated standalone launcher when copying the

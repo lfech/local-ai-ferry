@@ -98,11 +98,15 @@ connection there: a direct connection to `http://terminal-server:8000` with
 
 ## Use the terminal from a model
 
-In **Workspace → Models**, enable **Terminal** on the model and keep
-**Function Calling** at its native default. Select **Open Terminal** in the
-chat, or choose it as that model's **Default terminal**. Clear the default
-to attach it manually per chat. To disable terminal access for that model,
-turn off its **Terminal** capability. The settings belong to that model.
+With the terminal server enabled, loaf makes **Open Terminal** the default
+machine and sets the global **Terminal** capability, so every model that
+supports tool calling can use the terminal in a new chat without per-model
+setup. Open WebUI applies a model's own **Default terminal** or **Terminal**
+setting ahead of these defaults: choose another machine for a model, or turn
+off its **Terminal** capability to disable terminal access for it. Keep
+**Function Calling** at its native default. In the chat you can also select
+**Open Terminal** from the machine menu, or clear a model's default to attach
+it manually per chat.
 [Open WebUI model settings](https://docs.openwebui.com/features/workspace/models/)
 
 Open WebUI adds the terminal server's instructions to the system prompt of

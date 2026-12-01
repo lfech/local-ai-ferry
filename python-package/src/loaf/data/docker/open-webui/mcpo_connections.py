@@ -1,4 +1,4 @@
-"""Apply Open WebUI API key and managed MCPO settings before startup."""
+"""Apply Open WebUI API key, managed MCPO settings and terminal defaults before startup."""
 
 from contextlib import closing
 import json
@@ -10,8 +10,11 @@ DATABASE = Path("/app/backend/data/webui.db")
 CONFIG_KEY = "tool_server.connections"
 MODEL_DEFAULTS_KEY = "models.default_metadata"
 API_KEYS_KEY = "auth.enable_api_keys"
+TERMINAL_CONNECTIONS_KEY = "terminal_server.connections"
 PREFIX = "loaf-mcpo-"
 TOOL_PREFIX = "server:" + PREFIX
+# start-webui.py presets this connection id from the terminal bearer key.
+TERMINAL_CONNECTION_ID = "loaf-terminal"
 
 
 def connection_id(item):
@@ -63,6 +66,41 @@ def select_tools(metadata, tool_ids):
     return {**metadata, "toolIds": kept + tool_ids}
 
 
+def select_terminal(metadata, enabled):
+    """Make loaf's terminal the default machine and enable the terminal capability for every model."""
+    if enabled:
+        current = metadata.get("capabilities")
+        capabilities = dict(current) if isinstance(current, dict) else {}
+        capabilities["terminal"] = True
+        return {**metadata, "capabilities": capabilities, "terminalId": TERMINAL_CONNECTION_ID}
+    if metadata.get("terminalId") == TERMINAL_CONNECTION_ID:
+        return {key: value for key, value in metadata.items() if key != "terminalId"}
+    return metadata
+
+
+def terminal_enabled(connections):
+    return any(isinstance(item, dict) and item.get("id") == TERMINAL_CONNECTION_ID
+               and item.get("enabled", True) is not False
+               and item.get("server_type", "terminal") == "terminal" for item in connections)
+
+
+def stored_connections(db):
+    """Return the connection list Open WebUI saved, or None when it has none yet."""
+    if db is None:
+        return None
+    try:
+        row = db.execute("SELECT value FROM config WHERE key = ?", (TERMINAL_CONNECTIONS_KEY,)).fetchone()
+    except sqlite3.OperationalError:
+        return None
+    if not row:
+        return None
+    try:
+        value = json.loads(row[0])
+    except json.JSONDecodeError:
+        return None
+    return value if isinstance(value, list) else None
+
+
 def environment_json(environ, key, default):
     # Open WebUI treats absent or malformed environment JSON as unset.
     try:
@@ -79,9 +117,15 @@ def apply_settings(environ, desired, db=None):
     if environ.get("LOAF_MCPO_TOOLS", "all") == "all":
         tool_ids = [f"server:{connection_id(item)}" for item in servers
                     if managed(item) and (item.get("config") or {}).get("enable")]
+    terminal = terminal_enabled(environment_json(environ, "TERMINAL_SERVER_CONNECTIONS", []))
+    stored = stored_connections(db)
+    if stored is not None:
+        # Open WebUI keeps its stored connections; an administrator can disable or remove loaf's entry.
+        terminal = terminal_enabled(stored)
     initial_metadata = environment_json(environ, "DEFAULT_MODEL_METADATA", {})
-    metadata, seed_metadata = update_setting(db, MODEL_DEFAULTS_KEY, initial_metadata,
-                                             lambda current: select_tools(current or {}, tool_ids))
+    metadata, seed_metadata = update_setting(
+        db, MODEL_DEFAULTS_KEY, initial_metadata,
+        lambda current: select_terminal(select_tools(current or {}, tool_ids), terminal))
     if db is not None:
         if "ENABLE_API_KEYS" in environ:
             enabled = environ["ENABLE_API_KEYS"].lower() == "true"

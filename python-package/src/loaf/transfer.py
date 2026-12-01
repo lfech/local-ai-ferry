@@ -121,6 +121,16 @@ with db:
             else:
                 db.execute("DELETE FROM config WHERE key = ?", (key,))
             print("Removed loaf's saved terminal connection from the restored Open WebUI data.")
+    defaults_key = "models.default_metadata"
+    try:
+        row = db.execute("SELECT value FROM config WHERE key = ?", (defaults_key,)).fetchone()
+    except sqlite3.OperationalError:
+        row = None
+    metadata = json.loads(row[0]) if row else None
+    if isinstance(metadata, dict) and metadata.get("terminalId") == "loaf-terminal":
+        metadata.pop("terminalId")
+        db.execute("UPDATE config SET value = ? WHERE key = ?", (json.dumps(metadata), defaults_key))
+        print("Removed loaf's default terminal machine from the restored Open WebUI data.")
 db.close()
 """
 

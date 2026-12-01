@@ -7,6 +7,28 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-01 21:09:08 +0100 — Verify the Kilo test alignment and the default terminal machine
+
+- Scope: the uncommitted Kilo integration test alignment and the new Open WebUI
+  startup sync that makes loaf's Open Terminal the default machine.
+- Checked the field names against Open WebUI v0.13.4 source: the global value is
+  the `models.default_metadata` config row, the model default machine is
+  `meta.terminalId`, and the capability is `meta.capabilities.terminal`. The
+  connection id matches the preset in `start-webui.py`.
+- Independent audit findings resolved in the working tree: the startup sync now
+  treats the stored `terminal_server.connections` row as authoritative over the
+  environment preset and requires an enabled terminal connection; the restore
+  cleanup also removes loaf's `terminalId`; the unapproved specification edit
+  was reverted and the behaviour stays documented in `docs/terminal-server.md`;
+  the completed ToDo item was removed; the Kilo guide and generated comment now
+  describe the shell-only restriction instead of edit approvals.
+- Outcome: the Docker-free baseline passed 400 checks with 68 skips; all six
+  documentation checks passed. The failed timings write is the pre-existing
+  root-owned `data/tests/runtime_measurements.json`.
+- Not run: the opt-in Docker, GPU, model-workflow and live Open Terminal suites
+  stayed disabled, so the new defaults were not exercised against a running
+  Open WebUI. Follow-up: assert the defaults through the live terminal check.
+
 ## 2026-11-30 21:28:51 +0100 — Check the Debian package with a staged standalone launcher
 
 - Built a Debian package from a staged source archive containing the generated

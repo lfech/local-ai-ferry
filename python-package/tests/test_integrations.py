@@ -138,13 +138,15 @@ class IntegrationTests(StockDefaultsTestCase):
         self.assertEqual(settings["model"], "loaf/Chat:latest")
         self.assertEqual(settings["small_model"], settings["model"])
         self.assertEqual(settings["default_agent"], "code")
+        self.assertEqual(settings["$schema"], "https://app.kilo.ai/config.json")
+        self.assertIs(settings["autoupdate"], False)
+        self.assertIs(settings["indexing"]["enabled"], True)
+        self.assertEqual(settings["reasoning_display"], "headline")
+        self.assertEqual(settings["experimental"], {
+            "batch_tool": True, "continue_loop_on_deny": True, "openTelemetry": False,
+        })
         permissions = settings["permission"]
-        self.assertEqual(next(iter(permissions.items())), ("*", "ask"))
-        for tool in ("read", "glob", "grep", "list", "lsp", "todoread", "todowrite"):
-            self.assertEqual(permissions[tool], "allow")
-        for tool in ("edit", "write", "apply_patch", "external_directory"):
-            self.assertEqual(permissions[tool], "ask")
-        self.assertEqual(list(permissions["task"].items()), [("*", "ask"), ("explore", "allow")])
+        self.assertEqual(list(permissions), ["bash"])
         self.assertEqual(next(iter(permissions["bash"].items())), ("*", "ask"))
         self.assertEqual(permissions["bash"]["git --no-optional-locks -c core.fsmonitor=false status --short"], "allow")
         provider = settings["provider"]["loaf"]

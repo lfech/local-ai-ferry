@@ -206,7 +206,7 @@ def kilo_config(webui_url: str, models: Iterable[tuple[str, str]], context_lengt
         "// Create an Open WebUI API key under Settings > Account.\n"
         "// Set OPEN_WEBUI_API_KEY in VS Code's environment.\n"
         "// Merge this file into Kilo Code's Global Config and select a Local AI Ferry model.\n"
-        "// The Code agent asks before editing or accessing paths outside the workspace.\n"
+        "// The config restricts shell commands; other tool permissions follow Kilo's defaults.\n"
         "// Run loaf docs integrations for setup details.\n"
         + json.dumps(settings, indent=2) + "\n"
     )

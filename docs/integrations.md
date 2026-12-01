@@ -108,12 +108,13 @@ target VS Code window. [Kilo installation](https://kilo.ai/docs/code-with-ai/pla
    [Kilo model settings](https://kilo.ai/docs/code-with-ai/agents/custom-models) ·
    [Kilo model routing](https://kilo.ai/docs/code-with-ai/agents/model-selection)
 
-The generated config selects the **Code** agent. It allows workspace reads,
-searches, language-server lookups, task-list updates, the Explore subagent,
-and a few read-only shell commands. Edits, new files, patches, paths outside
-the workspace and other shell commands prompt for approval. When merging
-permissions into an existing config, keep the catch-all rule before more
-specific rules so Kilo evaluates them in the intended order.
+The generated config selects the **Code** agent. It allows a few read-only
+shell commands and asks for every other shell command. Permissions for the
+other tools, such as edits, new files, patches and paths outside the
+workspace, follow Kilo's own defaults; add explicit rules when you need
+approval there. When merging permissions into an existing config, keep the
+catch-all rule before more specific rules so Kilo evaluates them in the
+intended order.
 [Kilo permission rules](https://kilo.ai/docs/customize/agent-permissions)
 
 If a model is unavailable, check the exact `id` returned by Open WebUI's

@@ -1,6 +1,6 @@
 """Exercise the typed archive workflow with a real checkout and simulated Docker."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from datetime import datetime
 import grp
 import gzip
@@ -12,6 +12,7 @@ from pathlib import Path
 import posixpath
 import shlex
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -552,6 +553,23 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn("The restored settings disable it.", self.output.getvalue())
         self.assertIn("\nNext step\n  ", self.output.getvalue())
         self.assertTrue(self.output.getvalue().rstrip().endswith("offline"))
+
+    def test_terminal_cleanup_script_removes_the_default_machine(self):
+        with TemporaryDirectory() as folder:
+            database = Path(folder) / "webui.db"
+            with closing(sqlite3.connect(database)) as db, db:
+                db.execute("CREATE TABLE config (key TEXT PRIMARY KEY, value JSON)")
+                db.executemany("INSERT INTO config VALUES (?, ?)", (
+                    ("terminal_server.connections", json.dumps([{"id": "loaf-terminal"}, {"id": "other"}])),
+                    ("models.default_metadata", json.dumps(
+                        {"terminalId": "loaf-terminal", "capabilities": {"terminal": True}})),
+                ))
+            script = transfer.DROP_TERMINAL_CONNECTION.replace("/app/backend/data/webui.db", str(database))
+            subprocess.run([sys.executable, "-c", script], check=True, capture_output=True)
+            with closing(sqlite3.connect(database)) as db:
+                rows = dict(db.execute("SELECT key, value FROM config"))
+            self.assertEqual(json.loads(rows["terminal_server.connections"]), [{"id": "other"}])
+            self.assertNotIn("terminalId", json.loads(rows["models.default_metadata"]))
 
     def test_restore_edits_single_settings_lines_and_migrates_renamed_ones(self):
         self.settings.write_text("# Keep this comment.\n[webui]\n# Port comment\nport = 8818\n", encoding="utf-8")

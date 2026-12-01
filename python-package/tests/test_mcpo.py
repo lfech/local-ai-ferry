@@ -221,6 +221,49 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 self.assertEqual(value(connections.MODEL_DEFAULTS_KEY)["toolIds"], ["server:other"])
                 self.assertEqual(model("custom")["toolIds"], ["custom-tool"])
 
+    def test_webui_start_makes_loaf_terminal_the_default_machine(self):
+        connections = webui_connections_module()
+        env = {"TERMINAL_SERVER_CONNECTIONS": json.dumps([{"id": "loaf-terminal", "enabled": True}])}
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "webui.db"
+            # Without a database yet, seeding carries the default machine and capability.
+            started = connections.environment(env, path)
+            metadata = json.loads(started["DEFAULT_MODEL_METADATA"])
+            self.assertEqual(metadata["terminalId"], "loaf-terminal")
+            self.assertIs(metadata["capabilities"]["terminal"], True)
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE config (key TEXT PRIMARY KEY, value JSON)")
+                db.execute("CREATE TABLE model (id TEXT PRIMARY KEY, meta JSON)")
+                db.execute("INSERT INTO config VALUES (?, ?)",
+                           (connections.MODEL_DEFAULTS_KEY, json.dumps({"capabilities": {"web_search": True}})))
+                db.commit()
+
+                def metadata():
+                    return json.loads(db.execute("SELECT value FROM config WHERE key = ?",
+                                                 (connections.MODEL_DEFAULTS_KEY,)).fetchone()[0])
+
+                # A stored connection is authoritative even while the environment still presets one.
+                db.execute("INSERT INTO config VALUES (?, ?)", (connections.TERMINAL_CONNECTIONS_KEY, json.dumps(
+                    [{"id": "loaf-terminal", "server_type": "terminal", "enabled": False}])))
+                db.commit()
+                connections.environment(env, path)
+                self.assertNotIn("terminalId", metadata())
+
+                # A stored enabled connection enables the default machine without the environment.
+                db.execute("UPDATE config SET value = ? WHERE key = ?", (json.dumps(
+                    [{"id": "loaf-terminal", "server_type": "terminal", "enabled": True}]),
+                    connections.TERMINAL_CONNECTIONS_KEY))
+                db.commit()
+                connections.environment({}, path)
+                self.assertEqual(metadata()["terminalId"], "loaf-terminal")
+                self.assertEqual(metadata()["capabilities"], {"web_search": True, "terminal": True})
+
+                # Without loaf's connection the default machine is removed again.
+                db.execute("DELETE FROM config WHERE key = ?", (connections.TERMINAL_CONNECTIONS_KEY,))
+                db.commit()
+                connections.environment({}, path)
+                self.assertNotIn("terminalId", metadata())
+
     def test_backup_type_is_opt_in_and_explicit_selection_is_supported(self):
         self.assertNotIn("mcpo", transfer.expand_types(["volumes"]))
         self.assertIn("mcpo", transfer.expand_types(["volumes"], mcpo_available=True))

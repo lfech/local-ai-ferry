@@ -2,7 +2,7 @@
 
 > ℹ️ [AI and Development Disclosure](#development-disclosure)&nbsp;&nbsp;-&nbsp;&nbsp;Read before use
 
-[![CLI baseline · 2026-11-30 21:19:55 — 333/333 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-11-30-211955-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
+[![CLI baseline · 2026-12-01 21:09:26 — 332/332 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-01-210926-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
 
 [![Docker · 2026-11-30 21:19:55 — 36/36 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-11-30-211955-0100--test-badge-run)
 [![Open Terminal · 2026-11-30 21:19:55 — 7/7 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-11-30-211955-0100--test-badge-run)
@@ -189,6 +189,7 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [Problems](docs/issues/issues.md) | Active issues |
 | [Resolutions](docs/issues/resolutions.md) | Decisions for active issues |
 | [To-do](docs/specification/todo.md) | Features planned for the current development cycle |
+| [Web search proposal](docs/proposals/web-search-engine.md) | Proposed keyless SearXNG backend for Open WebUI |
 
 ## Development disclosure
 
