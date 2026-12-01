@@ -168,26 +168,13 @@ def kilo_config(webui_url: str, models: Iterable[tuple[str, str]], context_lengt
     entries = {model_id: {"name": name, "limit": limit} for model_id, name in editor_models(models)}
     default_model = "loaf/" + next(iter(entries))
     settings = {
-        "enabled_providers": [
-            "loaf"
-        ],
+        "$schema": "https://app.kilo.ai/config.json",
+        "enabled_providers": ["loaf"],
         "model": default_model,
         "small_model": default_model,
         "default_agent": "code",
+        "autoupdate": False,
         "permission": {
-            "*": "ask",
-            "read": "allow",
-            "glob": "allow",
-            "grep": "allow",
-            "list": "allow",
-            "lsp": "allow",
-            "todoread": "allow",
-            "todowrite": "allow",
-            "task": {"*": "ask", "explore": "allow"},
-            "edit": "ask",
-            "write": "ask",
-            "apply_patch": "ask",
-            "external_directory": "ask",
             "bash": {
                 "*": "ask",
                 "pwd": "allow",
@@ -205,6 +192,15 @@ def kilo_config(webui_url: str, models: Iterable[tuple[str, str]], context_lengt
                 "models": entries,
             },
         },
+        "indexing":{
+            "enabled": True,
+        },
+        "reasoning_display": "headline",
+        "experimental": {
+            "batch_tool": True,
+            "continue_loop_on_deny": True,
+            "openTelemetry": False
+        }
     }
     return (
         "// Create an Open WebUI API key under Settings > Account.\n"
