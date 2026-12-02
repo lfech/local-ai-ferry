@@ -1,6 +1,17 @@
 # Releases of Local AI Ferry
 
-## Unreleased — Local AI Ferry v0.9.0
+## Unreleased — Local AI Ferry v0.10.0
+
+Added optional keyless SearXNG web search, made Open Terminal the default
+machine with automatic key refresh, added `loaf test --check-deps` and the
+status test-suite table, expanded model/MCPO examples and capacity guidance,
+and consolidated image pins under `[images]`. Run now uses one Compose `up`,
+restart uses `--force-recreate`, and stop uses `down`. Removed pre-1.0
+compatibility and revalidated the Verify and Release workflows, including the
+offline handoff. Packaged defaults now enable web search and disable MCPO.
+The full change list is in the release page.
+
+## 2026-11-30 — Local AI Ferry v0.9.0
 
 Debian defaults to the system deployment. Added signed runtimes, Kilo Code
 integration, and test progress with detailed logs.
