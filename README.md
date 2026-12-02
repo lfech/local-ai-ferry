@@ -2,12 +2,12 @@
 
 > ℹ️ [AI and Development Disclosure](#development-disclosure)&nbsp;&nbsp;-&nbsp;&nbsp;Read before use
 
-[![CLI baseline · 2026-12-02 23:42 — 370/371 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-02-234210-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
+[![CLI baseline · 2026-12-03 00:16 — 372/372 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-03-001650-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
 
-[![Docker · 2026-12-02 23:42 — 43/43 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-12-02-234210-0100--test-badge-run)
-[![Open Terminal · 2026-12-02 23:42 — 19/19 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-02-234210-0100--test-badge-run)
-[![GPU inference · 2026-12-02 23:42 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-12-02-234210-0100--test-badge-run)
-[![Model catalog · 2026-12-02 04:57 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-12-02-045708-0100--test-badge-run)
+[![Docker · 2026-12-03 00:16 — 37/37 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-12-03-001650-0100--test-badge-run)
+[![Open Terminal · 2026-12-03 00:16 — 19/19 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-03-001650-0100--test-badge-run)
+[![GPU inference · 2026-12-03 00:08 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-12-03-000824-0100--test-badge-run)
+[![Model catalog · 2026-12-03 00:08 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-12-03-000824-0100--test-badge-run)
 
 Local AI Ferry prepares and runs local AI deployments and transfers them to
 offline or air-gapped machines (web-connected usage is also supported). 

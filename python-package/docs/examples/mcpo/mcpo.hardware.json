@@ -1,0 +1,42 @@
+{
+  "mcpServers": {
+    "design-traceability": {
+      "displayName": "Design Traceability",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-memory@2.2.2"],
+      "env": {
+        "MEMORY_FILE_PATH": "{state}/design.jsonl"
+      },
+      "disabledTools": ["delete_entities", "delete_observations", "delete_relations"]
+    },
+    "review-tasks": {
+      "displayName": "Review Tasks",
+      "command": "npx",
+      "args": ["-y", "@j0hanz/todokit-mcp@2.1.0", "--todo-file", "review.json"],
+      "disabledTools": ["delete_todo"]
+    },
+    "clock": {
+      "displayName": "Time Zones",
+      "command": "uvx",
+      "args": ["--from", "mcp-server-time==2026.11.11", "mcp-server-time"]
+    },
+    "troubleshooting-plan": {
+      "displayName": "Troubleshooting Plan",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-sequential-thinking@2.2.0"],
+      "env": {
+        "DISABLE_THOUGHT_LOGGING": "true"
+      }
+    },
+    "bench-results": {
+      "displayName": "Bench Results (SQLite)",
+      "command": "npx",
+      "args": ["-y", "mcp-sqlite-tools@0.1.1"],
+      "env": {
+        "SQLITE_DEFAULT_PATH": "{state}",
+        "SQLITE_ALLOW_ABSOLUTE_PATHS": "false"
+      },
+      "disabledTools": ["drop_table", "execute_write_query", "execute_schema_query", "import_schema"]
+    }
+  }
+}

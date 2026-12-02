@@ -7,6 +7,17 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-02 23:54:56 +0100 — Verify the Debian package test with committed defaults
+
+Scope: `RUN_DOCKER_TESTS=1 python -m unittest tests.test_debian` on the WSL2 development host.
+
+- In the checkout, where `config/config.ini` is uncommitted, the installation test fails at once with
+  "Commit config/config.ini first". The control-field test still passes.
+- In a scratch copy of the checkout, with `config/config.ini` committed, the installed suite passed on Debian 12
+  and 13. The script then stopped at "missing code signature warning" because it expected the old warning text.
+  With the script corrected, both tests passed (2/2) on Debian 12 and 13.
+- Follow-up: commit `config/config.ini` and rerun `loaf test --badges` to refresh the CLI baseline badge.
+
 ## 2026-12-02 23:43:09 +0100 — Verify the combined CPU and GPU model workflow run
 
 Scope: `RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 RUN_GPU_TESTS=1 loaf test --badges`. The terminal, catalog and MCPO

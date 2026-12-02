@@ -96,7 +96,7 @@ mv "$defaults/../debian-package" /tmp/loaf-debian-marker
 if loaf --system version >/tmp/loaf-signature.stdout 2>/tmp/loaf-signature.stderr; then
     fail "missing installation marker bypassed signature verification"
 fi
-grep -q 'code signature check failed' /tmp/loaf-signature.stderr || fail "missing code signature warning"
+grep -q 'code integrity check failed' /tmp/loaf-signature.stderr || fail "missing code signature warning"
 mv /tmp/loaf-debian-marker "$defaults/../debian-package"
 printf '\n# signature verification fixture\n' >> "$defaults/../compose.cpu.yml"
 mkdir config
@@ -104,10 +104,10 @@ printf '[package]\ncode_signature_fail_allow = true\n' > config/config.ini
 if loaf version >/tmp/loaf-signature.stdout 2>/tmp/loaf-signature.stderr; then
     fail "the current directory overrode the system signature policy"
 fi
-grep -q 'code signature check failed' /tmp/loaf-signature.stderr || fail "missing code signature warning"
+grep -q 'code integrity check failed' /tmp/loaf-signature.stderr || fail "missing code signature warning"
 sed -i '/^\[package\]$/a code_signature_fail_allow = true' /etc/loaf/config.ini
 loaf version >/tmp/loaf-signature.stdout 2>/tmp/loaf-signature.stderr || fail "signature override"
-grep -q 'code signature check failed' /tmp/loaf-signature.stderr || fail "signature override hid the warning"
+grep -q 'code integrity check failed' /tmp/loaf-signature.stderr || fail "signature override hid the warning"
 
 touch /var/lib/loaf/backup/kept
 dpkg --purge loaf >/dev/null

@@ -7,6 +7,16 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-02 23:54 CET — Explain the Debian package test's configuration mismatch
+
+- `test_debian` stops before it starts the Debian containers when `config/config.ini`, `models.ini` or
+  `mcpo.json` differ from Git's `HEAD`. Its message says to commit them: the package embeds the
+  committed defaults, while its installed tests and documentation come from the working tree. Before, the
+  test ran the installed suite for several minutes and reported seven unexplained settings mismatches.
+- `tests/debian_package_checks.sh` expects the current warning, "code integrity check failed". Since the
+  `[package] code_signature` setting arrived, the warning names the integrity or authentication check;
+  the script still expected "code signature check failed".
+
 ## 2026-12-02 23:43 CET — Run the CPU and GPU model workflows in one test run
 
 The author approved the specification change in [testing](../specification/testing.md): the CPU and GPU
