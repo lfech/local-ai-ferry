@@ -65,7 +65,7 @@ the command's usual order.
 loaf backup -models --dry-run
 loaf restore +project --archive /media/ferry/backup-folder --dry-run
 loaf download -mcpo --dry-run
-loaf setup -toolkit --dry-run
+loaf setup -toolkit -apt-repository --dry-run
 loaf package -binary --dry-run
 loaf docker rm -volumes --dry-run
 ```
@@ -78,26 +78,38 @@ also affect the saved images and what restore disables.
 
 ### setup
 
-Prepare a deployment in parts. Name one or more parts, or omit them for
-`all`, the default parts of the installation. `loaf setup all PART` adds a
-part to them. Parts run in the order of the list below.
+Prepare a deployment in parts. Without part names, or with `all`, setup runs
+every part that applies to the installation: the source checkout, the
+standalone executable or a wheel installation, or the Debian package's system
+deployment. A default part that the host cannot use yet, for example Docker
+packages on another distribution or the APT test repository before the
+terminal image exists, prints the reason and is skipped. Setup lists the
+skipped parts at the end. A part named on the command line fails with that
+reason instead. Parts run in the order of the list below.
 
-| Part | Effect | In `all` |
-| --- | --- | --- |
-| `docker-deps` | Caches Docker Engine, Compose and Buildx packages on Debian 12 or 13 and installs them as needed. [Docker packages](debian.md#install-docker-and-cache-its-packages) | No |
-| `venv` | Source checkout: installs `loaf` into `.venv`, caches the Python wheels and prints the virtualenv activation command. [Debian host setup](debian.md#install-the-loaf-command) | Checkout |
-| `toolkit` | Caches the NVIDIA Container Toolkit packages in the installer cache and installs them as needed. | Checkout |
-| `config` | Creates the project's settings: a `config.ini` with every key commented out and a copy of the model list in effect. [Settings files](configuration.md#project-configuration) | Yes |
-| `docs` | Outside a source checkout: writes the guides of the release to `docs/`. A source checkout carries its own guides. | Outside a checkout |
-| `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with a backup folder, it takes the backup's key, which the backup's Open WebUI data uses. [Terminal server key](terminal-server.md#enable-and-connect) | No |
-| `create-file-repository` | Builds a local APT repository in a new temporary directory and prints the paths and settings to apply manually. It downloads test tools and dependencies using the built terminal image and needs network access. [APT file repository test](terminal-server.md#apt-file-repository-test) | No |
+| Part | Effect | Checkout | Standalone or wheel | Debian system |
+| --- | --- | --- | --- | --- |
+| `docker` | Caches Docker Engine, Compose and Buildx packages on Debian 12 or 13 and installs them as needed. [Docker packages](debian.md#install-docker-and-cache-its-packages) | Yes | Yes | Yes |
+| `toolkit` | Caches the NVIDIA Container Toolkit packages in the installer cache and installs them as needed. [NVIDIA toolkit](debian.md#install-the-loaf-command) | Yes | Yes | Yes |
+| `venv` | Checkout: creates or repairs `.venv` and caches the Debian packages that give the host Python its venv support. Debian package: creates the user's test virtualenv `.test-venv-UID` in `/var/lib/loaf`. | Yes | No | Yes |
+| `wheels` | Caches the launcher wheel and its build requirements in the installer cache. [Python installation offline](installation.md#prepare-python-installation-offline) | Yes | No | No |
+| `editable` | Installs the checkout's launcher into `.venv` in editable mode from the cached wheels only. | Yes | No | No |
+| `test-packages` | Caches the pinned test packages as wheels and installs them for `loaf test`. [Test packages](installation.md#test-packages) | Yes | Yes | Yes |
+| `config` | Creates the project's settings: a `config.ini` with every key commented out and a copy of the model list in effect. [Settings files](configuration.md#project-configuration) | Yes | Yes | Named |
+| `docs` | Writes the guides of the release to `docs/`. A source checkout carries its own guides. | No | Yes | Named |
+| `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with a backup folder, it takes the backup's key, which the backup's Open WebUI data uses. Without the part name, setup skips it while the terminal server is disabled. [Terminal server key](terminal-server.md#enable-and-connect) | Yes | Yes | Yes |
+| `apt-repository` | Builds the local APT test repository from the built terminal image in the installer cache's `deb/test-repository/`, which backups carry, and prints the settings that use it. It needs network access. Without the part name, setup skips it while the terminal server is disabled or its image is missing. [APT file repository test](terminal-server.md#apt-file-repository-test) | Yes | Yes | Yes |
+
+"Named" parts run only when named: the Debian package prepares the system
+settings and guides itself. Naming a part that does not apply to the
+installation is an error that lists the parts that do.
 
 A part keeps what already exists: settings files, guides, a key or a test
 repository. It says so and names `--force`, which replaces them for the
 parts named on the command line; `setup --force` without part names, or with
 `all`, is refused. Setup prints the temporary path of each replaced settings
 file. Guides are replaced as a whole, files that you added to `docs/`
-included. Guides of the same release need no replacement. The virtualenv and
+included. Guides of the same release need no replacement. The virtualenvs and
 the installer caches are updated in place.
 
 Every installation uses its own deployment files: the Compose file, the build
@@ -107,8 +119,9 @@ that `setup config` creates make one.
 
 - Run in a backup folder, setup makes the folder the project, moves the
   backup to `backup/`, copies the backup's launcher into the project and
-  prints the restore command to run next. There, `docker-deps` and `toolkit`
-  install from the backup's `installers`.
+  prints the restore command to run next. There, the `docker`, `toolkit` and
+  `test-packages` parts install from the backup's `installers` without
+  downloads; a part whose installers are missing from the backup is skipped.
 - When the terminal server is enabled but its key is missing, setup prints
   the command that creates it.
 - `--archive PATH` selects the backup folder or archive for setup outside the
@@ -118,26 +131,24 @@ that `setup config` creates make one.
 - `--allow-root` lets source setup run as root in a checkout that another user
   owns. Without it, setup refuses, because root would own the virtualenv and
   caches. Run setup as the owner instead; the APT steps use `sudo`.
-- `--repository-dir DIR` selects the output directory for `create-file-repository`.
+- `--repository-dir DIR` selects another directory for `apt-repository`.
   Relative paths start in the current directory. Use `--force` to refresh an
   existing Loaf test repository at that path.
 
-Uses `--config-dir PATH` and `--dry-run`. In the system deployment, the Debian
-package prepares the settings, directories and key. Running setup without
-parts reports the paths. Explicit parts can cache host installers, create
-settings, export docs, create a key or prepare a test repository. The
-system key is readable by root and the `docker` group. `--archive` needs a project. The
-former options `--with-docker-deps`, `--terminal-server-key` and
-`--create-file-repository` name the part that replaced them;
+`test-packages` installs into the virtualenv that runs `loaf`, else into the
+checkout's `.venv`. The Debian launcher uses its test virtualenv, which sees
+the system packages, and first tries `python3-aiohttp`, `python3-httpx` and
+`python3-yarl` from APT. The standalone runtime installs into a private
+directory under `dist/tests/`. The part needs Python 3.11 or newer and the
+pinned requirements of a source checkout, the Debian package's bundled suite
+or a restored `installers` type.
+
+Uses `--config-dir PATH` and `--dry-run`. `--archive` needs a project. The
+former part names `docker-deps`, `create-file-repository` and `tests` and the
+options `--with-docker-deps`, `--terminal-server-key` and
+`--create-file-repository` name what replaced them;
 `link-docker-project` and `--link-docker-project` explain that loaf needs no
 `docker-project` link.
-
-`loaf setup tests` prepares the pinned packages for the installation shown by
-`loaf version`. The checkout launcher uses its virtualenv. The Debian launcher
-tries APT and prepares `.test-venv-UID` under the system data directory, even
-when run from a checkout. Setup needs Python 3.11 or newer. Name this part on
-its own. Use `--project-dir` to select a checkout explicitly or `--dry-run` to
-preview setup.
 
 [Inspect the containers](launcher.md#inspect-the-containers) ·
 [Debian restore](transfer.md#debian-restore) · [Test packages](installation.md#test-packages)
@@ -272,6 +283,10 @@ dependencies in the same pass.
   settings. It prints a note when chat containers have host or outbound access.
   [Terminal network modes](terminal-server.md#network-access)
 - `online` gives Ollama and WebUI internet access.
+
+After the services are ready, run and [restart](#restart) apply the loaf
+settings and connection keys to the running Open WebUI, even when Compose kept
+its container unchanged. [Settings sync](open-webui.md#settings-sync)
 
 Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`,
 `--wait-timeout SECONDS`, and `-a` or `--attach`. The former commands

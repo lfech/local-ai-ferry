@@ -41,9 +41,9 @@ The `webui` backup type carries the key and the account data to another host.
 ### API keys
 
 Loaf enables API keys by default in both serving profiles. Set
-`[webui] api_keys_enable = false` in `config.ini` and restart the deployment
-to disable them. Loaf applies this setting on startup, including when the
-bundled WebUI database already has a different value saved.
+`[webui] api_keys_enable = false` in `config.ini` and run `loaf run` or
+`loaf restart` to disable them. The [settings sync](#settings-sync) applies
+the value even when the WebUI database already has a different one saved.
 
 Create a key in **Settings → Account** under **Secrets**. An administrator
 must grant the **API Keys** feature permission before a non-admin account
@@ -110,12 +110,37 @@ These `[webui]` settings apply to both serving profiles.
 | `image_prompt_generation` | `true` | Lets Open WebUI generate an image prompt from the conversation. |
 | `video_generation` | `false` | Enables video generation. |
 | `video_timeout`, `video_poll_interval` | `900`, `5` | Sets the video job timeout and polling interval in seconds. |
+| `disable_startup_config_sync` | `false` | `true` keeps the settings stored in Open WebUI instead of applying these keys on every start, run and restart. [Settings sync](#settings-sync) |
 
-Open WebUI seeds its database with the subagent, code and media defaults when
-their settings are missing. If a deployment already has those settings, use
-the Open WebUI admin panel to change them. The video job timeout and poll
-interval are read each time Open WebUI starts. Restart WebUI after changing
-the foreground concurrency limit in the admin panel.
+These settings, `api_keys_enable` and the [web search](web-search.md)
+settings reach Open WebUI through the [settings sync](#settings-sync). The
+video job timeout and poll interval are read each time Open WebUI starts.
+Open WebUI applies a changed foreground concurrency limit only after a
+restart, so use `loaf restart` for that one.
+
+### Settings sync
+
+Open WebUI keeps most settings in its database. It seeds a missing setting from
+its environment, so a changed `config.ini` would otherwise reach only new
+WebUI volumes. Loaf therefore writes its WebUI settings into the stored
+configuration:
+
+- on every WebUI container start, before Open WebUI starts;
+- after `loaf run offline` or `loaf run online` and `loaf restart`. Compose
+  keeps an unchanged running container, so loaf then applies the settings to
+  the running WebUI, which reads them from its database on each request.
+
+The sync covers the `[webui]` feature settings above, `api_keys_enable`, the
+web search switch, engine, language, result count and confirmation, the web
+search banner, the model defaults for the terminal and web search
+capabilities, and the MCPO tool preselection. Changes made to these in the
+admin panel last until the next run or restart.
+
+Set `[webui] disable_startup_config_sync = true` to keep the admin panel's
+values instead. Loaf then leaves stored settings alone and Open WebUI only
+seeds missing ones. The connection keys still follow the deployment: loaf's
+MCPO connections and the bearer key of its saved terminal connection, because
+a stale key breaks those services.
 
 Set up image and video connections in **Settings → Images & Videos** in
 the admin area. Select the default models and set the image dimensions and

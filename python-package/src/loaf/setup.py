@@ -34,6 +34,8 @@ PYTHON_RUNTIME_DIR = INSTALL_CACHE / "python"
 TOOLKIT_DIR = INSTALL_CACHE / "deb/nvidia"
 DOCKER_DEB_DIR = INSTALL_CACHE / "deb/docker"
 TEST_REPOSITORY_DIR = INSTALL_CACHE / "deb/test-repository"
+# The Debian packages that give the host Python its venv support, for setting up a copied checkout offline.
+PYTHON_VENV_DEB_DIR = INSTALL_CACHE / "deb/python"
 DOCKER_PACKAGES = {
     # Debian 13 packages Docker Engine 26, Compose 2.26 and Buildx itself.
     "trixie": ("docker-cli", "docker-compose", "docker.io", "docker-buildx"),
@@ -92,7 +94,6 @@ print(sys.prefix)
 
 
 # A small local APT repository for trying apt in chat containers offline.
-TEST_REPOSITORY_PREFIX = "loaf-apt-repository-"
 TEST_REPOSITORY_SOURCE = "apt-test-repository.list"
 # Lists the requested packages and marks the directory as loaf's test repository.
 TEST_REPOSITORY_LIST = "packages.txt"
@@ -120,6 +121,10 @@ chown -R "$owner" /repository
 
 class SetupError(ValueError):
     """The host or project prerequisites could not be prepared."""
+
+
+class PartUnavailable(SetupError):
+    """A setup part does not apply to this host or deployment yet. Setup without part names skips it."""
 
 
 def bundled_release() -> Path | None:
@@ -281,16 +286,17 @@ def installed_toolkit() -> dict[str, tuple[str, str]]:
     return packages
 
 
-def deb_packages(directories: Iterable[Path]) -> Iterator[tuple[tuple[str, str, str], Path]]:
+def deb_packages(directories: Iterable[Path], names: Sequence[str] = TOOLKIT_PACKAGES,
+                 ) -> Iterator[tuple[tuple[str, str, str], Path]]:
     for directory in directories:
         for path in sorted(directory.glob("*.deb")):
-            if path.name.split("_", 1)[0] not in TOOLKIT_PACKAGES:
+            if path.name.split("_", 1)[0] not in names:
                 continue
             output = subprocess.check_output([
                 "dpkg-deb", "--show", "--showformat=${Package} ${Version} ${Architecture}", str(path),
             ], text=True)
             name, version, arch = output.split()
-            if name in TOOLKIT_PACKAGES:
+            if name in names:
                 yield (name, version, arch), path
 
 
@@ -341,7 +347,7 @@ def toolkit_files(project: Path, *, download_to: Path | None = None) -> list[Pat
         candidates.update(deb_packages([download_to]))
         missing = [key for key in keys if key not in candidates]
     if missing:
-        raise SetupError("The APT cache and the installer cache lack the packages of the installed NVIDIA toolkit "
+        raise PartUnavailable("The APT cache and the installer cache lack the packages of the installed NVIDIA toolkit "
                          f"({', '.join('_'.join(key[:2]) for key in missing)}).")
     return [candidates[key] for key in keys]
 
@@ -372,6 +378,7 @@ def add_nvidia_repository() -> None:
 
 
 def install_toolkit(project: Path, *, allow_downloads: bool = True) -> None:
+    print("Prepare the NVIDIA Container Toolkit…", file=sys.stderr, flush=True)
     cache = cache_directory(project, TOOLKIT_DIR)
     with TemporaryDirectory(prefix="loaf-toolkit-", dir=assets.disk_temp_dir()) as folder:
         staging = Path(folder)
@@ -380,13 +387,7 @@ def install_toolkit(project: Path, *, allow_downloads: bool = True) -> None:
             packages = staged_toolkit([cache])
             if packages:
                 print(f"Install NVIDIA Toolkit from local packages in {packages[0].parent}…", file=sys.stderr, flush=True)
-                # Let APT stage the local files with package repositories disabled.
-                sources = staging / "sources.list"
-                sources.touch()
-                apt(
-                    "install", "--no-install-recommends", "-o", f"Dir::Etc::sourcelist={sources}",
-                    "-o", f"Dir::Etc::sourceparts={staging}", *(str(path.absolute()) for path in packages),
-                )
+                install_local_debs(packages)
             elif allow_downloads:
                 apt("update")
                 candidate = subprocess.run(
@@ -397,7 +398,7 @@ def install_toolkit(project: Path, *, allow_downloads: bool = True) -> None:
                     apt("update")
                 apt("install", "--no-install-recommends", *TOOLKIT_PACKAGES)
             else:
-                raise SetupError(f"NVIDIA toolkit installers for this host are missing from {cache}.")
+                raise PartUnavailable(f"NVIDIA toolkit installers for this host are missing from {cache}.")
             print("Toolkit installed. Configure the Docker runtime if needed. See docs/installation.md.")
         files = toolkit_files(project, download_to=staging if allow_downloads else None)
         if not files:
@@ -419,8 +420,8 @@ def docker_release() -> str:
     release = freedesktop_os_release()
     suite = release.get("VERSION_CODENAME", "")
     if release.get("ID") != "debian" or suite not in DOCKER_PACKAGES:
-        raise SetupError("setup docker-deps requires Debian 12 (bookworm) or 13 (trixie). "
-                         "See docs/debian.md for other Docker installations.")
+        raise PartUnavailable("The Docker packages need Debian 12 (bookworm) or 13 (trixie). "
+                              "See docs/debian.md for other Docker installations.")
     return suite
 
 
@@ -548,7 +549,7 @@ def prepare_docker(project: Path, *, allow_downloads: bool = True) -> None:
     cache = docker_cache(project, suite)
     if not cache.exists():
         if not allow_downloads:
-            raise SetupError(f"Docker installers for this host are missing from the backup: {cache}.")
+            raise PartUnavailable(f"Docker installers for this host are missing from the backup: {cache}.")
         print("Download Debian Docker packages and their dependencies…", file=sys.stderr, flush=True)
         download_docker_packages(cache, suite)
     if not (cache / "Packages").is_file() or (cache / "Packages").is_symlink():
@@ -590,21 +591,78 @@ def command_works(command: list[str]) -> bool:
         return False
 
 
-def ensure_venv_support(python: Path) -> None:
+def debian_python(python: Path) -> bool:
+    """Whether a Debian package provides the interpreter, so APT can add its venv support."""
+    return bool(shutil.which("dpkg-query")) and subprocess.run(
+        ["dpkg-query", "-S", str(python.resolve())], capture_output=True,
+    ).returncode == 0
+
+
+def venv_packages(python: Path) -> tuple[str, ...]:
+    """The Debian packages that provide ensurepip and venv for a Debian Python."""
+    version = subprocess.check_output([
+        str(python), "-I", "-c", 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")',
+    ], text=True).strip()
+    return f"python{version}-venv", "python3-pip-whl", "python3-setuptools-whl"
+
+
+def install_local_debs(packages: Sequence[Path]) -> None:
+    """Install Debian package files with the package repositories disabled."""
+    with TemporaryDirectory(prefix="loaf-apt-local-") as folder:
+        sources = Path(folder) / "sources.list"
+        sources.touch()
+        apt("install", "--no-install-recommends", "-o", f"Dir::Etc::sourcelist={sources}",
+            "-o", f"Dir::Etc::sourceparts={folder}", *(str(path.absolute()) for path in packages))
+
+
+def ensure_venv_support(python: Path, cache: Path | None = None) -> None:
+    """Add venv support to a Debian Python, from the installer cache when it holds the packages."""
     probe = subprocess.run(
         [str(python), "-I", "-c", "import ensurepip, venv"], capture_output=True,
     )
     if probe.returncode == 0:
         return
-    if shutil.which("dpkg-query") and subprocess.run(
-        ["dpkg-query", "-S", str(python.resolve())], capture_output=True,
-    ).returncode == 0:
-        version = subprocess.check_output([
-            str(python), "-I", "-c", 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")',
-        ], text=True).strip()
-        apt("install", f"python{version}-venv")
-    else:
+    if not debian_python(python):
         raise SetupError(f"{python} lacks ensurepip or venv support. Select a Python build that includes both.")
+    names = venv_packages(python)
+    cached = {key[0]: path for key, path in deb_packages([cache], names)} if cache and cache.is_dir() else {}
+    if cached.keys() >= set(names):
+        print(f"Install Python venv support from local packages in {cache}…", file=sys.stderr, flush=True)
+        install_local_debs([cached[name] for name in names])
+    else:
+        apt("install", names[0])
+
+
+def cache_venv_packages(python: Path, cache: Path) -> None:
+    """Keep the installed Debian venv packages, so a copied checkout can create its virtualenv offline."""
+    if not debian_python(python) or not shutil.which("dpkg-deb"):
+        return
+    names = venv_packages(python)
+    result = subprocess.run(
+        ["dpkg-query", "-W", "-f=${Package}\t${Version}\t${Architecture}\t${db:Status-Status}\n", *names],
+        capture_output=True, text=True,
+    )
+    installed = [tuple(line.split("\t")[:3]) for line in result.stdout.splitlines()
+                 if line.endswith("\tinstalled")]
+    if len(installed) != len(names):
+        # Venv support comes from elsewhere, for example a newer python3-venv; nothing to keep.
+        return
+    cache.mkdir(parents=True, exist_ok=True)
+    candidates = dict(deb_packages([APT_CACHE, cache], names))
+    missing = [key for key in installed if key not in candidates]
+    for key in installed:
+        source = candidates.get(key)
+        if source is not None and source.parent != cache:
+            shutil.copyfile(source, cache / source.name)
+    if missing:
+        try:
+            subprocess.run(["apt-get", "download", *(f"{name}:{arch}={version}" for name, version, arch in missing)],
+                           cwd=cache, check=True, stdout=subprocess.DEVNULL)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            print(f"Warning: Could not cache the Debian venv packages for an offline setup: {exc}",
+                  file=sys.stderr, flush=True)
+            return
+    print(f"Python venv packages ready in {cache}")
 
 
 def environment_relocated(environment: Path) -> bool:
@@ -783,44 +841,79 @@ def trusted_system_test_environment(project: Path) -> Path:
     return environment
 
 
-def install_test_packages(project: Path, *, system: bool = False) -> None:
-    """Prepare the pinned dependencies for the selected test environment."""
+def prepare_system_test_environment(project: Path) -> None:
+    """Create the user's private test virtualenv in the system deployment. It sees the system packages."""
+    environment = trusted_system_test_environment(project)
+    if environment.exists() and not (environment / "pyvenv.cfg").is_file():
+        raise SetupError(f"{environment} is not a local Python virtualenv.")
+    if venv_python(environment).is_file():
+        print(f"Keep the test virtualenv {environment}.")
+        return
+    python = Path(sys.executable)
+    ensure_venv_support(python)
+    created = not environment.exists()
+    try:
+        environment.mkdir(mode=0o700, exist_ok=True)
+        subprocess.run([str(python), "-I", "-m", "venv", "--system-site-packages", str(environment)], check=True)
+    except BaseException:
+        if created:
+            shutil.rmtree(environment, ignore_errors=True)
+        raise
+    print(f"Created the test virtualenv {environment}.")
+
+
+IDENTIFY_PYTHON = """\
+import json
+import platform
+import sys
+import sysconfig
+
+print(json.dumps([sys.version.split()[0], sys.implementation.name, sysconfig.get_platform(),
+                  sysconfig.get_config_var("SOABI"), list(platform.libc_ver()), list(sys.version_info[:2])]))
+"""
+
+
+def test_requirements(project: Path, *, system: bool = False) -> Path:
+    """The pinned test requirements: the installation's suite, else those a restored backup carries."""
     requirements = (assets.SYSTEM_TEST_SOURCE if system else project) / TEST_REQUIREMENTS
     if not requirements.is_file():
-        # A restored archive carries the pinned requirements next to its wheels.
         staged = data_path(project, INSTALL_CACHE) / "tests/requirements.txt"
         if staged.is_file():
-            requirements = staged
-    if not requirements.is_file():
-        raise SetupError(f"No test requirements at {requirements}. Run setup tests in the loaf source checkout.")
-    if sys.version_info < (3, 11):
-        raise SetupError("The terminal server API tests require Python 3.11 or newer, like the terminal image.")
-    # The standalone runtime already ships pip but no ensurepip, so it installs into a private target.
-    standalone = not system and assets.standalone_executable() is not None
-    if sys.prefix == sys.base_prefix and not system and not standalone:
-        raise SetupError("Run setup tests with the virtualenv that runs loaf test, for example .venv/bin/loaf setup tests.")
-    python = Path(sys.executable)
+            return staged
+        raise PartUnavailable(f"No test requirements at {requirements}. A source checkout or a backup's "
+                              "installers type provides them.")
+    return requirements
+
+
+def test_python(project: Path, *, system: bool = False) -> tuple[Path, Path | None]:
+    """The interpreter that runs loaf test, and the private target directory for the standalone runtime."""
     if system:
         environment = trusted_system_test_environment(project)
-    elif standalone:
-        environment = data_path(project, Path("dist/tests")) / "packages"
-    else:
+    elif sys.prefix != sys.base_prefix:
+        # The virtualenv that runs loaf also runs loaf test.
         environment = Path(sys.prefix)
+    elif (project / PYTHON_PACKAGE_DIR / "pyproject.toml").is_file():
+        environment = project / ".venv"
+    elif assets.standalone_executable() is not None:
+        # The standalone runtime ships pip but no ensurepip, so it installs into a private target.
+        return Path(sys.executable), data_path(project, Path("dist/tests")) / "packages"
+    else:
+        raise SetupError("Run setup test-packages with the virtualenv that runs loaf test.")
+    python = venv_python(environment)
+    if not python.is_file():
+        raise SetupError(f"No virtualenv at {environment}. Create it first with loaf setup venv.")
+    return python, None
+
+
+def install_test_packages(project: Path, *, system: bool = False) -> None:
+    """Cache the pinned test packages as wheels and install them for loaf test."""
+    requirements = test_requirements(project, system=system)
+    python, target = test_python(project, system=system)
+    *identity, version = json.loads(subprocess.check_output([str(python), "-I", "-c", IDENTIFY_PYTHON], text=True))
+    if tuple(version) < (3, 11):
+        raise PartUnavailable(f"The terminal server API tests need Python 3.11 or newer, like the terminal image; "
+                              f"{python} is {identity[0]}.")
     if system:
-        if environment.exists() and not (environment / "pyvenv.cfg").is_file():
-            raise SetupError(f"{environment} is not a local Python virtualenv.")
-        if not venv_python(environment).is_file():
-            ensure_venv_support(python)
-            created = not environment.exists()
-            try:
-                environment.mkdir(mode=0o700, exist_ok=True)
-                subprocess.run([str(python), "-I", "-m", "venv", "--system-site-packages", str(environment)],
-                               check=True)
-            except BaseException:
-                if created:
-                    shutil.rmtree(environment, ignore_errors=True)
-                raise
-        python = venv_python(environment)
         print("Install Debian test packages with APT…", file=sys.stderr, flush=True)
         try:
             apt("install", "--no-install-recommends", *TEST_APT_PACKAGES)
@@ -828,11 +921,7 @@ def install_test_packages(project: Path, *, system: bool = False) -> None:
             print(f"Continuing with the test wheel cache after the APT install failed: {exc}",
                   file=sys.stderr, flush=True)
     wheels = cache_directory(project, PYTHON_WHEEL_DIR)
-    inputs = {
-        "requirements": file_digest(requirements),
-        "python": [sys.version.split()[0], sys.implementation.name, sysconfig.get_platform(),
-                   sysconfig.get_config_var("SOABI"), list(libc_ver())],
-    }
+    inputs = {"requirements": file_digest(requirements), "python": identity}
     if wheels_are_current(wheels, inputs, TEST_WHEEL_RECORD):
         print("Reuse the cached test package wheels.", file=sys.stderr, flush=True)
     else:
@@ -848,18 +937,19 @@ def install_test_packages(project: Path, *, system: bool = False) -> None:
             publish_wheels(staging, wheels, TEST_WHEEL_RECORD, inputs)
     print("Install the test packages from the wheel cache…", file=sys.stderr, flush=True)
     install = [*pip_command(python), "install", "--no-index", "--find-links", str(wheels), "--requirement", str(requirements)]
-    if standalone:
+    if target is not None:
         # Replace the target so packages removed from the requirements do not linger.
-        shutil.rmtree(environment, ignore_errors=True)
-        environment.mkdir(parents=True, exist_ok=True)
-        install = [*install, "--target", str(environment)]
+        shutil.rmtree(target, ignore_errors=True)
+        target.mkdir(parents=True, exist_ok=True)
+        install = [*install, "--target", str(target)]
     check_python_step(run_python_step(install, env=local_pip_environment()))
-    # CodeQL py/clear-text-logging-sensitive-data: environment is a directory
-    # path; the requirements and pip command carry no key material.
-    print(f"Test packages ready in {environment}")
+    # CodeQL py/clear-text-logging-sensitive-data: the path names a directory;
+    # the requirements and pip command carry no key material.
+    print(f"Test packages ready for {target or python}")
 
 
-def install_python(project: Path) -> None:
+def install_venv(project: Path) -> None:
+    """Create or repair the checkout's virtualenv with pip, and keep the Debian packages it needs."""
     environment = project / ".venv"
     if environment.is_symlink() or (environment.exists() and not (environment / "pyvenv.cfg").is_file()):
         raise SetupError(f"{environment} is not a local Python virtualenv.")
@@ -867,11 +957,12 @@ def install_python(project: Path) -> None:
         raise SetupError(f"{environment} belongs to UID {environment.stat().st_uid}, so setup cannot replace it. "
                          f"Remove it with sudo rm -rf {shlex.quote(str(environment))} and run setup again.")
     python = venv_python(environment)
+    base = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
+    debs = cache_directory(project, PYTHON_VENV_DEB_DIR)
     rebuild = environment_relocated(environment) or not interpreter_works(python, environment)
     previous = None
     if rebuild:
-        base = Path(getattr(sys, "_base_executable", sys.executable)).resolve()
-        ensure_venv_support(base)
+        ensure_venv_support(base, debs)
         if environment.exists():
             device = project.stat().st_dev
             staging = assets.disk_temp_dir()
@@ -889,35 +980,10 @@ def install_python(project: Path) -> None:
         if rebuild:
             print("Create the project virtualenv…", file=sys.stderr, flush=True)
             check_python_step(run_python_step([str(base), "-m", "venv", str(environment)]))
-        entry = environment / "bin/loaf"
-        pip = pip_command(python)
-        if not command_works([*pip, "--version"]):
-            ensure_venv_support(Path(getattr(sys, "_base_executable", sys.executable)).resolve())
+        if not command_works([*pip_command(python), "--version"]):
+            ensure_venv_support(base, debs)
             print("Install pip in the project virtualenv…", file=sys.stderr, flush=True)
             check_python_step(run_python_step([str(python), "-I", "-m", "ensurepip"]))
-        wheels = prepare_python_wheels(project, python, allow_downloads=True)
-        marker = environment / ".loaf-editable"
-        package = project / PYTHON_PACKAGE_DIR
-        metadata = file_digest(package / "pyproject.toml").encode("ascii")
-        # Editable installs track source changes. Package metadata still needs reinstalling when it changes.
-        if (
-            marker.is_file() and not marker.is_symlink() and marker.read_bytes() == metadata
-            and os.access(entry, os.X_OK)
-            and command_works([*pip, "check"])
-            and command_works([
-                str(python), "-I", "-c",
-                "from pathlib import Path; import loaf, sys; sys.exit(Path(loaf.__file__).resolve() != Path(sys.argv[1]))",
-                str((package / "src/loaf/__init__.py").resolve()),
-            ])
-        ):
-            print("The editable launcher is already installed.", file=sys.stderr, flush=True)
-        else:
-            print("Install the editable launcher from the checkout and cached wheels…", file=sys.stderr, flush=True)
-            marker.unlink(missing_ok=True)
-            check_python_step(run_python_step([
-                *pip, "install", "--no-index", "--find-links", str(wheels), "-e", str(package),
-            ], env=local_pip_environment()))
-            marker.write_bytes(metadata)
     except BaseException:
         if rebuild:
             with suppress(FileNotFoundError):
@@ -928,18 +994,50 @@ def install_python(project: Path) -> None:
         raise
     if previous:
         print(f"Previous virtualenv saved in {previous}")
-    print(f"Python wheels ready in {wheels}")
-    print(f"Launcher ready: {shlex.quote(str(environment / 'bin/loaf'))}")
+    print(f"Virtualenv ready: {environment}")
+    cache_venv_packages(base, debs)
 
 
-# The setup parts that prepare host packages and a source checkout's virtualenv, in their order.
-HOST_PARTS = ("docker-deps", "venv", "toolkit")
+def install_editable(project: Path) -> None:
+    """Install the checkout's launcher into its virtualenv in editable mode, from the cached wheels only."""
+    environment = project / ".venv"
+    python = venv_python(environment)
+    if not interpreter_works(python, environment):
+        raise SetupError(f"No working virtualenv at {environment}. Create it first with loaf setup venv.")
+    pip = pip_command(python)
+    entry = environment / "bin/loaf"
+    wheels = data_path(project, PYTHON_WHEEL_DIR)
+    marker = environment / ".loaf-editable"
+    package = project / PYTHON_PACKAGE_DIR
+    metadata = file_digest(package / "pyproject.toml").encode("ascii")
+    # Editable installs track source changes. Package metadata still needs reinstalling when it changes.
+    if (
+        marker.is_file() and not marker.is_symlink() and marker.read_bytes() == metadata
+        and os.access(entry, os.X_OK)
+        and command_works([*pip, "check"])
+        and command_works([
+            str(python), "-I", "-c",
+            "from pathlib import Path; import loaf, sys; sys.exit(Path(loaf.__file__).resolve() != Path(sys.argv[1]))",
+            str((package / "src/loaf/__init__.py").resolve()),
+        ])
+    ):
+        print("The editable launcher is already installed.", file=sys.stderr, flush=True)
+    else:
+        print("Install the editable launcher from the checkout and cached wheels…", file=sys.stderr, flush=True)
+        marker.unlink(missing_ok=True)
+        result = run_python_step([*pip, "install", "--no-index", "--find-links", str(wheels), "-e", str(package)],
+                                 env=local_pip_environment())
+        if result.returncode:
+            print(result.stdout.rstrip(), file=sys.stderr, flush=True)
+            raise SetupError(f"The editable install from {wheels} failed. Refresh the cache with loaf setup wheels.")
+        marker.write_bytes(metadata)
+    print(f"Launcher ready: {shlex.quote(str(entry))}")
 
 
-def install(project: Path, parts: Sequence[str] = ("venv", "toolkit"), *, allow_root: bool = False) -> None:
-    """Prepare the selected host parts of a source checkout: Docker packages, the virtualenv and the toolkit."""
+def check_checkout(project: Path, *, allow_root: bool = False) -> None:
+    """Refuse host setup outside Debian, outside a checkout, or as root in another user's checkout."""
     if sys.platform != "linux" or not shutil.which("apt-get"):
-        raise SetupError("loaf install requires Debian with APT (native or WSL2).")
+        raise SetupError("Source setup requires Debian with APT (native or WSL2).")
     if not (project / PYTHON_PACKAGE_DIR / "pyproject.toml").is_file():
         raise SetupError(f"No Python package found in {project}.")
     owner = project.stat().st_uid
@@ -947,14 +1045,6 @@ def install(project: Path, parts: Sequence[str] = ("venv", "toolkit"), *, allow_
         # Root would own the virtualenv and caches and link them to its own Python.
         raise SetupError(f"{project} belongs to UID {owner}. Run setup as that user, which uses sudo for the APT "
                          "steps, or add --allow-root to prepare the checkout as root anyway.")
-    if "docker-deps" in parts:
-        prepare_docker(project)
-    if "venv" in parts:
-        print("Prepare the Python environment and wheel cache…", file=sys.stderr, flush=True)
-        install_python(project)
-    if "toolkit" in parts:
-        print("Prepare the NVIDIA Container Toolkit…", file=sys.stderr, flush=True)
-        install_toolkit(project)
 
 
 def test_repository_hint(target: Path, config_file: Path) -> str:
@@ -967,35 +1057,39 @@ def test_repository_hint(target: Path, config_file: Path) -> str:
             f"  apt-get update && apt-get install {' '.join(TEST_REPOSITORY_PACKAGES)}")
 
 
-def create_test_repository(image: str, config_file: Path, *, directory: Path | None = None,
-                           force: bool = False) -> None:
-    """Download packages into a flat APT repository and print how to configure it."""
+def create_test_repository(image: str, config_file: Path, directory: Path, *, force: bool = False,
+                           configured: Path | None = None) -> None:
+    """Download packages into a flat APT repository and print how to configure it, unless it is configured."""
     target = directory
-    if target is not None:
-        marker = target / TEST_REPOSITORY_LIST
-        if target.is_symlink() or (target.exists() and not (
-            target.is_dir() and marker.is_file() and not marker.is_symlink()
-            and marker.read_text(encoding="utf-8", errors="replace") == TEST_REPOSITORY_PACKAGE_LIST
-        )):
-            raise SetupError(f"{target} exists and is not a loaf test repository. Choose another directory.")
-        if target.exists() and not force:
-            if not all((target / name).is_file() for name in ("Packages.xz", TEST_REPOSITORY_SOURCE)):
-                raise SetupError(f"{target} is incomplete. Use --force to rebuild it.")
-            print(f"Keep the existing {target}. Add --force to download it again.")
-            print(test_repository_hint(target, config_file))
-            return
-    inspect = subprocess.run(["docker", "image", "inspect", image], stdout=subprocess.DEVNULL,
-                             stderr=subprocess.PIPE, text=True)
+    marker = target / TEST_REPOSITORY_LIST
+    if target.is_symlink() or (target.exists() and not (
+        target.is_dir() and marker.is_file() and not marker.is_symlink()
+        and marker.read_text(encoding="utf-8", errors="replace") == TEST_REPOSITORY_PACKAGE_LIST
+    )):
+        raise SetupError(f"{target} exists and is not a loaf test repository. Choose another directory.")
+    hint = test_repository_hint(target, config_file) if configured != target else (
+        f"[terminal_server] apt_repository_dir uses {target}.")
+    if target.exists() and not force:
+        if not all((target / name).is_file() for name in ("Packages.xz", TEST_REPOSITORY_SOURCE)):
+            raise SetupError(f"{target} is incomplete. Use --force to rebuild it.")
+        print(f"Keep the existing test APT repository {target}. Add --force to download it again.")
+        print(hint)
+        return
+    try:
+        inspect = subprocess.run(["docker", "image", "inspect", image], stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.PIPE, text=True)
+    except OSError as exc:
+        raise PartUnavailable(f"Docker is not available: {exc}.") from exc
     if inspect.returncode:
         detail = (inspect.stderr or "").strip()
         if detail and "No such image" not in detail and "No such object" not in detail:
-            raise SetupError(f"Cannot inspect the terminal image {image}: {detail}")
-        raise SetupError(f"The terminal image {image} is missing. Enable [terminal_server] and run loaf build first.")
+            raise PartUnavailable(f"Cannot inspect the terminal image {image}: {detail}")
+        raise PartUnavailable(f"The terminal image {image} is missing. Enable [terminal_server], run loaf build, "
+                              "then loaf setup apt-repository.")
     packages = " ".join(TEST_REPOSITORY_PACKAGES)
     print(f"Download {packages} and the dependencies that {image} lacks…", file=sys.stderr, flush=True)
-    parent = target.parent if target is not None else Path(gettempdir()).resolve()
-    parent.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(prefix=".loaf-repository-", dir=parent) as folder:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".loaf-repository-", dir=target.parent) as folder:
         staging = Path(folder) / "repository"
         staging.mkdir()
         mount = StringIO()
@@ -1013,25 +1107,17 @@ def create_test_repository(image: str, config_file: Path, *, directory: Path | N
         (staging / TEST_REPOSITORY_SOURCE).write_text("deb [trusted=yes] file:/run/loaf-apt/repository ./\n",
                                                      encoding="utf-8")
         staging.chmod(0o755)
-        if target is None:
-            target = Path(mkdtemp(prefix=TEST_REPOSITORY_PREFIX, dir=parent))
-            try:
-                staging.replace(target)
-            except BaseException:
-                target.rmdir()
-                raise
-        else:
-            previous = Path(folder) / "previous"
-            if target.exists():
-                target.rename(previous)
-            try:
-                staging.rename(target)
-            except BaseException:
-                if previous.exists():
-                    previous.rename(target)
-                raise
+        previous = Path(folder) / "previous"
+        if target.exists():
+            target.rename(previous)
+        try:
+            staging.rename(target)
+        except BaseException:
+            if previous.exists():
+                previous.rename(target)
+            raise
     print(f"Test APT repository in {target}: {len(files)} Debian package{'' if len(files) == 1 else 's'}, "
           f"{format_bytes(sum(files))}.\nIt holds these packages and the dependencies that the terminal image lacks:")
     for package in TEST_REPOSITORY_PACKAGES:
         print(f"  {package}")
-    print(test_repository_hint(target, config_file))
+    print(hint)

@@ -33,7 +33,7 @@ loaf --project-dir . status --dry-run | grep -Fqx "Plan for $PWD (loaf-local-fix
 loaf --config-dir config download --dry-run | grep -Fqx "Plan for $PWD (loaf-local-fixture)" || fail "explicit download settings"
 loaf version | grep -Eq '^Default deployment: +system deployment \(/etc/loaf, /var/lib/loaf\)$' || fail "version reports the system deployment"
 loaf --system status --dry-run | grep -Fqx 'Plan for /var/lib/loaf (loaf)' || fail "explicit system deployment"
-test_setup=$(loaf setup tests --dry-run)
+test_setup=$(loaf setup test-packages --dry-run)
 printf '%s\n' "$test_setup" | grep -Fq 'Try to install python3-aiohttp python3-httpx python3-yarl with APT.' \
     || fail "Debian test dependency preview"
 printf '%s\n' "$test_setup" | grep -Fq "install them into /var/lib/loaf/.test-venv-$(id -u)." \

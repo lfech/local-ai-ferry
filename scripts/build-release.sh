@@ -523,7 +523,8 @@ run_logged bash -eu -c '
     export LOAF_SYSTEM_CONFIG_DIR=
     launcher="$3"
     "$launcher" setup --dry-run
-    "$launcher" setup
+    # The other default parts install host packages; the build checks the deployment files.
+    "$launcher" setup config docs
     test -f config/config.ini
     # Setup copies the model list in effect, here the packaged one.
     test -f config/models.ini

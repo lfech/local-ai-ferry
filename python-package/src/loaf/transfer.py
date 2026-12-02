@@ -26,8 +26,8 @@ from . import assets, config, docs, locks, mcpo, websearch
 from .progress import Progress, TrackedStream
 from .selection import Selection
 from .setup import (
-    INSTALL_CACHE, PYTHON_PACKAGE_DIR, PYTHON_RUNTIME_DIR, PYTHON_WHEEL_DIR, RELEASE_DIR, SYSTEM_GROUP,
-    TEST_REPOSITORY_DIR, TEST_REPOSITORY_LIST, TEST_REPOSITORY_SOURCE, TEST_REQUIREMENTS, TEST_WHEEL_RECORD,
+    INSTALL_CACHE, PYTHON_PACKAGE_DIR, PYTHON_RUNTIME_DIR, PYTHON_VENV_DEB_DIR, PYTHON_WHEEL_DIR, RELEASE_DIR,
+    SYSTEM_GROUP, TEST_REPOSITORY_DIR, TEST_REPOSITORY_LIST, TEST_REPOSITORY_SOURCE, TEST_REQUIREMENTS, TEST_WHEEL_RECORD,
     TOOLKIT_DIR, TOOLKIT_PACKAGES, WHEEL_CACHE_RECORD, SetupError, data_path, docker_installer_files, file_digest,
     prepare_python_wheels, protect_terminal_key, toolkit_files,
 )
@@ -824,7 +824,8 @@ def toolkit_warning(project: Path, problem: str | None) -> str:
 
 def archive_installers(project: Path, destination: Path, *, exclude_file: Path | None,
                        prepare_wheels: bool = True) -> None:
-    """Archive the cached installers: Python wheels, NVIDIA and Docker Debian packages.
+    """Archive the cached installers: Python wheels and test requirements, the NVIDIA, Docker and Python venv
+    Debian packages, the test APT repository and the standalone build's Python runtimes.
 
     Missing NVIDIA toolkit packages only cause a warning: the backup still serves CPU inference.
     """
@@ -839,7 +840,7 @@ def archive_installers(project: Path, destination: Path, *, exclude_file: Path |
     wheels = data_path(project, PYTHON_WHEEL_DIR)
     if prepare_wheels and (project / PYTHON_PACKAGE_DIR / "pyproject.toml").is_file():
         prepare_python_wheels(project)
-    # The optional test wheels from loaf setup tests share the cache with their own record.
+    # The test wheels from loaf setup test-packages share the cache with their own record.
     for record in (wheels / WHEEL_CACHE_RECORD, wheels / TEST_WHEEL_RECORD):
         if record.is_file() and not record.is_symlink():
             paths.add(record)
@@ -851,8 +852,10 @@ def archive_installers(project: Path, destination: Path, *, exclude_file: Path |
                      for name in ("Packages.xz", TEST_REPOSITORY_LIST, TEST_REPOSITORY_SOURCE))):
             if path.is_file() and not path.is_symlink():
                 paths.add(path)
-    # The checked standalone Python runtime downloads that scripts/build-release.sh caches.
-    paths.update(path for path in data_path(project, PYTHON_RUNTIME_DIR).glob("*.tar.gz")
+    # The checked standalone Python runtime downloads that scripts/build-release.sh caches, and the Debian
+    # packages that give the host Python its venv support for a copied checkout.
+    paths.update(path for path in (*data_path(project, PYTHON_RUNTIME_DIR).glob("*.tar.gz"),
+                                   *data_path(project, PYTHON_VENV_DEB_DIR).glob("*.deb"))
                  if path.is_file() and not path.is_symlink())
     entries = [(package.resolve(), (INSTALLER_ARCHIVE_ROOT / TOOLKIT_DIR.relative_to(INSTALL_CACHE) / package.name).as_posix())
                for package in packages if package.resolve() != exclude_file]
@@ -873,7 +876,7 @@ def archive_installers(project: Path, destination: Path, *, exclude_file: Path |
                 recorded = None
             if recorded is not None and recorded != file_digest(requirements):
                 print("Warning: the cached test wheels do not match tests/requirements.txt. "
-                      "Run loaf setup tests before backing up.", file=sys.stderr, flush=True)
+                      "Run loaf setup test-packages before backing up.", file=sys.stderr, flush=True)
         entries.append((requirements.resolve(),
                         (INSTALLER_ARCHIVE_ROOT / "tests/requirements.txt").as_posix()))
     write_tar(destination, "Archive installers.tar", entries)

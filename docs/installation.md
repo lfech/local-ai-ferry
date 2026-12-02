@@ -45,24 +45,26 @@ Docker access.
 
 ### Prepare Python installation offline
 
-On Debian, run `loaf setup` or `loaf install` to prepare the launcher wheel and
-its declared build and runtime requirements in `data/install-cache/wheels/`. The
-bootstrap, setup and backup reuse the cache when it matches the checkout and
+On Debian, `loaf setup` or `loaf install` prepares the checkout's Python in
+three parts. `venv` creates `.venv` and caches the Debian packages that give
+the host Python its venv support in `data/install-cache/deb/python/`.
+`wheels` caches the launcher wheel and its declared build and runtime
+requirements in `data/install-cache/wheels/`. `editable` installs the
+checkout in editable mode from that wheel directory only. The bootstrap,
+setup and backup reuse the wheel cache when it matches the checkout and
 Python environment. Setup tries local wheels first and fetches missing
 requirements through pip's configured sources. Older caches without a cache
 record are refreshed once.
 
-Setup installs the checkout in editable mode from the local wheel directory.
 Repeat setup reuses a working editable installation with current package
 metadata. Python preparation prints short status messages and shows pip's
-output when the step fails. Backup bundles the wheels and their cache record
-for recovery.
+output when the step fails. Backup bundles the wheels, their cache record and
+the venv packages for recovery.
 
-After recovering a Debian checkout, run the same bootstrap command. A
-complete wheel directory for the selected Python lets pip work offline.
-In a checkout, setup reuses a cache from the previous
-`dist/install-cache/` or `install-cache/` location when
-`data/install-cache/` is absent.
+After recovering a Debian checkout, run the same bootstrap command. On a host
+without venv support, setup installs the cached venv packages of the same
+Debian release first. A complete wheel directory for the selected Python lets
+pip work offline.
 
 ```bash
 PYTHONPATH=python-package/src python3 -m loaf install
@@ -87,16 +89,18 @@ does not. Use the source checkout for host setup when installing from a wheel.
 
 ### Test packages
 
-The terminal server API tests need `aiohttp`, `httpx` and Open Terminal.
-Run `.venv/bin/loaf setup tests` to prepare checkout tests, or
-`/usr/bin/loaf setup tests` to prepare the bundled Debian suite from any
-directory. Both require Python 3.11 or newer. System setup tries to install
-`python3-aiohttp`,
-`python3-httpx` and `python3-yarl` through APT. This may prompt for `sudo`.
-Run setup as the same user who runs the tests so the suite can use that
-user's virtualenv. It sees the system packages and uses wheels for missing
-packages or versions that differ from the pins. Setup continues with the
-wheel cache if APT fails.
+The terminal server API tests need `aiohttp`, `httpx` and Open Terminal. The
+default setup prepares them with its `test-packages` part. Run
+`loaf setup test-packages` to refresh them alone: in a checkout it installs
+into the virtualenv that runs `loaf`, else into `.venv`.
+`/usr/bin/loaf setup venv test-packages` prepares the bundled Debian suite from
+any directory in the user's test virtualenv `/var/lib/loaf/.test-venv-UID`.
+Both require Python 3.11 or newer. The Debian launcher first tries to install
+`python3-aiohttp`, `python3-httpx` and `python3-yarl` through APT. This may
+prompt for `sudo`. Run setup as the same user who runs the tests so the suite
+can use that user's virtualenv. It sees the system packages and uses wheels
+for missing packages or versions that differ from the pins. Setup continues
+with the wheel cache if APT fails.
 
 Setup caches the pinned packages from
 [`tests/requirements.txt`](../python-package/tests/requirements.txt) and
@@ -106,15 +110,15 @@ The system deployment uses `dist/install-cache/wheels/` under its data directory
 Setup installs test packages from that cache.
 
 ```bash
-loaf setup tests
+loaf setup test-packages
 ```
 
 Repeat runs reuse the cache when the pins and Python are unchanged. Setup
 tries local wheels first and fetches missing packages through pip's
 configured sources. A default `loaf backup` includes the `installers`
-type, which carries the cached test wheels and their record. Use
-`loaf backup installers` to save just the installer cache.
-A recovered checkout with the same Python version and
+type, which carries the cached test wheels, their record and the pinned
+requirements. Use `loaf backup installers` to save just the installer cache.
+A recovered checkout or deployment with the same Python version and
 platform can install them offline. Some wheels are platform-specific.
 `loaf clean --full` asks before it removes them with the rest of the install cache.
 
@@ -137,6 +141,9 @@ recreates the runtime after `loaf clean` and uses `flock` to coordinate
 cleanup with other invocations. Generated systemd units refer to the
 original executable.
 
+In a new deployment directory, `loaf setup` creates the settings, guides and
+terminal server key and prepares Docker, the NVIDIA toolkit and, with test
+requirements from a restored backup, the test packages.
 Restore the backup using the [Debian restore guide](transfer.md#debian-restore).
 
 [Python Build Standalone release](https://github.com/astral-sh/python-build-standalone/releases/tag/20261110) ·
@@ -171,7 +178,10 @@ them. The package carries the standalone executable that each backup folder
 includes. The package creates the terminal server key
 `/etc/loaf/terminal-server.key`. Select a portable deployment directory with
 `loaf --project-dir PATH`. A portable deployment reads `/etc/loaf` below its
-own `config/config.ini`. From an activated virtualenv, use `/usr/bin/loaf`
+own `config/config.ini`. In the system deployment, `loaf setup` prepares
+Docker and the NVIDIA toolkit, the user's test virtualenv with the test
+packages and, once the terminal image is built, the APT test repository under
+`/var/lib/loaf/dist/install-cache/`. From an activated virtualenv, use `/usr/bin/loaf`
 to invoke the Debian launcher. `/usr/bin/loaf test` runs the bundled suite
 from any directory. [Test command](cli-help.md#test)
 
@@ -207,9 +217,10 @@ launcher brings its own Python. For a fresh deployment, use the
 
 The destination needs Docker access for your login and, for GPU inference, a
 compatible NVIDIA driver. On Debian 12 or 13 without the Loaf Debian package,
-`./loaf setup all docker-deps toolkit` uses the backup's fallback launcher to
-install Docker and the NVIDIA Toolkit from a cache for the same release and
-architecture. After a fresh Docker install, enable it and register the NVIDIA
+`./loaf setup` uses the backup's fallback launcher to install Docker, the
+NVIDIA Toolkit and the test packages from the backup's installers for the
+same release and architecture. It skips a part whose installers the backup
+lacks. After a fresh Docker install, enable it and register the NVIDIA
 runtime when it is safe to restart Docker.
 
 ```bash

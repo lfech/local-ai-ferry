@@ -38,10 +38,9 @@ sudo /usr/bin/loaf --system restore --archive /media/transfer/YYYYMMDD-HHMM_loca
 
 ### Fallback without the Debian package
 
-On Debian 12 or 13, use
-`./loaf setup all docker-deps toolkit` in place of the first setup command
-when installing Docker and the NVIDIA toolkit from the backup's matching
-Debian package cache.
+On Debian 12 or 13, the first setup command also installs Docker, the NVIDIA
+toolkit and the test packages from the backup's matching installer cache when
+they are missing. It skips a part whose installers the backup lacks.
 
 ```bash
 cp -r /media/transfer/YYYYMMDD-HHMM_local-ai-ferry ~/loaf
@@ -326,7 +325,7 @@ to sign in or create the first account. When the restored settings enable the
 terminal server but its key is missing, the next command is
 `loaf setup terminal-server-key`. A restored `apt_repository_dir` setting
 needs its repository directory. Copy it to the configured path, or use
-`loaf setup create-file-repository` to create a test repository and apply
+`loaf setup apt-repository` to create a test repository and apply
 the settings it prints.
 
 Add `--import` or set `import_models = true` under `[transfer]` to start offline
@@ -426,10 +425,13 @@ On Debian, run `loaf setup` in the checkout while connected to fill `data/instal
 Backup includes packages matching the installed NVIDIA toolkit or a complete
 prepared set for the host architecture. Without them, backup warns that the
 destination needs the toolkit for GPU inference and names the command that
-caches its packages for each installation type. On Debian 12 or 13, run
-`loaf setup docker-deps` to include Docker's cached `.deb` files and local APT
-index under the installer cache's `deb/docker/`. Use compatible wheels and Debian
-packages on the destination.
+caches its packages for each installation type. On Debian 12 or 13, the
+default `loaf setup` also caches Docker's `.deb` files and local APT index
+under the installer cache's `deb/docker/`, the Debian packages for Python's
+venv support under `deb/python/`, the test package wheels and, once the
+terminal image is built, the APT test repository under `deb/test-repository/`.
+Backup carries all of them in the `installers` type. Use compatible wheels and
+Debian packages on the destination.
 
 Backup stages each member, records its size and SHA-256 hash, and publishes
 the folder only after the archive is complete. More than one backup in a

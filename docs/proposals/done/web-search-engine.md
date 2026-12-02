@@ -3,7 +3,7 @@
 Status: accepted and implemented on 2026-12-01. The service uses the `web`
 egress bridge; disabling it is the air-gap control.
 Date: 2026-12-01.
-ToDo: [core functionality item 1](../specification/todo.md).
+ToDo: [core functionality item 1](../../specification/todo.md).
 
 ## Recommendation
 

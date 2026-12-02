@@ -71,6 +71,11 @@ class TransferTests(StockDefaultsTestCase):
         environment = patch.dict(os.environ, git_fixture_environment(), clear=True)
         environment.start()
         self.addCleanup(environment.stop)
+        # Setup in a backup folder never changes the host; tests that check these parts patch them again.
+        for name in ("prepare_docker", "install_toolkit", "install_test_packages", "create_test_repository"):
+            host = patch.object(setup, name)
+            host.start()
+            self.addCleanup(host.stop)
         temporary = TemporaryDirectory(prefix="loaf transfer ")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -834,8 +839,7 @@ class TransferTests(StockDefaultsTestCase):
             self.assertIn(f"Move the backup to {folder / 'backup'} and make {folder} the project.", self.output.getvalue())
             self.assertEqual({path.name: path.read_bytes() for path in folder.iterdir()}, before)
 
-            self.assertEqual(self.invoke("setup", "all", "docker-deps", "toolkit", custom=False, project=None), 0,
-                             self.progress.getvalue())
+            self.assertEqual(self.invoke("setup", custom=False, project=None), 0, self.progress.getvalue())
             self.assertIn(f"{folder} is the project now", self.progress.getvalue())
             # The project finds the moved backup as its newest one, so the hint needs no --archive.
             self.assertIn("Next: ./loaf restore\nRead the guides with ./loaf docs, for example ./loaf docs transfer.\n",

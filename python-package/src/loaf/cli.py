@@ -52,6 +52,11 @@ MODEL_PATTERN = re.compile(
 DEFAULT_MODEL_SECTION = "models.default"
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,127})?")
 TESTS_DIR = Path("python-package/tests")
+# Applies the WebUI start wrapper's settings sync to a running WebUI without starting a second server.
+# It uses only functions that every loaf WebUI image has, so images restored from older backups work too.
+WEBUI_SYNC = ('import os, runpy, sys; sys.path.insert(0, "/usr/local/lib/loaf"); import mcpo_connections; '
+              'start = runpy.run_path("/usr/local/lib/loaf/start-webui.py"); '
+              'mcpo_connections.environment(start["environment"](dict(os.environ)))')
 # Omit APT source contents from command traces.
 APT_SOURCE_TEXT = {"LOAF_TERMINAL_BUILD_APT_SOURCE", "LOAF_TERMINAL_BUILD_APT_REPOSITORY_SOURCE",
                    "LOAF_TERMINAL_APT_REPOSITORY_SOURCE"}
@@ -263,6 +268,12 @@ def plan(
         serving_profiles += (deployment.TERMINAL_PROFILE,)
         serving_targets.append(deployment.TERMINAL_SERVICE)
     steps.append(Step(serving_profiles, startup + tuple(serving_targets), f"{description} and {wait}"))
+    if profile in SERVING and not import_definitions:
+        # Compose keeps an unchanged running WebUI, so its startup sync would not run; apply it to the live
+        # database, which Open WebUI reads on each request.
+        webui = SERVICES[profile][-1]
+        steps.append(Step((profile,), ("exec", "-T", webui, "python3", "-c", WEBUI_SYNC),
+                          "Apply the loaf settings and connection keys to the running Open WebUI"))
     if mode == "download":
         exec_args = ("exec", "-T", *targets)
         pulled = set()
@@ -668,11 +679,24 @@ START_OPTIONS = (*COMPOSE_OPTIONS, "--wait-timeout")
 DOWNLOAD_MODEL_OPTIONS = ("--attach", "--wait-timeout", "--models-file")
 TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--backup-dir", "--archive")
 SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--force", "--allow-root", "--repository-dir")
-# Setup parts in the order they run. all selects the default parts of the installation; the others run when named.
-SETUP_PARTS = ("docker-deps", "venv", "toolkit", "config", "docs", "terminal-server-key", "create-file-repository")
-CHECKOUT_PARTS = ("venv", "toolkit", "config")
-STANDALONE_PARTS = ("config", "docs")
-SYSTEM_PARTS = ("docker-deps", "toolkit", "config", "docs", "terminal-server-key", "create-file-repository")
+# Setup parts in the order they run.
+SETUP_PARTS = ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "docs",
+               "terminal-server-key", "apt-repository")
+# The parts that apply to each installation. all, the default, selects every one of them.
+INSTALLATION_PARTS = {
+    "checkout": ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "terminal-server-key",
+                 "apt-repository"),
+    "standalone": ("docker", "toolkit", "test-packages", "config", "docs", "terminal-server-key", "apt-repository"),
+    "system": ("docker", "toolkit", "venv", "test-packages", "terminal-server-key", "apt-repository"),
+}
+INSTALLATION_NAMES = {"checkout": "a source checkout", "standalone": "a standalone or wheel deployment",
+                      "system": "the Debian system deployment"}
+# The Debian package prepares the system settings and guides; setup replaces them only when named.
+SYSTEM_NAMED_PARTS = (*INSTALLATION_PARTS["system"], "config", "docs")
+# Parts that changed their names, with the new name.
+RENAMED_PARTS = {"docker-deps": "docker", "create-file-repository": "apt-repository", "tests": "test-packages"}
+# Parts that prepare the host or a checkout's Python environment; their failures point to the host guide.
+HOST_PARTS = ("docker", "toolkit", "venv", "wheels", "editable")
 SELECTABLE_PARTS = {
     **{command: ("all", *SETUP_PARTS) for command in INSTALL_MODES},
     "package": PACKAGE_TARGETS,
@@ -699,18 +723,17 @@ NO_DOCKER_PROJECT = ("loaf uses the deployment files of its own installation, so
                      "with their names.")
 # Options that became setup parts or another option, with their new form.
 RENAMED_OPTIONS = {
-    "--with-docker-deps": "loaf setup docker-deps", "--terminal-server-key": "loaf setup terminal-server-key",
-    "--create-file-repository": "loaf setup create-file-repository",
+    "--with-docker-deps": "loaf setup docker", "--terminal-server-key": "loaf setup terminal-server-key",
+    "--create-file-repository": "loaf setup apt-repository",
     "--yes": "--force",
 }
 ADOPT_NOTE = "Run inside a copied backup folder to make it the project. The backup moves to backup/.\n"
 SETUP_NOTES = (
-    "Parts are all, docker-deps, venv, toolkit, config, docs, terminal-server-key,\n"
-    "create-file-repository and tests. all is the default: venv, toolkit and config\n"
-    "in a source checkout, config and docs elsewhere.\n"
+    "Parts are all, docker, toolkit, venv, wheels, editable, test-packages, config, docs,\n"
+    "terminal-server-key and apt-repository. all is the default and runs every part that\n"
+    "applies to the installation; setup skips a default part that the host cannot use yet.\n"
     "Use --force to replace existing files for the selected setup parts.\n"
-    "'setup create-file-repository' prints the settings to apply to use the generated repository.\n"
-    "'setup tests' caches and installs the test packages. Name it alone.\n"
+    "'setup apt-repository' prints the settings that use the generated repository.\n"
     + ADOPT_NOTE.rstrip("\n")
 )
 COMMAND_HELP = {
@@ -866,7 +889,7 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
         help="Build with defaults from DIR (default: config/ in the source checkout).")
     add("--reset-version-counter", action="store_true", help="Reset the local package build counter.")
     add("--repository-dir", type=Path, metavar="DIR",
-        help="Create the APT test repository in DIR (default: a new directory in system temporary storage).")
+        help="Create the APT test repository in DIR (default: the installer cache, which backups carry).")
     add("-f", "--force", action="store_true",
         help="Replace what the named setup parts would keep, or remove without asking for confirmation.")
     add("--wait-timeout", type=wait_timeout_option, metavar="SECONDS",
@@ -1046,7 +1069,7 @@ def run_debian_checkout_test_command(checkout: Path, arguments: Sequence[str]) -
     if (Path(sys.prefix).resolve() == environment.resolve() or not (environment / "pyvenv.cfg").is_file()
             or not os.access(python, os.X_OK) or not os.access(environment / "bin/loaf", os.X_OK)):
         print(f"Error: The checkout at {checkout} needs an editable loaf installation in {environment}.\n"
-              "From the checkout, run PYTHONPATH=python-package/src python3 -m loaf setup venv.", file=sys.stderr)
+              "From the checkout, run PYTHONPATH=python-package/src python3 -m loaf setup venv wheels editable.", file=sys.stderr)
         return 1
     try:
         return subprocess.run([str(python), "-I", "-m", "loaf", *arguments], check=False).returncode
@@ -1169,29 +1192,50 @@ def project_ready(project: Path, config_dir: Path) -> bool:
 
 
 # --- Setup parts ---
-def setup_command(args, parts: Sequence[str], *, project: Path, config_dir: Path, override_dir: Path | None,
-                  layer_dirs: Sequence[Path], settings: config.Settings, namespace: str, namespace_name: str,
-                  archive: transfer.Archive | None, adopted: Path | None, system: bool, standalone: bool) -> int:
-    """Run the selected setup parts in their order. What a part would replace stays unless --force is given."""
+def setup_command(args, parts: Sequence[str], *, named: set[str], project: Path, config_dir: Path,
+                  override_dir: Path | None, layer_dirs: Sequence[Path], settings: config.Settings, namespace: str,
+                  namespace_name: str, archive: transfer.Archive | None, adopted: Path | None, system: bool,
+                  standalone: bool) -> int:
+    """Run the selected setup parts in their order. What a part would replace stays unless --force is given.
+
+    A part that the host cannot use yet stops setup when named, and is skipped with the reason otherwise.
+    """
     dry_run, force = args.dry_run, args.force
+    checkout = not (system or standalone)
     lock_path = project / PROJECT_LOCK
     key_path = config.terminal_secret_path(project, settings.terminal_server_secret_file)
     models_name = None if settings.models_file is not None else "models.ini"
-    host_parts = [part for part in setup.HOST_PARTS if part in parts]
-    repository_dir = args.repository_dir.expanduser().absolute() if args.repository_dir is not None else None
-    if system and not parts:
+    terminal_image = transfer.image_names(namespace, include_terminal=True)[-1]
+    repository_dir = (args.repository_dir.expanduser().absolute() if args.repository_dir is not None
+                      else setup.data_path(project, setup.TEST_REPOSITORY_DIR))
+    venv = setup.system_test_environment(project) if system else project / ".venv"
+    # A backup's installers serve the parts that would otherwise download.
+    offline = archive is not None and not checkout
+    if system and "config" not in parts:
         print(f"The Debian package prepared the system deployment: settings in {config_dir}, data in {project}.")
     if dry_run:
-        source = f" from {archive.path}" if archive is not None and standalone else ""
+        source = f" from {archive.path}" if offline else ""
+        wheels = setup.data_path(project, setup.PYTHON_WHEEL_DIR)
+        # The interpreter that runs loaf test, as setup.test_python selects it.
+        test_target = (venv if system else Path(sys.prefix) if sys.prefix != sys.base_prefix
+                       else venv if checkout else setup.data_path(project, Path("dist/tests")) / "packages")
         descriptions = {
-            "docker-deps": f"Cache and, if needed, install Debian Docker Engine, Compose and Buildx packages{source}.",
-            "venv": f"Prepare {project / '.venv'} and cache the Python wheels.",
+            "docker": f"Cache and, if needed, install Debian Docker Engine, Compose and Buildx packages{source}.",
             "toolkit": f"Cache and, if needed, install the NVIDIA Container Toolkit packages{source}.",
+            "venv": (f"Create the test virtualenv {venv} if missing." if system else
+                     f"Create or repair {venv} and cache the Debian packages that give Python its venv support."),
+            "wheels": f"Cache the launcher wheel and its build requirements in {wheels}.",
+            "editable": f"Install the checkout's launcher into {venv} in editable mode from the cached wheels.",
+            "test-packages": (f"Try to install {' '.join(setup.TEST_APT_PACKAGES)} with APT.\n" if system else "")
+                             + f"Cache the test package wheels in {wheels} and install them into {test_target}.",
             "config": f"Create {config_dir / config.CONFIG_NAME} and the model list in effect"
                       + (f", replacing existing files and saving NAME{setup.PREVIOUS_SUFFIX} in a private temporary directory."
                          if force else " if missing."),
             "docs": f"Write the guides for loaf {assets.release_version()} to {project / docs.EXPORT_DIR}"
                     + (", replacing an existing directory." if force else " if missing."),
+            "apt-repository": f"Download {' '.join(setup.TEST_REPOSITORY_PACKAGES)} and the dependencies that "
+                              f"{terminal_image} lacks into {repository_dir}"
+                              + (", replacing it." if force else " if missing."),
         }
         for part in parts:
             if part in descriptions:
@@ -1200,45 +1244,53 @@ def setup_command(args, parts: Sequence[str], *, project: Path, config_dir: Path
                 from_backup = archive is not None and "terminal" in archive.items
                 print(f"{'Replace' if force and key_path.exists() else 'Create'} the terminal server key at {key_path}"
                       + (" if missing" if not force else "") + (f", from {archive.path}." if from_backup else "."))
-            elif part == "create-file-repository":
-                image = transfer.image_names(namespace, include_terminal=True)[-1]
-                config_file = config_dir / config.CONFIG_NAME
-                print(f"Download {' '.join(setup.TEST_REPOSITORY_PACKAGES)} and the dependencies that {image} lacks "
-                      f"into {str(repository_dir) if repository_dir else 'a new temporary directory'}.")
-                if repository_dir is not None:
-                    print(setup.test_repository_hint(repository_dir, config_file))
-                else:
-                    print("The command will print the repository and source file paths "
-                          f"and the settings to add to {config_file}.")
         return 0
+
+    def terminal_key():
+        if not settings.terminal_server_enabled and "terminal-server-key" not in named:
+            raise setup.PartUnavailable("The terminal server is disabled.")
+        # In a backup folder, the backup's key: its Open WebUI data uses it.
+        from_backup = archive is not None and "terminal" in archive.items and (force or not key_path.exists())
+        archived_key = transfer.setup_from_archive(archive, project, installers=False) if from_backup else None
+        setup.ensure_terminal_key(key_path, archived_key, group=setup.SYSTEM_GROUP if system else None, force=force)
+
+    def apt_repository():
+        if not settings.terminal_server_enabled and "apt-repository" not in named:
+            raise setup.PartUnavailable("The terminal server is disabled.")
+        setup.create_test_repository(terminal_image, config_dir / config.CONFIG_NAME, repository_dir, force=force,
+                                     configured=settings.terminal_server_apt_repository_dir)
+
+    actions = {
+        "docker": lambda: setup.prepare_docker(project, allow_downloads=not offline),
+        "toolkit": lambda: setup.install_toolkit(project, allow_downloads=not offline),
+        "venv": lambda: (setup.prepare_system_test_environment if system else setup.install_venv)(project),
+        "wheels": lambda: setup.prepare_python_wheels(project, allow_downloads=True),
+        "editable": lambda: setup.install_editable(project),
+        "test-packages": lambda: setup.install_test_packages(project, system=system),
+        "config": lambda: setup.prepare_configuration(config_dir, layer_dirs[:-1], models_name, force=force,
+                                                      **({"system": True} if system else {})),
+        "docs": lambda: docs.export(project, force=force),
+        "terminal-server-key": terminal_key,
+        "apt-repository": apt_repository,
+    }
+    skipped = []
     with project_lock(lock_path):
-        try:
-            if host_parts and (standalone or system):
-                if archive is not None:
-                    transfer.setup_from_archive(archive, project, installers=True)
-                if "docker-deps" in host_parts:
-                    setup.prepare_docker(project, allow_downloads=archive is None)
-                if "toolkit" in host_parts:
-                    setup.install_toolkit(project, allow_downloads=archive is None)
-            elif host_parts:
-                setup.install(project, host_parts, allow_root=args.allow_root)
-        except (OSError, setup.SetupError, subprocess.CalledProcessError):
-            print("See docs/debian.md for Debian host setup.", file=sys.stderr)
-            raise
-        if "config" in parts:
-            options = {"system": True} if system else {}
-            setup.prepare_configuration(config_dir, layer_dirs[:-1], models_name, force=force, **options)
-        if "docs" in parts:
-            docs.export(project, force=force)
-        if "terminal-server-key" in parts:
-            key_path = config.terminal_secret_path(project, settings.terminal_server_secret_file)
-            # In a backup folder, the backup's key: its Open WebUI data uses it.
-            from_backup = archive is not None and "terminal" in archive.items and (force or not key_path.exists())
-            archived_key = transfer.setup_from_archive(archive, project, installers=False) if from_backup else None
-            setup.ensure_terminal_key(key_path, archived_key, group=setup.SYSTEM_GROUP if system else None, force=force)
-        if "create-file-repository" in parts:
-            setup.create_test_repository(transfer.image_names(namespace, include_terminal=True)[-1],
-                                         config_dir / config.CONFIG_NAME, directory=repository_dir, force=force)
+        if checkout and set(parts) & set(HOST_PARTS):
+            setup.check_checkout(project, allow_root=args.allow_root)
+        if offline and "installers" in archive.items and set(parts) & {"docker", "toolkit", "test-packages"}:
+            transfer.setup_from_archive(archive, project, installers=True)
+        for part in parts:
+            try:
+                actions[part]()
+            except setup.PartUnavailable as exc:
+                if part in named:
+                    raise
+                print(f"Skip {part}: {exc}")
+                skipped.append(part)
+            except (OSError, setup.SetupError, subprocess.CalledProcessError):
+                if part in HOST_PARTS:
+                    print("See docs/debian.md for Debian host setup.", file=sys.stderr)
+                raise
         launcher = project / transfer.LAUNCHER
         if (standalone and archive is not None and archive.executable is not None
                 and not assets.system_deployment_installed()
@@ -1247,12 +1299,14 @@ def setup_command(args, parts: Sequence[str], *, project: Path, config_dir: Path
             # Keep a launcher in the project; the backup folder can stay on its media.
             shutil.copyfile(archive.executable, launcher)
             launcher.chmod(transfer.file_modes(project)[1])
+    if skipped:
+        print(f"Skipped {', '.join(skipped)}. Run loaf setup {' '.join(skipped)} after resolving the reasons above.")
     if standalone and "config" in parts:
         print(f"Deployment ready in {project}.")
     if not system:
         warn_shared_deployment(layer_dirs, namespace_name, config_dir)
-    if "venv" in parts:
-        activate = Path(".venv/bin/activate") if project == Path.cwd().resolve() else project / ".venv/bin/activate"
+    if checkout and {"venv", "editable"} & set(parts) and Path(sys.prefix).resolve() != venv.resolve():
+        activate = Path(".venv/bin/activate") if project == Path.cwd().resolve() else venv / "bin/activate"
         print(f"Activate the virtualenv to run loaf: source {shlex.quote(str(activate))}")
     if standalone and archive is not None:
         backup = archive.path.parent if archive.executable is not None else archive.path
@@ -1276,7 +1330,6 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     parser.add_argument("arguments", nargs="*")
     add_options(parser)
     args = parser.parse_intermixed_args(argv)
-    setup_tests = args.mode in INSTALL_MODES and args.arguments in (["tests"], ["+tests"])
     # Package builds use a source checkout. Restore can explicitly adopt the current directory.
     system_mode = args.system or (
         assets.debian_package() and args.mode != "package" and args.project_dir is None
@@ -1313,9 +1366,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         except ValueError as exc:
             parser.error(str(exc))
 
-    if args.mode in INSTALL_MODES and not setup_tests:
-        if any(word.lstrip("+-") == "tests" for word in args.arguments):
-            parser.error("setup tests installs only the test packages. Name it alone.")
+    if args.mode in INSTALL_MODES:
+        for word in args.arguments:
+            if word.lstrip("+-") in RENAMED_PARTS:
+                parser.error(f"setup part {word.lstrip('+-')} is now {RENAMED_PARTS[word.lstrip('+-')]}.")
         if "link-docker-project" in args.arguments:
             parser.error(NO_DOCKER_PROJECT)
         setup_selection = selection(args.arguments, SETUP_PARTS, "setup part", ("all",))
@@ -1418,8 +1472,6 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error("--delete is only supported by restore, for the models type.")
     if args.cpu and args.mode not in ("run", "restart", "status", "restore", "test") and integration != "systemd":
         parser.error("--cpu is only supported by run, restart, status, restore, test and integration systemd.")
-    if setup_tests and (args.archive is not None or args.force):
-        parser.error("setup tests installs only the test packages. Omit --archive and --force.")
     if args.with_apt_repos and args.mode not in ("build", "upgrade"):
         parser.error("--with-apt-repos is only supported by build and upgrade.")
     if args.badges and args.mode != "test":
@@ -1519,27 +1571,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         if adopt_backup and args.mode not in (*INSTALL_MODES, "restore"):
             print(f"loaf: error: {args.mode} needs a project.\n{backup_folder_hints(project_dir)}", file=sys.stderr)
             return 2
-    if args.mode in ("package", "clean") or setup_tests:
+    if args.mode in ("package", "clean"):
         if unexpected:
             parser.error(f"Unexpected option for {args.mode}. See 'loaf {args.mode} --help'.")
         try:
-            if setup_tests:
-                checkout_setup = (not system_mode and assets.debian_package()
-                                  and (project_dir / setup.TEST_REQUIREMENTS).is_file())
-                if args.dry_run:
-                    if system_mode:
-                        environment = setup.system_test_environment(project_dir)
-                        print(f"Try to install {' '.join(setup.TEST_APT_PACKAGES)} with APT.")
-                    else:
-                        environment = project_dir / ".venv" if checkout_setup else Path(sys.prefix)
-                    print(f"Cache the test package wheels in {setup.data_path(project_dir, setup.PYTHON_WHEEL_DIR)} "
-                          f"and install them into {environment}.")
-                    return 0
-                if checkout_setup:
-                    return run_debian_checkout_test_command(project_dir, sys.argv[1:] if argv is None else argv)
-                with project_lock(project_dir / PROJECT_LOCK):
-                    setup.install_test_packages(project_dir, **({"system": True} if system_mode else {}))
-                return 0
             if args.mode == "clean":
                 system_config = (config.system_directory() or assets.system_directories()[0]) if system_mode else None
                 cleanup.clean(project_dir, full=args.full, dry_run=args.dry_run, confirm=clean_confirmation(args.force),
@@ -1605,21 +1640,23 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     standalone_setup = (args.mode in INSTALL_MODES and (setup.bundled_release() is not None or not source_checkout)
                         and not system_mode)
     setup_parts = ()
+    installation = "system" if system_mode else "standalone" if standalone_setup else "checkout"
     if setup_selection is not None:
-        # A source checkout carries its own guides; only its source setup prepares its virtualenv.
-        defaults = (() if system_mode else CHECKOUT_PARTS if not standalone_setup
-                    else ("config",) if source_checkout else STANDALONE_PARTS)
+        defaults = INSTALLATION_PARTS[installation]
+        if source_checkout:
+            # A source checkout carries its own guides.
+            defaults = tuple(part for part in defaults if part != "docs")
+        available = SYSTEM_NAMED_PARTS if system_mode else defaults
         setup_parts = setup_selection.resolve(defaults, aliases={"all": defaults})
-        if system_mode and (set(setup_parts) - set(SYSTEM_PARTS) or args.archive is not None):
-            parser.error("The Debian package prepares the system deployment. Omit venv and --archive, "
+        if unavailable := [part for part in setup_parts if part not in available]:
+            hint = " It carries its own guides in docs/." if "docs" in unavailable and source_checkout else ""
+            parser.error(f"setup {' '.join(unavailable)} does not apply to {INSTALLATION_NAMES[installation]}.{hint} "
+                         f"Its parts are {', '.join(available)}.")
+        if system_mode and args.archive is not None:
+            parser.error("The Debian package prepares the system deployment. Omit --archive, "
                          "or select a project with --project-dir.")
-        if "venv" in setup_parts and standalone_setup:
-            parser.error("setup venv prepares a source checkout's virtualenv with the checkout's own setup command. "
-                         "See docs/debian.md.")
-        if "docs" in setup_parts and source_checkout:
-            parser.error("A source checkout carries its own guides in docs/. Omit docs.")
-    if args.repository_dir is not None and "create-file-repository" not in setup_parts:
-        parser.error("--repository-dir requires setup create-file-repository.")
+    if args.repository_dir is not None and "apt-repository" not in setup_parts:
+        parser.error("--repository-dir requires the setup part apt-repository.")
     if args.backup_dir is not None and args.archive is not None:
         parser.error("Use either --backup-dir or --archive.")
     if args.archive is not None and args.mode != "restore" and not (args.verify or standalone_setup):
@@ -1868,8 +1905,9 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 if archive is not None and archive.path.parent == project_dir:
                     archive = transfer.open_archive(moved, minimum=settings.backup_version_min, verify_launcher=False)
         if args.mode in INSTALL_MODES:
+            named = {name for add, name in setup_selection.operations if add and name != "all"}
             return setup_command(
-                args, setup_parts, project=project_dir, config_dir=config_dir, override_dir=override_dir,
+                args, setup_parts, named=named, project=project_dir, config_dir=config_dir, override_dir=override_dir,
                 layer_dirs=layer_dirs, settings=settings, namespace=namespace, namespace_name=namespace_name,
                 archive=archive, adopted=adopted, system=system_mode, standalone=standalone_setup,
             )

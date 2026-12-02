@@ -71,6 +71,7 @@ class Settings:
     video_generation: bool = False
     video_timeout: int = 900
     video_poll_interval: float = 5.0
+    disable_startup_config_sync: bool = False
     ollama_cloud: bool = True
     webui_downloads: bool = True
     backup_dir: Path = Path("backup")
@@ -142,6 +143,7 @@ class Settings:
             "LOAF_WEBUI_VIDEO_GENERATION": str(self.video_generation).lower(),
             "LOAF_WEBUI_VIDEO_TIMEOUT": str(self.video_timeout),
             "LOAF_WEBUI_VIDEO_POLL_INTERVAL": str(self.video_poll_interval),
+            "LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC": str(self.disable_startup_config_sync).lower(),
             "LOAF_ONLINE_NO_CLOUD": str(not self.ollama_cloud).lower(),
             "LOAF_ONLINE_OFFLINE_MODE": str(not self.webui_downloads).lower(),
             "LOAF_ONLINE_HF_HUB_OFFLINE": "0" if self.webui_downloads else "1",
@@ -398,6 +400,7 @@ SECTIONS = {
         "code_execution": boolean_value,
         "image_generation": boolean_value, "image_prompt_generation": boolean_value,
         "video_generation": boolean_value, "video_timeout": positive_int, "video_poll_interval": positive_float,
+        "disable_startup_config_sync": boolean_value,
     },
     "online": {"ollama_cloud": boolean_value, "webui_downloads": boolean_value},
     "transfer": {

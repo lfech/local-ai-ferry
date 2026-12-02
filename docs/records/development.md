@@ -7,6 +7,73 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-02 14:37 CET — Apply the loaf settings to Open WebUI on every run and restart
+
+Open WebUI seeds most settings from its environment only when they are
+missing from its database. Before this change, the `[webui]` subagent, code
+and media keys reached only new volumes, and the startup sync ran only when
+Compose (re)created the container.
+
+- The startup sync (`mcpo_connections.py`) now also writes the stored
+  `[webui]` feature settings and the web search confirmation switch, next to
+  the settings it already synced. Missing rows are still left to Open WebUI's
+  seeding.
+- `loaf run online|offline` and `loaf restart` end with a step that runs the
+  same sync inside the running WebUI (`compose exec`). Open WebUI v0.13.4
+  reads its configuration from the database on each request, so the values
+  apply without a container restart. The step only uses functions every loaf
+  WebUI image has, so images restored from older backups keep working (with
+  their older sync).
+- `[webui] disable_startup_config_sync = true` keeps the admin panel's stored
+  settings. Loaf then still updates its MCPO connections and the saved
+  terminal connection's bearer key, because stale keys break those services.
+- Docs: [Settings sync](../open-webui.md#settings-sync), the run reference and
+  the web search guide.
+
+## 2026-12-02 14:17 CET — Propose agent-capable Open WebUI defaults
+
+The [agent settings proposal](../proposals/open-webui-agent-settings.md) covers
+ToDo item 2. Most agent features are already on, so the proposal focuses on
+context and loop limits for small local models. It proposes native calling
+as an explicit default, local BM25 tool search, lazy skill loading, chart
+rendering, tool-call and subagent round limits, and tool creation off by
+default. It also lists the opt-in permissive keys and the settings to keep
+off because they send data off the host. The defaults were checked against
+the source of the pinned v0.13.4 image. Nothing is implemented yet; the
+author decides.
+
+## 2026-12-02 14:15 CET — Setup runs every applicable part by default
+
+ToDo item 1. `loaf setup` without part names now runs every part that applies
+to the installation type. A default part that the host cannot use yet prints
+its reason and is skipped; a named part fails with that reason. The parts are
+`docker`, `toolkit`, `venv`, `wheels`, `editable`, `test-packages`,
+`config`, `docs`, `terminal-server-key` and `apt-repository`:
+
+- `docker-deps` became `docker` and `create-file-repository` became
+  `apt-repository`. `setup tests` became `test-packages`, which joins the
+  ordinary part selection. Old names say what replaced them.
+- The former checkout `venv` part was split into `venv` (the virtualenv,
+  plus caching the host's Debian venv packages in `deb/python/` for offline
+  copies), `wheels` (the launcher wheel cache) and `editable` (the editable
+  install from the cache only).
+- In the Debian system deployment, `venv` creates the user's test virtualenv
+  in `/var/lib/loaf`. `config` and `docs` run there only when named, because
+  the package prepares them.
+- `apt-repository` now writes to the installer cache's `deb/test-repository/`
+  instead of a new temporary directory, so backups carry it.
+  `terminal-server-key` and `apt-repository` are skipped while the terminal
+  server is disabled.
+- `test-packages` installs into the virtualenv that runs loaf, else into the
+  checkout's `.venv`. It no longer needs the Debian launcher to hand off to
+  the checkout.
+- In a backup folder, `docker`, `toolkit` and `test-packages` use the
+  backup's installers; missing installers skip the part.
+- The release build, the release handoff source and the Verify wheel smoke
+  test run `setup config docs`, so CI never installs host packages.
+- Documentation moved to the new parts. The proposal links were fixed after
+  the web search proposal moved to `docs/proposals/done/`.
+
 ## 2026-12-02 04:52 CET — Reject empty MCPO configs and ship the time tool by default
 
 MCPO still requires 1 to 16 servers, so `{"mcpServers": {}}` is rejected. The
@@ -249,7 +316,7 @@ capability in step with `enabled`. Disabling web search is the air-gapped mode.
 Backup includes the image with the `images` type; `--no-web-search` leaves it
 out and restore disables web search. The proposal's network-choice question is
 settled on the fixed `web` bridge. [Web search](../web-search.md) ·
-[Proposal](../proposals/web-search-engine.md)
+[Proposal](../proposals/done/web-search-engine.md)
 
 ## 2026-12-01 21:32 CET — Propose a keyless web search engine for Open WebUI
 
@@ -259,7 +326,7 @@ web search with the slim image's missing DuckDuckGo. It covers a `[web_search]`
 setting, the `web-search` Compose profile and internal network, WebUI's
 `searxng` env wiring, the global model capability through the startup sync, and
 the online/offline transfer type. Author decisions are listed in the proposal.
-[Proposal](../proposals/web-search-engine.md)
+[Proposal](../proposals/done/web-search-engine.md)
 
 ## 2026-12-01 20:59 CET — Make Open Terminal the default machine for every model
 

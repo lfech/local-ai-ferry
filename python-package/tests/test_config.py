@@ -485,7 +485,7 @@ class ConfigTests(StockDefaultsTestCase):
             "subagents = false\nsubagents_max_concurrent = 3\nsubagents_background = true\n"
             "subagents_max_background = 2\ncode_execution = false\n"
             "image_generation = true\nimage_prompt_generation = false\nvideo_generation = true\n"
-            "video_timeout = 600\nvideo_poll_interval = 2.5\n",
+            "video_timeout = 600\nvideo_poll_interval = 2.5\ndisable_startup_config_sync = true\n",
             encoding="utf-8",
         )
         with patch("loaf.cli.subprocess.run") as run, redirect_stdout(io.StringIO()) as output:
@@ -500,7 +500,7 @@ class ConfigTests(StockDefaultsTestCase):
             "SUBAGENTS": "false", "SUBAGENTS_MAX_CONCURRENT": "3",
             "SUBAGENTS_BACKGROUND": "true", "SUBAGENTS_MAX_BACKGROUND": "2", "CODE_EXECUTION": "false",
             "IMAGE_GENERATION": "true", "IMAGE_PROMPT_GENERATION": "false", "VIDEO_GENERATION": "true",
-            "VIDEO_TIMEOUT": "600", "VIDEO_POLL_INTERVAL": "2.5",
+            "VIDEO_TIMEOUT": "600", "VIDEO_POLL_INTERVAL": "2.5", "DISABLE_STARTUP_CONFIG_SYNC": "true",
         }.items():
             with self.subTest(key=key):
                 self.assertEqual(env[f"LOAF_WEBUI_{key}"], value)

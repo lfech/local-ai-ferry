@@ -58,6 +58,8 @@ x-webui: &webui
     ENABLE_VIDEO_GENERATION: "${LOAF_WEBUI_VIDEO_GENERATION:-false}"
     VIDEO_GENERATION_TIMEOUT: "${LOAF_WEBUI_VIDEO_TIMEOUT:-900}"
     VIDEO_GENERATION_POLL_INTERVAL: "${LOAF_WEBUI_VIDEO_POLL_INTERVAL:-5}"
+    # The startup sync and loaf run write these settings into WebUI's stored configuration unless disabled.
+    LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC: "${LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC:-false}"
     # The optional SearXNG service provides keyless web search; disabled leaves the settings inert.
     ENABLE_WEB_SEARCH: "${LOAF_WEB_SEARCH_ENABLE:-false}"
     ENABLE_WEB_SEARCH_CONFIRMATION: "${LOAF_WEB_SEARCH_CONFIRMATION:-true}"

@@ -34,13 +34,13 @@ jobs:
       - name: Install the checkout
         id: install
         env:
-          # The terminal components run on Python 3.12 and 3.13; setup tests requires 3.11 or newer.
+          # The terminal components run on Python 3.12 and 3.13; setup test-packages requires 3.11 or newer.
           SETUP_TESTS: ${{ matrix.python == '3.13' }}
         run: |
           python -m venv "$RUNNER_TEMP/test-venv"
           "$RUNNER_TEMP/test-venv/bin/python" -m pip install --editable ./python-package
           if [ "$SETUP_TESTS" = true ]; then
-            "$RUNNER_TEMP/test-venv/bin/loaf" setup tests
+            "$RUNNER_TEMP/test-venv/bin/loaf" setup test-packages
           fi
 
       # The checks below are independent: each runs after another one failed, and the job still fails.
@@ -64,7 +64,9 @@ jobs:
             tests.test_package.PackageTests.test_installed_package_contains_repository_license_files)
           mkdir "$RUNNER_TEMP/wheel-project"
           cd "$RUNNER_TEMP/wheel-project"
-          "$wheel_env/bin/loaf" setup
+          # The default parts would also install host packages on the runner; check the deployment parts.
+          "$wheel_env/bin/loaf" setup --dry-run
+          "$wheel_env/bin/loaf" setup config docs
           test -f config/config.ini
           "$wheel_env/bin/python" -c "from loaf import assets; assert (assets.DATA_DIR / 'docker/terminal-server/provisioner.py').is_file()"
           "$wheel_env/bin/loaf" download --dry-run

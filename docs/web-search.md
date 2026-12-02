@@ -40,8 +40,11 @@ While web search is enabled, loaf's WebUI startup sync sets the **Web Search**
 capability for every model in Open WebUI's global model defaults. A model's own
 capability setting still wins, so a model can keep web search off.
 
-The startup sync also writes the engine settings into the WebUI environment, so
-changing `[web_search]` takes effect on the next `loaf run` or `loaf restart`.
+The [settings sync](open-webui.md#settings-sync) also writes the engine
+settings into WebUI's stored configuration, so changing `[web_search]` takes
+effect on the next `loaf run` or `loaf restart`. With
+`[webui] disable_startup_config_sync = true`, the admin panel's stored values
+stay instead.
 
 ## Settings
 

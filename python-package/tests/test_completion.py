@@ -60,12 +60,13 @@ class CompletionScriptTests(unittest.TestCase):
             (("package", ""), ["binary", "debian"]),
             (("download", ""), ["models", "mcpo"]),
             (("download", "mcpo", ""), ["models"]),
-            (("setup", ""), ["all", *cli.SETUP_PARTS, "tests"]),
-            (("install", ""), ["all", *cli.SETUP_PARTS, "tests"]),
+            (("setup", ""), ["all", *cli.SETUP_PARTS]),
+            (("install", ""), ["all", *cli.SETUP_PARTS]),
             (("setup", "link"), []),
             (("install", "link"), []),
-            (("setup", "t"), ["toolkit", "terminal-server-key", "tests"]),
-            (("setup", "test-"), []),
+            (("setup", "t"), ["toolkit", "test-packages", "terminal-server-key"]),
+            (("setup", "-do"), ["-docker", "-docs"]),
+            (("setup", "tests"), []),
             (("backup", "models", "vo"), ["volumes"]),
         ):
             with self.subTest(words=words):
@@ -95,17 +96,13 @@ class CompletionScriptTests(unittest.TestCase):
         self.assertIn("-a", self.complete("run", "offline", "-"))
         self.assertNotIn("--project-dir", self.complete("completion", "install", "--"))
         self.assertEqual(self.complete("setup", "--link"), [])
-        self.assertEqual(self.complete("setup", "create-file-repository", "--repo"), ["--repository-dir"])
+        self.assertEqual(self.complete("setup", "apt-repository", "--repo"), ["--repository-dir"])
         self.assertEqual(self.complete("install", "--link"), [])
         self.assertEqual(self.complete("download", "mcpo", "--m"), [])
         self.assertEqual(self.complete("download", "mcpo", "models", "--m"), ["--models-file"])
         self.assertEqual(self.complete("download", "mcpo", "-a"), [])
         self.assertEqual(self.complete("backup", "--verify", "--a"), ["--archive"])
         self.assertEqual(self.complete("backup", "--verify", "mo"), [])
-        for command in cli.INSTALL_MODES:
-            with self.subTest(command=command):
-                self.assertEqual(self.complete(command, "tests", "--"),
-                                 ["--dry-run", "--help", "--project-dir", "--system", "--verbose"])
 
     def test_completion_respects_consumed_positionals(self):
         for words, option in ((("run", "offline", ""), "--cpu"), (("docs", "readme", ""), "--help")):
@@ -114,8 +111,8 @@ class CompletionScriptTests(unittest.TestCase):
                 self.assertIn(option, candidates)
                 self.assertNotIn(words[1], candidates)
         self.assertEqual(self.complete("package", "debian", ""), ["binary"])
-        self.assertNotIn("tests", self.complete("setup", "config", ""))
-        self.assertNotIn("config", self.complete("setup", "tests", ""))
+        self.assertNotIn("config", self.complete("setup", "config", ""))
+        self.assertIn("test-packages", self.complete("setup", "config", ""))
 
     def test_empty_namespace_leaves_the_next_word_available(self):
         self.assertIn("volumes", self.complete("--namespace", "=", "backup", "", line="loaf --namespace= backup "))
@@ -126,7 +123,7 @@ class CompletionScriptTests(unittest.TestCase):
         self.assertEqual(self.complete("--project-dir", "pro"), ["project"])
         self.assertEqual(self.complete("--project-dir", "mod"), [])
         self.assertEqual(self.complete("package", "debian", "--default-config-dir", "pro"), ["project"])
-        self.assertEqual(self.complete("setup", "create-file-repository", "--repository-dir", "pro"), ["project"])
+        self.assertEqual(self.complete("setup", "apt-repository", "--repository-dir", "pro"), ["project"])
         self.assertEqual(self.complete("download", "--models-file", "mod"), ["models.ini"])
         self.assertEqual(self.complete("download", "--models-file", "=", "mod"), ["models.ini"])
         self.assertEqual(self.complete("download", "--models-file=mod"), ["--models-file=models.ini"])

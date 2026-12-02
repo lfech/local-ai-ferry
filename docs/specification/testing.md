@@ -7,8 +7,8 @@ Run the tests in Debian or Debian in WSL2, from the project directory with the
 The suite uses Python's standard `unittest` runner.
 See the [verification record](../records/verification.md) for dated results.
 Activate the virtualenv with `source .venv/bin/activate`.
-Run `loaf setup tests` once to install the packages for the
-terminal server API tests.
+The default `loaf setup` installs the packages for the terminal server API
+tests; `loaf setup test-packages` refreshes them alone.
 
 [Test packages](../installation.md#test-packages)
 
@@ -217,7 +217,7 @@ internal workspace bridges for comparison. Set
 
 Local HTTP and WebSocket proxy tests require `aiohttp`. The local
 command-timeout test requires the Open Terminal Python package pinned
-in the terminal image and `httpx`. `loaf setup tests` installs these
+in the terminal image and `httpx`. `loaf setup test-packages` installs these
 versions. To test against the image's own interpreters instead, run both
 groups inside the built terminal image. Its Debian Python runs the
 provisioner and its Open Terminal Python runs the runner, with the
@@ -335,7 +335,7 @@ Run `loaf test --badges` to record the run, generate the SVGs in `docs/badges/`,
 and update the README links. Use `-v` to display individual results as usual.
 The [GitHub Verify workflow](../../.github/workflows/verify.yml) runs
 the baseline on Python 3.10, 3.11 and 3.13 and smoke-tests a wheel on each. On
-Python 3.13 it runs `loaf setup tests` first, so the provisioner and runner
+Python 3.13 it runs `loaf setup test-packages` first, so the provisioner and runner
 tests run too, and builds the Debian package and installs it on Debian 12 and
 13. A failed check does not skip the others: the package and wheel checks
 still run, and the job fails.

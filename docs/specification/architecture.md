@@ -47,8 +47,10 @@ build from one context with a multi-stage Dockerfile for registry bases and
 the bundled CPU, CUDA 12 and CUDA 13 recipes. Each Dockerfile and default build secret
 stays inside its context, which Compose always allows Buildx to read.
 `loaf setup` runs selectable parts like the types of `loaf backup`; `all`,
-the default, holds the parts that the installation needs, and the others run
-when named. A part keeps what exists unless `--force` replaces it, the flag
+the default, holds every part that applies to the installation type: the
+source checkout, the standalone or wheel deployment, or the Debian system
+deployment. A default part that the host cannot use yet is skipped with its
+reason; a named part fails with it. A part keeps what exists unless `--force` replaces it, the flag
 that also confirms removals in `clean --full` and `docker rm`. `--force`
 applies only to the parts named on the command line, so setup refuses it
 without part names or with `all`. Setup saves a replaced settings file as
@@ -378,20 +380,24 @@ the included launcher as a fallback. They make the folder the project,
 move the archive and its launcher unchanged to `backup/<archive name>/`,
 and keep a fallback copy at the root. Restore creates the default settings
 in a project without them. To keep the backup on its media, run its launcher
-from the project directory. Only `setup terminal-server-key` creates a bearer
-key during setup. Restore brings the key of the `terminal` type. Standalone
-setup recovers `installers` for its `docker-deps` and `toolkit` parts.
-`setup tests` installs the pinned test wheels from the archive; a standalone
-runtime uses a private `dist/tests/packages` target.
+from the project directory. The `terminal-server-key` setup part creates the
+bearer key while the terminal server is enabled. Restore brings the key of the
+`terminal` type. Standalone setup recovers `installers` for its `docker`,
+`toolkit` and `test-packages` parts; `test-packages` installs the pinned test
+wheels from the archive, which a standalone runtime puts into a private
+`dist/tests/packages` target.
 Restoring `source` replaces existing files with the archived ones and puts
 them back if publishing fails; guides that standalone setup exported give way
 to the checkout's `docs/` as a whole. Standalone setup exports guides only
 outside a source checkout.
 
 Source setup installs `loaf` in the checkout's virtualenv and caches Python
-wheels in `data/install-cache/wheels/` and matching
-NVIDIA Toolkit installers in `data/install-cache/deb/nvidia/`. On Debian 12 or 13,
-the `docker-deps` part prepares Engine, CLI, Compose, Buildx and their
+wheels in `data/install-cache/wheels/`, the Debian venv packages of the host
+Python in `data/install-cache/deb/python/` and matching NVIDIA Toolkit
+installers in `data/install-cache/deb/nvidia/`. The APT test repository for
+chat terminals lives in the installer cache's `deb/test-repository/`. Backups
+carry the whole installer cache in the `installers` type. On Debian 12 or 13,
+the `docker` part prepares Engine, CLI, Compose, Buildx and their
 required packages with a local APT index under the installer cache's `deb/docker/`.
 Debian 13 uses its own Docker packages. Debian 12 uses Docker's repository,
 trusted through a pinned key, with a private APT state. Each Docker cache targets one Debian release and

@@ -1,4 +1,9 @@
-"""Apply Open WebUI API key, managed MCPO settings, terminal defaults and the current terminal key."""
+"""Apply loaf's settings, managed MCPO connections, terminal defaults and the current terminal key to Open WebUI.
+
+Open WebUI stores most settings in its database and reads them on each request, so writing the rows takes effect
+in a running WebUI. It seeds a missing row from the environment; this sync also replaces stored rows with loaf's
+settings unless LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC is true. Connections and their keys are always kept current.
+"""
 
 from contextlib import closing
 import json
@@ -19,6 +24,44 @@ PREFIX = "loaf-mcpo-"
 TOOL_PREFIX = "server:" + PREFIX
 # start-webui.py presets this connection id from the terminal bearer key.
 TERMINAL_CONNECTION_ID = "loaf-terminal"
+# Open WebUI's stored setting for each feature variable that loaf sets in Compose, with the value type.
+FEATURE_SETTINGS = {
+    "subagents.enable": ("ENABLE_SUBAGENTS", "bool"),
+    "subagents.background_enabled": ("SUBAGENTS_BACKGROUND_ENABLED", "bool"),
+    "subagents.max_concurrent": ("SUBAGENTS_MAX_CONCURRENT", "int"),
+    "subagents.max_async": ("SUBAGENTS_MAX_ASYNC", "int"),
+    "code_execution.enable": ("ENABLE_CODE_EXECUTION", "bool"),
+    "code_execution.engine": ("CODE_EXECUTION_ENGINE", "str"),
+    "code_interpreter.enable": ("ENABLE_CODE_INTERPRETER", "bool"),
+    "code_interpreter.engine": ("CODE_INTERPRETER_ENGINE", "str"),
+    "image_generation.enable": ("ENABLE_IMAGE_GENERATION", "bool"),
+    "image_generation.prompt.enable": ("ENABLE_IMAGE_PROMPT_GENERATION", "bool"),
+    "video_generation.enable": ("ENABLE_VIDEO_GENERATION", "bool"),
+    "web.search.confirmation.enable": ("ENABLE_WEB_SEARCH_CONFIRMATION", "bool"),
+}
+
+
+def feature_values(environ):
+    """Convert the feature variables that Compose set, as Open WebUI parses them; an empty limit is unlimited."""
+    values = {}
+    for key, (name, kind) in FEATURE_SETTINGS.items():
+        if name not in environ:
+            continue
+        raw = environ[name]
+        if kind == "bool":
+            values[key] = raw.lower() == "true"
+        elif kind == "int":
+            try:
+                values[key] = int(raw) if raw else None
+            except ValueError:
+                continue
+        else:
+            values[key] = raw
+    return values
+
+
+def config_sync_enabled(environ):
+    return environ.get("LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC", "false").lower() != "true"
 
 
 def connection_id(item):
@@ -176,6 +219,10 @@ def environment_json(environ, key, default):
 def apply_settings(environ, desired, db=None):
     initial_servers = environment_json(environ, "TOOL_SERVER_CONNECTIONS", [])
     servers, seed_servers = update_setting(db, CONFIG_KEY, initial_servers, lambda current: merge(current, desired))
+    if db is not None:
+        # Open WebUI seeds the terminal connection once; keep its key current on every start.
+        sync_terminal_key(environ, db)
+    sync = config_sync_enabled(environ)
     tool_ids = []
     if environ.get("LOAF_MCPO_TOOLS", "all") == "all":
         tool_ids = [f"server:{connection_id(item)}" for item in servers
@@ -188,9 +235,11 @@ def apply_settings(environ, desired, db=None):
     initial_metadata = environment_json(environ, "DEFAULT_MODEL_METADATA", {})
     web_search = environ.get("ENABLE_WEB_SEARCH", environ.get("LOAF_WEB_SEARCH_ENABLE", "false")).lower() == "true"
     metadata, seed_metadata = update_setting(
-        db, MODEL_DEFAULTS_KEY, initial_metadata,
+        db if sync else None, MODEL_DEFAULTS_KEY, initial_metadata,
         lambda current: select_web_search(select_terminal(select_tools(current or {}, tool_ids), terminal), web_search))
-    if db is not None:
+    if db is not None and sync:
+        for key, value in feature_values(environ).items():
+            update_setting(db, key, value, lambda _: value)
         if "ENABLE_API_KEYS" in environ:
             enabled = environ["ENABLE_API_KEYS"].lower() == "true"
             update_setting(db, API_KEYS_KEY, enabled, lambda _: enabled)
@@ -207,8 +256,6 @@ def apply_settings(environ, desired, db=None):
             "web.search.result_count": search_count,
         }.items():
             update_setting(db, key, value, lambda _: value)
-        # Open WebUI seeds the terminal connection once; keep its key current on every start.
-        sync_terminal_key(environ, db)
         # Without the per-request confirmation, keep the same disclosure as a WebUI banner.
         confirmation = environ.get("ENABLE_WEB_SEARCH_CONFIRMATION", "true").lower() == "true"
         banner = ({

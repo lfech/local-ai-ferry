@@ -146,7 +146,8 @@ def rehearse(executable, root, compression, retain, *, chat_only, ollama_image, 
     def launch(*args, **options):
         return run(str(loaf), *args, cwd=source, env=env, **options)
 
-    launch("setup")
+    # Prepare only the deployment files on the build host; the destination runs the default setup offline.
+    launch("setup", "config", "docs")
     settings = (
         f"[launcher]\nnamespace = {version}\nwait_timeout = 120\n"
         f"[images]\nollama_image = {ollama_image}\nwebui_image = {WEBUI_IMAGE}\n"

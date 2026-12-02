@@ -3,6 +3,8 @@
 Open WebUI stores TERMINAL_SERVER_CONNECTIONS only while its database holds no terminal connections,
 so a connection saved in its admin settings takes precedence over this preset. The startup sync still
 updates that saved connection's bearer key from this preset on every start.
+
+loaf run and restart load this module and mcpo_connections to apply the same sync to a running WebUI.
 """
 
 import json

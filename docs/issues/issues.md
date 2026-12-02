@@ -2,7 +2,12 @@
 
 ### Problems to resolve (do not remove header)
 
-The active list is empty.
+1. **System installer cache is not group-writable.** In the system
+   deployment, `loaf setup` run by a `docker` group member creates
+   `/var/lib/loaf/dist/install-cache/` with the user's umask (`drwxr-sr-x`).
+   Other members of the group cannot then refresh the toolkit, Docker or test
+   wheel caches. Proposed fix: create the system cache directories with mode
+   `2770`, as the package does for `/var/lib/loaf`.
 
 ### Deferred items
 

@@ -125,19 +125,22 @@ class PlanTests(unittest.TestCase):
 
     def test_offline_has_no_download_export_or_build_step(self):
         steps = cli.plan('offline')
-        self.assertEqual(len(steps), 3)
+        self.assertEqual(len(steps), 4)
         self.assertEqual(steps[1].arguments, ('stop', 'ollama-online', 'ollama-connected', 'open-webui-online'))
         self.assertEqual(steps[2].arguments[-2:], ('ollama-offline', 'open-webui'))
         self.assertIn('--no-build', steps[2].arguments)
         self.assertEqual(steps[2].arguments[steps[2].arguments.index('--pull')+1], 'never')
-        self.assertTrue(all(s.arguments[0] not in ('build', 'pull', 'exec') for s in steps))
+        self.assertTrue(all(s.arguments[0] not in ('build', 'pull', 'exec') for s in steps[:-1]))
+        # The last step applies loaf's settings to the running WebUI, which Compose may have kept unchanged.
+        self.assertEqual(steps[-1].arguments, ('exec', '-T', 'open-webui', 'python3', '-c', cli.WEBUI_SYNC))
 
     def test_online_switches_to_the_connected_pair_without_downloading_models(self):
         steps = cli.plan('online')
         self.assertEqual(steps[1].arguments, ('stop', 'ollama-online', 'ollama-offline', 'open-webui'))
         self.assertEqual(steps[2].profiles, ('online',))
         self.assertEqual(steps[2].arguments[-2:], ('ollama-connected', 'open-webui-online'))
-        self.assertEqual([step.arguments[0] for step in steps], ['config', 'stop', 'up'])
+        self.assertEqual([step.arguments[0] for step in steps], ['config', 'stop', 'up', 'exec'])
+        self.assertEqual(steps[-1].arguments, ('exec', '-T', 'open-webui-online', 'python3', '-c', cli.WEBUI_SYNC))
 
     def test_import_restarts_backend_with_health_wait_and_leaves_webui_stopped(self):
         # Import must rerun the existing startup wrapper, not `up` an already
@@ -189,8 +192,9 @@ class PlanTests(unittest.TestCase):
         # Restart is the run plan with forced recreation.
         self.assertEqual(steps, cli.plan('offline', terminal_server=True, wait_timeout=60, recreate=True))
         kept = cli.plan('restart', serving='online', terminal_server=True, stop_terminal=False, cpu=True)
-        self.assertNotIn('terminal-server', kept[-1].arguments)
-        self.assertIn('Ollama on CPU', kept[-1].description)
+        self.assertNotIn('terminal-server', kept[-2].arguments)
+        self.assertIn('Ollama on CPU', kept[-2].description)
+        self.assertEqual(kept[-1].arguments[:3], ('exec', '-T', 'open-webui-online'))
         with self.assertRaises(ValueError):
             cli.plan('restart', serving=None)
 
@@ -392,7 +396,7 @@ class HelpTests(unittest.TestCase):
 
     def test_command_help_shows_relevant_flags_and_aliases(self):
         flags = {
-            "install": ("--force", "--archive PATH", "docker-deps", "create-file-repository"),
+            "install": ("--force", "--archive PATH", "docker", "test-packages", "apt-repository"),
             "clean": ("--full", "--dry-run", "--force"),
             "setup": ("--allow-root",),
             "run": ("--cpu", "--wait-timeout SECONDS"),
@@ -570,9 +574,9 @@ class CliTests(StockDefaultsTestCase):
                 redirect_stderr(io.StringIO()) as status,
             ):
                 self.assertEqual(self.invoke(*verbose, 'run', 'offline'), 0)
-                self.assertEqual(run.call_count, 3)
+                self.assertEqual(run.call_count, 4)
                 commands = [line for line in output.getvalue().splitlines() if line.startswith('+ ')]
-                self.assertEqual(len(commands), 3 if verbose else 0)
+                self.assertEqual(len(commands), 4 if verbose else 0)
                 self.assertIn('are ready at', output.getvalue())
                 if not verbose:
                     self.assertIn('Stop services from other profiles', status.getvalue())
@@ -694,7 +698,7 @@ class CliTests(StockDefaultsTestCase):
                 self.assertEqual(self.invoke('restart', *flags), 0)
             compose, steps = execute.call_args.args
             self.assertEqual(cpu_file in compose.files, expected)
-            self.assertEqual('on CPU' in steps[-1].description, expected)
+            self.assertEqual('on CPU' in steps[-2].description, expected)
             self.assertEqual(f'{profile.capitalize()} Ollama on CPU and Open WebUI are ready' in output.getvalue(),
                              expected)
 
@@ -925,7 +929,7 @@ class CliTests(StockDefaultsTestCase):
                 compose, steps = execute.call_args.args
                 files = (cli.assets.DATA_DIR / "compose.yml",)
                 self.assertEqual(compose.files, files + ((DATA / "compose.cpu.yml",) if cpu else ()))
-                self.assertEqual("Ollama on CPU" in steps[-1].description, cpu)
+                self.assertEqual("Ollama on CPU" in steps[-2].description, cpu)
 
     def test_misplaced_arguments_and_options_name_the_supported_commands(self):
         for arguments, message in (
@@ -956,15 +960,15 @@ class CliTests(StockDefaultsTestCase):
             (("build", "--cpu"), "--cpu is only supported by"),
             (("restore", "--models-only"), "unrecognized arguments: --models-only"),
             (("setup", "--all"), "unrecognized arguments: --all"),
-            (("run", "offline", "--with-docker-deps"), "--with-docker-deps is now loaf setup docker-deps"),
-            (("setup", "--create-file-repository"), "--create-file-repository is now loaf setup create-file-repository"),
+            (("run", "offline", "--with-docker-deps"), "--with-docker-deps is now loaf setup docker."),
+            (("setup", "--create-file-repository"), "--create-file-repository is now loaf setup apt-repository"),
             (("setup", "--terminal-server-key"), "--terminal-server-key is now loaf setup terminal-server-key"),
             (("setup", "--link-docker-project"), "there is no docker-project link anymore"),
             (("setup", "link-docker-project"), "List the containers with 'loaf docker ps'"),
             (("link-docker-project",), "invalid choice: 'link-docker-project'"),
             (("setup", "config", "config"), "Specify each setup part once"),
-            (("setup", "tests", "config"), "setup tests installs only the test packages. Name it alone"),
-            (("setup", "tests", "--force"), "setup tests installs only the test packages. Omit --archive and --force"),
+            (("setup", "tests", "config"), "setup part tests is now test-packages"),
+            (("setup", "create-file-repository"), "setup part create-file-repository is now apt-repository"),
             (("setup", "test-dependencies"), "invalid setup part"),
             (("setup", "config", "--namespace", "v2"), "Omit --namespace"),
             (("run", "offline", "--badges"), "--badges is only supported by test"),
@@ -980,9 +984,8 @@ class CliTests(StockDefaultsTestCase):
             (("restore", "images", "--import"), "--import requires the models type"),
             (("backup", "images", "--export"), "--export requires the models type"),
             (("build", "--wait-timeout", "5"), "--wait-timeout is only supported by commands that start services"),
-            (("setup", "extra"), "invalid setup part. Use all, docker-deps, venv"),
-            (("install", "tests", "--archive", "backup"), "setup tests installs only the test packages"),
-            (("setup", "tests", "--namespace", "v2"), "Unexpected option for setup"),
+            (("setup", "extra"), "invalid setup part. Use all, docker, toolkit, venv, wheels, editable, test-packages"),
+            (("setup", "config", "--repository-dir", "repo"), "--repository-dir requires the setup part apt-repository"),
         ):
             with (
                 self.subTest(arguments=arguments), redirect_stderr(io.StringIO()) as errors,

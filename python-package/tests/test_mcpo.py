@@ -310,6 +310,43 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 connections.environment({}, path)
                 self.assertIs(value("web.search.enable"), False)
 
+    def test_webui_sync_replaces_stored_settings_unless_disabled(self):
+        connections = webui_connections_module()
+        loaf = {"ENABLE_SUBAGENTS": "false", "SUBAGENTS_MAX_CONCURRENT": "3", "SUBAGENTS_MAX_ASYNC": "",
+                "ENABLE_CODE_INTERPRETER": "false", "CODE_INTERPRETER_ENGINE": "pyodide",
+                "ENABLE_IMAGE_GENERATION": "true", "ENABLE_WEB_SEARCH": "true", "ENABLE_API_KEYS": "false",
+                "TERMINAL_SERVER_CONNECTIONS": json.dumps([{
+                    "id": "loaf-terminal", "key": "new-key", "url": "http://terminal-server:8000",
+                    "server_type": "terminal"}])}
+        admin = {"subagents.enable": True, "subagents.max_concurrent": 8, "subagents.max_async": 4,
+                 "code_interpreter.enable": True, "image_generation.enable": False, "web.search.enable": False,
+                 "auth.enable_api_keys": True,
+                 connections.TERMINAL_CONNECTIONS_KEY: [{"id": "loaf-terminal", "key": "old-key"}]}
+        for disabled in (False, True):
+            with self.subTest(disabled=disabled), TemporaryDirectory() as folder:
+                path = Path(folder) / "webui.db"
+                with closing(sqlite3.connect(path)) as db:
+                    db.execute("CREATE TABLE config (key TEXT PRIMARY KEY, value JSON)")
+                    db.executemany("INSERT INTO config VALUES (?, ?)",
+                                   ((key, json.dumps(value)) for key, value in admin.items()))
+                    db.commit()
+                    connections.environment(
+                        {**loaf, "LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC": str(disabled).lower()}, path)
+                    stored = {key: json.loads(value) if isinstance(value, str) else value
+                              for key, value in db.execute("SELECT key, value FROM config")}
+                expected = admin if disabled else {
+                    **admin, "subagents.enable": False, "subagents.max_concurrent": 3, "subagents.max_async": None,
+                    "code_interpreter.enable": False, "image_generation.enable": True, "web.search.enable": True,
+                    "auth.enable_api_keys": False,
+                }
+                for key, value in expected.items():
+                    if key != connections.TERMINAL_CONNECTIONS_KEY:
+                        self.assertEqual(stored[key], value, key)
+                # The connection key always follows the current secret.
+                self.assertEqual(stored[connections.TERMINAL_CONNECTIONS_KEY][0]["key"], "new-key")
+                # A missing row is left to Open WebUI's own seeding from the environment.
+                self.assertNotIn("code_interpreter.engine", stored)
+
     def test_webui_start_updates_the_saved_terminal_key(self):
         connections = webui_connections_module()
         with TemporaryDirectory() as folder:

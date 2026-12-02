@@ -104,8 +104,8 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
                     # Open WebUI receives the bearer key for its preset connection.
                     self.assertIn("compose.terminal-webui.yml", output.getvalue())
                     if mode in ("online", "offline"):
-                        self.assertIn("terminal-server", output.getvalue().splitlines()[-1])
-                        self.assertIn("--wait-timeout 300", output.getvalue().splitlines()[-1])
+                        self.assertIn("terminal-server", output.getvalue().splitlines()[-2])
+                        self.assertIn("--wait-timeout 300", output.getvalue().splitlines()[-2])
         disabled = cli.Compose(DATA, settings=config.Settings()).command(cli.Step(("offline",), ("up",)))
         self.assertNotIn(str(DATA / "compose.terminal-webui.yml"), disabled)
         stop = cli.plan("offline", terminal_server=False)[1]
@@ -1559,9 +1559,9 @@ def check_runner_api_dependencies():
         installed = "no installed distribution"
     if installed != expected:
         raise AssertionError(f"The runner API test requires Open Terminal {expected} (found {installed}). "
-                             "Run `loaf setup tests` in the test environment.")
+                             "Run `loaf setup test-packages` in the test environment.")
     if importlib.util.find_spec("httpx") is None:
-        raise AssertionError("The runner API test requires httpx. Run `loaf setup tests` in the test environment.")
+        raise AssertionError("The runner API test requires httpx. Run `loaf setup test-packages` in the test environment.")
 
 
 @unittest.skipUnless(importlib.util.find_spec("open_terminal"), "Install the pinned Open Terminal for API tests.")

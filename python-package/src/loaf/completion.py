@@ -35,7 +35,7 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
 
     arguments = {
         TOP: list(cli.COMMAND_HELP),
-        **{command: ["all", *cli.SETUP_PARTS, "tests"] for command in cli.INSTALL_MODES},
+        **{command: ["all", *cli.SETUP_PARTS] for command in cli.INSTALL_MODES},
         "package": list(cli.PACKAGE_TARGETS),
         "download": list(cli.DOWNLOAD_PARTS),
         "backup": [*transfer.TYPES, *transfer.ALIASES], "restore": [*transfer.TYPES, *transfer.ALIASES],
@@ -64,10 +64,6 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
         for subcommand, sub in subcommands.items():
             options[f"{command} {subcommand}"] = option_words((*sub.options, *common))
 
-    for command in cli.INSTALL_MODES:
-        options[f"{command} tests"] = option_words(
-            ("--dry-run", *cli.GLOBAL_OPTIONS)
-        )
     download_model_flags = set(option_words(cli.DOWNLOAD_MODEL_OPTIONS))
     options["download mcpo"] = [flag for flag in options["download"] if flag not in download_model_flags]
     options["backup --verify"] = option_words((*cli.TRANSFER_OPTIONS, *cli.GLOBAL_OPTIONS))
@@ -168,8 +164,6 @@ _loaf() {{
     [[ -n ${{options[$key]+set}} ]] || key=${{key%% *}}
     [[ -n ${{options[$key]+set}} ]] || key={TOP}
     case $key in
-        setup|install)
-            [[ ${{used[*]}} == tests || ${{used[*]}} == +tests ]] && key="$key tests" ;;
         download)
             [[ ${{used[*]}} == mcpo || ${{used[*]}} == +mcpo ]] && key="download mcpo" ;;
         backup)
@@ -185,10 +179,6 @@ _loaf() {{
         if (( ! ${{#used[@]}} )) || [[ " {' '.join(SINGLE_ARGUMENT)} " != *" $key "* ]]; then
             read -r -a choices <<< "${{arguments[$key]-}}"
             for candidate in "${{choices[@]}}"; do
-                if [[ ( $key == setup || $key == install ) && $candidate == tests &&
-                      ( ${{#used[@]}} -gt 0 || $sign == - ) ]]; then
-                    continue
-                fi
                 if [[ $sign != - ]]; then
                     [[ " ${{used[*]}} " == *" $candidate "* || " ${{used[*]}} " == *" +$candidate "* ]] && continue
                 else

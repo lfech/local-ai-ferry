@@ -109,15 +109,23 @@ loaf --help
 ```
 
 If you select Python with pyenv, run the first command with that interpreter.
-The bootstrap uses APT for missing venv support only when APT owns that
-Python. It prepares `data/install-cache/wheels/`, installs the editable launcher
-in `.venv` from the local wheels, and prepares the NVIDIA Toolkit installers
-in `data/install-cache/deb/nvidia/`. It ends with the command that activates the
-virtualenv, `source .venv/bin/activate`; afterwards `loaf` works in that
-shell. `.venv/bin/loaf` also works from the checkout root. Setup uses a complete local set for the host
-architecture or fetches the missing installers on a connected host. Set up the
-runtime on a GPU serving host if its Docker daemon has never been configured
-for the toolkit.
+Setup runs every part that a checkout uses, in this order: it caches and, if
+missing, installs Docker and the NVIDIA Container Toolkit, creates `.venv`,
+caches the launcher wheel in `data/install-cache/wheels/`, installs the
+editable launcher from those wheels, and caches and installs the test
+packages. Then it creates the settings and the terminal server key and, once
+the terminal image is built, the APT test repository. The installers land in
+`data/install-cache/` so that a backup carries them. The bootstrap uses APT
+for missing venv support only when APT owns that Python, and caches those
+Debian packages in `data/install-cache/deb/python/` for an offline copy of
+the checkout. It ends with the command that activates the virtualenv,
+`source .venv/bin/activate`; afterwards `loaf` works in that shell.
+`.venv/bin/loaf` also works from the checkout root. Setup uses a complete
+local set for the host architecture or fetches the missing installers on a
+connected host. Leave out parts with `-PART`, for example
+`loaf setup -toolkit` on a host that never serves on an NVIDIA GPU. Set up
+the runtime on a GPU serving host if its Docker daemon has never been
+configured for the toolkit.
 
 ```bash
 sudo nvidia-ctk runtime configure --runtime=docker
@@ -133,11 +141,14 @@ For offline recovery, see [Disconnected installation](installation.md#disconnect
 
 ### Install Docker and cache its packages
 
-On a connected Debian 12 or 13 host, add the `docker-deps` part to setup:
+On a connected Debian 12 or 13 host, the default setup includes the `docker`
+part. Run it alone before the rest of the installation:
 
 ```bash
-PYTHONPATH=python-package/src python3 -m loaf setup all docker-deps
+PYTHONPATH=python-package/src python3 -m loaf setup docker
 ```
+
+On other distributions, the default setup skips it.
 
 On Debian 13, setup caches Debian's `docker.io`, `docker-cli`,
 `docker-compose`, `docker-buildx`, and their required packages. Debian 12's

@@ -590,9 +590,10 @@ or download an artifact.
 ## APT file repository test
 
 Build the terminal image while connected, then create a test repository from it.
+A default `loaf setup` after the build creates it as well.
 
 ```bash
-loaf setup create-file-repository
+loaf setup apt-repository
 ```
 
 The command prints the path of the settings file to edit, the repository
@@ -602,11 +603,13 @@ the directory from the hint. Loaf generates the matching source entry from
 that setting, so `apt_source_file` is optional. For a test with only this local
 repository, leave `apt_source_file` blank and set `apt_keep_default_sources = false`.
 
-The default directory is temporary. Pick a path to keep the repository or
-copy it separately to an offline host and update the setting there.
+The default directory is `deb/test-repository/` in the installer cache, for
+example `data/install-cache/deb/test-repository/` in a checkout, so a backup's
+`installers` type carries it to an offline host. Pick another path with
+`--repository-dir`.
 
 ```bash
-loaf setup create-file-repository --repository-dir ~/loaf-apt-test-repository
+loaf setup apt-repository --repository-dir ~/loaf-apt-test-repository
 ```
 
 Restart serving after saving your settings. In a chat terminal, use

@@ -7,6 +7,81 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-02 14:37:19 +0100 — Verify the Open WebUI settings sync on run and restart
+
+Scope: a separate namespace `loaf-synctest` on the development host (CPU
+Ollama, terminal server, MCPO and web search disabled), with WebUI images
+built from the working tree. The default namespace's volumes were not
+touched. The deployment was removed afterwards with `loaf docker rm all --force`.
+
+- A probe inside the WebUI container changed `subagents.max_concurrent` and
+  `code_interpreter.enable` in `webui.db`, as the admin panel would. The
+  authenticated `/api/config` showed the change at once, which confirms that
+  Open WebUI reads the stored values on each request.
+- `loaf run offline --cpu` with an unchanged, running container (same start
+  time) restored `max_concurrent = 5` (the configured value) and
+  `code_interpreter.enable = true`; `/api/config` reported the restored value.
+- `loaf restart offline` restored them after the same change.
+- With `disable_startup_config_sync = true`, both `run` and `restart` kept
+  the changed values. Setting it back to `false` restored loaf's values on
+  the next run.
+- The sync command ran with exit 0 against the older `loaf/open-webui:latest`
+  image, which predates this change.
+- Unit test: stored settings are replaced unless disabled; the terminal key
+  follows the secret in both cases; missing rows are not created. Fast suite:
+  420 tests, all passing, 54 opt-in skips. Documentation checks pass.
+- Not run: MCPO and terminal connections in the live test (both disabled
+  there; covered by unit tests), and the opt-in Docker suite.
+
+## 2026-12-02 14:17:04 +0100 — Verify setup parts on all installation types
+
+Scope: ToDo item 1 on the WSL2 Debian 13 development host (Docker 26.1.5,
+Compose 2.26.1, Python 3.13.5, NVIDIA toolkit 1.20.2 installed, loaf 0.9.0
+Debian package installed, no password-less sudo).
+
+- Baseline before the change: 415 tests, 4 failures, all documentation link
+  checks caused by the moved web search proposal and the new AMD proposal.
+- Fast suite after the change: 419 tests, all passing, 54 opt-in skips.
+- Checkout, real default `loaf setup`:
+  - It cached 49 Docker packages for trixie-amd64 and found Docker installed.
+  - It cached the toolkit and the three venv packages (`python3.13-venv`,
+    `python3-pip-whl`, `python3-setuptools-whl`).
+  - It reused the editable launcher, cached and installed the test packages
+    and created the key.
+  - It built the APT test repository with 43 packages in
+    `data/install-cache/deb/test-repository/`.
+  - A second run kept or reused every result.
+- Debian system mode, through the checkout launcher with `--system setup venv
+  test-packages`: it created `/var/lib/loaf/.test-venv-1000`. The APT attempt
+  failed without a terminal for sudo, and setup continued with the wheel cache.
+- Standalone executable, freshly built: `loaf backup config installers` carried
+  `deb/docker`, `deb/nvidia`, `deb/python`, `deb/test-repository`, the
+  wheels, the Python runtimes and `tests/requirements.txt`.
+  - In a copy of the backup folder, with pip's index pointed at an
+    unreachable address, the default `./loaf --project-dir . setup` installed
+    or reused everything from the backup.
+  - It used the Docker and toolkit caches and installed the test packages
+    into `dist/tests/packages`.
+  - It created the settings, guides and key and kept the restored test
+    repository.
+- Not run: `/usr/bin/loaf` from a rebuilt Debian package (installing it needs
+  sudo), the release handoff and the opt-in Docker and GPU suites.
+- Finding: system-mode caches created by a `docker` group member are not
+  group-writable, so other members cannot update them. It is recorded in
+  [issues](../issues/issues.md).
+
+## 2026-12-02 14:17:04 +0100 — Check the agent settings proposal against the pinned image
+
+Scope: ToDo item 2. Every default and environment variable name in the
+[proposal](../proposals/open-webui-agent-settings.md) was read from
+`open_webui/config.py`, `env.py`, `utils/tools.py` and `utils/models.py`
+inside the local `loaf/open-webui:latest`, built from `v0.13.4-slim`.
+
+- `TOOL_OUTPUT_MAX_CHARS`, `ENABLE_AUTOMATION_WEBHOOKS` and
+  `AUTOMATION_MAX_CONCURRENT` are in the online documentation but absent from
+  the pinned image, so the proposal excludes them.
+- No chat was run with the proposed settings.
+
 ## 2026-12-02 04:52:11 +0100 — Verify the default MCPO time tool
 
 - `mcpo.parse` accepts the new default `config/mcpo.json` with the single

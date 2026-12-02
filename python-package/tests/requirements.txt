@@ -1,4 +1,4 @@
-# Packages for the optional terminal server API tests. Install them with loaf setup tests.
+# Packages for the optional terminal server API tests. Install them with loaf setup test-packages.
 # aiohttp and yarl match the provisioner's Debian Python in the Open Terminal image.
 # open-terminal matches the image tag in config.ini. pip resolves their requirements.
 aiohttp==3.11.16

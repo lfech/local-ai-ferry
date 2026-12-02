@@ -143,11 +143,12 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             commands = result.stdout.splitlines()
             # One Compose up starts the serving, web search and other dependent services.
-            self.assertEqual(len(commands), 3)
+            self.assertEqual(len(commands), 4)
             self.assertTrue(all(line.startswith(b'+ ') and b'LOAF_NAMESPACE' in line for line in commands))
             self.assertIn(b'docker', commands[0])
             self.assertTrue(any(b'searxng' in line for line in commands))
-            self.assertIn(b'--no-build', commands[-1])
+            self.assertIn(b'--no-build', commands[-2])
+            self.assertIn(b'exec -T open-webui python3 -c ', commands[-1])
             self.assertFalse((root / '.run.lock').exists())
 
     def test_explicit_project_directory_works_from_another_directory(self):
@@ -170,7 +171,7 @@ class PackageTests(unittest.TestCase):
             self.assertIn(b"hf.co/test/cwd-selected:Q4_K_M", result.stdout)
             result = self.invoke_project(folder, "setup", "-config", "+docs", "--dry-run")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertNotIn(b"Create ", result.stdout)
+            self.assertNotIn(b"the model list in effect", result.stdout)
             self.assertIn(b"Write the guides", result.stdout)
 
     def test_explicit_model_ini_replaces_the_project_default(self):

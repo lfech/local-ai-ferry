@@ -52,21 +52,24 @@ offline installation files.
 PYTHONPATH=python-package/src python3 -m loaf setup
 ```
 
-Setup installs `loaf` into `.venv`, caches Python wheels and prepares the NVIDIA
-Toolkit installers under the Git-ignored `data/install-cache/` directory. Then
-activate the virtualenv with `source .venv/bin/activate` to run `loaf` from
-the checkout root. On Debian 12 or 13, add the `docker-deps` part,
-`setup all docker-deps`, to prepare and install Docker Engine, its CLI,
-Compose, and Buildx. Configure the NVIDIA container runtime before starting GPU
-inference.
+Setup runs every part that a checkout uses. On Debian 12 or 13 it installs
+Docker Engine, Compose and Buildx and the NVIDIA Container Toolkit when they
+are missing, installs `loaf` into `.venv`, caches the Python wheels and test
+packages, and creates the settings and the terminal server key. It caches the
+installers under the Git-ignored `data/install-cache/` directory, which a
+backup carries to the offline host. Leave out a part with `-PART`, for
+example `setup -toolkit`. Then activate the virtualenv with
+`source .venv/bin/activate` to run `loaf` from the checkout root. Configure
+the NVIDIA container runtime before starting GPU inference.
 
 The checkout enables Open Terminal, which gives models a terminal in a
-container per chat. Create its key, build the images, and download the
-selected models and enabled MCPO tools before starting offline serving.
+container per chat. Build the images, and download the selected models and
+enabled MCPO tools before starting offline serving. Rerun setup after the
+build to add the APT test repository for chat terminals.
 
 ```bash
-loaf setup terminal-server-key
 loaf build
+loaf setup apt-repository
 loaf download
 loaf run offline
 ```
@@ -194,7 +197,9 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [Problems](docs/issues/issues.md) | Active issues |
 | [Resolutions](docs/issues/resolutions.md) | Decisions for active issues |
 | [To-do](docs/specification/todo.md) | Features planned for the current development cycle |
-| [Web search proposal](docs/proposals/web-search-engine.md) | Proposed keyless SearXNG backend for Open WebUI |
+| [Web search proposal](docs/proposals/done/web-search-engine.md) | Implemented keyless SearXNG backend for Open WebUI |
+| [Agent settings proposal](docs/proposals/open-webui-agent-settings.md) | Proposed agent-capable Open WebUI defaults for local models |
+| [AMD GPU proposal](docs/proposals/amd-gpu-support.md) | Proposed ROCm and ROCDXG acceleration for native Debian and WSL2 |
 
 ## Development disclosure
 

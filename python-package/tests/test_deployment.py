@@ -114,7 +114,11 @@ class SettingsLayerTests(unittest.TestCase):
             self.assertEqual(cli.main(["--project-dir", str(self.project), "--namespace", "v2", "status"]), 0)
             self.assertNotIn("Warning", errors.getvalue())
         with (
-            patch.object(setup, "install"), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors,
+            patch.object(setup, "check_checkout"), patch.object(setup, "prepare_docker"),
+            patch.object(setup, "install_toolkit"), patch.object(setup, "install_venv"),
+            patch.object(setup, "prepare_python_wheels"), patch.object(setup, "install_editable"),
+            patch.object(setup, "install_test_packages"), patch.object(setup, "create_test_repository"),
+            redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors,
         ):
             self.assertEqual(cli.main(["--project-dir", str(self.project), "setup"]), 0)
         self.assertIn("same Docker namespace", errors.getvalue())
@@ -129,9 +133,14 @@ class SystemModeTests(StockDefaultsTestCase):
         self.system_config.mkdir()
         self.state = self.root / "var-lib-loaf"
         self.state.mkdir()
+        # The setup parts that change the host stay mocks.
+        self.host = {name: patch.object(setup, name) for name in (
+            "prepare_docker", "install_toolkit", "prepare_system_test_environment", "install_test_packages",
+            "create_test_repository")}
         for patcher in (
             patch.dict(os.environ, {"LOAF_SYSTEM_CONFIG_DIR": str(self.system_config)}),
             patch.object(assets, "system_directories", return_value=(self.system_config, self.state)),
+            *self.host.values(),
         ):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -200,14 +209,17 @@ class SystemModeTests(StockDefaultsTestCase):
                 (checkout, ("test", "--config-dir", str(checkout / "config"))),
                 (self.root, ("test", "--project-dir", str(checkout), "--config-dir", "settings",
                              "-v", "--badges", "--cpu")),
-                (self.root, ("--project-dir", str(checkout), "setup", "tests")),
             ):
                 with self.subTest(arguments=arguments):
                     status, _, _, _ = self.run_cli(*arguments, cwd=cwd)
                     self.assertEqual(status, 5)
                     run.assert_called_once_with([str(python), "-I", "-m", "loaf", *arguments], check=False)
                     run.reset_mock()
-            status, _, output, _ = self.run_cli("--project-dir", str(checkout), "setup", "tests", "--dry-run")
+            # The Debian launcher runs on the system Python, so the checkout's virtualenv gets the test packages.
+            (checkout / setup.PYTHON_PACKAGE_DIR / "pyproject.toml").touch()
+            with patch.object(cli.sys, "prefix", cli.sys.base_prefix):
+                status, _, output, _ = self.run_cli("--project-dir", str(checkout), "setup", "test-packages",
+                                                    "--dry-run")
             self.assertEqual(status, 0)
             self.assertIn(f"install them into {environment}.", output)
             run.assert_not_called()
@@ -245,12 +257,12 @@ class SystemModeTests(StockDefaultsTestCase):
             patch.object(assets, "debian_package", return_value=True),
             patch.object(setup, "install_test_packages") as install,
         ):
-            status, _, output, _ = self.run_cli("setup", "tests", "--dry-run")
+            status, _, output, _ = self.run_cli("setup", "test-packages", "--dry-run")
             self.assertEqual(status, 0)
             self.assertIn("with APT", output)
             self.assertIn(f"install them into {setup.system_test_environment(self.state)}.", output)
             install.assert_not_called()
-            self.assertEqual(self.run_cli("setup", "tests")[0], 0)
+            self.assertEqual(self.run_cli("setup", "test-packages")[0], 0)
             install.assert_called_once_with(self.state, system=True)
 
     def test_debian_test_reports_how_to_prepare_a_missing_virtualenv(self):
@@ -260,7 +272,7 @@ class SystemModeTests(StockDefaultsTestCase):
             status, _, _, errors = self.run_cli("test", "--project-dir", str(self.root))
         self.assertEqual(status, 1)
         self.assertIn(str(self.root / ".venv"), errors)
-        self.assertIn("python3 -m loaf setup venv", errors)
+        self.assertIn("python3 -m loaf setup venv wheels editable", errors)
         run.assert_not_called()
 
     def test_missing_project_settings_point_to_the_installed_debian_launcher(self):
@@ -283,7 +295,7 @@ class SystemModeTests(StockDefaultsTestCase):
         with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
             cli.main(["--system", "setup", "--force"])
         self.assertIn("for example: loaf setup terminal-server-key --force", errors.getvalue())
-        status, _, output, _ = self.run_cli("--system", "setup", "tests", "--dry-run")
+        status, _, output, _ = self.run_cli("--system", "setup", "test-packages", "--dry-run")
         self.assertEqual(status, 0)
         self.assertIn("Try to install python3-aiohttp python3-httpx python3-yarl with APT.", output)
         self.assertIn(str(setup.system_test_environment(self.state)), output)
@@ -299,11 +311,16 @@ class SystemModeTests(StockDefaultsTestCase):
         )
         key = self.system_config / "terminal-server.key"
         with patch.object(setup, "SYSTEM_GROUP", group):
-            # Plain setup leaves the key to setup terminal-server-key, which the Debian package runs.
+            # Plain setup prepares the host and test environment; with the terminal server disabled, no key.
             status, _, output, _ = self.run_cli("--system", "setup")
             self.assertEqual(status, 0)
             self.assertFalse(key.exists())
             self.assertIn("prepared the system deployment", output)
+            self.assertIn("Skip terminal-server-key: The terminal server is disabled.", output)
+            for name in ("prepare_docker", "install_toolkit", "prepare_system_test_environment",
+                         "install_test_packages"):
+                getattr(setup, name).assert_called_once()
+            setup.install_test_packages.assert_called_once_with(self.state, system=True)
             status, _, output, _ = self.run_cli("--system", "setup", "terminal-server-key")
         self.assertEqual(status, 0)
         self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o640)
