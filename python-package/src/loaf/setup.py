@@ -146,17 +146,30 @@ PREVIOUS_SUFFIX = ".old"
 
 
 def config_template(header: str, displayed_defaults: dict[tuple[str, str], str] | None = None) -> str:
-    """Comment out every packaged default so that lower configuration layers stay in effect."""
+    """Comment out every packaged default so that lower configuration layers stay in effect.
+
+    The packaged config.ini can list commented alternatives of a key, such as other image recipes. Once every
+    line is commented, a marker line names the one that is the packaged default. displayed_defaults shows an
+    installation's own value instead, for example the system key path.
+    """
     displayed_defaults = dict(displayed_defaults or {})
+    packaged = (assets.config_dir() / config.CONFIG_NAME).read_text(encoding="utf-8-sig").splitlines()
+    alternatives, section = set(), ""
+    for line in packaged:
+        if heading := config.SECTION_LINE.fullmatch(line):
+            section = heading["name"].strip()
+        elif section and (setting := config.KEY_LINE.match(line.lstrip())) and setting["comment"]:
+            alternatives.add((section, setting["key"].lower()))
     lines = header.splitlines()
     section = ""
-    packaged = (assets.config_dir() / config.CONFIG_NAME).read_text(encoding="utf-8-sig").splitlines()
     for line in packaged:
-        if header := config.SECTION_LINE.fullmatch(line):
-            section = header["name"].strip()
+        if heading := config.SECTION_LINE.fullmatch(line):
+            section = heading["name"].strip()
         elif section and (setting := config.KEY_LINE.match(line.lstrip())) and not setting["comment"]:
             key = setting["key"].lower()
             value = displayed_defaults.pop((section, key), None)
+            if (section, key) in alternatives:
+                lines.append(f"# Packaged default; the other {key} lines are alternatives:")
             line = f"# {key} = {value}" if value is not None else f"# {line}"
         if section:
             lines.append(line)

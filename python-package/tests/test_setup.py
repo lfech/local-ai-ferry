@@ -577,6 +577,31 @@ class SetupTests(StockDefaultsTestCase):
             self.assertEqual((settings / "models.ini").read_text(), "# local selection\n")
             self.assertEqual((settings / "config.ini").read_text(), "# local settings\n")
 
+    def test_template_comments_every_setting_and_marks_the_default_among_alternatives(self):
+        with tempfile.TemporaryDirectory() as directory:
+            defaults = Path(directory)
+            (defaults / "config.ini").write_text(
+                "# Top comment outside sections\n[images]\n# Small recipe.\n# ollama_image = loaf-ollama-cpu\n"
+                "# Default recipe.\nollama_image = loaf-ollama-cuda12\n[terminal_server]\nsecret_file = config/x.key\n"
+                "apt_repository_dir =\n", encoding="utf-8")
+            with patch.object(setup.assets, "config_dir", return_value=defaults):
+                text = setup.config_template("# Header\n", {("terminal_server", "secret_file"): "/etc/loaf/x.key"})
+        self.assertEqual(text, (
+            "# Header\n[images]\n# Small recipe.\n# ollama_image = loaf-ollama-cpu\n# Default recipe.\n"
+            "# Packaged default; the other ollama_image lines are alternatives:\n# ollama_image = loaf-ollama-cuda12\n"
+            "[terminal_server]\n# secret_file = /etc/loaf/x.key\n# apt_repository_dir =\n"))
+        # Every setting that loaf reads appears in the packaged defaults, so the template lists new ones too.
+        shipped = (ROOT / "config/config.ini").read_text(encoding="utf-8")
+        listed, section = set(), None
+        for line in shipped.splitlines():
+            if heading := cli.config.SECTION_LINE.fullmatch(line):
+                section = heading["name"].strip()
+            elif section and (setting := cli.config.KEY_LINE.match(line.lstrip("# "))):
+                listed.add((section, setting["key"].lower()))
+        known = {(section, key) for section, keys in cli.config.SECTIONS.items() for key in keys}
+        # system_config belongs only in a project's config.ini, which its header explains.
+        self.assertEqual(known - listed, {("launcher", "system_config")})
+
     def test_release_setup_does_not_write_through_a_config_link(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)

@@ -19,7 +19,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Iterator, Sequence
 import zlib
 
@@ -1065,6 +1065,33 @@ def package_script(project: Path) -> Path | None:
     return script if script.is_file() and (package / "pyproject.toml").is_file() else None
 
 
+def package_defaults(project: Path, selected: Path | None, staging: Path) -> tuple[Path, str]:
+    """The package defaults: the selected directory, else config/ as committed in Git, else the working config/.
+
+    Committed defaults keep local experiments in config/ out of the packages. staging receives the Git copies.
+    """
+    if selected is not None:
+        directory = (project / selected).resolve()
+        return directory, str(directory)
+    names = (config.CONFIG_NAME, "models.ini", mcpo.DEFINITION)
+    paths = [f"config/{name}" for name in names]
+
+    def git(*arguments, check=True):
+        return subprocess.run(["git", *arguments], cwd=project, capture_output=True, check=check)
+
+    tracked = ((project / ".git").exists() and shutil.which("git")
+               and not git("ls-files", "--error-unmatch", *paths, check=False).returncode)
+    if not tracked:
+        directory = (project / "config").resolve()
+        return directory, f"{directory} (not tracked by Git)"
+    for name, path in zip(names, paths):
+        (staging / name).write_bytes(git("show", f"HEAD:{path}").stdout)
+    commit = git("rev-parse", "--short", "HEAD").stdout.decode().strip()
+    changed = git("diff", "--quiet", "HEAD", "--", *paths, check=False).returncode != 0
+    return staging, (f"config/ at Git commit {commit}"
+                     + ("; uncommitted changes in config/ are not packaged" if changed else ""))
+
+
 def run_debian_checkout_test_command(checkout: Path, arguments: Sequence[str]) -> int:
     environment = checkout / ".venv"
     python = setup.venv_python(environment)
@@ -1593,7 +1620,9 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 with project_lock(project_dir / PROJECT_LOCK):
                     return run_build_script(project_dir, ["bash", str(script), "--reset-version-counter"],
                                             verbose=args.verbose)
-            default_config_dir = (project_dir / (args.default_config_dir or "config")).resolve()
+            staging = TemporaryDirectory(prefix="loaf-package-defaults-")
+            default_config_dir, defaults_label = package_defaults(project_dir, args.default_config_dir,
+                                                                  Path(staging.name))
             for name in (config.CONFIG_NAME, "models.ini", mcpo.DEFINITION):
                 if not (default_config_dir / name).is_file():
                     raise setup.SetupError(f"Package defaults file is missing: {default_config_dir / name}.")
@@ -1610,7 +1639,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                         print(f"Include the APT test repository at {system_data / setup.TEST_REPOSITORY_DIR}.")
                 if args.full_licenses:
                     print("Include the full license texts in the standalone's master LICENSE.txt.")
-                print(f"Embed config.ini, models.ini and mcpo.json from {default_config_dir}.")
+                print(f"Embed config.ini, models.ini and mcpo.json from {defaults_label}.")
                 return 0
             if "debian" in targets and shutil.which("dpkg-deb") is None:
                 raise setup.SetupError("The Debian package requires dpkg-deb. Run this build on Debian or Ubuntu.")

@@ -166,7 +166,7 @@ on amd64. Use `--dry-run` to preview them.
 
 - `binary` builds or replaces the standalone executable `data/dist/loaf` and its `data/dist/LICENSE.txt`.
 - `debian` builds `data/dist/loaf_<version>_all.deb` with the standalone executable that system backups carry. It needs `dpkg-deb`. [Debian build settings](configuration.md#debian-package-build-settings)
-- `--default-config-dir DIR` selects package defaults from `DIR` instead of the checkout's `config/`. Relative directories are resolved from the checkout. [Build with packaged defaults](releases.md#build-with-packaged-defaults)
+- `--default-config-dir DIR` selects package defaults from `DIR` instead of the checkout's `config/` as committed in Git. Relative directories are resolved from the checkout. [Build with packaged defaults](releases.md#build-with-packaged-defaults)
 - `--full-licenses` adds the bundled notice texts to the generated `LICENSE.txt`. Both formats include the project's license, a commercial-use and redistribution guide, source locations and a notice index. The option applies to the standalone executable produced by either target.
 - `--reset-version-counter` resets the checkout's local build number so the next build uses `1`. Use it on its own or with `--dry-run`. [Local build versions](releases.md#local-build-versions)
 

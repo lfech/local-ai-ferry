@@ -248,9 +248,12 @@ also sorts after the tagged package with the same base version.
 
 ### Build with packaged defaults
 
-`loaf package` takes `config.ini`, `models.ini` and `mcpo.json` from the
-source checkout's `config/`. The combined build publishes the standalone
-executable, Debian package and Python wheel with those defaults.
+`loaf package` takes `config.ini`, `models.ini` and `mcpo.json` as committed in
+the source checkout's `config/` at build time (`git show HEAD:config/...`).
+Uncommitted changes in `config/` stay out of the packages, and the build says
+so. A checkout without Git tracking for these files uses the working files.
+Release tag builds use the tag's files. The combined build publishes the
+standalone executable, Debian package and Python wheel with those defaults.
 
 ```bash
 loaf package
@@ -260,16 +263,21 @@ The build embeds the selected INI, model list and MCPO definition as regular
 files. It uses the installation's own
 key path and omits the project-only `system_config` setting. Debian installs
 `config.ini` as a commented template and places editable copies of
-`models.ini` and `mcpo.json` beside it. Choose the system paths and optional
+`models.ini` and `mcpo.json` beside it. The template comments out every
+setting of the embedded defaults, new ones included, with its default value;
+uncomment a line to change it. Where the defaults list commented alternatives
+of a key, such as other image recipes, a `# Packaged default` line marks the
+default. The template shows the system paths of the terminal key and, with
+`system_create_test_repository`, of the APT test repository. Choose the system paths and optional
 test repository with `[package]`. [Debian build settings](configuration.md#debian-package-build-settings)
 Debian creates its terminal-server key at install time if needed. The Python
 wheel and standalone executable use the same packaged defaults in new projects.
 For local Python use, install the wheel from `data/dist/` in a virtualenv.
 [MCPO settings and protected values](mcpo.md#definition-fields)
 
-To keep a stable set of package defaults while experimenting in `config/`,
-copy the three files to `default-config/` when they are ready to ship. Pass
-that directory when building a package.
+To package another set of defaults, for example an uncommitted one, copy the
+three files to a directory and pass it when building. An explicit directory
+is used as it is.
 
 ```bash
 mkdir -p default-config

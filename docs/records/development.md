@@ -7,6 +7,26 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-02 16:20 CET — Package the committed config defaults and mark defaults in the Debian template
+
+- `loaf package` and `scripts/build-release.sh` now embed `config.ini`, `models.ini` and `mcpo.json` as
+  committed in `config/` at build time (`git show HEAD:config/…`), not the working files.
+  - The build and its dry run name the commit, and say when uncommitted changes in `config/` are left out.
+  - `--default-config-dir` still selects a directory as it is.
+  - Without Git tracking, the working `config/` remains the source.
+  - Release tag builds already used the tag's files.
+- The commented template (`setup.config_template`) is generated from the embedded defaults. It serves the
+  Debian `/etc/loaf/config.ini` and `loaf setup config`.
+  - It lists every setting with its default, so new keys such as `gpu_backend`, `gpu_platform`,
+    `rocr_visible_devices`, `rocdxg_dir` and `disable_startup_config_sync` appear automatically.
+  - Where the defaults list commented alternatives of a key (`ollama_image`, `webui_image`,
+    `apt_source_file`), a `# Packaged default; the other KEY lines are alternatives:` line marks the
+    default, which was indistinguishable before.
+  - The Debian template shows the system path of the APT test repository when the package includes it.
+- A test checks that every setting loaf reads appears in the shipped `config/config.ini`, except the
+  project-only `system_config`. A setting added in code but missing from the defaults would otherwise
+  never reach the commented templates.
+
 ## 2026-12-02 16:03 CET — AMD readiness in loaf status, faster status, AMD-capable GPU tests
 
 - `loaf status` has an **AMD GPU (ROCm)** section with `gpu_backend = rocm`.

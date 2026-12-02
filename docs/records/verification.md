@@ -7,6 +7,22 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-02 16:19:59 +0100 — Verify the Debian template and committed package defaults
+
+- `loaf package --dry-run` and `loaf package debian` reported "config/ at Git commit 911019e; uncommitted
+  changes in config/ are not packaged". At that point `config/config.ini` had a staged, uncommitted move
+  of `gpu_backend`.
+- The built `loaf_0.10.0+build.5_all.deb`:
+  - Its embedded defaults match `git show HEAD:config/config.ini` except the normalized `models_file` line.
+  - Its `/etc/loaf/config.ini` follows HEAD's order, not the staged one.
+  - It has no active setting and lists every new key commented with its default.
+  - It marks the defaults of `ollama_image`, `webui_image` and `apt_source_file` among their alternatives,
+    and shows `secret_file = /etc/loaf/terminal-server.key`.
+- New tests cover the template output, the setting coverage of the shipped defaults, and the committed,
+  explicit and untracked default sources. Fast suite: 433 tests, all passing, 56 opt-in skips.
+  Documentation checks pass.
+- Not run: installing the package, which needs sudo, and a release tag build.
+
 ## 2026-12-02 16:03:48 +0100 — Verify the AMD status section, status runtime and AMD-capable GPU tests
 
 Scope: WSL2 development host without an AMD GPU; the default deployment (CUDA 12 images) for runtime;
