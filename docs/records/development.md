@@ -7,6 +7,39 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-02 04:52 CET — Reject empty MCPO configs and ship the time tool by default
+
+MCPO still requires 1 to 16 servers, so `{"mcpServers": {}}` is rejected. The
+shipped `config/mcpo.json` now contains only the **Time and Date** tool
+(`mcp-server-time==2026.11.27`), the simplest everyday tool for small models
+with basic tool calling. The code, hardware and Python examples keep the larger
+sets.
+
+## 2026-12-02 04:45 CET — Drop seconds from the badge timestamp
+
+Badges now show `YYYY-MM-DD HH:MM` without seconds. Existing SVG and README
+displays were shortened, and the same-minute test now uses distinct minutes so
+the `#2` suffix still proves repeated runs.
+
+## 2026-12-02 04:42 CET — Validate the Debian package tests and fix the test-environment probe
+
+Built and installed the current Debian package (0.10.0+build.16) in a clean
+Debian 12 container. All opt-in test modules are present and discoverable
+without running them (Docker 43, GPU 6, Open Terminal 32, catalog 1, MCPO 18),
+`loaf setup tests` prepared the system test virtualenv, and the normal suite
+passed 416 cases with 54 opt-in skips. `loaf test --check-deps` initially
+checked the launcher's Python because `Path.resolve()` followed the venv
+symlink to `/usr/bin/python3`; comparing the literal paths fixes the report, so
+Open Terminal now only reports missing Docker and images.
+
+## 2026-12-02 04:33 CET — Separate the CPU and GPU opt-in runs
+
+The combined opt-in command set both `RUN_CPU_TESTS` and `RUN_GPU_TESTS`, but
+the model workflow gives CPU precedence, so the GPU tests and badge were
+silently skipped. The testing guide now shows one command per mode. A GPU-only
+`loaf test --badges` run refreshed the GPU badge (6/6). Its Debian setUp error
+was a concurrent package-build race; the Debian test passed when rerun alone.
+
 ## 2026-12-02 04:06 CET — Stop with Compose down and verify the CI workflows
 
 `loaf stop` now uses `docker compose down` in one pass, which removes the

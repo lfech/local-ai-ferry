@@ -123,7 +123,7 @@ def update_badges(project: Path, result: BadgeResult) -> None:
             heading = title if number == 1 else f"{title} {number}"
             if f"## {heading}\n" not in record:
                 break
-        timestamp = f"{now:%Y-%m-%d %H:%M:%S}"
+        timestamp = f"{now:%Y-%m-%d %H:%M}"
         if number > 1:
             timestamp += f" #{number}"
         anchor = re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-")

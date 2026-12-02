@@ -7,6 +7,38 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-02 04:52:11 +0100 — Verify the default MCPO time tool
+
+- `mcpo.parse` accepts the new default `config/mcpo.json` with the single
+  `clock` server (`mcp-server-time==2026.11.27`) and rejects
+  `{"mcpServers": {}}` with `mcpServers must contain from 1 to 16 tool servers`.
+- Full suite: 416 pass, 54 skipped; documentation checks pass.
+
+## 2026-12-02 04:42:52 +0100 — Validate the Debian package tests without opt-ins
+
+- Built `loaf_0.10.0+build.16_all.deb` and installed it in a clean Debian 12
+  container.
+- Opt-in modules exist and are discoverable without execution: Docker 43, GPU 6,
+  Open Terminal 32, catalog 1, MCPO 18 test cases.
+- `loaf setup tests` prepared `/var/lib/loaf/.test-venv-0`; `loaf test
+  --check-deps` then found `aiohttp`, `httpx`, `open_terminal` and `yarl` and
+  reported only Docker and image prerequisites for Open Terminal.
+- The normal suite ran with opt-ins disabled: 416 cases, 54 skips, all passing.
+  No opt-in check was executed.
+- Fix found during validation: the test-environment module probe followed the
+  venv Python symlink and checked the launcher's interpreter; literal path
+  comparison fixes it.
+
+## 2026-12-02 04:33:48 +0100 — Verify the separated GPU opt-in run
+
+- The earlier all-opt-in run set CPU and GPU together; CPU takes precedence, so
+  the GPU tests did not run and the GPU badge stayed old.
+- A GPU-only badge run (`RUN_GPU_TESTS=1`, CPU unset) ran 425 cases with the GPU
+  inference group 6/6 and refreshed the badge. Its only error was the Debian
+  package setUp reading the shared version counter during concurrent build
+  activity; rerunning `test_debian` alone passed (2 tests, 45 s).
+- The testing guide now lists separate CPU and GPU commands.
+
 ## 2026-12-02 04:13:28 +0100 — Verify the dependency test on Python 3.10
 
 - GitHub's Verify matrix runs Python 3.10, where the CLI baseline is not

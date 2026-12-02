@@ -6,6 +6,11 @@ OpenAPI tools. It is off by default; the `[mcpo] enabled` setting selects whethe
 and enable MCPO in the same `config.ini`. MCPO requires Docker Engine 26
 or newer and WebUI sign-in.
 
+The shipped `config/mcpo.json` contains only the **Time and Date** tool, the
+simplest everyday tool for models with basic tool calling. `mcpServers` must
+contain 1 to 16 servers; an empty `{}` is rejected. Copy an example definition
+for more tools.
+
 ```ini
 [mcpo]
 enabled = true

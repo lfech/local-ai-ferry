@@ -272,11 +272,18 @@ specifiers in the packaged model INIs and checkout examples.
 RUN_CATALOG_TESTS=1 loaf test -v
 ```
 
-Run all opt-in checks together.
+Run all opt-in checks together. The CPU and GPU model workflows are mutually
+exclusive: CPU takes precedence when both flags are set, so run one command for
+each mode.
 
 ```bash
-RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 RUN_CPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1 \
-    RUN_MCPO_TESTS=1 loaf test -v
+# CPU model workflow
+RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1 RUN_MCPO_TESTS=1 \
+    loaf test -v
+
+# GPU model workflow
+RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1 RUN_MCPO_TESTS=1 \
+    loaf test -v
 ```
 
 `loaf test --check-deps` prints each suite's prerequisites without running

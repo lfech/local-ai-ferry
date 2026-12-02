@@ -9,7 +9,7 @@ import socket
 import subprocess
 from typing import TYPE_CHECKING
 
-from . import config, mcpo, testdeps, transfer, websearch
+from . import assets, config, mcpo, testdeps, transfer, websearch
 from .deployment import PROFILES, SERVING_OLLAMA, SERVING_WEBUI, TERMINAL_PROFILE, Step
 
 if TYPE_CHECKING:
@@ -318,6 +318,8 @@ def check(compose: Compose, *, cpu: bool = False) -> bool:
     if images is None:
         return False
     _storage_report(compose, report, services, *images)
-    testdeps.print_suites(testdeps.check(compose.namespace, compose.settings, images=images[1],
-                                         docker=True, docker_major=docker_major))
+    testdeps.print_suites(testdeps.check(
+        compose.namespace, compose.settings, images=images[1], docker=True, docker_major=docker_major,
+        python=testdeps.test_python(compose.project_dir, assets.debian_package()),
+    ))
     return not reporter.failed

@@ -7,8 +7,9 @@ import shutil
 import socket
 import subprocess
 import sys
+from pathlib import Path
 
-from . import mcpo, transfer
+from . import mcpo, setup, transfer
 
 
 @dataclass(frozen=True)
@@ -61,6 +62,36 @@ IMAGE_ROLES = {
 
 
 @lru_cache(maxsize=None)
+def test_python(project: Path, system: bool = False) -> Path:
+    """Use the test environment when a system deployment has one, otherwise the launcher's Python."""
+    if system:
+        try:
+            environment = setup.system_test_environment(project)
+            if environment.exists():
+                python = setup.venv_python(setup.trusted_system_test_environment(project))
+                if python.is_file():
+                    return python
+        except (OSError, setup.SetupError):
+            pass
+    return Path(sys.executable)
+
+
+def missing_modules(modules: tuple[str, ...], python: Path | None) -> list[str]:
+    if not modules:
+        return []
+    if python is None or Path(python) == Path(sys.executable):
+        return [module for module in modules if importlib.util.find_spec(module) is None]
+    code = ("import importlib.util, sys\n"
+            "print('\\n'.join(name for name in sys.argv[1:] if importlib.util.find_spec(name) is None))")
+    try:
+        result = subprocess.run([str(python), "-I", "-c", code, *modules],
+                                capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return list(modules)
+    return result.stdout.split() if result.returncode == 0 else list(modules)
+
+
+@lru_cache(maxsize=None)
 def docker_release() -> tuple[bool, int]:
     """Return whether Docker and Compose work, and the Docker Engine major version."""
     try:
@@ -105,7 +136,8 @@ def image_available(image: str) -> bool:
 
 
 def check(namespace: str, settings=None, *, images: set[str] | None = None, docker: bool | None = None,
-          docker_major: int | None = None, gpu: bool | None = None) -> list[SuiteStatus]:
+          docker_major: int | None = None, gpu: bool | None = None,
+          python: Path | None = None) -> list[SuiteStatus]:
     if docker is None:
         docker, major = docker_release()
         docker_major = major
@@ -119,7 +151,7 @@ def check(namespace: str, settings=None, *, images: set[str] | None = None, dock
         if sys.version_info[:2] < suite.min_python:
             missing.append(f"Python {suite.min_python[0]}.{suite.min_python[1]}+")
         missing += [tool for tool in suite.tools if not shutil.which(tool)]
-        missing += [module for module in suite.modules if importlib.util.find_spec(module) is None]
+        missing += missing_modules(suite.modules, python)
         if suite.docker:
             if not docker:
                 missing.append("Docker Engine and Compose")

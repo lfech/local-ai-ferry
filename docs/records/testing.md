@@ -3,6 +3,69 @@
 `loaf test --badges` writes dated suite reports here. The
 [verification record](verification.md) describes verification scope and findings.
 
+## 2026-12-02 04:57:08 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.2.
+Unittest reported 427 cases and 0 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`, `RUN_MCPO_TESTS=1`.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 349/349 |
+| Docker | 37/37 |
+| Open Terminal | 22/22 |
+| GPU inference | 6/6 |
+| Model catalog | 1/1 |
+
+## 2026-12-02 04:44:48 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 416 cases and 54 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 346/346 |
+| Open Terminal | 15/15 |
+
+## 2026-12-02 04:44:12 +0100 — Test badge run
+
+`loaf test --badges` failed on Linux with Python 3.13.5.
+Unittest reported 416 cases and 54 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 345/346 |
+| Open Terminal | 15/15 |
+
+## 2026-12-02 04:31:43 +0100 — Test badge run
+
+`loaf test --badges` failed on Linux with Python 3.13.5.
+Unittest reported 425 cases and 0 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`, `RUN_MCPO_TESTS=1`.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 347/347 |
+| Docker | 37/37 |
+| Open Terminal | 22/22 |
+| GPU inference | 6/6 |
+| Model catalog | 1/1 |
+
+## 2026-12-02 04:19:56 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.2.
+Unittest reported 426 cases and 0 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`, `RUN_MCPO_TESTS=1`.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 349/349 |
+| Docker | 43/43 |
+| Open Terminal | 22/22 |
+| Model catalog | 1/1 |
+
 ## 2026-12-02 04:13:45 +0100 — Test badge run
 
 `loaf test --badges` passed on Linux with Python 3.13.5.

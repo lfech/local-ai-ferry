@@ -1738,7 +1738,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     if args.mode == "test":
         if args.check_deps:
             namespace = config.namespace(settings.namespace_name)
-            return 0 if testdeps.print_suites(testdeps.check(namespace, settings)) else 1
+            python = testdeps.test_python(project_dir, system_mode)
+            return 0 if testdeps.print_suites(testdeps.check(namespace, settings, python=python)) else 1
         # A child isolates suite imports. Require a nonempty suite on every
         # supported Python version.
         runtime_dir = project_dir / "tests" if system_mode else setup.data_path(project_dir, Path("dist/tests"))

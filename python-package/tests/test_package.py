@@ -577,12 +577,12 @@ class PackageTests(unittest.TestCase):
             readme = project / "README.md"
             readme.write_text("[![CLI](docs/badges/cli.svg)](docs/records/verification.md)\n", encoding="utf-8")
             svg = project / "docs/badges/cli.svg"
-            for second, suffix in ((3, ""), (4, ""), (4, " #2")):
-                with self.subTest(second=second, suffix=suffix):
-                    now = datetime(2026, 11, 23, 16, 2, second, tzinfo=timezone.utc)
+            for minute, suffix in ((2, ""), (3, ""), (3, " #2")):
+                with self.subTest(minute=minute, suffix=suffix):
+                    now = datetime(2026, 11, 23, 16, minute, tzinfo=timezone.utc)
                     clock.now.return_value.astimezone.return_value = now
                     badges.update_badges(project, result)
-                    timestamp = f"2026-11-23 16:02:{second:02d}{suffix}"
+                    timestamp = f"2026-11-23 16:{minute:02d}{suffix}"
                     self.assertIn(f">{timestamp}</text>", svg.read_text(encoding="utf-8"))
                     self.assertIn(f"{timestamp} — 1/1 passed", readme.read_text(encoding="utf-8"))
 
