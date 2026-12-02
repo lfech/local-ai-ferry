@@ -23,6 +23,8 @@ host.
 
 ## Quick Setup
 
+> ℹ️ Always use releases. Never use the main branche's head. It might be very buggy.
+
 On Debian amd64, the release executable includes Python and the deployment
 files. On Debian 12 or 13, the Debian package installs `loaf` as a system
 application instead.
