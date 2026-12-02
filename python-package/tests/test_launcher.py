@@ -399,7 +399,7 @@ class HelpTests(unittest.TestCase):
         flags = {
             "install": ("--force", "--archive PATH", "docker", "test-packages", "apt-repository"),
             "clean": ("--full", "--dry-run", "--force"),
-            "setup": ("--allow-root",),
+            "setup": ("--repository-dir DIR",),
             "run": ("--cpu", "--wait-timeout SECONDS"),
             "backup": ("--verify", "--no-terminal-server", "--export", "--no-export"),
             "restore": ("--import", "--no-import", "--archive PATH", "--cpu"),
@@ -864,7 +864,7 @@ class CliTests(StockDefaultsTestCase):
             key = Path(folder, 'terminal-server.key')
             key.write_text('k' * 32, encoding='ascii')
             for mode, network, noted in (('offline', 'local', True), ('offline', 'host', True),
-                                         ('offline', 'isolated', False), ('online', 'local', False)):
+                                         ('offline', 'isolated', False), ('online', 'local', True)):
                 Path(folder, 'config.ini').write_text(
                     f'[terminal_server]\nenabled = true\nnetwork = {network}\nsecret_file = {key}\n', encoding='utf-8')
                 with self.subTest(mode=mode, network=network), patch('loaf.cli.execute_plan'), \
@@ -977,7 +977,6 @@ class CliTests(StockDefaultsTestCase):
             (("backup", "images", "--verify"), "--verify checks the whole archive"),
             (("backup", "terminal", "--no-terminal-server"), "--no-terminal-server leaves out the terminal type"),
             (("restore", "--no-terminal-server"), "only supported when creating a backup"),
-            (("run", "offline", "--allow-root"), "--allow-root is only supported by setup and install"),
             (("clean", "--force"), "--force is only supported by setup, docker rm and clean --full"),
             (("clean", "--full", "-y"), "--yes is now --force"),
             (("run", "offline", "--wait-timeout", "-5"), "expected 0 to wait without a limit"),

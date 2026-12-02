@@ -40,7 +40,8 @@ RUN --mount=type=secret,id=terminal-apt-source \
     rm -rf /var/lib/apt/lists/* /tmp/loaf-apt-sources
 
 COPY provisioner.py runner.py /opt/loaf-terminal/
-# Chat containers run commands as root with apt available; sudo keeps the non-interactive frontend.
+# Chat containers run commands as root or, by default, as the account user with sudo for apt;
+# sudo keeps the non-interactive frontend.
 # Model commands have no terminal: apt installs without a confirmation and writes plain dpkg output.
 RUN printf 'Defaults env_keep += "DEBIAN_FRONTEND"\n' > /etc/sudoers.d/loaf-terminal \
     && chmod 0440 /etc/sudoers.d/loaf-terminal \

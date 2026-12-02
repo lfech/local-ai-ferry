@@ -1,6 +1,7 @@
 """Project defaults and INI overrides for the launcher."""
 
 from configparser import ConfigParser, Error as INIError
+import dataclasses
 from dataclasses import dataclass
 from ipaddress import ip_address
 import json
@@ -31,6 +32,11 @@ WEB_SEARCH_IMAGE = "searxng/searxng:2026.12.1-6438ff578"
 TERMINAL_SECRET = Path("config/terminal-server.key")
 # Open WebUI's terminal proxy gives a request 300 seconds; the command wait leaves time for the rest.
 COMMAND_WAIT_MAX = 240
+# The longest readiness wait, one week. Compose rejects values beyond its own duration range.
+WAIT_TIMEOUT_MAX = 7 * 24 * 3600
+# Where the release's public signing key is published; loaf setup signature-key pins its SHA-256.
+SIGNING_KEY_URL = "https://github.com/lfech/local-ai-ferry/releases/latest/download/loaf-signing-key.pem"
+CODE_SIGNATURE_MODES = ("integrity", "authentication")
 TERMINAL_KEY_PATTERN = re.compile(rb"[!-~]{32,512}(?:\r?\n)?")
 TEST_FLAGS = (
     "run_docker_tests", "run_gpu_tests", "run_cpu_tests", "run_catalog_tests", "run_terminal_server_tests",
@@ -43,151 +49,14 @@ class ConfigError(ValueError):
     """The project configuration could not be read or validated."""
 
 
-@dataclass(frozen=True)
-class Settings:
-    namespace_name: str = ""
-    models_file: Path | None = None
-    wait_timeout: int = DEFAULT_WAIT_TIMEOUT
-    # Whether Compose reads a .env file in the project directory, whose variables override settings.
-    docker_env_enable: bool = False
-    ollama_image: str = "loaf-ollama-cuda13"
-    webui_image: str = "ghcr.io/open-webui/open-webui:v0.13.4-slim"
-    terminal_server_image: str = OPEN_TERMINAL_IMAGE
-    context_length: int = 16384
-    startup_timeout: int = 60
-    cuda_visible_devices: str = ""
-    gpu_backend: str = "cuda"
-    gpu_platform: str = "auto"
-    rocr_visible_devices: str = ""
-    rocdxg_dir: Path = Path("/opt/rocm")
-    bind_address: str = "127.0.0.1"
-    port: int = 3000
-    auth: bool = True
-    api_keys_enable: bool = True
-    mcpo_tools: str = "all"
-    subagents: bool = True
-    subagents_max_concurrent: int = 2
-    subagents_background: bool = False
-    subagents_max_background: int = 1
-    code_execution: bool = True
-    image_generation: bool = False
-    image_prompt_generation: bool = True
-    video_generation: bool = False
-    video_timeout: int = 900
-    video_poll_interval: float = 5.0
-    disable_startup_config_sync: bool = False
-    ollama_cloud: bool = True
-    webui_downloads: bool = True
-    backup_dir: Path = Path("backup")
-    export_models: bool = False
-    import_models: bool = False
-    compression_level: int = DEFAULT_COMPRESSION_LEVEL
-    backup_version_min: int = ARCHIVE_VERSION
-    terminal_server_enabled: bool = False
-    terminal_server_include_in_backup: bool = True
-    terminal_server_secret_file: Path = TERMINAL_SECRET
-    terminal_server_apt_source_file: Path | None = None
-    terminal_server_apt_repository_dir: Path | None = None
-    terminal_server_apt_keep_default_sources: bool = False
-    terminal_server_network: str = "local"
-    # Open WebUI accounts that may use the preset terminal connection: admins, or users for every account.
-    terminal_server_webui_access: str = "admins"
-    terminal_server_tool_palette: str = "standard"
-    terminal_server_cpus: int = 2
-    terminal_server_memory_mib: int = 2048
-    terminal_server_max_workspaces: int = 4
-    terminal_server_idle_seconds: int = 900
-    terminal_server_command_seconds: int = 900
-    # Seconds a model's command may run before run_command returns without its result; 0 returns at once.
-    terminal_server_command_wait_seconds: int = 120
-    terminal_server_volume_driver: str = "local"
-    terminal_server_volume_options: str = "{}"
-    mcpo_enabled: bool = False
-    mcpo_config_file: Path = Path("mcpo.json")
-    mcpo_include_in_backup: bool = True
-    mcpo_npm_registry: str = NPM_REGISTRY
-    web_search_enabled: bool = False
-    web_search_include_in_backup: bool = True
-    web_search_confirmation: bool = True
-    web_search_image: str = WEB_SEARCH_IMAGE
-    web_search_language: str = "all"
-    web_search_result_count: int = 5
-    run_docker_tests: bool = False
-    run_gpu_tests: bool = False
-    run_cpu_tests: bool = False
-    run_catalog_tests: bool = False
-    run_terminal_server_tests: bool = False
-    run_mcpo_tests: bool = False
-    allow_legacy_terminal_bridge: bool = False
-    use_memory_tmp: bool = False
-    log_file: Path | None = None
-    package_system_config_dir: Path = assets.SYSTEM_CONFIG_DIR
-    package_system_data_dir: Path = assets.SYSTEM_PROJECT_DIR
-    package_system_create_test_repository: bool = False
-    package_code_signature_fail_allow: bool = False
+# The Settings fields of these sections carry the section name: [mcpo] enabled is mcpo_enabled.
+PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "package")
 
-    def compose_variables(self) -> dict[str, str]:
-        return {
-            "LOAF_INI_OLLAMA_IMAGE": self.ollama_image,
-            "LOAF_INI_WEBUI_IMAGE": self.webui_image,
-            "LOAF_INI_CONTEXT_LENGTH": str(self.context_length),
-            "LOAF_INI_STARTUP_TIMEOUT": str(self.startup_timeout),
-            "LOAF_ROCDXG_DIR": str(self.rocdxg_dir),
-            "LOAF_WEBUI_BIND_ADDRESS": self.bind_address,
-            "LOAF_WEBUI_PORT": str(self.port),
-            "LOAF_WEBUI_AUTH": str(self.auth).lower(),
-            "LOAF_WEBUI_API_KEYS_ENABLE": str(self.api_keys_enable).lower(),
-            "LOAF_WEBUI_MCPO_TOOLS": self.mcpo_tools,
-            "LOAF_WEBUI_SUBAGENTS": str(self.subagents).lower(),
-            "LOAF_WEBUI_SUBAGENTS_MAX_CONCURRENT": str(self.subagents_max_concurrent),
-            "LOAF_WEBUI_SUBAGENTS_BACKGROUND": str(self.subagents_background).lower(),
-            "LOAF_WEBUI_SUBAGENTS_MAX_BACKGROUND": str(self.subagents_max_background),
-            "LOAF_WEBUI_CODE_EXECUTION": str(self.code_execution).lower(),
-            "LOAF_WEBUI_IMAGE_GENERATION": str(self.image_generation).lower(),
-            "LOAF_WEBUI_IMAGE_PROMPT_GENERATION": str(self.image_prompt_generation).lower(),
-            "LOAF_WEBUI_VIDEO_GENERATION": str(self.video_generation).lower(),
-            "LOAF_WEBUI_VIDEO_TIMEOUT": str(self.video_timeout),
-            "LOAF_WEBUI_VIDEO_POLL_INTERVAL": str(self.video_poll_interval),
-            "LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC": str(self.disable_startup_config_sync).lower(),
-            "LOAF_ONLINE_NO_CLOUD": str(not self.ollama_cloud).lower(),
-            "LOAF_ONLINE_OFFLINE_MODE": str(not self.webui_downloads).lower(),
-            "LOAF_ONLINE_HF_HUB_OFFLINE": "0" if self.webui_downloads else "1",
-            "LOAF_TERMINAL_BASE_IMAGE": self.terminal_server_image,
-            "LOAF_TERMINAL_CPUS": str(self.terminal_server_cpus),
-            "LOAF_TERMINAL_MEMORY_MIB": str(self.terminal_server_memory_mib),
-            "LOAF_TERMINAL_MAX_WORKSPACES": str(self.terminal_server_max_workspaces),
-            "LOAF_TERMINAL_IDLE_SECONDS": str(self.terminal_server_idle_seconds),
-            "LOAF_TERMINAL_COMMAND_SECONDS": str(self.terminal_server_command_seconds),
-            "LOAF_TERMINAL_COMMAND_WAIT_SECONDS": str(self.terminal_server_command_wait_seconds),
-            "LOAF_TERMINAL_VOLUME_DRIVER": self.terminal_server_volume_driver,
-            "LOAF_TERMINAL_VOLUME_OPTIONS": self.terminal_server_volume_options,
-            "LOAF_TERMINAL_NETWORK": self.terminal_server_network,
-            "LOAF_TERMINAL_WEBUI_ACCESS": self.terminal_server_webui_access,
-            "LOAF_TERMINAL_TOOL_PALETTE": self.terminal_server_tool_palette,
-            "LOAF_WEB_SEARCH_ENABLE": str(self.web_search_enabled).lower(),
-            "LOAF_WEB_SEARCH_CONFIRMATION": str(self.web_search_confirmation).lower(),
-            "LOAF_WEB_SEARCH_BASE_IMAGE": self.web_search_image,
-            "LOAF_WEB_SEARCH_LANGUAGE": self.web_search_language,
-            "LOAF_WEB_SEARCH_RESULT_COUNT": str(self.web_search_result_count),
-            "LOAF_WEBUI_BANNERS": json.dumps([{
-                "id": "loaf-web-search-notice",
-                "type": "warning",
-                "title": "Web search",
-                "content": "Your query will be sent to the configured web search provider.",
-                "dismissible": True,
-                "timestamp": int(time.time()),
-            }] if self.web_search_enabled and not self.web_search_confirmation else []),
-        }
 
-    def webui_url(self, *, numeric_loopback: bool = False) -> str:
-        address = ip_address(self.bind_address)
-        if self.bind_address in ("127.0.0.1", "0.0.0.0"):
-            host = "127.0.0.1" if numeric_loopback else "localhost"
-        elif address.version == 6:
-            host = "[::1]" if address.is_unspecified else f"[{address}]"
-        else:
-            host = str(address)
-        return f"http://{host}:{self.port}"
+def setting(section: str, parse, default, *, key: str | None = None, env: str | None = None):
+    """Declare a config.ini setting: its section, the parser that validates its text, its built-in default, its key
+    when the field name does not give it, and the Compose variable that passes it on unchanged, if any."""
+    return dataclasses.field(default=default, metadata={"section": section, "key": key, "parse": parse, "env": env})
 
 
 def namespace(name: str) -> str:
@@ -228,8 +97,8 @@ def positive_float(value: str) -> float:
 
 def wait_timeout_value(value: str) -> int:
     number = int(value)
-    if number < 0:
-        raise ValueError("expected 0 to wait without a limit or a positive number of seconds")
+    if not 0 <= number <= WAIT_TIMEOUT_MAX:
+        raise ValueError(f"expected 0 to wait without a limit or at most {WAIT_TIMEOUT_MAX} seconds (one week)")
     return number
 
 
@@ -324,6 +193,25 @@ def volume_options_value(value: str) -> str:
     return json.dumps(options)
 
 
+def code_signature_value(value: str) -> str:
+    if value not in CODE_SIGNATURE_MODES:
+        raise ValueError("expected integrity or authentication")
+    return value
+
+
+def key_sha256_value(value: str) -> str:
+    if value and not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise ValueError("expected a lowercase hexadecimal SHA-256, or blank")
+    return value
+
+
+def key_url_value(value: str) -> str:
+    url = urlsplit(value)
+    if url.scheme not in ("https", "file") or any(character.isspace() for character in value):
+        raise ValueError("expected an https:// or file:// URL")
+    return value
+
+
 def terminal_webui_access_value(value: str) -> str:
     if value not in ("admins", "users"):
         raise ValueError("expected admins or users")
@@ -394,7 +282,7 @@ def package_directory(value: str) -> Path:
     return path
 
 
-def package_directories(settings: Settings) -> tuple[Path, Path]:
+def package_directories(settings: "Settings") -> tuple[Path, Path]:
     config_dir, data_dir = settings.package_system_config_dir, settings.package_system_data_dir
     reserved = tuple(map(Path, ("/bin", "/dev", "/proc", "/sys", "/run", "/usr/bin", "/usr/lib",
                                 "/usr/share/bash-completion", "/usr/share/doc", "/usr/share/loaf",
@@ -405,67 +293,162 @@ def package_directories(settings: Settings) -> tuple[Path, Path]:
     return config_dir, data_dir
 
 
-SECTIONS = {
-    "launcher": {
-        "namespace": namespace_value, "models_file": optional_path_value, "wait_timeout": wait_timeout_value,
-        "system_config": system_config_value, "docker_env_enable": boolean_value,
-    },
-    "images": {
-        "ollama_image": image_value, "webui_image": image_value, "terminal_server_image": image_value,
-        "web_search_image": image_value,
-    },
-    "ollama": {"context_length": positive_int, "startup_timeout": positive_int, "cuda_visible_devices": str,
-               "gpu_backend": gpu_backend_value, "gpu_platform": gpu_platform_value, "rocr_visible_devices": str,
-               "rocdxg_dir": absolute_path_value},
-    "webui": {
-        "bind_address": address_value, "port": port_value, "auth": boolean_value,
-        "api_keys_enable": boolean_value, "mcpo_tools": mcpo_tools_value,
-        "subagents": boolean_value, "subagents_max_concurrent": positive_int,
-        "subagents_background": boolean_value, "subagents_max_background": positive_int,
-        "code_execution": boolean_value,
-        "image_generation": boolean_value, "image_prompt_generation": boolean_value,
-        "video_generation": boolean_value, "video_timeout": positive_int, "video_poll_interval": positive_float,
-        "disable_startup_config_sync": boolean_value,
-    },
-    "online": {"ollama_cloud": boolean_value, "webui_downloads": boolean_value},
-    "transfer": {
-        "backup_dir": path_value,
-        "export_models": boolean_value,
-        "import_models": boolean_value,
-        "compression_level": compression_value,
-        "backup_version_min": archive_version_value,
-    },
-    "terminal_server": {
-        "enabled": boolean_value,
-        "include_in_backup": boolean_value,
-        "secret_file": path_value,
-        "apt_source_file": apt_source_file_value,
-        "apt_repository_dir": optional_path_value,
-        "apt_keep_default_sources": boolean_value,
-        "network": terminal_network_value,
-        "webui_access": terminal_webui_access_value,
-        "tool_palette": terminal_tool_palette_value,
-        "cpus": positive_int,
-        "memory_mib": positive_int,
-        "max_workspaces": positive_int,
-        "idle_seconds": positive_int,
-        "command_seconds": positive_int,
-        "command_wait_seconds": command_wait_value,
-        "volume_driver": image_value,
-        "volume_options": volume_options_value,
-    },
-    "mcpo": {
-        "enabled": boolean_value, "config_file": mcpo_path_value, "include_in_backup": boolean_value,
-        "npm_registry": npm_registry_value,
-    },
-    "web_search": {
-        "enabled": boolean_value, "include_in_backup": boolean_value, "confirmation": boolean_value,
-        "language": web_search_language_value, "result_count": web_search_result_count_value,
-    },
-    "tests": {**dict.fromkeys(TEST_FLAGS, boolean_value), "log_file": optional_path_value},
-    "package": {"system_config_dir": package_directory, "system_data_dir": package_directory,
-                "system_create_test_repository": boolean_value, "code_signature_fail_allow": boolean_value},
-}
+@dataclass(frozen=True)
+class Settings:
+    """Every deployment setting, with its config.ini section, parser, default and Compose variable."""
+
+    namespace_name: str = setting("launcher", namespace_value, "", key="namespace")
+    models_file: Path | None = setting("launcher", optional_path_value, None)
+    wait_timeout: int = setting("launcher", wait_timeout_value, DEFAULT_WAIT_TIMEOUT)
+    # Whether Compose reads a .env file in the project directory, whose variables override settings.
+    docker_env_enable: bool = setting("launcher", boolean_value, False)
+    ollama_image: str = setting("images", image_value, "loaf-ollama-cuda13", env="LOAF_INI_OLLAMA_IMAGE")
+    webui_image: str = setting("images", image_value, "ghcr.io/open-webui/open-webui:v0.13.4-slim",
+                               env="LOAF_INI_WEBUI_IMAGE")
+    terminal_server_image: str = setting("images", image_value, OPEN_TERMINAL_IMAGE, env="LOAF_TERMINAL_BASE_IMAGE")
+    context_length: int = setting("ollama", positive_int, 16384, env="LOAF_INI_CONTEXT_LENGTH")
+    startup_timeout: int = setting("ollama", positive_int, 60, env="LOAF_INI_STARTUP_TIMEOUT")
+    cuda_visible_devices: str = setting("ollama", str, "")
+    gpu_backend: str = setting("ollama", gpu_backend_value, "cuda")
+    gpu_platform: str = setting("ollama", gpu_platform_value, "auto")
+    rocr_visible_devices: str = setting("ollama", str, "")
+    rocdxg_dir: Path = setting("ollama", absolute_path_value, Path("/opt/rocm"), env="LOAF_ROCDXG_DIR")
+    bind_address: str = setting("webui", address_value, "127.0.0.1", env="LOAF_WEBUI_BIND_ADDRESS")
+    port: int = setting("webui", port_value, 3000, env="LOAF_WEBUI_PORT")
+    auth: bool = setting("webui", boolean_value, True, env="LOAF_WEBUI_AUTH")
+    api_keys_enable: bool = setting("webui", boolean_value, True, env="LOAF_WEBUI_API_KEYS_ENABLE")
+    mcpo_tools: str = setting("webui", mcpo_tools_value, "all", env="LOAF_WEBUI_MCPO_TOOLS")
+    subagents: bool = setting("webui", boolean_value, True, env="LOAF_WEBUI_SUBAGENTS")
+    subagents_max_concurrent: int = setting("webui", positive_int, 2, env="LOAF_WEBUI_SUBAGENTS_MAX_CONCURRENT")
+    subagents_background: bool = setting("webui", boolean_value, False, env="LOAF_WEBUI_SUBAGENTS_BACKGROUND")
+    subagents_max_background: int = setting("webui", positive_int, 1, env="LOAF_WEBUI_SUBAGENTS_MAX_BACKGROUND")
+    code_execution: bool = setting("webui", boolean_value, True, env="LOAF_WEBUI_CODE_EXECUTION")
+    image_generation: bool = setting("webui", boolean_value, False, env="LOAF_WEBUI_IMAGE_GENERATION")
+    image_prompt_generation: bool = setting("webui", boolean_value, True, env="LOAF_WEBUI_IMAGE_PROMPT_GENERATION")
+    video_generation: bool = setting("webui", boolean_value, False, env="LOAF_WEBUI_VIDEO_GENERATION")
+    video_timeout: int = setting("webui", positive_int, 900, env="LOAF_WEBUI_VIDEO_TIMEOUT")
+    video_poll_interval: float = setting("webui", positive_float, 5.0, env="LOAF_WEBUI_VIDEO_POLL_INTERVAL")
+    disable_startup_config_sync: bool = setting("webui", boolean_value, False,
+                                                env="LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC")
+    ollama_cloud: bool = setting("online", boolean_value, True)
+    webui_downloads: bool = setting("online", boolean_value, True)
+    backup_dir: Path = setting("transfer", path_value, Path("backup"))
+    export_models: bool = setting("transfer", boolean_value, False)
+    import_models: bool = setting("transfer", boolean_value, False)
+    compression_level: int = setting("transfer", compression_value, DEFAULT_COMPRESSION_LEVEL)
+    backup_version_min: int = setting("transfer", archive_version_value, ARCHIVE_VERSION)
+    terminal_server_enabled: bool = setting("terminal_server", boolean_value, False)
+    terminal_server_include_in_backup: bool = setting("terminal_server", boolean_value, True)
+    terminal_server_secret_file: Path = setting("terminal_server", path_value, TERMINAL_SECRET)
+    terminal_server_apt_source_file: Path | None = setting("terminal_server", apt_source_file_value, None)
+    terminal_server_apt_repository_dir: Path | None = setting("terminal_server", optional_path_value, None)
+    terminal_server_apt_keep_default_sources: bool = setting("terminal_server", boolean_value, False)
+    terminal_server_network: str = setting("terminal_server", terminal_network_value, "local",
+                                           env="LOAF_TERMINAL_NETWORK")
+    # Open WebUI accounts that may use the preset terminal connection: admins, or users for every account.
+    terminal_server_webui_access: str = setting("terminal_server", terminal_webui_access_value, "admins",
+                                                env="LOAF_TERMINAL_WEBUI_ACCESS")
+    terminal_server_tool_palette: str = setting("terminal_server", terminal_tool_palette_value, "standard",
+                                                env="LOAF_TERMINAL_TOOL_PALETTE")
+    terminal_server_cpus: int = setting("terminal_server", positive_int, 2, env="LOAF_TERMINAL_CPUS")
+    terminal_server_memory_mib: int = setting("terminal_server", positive_int, 2048, env="LOAF_TERMINAL_MEMORY_MIB")
+    terminal_server_max_workspaces: int = setting("terminal_server", positive_int, 45,
+                                                  env="LOAF_TERMINAL_MAX_WORKSPACES")
+    terminal_server_max_workspaces_per_account: int = setting("terminal_server", positive_int, 3,
+                                                              env="LOAF_TERMINAL_MAX_WORKSPACES_PER_ACCOUNT")
+    # Whether model commands run as root in chat containers; otherwise as the account's user with sudo for APT.
+    terminal_server_root: bool = setting("terminal_server", boolean_value, False, env="LOAF_TERMINAL_ROOT")
+    terminal_server_idle_seconds: int = setting("terminal_server", positive_int, 900, env="LOAF_TERMINAL_IDLE_SECONDS")
+    terminal_server_command_seconds: int = setting("terminal_server", positive_int, 900,
+                                                   env="LOAF_TERMINAL_COMMAND_SECONDS")
+    # Seconds a model's command may run before run_command returns without its result; 0 returns at once.
+    terminal_server_command_wait_seconds: int = setting("terminal_server", command_wait_value, 120,
+                                                        env="LOAF_TERMINAL_COMMAND_WAIT_SECONDS")
+    terminal_server_volume_driver: str = setting("terminal_server", image_value, "local",
+                                                 env="LOAF_TERMINAL_VOLUME_DRIVER")
+    terminal_server_volume_options: str = setting("terminal_server", volume_options_value, "{}",
+                                                  env="LOAF_TERMINAL_VOLUME_OPTIONS")
+    mcpo_enabled: bool = setting("mcpo", boolean_value, False)
+    mcpo_config_file: Path = setting("mcpo", mcpo_path_value, Path("mcpo.json"))
+    mcpo_include_in_backup: bool = setting("mcpo", boolean_value, True)
+    mcpo_npm_registry: str = setting("mcpo", npm_registry_value, NPM_REGISTRY)
+    web_search_enabled: bool = setting("web_search", boolean_value, False, env="LOAF_WEB_SEARCH_ENABLE")
+    web_search_include_in_backup: bool = setting("web_search", boolean_value, True)
+    web_search_confirmation: bool = setting("web_search", boolean_value, True, env="LOAF_WEB_SEARCH_CONFIRMATION")
+    web_search_image: str = setting("images", image_value, WEB_SEARCH_IMAGE, env="LOAF_WEB_SEARCH_BASE_IMAGE")
+    web_search_language: str = setting("web_search", web_search_language_value, "all", env="LOAF_WEB_SEARCH_LANGUAGE")
+    web_search_result_count: int = setting("web_search", web_search_result_count_value, 5,
+                                           env="LOAF_WEB_SEARCH_RESULT_COUNT")
+    run_docker_tests: bool = setting("tests", boolean_value, False)
+    run_gpu_tests: bool = setting("tests", boolean_value, False)
+    run_cpu_tests: bool = setting("tests", boolean_value, False)
+    run_catalog_tests: bool = setting("tests", boolean_value, False)
+    run_terminal_server_tests: bool = setting("tests", boolean_value, False)
+    run_mcpo_tests: bool = setting("tests", boolean_value, False)
+    allow_legacy_terminal_bridge: bool = setting("tests", boolean_value, False)
+    use_memory_tmp: bool = setting("tests", boolean_value, False)
+    log_file: Path | None = setting("tests", optional_path_value, None)
+    package_system_config_dir: Path = setting("package", package_directory, assets.SYSTEM_CONFIG_DIR)
+    package_system_data_dir: Path = setting("package", package_directory, assets.SYSTEM_PROJECT_DIR)
+    package_system_create_test_repository: bool = setting("package", boolean_value, False)
+    package_code_signature_fail_allow: bool = setting("package", boolean_value, False)
+    # integrity checks the installed files against their bundled manifest; authentication also requires the
+    # manifest's public key to have the pinned SHA-256.
+    package_code_signature: str = setting("package", code_signature_value, "integrity")
+    package_code_signature_key_sha256: str = setting("package", key_sha256_value, "")
+    package_code_signature_key_url: str = setting("package", key_url_value, SIGNING_KEY_URL)
+
+    def compose_variables(self) -> dict[str, str]:
+        values = {}
+        for field in dataclasses.fields(self):
+            if variable := field.metadata.get("env"):
+                value = getattr(self, field.name)
+                values[variable] = str(value).lower() if isinstance(value, bool) else str(value)
+        return {
+            **values,
+            "LOAF_ONLINE_NO_CLOUD": str(not self.ollama_cloud).lower(),
+            "LOAF_ONLINE_OFFLINE_MODE": str(not self.webui_downloads).lower(),
+            "LOAF_ONLINE_HF_HUB_OFFLINE": "0" if self.webui_downloads else "1",
+            "LOAF_WEBUI_BANNERS": json.dumps([{
+                "id": "loaf-web-search-notice",
+                "type": "warning",
+                "title": "Web search",
+                "content": "Your query will be sent to the configured web search provider.",
+                "dismissible": True,
+                "timestamp": int(time.time()),
+            }] if self.web_search_enabled and not self.web_search_confirmation else []),
+        }
+
+    def webui_url(self, *, numeric_loopback: bool = False) -> str:
+        address = ip_address(self.bind_address)
+        if self.bind_address in ("127.0.0.1", "0.0.0.0"):
+            host = "127.0.0.1" if numeric_loopback else "localhost"
+        elif address.version == 6:
+            host = "[::1]" if address.is_unspecified else f"[{address}]"
+        else:
+            host = str(address)
+        return f"http://{host}:{self.port}"
+
+
+def setting_tables() -> tuple[dict[str, dict], dict[tuple[str, str], str]]:
+    """The parser of each config.ini key by section, and the Settings field of each (section, key)."""
+    sections, fields = {}, {}
+    for field in dataclasses.fields(Settings):
+        section = field.metadata["section"]
+        prefix = f"{section}_" if section in PREFIXED_SECTIONS else ""
+        if not field.name.startswith(prefix):
+            raise AssertionError(f"Settings.{field.name} must start with {prefix}")
+        key = field.metadata["key"] or field.name.removeprefix(prefix)
+        sections.setdefault(section, {})[key] = field.metadata["parse"]
+        fields[section, key] = field.name
+    # system_config selects the system layer of files and is not a deployment setting.
+    sections["launcher"]["system_config"] = system_config_value
+    return sections, fields
+
+
+SECTIONS, FIELD_NAMES = setting_tables()
+
+
 SECTION_LINE = re.compile(r"\s*\[(?P<name>[^]]+)\]\s*")
 KEY_LINE = re.compile(r"(?P<comment>[#;]\s*)?(?P<key>[A-Za-z0-9_.-]+)\s*[=:]")
 
@@ -561,14 +544,6 @@ def layers(defaults: Path, local: Path) -> tuple[Path, ...]:
     return tuple(dict.fromkeys(directory for directory in (defaults, system, local) if directory is not None))
 
 
-def shared_system_deployment(layer_directories: tuple[Path, ...], name: str) -> Path | None:
-    """Return the system configuration when this project uses the same Docker namespace as the system deployment."""
-    if len(layer_directories) < 3 or not (layer_directories[1] / CONFIG_NAME).is_file():
-        return None
-    system = load(*layer_directories[:2])
-    return layer_directories[1] if namespace(system.namespace_name) == namespace(name) else None
-
-
 def read_terminal_secret(path: Path) -> bytes:
     if not path.is_file():
         raise FileNotFoundError(f"Terminal server key file is missing: {path}. Create it with 'loaf setup "
@@ -608,9 +583,7 @@ def _read_values(path: Path) -> dict:
             try:
                 if any(character in value for character in ("\n", "\x00")):
                     raise ValueError("expected a single line of text")
-                setting = (f"{section}_{key}" if section in ("terminal_server", "mcpo", "web_search", "package")
-                           else "namespace_name" if (section, key) == ("launcher", "namespace") else key)
-                values[setting] = convert(value)
+                values[FIELD_NAMES.get((section, key), key)] = convert(value)
             except ValueError as exc:
                 raise ConfigError(f"{path}: [{section}] {key}: {exc}.") from exc
     return values

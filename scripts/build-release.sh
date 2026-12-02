@@ -606,9 +606,16 @@ if (( working_files )); then
     fi
     exit 0
 fi
+public_key=()
+if [[ -n ${LOAF_SIGNING_KEY_FILE:-} ]]; then
+    # A lasting key: publish its public half, which loaf setup signature-key pins.
+    openssl pkey -in "$signing_key" -pubout -out "$dist/loaf-signing-key.pem"
+    public_key=("$dist/loaf-signing-key.pem")
+fi
 (
     cd "$dist"
-    sha256sum -- loaf LICENSE.txt *.whl *.deb *.tar.gz > SHA256SUMS
+    sha256sum -- loaf LICENSE.txt *.whl *.deb *.tar.gz ${public_key[@]+"${public_key[@]##*/}"} > SHA256SUMS
 )
-cp -- "$dist/loaf" "$dist/LICENSE.txt" "$dist/"*.whl "$dist/"*.deb "$source_archive" "$dist/SHA256SUMS" "$output/"
+cp -- "$dist/loaf" "$dist/LICENSE.txt" "$dist/"*.whl "$dist/"*.deb "$source_archive" "$dist/SHA256SUMS" \
+    ${public_key[@]+"${public_key[@]}"} "$output/"
 printf 'Release assets ready at %s\n' "$output"

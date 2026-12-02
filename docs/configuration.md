@@ -38,9 +38,9 @@ of the model list in effect, from `/etc/loaf` or else the packaged one. With
 `--config-dir PATH`, setup writes both into that directory. A copied
 `models.ini` keeps its selection when `/etc/loaf/models.ini` changes later. When
 `/etc/loaf` has settings and the project uses the same namespace, both
-operate the same Docker containers and volumes. `setup` and `status` warn
-about this. Set `[launcher] namespace` in the project for a separate
-deployment. Tests replace the system directory with `LOAF_SYSTEM_CONFIG_DIR`.
+operate the same Docker containers and volumes, which lets several
+installation channels control one deployment. Set `[launcher] namespace` in
+the project for a separate deployment. Tests replace the system directory with `LOAF_SYSTEM_CONFIG_DIR`.
 
 A workspace without settings has no project configuration: run `loaf setup
 config` to create it.
@@ -73,18 +73,20 @@ accepts. This release writes and reads format 3, so 3 is the only valid
 value. Archives from earlier releases need the launcher in their backup
 folder.
 
-`[terminal_server]` configures the optional Open Terminal service, which stays
-off until `enabled = true`.
+`[terminal_server]` configures the Open Terminal service. [Terminal server](terminal-server.md)
 
-`[mcpo]` configures the optional tool server, its definition path, registry
-and backup selection. [MCPO setup](mcpo.md)
+`[mcpo]` configures the tool server, its definition path, registry and backup
+selection. [MCPO setup](mcpo.md)
 
-`[web_search]` configures the optional SearXNG backend that gives Open WebUI
-keyless web search, its confirmation or banner disclosure, and backup
-selection. It stays off until `enabled = true`. [Web search](web-search.md)
+`[web_search]` configures the SearXNG backend that gives Open WebUI keyless
+web search, its confirmation or banner disclosure, and backup selection.
+[Web search](web-search.md)
 
 `[images]` holds the pinned Docker base images for Ollama, Open WebUI, Open
 Terminal and SearXNG.
+
+Each setting's shipped value and the reason for it are listed in
+[settings and shipped defaults](#settings-and-shipped-defaults).
 
 [System deployment](installation.md#debian-package) ·
 [Model selection syntax](launcher.md#select-models) ·
@@ -97,11 +99,11 @@ Terminal and SearXNG.
 Set these values in `[package]` before running `loaf package debian`.
 The build records them in the Debian package.
 
-| Setting | Default | Effect |
-| --- | --- | --- |
-| `system_config_dir` | `/etc/loaf` | System INIs, MCPO definition and the default terminal server key. |
-| `system_data_dir` | `/var/lib/loaf` | Backup folders, installer caches, test results and the deployment lock. |
-| `system_create_test_repository` | `false` | Build and include the APT test repository under `dist/install-cache/deb/test-repository/` in the system data directory. |
+| Setting | Effect |
+| --- | --- |
+| `system_config_dir` | System INIs, MCPO definition and the default terminal server key. |
+| `system_data_dir` | Backup folders, installer caches, test results and the deployment lock. |
+| `system_create_test_repository` | Build and include the APT test repository under `dist/install-cache/deb/test-repository/` in the system data directory. |
 
 Use separate, dedicated absolute directories with no spaces or dot
 segments. To build the optional repository, first build the Open Terminal
@@ -112,12 +114,34 @@ host. To use the installed repository in chat workspaces, set
 [Build with packaged defaults](releases.md#build-with-packaged-defaults) ·
 [APT file repository test](terminal-server.md#apt-file-repository-test)
 
-### Code signature failures
+### Code signature checks
 
 The Debian launcher and standalone executable use OpenSSL to check
-their signed runtime files on each run. A failed check warns and exits.
-Set `[package] code_signature_fail_allow = true` in the deployment's
-`config.ini` to continue after a warning. The default is `false`.
+their signed runtime files on each run. `[package] code_signature` selects
+the check:
+
+- `integrity` checks the files against the signed manifest with the public
+  key that the installation carries. It finds damaged or partly changed
+  files, but not an installation that someone signed anew with another key.
+- `authentication` also requires that public key to have the SHA-256 in
+  `code_signature_key_sha256`. Then only installations signed with the
+  release's own key run.
+
+`loaf setup signature-key` downloads the release's public key from
+`code_signature_key_url`, prints its SHA-256, and writes both
+`code_signature = authentication` and the hash into the deployment's
+`config.ini`: `/etc/loaf/config.ini` for the system deployment, or the
+project's. Compare the printed hash with the one the release's publisher
+gives on another channel. Setup refuses a key that did not sign the running
+installation, and replaces a different pinned key only with `--force`. On an
+offline host, copy the key file and set `code_signature_key_url` to its
+`file://` URL. Whoever builds and distributes loaf can point
+`code_signature_key_url` at their own key. Only the system and project
+`config.ini` decide these settings: the packaged defaults belong to the
+checked installation.
+
+A failed check warns and exits. Set `[package] code_signature_fail_allow =
+true` in the deployment's `config.ini` to continue after a warning.
 [Release signatures](releases.md#release-signatures)
 
 ### Select an Ollama build recipe
@@ -129,7 +153,7 @@ An exported `OLLAMA_IMAGE` accepts the same values and takes precedence.
 
 | `ollama_image` | Runtime |
 | --- | --- |
-| `loaf-ollama-cuda13` | Default. CPU and CUDA 13. GPU serving requires NVIDIA driver 580 or newer and a working container runtime. |
+| `loaf-ollama-cuda13` | CPU and CUDA 13. GPU serving requires NVIDIA driver 580 or newer and a working container runtime. |
 | `loaf-ollama-cuda12` | CPU and CUDA 12 for NVIDIA drivers from 550 to 579. GPUs with compute capability 5.0 to 6.2 need driver 570 or newer. Debian 13's own driver package qualifies. |
 | `loaf-ollama-cpu` | CPU only. Serve with `loaf run offline --cpu` or `loaf run online --cpu`. |
 | `ollama/ollama:latest` | Full upstream Ollama image with CUDA 12 and 13 and the same driver requirements. Other image references also work. |
@@ -170,7 +194,8 @@ images used by the selected recipe.
   `RUN_CATALOG_TESTS`, `RUN_TERMINAL_SERVER_TESTS`, `RUN_MCPO_TESTS`,
   `ALLOW_LEGACY_TERMINAL_BRIDGE`, or `USE_MEMORY_TMP`
   overrides its matching INI key. The value `1` enables the option. The
-  CPU and GPU model workflows also require the Docker check. The legacy bridge option runs the
+  CPU and GPU model workflows also require the Docker check; with both enabled, the model
+  workflow runs on CPU and then on GPU. The legacy bridge option runs the
   terminal-server test with ordinary internal bridges on Docker Engine 26 or 27.
 
 [Modelfile checks](transfer.md#check-saved-modelfiles-during-backup) ·
@@ -215,6 +240,105 @@ import. `wait_timeout` covers Compose readiness, including model imports.
 To apply changed Modelfiles, run `loaf restart`, which starts the serving
 profile with new containers. To keep the stopped containers' logs, run
 `loaf stop --no-remove-containers` and then `loaf run PROFILE` instead.
+
+## Settings and shipped defaults
+
+The packaged `config.ini` preconfigures the full system: Open WebUI with the
+terminal server, MCPO tools and web search, so that one connected
+preparation gives models every tool offline. This table is the only place
+that gives each shipped value and the reason for it. The other guides
+describe what a setting does. Change a value in the system or project
+`config.ini`.
+
+| Setting | Shipped | Reason |
+| --- | --- | --- |
+| `[launcher] namespace` | blank | One deployment per host needs no name, so Docker resources use the namespace `loaf`. |
+| `[launcher] models_file` | blank | The `models.ini` of the highest settings layer applies. |
+| `[launcher] wait_timeout` | `300` | Covers a first start with model imports. `0` waits without a limit; at most one week, because Compose refuses longer waits. |
+| `[launcher] system_config` | not set | Projects inherit the Debian system settings from `/etc/loaf`. |
+| `[launcher] docker_env_enable` | `false` | No file beside the settings changes the deployment unnoticed. |
+| `[images] ollama_image` | `loaf-ollama-cuda12` | Runs with NVIDIA drivers from 550, Debian 13's own driver package included. CUDA 13 needs driver 580. |
+| `[images] webui_image` | `ghcr.io/open-webui/open-webui:v0.13.4-slim` | A pinned slim image with chat and SQLite: about 610 MB instead of 4.6 GB. |
+| `[images] terminal_server_image` | `ghcr.io/open-webui/open-terminal:0.17.20-slim` | Pinned, so that the provisioner's adaptations match its API. |
+| `[images] web_search_image` | `searxng/searxng:2026.12.1-6438ff578` | Pinned for repeatable builds. |
+| `[ollama] context_length` | `16384` | Leaves room for tool definitions and command output; a larger context uses more memory. |
+| `[ollama] startup_timeout` | `60` | Ollama's API answers within seconds; a broken start ends before imports wait on it. |
+| `[ollama] cuda_visible_devices` | blank | Ollama uses every NVIDIA GPU. |
+| `[ollama] gpu_backend` | `cuda` | NVIDIA is the tested GPU runtime; AMD ROCm is experimental. |
+| `[ollama] gpu_platform` | `auto` | Detects native Debian or WSL2 from the kernel. |
+| `[ollama] rocr_visible_devices` | blank | Ollama uses every AMD GPU. |
+| `[ollama] rocdxg_dir` | `/opt/rocm` | ROCm's own installation directory. |
+| `[webui] bind_address` | `127.0.0.1` | Only this host reaches Open WebUI. Another address needs `auth = true`. |
+| `[webui] port` | `3000` | Open WebUI's usual port. |
+| `[webui] auth` | `true` | Accounts keep chats and terminal folders apart. The terminal server, MCPO and any non-loopback address require sign-in. |
+| `[webui] api_keys_enable` | `true` | Editor integrations sign in with personal API keys. |
+| `[webui] mcpo_tools` | `all` | Models use every prepared tool without per-model setup. |
+| `[webui] subagents` | `true` | Models can hand self-contained parts of a long task to subagents. |
+| `[webui] subagents_max_concurrent` | `2` | Keeps one GPU responsive for the main chat. |
+| `[webui] subagents_background` | `false` | Subagents run only while their chat waits for them. |
+| `[webui] subagents_max_background` | `1` | Bounds background runs once they are allowed. |
+| `[webui] code_execution` | `true` | Pyodide runs Python in the browser, without a server or network. |
+| `[webui] image_generation` | `false` | Needs a provider that the administrator configures. |
+| `[webui] image_prompt_generation` | `true` | Ready once image generation has a provider. |
+| `[webui] video_generation` | `false` | Needs a provider that the administrator configures. |
+| `[webui] video_timeout` | `900` | Video jobs take minutes. |
+| `[webui] video_poll_interval` | `5` | Checks a job's state every few seconds. |
+| `[webui] disable_startup_config_sync` | `false` | `config.ini` stays the one source of these WebUI settings; each start replaces admin panel changes. |
+| `[online] ollama_cloud` | `true` | The online profile exists for connected use. |
+| `[online] webui_downloads` | `true` | The online profile exists for connected use. |
+| `[transfer] backup_dir` | `backup` | Backups stay in the project. |
+| `[transfer] export_models` | `false` | Backup and restore need no running Ollama; `--export` and `--import` ask for it once. |
+| `[transfer] import_models` | `false` | Backup and restore need no running Ollama; `--export` and `--import` ask for it once. |
+| `[transfer] compression_level` | `4` | Balances archive size and compression time. |
+| `[transfer] backup_version_min` | `3` | The only archive format this release reads. |
+| `[terminal_server] enabled` | `true` | Models get a shell, compilers and package installation. |
+| `[terminal_server] include_in_backup` | `true` | A restored Open WebUI keeps its account folders and a working terminal connection. |
+| `[terminal_server] secret_file` | `config/terminal-server.key` | The key stays with the project's settings, readable by its owner only. |
+| `[terminal_server] apt_source_file` | blank | Chat containers use the image's own APT sources. |
+| `[terminal_server] apt_repository_dir` | blank | No local repository is mounted. |
+| `[terminal_server] apt_keep_default_sources` | `true` | Chat containers install packages from Debian's mirrors wherever the host has a route. |
+| `[terminal_server] network` | `local` | Commands reach what the host reaches, such as package mirrors and LAN services. `isolated` suits untrusted input; `run` prints a note. |
+| `[terminal_server] webui_access` | `admins` | Administrators decide whether the other accounts get a terminal. |
+| `[terminal_server] tool_palette` | `standard` | Models get Open Terminal's file tools besides the command tool. |
+| `[terminal_server] cpus` | `2` | Builds have room without slowing Ollama. |
+| `[terminal_server] memory_mib` | `2048` | Compilers and test suites fit; a runaway command cannot exhaust the host. |
+| `[terminal_server] max_workspaces` | `45` | Bounds the running containers of all accounts together; idle ones stop and free their slots. |
+| `[terminal_server] max_workspaces_per_account` | `3` | One account, or a model that a prompt steers, cannot take every slot. |
+| `[terminal_server] root` | `false` | Commands run as the account's user; `sudo` allows only `apt`, `apt-get`, `apt-cache` and `dpkg`. Packages can still change the whole container, so this prevents mistakes, not a determined model. |
+| `[terminal_server] idle_seconds` | `900` | Idle containers stop after 15 minutes and keep their files. |
+| `[terminal_server] command_seconds` | `900` | Ends forgotten or runaway commands. |
+| `[terminal_server] command_wait_seconds` | `120` | Most commands return their output in the same tool call. |
+| `[terminal_server] volume_driver` | `local` | Docker's own driver. A quota-capable driver can limit the user volume. |
+| `[terminal_server] volume_options` | `{}` | Docker's own driver needs no options. |
+| `[mcpo] enabled` | `true` | Models get the prepared tools, by default the Time and Date tool. |
+| `[mcpo] config_file` | `mcpo.json` | The definition stays beside `config.ini`. |
+| `[mcpo] include_in_backup` | `true` | The prepared tools move with the deployment. |
+| `[mcpo] npm_registry` | `https://registry.npmjs.org/` | The public registry serves the preparation; a LAN mirror can replace it. |
+| `[web_search] enabled` | `true` | Models can search the web. SearXNG sends queries to third-party search engines whenever the host has a route, also with the offline profile; `run` prints a note. |
+| `[web_search] include_in_backup` | `true` | The search image moves with the deployment. |
+| `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
+| `[web_search] language` | `all` | Results are not limited to one language. |
+| `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
+| `[tests] log_file` | blank | Non-verbose runs log to the deployment's test directory. |
+| `[tests] run_docker_tests` | `false` | Opt-in: needs Docker and builds images. |
+| `[tests] run_gpu_tests` | `false` | Opt-in: needs a GPU and a model download. |
+| `[tests] run_cpu_tests` | `false` | Opt-in: downloads and runs a model on the CPU. |
+| `[tests] run_catalog_tests` | `false` | Opt-in: needs internet access. |
+| `[tests] run_terminal_server_tests` | `false` | Opt-in: needs Docker and the built images. |
+| `[tests] run_mcpo_tests` | `false` | Opt-in: needs Docker and builds the MCPO image. |
+| `[tests] allow_legacy_terminal_bridge` | `false` | The tests check the production isolation, which needs Docker Engine 28. |
+| `[tests] use_memory_tmp` | `false` | Model scratch space stays on disk in `/var/tmp`. |
+| `[package] system_config_dir` | `/etc/loaf` | The Debian location for host configuration. |
+| `[package] system_data_dir` | `/var/lib/loaf` | The Debian location for program state. |
+| `[package] system_create_test_repository` | `false` | Needs a connected build host with the terminal image. |
+| `[package] code_signature_fail_allow` | `false` | A changed or damaged installation does not run. |
+| `[package] code_signature` | `integrity` | Works with every build, also one signed with a temporary key. `loaf setup signature-key` switches to `authentication`. |
+| `[package] code_signature_key_sha256` | blank | `loaf setup signature-key` pins it. |
+| `[package] code_signature_key_url` | `https://github.com/lfech/local-ai-ferry/releases/latest/download/loaf-signing-key.pem` | GitHub releases publish their public signing key there. |
+
+[Code signature checks](#code-signature-checks) ·
+[Terminal server network access](terminal-server.md#network-access) ·
+[Web search](web-search.md) · [MCPO](mcpo.md)
 
 ## Networking and offline operation
 

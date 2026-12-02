@@ -90,9 +90,6 @@ def systemd_unit(project: Path, launcher: Sequence[str], uid: int, *, cpu: bool 
     command = " ".join(json.dumps(arg.replace("%", "%%"), ensure_ascii=False) for arg in args)
     serve = "run offline --cpu" if cpu else "run offline"
     return f"""\
-[Install]
-WantedBy=multi-user.target
-
 [Unit]
 Description=Local AI Ferry offline deployment
 Requires=docker.service
@@ -112,6 +109,9 @@ RestartSec=5
 # The terminal server may take 45 seconds to stop its chat containers.
 TimeoutStopSec=90
 Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
 """
 
 

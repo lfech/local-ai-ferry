@@ -138,7 +138,7 @@ class SetupTests(StockDefaultsTestCase):
                 (("setup", "docs"), None, "setup docs does not apply to a source checkout. It carries its own guides"),
                 (("setup", "venv"), Path(directory) / "runtime",
                  "setup venv does not apply to a standalone or wheel deployment. Its parts are docker, toolkit, "
-                 "test-packages, config, terminal-server-key, apt-repository."),
+                 "test-packages, config, terminal-server-key, apt-repository, signature-key."),
             ):
                 with (self.subTest(arguments=arguments), patch.object(setup, "bundled_release", return_value=bundled),
                       redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit)):
@@ -208,22 +208,28 @@ class SetupTests(StockDefaultsTestCase):
             self.assertFalse((project / cli.config.TERMINAL_SECRET).exists())
             self.assertFalse((project / "docker-project").exists())
 
-    def test_source_setup_as_root_needs_allow_root_for_another_owners_checkout(self):
+    def test_root_needs_allow_root_in_another_users_project(self):
         with tempfile.TemporaryDirectory() as directory:
-            project = self.quick_setup_project(directory)
-            owner = project.stat().st_uid
-            with (
-                patch.object(setup.sys, "platform", "linux"),
-                patch.object(setup.shutil, "which", return_value="/usr/bin/apt-get"),
-                patch.object(setup.os, "geteuid", return_value=0 if owner else 1),
-            ):
-                if owner:
-                    with self.assertRaisesRegex(setup.SetupError, "--allow-root"):
-                        setup.check_checkout(project)
-                    setup.check_checkout(project, allow_root=True)
-                else:
-                    # The checkout belongs to root itself: nothing to protect.
-                    setup.check_checkout(project)
+            project = Path(directory)
+            owner = project.stat().st_uid or None
+            self.assertIsNone(cli.foreign_owner(project) if os.geteuid() else None)
+            with patch.object(cli.os, "geteuid", return_value=0):
+                self.assertEqual(cli.foreign_owner(project), owner)
+                # A new project belongs to the folder that will hold it.
+                self.assertEqual(cli.foreign_owner(project / "new/project"), owner)
+            if owner is None:
+                return
+            for arguments, refused in ((("backup",), True), (("backup", "--allow-root"), False),
+                                       (("backup", "--dry-run"), False), (("status",), False)):
+                with (self.subTest(arguments=arguments), patch.object(cli, "foreign_owner", return_value=owner),
+                      patch("loaf.cli.execute_plan"), patch("loaf.cli.readiness.check", return_value=True),
+                      patch.object(cli.transfer, "backup", return_value=None),
+                      redirect_stdout(StringIO()), redirect_stderr(StringIO()) as errors):
+                    try:
+                        cli.main(["--project-dir", directory, *arguments])
+                    except (SystemExit, OSError, ValueError):
+                        pass
+                self.assertEqual(f"belongs to UID {owner}" in errors.getvalue(), refused)
 
     def test_a_virtualenv_owned_by_another_user_names_the_fix(self):
         with tempfile.TemporaryDirectory() as directory:

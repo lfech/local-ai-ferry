@@ -27,7 +27,16 @@ jobs:
       - name: Install the Debian package checker
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lintian
       - name: Build and check release assets
-        run: bash scripts/build-release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/loaf-release" --full-licenses
+        env:
+          # Optional: a lasting Ed25519 private key in PEM, which lets users pin the release's public key.
+          LOAF_SIGNING_KEY: ${{ secrets.LOAF_SIGNING_KEY }}
+        run: |
+          if [ -n "$LOAF_SIGNING_KEY" ]; then
+            (umask 077; printf '%s\n' "$LOAF_SIGNING_KEY" > "$RUNNER_TEMP/loaf-signing-key.pem")
+            export LOAF_SIGNING_KEY_FILE="$RUNNER_TEMP/loaf-signing-key.pem"
+          fi
+          bash scripts/build-release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/loaf-release" --full-licenses
+          rm -f -- "$RUNNER_TEMP/loaf-signing-key.pem"
       - name: Rehearse an offline handoff with the release executable and Debian package
         run: |
           python3 python-package/tests/release_handoff.py "$RUNNER_TEMP/loaf-release/loaf" \
@@ -46,9 +55,14 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/loaf-release"
           cp -- "$LOAF_PROVENANCE" loaf-provenance.jsonl
+          assets=("$PWD/loaf" "$PWD/LICENSE.txt" "$PWD/"*.whl "$PWD/"*.deb "$PWD/"*.tar.gz "$PWD/SHA256SUMS"
+                  "$PWD/loaf-provenance.jsonl")
+          if [ -f loaf-signing-key.pem ]; then
+            assets+=("$PWD/loaf-signing-key.pem")
+          fi
           if draft=$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft); then
             if [ "$draft" = true ]; then
-              gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber ./loaf LICENSE.txt ./*.whl ./*.deb ./*.tar.gz SHA256SUMS loaf-provenance.jsonl
+              gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"
             else
               echo "Release $GITHUB_REF_NAME is already published."
             fi
@@ -56,7 +70,5 @@ jobs:
             cd "$GITHUB_WORKSPACE"
             notes=$(git for-each-ref --format='%(contents)' "refs/tags/$GITHUB_REF_NAME")
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --notes "$notes" \
-              "$RUNNER_TEMP/loaf-release/loaf" "$RUNNER_TEMP/loaf-release/LICENSE.txt" "$RUNNER_TEMP/loaf-release/"*.whl \
-              "$RUNNER_TEMP/loaf-release/"*.deb \
-              "$RUNNER_TEMP/loaf-release/"*.tar.gz "$RUNNER_TEMP/loaf-release/SHA256SUMS" "$RUNNER_TEMP/loaf-release/loaf-provenance.jsonl"
+              "${assets[@]}"
           fi

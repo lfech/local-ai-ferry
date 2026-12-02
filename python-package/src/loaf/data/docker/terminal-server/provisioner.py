@@ -14,6 +14,7 @@ import secrets
 import signal
 import sqlite3
 from time import monotonic
+import unicodedata
 from urllib.parse import quote
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, DummyCookieJar, TraceConfig, UnixConnector, WSMsgType, web
@@ -35,7 +36,8 @@ HELPER = "loaf.terminal.helper"
 NETWORK_MODES = ("isolated", "host", "local")
 HOST_ALIAS = "host.docker.internal"
 APT_REPOSITORY = "/run/loaf-apt/repository"
-# Commands run as root so that apt, dpkg and sudo work. These are the capabilities they need.
+# Commands run as root, or as the account's user with sudo for APT. These are the capabilities apt, dpkg and sudo
+# need; the runner also needs SETUID and SETGID to drop to the account's user.
 ROOT_CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID", "SETFCAP", "AUDIT_WRITE")
 GATEWAY = "com.docker.network.bridge.gateway_mode_ipv4"
 INHIBIT_IPV4 = "com.docker.network.bridge.inhibit_ipv4"
@@ -75,6 +77,19 @@ WORKSPACE_KEY = re.compile(r"[0-9a-f]{64}")
 # Open WebUI's terminal proxy gives a request 300 seconds; the default wait leaves time for the rest.
 COMMAND_WAIT_MAX = 240
 PROCESS_STATUS = re.compile(r"/execute/[^/]+/status")
+# Responses of these types are passive in a browser. Every other type gets a sandbox policy, so that a workspace file
+# such as XML with XHTML scripts cannot run in Open WebUI's origin.
+PASSIVE_TYPES = {
+    "application/json", "application/octet-stream", "application/pdf", "text/csv", "text/markdown", "text/plain",
+    "image/avif", "image/bmp", "image/gif", "image/jpeg", "image/png", "image/webp",
+}
+PASSIVE_PREFIXES = ("audio/", "video/")
+SANDBOX_POLICY = "sandbox; default-src 'none'"
+# The account's user in chat containers without root; the image's own account has this name and UID.
+DEFAULT_ACCOUNT_USER = "user"
+ACCOUNT_USER = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+# Hourly: the user folders of deleted Open WebUI accounts need a helper container to list.
+ACCOUNT_SWEEP_SECONDS = 3600
 
 
 class DockerError(RuntimeError):
@@ -126,6 +141,39 @@ class Chats:
                     owners[chat] = row[0]
             return owners
 
+    async def accounts(self):
+        """The workspace keys of every Open WebUI account, or None while WebUI has none."""
+        return await asyncio.to_thread(self.read_accounts)
+
+    def read_accounts(self):
+        with closing(sqlite3.connect(self.uri, uri=True, timeout=1)) as database:
+            identities = [row[0] for row in database.execute("SELECT id FROM user")]
+        return {account_key(identity) for identity in identities} if identities else None
+
+    async def account_name(self, user):
+        try:
+            return await asyncio.to_thread(self.read_account_name, user)
+        except sqlite3.Error:
+            return DEFAULT_ACCOUNT_USER
+
+    def read_account_name(self, user):
+        with closing(sqlite3.connect(self.uri, uri=True, timeout=1)) as database:
+            row = database.execute("SELECT username, name, email FROM user WHERE id = ?", (user,)).fetchone()
+        return linux_user_name(*(row or ()))
+
+
+def linux_user_name(*candidates):
+    """A Linux account name from the Open WebUI username, display name or email, else the image's user."""
+    for candidate in candidates:
+        if not isinstance(candidate, str) or not candidate.strip():
+            continue
+        text = unicodedata.normalize("NFKD", candidate.split("@", 1)[0]).encode("ascii", "ignore").decode().lower()
+        name = re.sub(r"[^a-z0-9_-]+", "-", text).strip("-_")
+        name = re.sub(r"^[^a-z_]+", "", name)[:32].rstrip("-")
+        if ACCOUNT_USER.fullmatch(name):
+            return name
+    return DEFAULT_ACCOUNT_USER
+
 
 def workspace_key(owner_key, session):
     return hashlib.sha256(f"{owner_key}/{session}".encode()).hexdigest() if session else owner_key
@@ -145,6 +193,21 @@ def valid_session(value):
 
 def saved_chat(session):
     return bool(session) and not session.startswith(NON_SAVED_PREFIXES)
+
+
+def container_owner(key, container):
+    """The account's workspace key: a chat container's owner label, or the key of an account's draft."""
+    return (container["Config"]["Labels"] or {}).get(CHAT_OWNER) or key
+
+
+def demultiplex(payload):
+    """The text of Docker's multiplexed log stream of a container without a TTY."""
+    output = bytearray()
+    while len(payload) >= 8:
+        size = int.from_bytes(payload[4:8], "big")
+        output += payload[8:8 + size]
+        payload = payload[8 + size:]
+    return output.decode(errors="replace")
 
 
 def legacy_runner(container):
@@ -167,6 +230,10 @@ class Policy:
     command_wait: int = 0
     apt_keep_default_sources: bool = False
     tool_palette: str = "standard"
+    # Running containers of one account; the total is maximum.
+    per_account: int = 3
+    # Whether commands run as root; otherwise as the account's user with sudo for APT.
+    root: bool = False
 
     @classmethod
     def load(cls, project, env, *, bridge_options):
@@ -191,9 +258,16 @@ class Policy:
         tool_palette = env.get("LOAF_TERMINAL_TOOL_PALETTE", "standard")
         if tool_palette not in ("standard", "reduced"):
             raise ValueError("LOAF_TERMINAL_TOOL_PALETTE must be standard or reduced.")
+        per_account = int(env.get("LOAF_TERMINAL_MAX_WORKSPACES_PER_ACCOUNT") or 3)
+        if per_account < 1:
+            raise ValueError("Terminal server limits must be positive.")
+        root = env.get("LOAF_TERMINAL_ROOT", "false").lower()
+        if root not in ("true", "false"):
+            raise ValueError("LOAF_TERMINAL_ROOT must be true or false.")
         return cls(project, *numbers, env["LOAF_TERMINAL_VOLUME_DRIVER"], options, network=network,
                    bridge_options=bridge_options, command_wait=command_wait,
-                   apt_keep_default_sources=keep_default_sources == "true", tool_palette=tool_palette)
+                   apt_keep_default_sources=keep_default_sources == "true", tool_palette=tool_palette,
+                   per_account=per_account, root=root == "true")
 
     @property
     def outbound(self):
@@ -261,6 +335,8 @@ class Workspace:
     # The Open WebUI account and chat of the last lease; unknown for a container recovered after a restart.
     user: str | None = None
     session: str = ""
+    # The workspace key of the account that owns the container.
+    owner_key: str = ""
 
     def url(self, path, query=None):
         return URL.build(scheme="http", host=self.address, port=PORT, path=path, query=query)
@@ -292,6 +368,7 @@ class Workspaces:
                                or (policy.network != "isolated" and configured_apt_source))
         self.command_wait = policy.command_wait
         self.tool_palette = policy.tool_palette
+        self.root = policy.root
         # Running containers by workspace key. Each occupies one of the policy's slots.
         self.active = {}
         # Temporary chats by key with their last use. Their containers end when idle and at shutdown.
@@ -308,12 +385,19 @@ class Workspaces:
         if self.apt_mounts:
             apt_revision = hashlib.sha256(json.dumps(self.apt_mounts).encode()).hexdigest()
         mounted = [apt_revision, self.repository, self.policy.network]
+        if not self.policy.root:
+            # Containers of the other mode run with other privileges, so a mode change replaces them.
+            mounted.append("account-user")
         if self.host_gateway:
             mounted.append(self.host_gateway)
         return hashlib.sha256(json.dumps(mounted).encode()).hexdigest()
 
-    def has_slot(self, key):
-        return key in self.active or len(self.active) < self.policy.maximum
+    def account_slots(self, owner_key):
+        return sum(workspace.owner_key == owner_key for workspace in self.active.values())
+
+    def has_slot(self, key, owner_key):
+        return key in self.active or (len(self.active) < self.policy.maximum
+                                      and self.account_slots(owner_key) < self.policy.per_account)
 
     async def owned_containers(self):
         filters = json.dumps({"label": [f"{PROJECT}={self.policy.project}"]})
@@ -343,7 +427,7 @@ class Workspaces:
             elif temporary or container["Config"]["Labels"].get(REVISION) != self.revision:
                 # Temporary chats end with the provisioner. Changed mounts or network access need a new container.
                 await self.remove(container_id, key)
-            elif container["State"]["Running"] and self.has_slot(key):
+            elif container["State"]["Running"] and self.has_slot(key, container_owner(key, container)):
                 self.active[key] = await self.recover(key, container)
             else:
                 await self.park(key, container_id)
@@ -448,13 +532,13 @@ class Workspaces:
         credential = next(value.split("=", 1)[1] for value in container["Config"]["Env"]
                           if value.startswith("OPEN_TERMINAL_API_KEY="))
         return Workspace(container["Id"], network, str(ipaddress.IPv4Address(endpoints[network]["IPAddress"])),
-                         credential, used=monotonic())
+                         credential, used=monotonic(), owner_key=container_owner(key, container))
 
     async def recover(self, key, container):
         await self.connect(self.policy.asset_name(key), self.policy.labels(key))
         return self.workspace(key, container)
 
-    async def open(self, key, owner_key, session):
+    async def open(self, key, owner_key, session, user=None):
         """Start the workspace's container, or create it on first use."""
         existing = await self.docker.call("GET", f"/containers/{self.policy.asset_name(key)}/json", missing=True)
         if existing is not None:
@@ -469,7 +553,7 @@ class Workspaces:
             await self.remove(existing["Id"], key)
         if session and not saved_chat(session):
             self.temporary[key] = monotonic()
-        return await self.create(key, owner_key, session)
+        return await self.create(key, owner_key, session, user)
 
     async def resume(self, key, container):
         network = await self.ensure_network(key)
@@ -478,15 +562,16 @@ class Workspaces:
         await self.docker.call("POST", f"/containers/{container['Id']}/start")
         return self.workspace(key, await self.docker.call("GET", f"/containers/{container['Id']}/json"))
 
-    async def create(self, key, owner_key, session):
+    async def create(self, key, owner_key, session, user=None):
         await self.ensure_user_folder(owner_key)
+        account = None if self.policy.root else await self.chats.account_name(user) if user else DEFAULT_ACCOUNT_USER
         container = None
         try:
             network = await self.ensure_network(key)
             labels = self.policy.container_labels(key, owner_key, session, self.revision)
             created = await self.docker.call(
                 "POST", "/containers/create", params={"name": network},
-                body=self.container_spec(network, labels, secrets.token_urlsafe(32), owner_key, session),
+                body=self.container_spec(network, labels, secrets.token_urlsafe(32), owner_key, session, account),
             )
             container = created["Id"]
             if self.policy.access_network:
@@ -498,7 +583,7 @@ class Workspaces:
             await self.remove(container, key)
             raise
 
-    def container_spec(self, network, labels, credential, owner_key, session):
+    def container_spec(self, network, labels, credential, owner_key, session, account=None):
         # Only the account's own folder of the shared user volume is visible.
         mounts = [{"Type": "volume", "Source": self.policy.users_volume, "Target": WORKSPACE_HOME,
                    "VolumeOptions": {"Subpath": owner_key}}]
@@ -507,7 +592,10 @@ class Workspaces:
             mounts.append({"Type": "bind", "Source": self.repository, "Target": APT_REPOSITORY, "ReadOnly": True})
         host = {
             "Init": True, "NetworkMode": network,
-            "SecurityOpt": ["no-new-privileges:true"], "CapDrop": ["ALL"], "CapAdd": list(ROOT_CAPABILITIES),
+            # sudo is setuid, so the account's user can reach APT only without no-new-privileges. The capability
+            # set bounds root in either mode.
+            "SecurityOpt": ["no-new-privileges:true"] if account is None else [],
+            "CapDrop": ["ALL"], "CapAdd": list(ROOT_CAPABILITIES),
             "PidsLimit": 512,
             "NanoCpus": self.policy.cpus * 1_000_000_000,
             "Memory": self.policy.memory_mib * 1024 * 1024,
@@ -532,6 +620,7 @@ class Workspaces:
                 f"OPEN_TERMINAL_FILE_BROWSER_ROOT={WORKSPACE_ROOT}", "OPEN_TERMINAL_API_KEY=" + credential,
                 f"OPEN_TERMINAL_COMMAND_SECONDS={self.policy.command_seconds}",
                 "OPEN_TERMINAL_MAX_LOG_SIZE=4194304", "DEBIAN_FRONTEND=noninteractive",
+                *([] if account is None else [f"LOAF_TERMINAL_USER={account}"]),
             ],
             "HostConfig": host,
         }
@@ -594,11 +683,17 @@ class Workspaces:
             await self.check_chat(user, session)
             workspace = self.active.get(key)
             if workspace is None:
-                if not self.has_slot(key):
-                    await self.reclaim_idle(one=True)
-                if not self.has_slot(key):
+                if not self.has_slot(key, owner_key):
+                    # An account at its own limit gives up one of its idle containers first.
+                    full = self.account_slots(owner_key) >= self.policy.per_account
+                    await self.reclaim_idle(one=True, owner_key=owner_key if full else None)
+                if not self.has_slot(key, owner_key):
+                    if self.account_slots(owner_key) >= self.policy.per_account:
+                        raise web.HTTPServiceUnavailable(
+                            text=f"This account already uses {self.policy.per_account} terminal workspaces. "
+                                 "Finish or close a chat that uses the terminal, then try again.")
                     raise web.HTTPServiceUnavailable(text="All terminal workspace slots are in use. Try again later.")
-                workspace = self.active[key] = await self.open(key, owner_key, session)
+                workspace = self.active[key] = await self.open(key, owner_key, session, user)
                 if session:
                     # A chat starts in its own folder unless the account selected another one.
                     self.directories.setdefault(key, CHAT_HOME)
@@ -665,9 +760,11 @@ class Workspaces:
         except (ClientError, TimeoutError, ValueError):
             LOG.warning("Could not close the disconnected terminals of an idle workspace")
 
-    async def reclaim_idle(self, *, one=False):
+    async def reclaim_idle(self, *, one=False, owner_key=None):
         # The caller holds the lock so a container cannot be leased while it stops.
         for key, workspace in list(self.active.items()):
+            if owner_key is not None and workspace.owner_key != owner_key:
+                continue
             if not await self.idle(workspace):
                 continue
             del self.active[key]
@@ -698,9 +795,66 @@ class Workspaces:
                 except (RuntimeError, ClientError, TimeoutError):
                     LOG.warning("Could not remove a deleted chat's terminal container")
 
+    async def reap_deleted_accounts(self):
+        """Remove the draft containers and user folders of accounts that Open WebUI no longer has.
+
+        Chat containers go with their chats. Nothing is removed while WebUI's account list is empty or unreadable.
+        """
+        accounts = await self.chats.accounts()
+        if not accounts:
+            return
+        async with self.lock:
+            for key, session, container in await self.owned_containers():
+                if not session and key not in accounts:
+                    self.active.pop(key, None)
+                    await self.discard(key, container)
+        for folder in await self.user_folder_keys():
+            if folder not in accounts:
+                await self.run_helper("rm", "-rf", "--one-file-system", "--", f"/users/{folder}")
+                self.user_folders.discard(folder)
+                LOG.info("Removed the terminal folder of a deleted Open WebUI account")
+
+    async def user_folder_keys(self):
+        output = await self.run_helper("find", "/users", "-mindepth", "1", "-maxdepth", "1", "-printf", "%f\\n",
+                                       logs=True)
+        return {name for name in output.splitlines() if WORKSPACE_KEY.fullmatch(name)}
+
+    async def run_helper(self, *command, logs=False):
+        """Run a short-lived, network-less container with the user volume, and return its output."""
+        created = await self.docker.call("POST", "/containers/create", body={
+            "Image": self.image_id, "User": "0:0", "Labels": {HELPER: self.policy.project},
+            "Entrypoint": list(command), "Cmd": [], "Healthcheck": {"Test": ["NONE"]},
+            "HostConfig": {
+                "NetworkMode": "none", "CapDrop": ["ALL"], "CapAdd": ["DAC_OVERRIDE", "FOWNER"],
+                "SecurityOpt": ["no-new-privileges:true"], "PidsLimit": 16,
+                "Mounts": [{"Type": "volume", "Source": self.policy.users_volume, "Target": "/users"}],
+                "LogConfig": {"Type": "local", "Config": {"max-size": "1m", "max-file": "1"}},
+            },
+        })
+        path = f"/containers/{created['Id']}"
+        try:
+            await self.docker.call("POST", f"{path}/start")
+            result = await self.docker.call("POST", f"{path}/wait", timeout=120)
+            if result["StatusCode"]:
+                raise RuntimeError(f"The terminal helper {command[0]} failed")
+            if not logs:
+                return ""
+            async with self.docker.session.get(f"http://docker{path}/logs",
+                                               params={"stdout": "true", "stderr": "false"}) as response:
+                return demultiplex(await response.read())
+        finally:
+            await self.docker.call("DELETE", path, params={"force": "true"}, missing=True)
+
     async def sweep(self):
+        accounts_checked = -ACCOUNT_SWEEP_SECONDS
         while True:
             await asyncio.sleep(min(5, self.policy.idle_seconds))
+            if monotonic() - accounts_checked >= ACCOUNT_SWEEP_SECONDS:
+                accounts_checked = monotonic()
+                try:
+                    await self.reap_deleted_accounts()
+                except (DockerError, RuntimeError, ClientError, TimeoutError, sqlite3.Error):
+                    LOG.warning("Could not check for deleted Open WebUI accounts")
             try:
                 await self.reap_idle()
             except (RuntimeError, ClientError, TimeoutError):
@@ -753,12 +907,13 @@ def permitted_path(path):
     return parts[0] != "api" or path == "/api/terminals" or path.startswith("/api/terminals/")
 
 
-def system_prompt(package_source, *, palette="standard"):
+def system_prompt(package_source, *, palette="standard", root=True):
     """Instructions for the model, which Open WebUI adds to the system prompt of every chat with the terminal.
 
     Short and explicit, so that small models act with the tools instead of describing what to do.
     """
-    install = ("Install packages with apt update, then apt install PACKAGE." if package_source
+    apt = "apt" if root else "sudo apt"
+    install = (f"Install packages with {apt} update, then {apt} install PACKAGE." if package_source
                else "No package source is reachable; use the installed programs.")
     if palette == "reduced":
         actions = ("When the user asks you to run, check, install, build, create, read or change something on the "
@@ -768,25 +923,27 @@ def system_prompt(package_source, *, palette="standard"):
         actions = ("Do the requested work with the terminal tools. Use list_files for folders, glob_search for names, "
                    "and grep_search for text. Use read_file to inspect a file, write_file for new files or full rewrites, "
                    "and replace_file_content for targeted edits. Use run_command for builds, tests, and other shell work.")
-    return ("You have a Linux terminal: this chat's own Debian container, where you are root. "
+    identity = "where you are root" if root else "where you are a user who can run apt, apt-get, apt-cache and dpkg with sudo"
+    return (f"You have a Linux terminal: this chat's own Debian container, {identity}. "
             f"{actions} Use get_process_status for a running command and display_file to show an artifact. "
             "Answer from the tool results. "
             f"{install} /home/chat is deleted with the chat; keep lasting files in /home/user. "
             "Answer general questions directly.")
 
 
-def command_description(wait):
+def command_description(wait, root=True):
     """The description of run_command. Open Terminal's own describes the image build host and a background start."""
     if wait:
         result = (f"Without wait, a command still running after {wait} seconds returns status running and its id: "
                   "call get_process_status with the id to wait for the rest.")
     else:
         result = "It returns at once with the command's id: call get_process_status with the id and a wait in seconds."
-    return ("Run a shell command in this chat's Debian container, as root, and return its output and exit code. "
+    user = "as root" if root else "as the account's user, with sudo for APT"
+    return (f"Run a shell command in this chat's Debian container, {user}, and return its output and exit code. "
             f"{result} Run commands yourself; never ask the user to run them.")
 
 
-def tool_schema(paths, wait, *, palette):
+def tool_schema(paths, wait, *, palette, root=True):
     """Publish the model tools while leaving the authenticated workspace APIs available to Open WebUI."""
     if palette == "reduced":
         tools = {path: {method: paths[path][method]} for path, method in REDUCED_MODEL_TOOLS.items()
@@ -795,7 +952,7 @@ def tool_schema(paths, wait, *, palette):
         tools = {path: methods for path, methods in paths.items() if permitted_path(path)}
     run = tools.get("/execute", {}).get("post")
     if isinstance(run, dict):
-        run["description"] = command_description(wait)
+        run["description"] = command_description(wait, root)
     for operation in (run, tools.get("/execute/{process_id}/status", {}).get("get")):
         for parameter in operation.get("parameters", ()) if isinstance(operation, dict) else ():
             if isinstance(parameter, dict) and parameter.get("name") == "wait" and wait:
@@ -859,14 +1016,24 @@ async def proxy_http(request, workspace, user, client, path, command_wait=0):
             listing = await working_directory_listing(response, history)
             if listing is not None:
                 return listing
-        headers = {name: response.headers[name] for name in RESPONSE_HEADERS if name in response.headers}
-        if response.content_type in ("text/html", "image/svg+xml", "application/xhtml+xml"):
-            headers["Content-Security-Policy"] = "sandbox; default-src 'none'"
+        headers = browser_headers(response)
         outgoing = web.StreamResponse(status=response.status, headers=headers)
         await outgoing.prepare(request)
         async for chunk in response.content.iter_chunked(64 * 1024):
             await outgoing.write(chunk)
         return outgoing
+
+
+def browser_headers(response):
+    """The forwarded response headers: a sandbox for every active type, and no content sniffing."""
+    headers = {name: response.headers[name] for name in RESPONSE_HEADERS if name in response.headers}
+    content_type = response.content_type
+    if "Content-Type" not in headers:
+        headers["Content-Type"] = "application/octet-stream"
+    if content_type not in PASSIVE_TYPES and not content_type.startswith(PASSIVE_PREFIXES):
+        headers["Content-Security-Policy"] = SANDBOX_POLICY
+    headers["X-Content-Type-Options"] = "nosniff"
+    return headers
 
 
 async def proxy_directory(request, workspace, user, session, workspaces):
@@ -883,8 +1050,7 @@ async def proxy_directory(request, workspace, user, session, workspaces):
                 result = json.loads(payload)
         if isinstance(result, dict) and isinstance(result.get("cwd"), str):
             workspaces.record_directory(user, session, workspace, result["cwd"])
-        forwarded = {name: response.headers[name] for name in RESPONSE_HEADERS
-                     if name in response.headers and name != "Content-Length"}
+        forwarded = {name: value for name, value in browser_headers(response).items() if name != "Content-Length"}
         return web.Response(body=payload, status=response.status, headers=forwarded)
 
 
@@ -927,8 +1093,9 @@ def application(workspaces, secret, metadata, control_network=None):
     # The terminal server answers /system itself, so Open WebUI gets the prompt without waiting for a container.
     config["features"].update(agents=False, system=True)
     schema = metadata["schema"]
-    schema["paths"] = tool_schema(schema["paths"], workspaces.command_wait, palette=workspaces.tool_palette)
-    prompt = {"prompt": system_prompt(workspaces.package_source, palette=workspaces.tool_palette)}
+    root = workspaces.root
+    schema["paths"] = tool_schema(schema["paths"], workspaces.command_wait, palette=workspaces.tool_palette, root=root)
+    prompt = {"prompt": system_prompt(workspaces.package_source, palette=workspaces.tool_palette, root=root)}
 
     async def dispatch(request):
         if control_network is not None and (

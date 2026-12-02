@@ -61,7 +61,34 @@ signing key. Set `LOAF_SIGNING_KEY_FILE` to an absolute path to use an existing
 Ed25519 private key. The built files contain the manifest, signature and public
 key. The launchers verify these files offline with OpenSSL 3 on each run.
 Verification uses the release's program files and leaves deployment settings
-editable. [Code signature failures](configuration.md#code-signature-failures) ·
+editable.
+
+| Item | Format |
+| --- | --- |
+| Signing key | Ed25519 private key in PKCS #8 PEM, as `openssl genpkey -algorithm ED25519` writes it |
+| Public key | Ed25519 SubjectPublicKeyInfo in PEM (`-----BEGIN PUBLIC KEY-----`), in `.loaf-signature/public-key.pem` and as the release asset `loaf-signing-key.pem` |
+| Signature | Raw Ed25519 signature of `manifest.json`, which lists the SHA-256 of every program file and the target of every link |
+| Key fingerprint | SHA-256 of the public key file, as `sha256sum loaf-signing-key.pem` prints it |
+
+A temporary key proves only that the files are unchanged since the build,
+the integrity check. To let users authenticate releases, keep one key for
+every release:
+
+1. Create it once and keep it offline:
+   `(umask 077; openssl genpkey -algorithm ED25519 -out loaf-signing-key.private.pem)`.
+2. Store the PEM text as the GitHub Actions secret `LOAF_SIGNING_KEY`. The
+   release workflow then signs with it and publishes the public key as
+   `loaf-signing-key.pem`, also listed in `SHA256SUMS`. A local build with
+   `LOAF_SIGNING_KEY_FILE` writes it beside the other assets.
+3. Publish the key's fingerprint on a second channel, such as a web page of
+   your own or the release notes, and optionally the public key file on your
+   own web server.
+
+Users then run `loaf setup signature-key` once, compare the printed
+fingerprint, and from then on run only installations signed with that key.
+Whoever builds and redistributes loaf with a key of their own sets
+`[package] code_signature_key_url` to its location.
+[Code signature checks](configuration.md#code-signature-checks) ·
 [OpenSSL signature verification](https://docs.openssl.org/3.3/man1/openssl-pkeyutl/)
 
 The signed-tag smoke test generates a temporary GPG key without a passphrase
@@ -78,9 +105,10 @@ gh attestation verify ./loaf --repo OWNER/REPO
 ```
 
 GitHub releases include `loaf-provenance.jsonl` for offline verification.
-Prepare the trusted roots on a connected host first. The runtime check uses
-the public key inside the release, so the GitHub attestation supplies the
-independently verifiable origin of the complete download.
+Prepare the trusted roots on a connected host first. The integrity check uses
+the public key inside the release, so the GitHub attestation or a pinned
+release key supplies the independently verifiable origin of the complete
+download.
 [GitHub offline verification](https://docs.github.com/en/actions/how-tos/secure-your-work/use-artifact-attestations/verify-attestations-offline)
 
 ## Executable size

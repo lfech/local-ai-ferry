@@ -7,6 +7,143 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-02 23:43:09 +0100 — Verify the combined CPU and GPU model workflow run
+
+Scope: `RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 RUN_GPU_TESTS=1 loaf test --badges`. The terminal, catalog and MCPO
+options were off. The run used the WSL2 development host with NVIDIA GPU access, Docker Engine 26.1.5 and
+Compose 2.26.1; `loaf test --check-deps` reported every suite ready.
+
+- Model serving and transfer on CPU: 6/6 passed. On GPU: 6/6 passed in the same run, after the CPU group.
+  The [test run record](testing.md) shows Docker 43/43 (including the CPU workflow) and GPU inference 6/6.
+- Without Docker, collection gives 12 active model cases with both flags and 6 with one; only the GPU class
+  adds the NVIDIA precondition.
+- Failed: `test_debian` on Debian 12 and 13, counted in the CLI baseline (370/371). The package embeds the
+  committed `config/config.ini` by design. The installed suite failed on exactly the six settings that are
+  uncommitted in the working tree: `max_workspaces`, `max_workspaces_per_account`, `root` and the three
+  `code_signature` keys. Follow-up: rerun `test_debian` after committing `config/config.ini`.
+- Fast suite and documentation checks pass.
+
+## 2026-12-02 23:23:52 +0100 — Verify the restore cleanup fix and the refactoring
+
+Scope: the working tree after the changes in the development record entry of the same time, on the WSL2
+development host.
+
+- Fast suite: 444 tests, all passing, 56 opt-in skips; the CLI baseline is recorded with `loaf test --badges`.
+  Documentation checks pass.
+- Restore cleanup:
+  - The new test passes with the new script. Against the previous script it fails at `web.search.enable`,
+    which reproduces the reported bug.
+  - The final script ran with `python3 -c` in the local `loaf/open-webui:latest` image against a bind-mounted
+    test database. It removed only loaf's terminal and MCPO entries; `web.search.*`, the administrator's own
+    connection and the model's own tool stayed.
+- Equivalence of the refactoring:
+  - `cli.py`, `transfer.py` and `config.py` show no changed string constants besides docstrings and the moved
+    cleanup script. Each handler passed a free-name check.
+  - `SECTIONS`, the default settings, the shipped and packaged settings, and their Compose variables are
+    equal to the previous `config.py`. Only the key order inside each section differs, and only lookups use
+    `SECTIONS`.
+  - The new `--attach` test passes on the code before the refactoring and fails on the prototype slip that lost
+    `restore --dry-run --attach --import`'s log mode.
+- Not run: the Docker and network-bound MCPO suites. The terminal and MCPO cleanups in a real restore are
+  covered by the fake-Docker transfer tests and the image check above.
+
+## 2026-12-02 23:16:55 +0100 — Evaluate the high-risk complexity items with prototypes
+
+Scope: the four high-risk items of the complexity audit, each prototyped in a temporary copy of the working
+tree. The repository itself is unchanged. Each copy used the checkout's `.venv` with `PYTHONPATH` set to the
+copy's sources.
+
+- Baseline in a copy: 440 tests, 56 skipped, 3 `test_package` errors caused by the copy's package metadata.
+  Every prototype kept exactly that result.
+- Coverage: a `sys.monitoring` line tracer measured the fast suite's statement coverage: `cli.main` 87 %,
+  `setup_command` 95 %, `transfer.backup` 76 %, `transfer.restore` 78 %.
+- Checks beyond the suite:
+  - free-name analysis of each extracted handler;
+  - comparison of all string constants of `cli.py` before and after;
+  - equality of `SECTIONS`, the default Compose variables and the loaded shipped settings for the
+    declarative configuration prototype;
+  - the new WebUI cleanup script run with `python3 -c` in the local `loaf/open-webui:latest` image against
+    a bind-mounted test database.
+- Found: restoring `webui` from a backup that leaves out MCPO resets the stored web search settings,
+  reproduced against a temporary database. Recorded as [active issue 1](../issues/issues.md).
+- The verdicts per item are in the [complexity audit](../issues/issues.md#complexity-audit).
+- Not run: the Docker and network-bound MCPO suites for the transfer prototypes.
+
+## 2026-12-02 22:51:50 +0100 — Verify the fixes for audit issues 1–13
+
+Scope: the working tree after the fixes, on the WSL2 development host with Docker Engine 26.1.5 and
+Compose 2.26.1. The host's shared `loaf` deployment was not touched.
+
+Implementation checked by new or changed tests:
+
+- Settings: the [settings table](../configuration.md#settings-and-shipped-defaults) against
+  `config/config.ini`; the compose fallbacks for `max_workspaces`, `max_workspaces_per_account` and
+  `root`; run and restart notes; refusal of `auth = false` on a non-loopback address.
+- Signing (`test_signing`, with OpenSSL): integrity passes with any valid key, authentication only with the
+  pinned key; `code_signature_fail_allow`; `setup signature-key` pins only the key that signs the
+  installation, keeps a different pin without `--force` and rejects non-PEM downloads.
+- Transfer: links inside a volume and absolute links inside a `users` home pass; links of an account
+  folder, above or into another volume fail. `restore --archive -` and `backup --verify` read a piped
+  archive from standard input and from a FIFO; a wrong `--sha256` changes nothing; a second read of a pipe
+  is refused.
+- Root: another user's project needs `--allow-root`. Locks: `0660` in the `docker` group for a member.
+- Terminal provisioner: proxy CSP sandbox and `nosniff`, account user names and sudo, per-account slots
+  below the total, and the sweep of deleted accounts. The systemd unit's section order.
+
+Results:
+
+- Fast suite (`python -m unittest discover`): 441 tests, all passing, 56 opt-in skips. The CLI baseline ran
+  with `loaf test --badges` and is in the [test run record](testing.md). Documentation checks pass.
+- Docker terminal tests (`RUN_TERMINAL_SERVER_TESTS=1`) ran against a disposable image
+  `loaf-review/open-terminal:test`, the local `loaf/open-terminal` image with the changed
+  `provisioner.py` and `runner.py` copied in, so the shared image stayed as it was. All 7 passed. Observed:
+  commands run as UID 1000 named after the Open WebUI account (`alice-smith`), `sudo -n true` is refused,
+  `sudo apt` installs a package, and chat files survive a cold restart.
+- Audit of the diff: the restore and verification reports named a piped archive `-`; they now say
+  "standard input". The terminal guide now states that `sudo dpkg` still gives root inside the container,
+  so `root = false` is least privilege for everyday commands, not a boundary.
+- Before the suite, `.venv` held stale editable metadata (0.8.1); `loaf setup editable` refreshed it to
+  0.10.0, which fixed the `THIRD_PARTY_NOTICES` comparison.
+
+Not run, as follow-up checks:
+
+- Building and installing the Debian package, so the `postinst` permission changes are untested on a host.
+- The release workflow with a `LOAF_SIGNING_KEY` secret, a published `loaf-signing-key.pem` and
+  `loaf setup signature-key` against it.
+- A rebuilt `loaf/open-terminal` with `loaf build` and an end-to-end chat through Open WebUI in both root
+  modes; an XSS attempt through Open WebUI's file viewer.
+- AMD hardware, unchanged from earlier entries.
+
+## 2026-12-02 21:10:49 +0100 — Independent security and use-case audit
+
+Scope: an independent review at `f09bb9f` on the WSL2 development host with Docker Engine 26.1.5,
+Compose 2.26.1 and the installed `loaf` 0.10.0 Debian package. The review covered:
+
+- The launcher and its configuration layers, and the terminal provisioner and its Open WebUI and Open
+  Terminal counterparts, which were read from the local `loaf/open-webui` and `loaf/open-terminal`
+  images.
+- Backup member validation, setup's APT steps, the Debian maintainer scripts, signing and the
+  integrations.
+- Misuse runs, as dry runs only: unusual paths, namespaces and timeouts, and projects that share the
+  system deployment's namespace.
+
+Results:
+
+- 12 new [active issues](../issues/issues.md#problems-to-resolve-do-not-remove-header), numbered
+  2–13, with severities, evidence and proposed fixes.
+- Reproduced: issue 3 with dry runs from a scratch project; issue 7 by calling
+  `validate_volume_payload` on generated tars; issue 11 against Compose itself with an empty project.
+- Issues 2, 4, 5, 6, 8, 9, 10 and 12 come from code and configuration reading.
+- Fast suite with `python -m unittest discover`: 432 tests, 1 failure, 56 skipped. The failure is
+  `test_package`, which compares `THIRD_PARTY_NOTICES.txt` with the stale editable install in `.venv`
+  (issue 13). Documentation checks run after these record changes.
+
+Not run:
+
+- Live serving, backup or restore, to leave the host's shared `loaf` deployment untouched.
+- Anything that needs `sudo`.
+- An end-to-end XSS run through Open WebUI's file viewer for issue 5.
+
 ## 2026-12-02 16:19:59 +0100 — Verify the Debian template and committed package defaults
 
 - `loaf package --dry-run` and `loaf package debian` reported "config/ at Git commit 911019e; uncommitted

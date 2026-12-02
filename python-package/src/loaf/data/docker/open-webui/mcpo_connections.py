@@ -1,5 +1,8 @@
 """Apply loaf's settings, managed MCPO connections, terminal defaults and the current terminal key to Open WebUI.
 
+Restore runs this file as a script in the restored WebUI image: python3 -c SCRIPT [terminal] [mcpo] removes only
+loaf's connections for the services that the backup left out.
+
 Open WebUI stores most settings in its database and reads them on each request, so writing the rows takes effect
 in a running WebUI. It seeds a missing row from the environment; this sync also replaces stored rows with loaf's
 settings unless LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC is true. Connections and their keys are always kept current.
@@ -9,6 +12,7 @@ from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
+import sys
 import time
 
 ROOT = Path("/run/loaf-mcpo")
@@ -263,15 +267,7 @@ def apply_settings(environ, desired, db=None):
             "content": BANNER_CONTENT, "dismissible": True, "timestamp": int(time.time()),
         } if web_search and not confirmation else None)
         update_setting(db, BANNERS_KEY, [], lambda current: select_banner(current or [], banner))
-        # Any model with an explicit list overrides the global default in Open WebUI.
-        fields = {column[1] for column in db.execute("PRAGMA table_info(model)")}
-        if {"id", "meta"} <= fields:
-            for identity, data in db.execute("SELECT id, meta FROM model WHERE meta IS NOT NULL").fetchall():
-                current = json.loads(data)
-                if isinstance(current, dict) and isinstance(current.get("toolIds"), list):
-                    updated = select_tools(current, tool_ids)
-                    if updated != current:
-                        db.execute("UPDATE model SET meta = ? WHERE id = ?", (json.dumps(updated), identity))
+        select_model_tools(db, tool_ids)
     # New volumes get these values through Open WebUI's normal seeding.
     updated_environ = dict(environ)
     if seed_servers and servers != initial_servers:
@@ -281,16 +277,76 @@ def apply_settings(environ, desired, db=None):
     return updated_environ
 
 
+def select_model_tools(db, tool_ids):
+    """Any model with an explicit tool list overrides the global default in Open WebUI."""
+    fields = {column[1] for column in db.execute("PRAGMA table_info(model)")}
+    if {"id", "meta"} <= fields:
+        for identity, data in db.execute("SELECT id, meta FROM model WHERE meta IS NOT NULL").fetchall():
+            current = json.loads(data)
+            if isinstance(current, dict) and isinstance(current.get("toolIds"), list):
+                updated = select_tools(current, tool_ids)
+                if updated != current:
+                    db.execute("UPDATE model SET meta = ? WHERE id = ?", (json.dumps(updated), identity))
+
+
+def open_settings(database):
+    """Open WebUI's database in one transaction, or None before Open WebUI created its config table."""
+    if not database.is_file():
+        return None
+    db = sqlite3.connect(f"{database.as_uri()}?mode=rw", uri=True)
+    if not {"key", "value"} <= {column[1] for column in db.execute("PRAGMA table_info(config)")}:
+        db.close()
+        return None
+    db.execute("BEGIN IMMEDIATE")
+    return db
+
+
+def drop_restored(kinds, database=DATABASE):
+    """Remove what loaf saved for the services that a backup left out ("terminal", "mcpo"), and nothing else.
+
+    Restore runs this in the restored WebUI image. An emptied terminal list loses its row, so that a later start
+    with the terminal server enabled seeds loaf's connection again.
+    """
+    db = open_settings(database)
+    if db is None:
+        return
+    with closing(db), db:
+        if "mcpo" in kinds:
+            update_setting(db, CONFIG_KEY, [], lambda current: merge(current, []) if isinstance(current, list)
+                           else current)
+            select_model_tools(db, [])
+        stored = stored_connections(db) if "terminal" in kinds else None
+        if stored is not None:
+            kept = [item for item in stored
+                    if not (isinstance(item, dict) and item.get("id") == TERMINAL_CONNECTION_ID)]
+            if kept != stored:
+                if kept:
+                    db.execute("UPDATE config SET value = ? WHERE key = ?", (json.dumps(kept), TERMINAL_CONNECTIONS_KEY))
+                else:
+                    db.execute("DELETE FROM config WHERE key = ?", (TERMINAL_CONNECTIONS_KEY,))
+                print("Removed loaf's saved terminal connection from the restored Open WebUI data.")
+
+        def without_loaf(metadata):
+            if not isinstance(metadata, dict):
+                return metadata
+            if "mcpo" in kinds:
+                metadata = select_tools(metadata, [])
+            if "terminal" in kinds and metadata.get("terminalId") == TERMINAL_CONNECTION_ID:
+                metadata = select_terminal(metadata, False)
+                print("Removed loaf's default terminal machine from the restored Open WebUI data.")
+            return metadata
+
+        update_setting(db, MODEL_DEFAULTS_KEY, {}, without_loaf)
+
+
 def sync_database(desired, database=DATABASE, *, environ=None):
     """Apply existing settings in one transaction and return the startup environment."""
     environ = {} if environ is None else environ
-    if database.is_file():
-        with closing(sqlite3.connect(f"{database.as_uri()}?mode=rw", uri=True)) as db, db:
-            fields = {column[1] for column in db.execute("PRAGMA table_info(config)")}
-            if {"key", "value"} <= fields:
-                db.execute("BEGIN IMMEDIATE")
-                return apply_settings(environ, desired, db)
-    return apply_settings(environ, desired)
+    db = open_settings(database)
+    if db is None:
+        return apply_settings(environ, desired)
+    with closing(db), db:
+        return apply_settings(environ, desired, db)
 
 
 def connections(generation, root=ROOT):
@@ -310,4 +366,4 @@ def environment(environ, database=DATABASE):
 
 
 if __name__ == "__main__":
-    sync_database([])
+    drop_restored(set(sys.argv[1:]))

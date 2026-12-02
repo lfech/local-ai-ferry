@@ -36,6 +36,8 @@ from .setup import (
 ARCHIVE_FORMAT = "loaf-archive"
 ARCHIVE_VERSION = config.ARCHIVE_VERSION
 MANIFEST = "loaf.json"
+# --archive - reads the archive from standard input.
+STDIN = Path("-")
 MANIFEST_LIMIT = 1024 * 1024
 BUNDLE_NAME = "local-ai-ferry"
 INSTALLER_ARCHIVE_ROOT = PurePosixPath("install-cache")
@@ -95,43 +97,6 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 tar -xpf - -C /transfer
 trap - EXIT
-"""
-
-# Open WebUI keeps each setting as one row of its config table and seeds only missing rows at startup.
-# Dropping an emptied row lets a later start with the terminal server enabled seed loaf's connection again.
-DROP_TERMINAL_CONNECTION = """\
-import json, sqlite3, sys
-database = "/app/backend/data/webui.db"
-key = "terminal_server.connections"
-try:
-    db = sqlite3.connect(f"file:{database}?mode=rw", uri=True)
-except sqlite3.OperationalError:
-    sys.exit(0)
-with db:
-    try:
-        row = db.execute("SELECT value FROM config WHERE key = ?", (key,)).fetchone()
-    except sqlite3.OperationalError:
-        row = None
-    connections = json.loads(row[0]) if row else None
-    if isinstance(connections, list):
-        kept = [entry for entry in connections if not (isinstance(entry, dict) and entry.get("id") == "loaf-terminal")]
-        if kept != connections:
-            if kept:
-                db.execute("UPDATE config SET value = ? WHERE key = ?", (json.dumps(kept), key))
-            else:
-                db.execute("DELETE FROM config WHERE key = ?", (key,))
-            print("Removed loaf's saved terminal connection from the restored Open WebUI data.")
-    defaults_key = "models.default_metadata"
-    try:
-        row = db.execute("SELECT value FROM config WHERE key = ?", (defaults_key,)).fetchone()
-    except sqlite3.OperationalError:
-        row = None
-    metadata = json.loads(row[0]) if row else None
-    if isinstance(metadata, dict) and metadata.get("terminalId") == "loaf-terminal":
-        metadata.pop("terminalId")
-        db.execute("UPDATE config SET value = ? WHERE key = ?", (json.dumps(metadata), defaults_key))
-        print("Removed loaf's default terminal machine from the restored Open WebUI data.")
-db.close()
 """
 
 SHOW_SAVED_MODELFILES = """\
@@ -362,6 +327,15 @@ class Archive:
     manifest: dict
     executable: Path | None = None
     launcher_matches: bool | None = None
+    stream: ArchiveStream | None = None
+
+    @property
+    def name(self) -> str:
+        return "standard input" if self.path == STDIN else self.path.name
+
+    @property
+    def location(self) -> str:
+        return "standard input" if self.path == STDIN else str(self.path)
 
     @property
     def namespace_name(self) -> str:
@@ -448,26 +422,66 @@ def validate_manifest(data, minimum: int, name: str) -> dict:
     return data
 
 
-def read_manifest(path: Path, minimum: int) -> dict:
-    """Read only the first member, which lists the archive's types before any payload."""
-    if path.is_symlink() or not path.is_file():
-        raise TransferError(f"Backup archive not found: {path}. Use --backup-dir or --archive to locate it.")
-    try:
-        with gzip.open(path, "rb") as compressed, tarfile.open(fileobj=compressed, mode="r|") as archive:
-            member = archive.next()
-            if member is None or member.name != MANIFEST or not member.isfile() or member.size > MANIFEST_LIMIT:
-                raise TransferError(
-                    f"{path.name} does not begin with {MANIFEST}. Archives from loaf releases before format "
-                    f"{ARCHIVE_VERSION} need the loaf release that created them; their backup folder contains it.")
-            with archive.extractfile(member) as payload:
-                data = payload.read()
-    except (EOFError, zlib.error, gzip.BadGzipFile, tarfile.TarError) as exc:
-        raise TransferError(f"{path.name} is truncated or damaged: {exc}") from exc
+def manifest_member(members: tarfile.TarFile, label: str) -> bytes:
+    """Read the first member, which lists the archive's types before any payload."""
+    member = members.next()
+    if member is None or member.name != MANIFEST or not member.isfile() or member.size > MANIFEST_LIMIT:
+        raise TransferError(
+            f"{label} does not begin with {MANIFEST}. Archives from loaf releases before format "
+            f"{ARCHIVE_VERSION} need the loaf release that created them; their backup folder contains it.")
+    with members.extractfile(member) as payload:
+        return payload.read()
+
+
+def parse_manifest(data: bytes, minimum: int, label: str) -> dict:
     try:
         manifest = json.loads(data)
     except ValueError as exc:
-        raise TransferError(f"Invalid {MANIFEST} in {path.name}.") from exc
-    return validate_manifest(manifest, minimum, path.name)
+        raise TransferError(f"Invalid {MANIFEST} in {label}.") from exc
+    return validate_manifest(manifest, minimum, label)
+
+
+def read_manifest(path: Path, minimum: int) -> dict:
+    if path.is_symlink() or not path.is_file():
+        raise TransferError(f"Backup archive not found: {path}. Use --backup-dir or --archive to locate it.")
+    try:
+        with gzip.open(path, "rb") as compressed, tarfile.open(fileobj=compressed, mode="r|") as members:
+            data = manifest_member(members, path.name)
+    except (EOFError, zlib.error, gzip.BadGzipFile, tarfile.TarError) as exc:
+        raise TransferError(f"{path.name} is truncated or damaged: {exc}") from exc
+    return parse_manifest(data, minimum, path.name)
+
+
+@dataclass
+class ArchiveStream:
+    """A piped archive, which unpack reads on after loaf.json because a pipe can be read only once."""
+    raw: HashingReader
+    compressed: gzip.GzipFile
+    members: tarfile.TarFile
+    used: bool = False
+
+
+def stream_source(selection: Path) -> bool:
+    """Standard input as -, or a pipe or a device such as /dev/stdin, for example an archive that ssh sends."""
+    if selection == STDIN:
+        return True
+    try:
+        mode = selection.stat().st_mode
+    except OSError:
+        return False
+    return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
+
+
+def open_stream(selection: Path, minimum: int) -> Archive:
+    label = "standard input" if selection == STDIN else selection.name
+    raw = HashingReader(sys.stdin.buffer if selection == STDIN else selection.open("rb"))
+    try:
+        compressed = gzip.GzipFile(fileobj=raw, mode="rb")
+        members = tarfile.open(fileobj=compressed, mode="r|")
+        data = manifest_member(members, label)
+    except (EOFError, zlib.error, gzip.BadGzipFile, tarfile.TarError) as exc:
+        raise TransferError(f"{label} is truncated or damaged: {exc}") from exc
+    return Archive(selection, parse_manifest(data, minimum, label), stream=ArchiveStream(raw, compressed, members))
 
 
 def launcher_record(executable: Path) -> dict:
@@ -478,8 +492,10 @@ def open_archive(selection: Path, *, minimum: int = ARCHIVE_VERSION, verify_laun
     """Open a backup folder or an archive file and read its manifest.
 
     loaf.json holds the hash of every member, which restore and verify check. A launcher that differs from the
-    one loaf.json records only gets a warning: the running loaf restores the archive.
+    one loaf.json records only gets a warning: the running loaf restores the archive. A pipe is read on the fly.
     """
+    if stream_source(selection):
+        return open_stream(selection, minimum)
     if not selection.is_dir():
         return Archive(selection, read_manifest(selection, minimum))
     archive = bundle_archive(selection)
@@ -552,71 +568,75 @@ def check_member(name: str, stream):
     return None
 
 
-def unpack(archive: Archive, staging: Path | None, select: set[str], *, digest=None) -> dict:
+def unpack(archive: Archive, staging: Path | None, select: set[str], *, sha256_hex: str | None = None) -> tuple[dict, str]:
     """Check every member against the manifest and its content checks, and stage the selected ones.
 
     Each member is read once: the same bytes are hashed, checked and staged. Nothing changes before
-    the whole archive passed. Returns the image platforms by member name. A given digest receives the
-    archive file's own bytes.
+    the whole archive passed, also not when the archive file differs from the SHA-256 sha256_hex.
+    Returns the image platforms by member name and the archive file's SHA-256.
     """
     expected = {member["path"]: member for item in archive.manifest["items"] for member in item["members"]}
     seen = set()
     results = {}
     try:
-        with archive.path.open("rb") as raw:
-            source = raw
-            if digest is not None:
-                source = HashingReader(raw)
-                source.digest = digest
-            with gzip.GzipFile(fileobj=source, mode="rb") as compressed:
-                with tarfile.open(fileobj=compressed, mode="r|") as members:
-                    first = members.next()
-                    with members.extractfile(first) as payload:
-                        if json.loads(payload.read()) != archive.manifest:
-                            raise TransferError(f"{archive.path.name} changed while it was read.")
-                    # Iterating the archive would yield the manifest again.
-                    while (member := members.next()) is not None:
-                        if not member.isfile() or member.name not in expected or member.name in seen:
-                            raise TransferError(f"Unexpected member in {archive.path.name}: {member.name!r}")
-                        if member.size != expected[member.name]["size"]:
-                            raise TransferError(f"Size mismatch for {member.name} in {archive.path.name}.")
-                        stage = member.name in select
-                        if stage:
-                            (staging / member.name).parent.mkdir(parents=True, exist_ok=True)
-                        target = (staging / member.name).open("xb") if stage else nullcontext()
-                        with (
-                            target as output,
-                            Progress(f"  {'Unpack' if stage else 'Check'} {member.name}", member.size) as progress,
-                            members.extractfile(member) as payload,
-                        ):
-                            reader = HashingReader(payload, progress, output)
-                            try:
-                                if (result := check_member(member.name, reader)) is not None:
-                                    results[member.name] = result
-                            except TransferError as problem:
-                                # A changed member reports the hash mismatch rather than what it broke.
-                                while reader.read(COPY_BUFFER):
-                                    pass
-                                if reader.digest.hexdigest() != expected[member.name]["sha256"]:
-                                    raise TransferError(f"SHA-256 verification failed for {member.name}.") from problem
-                                raise
-                            # The content check can end before the member does, for example at tar padding.
-                            while reader.read(COPY_BUFFER):
-                                pass
+        with ExitStack() as stack:
+            if archive.stream is None:
+                raw = HashingReader(stack.enter_context(archive.path.open("rb")))
+                compressed = stack.enter_context(gzip.GzipFile(fileobj=raw, mode="rb"))
+                members = stack.enter_context(tarfile.open(fileobj=compressed, mode="r|"))
+                if json.loads(manifest_member(members, archive.name)) != archive.manifest:
+                    raise TransferError(f"{archive.name} changed while it was read.")
+            elif archive.stream.used:
+                raise TransferError(f"{archive.name} is a pipe, which loaf can read only once.")
+            else:
+                archive.stream.used = True
+                raw, compressed, members = archive.stream.raw, archive.stream.compressed, archive.stream.members
+            # Iterating the archive would yield the manifest again.
+            while (member := members.next()) is not None:
+                if not member.isfile() or member.name not in expected or member.name in seen:
+                    raise TransferError(f"Unexpected member in {archive.name}: {member.name!r}")
+                if member.size != expected[member.name]["size"]:
+                    raise TransferError(f"Size mismatch for {member.name} in {archive.name}.")
+                stage = member.name in select
+                if stage:
+                    (staging / member.name).parent.mkdir(parents=True, exist_ok=True)
+                target = (staging / member.name).open("xb") if stage else nullcontext()
+                with (
+                    target as output,
+                    Progress(f"  {'Unpack' if stage else 'Check'} {member.name}", member.size) as progress,
+                    members.extractfile(member) as payload,
+                ):
+                    reader = HashingReader(payload, progress, output)
+                    try:
+                        if (result := check_member(member.name, reader)) is not None:
+                            results[member.name] = result
+                    except TransferError as problem:
+                        # A changed member reports the hash mismatch rather than what it broke.
+                        while reader.read(COPY_BUFFER):
+                            pass
                         if reader.digest.hexdigest() != expected[member.name]["sha256"]:
-                            raise TransferError(f"SHA-256 verification failed for {member.name}.")
-                        seen.add(member.name)
-                # Read to EOF so gzip checks its checksum before Docker state can change.
-                while compressed.read(COPY_BUFFER):
-                    pass
+                            raise TransferError(f"SHA-256 verification failed for {member.name}.") from problem
+                        raise
+                    # The content check can end before the member does, for example at tar padding.
+                    while reader.read(COPY_BUFFER):
+                        pass
+                if reader.digest.hexdigest() != expected[member.name]["sha256"]:
+                    raise TransferError(f"SHA-256 verification failed for {member.name}.")
+                seen.add(member.name)
+            # Read to EOF so gzip checks its checksum before Docker state can change.
+            while compressed.read(COPY_BUFFER):
+                pass
             # Bytes after the gzip stream belong to the file, too.
-            while digest is not None and source.read(COPY_BUFFER):
+            while raw.read(COPY_BUFFER):
                 pass
     except (EOFError, zlib.error, gzip.BadGzipFile, tarfile.TarError) as exc:
-        raise TransferError(f"{archive.path.name} is truncated or damaged: {exc}") from exc
+        raise TransferError(f"{archive.name} is truncated or damaged: {exc}") from exc
     if seen != set(expected):
-        raise TransferError(f"{archive.path.name} is missing {', '.join(sorted(set(expected) - seen))}.")
-    return results
+        raise TransferError(f"{archive.name} is missing {', '.join(sorted(set(expected) - seen))}.")
+    digest = raw.digest.hexdigest()
+    if sha256_hex is not None and digest != sha256_hex:
+        raise TransferError(f"{archive.name} has the SHA-256 {digest}, not the expected {sha256_hex}.")
+    return results, digest
 
 
 def member_record(staging: Path, path: str) -> dict:
@@ -1336,8 +1356,19 @@ def check_image_tags(platforms: dict[str, set[str]], namespace: str, *, skip_mcp
     return platforms
 
 
+def volume_link(name: PurePosixPath, linkname: str) -> bool:
+    """Whether a symbolic link stays in its volume. An account folder of users must not be a link, because
+    Docker would then mount another folder as the account's home. Inside a home, absolute links take their
+    meaning from the chat container, as in a Python virtualenv."""
+    target = link_target(name, linkname)
+    inside = target is not None and target.parts[:1] == name.parts[:1]
+    if name.parts[0] == "users":
+        return len(name.parts) > 2 and (inside or PurePosixPath(linkname).is_absolute())
+    return inside
+
+
 def validate_volume_payload(source, volumes: set[str], label: str | None = None, *, inspect=None) -> None:
-    """Accept only the named volume directories, each present, without links leaving their volume."""
+    """Accept only the named volume directories, each present, with links that stay in their volume."""
     label = member_label(source, label)
     missing = set(volumes)
     entries, links, targets = set(), set(), set()
@@ -1356,6 +1387,8 @@ def validate_volume_payload(source, volumes: set[str], label: str | None = None,
                 missing.discard(name.name)
             if member.issym() or member.islnk():
                 links.add(name)
+            if member.issym() and not volume_link(name, member.linkname):
+                raise TransferError(f"Invalid symbolic link in {label}: {member.name!r}")
             if member.islnk():
                 target = PurePosixPath(member.linkname)
                 if not target.parts or target.parts[0] != name.parts[0] or ".." in target.parts:
@@ -1645,21 +1678,14 @@ def create_labeled_volume(project: Path, name: str, labels: dict[str, str], driv
     check_volume_settings(volume, labels, driver, options)
 
 
-def drop_terminal_connection(project: Path, namespace: str, volume: str) -> None:
-    """Remove loaf's saved terminal connection from restored Open WebUI data, with the network-less WebUI image."""
-    subprocess.run([
-        "docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--tmpfs", "/tmp",
-        "--mount", f"type=volume,source={volume},target=/app/backend/data,volume-nocopy",
-        "--entrypoint", "python3", image_names(namespace)[2], "-c", DROP_TERMINAL_CONNECTION,
-    ], cwd=project, check=True)
-
-
-def drop_mcpo_connections(project: Path, namespace: str, volume: str) -> None:
+def drop_webui_connections(project: Path, namespace: str, volume: str, kinds: tuple[str, ...]) -> None:
+    """Remove loaf's saved terminal or MCPO connections from restored Open WebUI data, with the network-less WebUI
+    image and this loaf's cleanup script."""
     script = assets.DATA_DIR / "docker/open-webui/mcpo_connections.py"
     subprocess.run([
         "docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--tmpfs", "/tmp",
         "--mount", f"type=volume,source={volume},target=/app/backend/data,volume-nocopy",
-        "--entrypoint", "python3", image_names(namespace)[2], "-c", script.read_text(encoding="utf-8"),
+        "--entrypoint", "python3", image_names(namespace)[2], "-c", script.read_text(encoding="utf-8"), *kinds,
     ], cwd=project, check=True)
 
 
@@ -1932,17 +1958,16 @@ def report(title: str, *fields: tuple[str, str | Path]) -> str:
     return "\n".join([title, *(f"  {label:<{width}}  {value}" for label, value in fields)])
 
 
-def verify_backup(archive: Archive, namespace: str) -> None:
+def verify_backup(archive: Archive, namespace: str, *, sha256_hex: str | None = None) -> None:
     """Run restore's archive checks on the stream, without Docker or temporary copies."""
-    print(report("Check backup archive", ("Archive", archive.path)), file=sys.stderr, flush=True)
-    digest = sha256()
-    checked = unpack(archive, None, set(), digest=digest)
+    print(report("Check backup archive", ("Archive", archive.location)), file=sys.stderr, flush=True)
+    checked, digest = unpack(archive, None, set(), sha256_hex=sha256_hex)
     platforms = check_image_tags(checked["images.tar"][0], namespace, skip_mcpo=archive.skip_mcpo,
                                    skip_web_search=archive.skip_web_search) \
         if "images.tar" in checked else {}
     check_mcpo_members(checked, namespace)
     manifest = archive.manifest
-    print(report("Archive verified", ("Archive", archive.path), ("Format", str(manifest["version"])),
+    print(report("Archive verified", ("Archive", archive.location), ("Format", str(manifest["version"])),
                  ("Created", manifest.get("created", "unknown")), ("Loaf version", manifest.get("loaf", "unknown")),
                  ("Deployment", config.namespace(archive.namespace_name))))
     if archive.executable is not None:
@@ -1961,7 +1986,7 @@ def verify_backup(archive: Archive, namespace: str) -> None:
         print("\nImage platforms")
         for image, supported in sorted(platforms.items()):
             print(f"  {image}  {', '.join(sorted(supported))}")
-    hashes = {str(archive.path): digest.hexdigest()}
+    hashes = {str(archive.path): digest}
     if archive.executable is not None:
         hashes[str(archive.executable)] = launcher_record(archive.executable)["sha256"]
     print("\n" + file_hashes(hashes))
@@ -2006,21 +2031,45 @@ def requested_types(archive: Archive, types) -> tuple[str, ...]:
     requested = selection.resolve(items, aliases=ALIASES, available=items, requires=REQUIRED_TYPES)
     missing = [kind for kind in requested if kind not in items]
     if missing:
-        raise TransferError(f"{archive.path.name} does not contain {', '.join(missing)}.")
+        raise TransferError(f"{archive.name} does not contain {', '.join(missing)}.")
     if not requested:
-        raise TransferError(f"No archive types selected from {archive.path.name}.")
+        raise TransferError(f"No archive types selected from {archive.name}.")
     return requested
+
+
+def check_mcpo_image(project: Path, namespace: str, mcpo_images: set[str], saved_images: dict | None) -> None:
+    """Require an MCPO image that built the backup's tools for this Docker platform: the archived one when
+    saved_images, the platforms by image ID of images.tar, is given, else the local one."""
+    restored_image = mcpo.image_name(namespace)
+    platform = subprocess.check_output(["docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
+                                       cwd=project, text=True).strip()
+    if saved_images is not None:
+        saved = saved_images.get(restored_image, {})
+        candidates = {saved[image] for image in mcpo_images}
+    else:
+        if not local_image(project, restored_image):
+            raise TransferError(f"Restore requires the MCPO image {restored_image}. Restore images first.")
+        image_id, local_platform = subprocess.check_output([
+            "docker", "image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", restored_image,
+        ], cwd=project, text=True).split()
+        if image_id not in mcpo_images:
+            raise TransferError(f"The local MCPO image {restored_image} does not match the backup's tools.")
+        candidates = {local_platform}
+    if not any(item == platform or item.startswith(platform + "/") for item in candidates):
+        raise TransferError(f"The backup has no MCPO image for the target Docker platform {platform}.")
 
 
 def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection | None = None, *,
             namespace: str = config.DEPLOYMENT,
             settings: config.Settings | None = None, configuration: tuple[tuple[Path, ...], Path, str] | None = None,
-            delete: bool = False, system: bool = False, rotate_terminal_key: bool = False) -> RestoredBackup:
+            delete: bool = False, system: bool = False, rotate_terminal_key: bool = False,
+            sha256_hex: str | None = None) -> RestoredBackup:
     """Verify the whole archive, then restore the selected types in order.
 
     The system deployment shares restored settings and installers with its directories' group,
     keeps its terminal key path and lets that group read a restored key. A backup made with
     --no-terminal-server restores the terminal server disabled and without loaf's saved WebUI connection.
+    With sha256_hex, restore changes nothing unless the archive file has that SHA-256.
     """
     items = archive.items
     requested = requested_types(archive, types)
@@ -2054,8 +2103,9 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
 
     with ExitStack() as stack:
         staging = Path(stack.enter_context(TemporaryDirectory(prefix="loaf-restore-", dir=assets.disk_temp_dir())))
-        print(report("Check backup archive", ("Archive", archive.path)), file=sys.stderr, flush=True)
-        checked = unpack(archive, staging, {member["path"] for kind in requested for member in items[kind]["members"]})
+        print(report("Check backup archive", ("Archive", archive.location)), file=sys.stderr, flush=True)
+        checked = unpack(archive, staging, {member["path"] for kind in requested for member in items[kind]["members"]},
+                         sha256_hex=sha256_hex)[0]
 
         # The content checks also run before the first change. unpack checked each member.
         if "images" in requested:
@@ -2063,23 +2113,8 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
                              skip_web_search=archive.skip_web_search)
         mcpo_images = check_mcpo_members(checked, namespace)
         if restores_mcpo:
-            restored_image = mcpo.image_name(namespace)
-            platform = subprocess.check_output(["docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
-                                               cwd=project, text=True).strip()
-            if "images" in requested:
-                saved = checked["images.tar"][1].get(restored_image, {})
-                candidates = {saved[image] for image in mcpo_images}
-            else:
-                if not local_image(project, restored_image):
-                    raise TransferError(f"Restore requires the MCPO image {restored_image}. Restore images first.")
-                image_id, local_platform = subprocess.check_output([
-                    "docker", "image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", restored_image,
-                ], cwd=project, text=True).split()
-                if image_id not in mcpo_images:
-                    raise TransferError(f"The local MCPO image {restored_image} does not match the backup's tools.")
-                candidates = {local_platform}
-            if not any(item == platform or item.startswith(platform + "/") for item in candidates):
-                raise TransferError(f"The backup has no MCPO image for the target Docker platform {platform}.")
+            check_mcpo_image(project, namespace, mcpo_images,
+                             checked["images.tar"][1] if "images" in requested else None)
         terminal = read_terminal(items["terminal"], staging) if "terminal" in requested else None
         checkout_staging = staging
         if "source" in requested:
@@ -2157,10 +2192,9 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
             ensure_compose_volume(project, namespace, "open-webui")
             docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={webui: "webui"}),
                            staging / "webui.tar", "Restore webui.tar", send=True)
-            if drop_connection:
-                drop_terminal_connection(project, namespace, webui)
-            if drop_mcpo:
-                drop_mcpo_connections(project, namespace, webui)
+            if drop_connection or drop_mcpo:
+                drop_webui_connections(project, namespace, webui,
+                                       ("terminal",) * drop_connection + ("mcpo",) * drop_mcpo)
         if terminal is not None:
             if terminal.users:
                 create_labeled_volume(project, users, terminal_volume_labels(namespace),

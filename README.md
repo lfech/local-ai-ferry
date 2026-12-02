@@ -2,11 +2,11 @@
 
 > ℹ️ [AI and Development Disclosure](#development-disclosure)&nbsp;&nbsp;-&nbsp;&nbsp;Read before use
 
-[![CLI baseline · 2026-12-02 04:57 — 349/349 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-02-045708-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
+[![CLI baseline · 2026-12-02 23:42 — 370/371 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-02-234210-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
 
-[![Docker · 2026-12-02 04:57 — 37/37 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-12-02-045708-0100--test-badge-run)
-[![Open Terminal · 2026-12-02 04:57 — 22/22 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-02-045708-0100--test-badge-run)
-[![GPU inference · 2026-12-02 04:57 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-12-02-045708-0100--test-badge-run)
+[![Docker · 2026-12-02 23:42 — 43/43 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-12-02-234210-0100--test-badge-run)
+[![Open Terminal · 2026-12-02 23:42 — 19/19 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-02-234210-0100--test-badge-run)
+[![GPU inference · 2026-12-02 23:42 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-12-02-234210-0100--test-badge-run)
 [![Model catalog · 2026-12-02 04:57 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-12-02-045708-0100--test-badge-run)
 
 Local AI Ferry prepares and runs local AI deployments and transfers them to
@@ -45,9 +45,9 @@ follow the [restore guide](docs/transfer.md#debian-restore).
 Prepare a connected Debian host with Python 3.10 or newer. The deployment
 needs Docker Engine, Compose 2.26.1 or newer, and Buildx. On Debian 12 or 13,
 setup can install Docker as described below. For GPU inference, install NVIDIA
-driver 580 or newer on the serving host, or
-[select the CUDA 12 build](docs/configuration.md#select-an-ollama-build-recipe)
-for driver 550 or newer.
+driver 550 or newer on the serving host for the shipped CUDA 12 build, or
+driver 580 or newer to
+[select the CUDA 13 build](docs/configuration.md#select-an-ollama-build-recipe).
 
 From the checkout root, run setup to install the launcher and prepare its
 offline installation files.

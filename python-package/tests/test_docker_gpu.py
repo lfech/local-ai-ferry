@@ -91,10 +91,11 @@ MODEL_GPU = Precondition("AMD ROCm GPU in Docker" if ROCM else "NVIDIA GPU acces
                          (PROJECT_IMAGES[1],))
 
 
-@unittest.skipUnless(CPU_TESTS or GPU_TESTS, "Enable the CPU or GPU Docker model workflow.")
-class ModelWorkflowTests(unittest.TestCase):
-    cpu = CPU_TESTS
-    preconditions = (DOCKER_COMPOSE, *PROJECT_IMAGES, MODEL_SCRATCH, *((MODEL_GPU,) if GPU_TESTS else ()))
+class ModelWorkflow:
+    """The model workflow cases. Each subclass serves them on its device with its own download and projects."""
+
+    cpu: bool
+    preconditions = (DOCKER_COMPOSE, *PROJECT_IMAGES, MODEL_SCRATCH)
 
     @classmethod
     def setUpClass(cls):
@@ -352,3 +353,14 @@ class ModelWorkflowTests(unittest.TestCase):
         self.assertEqual(self.model_names(compose, "online"), {CACHED_MODEL, DISPLAY_NAME})
         self.assertEqual(self.container_id(compose, "online", "ollama-connected"), backend)
         self.assertEqual(self.container_id(compose, "online", "open-webui-online"), webui)
+
+
+@unittest.skipUnless(CPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_CPU_TESTS=1 for the CPU model workflow.")
+class CpuModelWorkflowTests(ModelWorkflow, unittest.TestCase):
+    cpu = True
+
+
+@unittest.skipUnless(GPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_GPU_TESTS=1 for the GPU model workflow.")
+class GpuModelWorkflowTests(ModelWorkflow, unittest.TestCase):
+    cpu = False
+    preconditions = (*ModelWorkflow.preconditions, MODEL_GPU)

@@ -6,7 +6,7 @@ design, and the [development record](../records/development.md) and
 
 ## Workflow
 
-See the [development rules](#development-rules).
+See the [development rules](#development-rules). Skip empty steps.
 
 1. Resolve and carry out [problem fixes](#issue-fixing).
 2. Implement new [core functionality](#core-functionality). 
@@ -16,7 +16,7 @@ See the [development rules](#development-rules).
 
 ### Issue Fixing
 
-Match the numbered [problem fix decisions](../issues/resolutions.md#problem-fix-decisions) to the [active issues](../issues/issues.md). Any missing items shall mean to carry out your proposed fix. Skip empty steps and report any resolution that cannot be matched to an issue before changing the issue or its resolution.
+Match the numbered [problem fix decisions](../issues/resolutions.md#problem-fix-decisions) to the [active issues](../issues/issues.md). Any missing items shall mean to carry out your proposed fix. Report any resolution that cannot be matched to an issue before changing the issue or its resolution.
 
 ### Core functionality
 

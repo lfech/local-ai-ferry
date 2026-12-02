@@ -29,6 +29,8 @@ loaf integration systemd --help
 | `--project-dir PATH` | Select the checkout or deployment explicitly. The checkout launcher and standalone executable default to the current directory. Setup and restore can adopt a backup folder as the project. [Debian restore](transfer.md#debian-restore) |
 | `--system` | Select the Debian package's system configuration and data directories. This is the Debian launcher's default from any directory. [Debian package](installation.md#debian-package) |
 | `-v`, `--verbose` | Show external commands where available. With `test`, show individual test names; with `status`, the AMD GPU details. |
+| `--allow-root` | Let root change a project that another user owns. Without it, a command that writes to the project refuses to run as root there, because the user could not change root's files afterwards: run it as that user, who needs [Docker access](debian.md#docker-access). `status`, `integration`, `docker ps` and dry runs need no option. |
+| `--version` | Print `loaf` and the release, and exit. Takes no command; [`loaf version`](#version) adds the installation details. |
 
 The standalone executable also accepts `./loaf --license` to print its
 bundled license notices and source locations.
@@ -48,7 +50,7 @@ Each command lists the shared options it uses.
 | `--wait-timeout SECONDS` | Override `[launcher] wait_timeout`, the readiness wait for service startup. `0` waits without a limit; negative values are refused. The packaged default is 300 seconds. On a terminal, Compose shows each service's elapsed time; other output gets a line every 10 seconds. |
 | `--models-file PATH` | Select a model INI for this run. It overrides `[launcher] models_file`. [Model selection](launcher.md#select-models) |
 | `--backup-dir PATH` | Override `[transfer] backup_dir`. The packaged default is `backup/` relative to the project. Use either `--backup-dir` or `--archive`. |
-| `--archive PATH` | Select an explicit archive or backup folder, as specified by the command. |
+| `--archive PATH` | Select an explicit archive or backup folder, as specified by the command. `restore` and `backup --verify` also read `-`, standard input, or another pipe, for example `ssh host cat backup.tar.gz \| loaf restore --archive -`. They read it once, while they check and stage it. |
 
 During a run, `loaf` reports the major steps and keeps the progress of Docker
 and Ollama visible. Transfers report bytes and throughput.
@@ -99,10 +101,11 @@ reason instead. Parts run in the order of the list below.
 | `docs` | Writes the guides of the release to `docs/`. A source checkout carries its own guides. | No | Yes | Named |
 | `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with a backup folder, it takes the backup's key, which the backup's Open WebUI data uses. Without the part name, setup skips it while the terminal server is disabled. [Terminal server key](terminal-server.md#enable-and-connect) | Yes | Yes | Yes |
 | `apt-repository` | Builds the local APT test repository from the built terminal image in the installer cache's `deb/test-repository/`, which backups carry, and prints the settings that use it. It needs network access. Without the part name, setup skips it while the terminal server is disabled or its image is missing. [APT file repository test](terminal-server.md#apt-file-repository-test) | Yes | Yes | Yes |
+| `signature-key` | Downloads the release's public signing key from `[package] code_signature_key_url`, prints its SHA-256, and pins it with `code_signature = authentication` in the deployment's `config.ini`. It refuses a key that did not sign the running installation, and replaces a different pinned key only with `--force`. A wheel deployment has no signature. [Code signature checks](configuration.md#code-signature-checks) | No | Named | Named |
 
 "Named" parts run only when named: the Debian package prepares the system
-settings and guides itself. Naming a part that does not apply to the
-installation is an error that lists the parts that do.
+settings and guides itself, and `signature-key` downloads. Naming a part that
+does not apply to the installation is an error that lists the parts that do.
 
 A part keeps what already exists: settings files, guides, a key or a test
 repository. It says so and names `--force`, which replaces them for the
@@ -128,9 +131,9 @@ that `setup config` creates make one.
   backup folder.
 - `-f`, `--force` replaces what the named parts would keep, for example
   `loaf setup config --force`.
-- `--allow-root` lets source setup run as root in a checkout that another user
-  owns. Without it, setup refuses, because root would own the virtualenv and
-  caches. Run setup as the owner instead; the APT steps use `sudo`.
+- Run setup as the project's owner; the APT steps use `sudo`. As root in
+  another user's project, setup needs the global `--allow-root`, because root
+  would own the virtualenv and caches.
 - `--repository-dir DIR` selects another directory for `apt-repository`.
   Relative paths start in the current directory. Use `--force` to refresh an
   existing Loaf test repository at that path.
@@ -195,7 +198,10 @@ original standalone executable, or the source setup command in a checkout.
 
 Print the loaf version, including the build suffix for local packages, how it
 was installed, the Python interpreter, the deployment data and configuration
-paths, and the default deployment. Takes the global options.
+paths, and the default deployment. Takes the global options. In a source
+checkout, the version comes from `python-package/pyproject.toml`, so it is
+current after `git pull` before setup reinstalls the launcher; otherwise it
+comes from the installed package.
 
 ### docs
 
@@ -280,9 +286,16 @@ serving services; MCPO, web search and the terminal server start as Compose
 dependencies in the same pass.
 
 - `offline` puts Ollama on an internal network and gives WebUI its offline
-  settings. It prints a note when chat containers have host or outbound access.
-  [Terminal network modes](terminal-server.md#network-access)
+  settings.
 - `online` gives Ollama and WebUI internet access.
+
+Run and restart print a note for each way out of this host that serving
+opens, also while Open WebUI listens only on this host: chat containers with
+host or outbound access, web search, which sends queries to search engines,
+root commands in chat containers, and Open WebUI without sign-in. They refuse
+`[webui] auth = false` unless `bind_address` is a loopback address.
+[Terminal network modes](terminal-server.md#network-access) ·
+[Shipped defaults](configuration.md#settings-and-shipped-defaults)
 
 After the services are ready, run and [restart](#restart) apply the loaf
 settings and connection keys to the running Open WebUI, even when Compose kept
@@ -452,7 +465,8 @@ and `-a` or `--attach`.
   the image platforms. A launcher with another hash than `loaf.json` records
   only gets a warning. It ends with the SHA-256 of the archive and the
   launcher to compare with the recorded values. `--archive PATH` selects the
-  backup to verify.
+  backup to verify; `--sha256 HEX` fails unless the archive file has that
+  SHA-256.
 - `--no-terminal-server` leaves out the terminal server: the Open Terminal
   image, the `terminal` type with its user volume and bearer key. Restoring
   such a backup disables the terminal server in the restored settings and
@@ -460,8 +474,9 @@ and `-a` or `--attach`.
   Without the option, backup includes the matching local terminal image when
   it exists.
 - `--no-mcpo` leaves out the MCPO image and the `mcpo` type. Restore
-  disables the service in restored settings and removes its managed
-  connections from restored WebUI data. [MCPO transfer](mcpo.md#transfer-the-tools)
+  disables the service in restored settings and removes only its managed
+  connections and tool selections from restored WebUI data; other WebUI
+  settings stay. [MCPO transfer](mcpo.md#transfer-the-tools)
 - `--no-web-search` leaves out the `loaf/searxng` image. Restoring such a
   backup disables web search in the restored settings.
   [Web search](web-search.md#transfer)
@@ -496,7 +511,8 @@ setup exported replaces them with the checkout's `docs/` as a whole. Restore
 groups progress into archive checks and the stages that apply the selected
 data. **Next step** shows `setup terminal-server-key` when the terminal
 server is enabled and its key is missing. Otherwise it shows `run offline`,
-with `--cpu` after a CPU replay. A selected backup supplies its saved
+with `--cpu` after a CPU replay. A note follows when the settings let models
+run chat container commands as root. A selected backup supplies its saved
 namespace. Only `source`, `installers` and `models` restore into another
 `--namespace`.
 
@@ -506,6 +522,10 @@ Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, and `-a` or
 directory; without one, restore names a backup of another namespace to select
 with `--archive`.
 
+- `--sha256 HEX` restores only an archive file with that SHA-256, the value
+  that backup printed. Restore reads the whole archive before the first
+  change, so a different archive changes nothing. A dry run does not read the
+  archive and does not check it.
 - `--delete` mirrors the archived models by removing destination-only blobs, manifests and Modelfiles.
 - `--with-project` restores into the current directory as a project. Omit
   `--system` and `--project-dir` when using it.
@@ -600,7 +620,8 @@ Set `NO_COLOR` for plain output.
   In a checkout, it updates the [test run record](records/testing.md) and
   README links. The bundled suite writes reports and badges under
   `tests/docs/` in the deployment data directory.
-- `--cpu` enables Docker checks and runs the model workflows with CPU inference.
+- `--cpu` enables Docker checks and runs the model workflows only with CPU inference,
+  also when `RUN_GPU_TESTS` is set.
 - `--check-deps` reports every suite's readiness (tools, Python packages,
   Docker and Compose, GPU access, network and images) without running tests.
   It exits nonzero only when the default CLI baseline is incomplete.

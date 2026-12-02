@@ -21,7 +21,7 @@ from typing import Iterable, Iterator, Sequence
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
-from . import assets, config
+from . import assets, config, locks, signing
 from .assets import INSTALL_CACHE, data_path
 from .progress import format_bytes
 
@@ -59,6 +59,9 @@ TOOLKIT_PACKAGES = (
 )
 APT_CACHE = Path("/var/cache/apt/archives")
 NVIDIA_REPOSITORY = "https://nvidia.github.io/libnvidia-container"
+NVIDIA_KEY_URL = f"{NVIDIA_REPOSITORY}/gpgkey"
+# NVIDIA's container toolkit repository key, fingerprint C95B 321B 61E8 8C18 09C4 F759 DDCA E044 F796 ECB0.
+NVIDIA_KEY_SHA256 = "c880576d6cf75a48e5027a871bac70fd0421ab07d2b55f30877b21f1c87959c9"
 READ_WHEEL_INPUTS = """\
 import json
 from pathlib import Path
@@ -141,7 +144,7 @@ SYSTEM_CONFIG_HEADER = (
     "# System settings for loaf. They override the packaged defaults, and a deployment's\n"
     "# config/config.ini overrides them. Uncomment a key to change it for the system deployment.\n"
 )
-SYSTEM_GROUP = "docker"
+SYSTEM_GROUP = locks.SHARED_GROUP
 PREVIOUS_SUFFIX = ".old"
 
 
@@ -230,6 +233,44 @@ def prepare_configuration(directory: Path, lower: Sequence[Path], models_name: s
         if source is not None:
             create_file(directory / models_name, source.read_text(encoding="utf-8"), force=force,
                         replacement=f"a copy of {source}" if hint else None, group=group)
+
+
+SIGNATURE_KEY_LIMIT = 64 * 1024
+
+
+def pin_signature_key(config_file: Path, url: str, pinned: str, *, force: bool = False,
+                      group: int | None = None) -> None:
+    """Pin the release's public signing key in the deployment's settings and switch to the authentication check.
+
+    The installation must already be signed with that key. A different pinned key stays unless force replaces it.
+    """
+    installed = signing.channel()
+    if installed is None:
+        raise PartUnavailable("This installation carries no code signature: only the Debian package and the "
+                              "standalone executable do.")
+    try:
+        with urlopen(url, timeout=30) as response:
+            key = response.read(SIGNATURE_KEY_LIMIT + 1)
+    except (OSError, ValueError) as exc:
+        raise SetupError(f"Cannot download the release signing key from {url}: {exc}") from exc
+    if len(key) > SIGNATURE_KEY_LIMIT or not key.startswith(b"-----BEGIN PUBLIC KEY-----"):
+        raise SetupError(f"{url} holds no public key in PEM format.")
+    fingerprint = sha256(key).hexdigest()
+    own = signing.key_digest(signing.installation(installed)[1] / signing.PUBLIC_KEY)
+    if own != fingerprint:
+        raise SetupError(f"This installation is signed with the key {own}, not with the key {fingerprint} from {url}. "
+                         "Install a release signed with that key, or set [package] code_signature_key_url to its "
+                         "publisher's key.")
+    if pinned and pinned != fingerprint and not force:
+        raise SetupError(f"{config_file} pins the signing key {pinned}. Add --force to pin {fingerprint} instead.")
+    text = config_file.read_text(encoding="utf-8") if config_file.is_file() else ""
+    edited = config.edit_text(text, {("package", "code_signature"): "authentication",
+                                     ("package", "code_signature_key_sha256"): fingerprint})
+    if edited != text:
+        create_file(config_file, edited, force=True, group=group)
+    print(f"Pinned the release signing key with SHA-256 {fingerprint} from {url}.\n"
+          "Compare it with the value that the release's publisher gives on another channel. "
+          "Each run now requires that key.")
 
 
 def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group: str | None = None,
@@ -330,6 +371,28 @@ def staged_toolkit(directories: Iterable[Path]) -> list[Path]:
     return list(versions[latest].values()) if latest else []
 
 
+def make_directory(directory: Path) -> Path:
+    """Create a directory and its missing parents.
+
+    Below a setgid directory, such as the system deployment's, the directories are 2770 whatever the umask, so
+    that every member of the group can refresh what another member prepared.
+    """
+    missing = []
+    existing = directory
+    while not (existing.exists() or existing.is_symlink()):
+        missing.append(existing)
+        existing = existing.parent
+    directory.mkdir(parents=True, exist_ok=True)
+    if locks.shared_directory(existing):
+        for path in reversed(missing):
+            path.chmod(0o2770)
+    elif (directory.is_dir() and locks.shared_directory(directory.parent) and hasattr(os, "geteuid")
+          and directory.stat().st_uid == os.geteuid() and stat.S_IMODE(directory.stat().st_mode) != 0o2770):
+        # A directory that this user created earlier with its umask.
+        directory.chmod(0o2770)
+    return directory
+
+
 def cache_directory(project: Path, relative: Path) -> Path:
     directory = data_path(project, relative)
     if directory.resolve() != directory.absolute() or (directory.exists() and not directory.is_dir()):
@@ -371,23 +434,26 @@ def apt(*args: str) -> None:
     subprocess.run([*prefix, "apt-get", *options, *args], check=True)
 
 
-def add_nvidia_repository() -> None:
-    prefix = [] if os.geteuid() == 0 else ["sudo"]
-    sources = Path("/etc/apt/sources.list.d")
-    repository = "loaf-nvidia-container-toolkit"
-    keyring = f"/usr/share/keyrings/{repository}.asc"
-    arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()
-    with TemporaryDirectory(prefix="loaf-apt-") as folder:
-        directory = Path(folder)
-        key = directory / "nvidia.asc"
-        with urlopen(f"{NVIDIA_REPOSITORY}/gpgkey", timeout=30) as response, key.open("wb") as output:
-            shutil.copyfileobj(response, output)
-        source = directory / f"{repository}.list"
-        source.write_text(f"deb [signed-by={keyring}] {NVIDIA_REPOSITORY}/stable/deb/{arch} /\n", encoding="utf-8")
-        subprocess.run([*prefix, "install", "-m", "0644", str(key), keyring], check=True)
-        subprocess.run([
-            *prefix, "install", "-m", "0644", str(source), str(sources / source.name),
-        ], check=True)
+def download_toolkit_packages(staging: Path) -> list[Path]:
+    """Download the toolkit and its missing dependencies with a private APT state.
+
+    The host's sources and NVIDIA's repository, trusted through its pinned key, serve the download; the host's
+    own APT sources and keyrings stay unchanged.
+    """
+    options = [
+        *private_apt_sources(staging, "nvidia.github.io", NVIDIA_KEY_URL, NVIDIA_KEY_SHA256, "NVIDIA",
+                             f"deb [signed-by={{key}}] {NVIDIA_REPOSITORY}/stable/deb/{package_architecture()} /"),
+        # The packages stay in the staging directory, where the installer cache collects them.
+        "-o", f"Dir::Cache::archives={staging}",
+    ]
+    (staging / "partial").mkdir()
+    subprocess.run(["apt-get", *options, "update"], check=True)
+    subprocess.run(["apt-get", "--yes", "--no-remove", "--no-install-recommends", "--download-only", *options,
+                    "install", *TOOLKIT_PACKAGES], check=True)
+    packages = sorted(staging.glob("*.deb"))
+    if not {name for (name, _, _), _ in deb_packages([staging])} >= set(TOOLKIT_PACKAGES):
+        raise SetupError("APT did not download a complete NVIDIA Container Toolkit package set.")
+    return packages
 
 
 def install_toolkit(project: Path, *, allow_downloads: bool = True) -> None:
@@ -402,14 +468,7 @@ def install_toolkit(project: Path, *, allow_downloads: bool = True) -> None:
                 print(f"Install NVIDIA Toolkit from local packages in {packages[0].parent}…", file=sys.stderr, flush=True)
                 install_local_debs(packages)
             elif allow_downloads:
-                apt("update")
-                candidate = subprocess.run(
-                    ["apt-cache", "show", TOOLKIT_PACKAGES[0]], capture_output=True,
-                )
-                if candidate.returncode or not candidate.stdout:
-                    add_nvidia_repository()
-                    apt("update")
-                apt("install", "--no-install-recommends", *TOOLKIT_PACKAGES)
+                install_local_debs(download_toolkit_packages(staging))
             else:
                 raise PartUnavailable(f"NVIDIA toolkit installers for this host are missing from {cache}.")
             print("Toolkit installed. Configure the Docker runtime if needed. See docs/installation.md.")
@@ -417,7 +476,7 @@ def install_toolkit(project: Path, *, allow_downloads: bool = True) -> None:
         if not files:
             print("The existing toolkit is available. No Debian installer packages were found for backup.")
             return
-        cache.mkdir(parents=True, exist_ok=True)
+        make_directory(cache)
         for path in files:
             target = cache / path.name
             if target.is_file() and not target.is_symlink() and target.samefile(path):
@@ -476,8 +535,13 @@ def apt_source_hosts(text: str, suffix: str) -> set[str]:
     return hosts
 
 
-def docker_sources(staging: Path, suite: str) -> list[str]:
-    """Return APT options for a private package state that leaves the host's sources unchanged."""
+def private_apt_sources(staging: Path, host: str | None = None, key_url: str = "", key_sha256: str = "",
+                        label: str = "", entry: str = "") -> list[str]:
+    """Return APT options for a private package state that leaves the host's sources unchanged.
+
+    With a host, the host's entries for it are replaced by entry, whose {key} names the downloaded key after
+    its SHA-256 matched the pinned one.
+    """
     lists = staging / "lists"
     (lists / "partial").mkdir(parents=True)
     parts = staging / "sources.list.d"
@@ -485,24 +549,22 @@ def docker_sources(staging: Path, suite: str) -> list[str]:
     for source in sorted(Path("/etc/apt/sources.list.d").glob("*")):
         if source.suffix in (".list", ".sources") and source.is_file():
             text = source.read_text(encoding="utf-8", errors="replace")
-            # Docker's repository is added below with the pinned key.
-            if suite in DOCKER_REPOSITORY_SUITES and "download.docker.com" in apt_source_hosts(text, source.suffix):
+            # The pinned repository is added below with its key.
+            if host is not None and host in apt_source_hosts(text, source.suffix):
                 continue
             (parts / source.name).write_text(text, encoding="utf-8")
-    if suite in DOCKER_REPOSITORY_SUITES:
+    if host is not None:
         try:
-            with urlopen(DOCKER_KEY_URL, timeout=30) as response:
+            with urlopen(key_url, timeout=30) as response:
                 key = response.read(1024 * 1024)
         except OSError as exc:
-            raise SetupError(f"Cannot download Docker's repository key from {DOCKER_KEY_URL}: {exc}. "
+            raise SetupError(f"Cannot download {label}'s repository key from {key_url}: {exc}. "
                              "Check the network connection and that ca-certificates is installed.") from exc
-        if sha256(key).hexdigest() != DOCKER_KEY_SHA256:
-            raise SetupError(f"Docker's repository key from {DOCKER_KEY_URL} does not match the pinned SHA-256.")
-        (staging / "docker.asc").write_bytes(key)
-        (parts / "loaf-docker.list").write_text(
-            f"deb [arch={package_architecture()} signed-by={staging / 'docker.asc'}] {DOCKER_REPOSITORY} {suite} stable\n",
-            encoding="utf-8",
-        )
+        if sha256(key).hexdigest() != key_sha256:
+            raise SetupError(f"{label}'s repository key from {key_url} does not match the pinned SHA-256.")
+        keyring = staging / f"{label.lower()}.asc"
+        keyring.write_bytes(key)
+        (parts / f"loaf-{label.lower()}.list").write_text(entry.format(key=keyring) + "\n", encoding="utf-8")
     return [
         "-o", "Debug::NoLocking=true", "-o", "APT::Sandbox::User=root",
         "-o", f"Dir::State::lists={lists}", "-o", f"Dir::Etc::sourceparts={parts}",
@@ -510,10 +572,19 @@ def docker_sources(staging: Path, suite: str) -> list[str]:
     ]
 
 
+def docker_sources(staging: Path, suite: str) -> list[str]:
+    """Docker's repository with its pinned key for Debian 12; Debian 13 has its own Docker packages."""
+    if suite not in DOCKER_REPOSITORY_SUITES:
+        return private_apt_sources(staging)
+    return private_apt_sources(
+        staging, "download.docker.com", DOCKER_KEY_URL, DOCKER_KEY_SHA256, "Docker",
+        f"deb [arch={package_architecture()} signed-by={{key}}] {DOCKER_REPOSITORY} {suite} stable")
+
+
 def download_docker_packages(cache: Path, suite: str) -> None:
     """Resolve the package dependencies independently of the preparation host's installed packages."""
     wanted = DOCKER_PACKAGES[suite]
-    cache.parent.mkdir(parents=True, exist_ok=True)
+    make_directory(cache.parent)
     with TemporaryDirectory(prefix=".loaf-docker-", dir=cache.parent) as folder:
         staging = Path(folder)
         status = staging / "status"
@@ -540,6 +611,8 @@ def download_docker_packages(cache: Path, suite: str) -> None:
         if partial.is_dir():
             partial.rmdir()
         packages.rename(cache)
+    if locks.shared_directory(cache.parent):
+        cache.chmod(0o2770)
 
 
 def install_docker_packages(cache: Path, packages: tuple[str, ...]) -> None:
@@ -660,7 +733,7 @@ def cache_venv_packages(python: Path, cache: Path) -> None:
     if len(installed) != len(names):
         # Venv support comes from elsewhere, for example a newer python3-venv; nothing to keep.
         return
-    cache.mkdir(parents=True, exist_ok=True)
+    make_directory(cache)
     candidates = dict(deb_packages([APT_CACHE, cache], names))
     missing = [key for key in installed if key not in candidates]
     for key in installed:
@@ -783,7 +856,7 @@ def prepare_python_wheels(project: Path, python: Path | None = None, *, allow_do
             ignored.add("tests")
         return ignored
 
-    wheels.mkdir(parents=True, exist_ok=True)
+    make_directory(wheels)
     with TemporaryDirectory(prefix=".loaf-wheels-", dir=wheels) as folder:
         staging = Path(folder)
         # Build a fresh source copy so an old setuptools build cannot leak into the wheel.
@@ -938,7 +1011,7 @@ def install_test_packages(project: Path, *, system: bool = False) -> None:
     if wheels_are_current(wheels, inputs, TEST_WHEEL_RECORD):
         print("Reuse the cached test package wheels.", file=sys.stderr, flush=True)
     else:
-        wheels.mkdir(parents=True, exist_ok=True)
+        make_directory(wheels)
         with TemporaryDirectory(prefix=".loaf-wheels-", dir=wheels) as folder:
             staging = Path(folder)
             command = [*pip_command(python), "wheel", "--wheel-dir", str(staging), "--find-links", str(wheels),
@@ -1047,17 +1120,12 @@ def install_editable(project: Path) -> None:
     print(f"Launcher ready: {shlex.quote(str(entry))}")
 
 
-def check_checkout(project: Path, *, allow_root: bool = False) -> None:
-    """Refuse host setup outside Debian, outside a checkout, or as root in another user's checkout."""
+def check_checkout(project: Path) -> None:
+    """Refuse host setup outside Debian or outside a checkout."""
     if sys.platform != "linux" or not shutil.which("apt-get"):
         raise SetupError("Source setup requires Debian with APT (native or WSL2).")
     if not (project / PYTHON_PACKAGE_DIR / "pyproject.toml").is_file():
         raise SetupError(f"No Python package found in {project}.")
-    owner = project.stat().st_uid
-    if os.geteuid() == 0 and owner != 0 and not allow_root:
-        # Root would own the virtualenv and caches and link them to its own Python.
-        raise SetupError(f"{project} belongs to UID {owner}. Run setup as that user, which uses sudo for the APT "
-                         "steps, or add --allow-root to prepare the checkout as root anyway.")
 
 
 def test_repository_hint(target: Path, config_file: Path) -> str:

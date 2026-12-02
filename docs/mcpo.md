@@ -1,7 +1,8 @@
 # MCPO tool server
 
 MCPO connects pinned npm and Python Model Context Protocol servers to Open WebUI as
-OpenAPI tools. It is off by default; the `[mcpo] enabled` setting selects whether it runs. To prepare a deployment, copy the
+OpenAPI tools. The `[mcpo] enabled` setting selects whether it runs; the packaged settings enable it
+([shipped defaults](configuration.md#settings-and-shipped-defaults)). To prepare a deployment, copy the
 [example definition](examples/mcpo/mcpo.code.json) into the configuration directory
 and enable MCPO in the same `config.ini`. MCPO requires Docker Engine 26
 or newer and WebUI sign-in.
@@ -101,7 +102,7 @@ tools that require different trust or access boundaries.
 
 ## Example definitions
 
-MCPO is off by default. `docs/examples/mcpo/mcpo.code.json` is the recommended set for
+`docs/examples/mcpo/mcpo.code.json` is the recommended set for
 general coding and long reasoning; copy it and enable MCPO as shown above.
 All examples work offline after preparation. Keep only the entries you want
 before downloading.

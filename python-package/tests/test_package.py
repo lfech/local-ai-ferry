@@ -141,7 +141,7 @@ class PackageTests(unittest.TestCase):
             root = self.project(folder)
             result = self.invoke_project(folder, '-v', 'run', 'offline', '--dry-run')
             self.assertEqual(result.returncode, 0, result.stderr)
-            commands = result.stdout.splitlines()
+            commands = [line for line in result.stdout.splitlines() if not line.startswith(b'Note: ')]
             # One Compose up starts the serving, web search and other dependent services.
             self.assertEqual(len(commands), 4)
             self.assertTrue(all(line.startswith(b'+ ') and b'LOAF_NAMESPACE' in line for line in commands))
@@ -477,9 +477,9 @@ class PackageTests(unittest.TestCase):
             (tests / "test_docker_gpu.py").write_text(
                 "import unittest\n"
                 "@unittest.skip('no GPU')\n"
-                "class GpuWorkflowTests(unittest.TestCase):\n"
+                "class GpuModelWorkflowTests(unittest.TestCase):\n"
                 "    def test_inference(self): pass\n"
-                "class CpuWorkflowTests(unittest.TestCase):\n"
+                "class CpuModelWorkflowTests(unittest.TestCase):\n"
                 "    cpu = True\n"
                 "    def test_inference(self): pass\n",
                 encoding="utf-8",
@@ -515,7 +515,9 @@ class PackageTests(unittest.TestCase):
             self.assertLess(result.stderr.index(b"Docker and Debian package workflows"),
                             result.stderr.index(b"setup Docker fixture"))
             self.assertLess(result.stderr.index(b"teardown Docker fixture"),
-                            result.stderr.index(b"Model serving and transfer"))
+                            result.stderr.index(b"Model serving and transfer on CPU"))
+            self.assertLess(result.stderr.index(b"Model serving and transfer on CPU"),
+                            result.stderr.index(b"Model serving and transfer on GPU"))
             self.assertEqual(result.stderr.count(b"teardown Docker fixture"), 1)
             self.assertIn(b"Updated test badges for CLI baseline, Docker.", result.stdout)
             self.assertCountEqual([path.name for path in badges.iterdir()], ["cli.svg", "docker.svg", "gpu.svg"])

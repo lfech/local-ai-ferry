@@ -123,6 +123,23 @@ cd /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
 sha256sum loaf YYYYMMDD-HHMM_local-ai-ferry.tar.gz
 ```
 
+Or let restore compare the archive's hash with the recorded value. It reads
+the whole archive before the first change, so another archive changes
+nothing:
+
+```bash
+loaf restore --archive /media/transfer/YYYYMMDD-HHMM_local-ai-ferry --sha256 RECORDED_ARCHIVE_HASH
+```
+
+Restore and verification also read an archive from a pipe, for example
+straight from the host that keeps the backup. A pipe has no backup folder,
+so it brings no fallback launcher:
+
+```bash
+ssh backup-host cat /srv/loaf/YYYYMMDD-HHMM_local-ai-ferry/YYYYMMDD-HHMM_local-ai-ferry.tar.gz \
+    | loaf restore --archive - --sha256 RECORDED_ARCHIVE_HASH
+```
+
 Check a release executable or package against the release's `SHA256SUMS` in
 the same way.
 

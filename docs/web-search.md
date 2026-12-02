@@ -10,15 +10,16 @@ own DuckDuckGo search.
 
 ## Enable and serve
 
-SearXNG is off by default because it sends queries to third-party search
-engines and needs outbound access. Enable it in `config/config.ini`:
+SearXNG sends queries to third-party search engines and needs outbound
+access. `[web_search] enabled` selects whether it runs; the packaged settings
+enable it. [Shipped defaults](configuration.md#settings-and-shipped-defaults)
 
 ```ini
 [web_search]
 enabled = true
 ```
 
-Then build the local image while connected and start a serving profile:
+Build the local image while connected and start a serving profile:
 
 ```bash
 loaf build
@@ -48,15 +49,17 @@ stay instead.
 
 ## Settings
 
-These `[web_search]` settings are part of the configuration reference.
+These `[web_search]` settings are part of the configuration reference. Their
+shipped values and the reasons for them are in
+[settings and shipped defaults](configuration.md#settings-and-shipped-defaults).
 
-| Setting | Default | Effect |
-| --- | --- | --- |
-| `enabled` | `false` | Run SearXNG and enable Open WebUI web search for all models. |
-| `include_in_backup` | `true` | Include the `loaf/searxng` image in archives that hold images. |
-| `confirmation` | `true` | Keep Open WebUI's per-request "data will be sent" dialog. `false` shows the same disclosure as a dismissible WebUI banner instead. |
-| `language` | `all` | SearXNG language parameter, passed to Open WebUI as `SEARXNG_LANGUAGE`. |
-| `result_count` | `5` | Web search results per query, from 1 to 20. |
+| Setting | Effect |
+| --- | --- |
+| `enabled` | Run SearXNG and enable Open WebUI web search for all models. |
+| `include_in_backup` | Include the `loaf/searxng` image in archives that hold images. |
+| `confirmation` | Keep Open WebUI's per-request "data will be sent" dialog. `false` shows the same disclosure as a dismissible WebUI banner instead. |
+| `language` | SearXNG language parameter, passed to Open WebUI as `SEARXNG_LANGUAGE`. |
+| `result_count` | Web search results per query, from 1 to 20. |
 
 Open WebUI asks for confirmation each time a web search sends a query. Set
 `confirmation = false` to avoid the repeated **Continue** prompts; the startup
@@ -82,8 +85,17 @@ cache is a temporary filesystem, so it creates no named or anonymous volume.
 ## Offline and safety
 
 SearXNG itself must reach the search engines, so web search works only where
-the host has outbound access. Keep `enabled = false` on an air-gapped host.
-Queries and the client's address leave the host for the engines SearXNG uses.
+the host has outbound access. It sends queries through the `web` network
+whenever the host has a route, also while the offline profile serves and
+while Open WebUI listens only on this host. `loaf run` and `loaf restart`
+print a note while web search is enabled. Set `enabled = false` on a host that
+must not send queries. Queries and the client's address leave the host for the
+engines SearXNG uses.
+
+Search results are untrusted text. A page can contain instructions that steer
+a model, for example to run commands in its terminal workspace and send files
+to an address. The [terminal server](terminal-server.md#untrusted-input) lists
+the settings that limit what such a model can reach.
 
 The limiter is off and the service is internal-only: it is reachable only from
 Open WebUI over `search-control` and has no published port and no accounts.

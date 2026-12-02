@@ -194,8 +194,9 @@ The suite includes a Docker backup round trip for a terminal image in a separate
 the user volume with an account folder and its ownership, and an owner-only
 bearer key, also with `terminal` alone.
 The local APT case uses `dpkg-deb` to create a disposable repository. It checks
-root commands that start in `/home/chat`, installation with `apt-get` and
-`sudo apt-get` including a real dependency and post-install script, the
+commands that run as a user named after the Open WebUI account and start in
+`/home/chat`, that `sudo` allows only the APT tools, installation with
+`sudo apt` and `sudo apt-get` including a real dependency and post-install script, the
 account's folder shared by its chats, isolation from a second chat and from
 another account's draft, a temporary chat that starts fresh after a restart,
 packages and files of a saved chat across the restart, and container removal
@@ -279,18 +280,16 @@ specifiers in the packaged model INIs and checkout examples.
 RUN_CATALOG_TESTS=1 loaf test -v
 ```
 
-Run all opt-in checks together. The CPU and GPU model workflows are mutually
-exclusive: CPU takes precedence when both flags are set, so run one command for
-each mode.
+Run all opt-in checks together. With both `RUN_CPU_TESTS` and `RUN_GPU_TESTS`,
+the model workflow runs once on CPU and once on GPU, each with its own model
+download and Compose projects. The two runs report as "Model serving and
+transfer on CPU" and "on GPU", and count toward the Docker and the GPU
+inference badges, so one `--badges` run refreshes every badge. `loaf test --cpu`
+runs only the CPU workflow.
 
 ```bash
-# CPU model workflow
-RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1 RUN_MCPO_TESTS=1 \
-    loaf test -v
-
-# GPU model workflow
-RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1 RUN_MCPO_TESTS=1 \
-    loaf test -v
+RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 RUN_GPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1 \
+    RUN_MCPO_TESTS=1 loaf test -v
 ```
 
 `loaf test --check-deps` prints each suite's prerequisites without running
@@ -382,8 +381,8 @@ group independently. See the prerequisites for [Docker](#docker-configuration-an
 RUN_DOCKER_TESTS=1 ../.venv/bin/python -m unittest -bv \
     tests.test_docker.ComposeContractTests tests.test_docker.BuiltImageTests \
     tests.test_docker.ShellHelperTests tests.test_docker.DockerTests
-RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 ../.venv/bin/python -m unittest -bv tests.test_docker_gpu
-RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 ../.venv/bin/python -m unittest -bv tests.test_docker_gpu
+RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 ../.venv/bin/python -m unittest -bv tests.test_docker_gpu.GpuModelWorkflowTests
+RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 ../.venv/bin/python -m unittest -bv tests.test_docker_gpu.CpuModelWorkflowTests
 RUN_TERMINAL_SERVER_TESTS=1 ../.venv/bin/python -m unittest -bv \
     tests.test_terminal_server.TerminalServerDockerTests
 ../.venv/bin/python -m unittest -bv \

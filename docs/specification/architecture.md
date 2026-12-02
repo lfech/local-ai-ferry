@@ -86,7 +86,10 @@ replace `[models.default]`. An optional `name` creates an Ollama alias, and down
 source name unless another entry selects the source without a name.
 
 The launcher holds a per-directory OS lock across Compose transitions and
-transfers. `restart`, and `stop PROFILE` with the terminal server, ask Docker
+transfers. The lock file belongs to the `docker` group with mode 0660, so its
+members, who all can operate Docker, share it; Linux groups cannot contain
+other groups, so a separate `loaf` group would add no boundary. Root refuses
+to change a project that another user owns unless `--allow-root` is given. `restart`, and `stop PROFILE` with the terminal server, ask Docker
 what serves while they hold it, so no other launcher run changes the answer
 before their steps; when Docker cannot answer, they report its error. The
 serving and build plans validate Compose configuration before changing
@@ -208,8 +211,9 @@ networks.
 ## Open Terminal workspaces
 
 Only `[terminal_server] enabled = true` turns the terminal server on. The
-checkout's `config/config.ini` enables it and supplies the defaults for
-packages built from the checkout. Set `enabled = false` in the active
+checkout's `config/config.ini` supplies the defaults for packages built from
+the checkout; the [settings table](../configuration.md#settings-and-shipped-defaults)
+gives each shipped value and its reason. Set `enabled = false` in the active
 configuration to disable the service.
 When enabled, the launcher requires WebUI authentication and validates the
 configured bearer key before serving, also in dry runs.
@@ -238,23 +242,40 @@ the system prompt request without a container and supplies instructions for
 the selected palette. It directs text edits to the file tools in `standard`
 and describes `run_command` for this container. It adds a wait of
 `[terminal_server] command_wait_seconds` to command calls that name none, so
-that a command's output comes in the same tool call. Containers start from the provisioner's image. Commands run as root
-with only the capabilities that `apt`, `dpkg` and `sudo` need and with
-`no-new-privileges`, so `apt` works as usual. Each container has a writable
+that a command's output comes in the same tool call. Containers start from the provisioner's image as root
+with only the capabilities that `apt`, `dpkg` and `sudo` need. With
+`[terminal_server] root = false`, the runner renames the image's unprivileged
+account after the Open WebUI account, lets it run `apt`, `apt-get`, `apt-cache`
+and `dpkg` through `sudo`, and serves every command as that user; such
+containers run without `no-new-privileges`, which would block `sudo`. With
+`root = true`, commands run as root with `no-new-privileges`. The mode is part
+of the container revision, so a change replaces chat containers and keeps
+their folders. `max_workspaces` bounds the running containers of all accounts
+and `max_workspaces_per_account` those of one account; an account at its
+limit first gives up one of its own idle containers. Each container has a writable
 root filesystem, a bounded temporary filesystem at `/tmp`, CPU and memory
 limits and an unpublished API on its own internal bridge. Docker Engine 26 and
 27 use `inhibit_ipv4` to keep an IPv4 address off the host bridge. Docker
 Engine 28 and newer use the `isolated` gateway mode. The `[terminal_server]`
-`network` setting defaults to `local`. `isolated` keeps chat containers on
+`network` setting selects `isolated`, `host` or `local`. `isolated` keeps chat containers on
 their internal bridge. `host` adds a shared internal bridge with a host-facing
 IPv4 address and the name `host.docker.internal` in chat containers. Both
 `host` and `isolated` have no default route. `local` attaches a
 shared bridge with outbound access. Both shared bridges disable direct traffic
-between chat containers. Offline serving notes host or outbound access.
+between chat containers. Run and restart note host or outbound access, web
+search and root commands, also while Open WebUI listens only on loopback.
+
+The provisioner forwards workspace responses with `X-Content-Type-Options:
+nosniff` and adds a `sandbox` content security policy to every type that a
+browser could run: all types except plain text, JSON, PDF, CSV, Markdown,
+raster images, audio, video and `application/octet-stream`. An hourly sweep,
+and the first after a start, removes the draft containers and user folders
+of accounts that Open WebUI's `user` table no longer has, unless the table is
+empty.
 
 `apt_keep_default_sources` controls inheritance independently of the network
-mode for chat containers and builds with `--with-apt-repos`. It defaults to
-`false`, so those operations use their configured sources. `host` accepts an explicit
+mode for chat containers and builds with `--with-apt-repos`. With `false`,
+those operations use only their configured sources. `host` accepts an explicit
 HTTP(S) source at `host.docker.internal` or a mounted file source. `isolated`
 accepts mounted file repositories. The launcher uses `apt-get` to check
 source syntax and enabled targets without downloading indexes.
@@ -300,7 +321,7 @@ Releases before v1.0.0 migrate no terminal data from earlier layouts.
 
 ## MCPO tools
 
-The MCPO service is off by default and starts only with `[mcpo] enabled = true`.
+The MCPO service starts only with `[mcpo] enabled = true`.
 The MCPO part of `loaf download` installs pinned npm packages and Python
 wheels in a disposable preparation container. A second network-disabled
 container probes them before publication. Both serving profiles use the
@@ -311,7 +332,7 @@ the deployment's bearer key. [MCPO setup and definitions](../mcpo.md)
 
 ## Web search
 
-The optional `[web_search]` service runs a pinned SearXNG image in the
+The `[web_search]` service runs a pinned SearXNG image in the
 `web-search` profile. Open WebUI reaches it at `http://searxng:8080/search`
 over the internal `search-control` network; SearXNG uses the regular `web`
 bridge for outbound search-engine access and publishes no host port. When
@@ -335,7 +356,8 @@ path, size and SHA-256 hash. Each type adds one
 plain tar member; `terminal` adds its volume and the bearer key as separate
 members. These hashes reveal damage, not deliberate changes, so backup and
 `backup --verify` print the SHA-256 of the archive and the launcher for a
-comparison over another channel. A backup made with `--no-terminal-server` records that in
+comparison over another channel; `restore --sha256` and `backup --verify
+--sha256` refuse an archive file with another hash before any change. A backup made with `--no-terminal-server` records that in
 `loaf.json`. Readers learn the types from `loaf.json` before any payload.
 
 | Type | Contents | Restore |
@@ -374,9 +396,14 @@ launcher with another hash than the recorded one only gets a warning. It validat
 while reading each member once, refuses target volumes that are in use, hold
 data or carry other ownership labels, and a different existing terminal key,
 and applies types in the order of the table. `backup --verify` runs the same
-member checks on the stream, without Docker or temporary copies. Links stay
-inside their type: `config` links point to archived configuration files and
-`source` links stay in the checkout; backup refuses others. Only `source`,
+member checks on the stream, without Docker or temporary copies. Both read
+an archive from standard input or a pipe once, so a backup can come
+directly from `ssh`. Links stay
+inside their type: `config` links point to archived configuration files,
+`source` links stay in the checkout, and volume links stay in their volume;
+in an account's home, absolute links keep their meaning inside the chat
+container, while an account folder itself may not be a link. Backup refuses
+others. Only `source`,
 `installers` and `models` restore into another namespace. Restore starts services only when
 Modelfile replay is enabled. After restoring `models`, `--import` starts
 offline Ollama alone and applies saved Modelfiles. Add `--cpu` to run the

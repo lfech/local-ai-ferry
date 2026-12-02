@@ -48,6 +48,15 @@ A change to mounts or network policy can replace a chat's
 container and its `/home/chat` files and installed packages.
 [Terminal network modes](terminal-server.md#network-access)
 
+From the release that adds `[terminal_server] root`, commands in chat
+containers run as a user named after the Open WebUI account, with `sudo` for
+the APT tools, and each account runs at most
+`max_workspaces_per_account` containers. The changed mode replaces existing
+chat containers at their next start: their `/home/chat` files and installed
+packages go, `/home/user` stays and passes to the account's user. Set
+`[terminal_server] root = true` to keep root commands.
+[Install packages in a chat](terminal-server.md#install-packages-in-a-chat)
+
 This version uses the terminal image's own scripts. Before upgrading a
 deployment that uses `.loaf-terminal-runtime/`, copy files you want to keep
 from `/home/chat` to `/home/user` in the chat and note the packages to reinstall.

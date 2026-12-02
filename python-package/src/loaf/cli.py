@@ -10,6 +10,7 @@ from configparser import ConfigParser, Error as INIError
 from contextlib import nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
+from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
@@ -628,16 +629,41 @@ def serving_state(compose: Compose) -> ServingState:
                         cpu)
 
 
-def note_terminal_network(settings: config.Settings, mode: str, serving: str | None) -> None:
-    network = settings.terminal_server_network
-    if serving != "offline" or mode not in ("run", "restart") or not settings.terminal_server_enabled:
+# Commands that leave no files in the project.
+READ_ONLY_COMMANDS = ("status", "integration")
+
+
+def foreign_owner(project: Path) -> int | None:
+    """The user who owns the project, or the folder that will hold it, when root runs in another user's folder."""
+    if os.name != "posix" or os.geteuid() != 0:
+        return None
+    folder = next(path for path in (project, *project.parents) if path.exists())
+    return folder.stat().st_uid or None
+
+
+def note_root_terminal(settings: config.Settings) -> None:
+    if settings.terminal_server_enabled and settings.terminal_server_root:
+        print("Note: [terminal_server] root = true, so models run chat container commands as root.", flush=True)
+
+
+def note_serving(settings: config.Settings, mode: str) -> None:
+    """Name the ways out of this host that serving opens, also when Open WebUI serves on this host only."""
+    if mode not in ("run", "restart"):
         return
-    if network == "host":
+    network = settings.terminal_server_network
+    if settings.terminal_server_enabled and network == "host":
         print(f"Note: [terminal_server] network = host gives chat containers access to Docker host services at {apt.HOST}.",
               flush=True)
-    elif network == "local":
+    elif settings.terminal_server_enabled and network == "local":
         print(f"Note: [terminal_server] network = {network}, so chat containers that models drive can reach every "
               "address the Docker host reaches.", flush=True)
+    if settings.web_search_enabled:
+        print("Note: [web_search] enabled = true, so SearXNG sends search queries to third-party search engines.",
+              flush=True)
+    note_root_terminal(settings)
+    if not settings.auth:
+        print(f"Note: [webui] auth = false, so everyone who reaches {settings.webui_url()} uses Open WebUI as its "
+              "administrator.", flush=True)
 
 
 def follow_logs(compose: Compose, mode: str, *, dry_run: bool, import_definitions: bool = False) -> None:
@@ -674,17 +700,17 @@ class CommandHelp:
     notes: str = ""
 
 
-GLOBAL_OPTIONS = ("--help", "--project-dir", "--system", "--verbose")
+GLOBAL_OPTIONS = ("--help", "--project-dir", "--system", "--verbose", "--allow-root")
 PROJECTLESS_COMMANDS = ("version", "docs", "completion")
 DEPLOYMENT_OPTIONS = ("--config-dir", "--namespace", "--dry-run")
 COMPOSE_OPTIONS = (*DEPLOYMENT_OPTIONS, "--attach")
 START_OPTIONS = (*COMPOSE_OPTIONS, "--wait-timeout")
 DOWNLOAD_MODEL_OPTIONS = ("--attach", "--wait-timeout", "--models-file")
 TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--backup-dir", "--archive")
-SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--force", "--allow-root", "--repository-dir")
+SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--force", "--repository-dir")
 # Setup parts in the order they run.
 SETUP_PARTS = ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "docs",
-               "terminal-server-key", "apt-repository")
+               "terminal-server-key", "apt-repository", "signature-key")
 # The parts that apply to each installation. all, the default, selects every one of them.
 INSTALLATION_PARTS = {
     "checkout": ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "terminal-server-key",
@@ -694,8 +720,8 @@ INSTALLATION_PARTS = {
 }
 INSTALLATION_NAMES = {"checkout": "a source checkout", "standalone": "a standalone or wheel deployment",
                       "system": "the Debian system deployment"}
-# The Debian package prepares the system settings and guides; setup replaces them only when named.
-SYSTEM_NAMED_PARTS = (*INSTALLATION_PARTS["system"], "config", "docs")
+# Signed installations pin their release key only when the part is named, because it downloads the key.
+NAMED_PARTS = {"checkout": (), "standalone": ("signature-key",), "system": ("config", "docs", "signature-key")}
 # Parts that changed their names, with the new name.
 RENAMED_PARTS = {"docker-deps": "docker", "create-file-repository": "apt-repository", "tests": "test-packages"}
 # Parts that prepare the host or a checkout's Python environment; their failures point to the host guide.
@@ -733,10 +759,11 @@ RENAMED_OPTIONS = {
 ADOPT_NOTE = "Run inside a copied backup folder to make it the project. The backup moves to backup/.\n"
 SETUP_NOTES = (
     "Parts are all, docker, toolkit, venv, wheels, editable, test-packages, config, docs,\n"
-    "terminal-server-key and apt-repository. all is the default and runs every part that\n"
-    "applies to the installation; setup skips a default part that the host cannot use yet.\n"
-    "Use --force to replace existing files for the selected setup parts.\n"
+    "terminal-server-key, apt-repository and signature-key. all is the default and runs every\n"
+    "part that applies to the installation except signature-key; setup skips a default part\n"
+    "that the host cannot use yet. Use --force to replace existing files for the selected parts.\n"
     "'setup apt-repository' prints the settings that use the generated repository.\n"
+    "'setup signature-key' pins the release signing key of the Debian package or executable.\n"
     + ADOPT_NOTE.rstrip("\n")
 )
 COMMAND_HELP = {
@@ -782,7 +809,7 @@ COMMAND_HELP = {
     "docker": CommandHelp("List or remove the deployment's containers, images, volumes and networks."),
     "backup": CommandHelp(
         "Save the deployment in a portable backup folder.",
-        (*TRANSFER_OPTIONS, "--verify", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--export",
+        (*TRANSFER_OPTIONS, "--verify", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--export",
          "--models-file", "--wait-timeout", "--attach"),
         "Types are source, config, installers, images, models, webui, terminal and mcpo.\n"
         "project means config and installers; volumes groups the deployment's data volumes.\n"
@@ -791,7 +818,8 @@ COMMAND_HELP = {
     ),
     "restore": CommandHelp(
         "Restore selected types from a backup.",
-        (*TRANSFER_OPTIONS, "--with-project", "--delete", "--import", "--cpu", "--wait-timeout", "--attach"),
+        (*TRANSFER_OPTIONS, "--sha256", "--with-project", "--delete", "--import", "--cpu", "--wait-timeout",
+         "--attach"),
         "Types are those of backup. Omit them to restore everything in the archive.\n"
         "models merge into the model store; add --delete to mirror them. webui and\n"
         "terminal need new or empty volumes. source replaces the archived files in the project.\n"
@@ -845,7 +873,13 @@ def wait_timeout_option(value: str) -> int:
         return config.wait_timeout_value(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(f"{value!r}: expected 0 to wait without a limit or a positive number "
-                                         "of seconds") from exc
+                                         f"of seconds up to {config.WAIT_TIMEOUT_MAX} (one week)") from exc
+
+
+def sha256_option(value: str) -> str:
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+        raise argparse.ArgumentTypeError(f"{value!r}: expected a SHA-256 of 64 hexadecimal digits")
+    return value.lower()
 
 
 def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
@@ -854,6 +888,7 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
             parser.add_argument(*flags, **settings)
 
     add("-h", "--help", action="store_true", help="Show help and exit.")
+    add("--version", action="store_true", help="Show the loaf release and exit. 'loaf version' adds the installation.")
     add("--project-dir", type=Path, metavar="PATH", help="Select PATH as the local project.")
     add("--system", action="store_true", help="Use the installed Debian package's system configuration and data paths.")
     add("-v", "--verbose", action="store_true", help="Show external commands, individual test names or full status details.")
@@ -863,7 +898,10 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--dry-run", action="store_true", help="Preview without running Docker or changing the project.")
     add("--models-file", type=Path, metavar="PATH", help="Select the model INI for this run.")
     add("--backup-dir", type=Path, metavar="PATH", help="Override the configured archive directory.")
-    add("--archive", type=Path, metavar="PATH", help="Select a backup folder or archive file.")
+    add("--archive", type=Path, metavar="PATH",
+        help="Select a backup folder or archive file. Use - to read the archive from standard input.")
+    add("--sha256", type=sha256_option, metavar="HEX",
+        help="Refuse an archive file whose SHA-256 differs, before anything changes.")
     add("--with-project", action="store_true", help="Restore into the current directory as a project.")
     add("--verify", action="store_true", help="Check an existing backup's hashes and image platforms without Docker.")
     add("--no-terminal-server", action="store_true",
@@ -882,7 +920,7 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
         help="Keep the stopped service containers and their logs.")
     add("--cpu", action="store_true", help="Use CPU inference instead of the configured NVIDIA or AMD GPU.")
     add("--allow-root", action="store_true",
-        help="Prepare a source checkout as root although another user owns it.")
+        help="Let root change a project that another user owns, which leaves files that user cannot change.")
     add("--badges", action="store_true", help="Record test results and update badges for the groups that ran.")
     add("--check-deps", action="store_true", help="Report which test suites have every dependency, without running them.")
     add("--full", action="store_true", help="Also remove generated installation files.")
@@ -960,7 +998,7 @@ def show_help(command: str | None, subcommand: str | None) -> None:
     )
     if options:
         add_options(parser.add_argument_group("Options"), options)
-    add_options(parser.add_argument_group("Global options"), GLOBAL_OPTIONS)
+    add_options(parser.add_argument_group("Global options"), GLOBAL_OPTIONS if command else (*GLOBAL_OPTIONS, "--version"))
     parser.print_help()
     parser.exit()
 
@@ -1134,26 +1172,12 @@ def version_report(project: Path | None = None, *, system: bool = False) -> str:
     return f"loaf {assets.release_version()}\n{details}\n"
 
 
-def report_settings(layers: Sequence[Path], namespace_name: str, config_dir: Path, env_file: Path | None) -> None:
+def report_settings(layers: Sequence[Path], env_file: Path | None) -> None:
     """List the settings files in effect; env_file is the project's .env when docker_env_enable lets Compose read it."""
     files = [str(directory / config.CONFIG_NAME) for directory in layers[1:] if (directory / config.CONFIG_NAME).is_file()]
     if env_file is not None and env_file.is_file():
         files.append(str(env_file))
     print("Settings    " + ", ".join(["packaged defaults", *files]), flush=True)
-    warn_shared_deployment(layers, namespace_name, config_dir)
-
-
-def warn_shared_deployment(layers: Sequence[Path], namespace_name: str, config_dir: Path) -> None:
-    shared = config.shared_system_deployment(tuple(layers), namespace_name)
-    if shared is not None:
-        print(
-            "Warning — shared Docker namespace\n"
-            f"  This project and the system deployment in {shared} use the same Docker namespace "
-            f"{config.namespace(namespace_name)}.\n"
-            f"  Set [launcher] namespace in {config_dir / config.CONFIG_NAME} for a separate deployment,\n"
-            "  or set system_config = to skip the system settings.",
-            file=sys.stderr, flush=True,
-        )
 
 
 def run_build_script(project: Path, command: list[str], *, verbose: bool) -> int:
@@ -1222,14 +1246,28 @@ def project_ready(project: Path, config_dir: Path) -> bool:
 
 
 # --- Setup parts ---
-def setup_command(args, parts: Sequence[str], *, named: set[str], project: Path, config_dir: Path,
-                  override_dir: Path | None, layer_dirs: Sequence[Path], settings: config.Settings, namespace: str,
-                  namespace_name: str, archive: transfer.Archive | None, adopted: Path | None, system: bool,
-                  standalone: bool) -> int:
+@dataclass(frozen=True)
+class Scope:
+    """The project, settings and Docker namespace that one command acts on."""
+    project_dir: Path
+    config_dir: Path
+    # The --config-dir that follow-up commands must repeat, else None.
+    override_dir: Path | None
+    layer_dirs: tuple[Path, ...]
+    settings: config.Settings
+    namespace: str
+    namespace_name: str
+    system_mode: bool
+
+
+def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], archive: transfer.Archive | None,
+                  adopted: Path | None, standalone: bool) -> int:
     """Run the selected setup parts in their order. What a part would replace stays unless --force is given.
 
     A part that the host cannot use yet stops setup when named, and is skipped with the reason otherwise.
     """
+    project, config_dir, override_dir = scope.project_dir, scope.config_dir, scope.override_dir
+    layer_dirs, settings, namespace, system = scope.layer_dirs, scope.settings, scope.namespace, scope.system_mode
     dry_run, force = args.dry_run, args.force
     checkout = not (system or standalone)
     lock_path = project / PROJECT_LOCK
@@ -1266,6 +1304,9 @@ def setup_command(args, parts: Sequence[str], *, named: set[str], project: Path,
             "apt-repository": f"Download {' '.join(setup.TEST_REPOSITORY_PACKAGES)} and the dependencies that "
                               f"{terminal_image} lacks into {repository_dir}"
                               + (", replacing it." if force else " if missing."),
+            "signature-key": f"Download the release signing key from {settings.package_code_signature_key_url} and "
+                             f"pin it in {config_dir / config.CONFIG_NAME} with [package] code_signature = "
+                             "authentication" + (", replacing a different pinned key." if force else "."),
         }
         for part in parts:
             if part in descriptions:
@@ -1302,11 +1343,15 @@ def setup_command(args, parts: Sequence[str], *, named: set[str], project: Path,
         "docs": lambda: docs.export(project, force=force),
         "terminal-server-key": terminal_key,
         "apt-repository": apt_repository,
+        "signature-key": lambda: setup.pin_signature_key(
+            config_dir / config.CONFIG_NAME, settings.package_code_signature_key_url,
+            settings.package_code_signature_key_sha256, force=force,
+            group=config_dir.stat().st_gid if system else None),
     }
     skipped = []
     with project_lock(lock_path):
         if checkout and set(parts) & set(HOST_PARTS):
-            setup.check_checkout(project, allow_root=args.allow_root)
+            setup.check_checkout(project)
         if offline and "installers" in archive.items and set(parts) & {"docker", "toolkit", "test-packages"}:
             transfer.setup_from_archive(archive, project, installers=True)
         for part in parts:
@@ -1333,8 +1378,6 @@ def setup_command(args, parts: Sequence[str], *, named: set[str], project: Path,
         print(f"Skipped {', '.join(skipped)}. Run loaf setup {' '.join(skipped)} after resolving the reasons above.")
     if standalone and "config" in parts:
         print(f"Deployment ready in {project}.")
-    if not system:
-        warn_shared_deployment(layer_dirs, namespace_name, config_dir)
     if checkout and {"venv", "editable"} & set(parts) and Path(sys.prefix).resolve() != venv.resolve():
         activate = Path(".venv/bin/activate") if project == Path.cwd().resolve() else venv / "bin/activate"
         print(f"Activate the virtualenv to run loaf: source {shlex.quote(str(activate))}")
@@ -1350,6 +1393,289 @@ def setup_command(args, parts: Sequence[str], *, named: set[str], project: Path,
     elif settings.terminal_server_enabled and not key_path.exists():
         print("The terminal server is enabled. Create its key with: "
               + next_command(project, override_dir, None, "setup", "terminal-server-key", system=system))
+    return 0
+
+
+def projectless_command(args, parser, *, completion_command: str | None, docs_name: str | None,
+                        unexpected: bool) -> int:
+    """Run version, docs or completion, which need no project."""
+    if unexpected or args.dry_run or args.project_dir is not None:
+        parser.error(f"Unexpected option for {args.mode}. See 'loaf {args.mode} --help'.")
+    if args.mode == "completion":
+        try:
+            print(completion.script() if completion_command == "print"
+                  else completion.install() if completion_command == "install" else completion.remove())
+        except OSError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        return 0
+    if args.mode == "version":
+        print(version_report(args.project_dir, system=args.system), end="")
+        return 0
+    try:
+        docs.show(docs_name)
+    except BrokenPipeError:
+        # A pager or head closed the output early.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    except (OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def package_or_clean_command(args, parser, *, project_dir: Path, system_mode: bool, targets: Sequence[str],
+                             unexpected: bool) -> int:
+    """Build packages from a source checkout, or remove generated files from the project."""
+    if unexpected:
+        parser.error(f"Unexpected option for {args.mode}. See 'loaf {args.mode} --help'.")
+    try:
+        if args.mode == "clean":
+            system_config = (config.system_directory() or assets.system_directories()[0]) if system_mode else None
+            cleanup.clean(project_dir, full=args.full, dry_run=args.dry_run, confirm=clean_confirmation(args.force),
+                          system_config=system_config)
+            return 0
+        script = package_script(project_dir)
+        if script is None:
+            parser.error("package requires the loaf source directory. Select it with --project-dir.")
+        if args.reset_version_counter:
+            if args.dry_run:
+                print(f"Reset the package version counter in {project_dir}. The next local build will use build number 1.")
+                return 0
+            with project_lock(project_dir / PROJECT_LOCK):
+                return run_build_script(project_dir, ["bash", str(script), "--reset-version-counter"],
+                                        verbose=args.verbose)
+        staging = TemporaryDirectory(prefix="loaf-package-defaults-")
+        default_config_dir, defaults_label = package_defaults(project_dir, args.default_config_dir,
+                                                              Path(staging.name))
+        for name in (config.CONFIG_NAME, "models.ini", mcpo.DEFINITION):
+            if not (default_config_dir / name).is_file():
+                raise setup.SetupError(f"Package defaults file is missing: {default_config_dir / name}.")
+        if "debian" in targets:
+            package_settings = config.load(default_config_dir)
+            system_config, system_data = config.package_directories(package_settings)
+        if args.dry_run:
+            for target in targets:
+                print(f"Build the standalone executable at {project_dir / DIST_DIR / 'loaf'}."
+                      if target == "binary" else f"Build the Debian package in {project_dir / DIST_DIR}.")
+            if "debian" in targets:
+                print(f"Install Debian settings in {system_config} and use {system_data} for system data.")
+                if package_settings.package_system_create_test_repository:
+                    print(f"Include the APT test repository at {system_data / setup.TEST_REPOSITORY_DIR}.")
+            if args.full_licenses:
+                print("Include the full license texts in the standalone's master LICENSE.txt.")
+            print(f"Embed config.ini, models.ini and mcpo.json from {defaults_label}.")
+            return 0
+        if "debian" in targets and shutil.which("dpkg-deb") is None:
+            raise setup.SetupError("The Debian package requires dpkg-deb. Run this build on Debian or Ubuntu.")
+        mode = "--packages" if len(targets) == 2 else f"--{targets[0]}-only"
+        options = ["--full-licenses"] if args.full_licenses else []
+        if args.default_config_dir is not None:
+            options.append(f"--default-config-dir={default_config_dir}")
+        with project_lock(project_dir / PROJECT_LOCK):
+            return run_build_script(project_dir, ["bash", str(script), mode, str(project_dir / DIST_DIR), *options],
+                                    verbose=args.verbose)
+    except (OSError, config.ConfigError, setup.SetupError, AlreadyRunningError, subprocess.CalledProcessError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+def backup_command(args, scope: Scope, *, compose: Compose, selected: Sequence[str], steps: list[Step],
+                   mcpo_path: Path, export_models: bool) -> int:
+    """Write a backup folder, or preview it. Types that save volumes stop the deployment's services first."""
+    with (nullcontext() if args.dry_run else project_lock(scope.project_dir / PROJECT_LOCK)):
+        # Refuse unavailable types before the executable builds or services stop, also in dry runs.
+        transfer.check_backup_types(scope.project_dir, scope.config_dir, selected,
+                                    terminal_key=compose.terminal_secret_file(),
+                                    skip_terminal_server=args.no_terminal_server)
+        if "mcpo" in selected:
+            mcpo.read(mcpo_path)
+        destination = transfer.backup_path(
+            (args.backup_dir or scope.project_dir / scope.settings.backup_dir).resolve(), namespace=scope.namespace)
+        stops_services = bool(set(transfer.SERVICE_TYPES) & set(selected))
+        if stops_services:
+            steps.append(STOP_DEPLOYMENT)
+        elif "models" in selected:
+            # A model snapshot tolerates the serving backend, not the downloader.
+            steps += [*(() if steps else (VALIDATE,)), STOP_DOWNLOADER]
+        # A checkout builds the executable that the folder carries; other installations need one.
+        script = None if scope.system_mode else package_script(scope.project_dir)
+        executable = None if script is not None else transfer.release_executable(scope.project_dir)
+        skip_mcpo = args.no_mcpo or (scope.settings.mcpo_enabled and not scope.settings.mcpo_include_in_backup
+                                    and "mcpo" not in selected)
+        skip_web_search = (args.no_web_search or not scope.settings.web_search_enabled
+                           or not scope.settings.web_search_include_in_backup)
+        # Name the namespace in follow-up commands only when the project's settings select another one.
+        followup_name = None if scope.namespace_name == scope.settings.namespace_name else scope.namespace_name
+        if args.dry_run:
+            print(transfer.report("Backup preview", ("Project", scope.project_dir), ("Deployment", scope.namespace),
+                                  ("Folder", destination), ("Contents", ", ".join(selected))))
+            print("\nPlanned actions")
+            print(f"  Build the standalone executable at {scope.project_dir / DIST_DIR / 'loaf'}" if script
+                  else f"  Include the standalone executable {executable}")
+            if args.no_terminal_server:
+                print("  Exclude the terminal server image, user volume and key")
+            elif "images" in selected:
+                print("  Include the Open Terminal image if available locally")
+            if skip_mcpo:
+                print("  Exclude the MCPO image and state")
+            if skip_web_search:
+                print("  Exclude the web search image")
+            for step in steps:
+                compose.preview(step)
+            if "models" in selected:
+                print("  Check saved Modelfiles against the Ollama model store")
+        else:
+            if "installers" in selected:
+                if script is not None:
+                    print("Build fallback launcher", file=sys.stderr, flush=True)
+                    result = build_executable(scope.project_dir, script, verbose=args.verbose)
+                    if result:
+                        return result
+                    executable = scope.project_dir / DIST_DIR / "loaf"
+
+            def prepare_services():
+                for step in steps:
+                    compose.execute(step, indent="  ")
+
+            hashes = transfer.backup_bundle(
+                scope.project_dir, destination, prepare_services, types=selected,
+                namespace_name=scope.namespace_name, executable=executable,
+                compression_level=scope.settings.compression_level, terminal_key=compose.terminal_secret_file(),
+                skip_terminal_server=args.no_terminal_server, config_dir=scope.config_dir,
+                skip_mcpo=skip_mcpo,
+                skip_web_search=skip_web_search,
+                include_mcpo_image=scope.settings.mcpo_enabled,
+                mcpo_definition=mcpo_path,
+                mcpo_registry=scope.settings.mcpo_npm_registry,
+                system=scope.system_mode,
+            )
+            print("\n" + transfer.report("Backup complete", ("Folder", destination),
+                                         ("Deployment", scope.namespace), ("Contents", ", ".join(selected))),
+                  flush=True)
+            print("\n" + transfer.file_hashes(hashes, created=True), flush=True)
+            print("\nHandle the backup folder securely\n  It contains credentials and WebUI data. "
+                  "Restrict access and use an encrypted channel when transferring it.", flush=True)
+            if export_models or stops_services:
+                resume = next_command(scope.project_dir, scope.override_dir, followup_name, "run", "offline",
+                                      system=scope.system_mode)
+                print(f"\nResume serving\n  The backup stopped the deployment's services.\n  {resume}",
+                      flush=True)
+    if args.attach:
+        follow_logs(compose, "download" if export_models else "backup", dry_run=args.dry_run)
+    return 0
+
+
+def restore_preview(args, scope: Scope, *, archive: transfer.Archive, compose: Compose, selected: Sequence[str],
+                    steps: Sequence[Step], adopt_backup: bool, import_models: bool) -> int:
+    """Name what restore would check and change, without reading the archive's payload."""
+    print(transfer.report("Restore preview", ("Archive", archive.location), ("Project", scope.project_dir),
+                          ("Deployment", scope.namespace), ("Contents", ", ".join(selected))))
+    actions = []
+    if adopt_backup:
+        actions.append(f"Move the backup to {scope.project_dir / 'backup'} and make {scope.project_dir} the project")
+    actions.append("Check the archive before applying the selected data")
+    if archive.skip_terminal_server:
+        # The backup was made with --no-terminal-server.
+        if "config" in selected:
+            actions.append("Disable the terminal server in the restored settings")
+        if "webui" in selected:
+            actions.append("Remove loaf's saved terminal connection from the restored WebUI data")
+    if archive.skip_mcpo:
+        actions.append("Disable MCPO in restored settings and remove its managed WebUI connections when selected")
+    if not scope.system_mode and "config" not in selected and not project_ready(scope.project_dir, scope.config_dir):
+        actions.append(f"Create {scope.config_dir / config.CONFIG_NAME} and the model list in effect")
+    print("\nPlanned actions")
+    for action in actions:
+        print(f"  {action}")
+    for step in steps:
+        compose.preview(step)
+    if adopt_backup and assets.system_deployment_installed():
+        print("\n" + system_restore_hint(scope.project_dir))
+    if args.attach:
+        follow_logs(compose, "offline" if import_models else "restore", dry_run=True,
+                    import_definitions=import_models)
+    return 0
+
+
+def restore_command(args, scope: Scope, *, archive: transfer.Archive, components, compose: Compose,
+                    compose_files: tuple[Path, ...], adopted: Path | None) -> int:
+    """Restore the selected types, then import saved Modelfiles when the models type asks for it."""
+    with project_lock(scope.project_dir / PROJECT_LOCK):
+        restored = transfer.restore(
+            scope.project_dir, archive, components, namespace=scope.namespace, settings=scope.settings,
+            configuration=(scope.layer_dirs[:-1], scope.config_dir, scope.namespace_name), delete=args.delete,
+            system=scope.system_mode, rotate_terminal_key=scope.system_mode or assets.standalone_executable() is None,
+            sha256_hex=args.sha256,
+        )
+        if not scope.system_mode and not project_ready(scope.project_dir, scope.config_dir):
+            # A project without settings gets the default ones, like after standalone setup.
+            setup.prepare_configuration(scope.config_dir, scope.layer_dirs[:-1],
+                                        None if scope.settings.models_file is not None else "models.ini",
+                                        hint=False)
+        if restored.settings is not None:
+            compose = Compose(scope.project_dir, files=compose_files, namespace=scope.namespace,
+                              settings=restored.settings, verbose=args.verbose)
+        import_models = "models" in restored.types and (
+            compose.settings.import_models if args.import_models is None else args.import_models
+        )
+        workflow_mode = "offline" if import_models else "restore"
+        timeout = args.wait_timeout if args.wait_timeout is not None else compose.settings.wait_timeout
+        steps = plan("offline", wait_timeout=timeout, import_definitions=True, cpu=args.cpu,
+                     mcpo_server=False, web_search=False) \
+            if import_models else []
+        if import_models:
+            print("\nImport Modelfiles", file=sys.stderr, flush=True)
+        for step in steps:
+            compose.execute(step, indent="  ")
+        print("\n" + transfer.report("Restore complete", ("Archive", archive.location),
+                                     ("Project", scope.project_dir), ("Deployment", scope.namespace),
+                                     ("Contents", ", ".join(restored.types))), flush=True)
+        if archive.skip_terminal_server and restored.settings is not None:
+            print("  The backup leaves out the terminal server. The restored settings disable it.", flush=True)
+        note_root_terminal(compose.settings)
+        if import_models:
+            backend = "CPU Ollama" if args.cpu else "GPU Ollama"
+            print(f"\nModelfiles\n  Import complete. {backend} is ready. Open WebUI is stopped.", flush=True)
+        # Name the namespace only when the project's settings would select another one.
+        followup_name = None if scope.namespace_name == compose.settings.namespace_name else scope.namespace_name
+        key = config.terminal_secret_path(scope.project_dir, compose.settings.terminal_server_secret_file)
+        if compose.settings.terminal_server_enabled and not key.exists():
+            # offline would stop at the missing terminal key, which setup creates on request.
+            followup = next_command(scope.project_dir, scope.override_dir, None, "setup", "terminal-server-key",
+                                    system=scope.system_mode)
+        else:
+            followup = next_command(scope.project_dir, scope.override_dir, followup_name, "run", "offline",
+                                    *(("--cpu",) if args.cpu else ()), system=scope.system_mode)
+        print(f"\nNext step\n  {followup}", flush=True)
+        if adopted is not None and assets.system_deployment_installed():
+            print("\n" + system_restore_hint(adopted), flush=True)
+    if args.attach:
+        follow_logs(compose, workflow_mode, dry_run=args.dry_run, import_definitions=import_models)
+    return 0
+
+
+def status_command(args, scope: Scope, *, compose: Compose, steps: Sequence[Step]) -> int:
+    """Report the deployment's settings, readiness and containers."""
+    if args.dry_run:
+        execute_plan(compose, steps, lock_path=scope.project_dir / PROJECT_LOCK, dry_run=True)
+        gpu_check = "" if args.cpu else ", GPU access"
+        print(f"Check Compose version, local images{gpu_check}, volumes and WebUI host ports")
+    else:
+        print(f"Deployment  {compose.project_name}", flush=True)
+        print(f"Project     {scope.project_dir}", flush=True)
+        print(f"WebUI URL   {scope.settings.webui_url()}", flush=True)
+        report_settings(scope.layer_dirs, scope.project_dir / ".env" if scope.settings.docker_env_enable else None)
+        ready = readiness.check(compose, cpu=args.cpu)
+        print("\nContainers across all profiles", flush=True)
+        for step in steps:
+            compose.execute(step)
+        print(f"\nPreflight {'passed' if ready else 'failed'}.", flush=True)
+        if not ready:
+            return 1
+    if args.attach:
+        follow_logs(compose, args.mode, dry_run=args.dry_run)
     return 0
 
 
@@ -1449,6 +1775,11 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error(f"Unexpected arguments for {args.mode}. See 'loaf {args.mode} --help'.")
     if args.help:
         show_help(args.mode, integration or docker_command or completion_command)
+    if args.version:
+        if args.mode is not None:
+            parser.error("--version takes no command. Use loaf version for the installation details.")
+        print(f"loaf {assets.release_version()}")
+        return 0
     if args.mode is None:
         folder = (args.project_dir or Path.cwd()).resolve()
         if not args.system and transfer.is_bundle(folder):
@@ -1490,14 +1821,14 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error("--verify is only supported by backup.")
     if args.verify and args.arguments:
         parser.error("--verify checks the whole archive. Omit the types.")
+    if args.sha256 is not None and args.mode != "restore" and not args.verify:
+        parser.error("--sha256 is only supported by restore and backup --verify.")
     if args.no_terminal_server and (args.mode != "backup" or args.verify):
         parser.error("--no-terminal-server is only supported when creating a backup.")
     if args.no_mcpo and (args.mode != "backup" or args.verify):
         parser.error("--no-mcpo is only supported when creating a backup.")
     if args.no_web_search and (args.mode != "backup" or args.verify):
         parser.error("--no-web-search is only supported when creating a backup.")
-    if args.allow_root and args.mode not in INSTALL_MODES:
-        parser.error("--allow-root is only supported by setup and install.")
     if args.delete and args.mode != "restore":
         parser.error("--delete is only supported by restore, for the models type.")
     if args.cpu and args.mode not in ("run", "restart", "status", "restore", "test") and integration != "systemd":
@@ -1535,28 +1866,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         args.export_models, args.import_models, args.wait_timeout,
     ))
     if args.mode in PROJECTLESS_COMMANDS:
-        if unexpected or args.dry_run or args.project_dir is not None:
-            parser.error(f"Unexpected option for {args.mode}. See 'loaf {args.mode} --help'.")
-        if args.mode == "completion":
-            try:
-                print(completion.script() if completion_command == "print"
-                      else completion.install() if completion_command == "install" else completion.remove())
-            except OSError as exc:
-                print(f"Error: {exc}", file=sys.stderr)
-                return 1
-            return 0
-        if args.mode == "version":
-            print(version_report(args.project_dir, system=args.system), end="")
-            return 0
-        try:
-            docs.show(docs_name)
-        except BrokenPipeError:
-            # A pager or head closed the output early.
-            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
-        except (OSError, ValueError) as exc:
-            print(f"Error: {exc}", file=sys.stderr)
-            return 1
-        return 0
+        return projectless_command(args, parser, completion_command=completion_command, docs_name=docs_name,
+                                   unexpected=unexpected)
     if args.mode == "test":
         if args.dry_run or args.namespace_name is not None:
             parser.error("test supports --system, --project-dir, --config-dir, -v, --cpu, --badges and --check-deps.")
@@ -1601,60 +1912,15 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         if adopt_backup and args.mode not in (*INSTALL_MODES, "restore"):
             print(f"loaf: error: {args.mode} needs a project.\n{backup_folder_hints(project_dir)}", file=sys.stderr)
             return 2
-    if args.mode in ("package", "clean"):
-        if unexpected:
-            parser.error(f"Unexpected option for {args.mode}. See 'loaf {args.mode} --help'.")
-        try:
-            if args.mode == "clean":
-                system_config = (config.system_directory() or assets.system_directories()[0]) if system_mode else None
-                cleanup.clean(project_dir, full=args.full, dry_run=args.dry_run, confirm=clean_confirmation(args.force),
-                              system_config=system_config)
-                return 0
-            script = package_script(project_dir)
-            if script is None:
-                parser.error("package requires the loaf source directory. Select it with --project-dir.")
-            if args.reset_version_counter:
-                if args.dry_run:
-                    print(f"Reset the package version counter in {project_dir}. The next local build will use build number 1.")
-                    return 0
-                with project_lock(project_dir / PROJECT_LOCK):
-                    return run_build_script(project_dir, ["bash", str(script), "--reset-version-counter"],
-                                            verbose=args.verbose)
-            staging = TemporaryDirectory(prefix="loaf-package-defaults-")
-            default_config_dir, defaults_label = package_defaults(project_dir, args.default_config_dir,
-                                                                  Path(staging.name))
-            for name in (config.CONFIG_NAME, "models.ini", mcpo.DEFINITION):
-                if not (default_config_dir / name).is_file():
-                    raise setup.SetupError(f"Package defaults file is missing: {default_config_dir / name}.")
-            if "debian" in targets:
-                package_settings = config.load(default_config_dir)
-                system_config, system_data = config.package_directories(package_settings)
-            if args.dry_run:
-                for target in targets:
-                    print(f"Build the standalone executable at {project_dir / DIST_DIR / 'loaf'}."
-                          if target == "binary" else f"Build the Debian package in {project_dir / DIST_DIR}.")
-                if "debian" in targets:
-                    print(f"Install Debian settings in {system_config} and use {system_data} for system data.")
-                    if package_settings.package_system_create_test_repository:
-                        print(f"Include the APT test repository at {system_data / setup.TEST_REPOSITORY_DIR}.")
-                if args.full_licenses:
-                    print("Include the full license texts in the standalone's master LICENSE.txt.")
-                print(f"Embed config.ini, models.ini and mcpo.json from {defaults_label}.")
-                return 0
-            if "debian" in targets and shutil.which("dpkg-deb") is None:
-                raise setup.SetupError("The Debian package requires dpkg-deb. Run this build on Debian or Ubuntu.")
-            mode = "--packages" if len(targets) == 2 else f"--{targets[0]}-only"
-            options = ["--full-licenses"] if args.full_licenses else []
-            if args.default_config_dir is not None:
-                options.append(f"--default-config-dir={default_config_dir}")
-            with project_lock(project_dir / PROJECT_LOCK):
-                return run_build_script(project_dir, ["bash", str(script), mode, str(project_dir / DIST_DIR), *options],
-                                        verbose=args.verbose)
-        except (OSError, config.ConfigError, setup.SetupError, AlreadyRunningError, subprocess.CalledProcessError) as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+        owner = foreign_owner(project_dir)
+        if owner is not None and not args.allow_root and not args.dry_run and args.mode not in READ_ONLY_COMMANDS \
+                and docker_command != "ps":
+            print(f"Error: {project_dir} belongs to UID {owner}. Run loaf as that user, a member of the docker group, "
+                  "or add --allow-root to let root create files there that the user cannot change.", file=sys.stderr)
             return 1
-        except KeyboardInterrupt:
-            return 130
+    if args.mode in ("package", "clean"):
+        return package_or_clean_command(args, parser, project_dir=project_dir, system_mode=system_mode,
+                                        targets=targets, unexpected=unexpected)
     # Every installation uses its own deployment files; the project holds settings and data.
     compose_file = assets.DATA_DIR / "compose.yml"
     defaults_dir = assets.config_dir()
@@ -1678,7 +1944,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         if source_checkout:
             # A source checkout carries its own guides.
             defaults = tuple(part for part in defaults if part != "docs")
-        available = SYSTEM_NAMED_PARTS if system_mode else defaults
+        available = (*defaults, *NAMED_PARTS[installation])
         setup_parts = setup_selection.resolve(defaults, aliases={"all": defaults})
         if unavailable := [part for part in setup_parts if part not in available]:
             hint = " It carries its own guides in docs/." if "docs" in unavailable and source_checkout else ""
@@ -1701,7 +1967,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         namespace = config.namespace(namespace_name)
         if args.mode == "restore" or args.verify or standalone_setup or "terminal-server-key" in setup_parts:
             # An explicit archive, else the backup folder this runs in or from, else the newest backup.
-            selection = args.archive.resolve() if args.archive is not None else None
+            selection = args.archive if args.archive is None or transfer.stream_source(args.archive) \
+                else args.archive.resolve()
+            if standalone_setup and selection is not None and transfer.stream_source(selection):
+                parser.error("Setup reads a backup more than once. Save the piped archive to a file first.")
             if selection is None and args.backup_dir is None:
                 selection = project_dir if adopt_backup else transfer.find_bundle(Path.cwd(), None)
             if selection is None and (args.mode == "restore" or args.verify):
@@ -1888,6 +2157,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     if args.mode in INSTALL_MODES and args.namespace_name is not None:
         parser.error(f"{args.mode} prepares the checkout and host. Omit --namespace.")
     override_dir = config_dir if args.config_dir is not None else None
+    scope = Scope(project_dir, config_dir, override_dir, tuple(layer_dirs), settings, namespace, namespace_name,
+                  system_mode)
     lock_path = project_dir / PROJECT_LOCK
     steps = []
     try:
@@ -1915,6 +2186,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         mcpo_serving = settings.mcpo_enabled and args.mode in ("run", "restart")
         if mcpo_serving and not settings.auth:
             parser.error("MCPO requires [webui] auth = true.")
+        if args.mode in ("run", "restart") and not settings.auth and not ip_address(settings.bind_address).is_loopback:
+            parser.error(f"[webui] auth = false requires a loopback [webui] bind_address, not {settings.bind_address}.")
         mcpo_path = config.select_file(layer_dirs, settings.mcpo_config_file)
         mcpo_definition = mcpo.read(mcpo_path) if mcpo_download or mcpo_serving else None
         timeout = args.wait_timeout if args.wait_timeout is not None else settings.wait_timeout
@@ -1956,11 +2229,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                     archive = transfer.open_archive(moved, minimum=settings.backup_version_min, verify_launcher=False)
         if args.mode in INSTALL_MODES:
             named = {name for add, name in setup_selection.operations if add and name != "all"}
-            return setup_command(
-                args, setup_parts, named=named, project=project_dir, config_dir=config_dir, override_dir=override_dir,
-                layer_dirs=layer_dirs, settings=settings, namespace=namespace, namespace_name=namespace_name,
-                archive=archive, adopted=adopted, system=system_mode, standalone=standalone_setup,
-            )
+            return setup_command(args, scope, setup_parts, named=named, archive=archive, adopted=adopted,
+                                 standalone=standalone_setup)
         compose = Compose(project_dir, files=compose_files, namespace=namespace, settings=settings, verbose=args.verbose,
                           build_apt_sources=args.with_apt_repos)
         if settings.terminal_server_enabled and args.mode in ("run", "restart"):
@@ -1981,186 +2251,23 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             print("Note: the terminal image builds with its base image's APT sources. Add --with-apt-repos to build "
                   "it with the [terminal_server] APT settings.", flush=True)
         if args.mode in TRANSFER_MODES:
-            with (nullcontext() if args.dry_run or args.verify else project_lock(lock_path)):
-                if args.verify:
-                    if args.dry_run:
-                        print(transfer.report("Verification preview", ("Archive", archive.path),
-                                              ("Checks", "Member hashes, contents and image platforms")))
-                    else:
-                        transfer.verify_backup(archive, namespace)
-                    return 0
-                if args.mode == "backup":
-                    # Refuse unavailable types before the executable builds or services stop, also in dry runs.
-                    transfer.check_backup_types(project_dir, config_dir, selected, terminal_key=compose.terminal_secret_file(),
-                                                skip_terminal_server=args.no_terminal_server)
-                    if "mcpo" in selected:
-                        mcpo.read(mcpo_path)
-                    destination = transfer.backup_path(
-                        (args.backup_dir or project_dir / settings.backup_dir).resolve(), namespace=namespace)
-                    stops_services = bool(set(transfer.SERVICE_TYPES) & set(selected))
-                    if stops_services:
-                        steps.append(STOP_DEPLOYMENT)
-                    elif "models" in selected:
-                        # A model snapshot tolerates the serving backend, not the downloader.
-                        steps += [*(() if steps else (VALIDATE,)), STOP_DOWNLOADER]
-                    # A checkout builds the executable that the folder carries; other installations need one.
-                    script = None if system_mode else package_script(project_dir)
-                    executable = None if script is not None else transfer.release_executable(project_dir)
-                    skip_mcpo = args.no_mcpo or (settings.mcpo_enabled and not settings.mcpo_include_in_backup
-                                                and "mcpo" not in selected)
-                    skip_web_search = (args.no_web_search or not settings.web_search_enabled
-                                       or not settings.web_search_include_in_backup)
-                    # Name the namespace in follow-up commands only when the project's settings select another one.
-                    followup_name = None if namespace_name == settings.namespace_name else namespace_name
-                    if args.dry_run:
-                        print(transfer.report("Backup preview", ("Project", project_dir), ("Deployment", namespace),
-                                              ("Folder", destination), ("Contents", ", ".join(selected))))
-                        print("\nPlanned actions")
-                        print(f"  Build the standalone executable at {project_dir / DIST_DIR / 'loaf'}" if script
-                              else f"  Include the standalone executable {executable}")
-                        if args.no_terminal_server:
-                            print("  Exclude the terminal server image, user volume and key")
-                        elif "images" in selected:
-                            print("  Include the Open Terminal image if available locally")
-                        if skip_mcpo:
-                            print("  Exclude the MCPO image and state")
-                        if skip_web_search:
-                            print("  Exclude the web search image")
-                        for step in steps:
-                            compose.preview(step)
-                        if "models" in selected:
-                            print("  Check saved Modelfiles against the Ollama model store")
-                    else:
-                        if "installers" in selected:
-                            if script is not None:
-                                print("Build fallback launcher", file=sys.stderr, flush=True)
-                                result = build_executable(project_dir, script, verbose=args.verbose)
-                                if result:
-                                    return result
-                                executable = project_dir / DIST_DIR / "loaf"
-
-                        def prepare_services():
-                            for step in steps:
-                                compose.execute(step, indent="  ")
-
-                        hashes = transfer.backup_bundle(
-                            project_dir, destination, prepare_services, types=selected,
-                            namespace_name=namespace_name, executable=executable,
-                            compression_level=settings.compression_level, terminal_key=compose.terminal_secret_file(),
-                            skip_terminal_server=args.no_terminal_server, config_dir=config_dir,
-                            skip_mcpo=skip_mcpo,
-                            skip_web_search=skip_web_search,
-                            include_mcpo_image=settings.mcpo_enabled,
-                            mcpo_definition=mcpo_path,
-                            mcpo_registry=settings.mcpo_npm_registry,
-                            system=system_mode,
-                        )
-                        print("\n" + transfer.report("Backup complete", ("Folder", destination),
-                                                     ("Deployment", namespace), ("Contents", ", ".join(selected))),
-                              flush=True)
-                        print("\n" + transfer.file_hashes(hashes, created=True), flush=True)
-                        print("\nHandle the backup folder securely\n  It contains credentials and WebUI data. "
-                              "Restrict access and use an encrypted channel when transferring it.", flush=True)
-                        if export_models or stops_services:
-                            resume = next_command(project_dir, override_dir, followup_name, "run", "offline",
-                                                  system=system_mode)
-                            print(f"\nResume serving\n  The backup stopped the deployment's services.\n  {resume}",
-                                  flush=True)
-                elif args.dry_run:
-                    print(transfer.report("Restore preview", ("Archive", archive.path), ("Project", project_dir),
-                                          ("Deployment", namespace), ("Contents", ", ".join(selected))))
-                    actions = []
-                    if adopt_backup:
-                        actions.append(f"Move the backup to {project_dir / 'backup'} and make {project_dir} the project")
-                    actions.append("Check the archive before applying the selected data")
-                    if archive.skip_terminal_server:
-                        # The backup was made with --no-terminal-server.
-                        if "config" in selected:
-                            actions.append("Disable the terminal server in the restored settings")
-                        if "webui" in selected:
-                            actions.append("Remove loaf's saved terminal connection from the restored WebUI data")
-                    if archive.skip_mcpo:
-                        actions.append("Disable MCPO in restored settings and remove its managed WebUI connections when selected")
-                    if not system_mode and "config" not in selected and not project_ready(project_dir, config_dir):
-                        actions.append(f"Create {config_dir / config.CONFIG_NAME} and the model list in effect")
-                    print("\nPlanned actions")
-                    for action in actions:
-                        print(f"  {action}")
-                    for step in steps:
-                        compose.preview(step)
-                    if adopt_backup and assets.system_deployment_installed():
-                        print("\n" + system_restore_hint(project_dir))
+            if args.verify:
+                if args.dry_run:
+                    print(transfer.report("Verification preview", ("Archive", archive.location),
+                                          ("Checks", "Member hashes, contents and image platforms")))
                 else:
-                    restored = transfer.restore(
-                        project_dir, archive, components, namespace=namespace, settings=settings,
-                        configuration=(layer_dirs[:-1], config_dir, namespace_name), delete=args.delete,
-                        system=system_mode, rotate_terminal_key=system_mode or assets.standalone_executable() is None,
-                    )
-                    if not system_mode and not project_ready(project_dir, config_dir):
-                        # A project without settings gets the default ones, like after standalone setup.
-                        setup.prepare_configuration(config_dir, layer_dirs[:-1],
-                                                    None if settings.models_file is not None else "models.ini",
-                                                    hint=False)
-                    if restored.settings is not None:
-                        compose = Compose(project_dir, files=compose_files, namespace=namespace, settings=restored.settings,
-                                          verbose=args.verbose)
-                    import_models = "models" in restored.types and (
-                        compose.settings.import_models if args.import_models is None else args.import_models
-                    )
-                    workflow_mode = "offline" if import_models else "restore"
-                    timeout = args.wait_timeout if args.wait_timeout is not None else compose.settings.wait_timeout
-                    steps = plan("offline", wait_timeout=timeout, import_definitions=True, cpu=args.cpu,
-                                 mcpo_server=False, web_search=False) \
-                        if import_models else []
-                    if import_models:
-                        print("\nImport Modelfiles", file=sys.stderr, flush=True)
-                    for step in steps:
-                        compose.execute(step, indent="  ")
-                    print("\n" + transfer.report("Restore complete", ("Archive", archive.path), ("Project", project_dir),
-                                                 ("Deployment", namespace), ("Contents", ", ".join(restored.types))),
-                          flush=True)
-                    if archive.skip_terminal_server and restored.settings is not None:
-                        print("  The backup leaves out the terminal server. The restored settings disable it.", flush=True)
-                    if import_models:
-                        backend = "CPU Ollama" if args.cpu else "GPU Ollama"
-                        print(f"\nModelfiles\n  Import complete. {backend} is ready. Open WebUI is stopped.", flush=True)
-                    # Name the namespace only when the project's settings would select another one.
-                    followup_name = None if namespace_name == compose.settings.namespace_name else namespace_name
-                    key = config.terminal_secret_path(project_dir, compose.settings.terminal_server_secret_file)
-                    if compose.settings.terminal_server_enabled and not key.exists():
-                        # offline would stop at the missing terminal key, which setup creates on request.
-                        followup = next_command(project_dir, override_dir, None, "setup", "terminal-server-key",
-                                                system=system_mode)
-                    else:
-                        followup = next_command(project_dir, override_dir, followup_name, "run", "offline",
-                                                *(("--cpu",) if args.cpu else ()), system=system_mode)
-                    print(f"\nNext step\n  {followup}", flush=True)
-                    if adopted is not None and assets.system_deployment_installed():
-                        print("\n" + system_restore_hint(adopted), flush=True)
-            if args.attach:
-                follow_logs(compose, workflow_mode, dry_run=args.dry_run, import_definitions=import_models)
-            return 0
-        if args.mode == "status":
+                    transfer.verify_backup(archive, namespace, sha256_hex=args.sha256)
+                return 0
+            if args.mode == "backup":
+                return backup_command(args, scope, compose=compose, selected=selected, steps=steps,
+                                      mcpo_path=mcpo_path, export_models=export_models)
             if args.dry_run:
-                execute_plan(compose, steps, lock_path=lock_path, dry_run=True)
-                gpu_check = "" if args.cpu else ", GPU access"
-                print(f"Check Compose version, local images{gpu_check}, volumes and WebUI host ports")
-            else:
-                print(f"Deployment  {compose.project_name}", flush=True)
-                print(f"Project     {project_dir}", flush=True)
-                print(f"WebUI URL   {settings.webui_url()}", flush=True)
-                report_settings(layer_dirs, namespace_name, config_dir,
-                                project_dir / ".env" if settings.docker_env_enable else None)
-                ready = readiness.check(compose, cpu=args.cpu)
-                print("\nContainers across all profiles", flush=True)
-                for step in steps:
-                    compose.execute(step)
-                print(f"\nPreflight {'passed' if ready else 'failed'}.", flush=True)
-                if not ready:
-                    return 1
-            if args.attach:
-                follow_logs(compose, args.mode, dry_run=args.dry_run)
-            return 0
+                return restore_preview(args, scope, archive=archive, compose=compose, selected=selected, steps=steps,
+                                       adopt_backup=adopt_backup, import_models=import_models)
+            return restore_command(args, scope, archive=archive, components=components, compose=compose,
+                                   compose_files=compose_files, adopted=adopted)
+        if args.mode == "status":
+            return status_command(args, scope, compose=compose, steps=steps)
         if ask_docker:
             with project_lock(lock_path):
                 state = serving_state(compose)
@@ -2184,11 +2291,11 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                     compose.mcpo_generation = mcpo.prepare(
                         project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry, online=False,
                     )
-                note_terminal_network(settings, args.mode, serving)
+                note_serving(settings, args.mode)
                 check_gpu_host(cpu)
                 execute_plan(compose, steps, lock_path=None)
         else:
-            note_terminal_network(settings, args.mode, serving)
+            note_serving(settings, args.mode)
             if not args.dry_run:
                 check_gpu_host(cpu)
             if mcpo_definition is not None:

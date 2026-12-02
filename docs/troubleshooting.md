@@ -18,10 +18,11 @@ In WSL2, use a Windows NVIDIA driver with WSL2 support. For both native Debian
 and Debian in WSL2, configure the NVIDIA Container Toolkit on the Docker Engine
 host.
 
-The default `loaf-ollama-cuda13` build needs NVIDIA driver 580 or newer.
-`nvidia-smi` on the host shows the driver version. For driver 550 to 579, set
-`[images] ollama_image = loaf-ollama-cuda12` and run `loaf build` while
-connected.
+The `loaf-ollama-cuda12` build needs NVIDIA driver 550 or newer and the
+`loaf-ollama-cuda13` build driver 580 or newer. `nvidia-smi` on the host shows
+the driver version. Select the build with `[images] ollama_image` and run
+`loaf build` while connected.
+[Ollama build recipes](configuration.md#select-an-ollama-build-recipe)
 
 ```bash
 docker exec loaf-ollama-offline-1 nvidia-smi
@@ -118,7 +119,8 @@ folder button next to the terminal selector below the chat input.
 
 ## Packages in the terminal
 
-Commands run as root, so `apt-get install` works in the chat's container.
+Commands run as the account's user, so install packages with `sudo apt-get
+install`; with `[terminal_server] root = true`, commands run as root.
 If `apt-get update` finds no package sources, check which sources the current
 terminal network mode enables. In `host` mode, check the mirror's listener
 address and port on the Docker host. [Terminal network modes](terminal-server.md#network-access) ·

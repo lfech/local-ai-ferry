@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tarfile
 from tempfile import TemporaryDirectory
+import threading
 from time import sleep
 import unittest
 from unittest.mock import patch
@@ -546,12 +547,17 @@ class TransferTests(StockDefaultsTestCase):
         self.assertNotIn(transfer.TERMINAL_KEY, read_members(self.archive))
 
         self.volumes.clear()
+        # The preview names both changes before anything is read or changed.
+        self.assertEqual(self.invoke("restore", "--dry-run", "--archive", str(self.bundle), custom=False,
+                                     project=self.destination), 0, self.progress.getvalue())
+        self.assertIn("  Disable the terminal server in the restored settings\n"
+                      "  Remove loaf's saved terminal connection from the restored WebUI data\n", self.output.getvalue())
         self.docker_calls.clear()
         self.assertEqual(self.invoke("restore", "--archive", str(self.bundle), custom=False, project=self.destination),
                          0, self.progress.getvalue())
         restored = (self.destination / "config/config.ini").read_text(encoding="utf-8")
         self.assertEqual(restored, "# Local settings\n[terminal_server]\n# The terminal is on here.\nenabled = false\n")
-        drop = [call for call in self.docker_calls if transfer.DROP_TERMINAL_CONNECTION in call]
+        drop = [call for call in self.docker_calls if "-c" in call and call[-1] == "terminal"]
         self.assertEqual(len(drop), 1)
         self.assertIn("type=volume,source=loaf-open-webui,target=/app/backend/data,volume-nocopy", drop[0])
         self.assertIn("--network", drop[0])
@@ -569,12 +575,52 @@ class TransferTests(StockDefaultsTestCase):
                     ("models.default_metadata", json.dumps(
                         {"terminalId": "loaf-terminal", "capabilities": {"terminal": True}})),
                 ))
-            script = transfer.DROP_TERMINAL_CONNECTION.replace("/app/backend/data/webui.db", str(database))
-            subprocess.run([sys.executable, "-c", script], check=True, capture_output=True)
+            script = (transfer.assets.DATA_DIR / "docker/open-webui/mcpo_connections.py").read_text(encoding="utf-8")
+            script = script.replace("/app/backend/data/webui.db", str(database))
+            subprocess.run([sys.executable, "-c", script, "terminal"], check=True, capture_output=True)
             with closing(sqlite3.connect(database)) as db:
                 rows = dict(db.execute("SELECT key, value FROM config"))
             self.assertEqual(json.loads(rows["terminal_server.connections"]), [{"id": "other"}])
             self.assertNotIn("terminalId", json.loads(rows["models.default_metadata"]))
+
+    def test_verify_and_restore_stream_a_piped_archive_and_check_its_sha256(self):
+        self.settings.write_text("[webui]\nport = 8818\n", encoding="utf-8")
+        self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
+        data = self.archive.read_bytes()
+        digest = sha256(data).hexdigest()
+
+        def stdin():
+            return patch.object(transfer.sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
+
+        with stdin():
+            self.assertEqual(self.invoke("backup", "--verify", "--archive", "-", "--sha256", digest.upper(),
+                                         custom=False), 0, self.progress.getvalue())
+        self.assertIn(f"{digest}  -", self.output.getvalue())
+        self.assertIn("Archive  standard input", self.progress.getvalue())
+        with stdin(), redirect_stderr(io.StringIO()):
+            piped = transfer.open_archive(transfer.STDIN)
+            transfer.unpack(piped, None, set())
+            with self.assertRaisesRegex(transfer.TransferError, "standard input is a pipe, which loaf can read only once"):
+                transfer.unpack(piped, None, set())
+        # A different archive changes nothing, even when its members pass their checks.
+        with stdin():
+            self.assertEqual(self.invoke("restore", "--archive", "-", "--sha256", "0" * 64, custom=False,
+                                         project=self.destination), 1)
+        self.assertIn(f"has the SHA-256 {digest}, not the expected", self.progress.getvalue())
+        self.assertFalse((self.destination / "config/config.ini").exists())
+        # A named pipe, such as /dev/stdin or ssh's output, is read once while restore checks and stages it.
+        pipe = self.destination.parent / "archive.pipe"
+        os.mkfifo(pipe)
+        writer = threading.Thread(target=pipe.write_bytes, args=(data,))
+        writer.start()
+        try:
+            self.assertEqual(self.invoke("restore", "--archive", str(pipe), "--sha256", digest, custom=False,
+                                         project=self.destination), 0, self.progress.getvalue())
+        finally:
+            writer.join(timeout=30)
+        self.assertIn("port = 8818", (self.destination / "config/config.ini").read_text(encoding="utf-8"))
+        with self.assertRaisesRegex(SystemExit, "2"), redirect_stderr(io.StringIO()):
+            cli.main(["--project-dir", str(self.project), "restore", "--sha256", "abc"])
 
     def test_restore_edits_single_settings_lines(self):
         self.settings.write_text("# Keep this comment.\n[webui]\n# Port comment\nport = 8818\n", encoding="utf-8")
@@ -1120,6 +1166,26 @@ class TransferTests(StockDefaultsTestCase):
                          self.progress.getvalue())
         self.assertTrue(self.output.getvalue().rstrip().endswith(" offline --cpu"), self.output.getvalue())
 
+    def test_attach_follows_the_logs_of_what_each_transfer_runs(self):
+        followed = []
+
+        def follow(compose, mode, *, dry_run, import_definitions=False):
+            followed.append((mode, dry_run, import_definitions))
+
+        with patch.object(cli, "follow_logs", side_effect=follow):
+            self.assertEqual(self.invoke("backup", "models", "--dry-run", "--attach"), 0, self.progress.getvalue())
+            self.assertEqual(self.invoke("backup", "models", "--export", "--attach"), 0, self.progress.getvalue())
+            self.assertEqual(self.invoke("restore", "models", "--import", "--dry-run", "--attach",
+                                         project=self.destination), 0, self.progress.getvalue())
+            self.assertEqual(self.invoke("restore", "models", "--no-import", "--dry-run", "--attach",
+                                         project=self.destination), 0, self.progress.getvalue())
+            self.assertEqual(self.invoke("restore", "models", "--import", "--attach", project=self.destination), 0,
+                             self.progress.getvalue())
+            self.assertEqual(self.invoke("restore", "models", "--no-import", "--attach", project=self.destination),
+                             0, self.progress.getvalue())
+        self.assertEqual(followed, [("backup", True, False), ("download", False, False), ("offline", True, True),
+                                    ("restore", True, False), ("offline", False, True), ("restore", False, False)])
+
     def test_backup_warns_about_modelfiles_and_keeps_the_snapshot(self):
         blob = "models/blobs/sha256-fixture"
         recipe = b"FROM /ollama/" + blob.encode() + b"\nPARAMETER temperature 0.2\n"
@@ -1408,10 +1474,23 @@ class ArchiveValidationTests(unittest.TestCase):
     def test_volume_payload_accepts_links_inside_one_volume(self):
         write_members(
             self.path, ("webui", "dir", None), ("webui/models", "file", b"data"),
-            ("webui/copy", "hardlink", "webui/models"), ("webui/latest", "symlink", "/elsewhere"),
+            ("webui/copy", "hardlink", "webui/models"), ("webui/cache", "dir", None),
+            ("webui/cache/latest", "symlink", "../models"),
             (ACCOUNT, "dir", None),
         )
         transfer.validate_volume_payload(self.path, {"webui", ACCOUNT})
+        # In a home, absolute links point into the chat container, as a virtualenv's python does.
+        write_members(
+            self.path, ("users", "dir", None), (f"users/{'a' * 64}", "dir", None),
+            (f"users/{'a' * 64}/python", "symlink", "/usr/bin/python3"),
+            (f"users/{'a' * 64}/notes", "symlink", "python"),
+        )
+        transfer.validate_volume_payload(self.path, {"users"})
+        # An account folder that links to another one would give its owner the other account's home.
+        write_members(self.path, ("users", "dir", None), (f"users/{'b' * 64}", "dir", None),
+                      (f"users/{'a' * 64}", "symlink", "b" * 64))
+        with self.assertRaisesRegex(transfer.TransferError, "Invalid symbolic link"):
+            transfer.validate_volume_payload(self.path, {"users"})
 
     def test_volume_payload_rejects_paths_types_and_links_outside_the_volumes(self):
         base = (("webui", "dir", None), (ACCOUNT, "dir", None))
@@ -1423,7 +1502,10 @@ class ArchiveValidationTests(unittest.TestCase):
             ("device file", [("webui/console", "device", None)], "Unexpected file type"),
             ("hard link to another volume", [("webui/key", "hardlink", f"{ACCOUNT}/data")], "Invalid hard link"),
             ("hard link with parent segment", [("webui/key", "hardlink", "webui/../x")], "Invalid hard link"),
-            ("link traversal", [("webui/link", "symlink", "/"), ("webui/link/file", "file", b"")], "traverses"),
+            ("link traversal", [("webui/link", "symlink", "."), ("webui/link/file", "file", b"")], "traverses"),
+            ("absolute link", [("webui/key", "symlink", "/run/secrets/terminal-server-key")], "Invalid symbolic link"),
+            ("link above the volume", [("webui/etc", "symlink", "../../../etc")], "Invalid symbolic link"),
+            ("link to another volume", [("webui/data", "symlink", f"../{ACCOUNT}")], "Invalid symbolic link"),
         ):
             with self.subTest(label):
                 write_members(self.path, *base, *members)
@@ -1533,6 +1615,30 @@ class ArchiveValidationTests(unittest.TestCase):
                       ("python-package/pyproject.toml", "file", b""))
         with self.assertRaisesRegex(transfer.TransferError, "Checkout link leaves the checkout"):
             transfer.stage_checkout(self.path, self.root / "checkout")
+
+
+class McpoImageCheckTests(unittest.TestCase):
+    """Restore requires an MCPO image that built the backup's tools for the target Docker platform."""
+
+    def check(self, saved, local=None, platform="linux/amd64"):
+        def output(command, **_):
+            return platform + "\n" if command[:2] == ["docker", "version"] else local
+
+        with patch.object(transfer.subprocess, "check_output", side_effect=output), \
+                patch.object(transfer, "local_image", return_value=local is not None):
+            transfer.check_mcpo_image(Path("."), "loaf", {"sha256:tools"}, saved)
+
+    def test_archived_or_local_image_must_match_the_tools_and_platform(self):
+        image = transfer.mcpo.image_name("loaf")
+        self.check({image: {"sha256:tools": "linux/amd64"}})
+        self.check({image: {"sha256:tools": "linux/amd64/v3"}})
+        with self.assertRaisesRegex(transfer.TransferError, "no MCPO image for the target Docker platform linux/arm64"):
+            self.check({image: {"sha256:tools": "linux/amd64"}}, platform="linux/arm64")
+        self.check(None, local="sha256:tools linux/amd64")
+        with self.assertRaisesRegex(transfer.TransferError, "does not match the backup's tools"):
+            self.check(None, local="sha256:other linux/amd64")
+        with self.assertRaisesRegex(transfer.TransferError, "Restore images first"):
+            self.check(None)
 
 
 class ProgressTests(unittest.TestCase):

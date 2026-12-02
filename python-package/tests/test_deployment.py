@@ -101,7 +101,7 @@ class SettingsLayerTests(unittest.TestCase):
         self.write(self.project / "config", "", "models.ini")
         self.assertEqual(cli.select_models_file(layers, None, None), self.project / "config/models.ini")
 
-    def test_status_names_the_settings_and_warns_about_a_shared_namespace(self):
+    def test_status_names_the_settings_without_namespace_warnings(self):
         self.write(self.system, "[webui]\nport = 3100\n")
         with (
             patch.object(cli.readiness, "check", return_value=True), patch.object(cli.Compose, "execute"),
@@ -109,10 +109,7 @@ class SettingsLayerTests(unittest.TestCase):
         ):
             self.assertEqual(cli.main(["--project-dir", str(self.project), "status"]), 0)
             self.assertIn(f"packaged defaults, {self.system / 'config.ini'}", output.getvalue())
-            self.assertIn("same Docker namespace loaf.", errors.getvalue())
-            errors.truncate(0)
-            self.assertEqual(cli.main(["--project-dir", str(self.project), "--namespace", "v2", "status"]), 0)
-            self.assertNotIn("Warning", errors.getvalue())
+            self.assertNotIn("namespace", errors.getvalue())
         with (
             patch.object(setup, "check_checkout"), patch.object(setup, "prepare_docker"),
             patch.object(setup, "install_toolkit"), patch.object(setup, "install_venv"),
@@ -121,7 +118,7 @@ class SettingsLayerTests(unittest.TestCase):
             redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors,
         ):
             self.assertEqual(cli.main(["--project-dir", str(self.project), "setup"]), 0)
-        self.assertIn("same Docker namespace", errors.getvalue())
+        self.assertNotIn("namespace", errors.getvalue())
 
 
 class SystemModeTests(StockDefaultsTestCase):
@@ -335,7 +332,16 @@ class SystemModeTests(StockDefaultsTestCase):
         self.assertEqual(stat.S_IMODE((shared / ".run.lock").stat().st_mode), 0o660)
         with locks.project_lock(self.root / ".run.lock"):
             pass
-        self.assertEqual(stat.S_IMODE((self.root / ".run.lock").stat().st_mode), 0o600)
+        # Elsewhere the docker group shares the lock, so that its members can use a project after a root run.
+        try:
+            docker = grp.getgrnam(locks.SHARED_GROUP).gr_gid
+        except KeyError:
+            docker = None
+        member = docker is not None and (os.geteuid() == 0 or docker in (os.getegid(), *os.getgroups()))
+        lock = (self.root / ".run.lock").stat()
+        self.assertEqual(stat.S_IMODE(lock.st_mode), 0o660 if member else 0o600)
+        if member:
+            self.assertEqual(lock.st_gid, docker)
 
 
 class GuideTests(unittest.TestCase):

@@ -4,6 +4,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 import json
 from pathlib import Path
+import re
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -78,6 +79,9 @@ class IntegrationTests(StockDefaultsTestCase):
         (self.project / "config").mkdir(exist_ok=True)
         (self.project / "config/config.ini").touch()
         unit = self.generate("systemd")
+        # The sections come in systemd's usual order.
+        self.assertEqual(re.findall(r"(?m)^\[(\w+)\]$", unit), ["Unit", "Service", "Install"])
+        self.assertTrue(unit.endswith("[Install]\nWantedBy=multi-user.target\n"))
         self.assertIn("Type=exec\n", unit)
         self.assertNotIn("RemainAfterExit", unit)
         self.assertIn("WorkingDirectory=" + str(self.project).replace("%", "%%") + "\n", unit)

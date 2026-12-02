@@ -7,6 +7,112 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-02 23:43 CET — Run the CPU and GPU model workflows in one test run
+
+The author approved the specification change in [testing](../specification/testing.md): the CPU and GPU
+model workflows no longer exclude each other.
+
+- `tests/test_docker_gpu.py` holds the six cases in `ModelWorkflow`. `CpuModelWorkflowTests` runs them with
+  `RUN_CPU_TESTS`, `GpuModelWorkflowTests` with `RUN_GPU_TESTS`; only the GPU class has the GPU precondition.
+  With both flags, each class downloads the model and uses its own Compose projects.
+- `RUN_CPU_TESTS` no longer turns `RUN_GPU_TESTS` off. `loaf test --cpu` still runs only the CPU workflow.
+- The test groups are "Model serving and transfer on CPU", then "on GPU". The badges stay as they were: the CPU
+  workflow counts toward Docker, the GPU workflow toward GPU inference. One run with both flags refreshes both.
+- Docs: the combined command and the class selectors in the testing guide, `--cpu` in the
+  [CLI reference](../cli-help.md) and the test flags in [Configuration](../configuration.md).
+- `python-package/src/loaf/data/config/config.ini` is a symbolic link to `config/config.ini` again. An earlier
+  `sed -i` in this cycle had replaced it with a copy of the same content.
+
+## 2026-12-02 23:23 CET — Restore keeps WebUI settings; split cli.main; declarative settings
+
+The author asked to implement the evaluated complexity items.
+
+- **Restore cleanup (fixes the reset of stored web search settings).**
+  - Restore of `webui` from a backup that leaves out MCPO no longer runs the full startup sync with an empty
+    environment, which reset `web.search.*` and removed loaf's banner.
+  - `mcpo_connections.py` has one cleanup entry point, `drop_restored`, which restore runs as
+    `python3 -c SCRIPT terminal mcpo` in the restored WebUI image. It removes only loaf's terminal connection,
+    its MCPO connections, and their default and per-model selections.
+  - `transfer.drop_webui_connections` replaces `DROP_TERMINAL_CONNECTION` and the two runner functions.
+  - The startup sync and the cleanup share `open_settings` and `select_model_tools`.
+- **`cli.main`.**
+  - Version, docs and completion, package and clean, status, backup, the restore preview and restore are
+    handlers. `main` went from 909 to 673 lines.
+  - A frozen `Scope` dataclass carries project, config and override directories, layers, settings,
+    namespace, namespace name and system mode. `main` builds it once; `setup_command`, `status_command` and
+    the transfer handlers take it.
+  - Behaviour is unchanged: every string constant of `cli.py` is the same except new docstrings.
+- **`transfer.restore`.** The MCPO image and platform check is `check_mcpo_image`; the rest of `restore`
+  stays linear because its phase order carries the rule that nothing changes before every check passed.
+  Shared save and restore helpers for volumes were dropped: they would save no lines.
+- **Settings.**
+  - Each `Settings` field declares its section, parser, default and, if it passes unchanged to Compose, its
+    variable, for example `port: int = setting("webui", port_value, 3000, env="LOAF_WEBUI_PORT")`.
+  - `SECTIONS`, the mapping from INI keys to fields and the direct Compose variables are derived from those
+    declarations. `PREFIXED_SECTIONS` keeps the rule that `[terminal_server]`, `[mcpo]`, `[web_search]` and
+    `[package]` fields carry their section name. Derived Compose variables stay hand-written.
+  - `config.py` is 81 lines shorter. Only the order of the variable assignments that `-v` prints can differ.
+- **Tests.**
+  - The restore cleanup for each kind of left-out service.
+  - The MCPO image check.
+  - The `--attach` log modes of backup and restore, including dry runs.
+  - The restore preview of a backup without the terminal server.
+- **Docs.** The `--no-mcpo` restore text in the [CLI reference](../cli-help.md) says what restore removes.
+
+## 2026-12-02 22:55 CET — Resolve audit issues 1–13 with the author's decisions
+
+Decisions: [problem fix decisions](../issues/resolutions.md#problem-fix-decisions). The author approved
+the specification changes: [architecture](../specification/architecture.md) (root mode, per-account
+workspace limits, proxy sandbox, account sweep, run notes, `--sha256` and piped archives, volume links,
+lock group, `--allow-root`, the settings table link) and [testing](../specification/testing.md) (the
+local APT case now uses `sudo apt`).
+
+- 1 — The Debian `postinst` creates `/var/lib/loaf/dist` and `dist/install-cache` with mode `2770` and
+  gives existing cache folders the group and mode.
+- 2 — [Settings and shipped defaults](../configuration.md#settings-and-shipped-defaults) is the one table
+  with every setting, its shipped value and the reason. Other guides no longer state defaults or "off by
+  default". A documentation test compares the table with `config/config.ini`.
+- 2, 12 — `loaf run` and `restart` print a `Note:` for `[terminal_server] network = host|local`, enabled
+  web search, `[terminal_server] root = true` and `[webui] auth = false`, also when Open WebUI serves on
+  localhost only. `auth = false` with a non-loopback `bind_address` is refused.
+- 3 — The shared-namespace warning and `config.shared_system_deployment` are removed; the namespace is
+  the user's choice.
+- 4 — `[package] code_signature = integrity | authentication`. `loaf setup signature-key` (named only;
+  standalone and Debian) downloads the key from `code_signature_key_url`, requires it to be the key that
+  signs the installation, pins its SHA-256 and switches to `authentication`. A different pin needs
+  `--force`. The release build and workflow publish `loaf-signing-key.pem` as a release asset;
+  [Releases](../releases.md) documents the Ed25519 key format and the lasting key and GitHub secret.
+- 5 — The terminal proxy sends `Content-Security-Policy: sandbox` for active types and
+  `X-Content-Type-Options: nosniff` on every proxied response.
+- 6 — `[terminal_server] root = false` (new default): the runner renames the image's UID 1000 account
+  after the Open WebUI account, gives it the account folders, allows `apt`, `apt-get`, `apt-cache` and
+  `dpkg` through a sudoers file and serves every command as that user. `root = true` keeps root and adds
+  `no-new-privileges`. `loaf run`, `restart` and `restore` note root mode.
+- 7 — Restore accepts symbolic links only inside their volume; inside an account home of `users`,
+  absolute links are also accepted (they resolve in the chat container), an account folder itself must
+  not be a link.
+- 8 — The provisioner removes draft containers and folders of deleted Open WebUI accounts.
+- 9 — `max_workspaces_per_account = 3` and `max_workspaces = 45`.
+- 10 — The NVIDIA repository key is checked against a pinned fingerprint; [Debian](../debian.md)
+  names it.
+- 11 — `--wait-timeout` and `wait_timeout` accept at most one week.
+- 13:
+  - `loaf --version` prints the release; `loaf version` keeps the installation details. A checkout reports
+    its `pyproject.toml` version before stale package metadata.
+  - Locks are `0660` in the `docker` group, which every loaf user needs anyway. A separate loaf group
+    would add nothing, because Docker access is root-equivalent and Linux groups do not nest. A lock that
+    another user owns names the `chown` that fixes it.
+  - `--allow-root` is a global option: root refuses to change another user's project without it, except
+    for dry runs, `status`, `integration` and `docker ps`.
+  - `--archive -`, `/dev/stdin` and FIFOs stream a backup (for example from `ssh`) for `restore` and
+    `backup --verify`. `--sha256 HEX` refuses an archive with another hash before anything changes.
+  - The systemd unit lists `[Unit]`, `[Service]` and `[Install]` in that order.
+- Comments: `config.ini` names `loaf setup apt-repository`; the terminal Dockerfile describes both modes.
+  [Terminal server](../terminal-server.md) states that `sudo dpkg` still yields root inside the
+  container and adds an [untrusted input](../terminal-server.md#untrusted-input) section.
+- [Upgrade](../upgrade.md) notes that existing chat containers switch to the account user.
+- Rebuild `loaf/open-terminal` (`loaf build`) to get the new runner and provisioner.
+
 ## 2026-12-02 16:20 CET — Package the committed config defaults and mark defaults in the Debian template
 
 - `loaf package` and `scripts/build-release.sh` now embed `config.ini`, `models.ini` and `mcpo.json` as

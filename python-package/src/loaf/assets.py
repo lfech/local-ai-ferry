@@ -82,13 +82,15 @@ def standalone_executable() -> Path | None:
 
 
 def release_version() -> str:
+    """The checkout's pyproject.toml version, which a pull changes before setup reinstalls, else the package metadata."""
+    checkout = source_checkout()
+    metadata = checkout / "python-package/pyproject.toml" if checkout else None
+    if metadata and metadata.is_file() and (
+            match := re.search(r'(?m)^version = "([^"]+)"$', metadata.read_text(encoding="utf-8"))):
+        return match[1]
     try:
         return importlib.metadata.version(DISTRIBUTION)
     except importlib.metadata.PackageNotFoundError:
-        checkout = source_checkout()
-        metadata = checkout / "python-package/pyproject.toml" if checkout else None
-        if metadata and (match := re.search(r'(?m)^version = "([^"]+)"$', metadata.read_text(encoding="utf-8"))):
-            return match[1]
         return "unknown"
 
 

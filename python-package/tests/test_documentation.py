@@ -120,6 +120,24 @@ class DocumentationTests(unittest.TestCase):
             with self.subTest(flag=flag):
                 self.assertIn(f"`{flag}", reference)
 
+    def test_settings_table_lists_every_setting_with_its_shipped_value(self):
+        from configparser import ConfigParser
+
+        from loaf import config
+
+        shipped = ConfigParser(interpolation=None)
+        shipped.read(ROOT / "config/config.ini", encoding="utf-8")
+        guide = (ROOT / "docs/configuration.md").read_text(encoding="utf-8")
+        section = guide.split("\n## Settings and shipped defaults\n", 1)[1].split("\n## ", 1)[0]
+        rows = {(name, key): value.strip()
+                for name, key, value in re.findall(r"^\| `\[(\w+)\] (\w+)` \| ([^|]+) \|", section, re.M)}
+        expected = {(name, key) for name, keys in config.SECTIONS.items() for key in keys}
+        self.assertEqual(set(rows), expected)
+        for (name, key), documented in rows.items():
+            with self.subTest(setting=f"[{name}] {key}"):
+                value = shipped.get(name, key, fallback=None)
+                self.assertEqual(documented, "not set" if value is None else f"`{value}`" if value else "blank")
+
     def test_root_readme_links_every_guide(self):
         targets = {unquote(link.path).lstrip("/") for link in markdown_links(ROOT / "README.md")
                    if not (link.scheme or link.netloc)}

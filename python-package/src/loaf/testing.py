@@ -35,7 +35,7 @@ TEST_GROUPS = (
         "test_resources", "test_transfer.ArchiveValidationTests", "test_transfer.ProgressTests",
         "test_transfer.ModelTransferTests", "test_transfer.VolumeRestoreTests", "test_transfer",
     )),
-    ("Packaging and documentation", ("test_documentation", "test_release", "test_package")),
+    ("Packaging and documentation", ("test_documentation", "test_release", "test_signing", "test_package")),
     ("WebUI, Open Terminal and MCPO unit tests", (
         "test_open_webui_filter", "test_terminal_server.TerminalServerSettingsTests",
         "test_terminal_server.ProvisionerTests", "test_terminal_server.RunnerTests",
@@ -48,7 +48,8 @@ TEST_GROUPS = (
         "test_docker.DockerTests", "test_debian",
     )),
     ("Open Terminal and MCPO workflows", ("test_terminal_server.TerminalServerDockerTests", "test_mcpo.McpoWorkflowTests")),
-    ("Model serving and transfer", ("test_docker_gpu",)),
+    ("Model serving and transfer on CPU", ("test_docker_gpu.CpuModelWorkflowTests",)),
+    ("Model serving and transfer on GPU", ("test_docker_gpu.GpuModelWorkflowTests",)),
 )
 MODEL_WORKFLOW_ORDER = {
     name: order for order, name in enumerate((

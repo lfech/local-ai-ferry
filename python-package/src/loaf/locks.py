@@ -9,6 +9,8 @@ from typing import Iterator
 
 PROJECT_LOCK = ".run.lock"
 RUNTIME_LOCK = ".loaf-runtime.lock"
+# Every loaf user needs Docker access, so this group shares the system deployment and the project locks.
+SHARED_GROUP = "docker"
 
 
 class AlreadyRunningError(RuntimeError):
@@ -32,13 +34,19 @@ def lock_file(path: Path, message: str) -> Iterator[int]:
         raise OSError(f"Lock file must be a regular file: {path}")
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     shared = shared_directory(path.parent)
-    descriptor = os.open(path, flags | getattr(os, "O_BINARY", 0), 0o660 if shared else 0o600)
+    try:
+        descriptor = os.open(path, flags | getattr(os, "O_BINARY", 0), 0o660 if shared else 0o600)
+    except PermissionError as exc:
+        if not path.is_file():
+            raise
+        raise PermissionError(f"Cannot open the lock file {path}, which belongs to UID {path.stat().st_uid}. Run loaf "
+                              f"as that user, or give the file to your user: sudo chown {os.getuid()} {path}") from exc
     try:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise OSError(f"Lock file must be a regular file: {path}")
-        if shared and info.st_uid == os.geteuid() and info.st_mode & 0o060 != 0o060:
-            os.fchmod(descriptor, 0o660)
+        if info.st_uid == os.geteuid():
+            share_with_group(descriptor, info, shared)
         if os.name == "nt":
             import msvcrt
 
@@ -55,6 +63,30 @@ def lock_file(path: Path, message: str) -> Iterator[int]:
     finally:
         os.close(descriptor)
     # Closing releases ownership. Keep the file so waiters share its inode.
+
+
+def share_with_group(descriptor: int, info: os.stat_result, shared: bool) -> None:
+    """Let the other members of the shared group, and the owner after a root run, take the lock too.
+
+    A user outside the group keeps a private lock. A shared directory already gives new files its group.
+    """
+    if os.name == "nt":
+        return
+    import grp
+
+    try:
+        group = grp.getgrnam(SHARED_GROUP).gr_gid
+    except KeyError:
+        group = None
+    if group is not None and info.st_gid != group and not shared:
+        try:
+            os.fchown(descriptor, -1, group)
+        except PermissionError:
+            return
+    elif group is None and not shared:
+        return
+    if stat.S_IMODE(info.st_mode) != 0o660:
+        os.fchmod(descriptor, 0o660)
 
 
 def project_lock(path: Path):

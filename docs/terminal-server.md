@@ -115,10 +115,11 @@ request itself, without a chat container, so the instructions also arrive
 with a chat's first message, while its container still starts:
 
 ```text
-You have a Linux terminal: this chat's own Debian container, where you are root. Do the requested work with the terminal tools. Use list_files for folders, glob_search for names, and grep_search for text. Use read_file to inspect a file, write_file for new files or full rewrites, and replace_file_content for targeted edits. Use run_command for builds, tests, and other shell work, get_process_status for running commands, and display_file to show an artifact. Answer from the tool results. Install packages with apt update, then apt install PACKAGE. /home/chat is deleted with the chat; keep lasting files in /home/user. Answer general questions directly.
+You have a Linux terminal: this chat's own Debian container, where you are a user who can run apt, apt-get, apt-cache and dpkg with sudo. Do the requested work with the terminal tools. Use list_files for folders, glob_search for names, and grep_search for text. Use read_file to inspect a file, write_file for new files or full rewrites, and replace_file_content for targeted edits. Use run_command for builds, tests, and other shell work. Use get_process_status for a running command and display_file to show an artifact. Answer from the tool results. Install packages with sudo apt update, then sudo apt install PACKAGE. /home/chat is deleted with the chat; keep lasting files in /home/user. Answer general questions directly.
 ```
 
-The provisioner adjusts the APT guidance to the workspace's package sources.
+With `root = true`, the prompt says `where you are root` and leaves out
+`sudo`. The provisioner adjusts the APT guidance to the workspace's package sources.
 When there is no reachable configured source, it tells the model to use the
 installed programs. [Network access](#network-access)
 
@@ -195,8 +196,9 @@ and model commands share the working directory you select.
 | `user` | `/home/user` | Shared by all chats of your account and kept until an administrator removes it. It also holds your shell settings and other dotfiles. |
 | `chat` | `/home/chat` | Private to the chat's container. It stays with the chat's installed packages while the chat exists, also while the container is stopped. Deleting the chat removes it. A temporary chat's folder is removed when it has been idle for `idle_seconds` and when the terminal server stops. |
 
-Your commands and the model's commands run as root in the same container, so
-both can change both folders and install packages with `apt`. Use
+Your commands and the model's commands run as the same user in the same
+container, so both can change both folders and install packages with
+`sudo apt`. Use
 `/home/chat` for files to remove with the chat and `/home/user` for files to
 keep. A draft's `/home/chat` belongs to the account's draft container, not to
 the chat that the first message creates.
@@ -279,13 +281,20 @@ all 24 with it, and Granite 4.0 H 350M for 14 and 17 of 24. The
 
 ## Install packages in a chat
 
-Commands run as root, so `apt`, `apt-get` and `sudo apt-get` work as usual in
-a chat's terminal and in model commands. A new chat container has no package
-lists yet, so update them once before the first install:
+Commands run as a user named after the Open WebUI account, derived from its
+username, display name or email address, or `user` when none of them gives a
+valid Linux name. This user may run `apt`, `apt-get`, `apt-cache` and `dpkg`
+as root with `sudo` and no password, and nothing else. With
+`[terminal_server] root = true`, commands run as root instead, and `apt`
+works without `sudo`. Packages run their install scripts as root, so a
+command that installs a crafted package still gains root in its container:
+`root = false` keeps everyday commands unprivileged, while the container and
+its account's folders remain the boundary. A new chat container has no package lists yet, so
+update them once before the first install:
 
 ```text
-apt update
-apt install PACKAGE
+sudo apt update
+sudo apt install PACKAGE
 ```
 
 Model commands run without a terminal. The terminal image therefore sets
@@ -340,31 +349,40 @@ read-only in every chat container.
 
 ## Workspace policy
 
-All settings below belong to `[terminal_server]` in `config/config.ini`.
+All settings below belong to `[terminal_server]` in `config/config.ini`. Their
+shipped values and the reasons for them are in
+[settings and shipped defaults](configuration.md#settings-and-shipped-defaults).
 
-| Setting | Default | Purpose |
-| --- | --- | --- |
-| `enabled` | `false` | Start the provisioner with `loaf run online` and `loaf run offline`. |
-| `include_in_backup` | `true` | Include the `terminal` type in `loaf backup` without type names while the terminal server is enabled: the user volume and the bearer key that Open WebUI's saved connection uses. |
-| `secret_file` | `config/terminal-server.key` | Source for the Compose bearer secret. |
-| `apt_source_file` | blank | Configure a `.list` or `.sources` file for chat containers. [Apply changes to chat containers](#edit-an-apt-source-on-the-offline-host) |
-| `apt_repository_dir` | blank | Host directory for a `file:` repository, mounted read-only in chat containers. [Install packages in a chat](#install-packages-in-a-chat) |
-| `apt_keep_default_sources` | `false` | Keep the image's inherited APT sources alongside any configured sources. [Install packages in a chat](#install-packages-in-a-chat) |
-| `network` | `local` | Choose `isolated`, `host` or `local`. [Network access](#network-access) |
-| `webui_access` | `admins` | Accounts that may use the connection that Open WebUI starts with: `admins`, or `users` for every account. [Enable and connect](#enable-and-connect) |
-| `tool_palette` | `standard` | Publish the standard or reduced model tool list. [Terminal tools](#terminal-tools) |
-| `cpus` | `2` | CPU limit per container. |
-| `memory_mib` | `2048` | Memory limit per container. |
-| `max_workspaces` | `4` | Limit on running containers, one per chat or account draft. |
-| `idle_seconds` | `900` | Minimum time before stopping an idle container. When the limit is full, another chat can take an eligible slot immediately. |
-| `command_seconds` | `900` | Runtime limit for commands started through the tool API. Interactive shells use their terminal sessions. |
-| `command_wait_seconds` | `120` | Time from 0 to 240 seconds that `run_command` and `get_process_status` wait for a command when the model names no wait, so that its output comes in the same tool call. `0` returns at once. [Use the terminal from a model](#use-the-terminal-from-a-model) |
-| `volume_driver` and `volume_options` | `local` and `{}` | Docker volume driver and JSON object of string options for the user volume. Configure a quota-capable volume driver to enforce a hard disk limit. |
+| Setting | Purpose |
+| --- | --- |
+| `enabled` | Start the provisioner with `loaf run online` and `loaf run offline`. |
+| `include_in_backup` | Include the `terminal` type in `loaf backup` without type names while the terminal server is enabled: the user volume and the bearer key that Open WebUI's saved connection uses. |
+| `secret_file` | Source for the Compose bearer secret. |
+| `apt_source_file` | Configure a `.list` or `.sources` file for chat containers. [Apply changes to chat containers](#edit-an-apt-source-on-the-offline-host) |
+| `apt_repository_dir` | Host directory for a `file:` repository, mounted read-only in chat containers. [Install packages in a chat](#install-packages-in-a-chat) |
+| `apt_keep_default_sources` | Keep the image's inherited APT sources alongside any configured sources. [Install packages in a chat](#install-packages-in-a-chat) |
+| `network` | Choose `isolated`, `host` or `local`. [Network access](#network-access) |
+| `webui_access` | Accounts that may use the connection that Open WebUI starts with: `admins`, or `users` for every account. [Enable and connect](#enable-and-connect) |
+| `tool_palette` | Publish the standard or reduced model tool list. [Terminal tools](#terminal-tools) |
+| `cpus` | CPU limit per container. |
+| `memory_mib` | Memory limit per container. |
+| `max_workspaces` | Limit on running containers of all accounts together, one per chat or account draft. |
+| `max_workspaces_per_account` | Limit on the running containers of one account. When it is reached, the account's next chat first stops one of the account's idle containers. |
+| `root` | `false` runs commands as the account's user with `sudo` for the APT tools; `true` runs them as root. [Install packages in a chat](#install-packages-in-a-chat) |
+| `idle_seconds` | Minimum time before stopping an idle container. When the limit is full, another chat can take an eligible slot immediately. |
+| `command_seconds` | Runtime limit for commands started through the tool API. Interactive shells use their terminal sessions. |
+| `command_wait_seconds` | Time from 0 to 240 seconds that `run_command` and `get_process_status` wait for a command when the model names no wait, so that its output comes in the same tool call. `0` returns at once. [Use the terminal from a model](#use-the-terminal-from-a-model) |
+| `volume_driver` and `volume_options` | Docker volume driver and JSON object of string options for the user volume. Configure a quota-capable volume driver to enforce a hard disk limit. |
 
 The image includes Bash, Python, pytest, C/C++ tools, CMake, Ninja, Sphinx and
-sudo. Containers are CPU-only. Commands run as root inside the container with
-only the capabilities that `apt`, `dpkg` and `sudo` need, and set-user-ID
-programs grant no further privileges. Only the provisioner has the Docker
+sudo. Containers are CPU-only. Each container starts as root with only the
+capabilities that `apt`, `dpkg` and `sudo` need. With `root = false` it then
+renames the image's unprivileged account after the Open WebUI account, gives
+it the account's folders and serves every command as that user. Because
+`sudo` is a set-user-ID program, these containers run without Docker's
+`no-new-privileges` option; with `root = true`, set-user-ID programs grant no
+further privileges. Changing `root` replaces the chat containers at their next
+start; their packages go, their folders stay. Only the provisioner has the Docker
 socket. Each container has a writable root filesystem, a bounded temporary
 filesystem at `/tmp`, its account's folder of the user volume at `/home/user`
 and an unpublished API on its own internal bridge. An idle container stops
@@ -394,7 +412,7 @@ closes its container's streams.
 
 | Mode | Container access | APT sources |
 | --- | --- | --- |
-| `local` (default) | The provisioner and every address the Docker host can reach, including the internet when available. | Reachable network mirrors and mounted file repositories. |
+| `local` | The provisioner and every address the Docker host can reach, including the internet when available. | Reachable network mirrors and mounted file repositories. |
 | `host` | The provisioner and services listening on the Docker host's bridge address at `host.docker.internal`. The chat has no default route. | An explicit HTTP(S) mirror at `host.docker.internal` or a mounted file repository. |
 | `isolated` | The provisioner over the chat's internal bridge with no default route. | A file repository mounted with `apt_repository_dir`. |
 
@@ -410,6 +428,33 @@ APT addresses against the network mode. Apply a mode change with `loaf restart`.
 [Restart options](cli-help.md#restart)
 
 [Install packages in a chat](#install-packages-in-a-chat)
+
+`loaf run` and `loaf restart` print a note with `network = local` or `host`,
+also while Open WebUI listens only on this host, because chat containers
+reach beyond it.
+
+### Untrusted input
+
+Models act on text they did not write: web search results, uploaded
+documents, files in the workspace and MCPO tool output. Such text can contain
+instructions that steer a model, a prompt injection, for example to send the
+files in `/home/user` to an address with `curl`, to probe hosts on the LAN, or
+to start processes that hold workspace slots. These settings limit what a
+steered model can do:
+
+- `network = isolated` keeps chat containers off every network but the
+  terminal server's; `host` allows only services on the Docker host.
+- `root = false` keeps commands from changing the container outside the
+  account's folders, except through the APT tools. A package can still run
+  any code as root inside the container.
+- `max_workspaces_per_account` keeps one account from taking every slot, and
+  `command_seconds` ends long commands.
+- `webui_access = admins` keeps the terminal with administrators. In Open
+  WebUI, turn off a model's **Terminal** capability to keep it from the
+  terminal, and keep `[web_search] confirmation = true` to see each query.
+
+The container's capability set, resource limits and separate account folders
+apply in every mode.
 
 #### Docker host mirror
 
@@ -521,6 +566,14 @@ and their networks are named `loaf-terminal-KEY`. `loaf docker ps` lists them.
 docker volume inspect --format '{{json .Labels}}' loaf-terminal-users
 ```
 
+When an administrator deletes an Open WebUI account, the provisioner removes
+the account's draft container and its folder in the user volume within an
+hour, or at its next start. Chat containers go with their chats. Backups made
+before keep the folder. If Open WebUI's data is replaced, for example by a
+new `open-webui` volume, the folders of accounts that the new data lacks go
+too; nothing is removed while Open WebUI has no accounts. To remove an
+account's folder at once, restart the terminal server with `loaf restart`.
+
 [`loaf stop`](cli-help.md#stop) stops the provisioner, which stops the chat
 containers and keeps them. To disable the extension, set
 `enabled = false` and run the desired serving command again. Disable the
@@ -561,9 +614,9 @@ working-directory menu and a chat that starts in its own folder. They verify
 that the Files API lists files created by commands, that other chats see the
 shared `user` files and have their own `chat` files, and that chat deletion
 removes the chat's container. An archived chat retains its files across the
-restart. A separate check installs a package with `apt` and `sudo apt-get`
-from a local repository as root and checks that the saved chat keeps it
-across a restart while a temporary chat starts fresh.
+restart. A separate check installs a package with `sudo apt` and `sudo apt-get`
+from a local repository as the account's user and checks that the saved chat
+keeps it across a restart while a temporary chat starts fresh.
 
 - **Software** — Compile a C library and C++ client with GCC and G++ using
   CMake and Ninja. Reproduce a failing check, edit the C source with Python,
@@ -574,7 +627,7 @@ across a restart while a temporary chat starts fresh.
   restarting, verify the original HTML, upload a revision, and rebuild.
 - **Isolation and limits** — Verify that both accounts keep their own
   workspace files, the second account cannot download the first account's
-  artifact, commands run as root in the selected directory, and a command ends
+  artifact, commands run as the account's user in the selected directory, and a command ends
   when it exceeds the runtime limit. With production isolation, check that the
   host bridges have no IPv4 address, the containers have no default route or
   IPv6 address, and a container cannot reach its peer or the provisioner's

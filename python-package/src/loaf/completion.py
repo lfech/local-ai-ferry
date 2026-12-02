@@ -53,7 +53,7 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
     def option_words(selected):
         return [flag for option in selected for flag in flags[option]]
 
-    options = {TOP: option_words(cli.GLOBAL_OPTIONS)}
+    options = {TOP: option_words((*cli.GLOBAL_OPTIONS, "--version"))}
     for command, details in cli.COMMAND_HELP.items():
         common = [flag for flag in cli.GLOBAL_OPTIONS
                   if flag != "--project-dir" or command not in cli.PROJECTLESS_COMMANDS]

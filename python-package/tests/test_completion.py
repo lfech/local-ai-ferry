@@ -73,10 +73,11 @@ class CompletionScriptTests(unittest.TestCase):
                 self.assertEqual(self.complete(*words), expected)
 
     def test_options_follow_the_command_and_skip_option_values(self):
-        self.assertEqual(self.complete("--"), ["--help", "--project-dir", "--system", "--verbose"])
+        self.assertEqual(self.complete("--"), ["--help", "--project-dir", "--system", "--verbose", "--allow-root",
+                                               "--version"])
         self.assertEqual(self.complete("docker", "rm", "--"),
                          ["--config-dir", "--namespace", "--dry-run", "--force", "--help", "--project-dir", "--system",
-                          "--verbose"])
+                          "--verbose", "--allow-root"])
         self.assertIn("--no-remove-containers", self.complete("stop", "-"))
         self.assertNotIn("-n", self.complete("stop", "-"))
         self.assertIn("--wait-timeout", self.complete("download", "--"))
@@ -101,7 +102,7 @@ class CompletionScriptTests(unittest.TestCase):
         self.assertEqual(self.complete("download", "mcpo", "--m"), [])
         self.assertEqual(self.complete("download", "mcpo", "models", "--m"), ["--models-file"])
         self.assertEqual(self.complete("download", "mcpo", "-a"), [])
-        self.assertEqual(self.complete("backup", "--verify", "--a"), ["--archive"])
+        self.assertEqual(self.complete("backup", "--verify", "--a"), ["--archive", "--allow-root"])
         self.assertEqual(self.complete("backup", "--verify", "mo"), [])
 
     def test_completion_respects_consumed_positionals(self):

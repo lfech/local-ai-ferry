@@ -12,7 +12,7 @@ from tests import DATA, ROOT
 
 DOCKER_TESTS = os.environ.get("RUN_DOCKER_TESTS") == "1"
 CPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_CPU_TESTS") == "1"
-GPU_TESTS = DOCKER_TESTS and not CPU_TESTS and os.environ.get("RUN_GPU_TESTS") == "1"
+GPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_GPU_TESTS") == "1"
 # The downloader, serving and WebUI images of the default deployment.
 DEFAULT_IMAGES = transfer.image_names(config.DEPLOYMENT)
 

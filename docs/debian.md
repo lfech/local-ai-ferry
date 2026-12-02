@@ -29,8 +29,8 @@ applies to a bare-metal Debian host.
 
 ## Prepare Debian before disconnecting it
 
-The default CUDA 13 Ollama build needs NVIDIA driver 580 or newer, and the
-CUDA 12 build needs 550 or newer. Debian 13's own driver package, version
+The CUDA 12 Ollama build, which the packaged settings select, needs NVIDIA
+driver 550 or newer, and the CUDA 13 build needs 580 or newer. Debian 13's own driver package, version
 550, works with the CUDA 12 build. Debian 12's package, version 535, is older
 than Ollama supports, so use NVIDIA's repository there.
 
@@ -88,6 +88,15 @@ socket. If your account was just added to the `docker` group, log out and back
 in so the next shell inherits the membership. Check the current shell with
 `id -nG`. The group grants root-level control of the host.
 
+loaf shares its files through the same group, as Docker shares its socket:
+the system deployment's directories in `/var/lib/loaf` belong to `docker`
+with the setgid bit, and a project's lock file `.run.lock` belongs to `docker`
+with mode 0660, so its members and root can take it in turn. Linux groups
+cannot contain other groups, and every loaf user needs the `docker` group
+anyway, so a separate `loaf` group would add no protection. Run loaf as the
+project's owner: as root in another user's project, commands that write to
+it refuse to run without `--allow-root`.
+
 Once your session has Docker access, check the client, daemon and Compose versions:
 
 ```bash
@@ -123,7 +132,11 @@ the checkout. It ends with the command that activates the virtualenv,
 `.venv/bin/loaf` also works from the checkout root. Setup uses a complete
 local set for the host architecture or fetches the missing installers on a
 connected host. Leave out parts with `-PART`, for example
-`loaf setup -toolkit` on a host that never serves on an NVIDIA GPU. Set up
+`loaf setup -toolkit` on a host that never serves on an NVIDIA GPU. The
+`toolkit` part downloads the packages from NVIDIA's repository like the
+`docker` part does from Docker's: it checks NVIDIA's signing key against a
+pinned SHA-256 and uses a private APT state, so the host's sources and
+keyrings stay unchanged. Set up
 the runtime on a GPU serving host if its Docker daemon has never been
 configured for the toolkit.
 

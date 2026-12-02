@@ -285,8 +285,8 @@ async def check_chat_directories(webui, account, other_account):
     assert (await entries(webui, first, account))["shared-check"] == "directory"
     assert (await entries(webui, first, account, "shared-check"))["model.txt"] == "file"
     assert (await entries(webui, WORKSPACE, account))["shared-check"] == "directory"
-    # Commands run as root in the chat's container, in the selected directory of the account's folder.
-    await webui.run(account, 'test -f shared-check/model.txt && test "$(id -u)" = 0 && touch model-written '
+    # Commands run as the account's own user in the chat's container, in the selected directory of its folder.
+    await webui.run(account, 'test -f shared-check/model.txt && test "$(id -u)" = 1000 && touch model-written '
                     '&& pwd > /home/chat/command-cwd', chat=ids[0])
     assert (await entries(webui, first, account))["model-written"] == "file"
     command_cwd = await webui.request("GET", first + "/files/read", account, params={"path": "/home/chat/command-cwd"})

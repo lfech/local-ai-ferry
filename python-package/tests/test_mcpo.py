@@ -347,6 +347,55 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 # A missing row is left to Open WebUI's own seeding from the environment.
                 self.assertNotIn("code_interpreter.engine", stored)
 
+    def test_restore_cleanup_removes_only_what_loaf_saved_for_left_out_services(self):
+        """Restore runs the module as a script in the WebUI image; other settings, such as web search, stay."""
+        script = (DATA / "docker/open-webui/mcpo_connections.py").read_text(encoding="utf-8")
+        admin = {
+            "tool_server.connections": [{"info": {"id": "loaf-mcpo-time"}, "config": {"enable": True}},
+                                        {"info": {"id": "own"}}],
+            "terminal_server.connections": [{"id": "loaf-terminal"}],
+            "models.default_metadata": {"terminalId": "loaf-terminal", "toolIds": ["server:loaf-mcpo-time", "own"],
+                                        "capabilities": {"web_search": True}},
+            "web.search.enable": True, "web.search.result_count": 10, "web.search.searxng_language": "de",
+            "ui.banners": [{"id": "loaf-web-search-notice"}], "subagents.enable": False,
+        }
+        for kinds, removed in ((("mcpo",), {"tool_server.connections", "models.default_metadata"}),
+                               (("terminal",), {"terminal_server.connections", "models.default_metadata"}),
+                               (("terminal", "mcpo"), {"tool_server.connections", "terminal_server.connections",
+                                                       "models.default_metadata"})):
+            with self.subTest(kinds=kinds), TemporaryDirectory() as folder:
+                path = Path(folder) / "webui.db"
+                with closing(sqlite3.connect(path)) as db, db:
+                    db.execute("CREATE TABLE config (key TEXT PRIMARY KEY, value JSON)")
+                    db.execute("CREATE TABLE model (id TEXT PRIMARY KEY, meta JSON)")
+                    db.executemany("INSERT INTO config VALUES (?, ?)",
+                                   ((key, json.dumps(value)) for key, value in admin.items()))
+                    db.execute("INSERT INTO model VALUES ('m', ?)",
+                               (json.dumps({"toolIds": ["server:loaf-mcpo-time", "own"]}),))
+                subprocess.run([sys.executable, "-c", script.replace("/app/backend/data/webui.db", str(path)), *kinds],
+                               check=True, capture_output=True)
+                with closing(sqlite3.connect(path)) as db:
+                    stored = {key: json.loads(value) if isinstance(value, str) else value
+                              for key, value in db.execute("SELECT key, value FROM config")}
+                    model, = (json.loads(meta) for meta, in db.execute("SELECT meta FROM model"))
+                for key, value in admin.items():
+                    if key not in removed:
+                        self.assertEqual(stored[key], value, key)
+                defaults = stored["models.default_metadata"]
+                self.assertEqual(defaults["capabilities"], {"web_search": True})
+                if "mcpo" in kinds:
+                    self.assertEqual(stored["tool_server.connections"], [{"info": {"id": "own"}}])
+                    self.assertEqual(defaults["toolIds"], ["own"])
+                    self.assertEqual(model["toolIds"], ["own"])
+                else:
+                    self.assertEqual(model["toolIds"], ["server:loaf-mcpo-time", "own"])
+                if "terminal" in kinds:
+                    # An emptied list loses its row, so a later start seeds loaf's connection again.
+                    self.assertNotIn("terminal_server.connections", stored)
+                    self.assertNotIn("terminalId", defaults)
+                else:
+                    self.assertEqual(defaults["terminalId"], "loaf-terminal")
+
     def test_webui_start_updates_the_saved_terminal_key(self):
         connections = webui_connections_module()
         with TemporaryDirectory() as folder:

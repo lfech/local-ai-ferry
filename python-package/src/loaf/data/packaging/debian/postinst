@@ -10,7 +10,10 @@ if [ "$1" = configure ]; then
     chown "root:$group" @SYSTEM_CONFIG_DIR@
     chmod 0750 @SYSTEM_CONFIG_DIR@
     install -d -m 3770 -o root -g "$group" @SYSTEM_DATA_DIR@
-    install -d -m 2770 -o root -g "$group" @SYSTEM_DATA_DIR@/backup @SYSTEM_DATA_DIR@/tests
+    install -d -m 2770 -o root -g "$group" @SYSTEM_DATA_DIR@/backup @SYSTEM_DATA_DIR@/tests \
+        @SYSTEM_DATA_DIR@/dist @SYSTEM_DATA_DIR@/dist/install-cache
+    # Let every member refresh the installer caches, also those that an earlier setup created private.
+    find @SYSTEM_DATA_DIR@/dist/install-cache -type d -exec chgrp "$group" {} + -exec chmod 2770 {} +
     if [ ! -e @SYSTEM_CONFIG_DIR@/terminal-server.key ]; then
         /usr/bin/loaf --system setup terminal-server-key >/dev/null
         chgrp "$group" @SYSTEM_CONFIG_DIR@/terminal-server.key

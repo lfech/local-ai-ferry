@@ -361,6 +361,7 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
                     self.package_source = True
                     self.command_wait = 30
                     self.tool_palette = "standard"
+                    self.root = True
 
                 @asynccontextmanager
                 async def lease(self, user, session=""):
@@ -571,6 +572,105 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(policy.container_identity({**labels, module.CHAT_ID: "chat-2"}, names))
         self.assertIsNone(policy.container_identity({**labels, module.PROJECT: "other"}, names))
 
+    def test_proxied_responses_sandbox_active_types_and_never_sniff(self):
+        module = self.module
+
+        class Response:
+            def __init__(self, content_type):
+                self.headers = {"Content-Type": content_type} if content_type else {}
+                self.content_type = (content_type or "application/octet-stream").split(";")[0]
+
+        for content_type, sandboxed in (
+            ("text/html; charset=utf-8", True), ("application/xhtml+xml", True), ("image/svg+xml", True),
+            ("application/xml", True), ("application/xslt+xml", True), ("application/rdf+xml", True),
+            ("text/javascript", True), ("image/png", False), ("application/pdf", False),
+            ("text/plain; charset=utf-8", False), ("application/json", False), ("video/mp4", False), (None, False),
+        ):
+            with self.subTest(content_type=content_type):
+                headers = module.browser_headers(Response(content_type))
+                self.assertEqual(headers.get("Content-Security-Policy") == module.SANDBOX_POLICY, sandboxed)
+                self.assertEqual(headers["X-Content-Type-Options"], "nosniff")
+                self.assertEqual(headers["Content-Type"], content_type or "application/octet-stream")
+
+    def test_account_users_get_their_open_webui_name_and_sudo_instead_of_root(self):
+        module = self.module
+        for candidates, name in (
+            (("Jane.Doe", "Jane", "jane@example.com"), "jane-doe"), ((None, "Zoë Müller", None), "zoe-muller"),
+            (("", "", "Ops+Team@example.com"), "ops-team"), (("1984", "管理者", ""), "user"),
+            (("x" * 40,), "x" * 32), ((), "user"),
+        ):
+            with self.subTest(candidates=candidates):
+                self.assertEqual(module.linux_user_name(*candidates), name)
+        policy = module.Policy("test-project", 2, 512, 2, 5, 1, "local", {})
+        self.assertFalse(policy.root)
+        manager = module.Workspaces(policy, None, None, "provisioner", "image", None)
+        owner_key = module.account_key("account")
+        labels = policy.container_labels(owner_key, owner_key, "", manager.revision)
+        spec = manager.container_spec("network", labels, "key", owner_key, "", account="jane-doe")
+        self.assertIn("LOAF_TERMINAL_USER=jane-doe", spec["Env"])
+        # sudo is setuid, which no-new-privileges would block.
+        self.assertEqual(spec["HostConfig"]["SecurityOpt"], [])
+        self.assertIn("sudo apt", module.system_prompt(True, root=False))
+        root = module.Workspaces(module.Policy("test-project", 2, 512, 2, 5, 1, "local", {}, root=True),
+                                 None, None, "provisioner", "image", None)
+        # Switching the mode replaces the containers, which keep the account's files.
+        self.assertNotEqual(root.revision, manager.revision)
+
+    async def test_each_account_has_its_own_slot_limit_below_the_total(self):
+        module = self.module
+        policy = module.Policy("test-project", 1, 256, 3, 5, 1, "local", {}, per_account=2)
+        manager = module.Workspaces(policy, AsyncMock(), None, "provisioner", "image", None)
+        manager.idle = AsyncMock(return_value=False)
+        manager.park = AsyncMock()
+        for user, session in (("A", ""), ("A", "local:1"), ("B", "")):
+            owner_key = module.account_key(user)
+            key = module.workspace_key(owner_key, session)
+            self.assertTrue(manager.has_slot(key, owner_key))
+            manager.active[key] = module.Workspace(key, "net", "127.0.0.1", "credential", owner_key=owner_key)
+        owner_a = module.account_key("A")
+        self.assertFalse(manager.has_slot(module.workspace_key(owner_a, "local:2"), owner_a))
+        # Its running containers keep their slots.
+        self.assertTrue(manager.has_slot(module.workspace_key(owner_a, "local:1"), owner_a))
+        owner_c = module.account_key("C")
+        self.assertFalse(manager.has_slot(owner_c, owner_c))
+        manager.check_chat = AsyncMock()
+        for user, message in (("A", "This account already uses 2 terminal workspaces"),
+                              ("C", "All terminal workspace slots are in use")):
+            with self.subTest(user=user), self.assertRaises(web.HTTPServiceUnavailable) as refused:
+                async with manager.lease(user, "local:3"):
+                    pass
+            self.assertIn(message, refused.exception.text)
+        # A busy account first gives up one of its own idle containers.
+        manager.idle = AsyncMock(side_effect=lambda workspace: workspace.owner_key == owner_a)
+        await manager.reclaim_idle(one=True, owner_key=owner_a)
+        self.assertEqual(manager.account_slots(owner_a), 1)
+        self.assertEqual(manager.account_slots(module.account_key("B")), 1)
+
+    async def test_deleted_accounts_lose_their_draft_containers_and_folders(self):
+        module = self.module
+        policy = module.Policy("test-project", 1, 256, 4, 5, 1, "local", {})
+        kept, deleted = module.account_key("kept"), module.account_key("deleted")
+        chats = AsyncMock()
+        manager = module.Workspaces(policy, AsyncMock(), None, "provisioner", "image", chats)
+        manager.owned_containers = AsyncMock(return_value=[
+            (kept, "", "kept-draft"), (deleted, "", "deleted-draft"),
+            (module.workspace_key(deleted, "chat"), "chat", "deleted-chat"),
+        ])
+        manager.discard = AsyncMock()
+        manager.run_helper = AsyncMock(side_effect=lambda *command, logs=False:
+                                       f"{kept}\n{deleted}\nlost+found\n" if logs else "")
+        for accounts in (None, set()):
+            chats.accounts = AsyncMock(return_value=accounts)
+            await manager.reap_deleted_accounts()
+            manager.discard.assert_not_awaited()
+            manager.run_helper.assert_not_awaited()
+        chats.accounts = AsyncMock(return_value={kept})
+        await manager.reap_deleted_accounts()
+        # Chat containers go with their chats.
+        manager.discard.assert_awaited_once_with(deleted, "deleted-draft")
+        manager.run_helper.assert_awaited_with("rm", "-rf", "--one-file-system", "--", f"/users/{deleted}")
+        self.assertEqual(manager.run_helper.await_count, 2)
+
     def test_model_guidance_names_the_tool_and_whether_apt_can_reach_a_source(self):
         module = self.module
         # The launcher writes a source for the repository, so a repository is a package source on its own.
@@ -646,6 +746,13 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
                                             bridge_options={}).command_wait, 240)
         with self.assertRaisesRegex(ValueError, "0 to 240 seconds"):
             module.Policy.load("p", {**env, "LOAF_TERMINAL_COMMAND_WAIT_SECONDS": "241"}, bridge_options={})
+        self.assertEqual((default.per_account, default.root), (3, False))
+        loaded = module.Policy.load("p", {**env, "LOAF_TERMINAL_MAX_WORKSPACES_PER_ACCOUNT": "1",
+                                          "LOAF_TERMINAL_ROOT": "true"}, bridge_options={})
+        self.assertEqual((loaded.per_account, loaded.root), (1, True))
+        for name, value in (("LOAF_TERMINAL_ROOT", "maybe"), ("LOAF_TERMINAL_MAX_WORKSPACES_PER_ACCOUNT", "0")):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                module.Policy.load("p", {**env, name: value}, bridge_options={})
 
     def test_inherited_apt_sources_exclude_runtime_settings(self):
         with TemporaryDirectory() as folder:
@@ -924,7 +1031,7 @@ class TerminalServerDockerTests(unittest.TestCase):
             if names:
                 command(["docker", kind, "rm", *(("--force",) if kind == "container" else ()), *names])
 
-    def test_chat_containers_run_apt_as_root_and_keep_chat_files(self):
+    def test_chat_containers_run_apt_with_sudo_as_the_account_and_keep_chat_files(self):
         self.bridge_options()
         if not shutil.which("dpkg-deb"):
             self.skipTest("dpkg-deb is required to create the local APT fixture.")
@@ -988,19 +1095,24 @@ def run(command, *, chat='first', user='alice', exit_code=0):
             try:
                 invoke("create", "--no-build", "terminal-server")
                 seed_database("CREATE TABLE chat (id TEXT PRIMARY KEY, user_id TEXT);"
-                              "INSERT INTO chat VALUES ('first', 'alice'), ('second', 'alice');")
+                              "INSERT INTO chat VALUES ('first', 'alice'), ('second', 'alice');"
+                              "CREATE TABLE user (id TEXT PRIMARY KEY, username TEXT, name TEXT, email TEXT);"
+                              "INSERT INTO user VALUES ('alice', NULL, 'Alice Smith', 'alice@example.com'),"
+                              "('bob', 'bob', 'Bob', 'bob@example.com');")
                 invoke(*start)
                 check("""\
 paths = request('/openapi.json')['paths']
 assert '/execute' in paths and not any(path.startswith('/agent/') for path in paths), sorted(paths)
-run('test "$(id -u)" = 0 && test "$PWD" = /home/chat && test "$HOME" = /home/user')
+# Commands run as a user named after the Open WebUI account, who may run only the APT tools as root.
+run('test "$(id -u)" = 1000 && test "$(id -un)" = alice-smith && test "$PWD" = /home/chat && test "$HOME" = /home/user')
 run('test "$(ls -A /home | sort | xargs)" = "chat user"')
 run('echo personal > /home/user/shared.txt && echo chat > kept.txt')
+run('! sudo -n true && ! touch /etc/loaf-test')
 # Only the configured source is active, and apt installs without -y or a terminal.
-run('apt-get update >/tmp/update.log 2>&1; ! grep -q deb.debian.org /tmp/update.log')
-run('apt install loaf-chat-demo </dev/null')
+run('sudo apt-get update >/tmp/update.log 2>&1; ! grep -q deb.debian.org /tmp/update.log')
+run('sudo apt install loaf-chat-demo </dev/null')
 run('test "$(loaf-chat-demo)" = configured')
-run('sudo apt-get install -y --reinstall loaf-chat-demo && sudo -n true')
+run('sudo apt-get install -y --reinstall loaf-chat-demo')
 run('test -f /home/user/shared.txt && test ! -e /home/chat/kept.txt && ! command -v loaf-chat-demo', chat='second')
 run('test "$PWD" = /home/user && test ! -e /home/user/shared.txt', chat='', user='bob')
 run('printf temporary > /home/chat/note.txt', chat='temporary:first')
