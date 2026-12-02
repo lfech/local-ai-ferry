@@ -15,9 +15,9 @@ Its `loaf` CLI runs Ollama and Open WebUI with Docker Compose on Debian or
 Debian in WSL2. It uses NVIDIA acceleration by default and also supports CPU
 inference and [AMD ROCm](docs/launcher.md#serve-on-amd-gpus).
 
-> ⚠️ **AMD ROCm serving is experimental and not yet tested on AMD hardware.**
+> ⚠️ **AMD ROCm serving is experimental and not yet tested on AMD hardware.**\
 > In case you want to try that, please reach out to me via PM or my git(hub)
-> provided mail address.
+> provided mail address - at my home, I do sadly not have an AMD graphics card.
 
 Prepare a deployment on a connected machine with the [Quick Setup](#quick-setup),
 then move it with `loaf backup` and restore the backup folder on the offline

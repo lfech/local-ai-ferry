@@ -105,8 +105,15 @@ Select one case by name from the package directory. Use `-b` with direct
 
 ## Full isolated GPU workflow
 
-Use the built local images, working NVIDIA container access, internet access,
-and disk space for the model and staged copies. The suite downloads
+Use the built local images, working GPU container access, internet access,
+and disk space for the model and staged copies. The workflow serves on the
+configured `[ollama] gpu_backend`: NVIDIA CUDA by default, or AMD ROCm with
+the `loaf-ollama-rocm` images and the platform's overlay (⚠️ the ROCm variant
+is not yet run on AMD hardware). `loaf test` passes the backend, platform and
+`rocdxg_dir` as `GPU_BACKEND`, `GPU_PLATFORM` and `ROCDXG_DIR`; exported
+values take precedence for a direct `unittest` run. Its GPU precondition is
+the `nvidia-smi` probe for CUDA, or for ROCm the host files and Ollama's ROCm
+discovery in a probe container. The suite downloads
 Granite 4.0 H 350M Q4_K_M (223 MB) and exports its Modelfiles once. Each
 serving workflow starts from a copy in its own volume and Compose project.
 Fixture services probe readiness every second using the packaged health
@@ -288,8 +295,12 @@ RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS
 
 `loaf test --check-deps` prints each suite's prerequisites without running
 it: tools, the extended Python test packages, Docker and Compose, GPU access,
-network reachability and local images. It exits nonzero only when the default
-CLI baseline is incomplete. `loaf status` includes the same readiness table.
+network reachability and local images. The GPU row names the configured
+backend. For NVIDIA it needs `nvidia-smi` and GPU access; for AMD ROCm it needs
+the platform's device nodes and libraries. In `loaf status`, it uses the
+status probe's result instead: the AMD section's Ollama discovery. It exits
+nonzero only when the default CLI baseline is incomplete. `loaf status`
+includes the same readiness table.
 
 ## Check a release candidate
 

@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import mcpo, setup, transfer
+from . import acceleration, mcpo, setup, transfer
 
 
 @dataclass(frozen=True)
@@ -32,6 +32,7 @@ class SuiteStatus:
     suite: Suite
     missing: tuple[str, ...]
     enabled: bool
+    label: str = ""
 
     @property
     def ok(self) -> bool:
@@ -44,8 +45,8 @@ SUITES = (
           min_python=(3, 11)),
     Suite("docker", "Docker and Compose", "run_docker_tests", tools=("bash", "openssl", "dpkg-deb"), docker=True),
     Suite("cpu", "CPU model workflow", "run_cpu_tests", docker=True, images=("ollama-offline", "open-webui")),
-    Suite("gpu", "GPU inference", "run_gpu_tests", tools=("nvidia-smi",), docker=True, gpu=True,
-          images=("ollama-offline", "open-webui")),
+    # The GPU model workflow follows [ollama] gpu_backend: NVIDIA CUDA or AMD ROCm.
+    Suite("gpu", "GPU inference", "run_gpu_tests", docker=True, gpu=True, images=("ollama-offline", "open-webui")),
     Suite("open-terminal", "Open Terminal", "run_terminal_server_tests", tools=("dpkg-deb", "ip"),
           modules=("aiohttp", "httpx", "open_terminal", "yarl"), docker=True, min_docker=26,
           images=("open-terminal", "open-webui")),
@@ -107,6 +108,25 @@ def docker_release() -> tuple[bool, int]:
         return False, 0
 
 
+def gpu_missing(settings, gpu: bool | None) -> list[str]:
+    """What the GPU model workflow lacks for the configured backend. gpu is a probe result when one ran."""
+    if settings is not None and settings.gpu_backend == "rocm":
+        if gpu is not None:
+            return [] if gpu else ["a ROCm GPU that Ollama discovers in Docker"]
+        return [str(path) for path in acceleration.missing_host_files(settings)]
+    missing = [] if shutil.which("nvidia-smi") else ["nvidia-smi"]
+    if not (gpu if gpu is not None else gpu_available()):
+        missing.append("NVIDIA GPU access")
+    return missing
+
+
+def suite_label(suite: "Suite", settings) -> str:
+    if suite.gpu:
+        backend = "AMD ROCm" if settings is not None and settings.gpu_backend == "rocm" else "NVIDIA CUDA"
+        return f"{suite.label} ({backend})"
+    return suite.label
+
+
 @lru_cache(maxsize=None)
 def gpu_available() -> bool:
     if not shutil.which("nvidia-smi"):
@@ -143,8 +163,6 @@ def check(namespace: str, settings=None, *, images: set[str] | None = None, dock
         docker_major = major
     if docker_major is None:
         docker_major = 0
-    if gpu is None:
-        gpu = gpu_available()
     statuses = []
     for suite in SUITES:
         missing = []
@@ -157,8 +175,8 @@ def check(namespace: str, settings=None, *, images: set[str] | None = None, dock
                 missing.append("Docker Engine and Compose")
             elif docker_major < suite.min_docker:
                 missing.append(f"Docker Engine {suite.min_docker}+")
-        if suite.gpu and not gpu:
-            missing.append("NVIDIA GPU access")
+        if suite.gpu:
+            missing += gpu_missing(settings, gpu)
         for host, port in suite.network:
             if not network_available(host, port):
                 missing.append(f"network {host}:{port}")
@@ -167,7 +185,7 @@ def check(namespace: str, settings=None, *, images: set[str] | None = None, dock
             if not (image in images if images is not None else image_available(image)):
                 missing.append(f"image {image}")
         enabled = bool(settings is not None and suite.flag and getattr(settings, suite.flag, False))
-        statuses.append(SuiteStatus(suite, tuple(missing), enabled))
+        statuses.append(SuiteStatus(suite, tuple(missing), enabled, suite_label(suite, settings)))
     return statuses
 
 
@@ -184,7 +202,7 @@ def print_suites(statuses: list[SuiteStatus]) -> bool:
         else:
             detail = "missing: " + ", ".join(status.missing)
             state = "WARN" if status.suite.key == "cli" else "SKIP"
-        print(f"  {state:<4}  {status.suite.label} — {detail}")
+        print(f"  {state:<4}  {status.label or status.suite.label} — {detail}")
         if status.suite.key == "cli":
             baseline = status.ok
     return baseline

@@ -61,23 +61,30 @@ def overlay(settings, *, cpu: bool) -> Path | None:
     return assets.DATA_DIR / OVERLAYS[platform(settings)]
 
 
-def missing_host_files(settings) -> list[Path]:
-    """The device nodes and WSL libraries that ROCm serving maps into Ollama and the host lacks."""
+def host_files(settings) -> list[Path]:
+    """The device nodes and WSL libraries that ROCm serving maps into Ollama."""
     selected = platform(settings)
     required = list(DEVICES[selected])
     if selected == "wsl2":
         required += [WSL_DXCORE, *(settings.rocdxg_dir / path for path in ROCDXG_FILES)]
-    return [path for path in required if not path.exists()]
+    return required
 
 
-# Start Ollama in a probe container until it reports its compute devices, then show its log.
-DISCOVERY_SCRIPT = """\
+def missing_host_files(settings) -> list[Path]:
+    return [path for path in host_files(settings) if not path.exists()]
+
+
+# Name the image's ROCm runtime, start Ollama until it reports its compute devices, then show its log.
+# Ollama prints one line per device right after discovery, so a short grace period collects them all.
+RUNTIME_PREFIX = "loaf-rocm-runtime:"
+DISCOVERY_SCRIPT = f"""\
+echo {RUNTIME_PREFIX} $(cd /usr/lib/ollama 2>/dev/null && ls -d rocm* 2>/dev/null)
 ollama serve >/tmp/ollama.log 2>&1 &
-for attempt in $(seq 60); do
+for attempt in $(seq 300); do
     grep -q 'msg="inference compute"' /tmp/ollama.log && break
-    sleep 0.5
+    sleep 0.1
 done
-sleep 1
+sleep 0.3
 cat /tmp/ollama.log
 """
 
@@ -115,17 +122,34 @@ def rocm_devices(log: str) -> list[str]:
     return devices
 
 
+def rocm_runtime(log: str) -> str:
+    """The ROCm runtime directories that the probe found in the image, or an empty string."""
+    for line in log.splitlines():
+        if line.startswith(RUNTIME_PREFIX):
+            return line.removeprefix(RUNTIME_PREFIX).strip()
+    return ""
+
+
+def discovery_log(log: str) -> list[str]:
+    """Ollama's discovery lines and errors, which explain the result; request logs would hide them."""
+    return [line for line in ANSI_ESCAPE.sub("", log).splitlines()
+            if DIAGNOSTIC.search(line) and 'msg="server config"' not in line
+            and not line.startswith(RUNTIME_PREFIX)][-8:]
+
+
+def no_rocm_gpu(log: str) -> str:
+    """Describe what Ollama found instead of a ROCm GPU, or return an empty string when it found one."""
+    libraries = discovered_libraries(ANSI_ESCAPE.sub("", log))
+    if any(library.lower() == "rocm" for library in libraries):
+        return ""
+    return f"Ollama discovered no ROCm GPU (found {', '.join(dict.fromkeys(libraries)) or 'nothing'})."
+
+
 def require_rocm(log: str) -> None:
     """Fail unless Ollama discovered a ROCm GPU, so that a GPU request never ends up on the CPU unnoticed."""
-    log = ANSI_ESCAPE.sub("", log)
-    libraries = discovered_libraries(log)
-    if any(library.lower() == "rocm" for library in libraries):
-        return
-    found = ", ".join(dict.fromkeys(libraries)) or "nothing"
-    # Ollama's discovery lines and errors explain the result; request logs would hide them.
-    relevant = [line for line in log.splitlines() if DIAGNOSTIC.search(line) and 'msg="server config"' not in line]
-    tail = "\n".join(relevant[-8:])
-    raise AccelerationError(
-        f"Ollama started but discovered no ROCm GPU (found {found}). The GPU, its driver or the ROCm runtime "
-        "does not work in the container. Check docs/launcher.md#serve-on-amd-gpus, or serve on CPU with --cpu."
-        + (f"\nOllama's GPU discovery log:\n{tail}" if tail else ""))
+    if problem := no_rocm_gpu(log):
+        tail = "\n".join(discovery_log(log))
+        raise AccelerationError(
+            f"{problem} The GPU, its driver or the ROCm runtime does not work in the container. Check "
+            "docs/launcher.md#serve-on-amd-gpus, or serve on CPU with --cpu."
+            + (f"\nOllama's GPU discovery log:\n{tail}" if tail else ""))

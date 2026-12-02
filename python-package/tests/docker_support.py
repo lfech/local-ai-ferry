@@ -2,9 +2,10 @@
 
 import json
 import os
+from pathlib import Path
 import subprocess
 
-from loaf import cli, config, readiness, transfer
+from loaf import acceleration, cli, config, readiness, transfer
 from loaf.testing import Precondition
 from tests import DATA, ROOT
 
@@ -87,10 +88,21 @@ def compose_command(compose, step, *, env=None, **options):
     return command(compose.command(step), env=env, cwd=compose.project_dir, **options)
 
 
+def gpu_settings():
+    """The GPU runtime of the model workflow: loaf test passes [ollama] gpu_backend and its platform settings."""
+    return config.Settings(gpu_backend=os.environ.get("GPU_BACKEND", "cuda"),
+                           gpu_platform=os.environ.get("GPU_PLATFORM", "auto"),
+                           rocdxg_dir=Path(os.environ.get("ROCDXG_DIR", "/opt/rocm")),
+                           rocr_visible_devices=os.environ.get("ROCR_VISIBLE_DEVICES", ""))
+
+
 def compose_config(namespace=config.DEPLOYMENT, *, profiles=cli.PROFILES, cpu=False, settings=None):
     files = (DATA / "compose.yml",)
     if cpu:
         files += (DATA / "compose.cpu.yml",)
+    # A ROCm backend replaces the NVIDIA request with the AMD devices of its platform.
+    if settings is not None and (overlay := acceleration.overlay(settings, cpu=cpu)):
+        files += (overlay,)
     compose = cli.Compose(ROOT, files=files, namespace=namespace, settings=settings)
     step = cli.Step(profiles, ("config", "--format", "json"))
     # Render the packaged configuration without the caller's profiles or .env.

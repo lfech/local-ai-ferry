@@ -15,12 +15,12 @@ import urllib.request
 from unittest.mock import patch
 from uuid import uuid4
 
-from loaf import cli, config, readiness, transfer
+from loaf import acceleration, cli, config, readiness, transfer
 from loaf.testing import Precondition
 from tests import ROOT
 from tests.docker_support import (
     CPU_TESTS, DEFAULT_IMAGES, DOCKER_COMPOSE, GPU_TESTS, PROJECT_IMAGES,
-    command, compose_command, compose_config, poll_fixture_health,
+    command, compose_command, compose_config, gpu_settings, poll_fixture_health,
 )
 from tests.webui_chat import WebUIChat
 
@@ -67,15 +67,28 @@ def check_model_scratch():
         pass
 
 
+GPU_SETTINGS = gpu_settings()
+ROCM = GPU_SETTINGS.gpu_backend == "rocm"
+
+
 def check_model_gpu():
+    compose = cli.Compose(ROOT, settings=GPU_SETTINGS)
     try:
-        readiness.check_gpu(cli.Compose(ROOT, settings=config.Settings()), DEFAULT_IMAGES[1])
+        if ROCM:
+            if missing := acceleration.missing_host_files(GPU_SETTINGS):
+                raise ValueError(f"The host lacks {', '.join(map(str, missing))}.")
+            acceleration.require_rocm(readiness.rocm_probe(compose, DEFAULT_IMAGES[1]))
+        else:
+            readiness.check_gpu(compose, DEFAULT_IMAGES[1])
     except ValueError as exc:
-        raise AssertionError("Docker could not verify NVIDIA GPU access. Run `loaf test --cpu` for CPU workflows.") from exc
+        vendor = "an AMD ROCm GPU" if ROCM else "NVIDIA GPU access"
+        raise AssertionError(f"Docker could not verify {vendor}. Run `loaf test --cpu` for CPU workflows.\n"
+                             f"{exc}") from exc
 
 
 MODEL_SCRATCH = Precondition("Model test scratch space", check_model_scratch)
-MODEL_GPU = Precondition("NVIDIA GPU access in Docker", check_model_gpu, (PROJECT_IMAGES[1],))
+MODEL_GPU = Precondition("AMD ROCm GPU in Docker" if ROCM else "NVIDIA GPU access in Docker", check_model_gpu,
+                         (PROJECT_IMAGES[1],))
 
 
 @unittest.skipUnless(CPU_TESTS or GPU_TESTS, "Enable the CPU or GPU Docker model workflow.")
@@ -86,7 +99,7 @@ class ModelWorkflowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.scratch_directory = model_scratch_directory()
-        cls.template = compose_config(cpu=cls.cpu)
+        cls.template = compose_config(cpu=cls.cpu, settings=GPU_SETTINGS)
         poll_fixture_health(cls.template["services"])
         for service in cls.template["services"].values():
             if "container_name" in service or any(

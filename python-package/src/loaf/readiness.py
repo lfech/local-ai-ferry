@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import re
@@ -68,10 +69,8 @@ def check_gpu(compose: Compose, image: str) -> str:
     return devices
 
 
-def check_rocm(compose: Compose, image: str) -> str:
-    """Start Ollama in a network-disabled probe container with the ROCm devices and require a ROCm GPU."""
-    if missing := acceleration.missing_host_files(compose.settings):
-        raise ValueError(f"The host lacks {', '.join(map(str, missing))}.")
+def rocm_probe(compose: Compose, image: str) -> str:
+    """Start Ollama in a network-disabled probe container with the ROCm devices and return its discovery log."""
     command = probe_container(
         *acceleration.probe_options(compose.settings), "--tmpfs", "/tmp", "--tmpfs", "/root", "--tmpfs", "/ollama",
         "--entrypoint", "sh", image, "-c", acceleration.DISCOVERY_SCRIPT)
@@ -80,8 +79,7 @@ def check_rocm(compose: Compose, image: str) -> str:
     if result.returncode:
         detail = result.stderr.strip().splitlines() or ["no output"]
         raise ValueError(f"Docker could not start the probe: {detail[-1]}")
-    acceleration.require_rocm(result.stdout)
-    return "; ".join(acceleration.rocm_devices(result.stdout))
+    return result.stdout
 
 
 def check_volume(compose: Compose, image: str, volume: str, *, models: bool) -> str:
@@ -187,6 +185,18 @@ def print_result(status: str, label: str, detail: str = "") -> None:
 class _Reporter:
     def __init__(self):
         self.failed = False
+        # Whether the GPU probe found a usable GPU, for the test suite table; None when it did not run.
+        self.gpu = None
+
+    def fail(self, label, detail):
+        self.failed = True
+        print_result("FAIL", label, detail)
+
+    def report_many(self, checks, *, status="OK"):
+        """Run independent read-only checks at the same time and report them in their order."""
+        with ThreadPoolExecutor(max_workers=max(1, min(8, len(checks)))) as pool:
+            futures = [pool.submit(check_item) for _, check_item in checks]
+        return [self.report(label, future.result, status=status) for (label, _), future in zip(checks, futures)]
 
     def report(self, label, check_item, *, status="OK"):
         try:
@@ -280,7 +290,8 @@ def _local_image(compose: Compose, image: str) -> str:
         raise ValueError(f"{problem} Run loaf build, or loaf restore images on an offline host.") from exc
 
 
-def _images_report(compose: Compose, report, cpu: bool, services: dict, optional):
+def _images_report(compose: Compose, reporter: _Reporter, cpu: bool, services: dict, optional):
+    report = reporter.report
     try:
         backend_images = {services[service]["image"] for service in SERVING_OLLAMA}
         images = backend_images | {services[service]["image"] for service in (*SERVING_WEBUI, "ollama-online")}
@@ -291,12 +302,12 @@ def _images_report(compose: Compose, report, cpu: bool, services: dict, optional
     except KeyError as exc:
         print_result("FAIL", "Serving configuration", f"Missing service or image {exc}")
         return None
-    print("\nLocal images" if cpu else "\nLocal images and GPU", flush=True)
-    available = set()
-    for image in sorted(images):
-        platform = report(f"Local image {image}", lambda: _local_image(compose, image))
-        if platform is not None:
-            available.add(image)
+    rocm = not cpu and compose.settings.gpu_backend == "rocm"
+    print("\nLocal images" if cpu or rocm else "\nLocal images and GPU", flush=True)
+    names = sorted(images)
+    found = reporter.report_many([(f"Local image {image}", lambda image=image: _local_image(compose, image))
+                                  for image in names])
+    available = {image for image, platform in zip(names, found) if platform is not None}
     for enabled, image, label in optional:
         if enabled or image in images:
             continue
@@ -306,26 +317,70 @@ def _images_report(compose: Compose, report, cpu: bool, services: dict, optional
             print_result("SKIP", f"Local image {image}", f"{label} is disabled")
         else:
             print_result("OK", f"Local image {image} — optional", platform)
-    if not cpu:
-        rocm = compose.settings.gpu_backend == "rocm"
+    if rocm:
+        _amd_report(compose, reporter, sorted(backend_images & available))
+    elif not cpu:
         for image in sorted(backend_images & available):
-            if rocm:
-                report(f"AMD ROCm GPU for {image} on {acceleration.platform(compose.settings)}",
-                       lambda: check_rocm(compose, image))
-            else:
-                report(f"NVIDIA GPU access for {image}", lambda: check_gpu(compose, image))
+            report(f"NVIDIA GPU access for {image}", lambda: check_gpu(compose, image))
     return backend_images, available
 
 
-def _storage_report(compose: Compose, report, services: dict, backend_images: set, available: set) -> None:
+def _amd_report(compose: Compose, reporter: _Reporter, images: list[str]) -> None:
+    """AMD readiness: the essentials, and with -v every host file, the image runtime and Ollama's discovery log."""
+    settings, verbose = compose.settings, compose.verbose
+    print("\nAMD GPU (ROCm)", flush=True)
+    selected = acceleration.platform(settings)
+    print_result("OK", "Platform", f"{selected} ({'detected' if settings.gpu_platform == 'auto' else 'configured'})")
+    missing = acceleration.missing_host_files(settings)
+    if verbose:
+        for path in acceleration.host_files(settings):
+            print_result("FAIL" if path in missing else "OK", f"Host file {path}",
+                         "missing" if path in missing else "present")
+        print_result("OK", "Visible GPUs", settings.rocr_visible_devices or "all")
+    hint = "See docs/launcher.md#serve-on-amd-gpus."
+    if missing:
+        reporter.fail("Host devices and libraries", f"missing {', '.join(map(str, missing))}. {hint}")
+        for image in images:
+            print_result("SKIP", f"ROCm GPU in {image}", "requires the host devices and libraries")
+        return
+    print_result("OK", "Host devices and libraries",
+                 f"{len(acceleration.host_files(settings))} present" + ("" if verbose else "; -v lists them"))
+    reporter.gpu = False
+    for image in images:
+        try:
+            log = rocm_probe(compose, image)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            reporter.fail(f"ROCm GPU in {image}", str(exc))
+            continue
+        runtime = acceleration.rocm_runtime(log)
+        if not runtime:
+            reporter.fail(f"ROCm runtime in {image}",
+                          "missing; build the loaf-ollama-rocm recipe with [images] ollama_image = loaf-ollama-rocm")
+        elif verbose:
+            print_result("OK", f"ROCm runtime in {image}", runtime)
+        discovery = "\n".join(acceleration.discovery_log(log)) if verbose else ""
+        if problem := acceleration.no_rocm_gpu(log):
+            reporter.fail(f"ROCm GPU in {image}",
+                          f"{problem} {hint}" + (f"\n{discovery}" if verbose else "\nRun loaf -v status for "
+                                                 "Ollama's discovery log."))
+        else:
+            reporter.gpu = True
+            print_result("OK", f"ROCm GPU in {image}",
+                         "; ".join(acceleration.rocm_devices(log)) + (f"\n{discovery}" if verbose else ""))
+
+
+def _storage_report(compose: Compose, reporter: _Reporter, services: dict, backend_images: set,
+                    available: set) -> None:
     print("\nStorage and networking", flush=True)
     helper = next(iter(sorted(backend_images & available)), None)
     if helper is not None:
-        for volume, role in transfer.volume_names(compose.namespace).items():
-            report(f"Volume {volume}", lambda: check_volume(compose, helper, volume, models=role == "ollama"))
+        reporter.report_many([
+            (f"Volume {volume}",
+             lambda volume=volume, role=role: check_volume(compose, helper, volume, models=role == "ollama"))
+            for volume, role in transfer.volume_names(compose.namespace).items()])
     else:
         print_result("SKIP", "Volume mount checks", "Requires a local Ollama serving image")
-    report("WebUI host ports", lambda: check_ports(compose, services))
+    reporter.report("WebUI host ports", lambda: check_ports(compose, services))
 
 
 def check(compose: Compose, *, cpu: bool = False) -> bool:
@@ -335,12 +390,12 @@ def check(compose: Compose, *, cpu: bool = False) -> bool:
     services, optional = _configuration(compose, report, cpu)
     if services is None:
         return False
-    images = _images_report(compose, report, cpu, services, optional)
+    images = _images_report(compose, reporter, cpu, services, optional)
     if images is None:
         return False
-    _storage_report(compose, report, services, *images)
+    _storage_report(compose, reporter, services, *images)
     testdeps.print_suites(testdeps.check(
         compose.namespace, compose.settings, images=images[1], docker=True, docker_major=docker_major,
-        python=testdeps.test_python(compose.project_dir, assets.debian_package()),
+        gpu=reporter.gpu, python=testdeps.test_python(compose.project_dir, assets.debian_package()),
     ))
     return not reporter.failed

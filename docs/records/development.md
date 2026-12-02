@@ -7,6 +7,29 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-02 16:03 CET — AMD readiness in loaf status, faster status, AMD-capable GPU tests
+
+- `loaf status` has an **AMD GPU (ROCm)** section with `gpu_backend = rocm`.
+  - It always shows the platform, whether the host has the device nodes and WSL libraries, and the GPUs
+    that Ollama discovered in the probe container, or what it found instead.
+  - `-v` adds each host file, the visible-GPU setting, the image's ROCm runtime directory and Ollama's
+    discovery log lines.
+  - The probe container now also reports the image's ROCm runtime, so a CUDA image configured for ROCm is
+    named as such.
+- Status runtime:
+  - The independent image inspections and volume probes run at the same time; the report keeps its order.
+  - The ROCm probe polls Ollama's log every 0.1 s with a 0.3 s grace period instead of 0.5 s and 1 s.
+  - The compose calls, the NVIDIA probe and the port check stay sequential.
+- `RUN_GPU_TESTS` follows `[ollama] gpu_backend`.
+  - `loaf test` passes `GPU_BACKEND`, `GPU_PLATFORM` and `ROCDXG_DIR`.
+  - The model workflow fixture then renders the ROCm overlay of the platform, and its precondition uses the
+    host check and the ROCm discovery probe instead of `nvidia-smi`. The `100% GPU` placement assertion
+    applies to both backends.
+- The **Test suites** table names the GPU backend ("GPU inference (AMD ROCm)").
+  - For ROCm it lists missing host files.
+  - In `loaf status` it takes the AMD probe's result.
+  - NVIDIA keeps its checks.
+
 ## 2026-12-02 15:17 CET — Specify ROCm and mark it untested on AMD hardware
 
 - The author approved the specification change: [architecture](../specification/architecture.md) now

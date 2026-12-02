@@ -7,6 +7,26 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-02 16:03:48 +0100 — Verify the AMD status section, status runtime and AMD-capable GPU tests
+
+Scope: WSL2 development host without an AMD GPU; the default deployment (CUDA 12 images) for runtime;
+temporary projects with `gpu_backend = rocm` for the AMD section.
+
+- Status runtime on the default deployment, three runs: 1.89 s, 2.06 s and 2.11 s, against 2.91 s before.
+  Same sections, lines and order.
+- AMD section with the real CUDA image as the probe target:
+  - Without ROCDXG: FAIL for the host files, SKIP for the probe, and the test suite table listing the files.
+  - With an empty fake ROCDXG: OK for the four host files, FAIL "ROCm runtime … missing" and FAIL "discovered
+    no ROCm GPU (found cpu)" with the `-v` hint.
+  - With `-v`: each host file, the visible GPUs and the discovery log lines.
+  - The ROCm probe took 0.91 s.
+- `loaf test --check-deps`: "GPU inference (NVIDIA CUDA) — missing: nvidia-smi, NVIDIA GPU access" with the
+  default settings; "GPU inference (AMD ROCm) — missing: …/librocdxg.so, …/dids.conf" with ROCm settings.
+- `RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 GPU_BACKEND=rocm`: the precondition "AMD ROCm GPU in Docker" failed
+  in 0.4 s with the missing files, before any download.
+- Fast suite: 431 tests, all passing, 56 opt-in skips. Documentation checks pass.
+- Not verified: the GPU model workflow on an AMD GPU.
+
 ## 2026-12-02 15:17:47 +0100 — Re-verify ROCm after the specification and warning updates; Docker cleanup
 
 - Fast suite: 430 tests, all passing, 56 opt-in skips. `test_acceleration` with `RUN_DOCKER_TESTS=1`: 9 pass,

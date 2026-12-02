@@ -856,7 +856,7 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("-h", "--help", action="store_true", help="Show help and exit.")
     add("--project-dir", type=Path, metavar="PATH", help="Select PATH as the local project.")
     add("--system", action="store_true", help="Use the installed Debian package's system configuration and data paths.")
-    add("-v", "--verbose", action="store_true", help="Show external commands or individual test names.")
+    add("-v", "--verbose", action="store_true", help="Show external commands, individual test names or full status details.")
     add("--config-dir", type=Path, metavar="PATH", help="Select PATH as the local project's settings directory.")
     add("--namespace", dest="namespace_name", metavar="NAME",
         help="Select the deployment namespace loaf-NAME. Use --namespace= for the default namespace loaf.")
@@ -1798,6 +1798,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         env = dict(os.environ)
         for flag in config.TEST_FLAGS:
             env.setdefault(flag.upper(), "1" if getattr(settings, flag) else "0")
+        # The GPU model workflow serves on the configured GPU runtime; exported variables take precedence.
+        for variable, value in (("GPU_BACKEND", settings.gpu_backend), ("GPU_PLATFORM", settings.gpu_platform),
+                                ("ROCDXG_DIR", str(settings.rocdxg_dir))):
+            env.setdefault(variable, value)
         if args.cpu:
             env.update(RUN_DOCKER_TESTS="1", RUN_CPU_TESTS="1", RUN_GPU_TESTS="0")
         try:

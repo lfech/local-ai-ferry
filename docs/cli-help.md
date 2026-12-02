@@ -28,7 +28,7 @@ loaf integration systemd --help
 | `-h`, `--help` | Print help for `loaf`, a command, an integration or a `docker` command and exit. |
 | `--project-dir PATH` | Select the checkout or deployment explicitly. The checkout launcher and standalone executable default to the current directory. Setup and restore can adopt a backup folder as the project. [Debian restore](transfer.md#debian-restore) |
 | `--system` | Select the Debian package's system configuration and data directories. This is the Debian launcher's default from any directory. [Debian package](installation.md#debian-package) |
-| `-v`, `--verbose` | Show external commands where available. With `test`, show individual test names. |
+| `-v`, `--verbose` | Show external commands where available. With `test`, show individual test names; with `status`, the AMD GPU details. |
 
 The standalone executable also accepts `./loaf --license` to print its
 bundled license notices and source locations.
@@ -342,19 +342,29 @@ directory, WebUI URL and settings files, with the project's `.env` when
 - Configuration: the launcher settings, the resolved Compose configuration,
   the optional terminal server, MCPO and web search states, and, with the
   terminal server enabled, its key and APT source settings.
-- Local images and GPU access from a disposable container: NVIDIA, or Ollama's
-  ROCm GPU discovery with `gpu_backend = rocm`. Optional
-  service images are listed even when their service is disabled, so a stale
-  image is visible: a missing disabled image is `SKIP`, a built one is
+- Local images and, for NVIDIA, GPU access from a disposable container.
+  Optional service images are listed even when their service is disabled, so a
+  stale image is visible: a missing disabled image is `SKIP`, a built one is
   `OK … optional`.
+- AMD GPU (ROCm), with `[ollama] gpu_backend = rocm` (⚠️ experimental): the
+  platform, whether the host has the device nodes and WSL libraries, and
+  Ollama's GPU discovery with the found GPUs. The discovery runs in a disposable,
+  network-disabled container with the same devices. With `-v`, status also
+  lists each host file, the visible GPUs setting, the image's ROCm runtime and
+  Ollama's discovery log lines. [AMD GPUs](launcher.md#serve-on-amd-gpus)
 - Storage and networking: volume readability, local model data including
   Ollama's `manifests-v2` catalog, and the WebUI host ports. A missing model
   volume names `loaf download` and `loaf restore models`; a missing WebUI
   volume is created on first startup. Host port checks need a local Docker
   endpoint.
 
-A failure gives a nonzero exit status. Uses `--config-dir PATH`,
-`--namespace NAME`, `--dry-run`, and `-a` or `--attach`.
+- Test suites: which verification suites can run here and how to enable them.
+  The GPU row follows the configured backend.
+
+Independent image and volume checks run at the same time; the report keeps
+its order. A failure gives a nonzero exit status. Uses `--config-dir PATH`,
+`--namespace NAME`, `--dry-run`, and `-a` or `--attach`. `-v` adds the
+Compose commands and the AMD details.
 
 - `--cpu` checks CPU serving readiness and skips the GPU probe.
 
