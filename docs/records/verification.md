@@ -320,6 +320,14 @@ inside the local `loaf/open-webui:latest`, built from `v0.13.4-slim`.
   the pinned image, so the proposal excludes them.
 - No chat was run with the proposed settings.
 
+## 2026-12-03 00:29:45 +0100 — Verify the Python 3.10 signing-test fix
+
+- `SigningTests` now uses `ExitStack` instead of `TestCase.enterContext`, which
+  does not exist on Python 3.10.
+- Python 3.13: both signing tests passed; full suite 450 checks with 62 skips;
+  all seven documentation checks passed. The release tests remain skipped below
+  Python 3.11 by design.
+
 ## 2026-12-02 04:52:11 +0100 — Verify the default MCPO time tool
 
 - `mcpo.parse` accepts the new default `config/mcpo.json` with the single

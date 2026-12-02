@@ -314,6 +314,13 @@ its reason and is skipped; a named part fails with that reason. The parts are
 - Documentation moved to the new parts. The proposal links were fixed after
   the web search proposal moved to `docs/proposals/done/`.
 
+## 2026-12-03 00:29 CET — Make the signing tests Python 3.10-compatible
+
+GitHub's Python 3.10 Verify job failed because `unittest.TestCase.enterContext`
+was added in 3.11. `SigningTests` now creates its temporary directory and
+patches through an `ExitStack`, so the signing coverage runs on 3.10. The
+release-helper tests still skip below 3.11 as intended.
+
 ## 2026-12-02 04:52 CET — Reject empty MCPO configs and ship the time tool by default
 
 MCPO still requires 1 to 16 servers, so `{"mcpServers": {}}` is rejected. The

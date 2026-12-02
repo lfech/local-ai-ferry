@@ -1,6 +1,6 @@
 """Check the integrity and authentication modes of the installation signature with OpenSSL."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from hashlib import sha256
 import io
 import os
@@ -17,7 +17,9 @@ from loaf import setup, signing
 @unittest.skipUnless(shutil.which("openssl", path=os.defpath), "OpenSSL is required for signature tests.")
 class SigningTests(unittest.TestCase):
     def setUp(self):
-        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="loaf-signing-")))
+        self.stack = ExitStack()
+        self.addCleanup(self.stack.close)
+        self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory(prefix="loaf-signing-")))
         self.installation = self.root / "installation"
         (self.installation / "lib").mkdir(parents=True)
         (self.installation / "lib/program.py").write_text("print('loaf')\n", encoding="utf-8")
@@ -29,8 +31,8 @@ class SigningTests(unittest.TestCase):
         self.config_dir.mkdir(parents=True)
         system = self.root / "system"
         system.mkdir()
-        self.enterContext(patch.dict(os.environ, {"LOAF_SYSTEM_CONFIG_DIR": str(system)}))
-        self.enterContext(patch.object(signing, "installation", return_value=(self.installation, self.metadata)))
+        self.stack.enter_context(patch.dict(os.environ, {"LOAF_SYSTEM_CONFIG_DIR": str(system)}))
+        self.stack.enter_context(patch.object(signing, "installation", return_value=(self.installation, self.metadata)))
 
     def private_key(self, name: str) -> Path:
         path = self.root / f"{name}.pem"
@@ -72,7 +74,7 @@ class SigningTests(unittest.TestCase):
         with patch.object(signing, "channel", return_value=None), \
                 self.assertRaisesRegex(setup.PartUnavailable, "carries no code signature"):
             setup.pin_signature_key(config_file, self.public_key.as_uri(), "")
-        self.enterContext(patch.object(signing, "channel", return_value="debian"))
+        self.stack.enter_context(patch.object(signing, "channel", return_value="debian"))
         with redirect_stdout(io.StringIO()) as output:
             setup.pin_signature_key(config_file, self.public_key.as_uri(), "")
         self.assertIn(f"SHA-256 {self.fingerprint}", output.getvalue())
