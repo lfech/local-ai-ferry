@@ -7,6 +7,166 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-02 04:06 CET — Stop with Compose down and verify the CI workflows
+
+`loaf stop` now uses `docker compose down` in one pass, which removes the
+"Going to remove ..." line that `rm --force --stop` printed; project networks
+stay when a kept profile still uses them. The release handoff fixture disables
+web search, which the packaged defaults now enable. Real regressions from the
+recent work were fixed: the release build called the removed
+`migrate_install_cache`, and optional cross-profile `depends_on` entries made
+Compose reject runs for inactive profiles. Other failures were stale test
+fixtures or over-broad assertions. The Verify workflow was reproduced (suite,
+Debian package, working-tree wheel smoke) and the Release workflow was
+reproduced from a temporary tagged snapshot (full build and handoff), both
+passing.
+
+## 2026-12-02 03:47 CET — Fix opt-in regressions from optional dependencies and the pre-1.0 cleanup
+
+The running opt-in suite exposed three regressions. Compose rejects a
+`depends_on` to a service whose profile is inactive, even with
+`required: false`, so the optional MCPO, SearXNG and terminal dependencies are
+removed again; the single `up` still lists every enabled service and waits for
+health. `scripts/build-release.sh` no longer calls the removed
+`setup.migrate_install_cache`. The terminal APT restart test disables web search
+in its fixture because the packaged default now enables it and that test does
+not build the SearXNG image. Targeted checks replaced a concurrent full run.
+
+## 2026-12-02 03:39 CET — Report which test suites can run
+
+`loaf test --check-deps` reports every suite's prerequisites without running
+it: tools, the extended Python packages (`aiohttp`, `httpx`, `open_terminal`,
+`yarl`), Docker and Compose, GPU access, network reachability and the local
+images a suite needs. It exits nonzero only when the default CLI baseline is
+incomplete. `loaf status` prints the same **Test suites** table after storage.
+The checks are cached per process, and a missing optional suite is a `SKIP`.
+
+## 2026-12-02 03:31 CET — Drop pre-1.0 compatibility and condense status and service names
+
+Pre-1.0.0 deployments are no longer supported. Removed `LEGACY_INSTALL_CACHE`
+and its migration, the `docker-project` cleanup link and retired launcher
+handling, `config.RENAMED`, and the `internet` terminal-network alias, with
+their tests and documentation. `readiness.check` is split into Docker,
+configuration, image and storage helpers; the dead `compose_down` parameter and
+unused `setup` `docs` import are gone; service and profile names moved to
+`deployment.py`, so readiness no longer imports `PROFILES` from `cli` at
+runtime. `[tests] allow_legacy_terminal_bridge` was rechecked: `loaf test`
+exports it and the terminal bridge comparison reads it, so it stays.
+
+## 2026-12-02 03:23 CET — Refresh the opt-in command and architecture notes
+
+The "Run all opt-in checks together" command now includes `RUN_CPU_TESTS`. The
+architecture specification records the `web-search` profile and `search-control`
+network, the single dependency-ordered `up`, the `--force-recreate` restart and
+`rm --force --stop` stop, the per-start terminal key sync, the SearXNG settings
+and banner behavior, the new images, the test requirements in `installers`, and
+MCPO being off by default.
+
+## 2026-12-02 03:17 CET — Offer a banner instead of repeated web search confirmations
+
+`[web_search] confirmation` keeps Open WebUI's per-request disclosure by
+default. Setting it to false sets `ENABLE_WEB_SEARCH_CONFIRMATION=false` and the
+startup sync keeps a dismissible **Web search** banner with the same "query will
+be sent to the configured provider" text. Administrator banners are preserved;
+the loaf banner is removed when confirmation returns or web search is disabled.
+
+## 2026-12-02 03:09 CET — Add workstation model profiles and capacity boundaries
+
+Added 24 GB, 48 GB and 80 GB model selections (Qwen3-30B-A3B, Qwen3-32B,
+Qwen2.5-Coder-32B, Llama-3.3-70B) and kept the existing 6/8/16 GB profiles. The
+model guide now derives weights and KV cache conservatively, tabulates the
+capacity of 6 GB up to a DGX B300, and explains why 8× H100 and B300 work on one
+host as layer-split Ollama while loaf does not span hosts. The large-system rows
+stay calculations rather than shipped model lists.
+
+## 2026-12-02 03:05 CET — Group the MCPO examples in their own folder
+
+The three MCPO definition examples moved to `docs/examples/mcpo/`:
+`mcpo.code.json`, `mcpo.hardware.json` and `mcpo.python.json`. The guide links,
+the live-test loader and the schema validation test use the new folder.
+
+## 2026-12-02 03:04 CET — Start dependent services in one Compose pass
+
+Optional services are now declared as Compose dependencies: Open WebUI depends
+on MCPO and SearXNG with `required: false`, and the terminal server depends on
+the serving WebUI. `loaf run` therefore starts the serving services, MCPO, web
+search and terminal with one `up`, so Compose reports one ordered block and
+loaf's own text stays around it. `loaf restart` uses one
+`up --force-recreate` after stopping the other profile; `loaf stop` still uses
+the single `rm --force --stop` pass. The separate profiles and compose files
+remain. `--force-recreate` re-runs the WebUI entrypoint, so settings and the
+terminal key are injected again on every restart.
+
+## 2026-12-02 02:57 CET — Recreate restart containers in one pass and rename the code example
+
+`loaf restart` now stops and removes the current profile with a single
+`docker compose down [SERVICES]` before it starts the fresh containers. Compose
+reports each container once instead of a separate stop and remove pass. Plain
+`loaf stop` keeps `rm --force --stop` so network resources stay in place.
+
+The research pass tested `mcp-server-code-runner@0.1.8` as a coding tool, but it
+writes a banner to stdout and breaks the MCP JSON-RPC handshake, so the verified
+SQLite results tool stayed. The general example is now
+`docs/examples/mcpo/mcpo.code.json`; the hardware and Python examples keep their
+names.
+
+## 2026-12-02 02:52 CET — Stop and remove containers in one Compose pass
+
+`loaf stop` no longer runs `stop` and then `rm`, which repeated every container
+line. It uses `docker compose rm --force --stop` for the selected services (or
+all services), so Compose stops and removes them in one pass. Networks and
+volumes are still kept, and `--no-remove-containers` still uses `stop` alone.
+`loaf restart` uses the same single stop-and-remove step.
+
+## 2026-12-02 02:48 CET — Update the saved terminal key on every WebUI start
+
+The Open WebUI startup sync now rewrites the `key` of the saved `loaf-terminal`
+connection from the current bearer key each time WebUI starts. Names, enabled
+state, access grants and other saved fields stay as the administrator set them.
+A replaced key no longer needs a manual edit in Open WebUI's admin settings.
+
+## 2026-12-02 02:43 CET — Collect all pinned image declarations in `[images]`
+
+The SearXNG base image moved from `[web_search] image` to
+`[images] web_search_image`, matching the Ollama, Open WebUI and Open Terminal
+declarations. `[web_search]` now holds only its behaviour settings. The config
+loader maps `web_search_image` in the `[images]` section, so the packaged
+default with that key is honoured rather than ignored.
+
+## 2026-12-02 02:36 CET — Align the `loaf version` field labels
+
+The version report's five labels were ragged. They now share one width so the
+values start in the same column. The Debian and standalone checks that matched
+the old exact lines accept the padding. Other CLI output was already aligned
+and was not changed.
+
+## 2026-12-02 02:33 CET — Report data and configuration paths and format the status warning
+
+`loaf version` now prints the deployment data path and the configuration path
+for the active installation type: the checkout's `data/` and `config/`, a
+portable deployment's `dist/` and `config/`, or the Debian system data and
+configuration directories. The shared-namespace warning in `loaf status` is a
+header with indented lines instead of one long sentence.
+
+## 2026-12-02 02:30 CET — Turn MCPO off by default and replace the example set
+
+The shipped `[mcpo] enabled` default is now false in both `config.ini` files, so
+no default MCP servers run. `docs/examples/mcpo/mcpo.code.json` is now a general coding
+and long-reasoning set (sequential thinking, memory, tasks, scratch files,
+SQLite results and time). The previous hardware set moved to
+`docs/examples/mcpo/mcpo.hardware.json`, and `docs/examples/mcpo/mcpo.python.json` shows
+both supported Python launcher forms. A test validates every example against
+the definition schema; all three examples prepared and probed every server
+successfully with the MCPO pipeline.
+
+## 2026-12-02 02:25 CET — Show optional services and images in loaf status
+
+`loaf status` now reports the terminal server, MCPO and web search states under
+**Configuration** and checks their images even when the service is disabled. A
+missing disabled image is `SKIP`; a locally built one is `OK … optional`. When
+a service is enabled, its missing image still fails the preflight, so a stale or
+missing optional image is always visible.
+
 ## 2026-12-02 02:17 CET — Warn that a backup must be handled securely
 
 `loaf backup` now prints a short reminder after the file hashes and before the
@@ -491,7 +651,7 @@ Added that startup symptom and its recovery to the troubleshooting guide.
 - Added pinned Sequential Thinking and SQLite tools to both MCPO
   definitions. They support planning terminal checks and sharing bench
   measurements across chats. The default deployment prepared the new
-  generation. [MCPO examples](../mcpo.md#examples-to-use-alongside-open-terminal)
+  generation. [MCPO examples](../mcpo.md#example-definitions)
 - Downloaded Markdown Normalizer and Metadata ID Debug with their MIT
   license and moved the Ollama tool-history filter into the same folder.
   The Python wheel and exported guides include the function files.
@@ -510,7 +670,7 @@ rebuilt and the checkout's configured tools were prepared.
 - Added pinned Review Tasks and Time Zones entries alongside Design
   Traceability. The examples pair terminal work with a review queue shared
   across chats and offline time-zone conversion.
-  [MCPO examples](../mcpo.md#examples-to-use-alongside-open-terminal)
+  [MCPO examples](../mcpo.md#example-definitions)
 - Added the optional `displayName` field for Open WebUI labels. A configured
   label updates the existing connection identified by its alias.
   [Definition fields](../mcpo.md#definition-fields)

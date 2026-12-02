@@ -57,10 +57,15 @@ Replaced guides go as a whole.
 
 The [command reference](../cli-help.md) explains every command and option.
 `loaf run offline` and `loaf run online` start a serving profile, `loaf stop`
-stops one profile or, without one, every service, and `loaf restart` stops a
-profile and starts it again with new containers. Restart keeps CPU inference
+stops one profile or, without one, every service, and `loaf restart` recreates a
+profile with one Compose `up --force-recreate`. A run starts the serving
+services and the enabled optional services with one Compose `up`; Compose
+starts MCPO, SearXNG and the terminal server in the same pass. A stop uses one
+`down` pass; project networks still used by a kept profile stay. Restart keeps CPU inference
 when the running Ollama serves on CPU, which a CPU-only host needs; `--cpu`
 selects it in any case, and `loaf run` without `--cpu` returns to the GPU.
+Status reports the optional terminal, MCPO and web search services and checks
+their images even when a service is disabled.
 
 Both `loaf` and `python -m loaf` use the current directory for local deployments.
 `--project-dir` selects another deployment. Every installation runs Compose
@@ -102,10 +107,15 @@ seconds; `0` waits without a limit. Option names are not abbreviated.
 | Compose profile | Services | Networks |
 | --- | --- | --- |
 | `download` | `ollama-online` | Outbound `download` bridge. |
-| `online` | `ollama-connected`, `open-webui-online` | Outbound `connected` bridge. WebUI also joins the internal `terminal-control` network. |
-| `offline` | `ollama-offline`, `open-webui` | Internal `inference` network. WebUI also joins the regular `web` bridge and the internal `terminal-control` network. |
-| `terminal` | `terminal-server` | Internal `terminal-control` network. The launcher starts the provisioner alongside either serving profile when enabled. |
+| `online` | `ollama-connected`, `open-webui-online` | Outbound `connected` bridge. WebUI also joins the internal `terminal-control` and `search-control` networks. |
+| `offline` | `ollama-offline`, `open-webui` | Internal `inference` network. WebUI also joins the regular `web` bridge and the internal `terminal-control` and `search-control` networks. |
+| `terminal` | `terminal-server` | Internal `terminal-control` network. Compose starts the provisioner as a dependency of the serving WebUI when enabled. |
 | `mcpo` | `mcpo` | Internal `mcpo-control` network shared with WebUI when enabled. |
+| `web-search` | `searxng` | Internal `search-control` network shared with WebUI, plus the regular `web` bridge for outbound search-engine access. |
+
+Open WebUI depends on MCPO and SearXNG only when their profiles are active
+(`required: false`), and the terminal server depends on the serving WebUI. One
+`up` starts all enabled services in that dependency order.
 
 The launcher stops services from competing profiles before switching the
 shared volumes to the next profile. Startup uses local images with
@@ -118,8 +128,9 @@ also the Compose project: `loaf` by default and `loaf-NAME` for a deployment
 selected with `--namespace NAME` or `[launcher] namespace`. Compose prefixes
 container and network names with it,
 and the volumes are `NAMESPACE-ollama` and `NAMESPACE-open-webui`. The
-images are `loaf/ollama-online`, `loaf/ollama-offline`, `loaf/open-webui` and
-`loaf/open-terminal`, tagged `latest` or the namespace name. The terminal
+images are `loaf/ollama-online`, `loaf/ollama-offline`, `loaf/open-webui`,
+`loaf/open-terminal`, `loaf/mcpo` and `loaf/searxng`, tagged `latest` or the
+namespace name. The terminal
 provisioner names its chat containers, bridges and user volume
 `NAMESPACE-terminal-…` and labels them `loaf.terminal.*`. The transfer
 commands use the namespace name when naming backup folders and checking
@@ -186,7 +197,9 @@ the internal `terminal-control` network. A Compose override mounts the bearer
 key in both WebUI services, and the WebUI image's start script presets this
 connection through Open WebUI's `TERMINAL_SERVER_CONNECTIONS`. Open WebUI
 stores it while it has no terminal connections, for administrators or, with
-`[terminal_server] webui_access = users`, for every account.
+`[terminal_server] webui_access = users`, for every account. The same startup
+sync rewrites the saved connection's bearer key from the configured secret on
+every WebUI start; its name, enabled state, access grants and URL stay.
 WebUI supplies the authenticated account and, when available, the chat
 session. The provisioner authenticates the connection with the terminal bearer
 key and routes file requests, model commands and terminal streams to the
@@ -266,6 +279,7 @@ Releases before v1.0.0 migrate no terminal data from earlier layouts.
 
 ## MCPO tools
 
+The MCPO service is off by default and starts only with `[mcpo] enabled = true`.
 The MCPO part of `loaf download` installs pinned npm packages and Python
 wheels in a disposable preparation container. A second network-disabled
 container probes them before publication. Both serving profiles use the
@@ -273,6 +287,20 @@ prepared generation. The runtime mounts it read-only
 from the deployment's `mcpo` volume and mounts its state directory
 separately for writes. Open WebUI connects over an internal bridge using
 the deployment's bearer key. [MCPO setup and definitions](../mcpo.md)
+
+## Web search
+
+The optional `[web_search]` service runs a pinned SearXNG image in the
+`web-search` profile. Open WebUI reaches it at `http://searxng:8080/search`
+over the internal `search-control` network; SearXNG uses the regular `web`
+bridge for outbound search-engine access and publishes no host port. When
+enabled, the WebUI startup sync writes the stored `web.search` rows and enables
+the global `models.default_metadata` web search capability; a model's own
+settings still win. SearXNG serves JSON and runs without its rate limiter
+because only WebUI reaches it. The per-request confirmation can be replaced by
+an equivalent dismissible WebUI banner, and the same sync keeps the choice
+current. The `images` backup type carries `loaf/searxng` when the service is
+enabled. [Web search](../web-search.md)
 
 ## Backup and restore
 
@@ -293,8 +321,8 @@ comparison over another channel. A backup made with `--no-terminal-server` recor
 | --- | --- | --- |
 | `source` | Git history and working files of a source checkout, without settings, installer caches or the virtualenv. | Into the project directory, replacing archived files and keeping others. |
 | `config` | Settings, saved Modelfiles and APT source files, without the terminal key. Links stay links and must point to another archived configuration file. | Into the configuration directory by single-line edits, keeping the backup's namespace and, in the system deployment, its terminal key path. |
-| `installers` | Python wheels, NVIDIA and Docker Debian packages, and the standalone Python runtime downloads of a source checkout's executable builds, the same for every channel. | Into `data/install-cache/` in a checkout or `dist/install-cache/` in other deployments. |
-| `images` | The three core Docker images and the matching shared Open Terminal image when available locally. | `docker image load`. |
+| `installers` | Python wheels for the launcher and its tests, the pinned test requirements, NVIDIA and Docker Debian packages, and the standalone Python runtime downloads of a source checkout's executable builds, the same for every channel. | Into `data/install-cache/` in a checkout or `dist/install-cache/` in other deployments. |
+| `images` | The three core Docker images, the matching Open Terminal and MCPO images, and the SearXNG image when enabled and available locally. | `docker image load`. |
 | `models` | The Ollama manifests and saved Modelfiles, streamed before the blobs they name. | Unpacked inside the volume, new blobs renamed into place, the rest merged by `rsync`; `--delete` mirrors. |
 | `webui` | The Open WebUI volume. | Into a new or empty volume. |
 | `terminal` | The user volume with each account's `/home/user` folder and the terminal bearer key. Chat containers stay behind. | A new or empty user volume with its ownership labels, and the key. Implies `webui`. |
@@ -308,7 +336,9 @@ include_in_backup = true`, the default, because Open WebUI's saved connection
 needs the key. `--no-terminal-server` leaves out the terminal image and type;
 restoring such a backup disables the terminal server in the restored settings
 and removes loaf's saved terminal connection from the restored WebUI data
-with the network-less WebUI image. Restore recovers everything in the archive. Backup stops all project services before
+with the network-less WebUI image. `--no-mcpo` leaves out the MCPO image and
+type. `--no-web-search` leaves out the SearXNG image; restoring such a backup
+disables web search. Restore recovers everything in the archive. Backup stops all project services before
 capturing `webui` or `terminal`, and only the downloader for `models`. Model
 snapshots tolerate the selected deployment's serving backend. All Docker
 operations use disposable, network-disabled containers from the local
@@ -351,6 +381,8 @@ in a project without them. To keep the backup on its media, run its launcher
 from the project directory. Only `setup terminal-server-key` creates a bearer
 key during setup. Restore brings the key of the `terminal` type. Standalone
 setup recovers `installers` for its `docker-deps` and `toolkit` parts.
+`setup tests` installs the pinned test wheels from the archive; a standalone
+runtime uses a private `dist/tests/packages` target.
 Restoring `source` replaces existing files with the archived ones and puts
 them back if publishing fails; guides that standalone setup exported give way
 to the checkout's `docs/` as a whole. Standalone setup exports guides only

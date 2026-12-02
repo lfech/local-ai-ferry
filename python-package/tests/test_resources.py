@@ -137,8 +137,8 @@ Containers (4)
   SERVICE         STATE             NAME
   ollama-offline  exited (137)      loaf-ollama-offline-1
   open-webui      running, healthy  loaf-open-webui-1
-  terminal chat   running           loaf-terminal-{KEY}
-  terminal draft  exited (0)        loaf-terminal-{OTHER_KEY}
+  terminal-chat   running           loaf-terminal-{KEY}
+  terminal-draft  exited (0)        loaf-terminal-{OTHER_KEY}
 
 Images (1)
   IMAGE                   SIZE   CREATED     ID

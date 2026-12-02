@@ -26,7 +26,7 @@ from . import assets, config, docs, locks, mcpo, websearch
 from .progress import Progress, TrackedStream
 from .selection import Selection
 from .setup import (
-    INSTALL_CACHE, LEGACY_INSTALL_CACHE, PYTHON_PACKAGE_DIR, PYTHON_RUNTIME_DIR, PYTHON_WHEEL_DIR, RELEASE_DIR, SYSTEM_GROUP,
+    INSTALL_CACHE, PYTHON_PACKAGE_DIR, PYTHON_RUNTIME_DIR, PYTHON_WHEEL_DIR, RELEASE_DIR, SYSTEM_GROUP,
     TEST_REPOSITORY_DIR, TEST_REPOSITORY_LIST, TEST_REPOSITORY_SOURCE, TEST_REQUIREMENTS, TEST_WHEEL_RECORD,
     TOOLKIT_DIR, TOOLKIT_PACKAGES, WHEEL_CACHE_RECORD, SetupError, data_path, docker_installer_files, file_digest,
     prepare_python_wheels, protect_terminal_key, toolkit_files,
@@ -58,7 +58,7 @@ TERMINAL_VOLUME = "terminal/users.tar"
 TERMINAL_KEY = "terminal/terminal-server.key"
 MCPO_DEFINITION = "mcpo/definition.json"
 MEMBER_NAMES = frozenset({*(f"{kind}.tar" for kind in TYPES), TERMINAL_VOLUME, TERMINAL_KEY, MCPO_DEFINITION})
-CHECKOUT_RESERVED_PATHS = {CHECKSUMS, "backup", "dist", "docker-project", LAUNCHER, ".run.lock"}
+CHECKOUT_RESERVED_PATHS = {CHECKSUMS, "backup", "dist", LAUNCHER, ".run.lock"}
 CHECKOUT_GENERATED_PATHS = tuple(map(PurePosixPath, ("data/dist", "data/install-cache", "data/tests")))
 CONFIG_SUFFIXES = {".ini", ".model", ".list", ".sources"}
 TERMINAL_KEY_STAGING = ".loaf-terminal-key-"
@@ -887,7 +887,7 @@ def archive_source(project: Path, destination: Path, *, exclude_file: Path | Non
     # Skip backup folders kept inside the checkout.
     bundle_dirs = {path.parent for path in paths
                    if path.name == CHECKSUMS and path.parent != Path(".") and (project / path.parent / LAUNCHER).is_file()}
-    project_parts = CHECKOUT_RESERVED_PATHS | {"config", LEGACY_INSTALL_CACHE.name, ".venv", ".test-artifacts"}
+    project_parts = CHECKOUT_RESERVED_PATHS | {"config", ".venv", ".test-artifacts"}
 
     def checked(member):
         if project / member.name == exclude_file:

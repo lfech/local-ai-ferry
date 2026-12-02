@@ -7,6 +7,176 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-02 04:06:25 +0100 — Verify stop output and the CI workflows since v0.9.0
+
+- `loaf stop` now emits one `down` pass; the non-optional line
+  "Going to remove ..." is gone. Networks used by a kept profile stay.
+- Verify workflow: Docker-free suite passed (416 checks, 54 skips); Debian
+  package test passed (2 tests, 52 s); a wheel built from the working tree
+  installed and passed the package-data and license checks, `setup`,
+  `download --dry-run`, `setup terminal-server-key`,
+  `run offline --cpu --dry-run` and `integration tether`.
+- Release workflow: the workflow files are unchanged since v0.9.0. A full
+  release build from a temporary committed/tagged snapshot produced the
+  standalone, wheel, Debian package and checksums, and
+  `release_handoff.py` passed in 107 s. The direct build from the dirty checkout
+  uses `git archive HEAD`, so it intentionally excludes uncommitted files.
+- Opt-in reruns: the previously failing Debian, terminal cold-restart and
+  terminal APT restart cases now pass; the CPU model workflow passed 6 tests.
+
+## 2026-12-02 03:47:02 +0100 — Fix and spot-check the opt-in regressions
+
+- Scope: the three failures from the running opt-in suite.
+- `docker compose config` now succeeds for `offline + terminal`,
+  `download + online + offline`, and all optional profiles, so no dependency
+  points at an undefined inactive-profile service.
+- `bash -n scripts/build-release.sh` passes and no `migrate_install_cache`
+  reference remains. The terminal APT fixture disables web search.
+- Ran the Docker-free `test_config`, `test_readiness` and `test_testdeps`
+  modules: 32 passed. Did not start another Docker/opt-in run while the other
+  suite was active; the Debian build and terminal/GPU workflows should be
+  re-run once it is idle.
+
+## 2026-12-02 03:39:27 +0100 — Verify the test-suite dependency report
+
+- Scope: `loaf test --check-deps` and the `loaf status` Test suites section.
+- The report lists CLI baseline, Docker/Compose, CPU model workflow, GPU,
+  Open Terminal, model catalog and MCPO. Open Terminal checks `aiohttp`,
+  `httpx`, `open_terminal`, `yarl`, `ip`, `dpkg-deb`, Docker 26+ and the
+  terminal image; catalog and MCPO check their network hosts; model
+  suites check the local images.
+- `loaf test --check-deps` exited 0 with all suites ready on this host and
+  reports `SKIP ... missing: ...` when a probe is stubbed to fail. `loaf status`
+  prints the same table. The CLI option tests cover misuse and `--badges`
+  conflict.
+- Full baseline: 416 checks with 54 skips; all six documentation checks passed.
+
+## 2026-12-02 03:31:46 +0100 — Verify the pre-1.0 cleanup and status/service condensation
+
+- Scope: removing pre-1.0.0 compatibility and the low-risk complexity audit
+  items.
+- Checked that no productive code reads the removed shims: the install-cache
+  migration, `docker-project` cleanup, renamed settings and `internet` alias
+  are gone with their tests. `[tests] allow_legacy_terminal_bridge` is still
+  read through `ALLOW_LEGACY_TERMINAL_BRIDGE` by
+  `test_terminal_server.TestTerminalServer.bridge_options`, so it was kept.
+- `readiness.check` now delegates to Docker, configuration, image and storage
+  helpers; the status test that checks both profiles, optional services and
+  the WebUI port passes unchanged. Service/profile literals come from
+  `deployment.py`; readiness no longer imports `PROFILES` from `cli`.
+- The refactor was applied against a `/tmp` backup and only kept after the full
+  suite passed; no git merge or commit was made. Full baseline: 412 checks
+  with 54 skips; all six documentation checks passed.
+
+## 2026-12-02 03:17:30 +0100 — Verify the web search confirmation and banner
+
+- Scope: `[web_search] confirmation` and the persistent banner that replaces
+  the repeated Open WebUI Continue dialog.
+- Checked that `confirmation = false` sets `ENABLE_WEB_SEARCH_CONFIRMATION` to
+  false and seeds `WEBUI_BANNERS` with the disclosure; the startup sync adds the
+  loaf banner while confirmation is off, preserves administrator banners, and
+  removes only the loaf banner when confirmation is on. The default keeps the
+  per-request dialog and an empty banner list.
+- Full baseline: 414 checks with 54 skips; all six documentation checks passed.
+- Not run: a live Open WebUI chat acknowledgement; the banner and confirmation
+  paths are covered by the config and startup-sync tests.
+
+## 2026-12-02 03:09:35 +0100 — Verify the new model profiles and capacity figures
+
+- Scope: the 24/48/80 GB model examples and the new capacity-planning guide.
+- Checked the example INIs parse and download specifications resolve at the
+  Hugging Face registry: Qwen3-30B-A3B Q4_K_M, Qwen3-32B Q6_K,
+  Qwen2.5-Coder-32B Q4_K_M and Q8_0, and Llama-3.3-70B Q4_K_M. The opt-in
+  `test_catalog` run passed.
+- Recalculated the KV cache from published layer and head dimensions and used
+  90% usable VRAM, FP16 KV and a 3–4 GB reserve for the tables. The figures are
+  estimates; H100/B300 rows are calculations, not shipped model sets.
+- Full baseline: 414 checks with 54 skips; all six documentation checks passed.
+
+## 2026-12-02 03:04:19 +0100 — Verify the single dependent Compose pass
+
+- Scope: Compose dependency wiring and the collapsed run/restart/stop passes.
+- Checked the rendered Compose configuration: Open WebUI depends on Ollama and
+  optionally on MCPO and SearXNG (`required: false`), and the terminal server
+  depends optionally on either WebUI. Inactive profiles are skipped.
+- `loaf run` now emits one `up` for serving plus optional services; `restart`
+  emits one `up --force-recreate` after the other-profile stop; `stop` keeps its
+  single `rm --force --stop`. Settings injection is preserved because the
+  recreated container re-runs `start-webui.py`/`mcpo_connections.py`, and the
+  named volumes survive.
+- Updated the launcher, package, MCPO and terminal tests. Full baseline: 414
+  checks with 54 skips; the opt-in Compose contract suite passed 15 checks; all
+  six documentation checks passed.
+
+## 2026-12-02 02:57:58 +0100 — Verify the restart pass, MCP research and example rename
+
+- Scope: `loaf restart` output, MCP example research and the renamed code
+  example.
+- `loaf restart` now emits one `down [SERVICES]` step for the current profile,
+  so Compose stops and removes a container in one pass; the launcher tests
+  cover the restart plan and its dry run. `loaf stop` still uses
+  `rm --force --stop`, which keeps networks.
+- Tested `mcp-server-code-runner@0.1.8` with the real MCPO preparation. It
+  writes a non-JSON banner to stdout and broke the JSON-RPC probe, so it was
+  rejected. The already-verified `mcp-sqlite-tools@0.1.1` results tool stays in
+  the general example.
+- Renamed the general example to `docs/examples/mcpo/mcpo.code.json`; the
+  validation test covers all three examples. Full baseline: 414 checks with 54 skips; all six
+  documentation checks passed.
+
+## 2026-12-02 02:52:23 +0100 — Verify the single-pass stop
+
+- Scope: `loaf stop` no longer prints each container twice through separate
+  `stop` and `rm` steps.
+- Checked the plan for all services and for one serving profile: a single
+  `docker compose rm --force --stop` step carries the selected services. The
+  manual Compose check confirmed it stops and removes in one pass and leaves
+  networks in place. `--no-remove-containers` still emits `stop` alone, and
+  `loaf restart` uses the same step.
+- Updated the launcher plan tests and dry-run descriptions. Full baseline: 414
+  checks with 54 skips; all six documentation checks passed.
+
+## 2026-12-02 02:48:31 +0100 — Verify the terminal key sync on WebUI start
+
+- Scope: the Open WebUI startup sync now updates the saved loaf terminal
+  connection's bearer key from the current secret.
+- A database fixture with an old key, a display name and an extra connection
+  confirmed that only the loaf connection's `key` changes; its name, enabled
+  state and the other connection stay untouched. Without a preset key the
+  stored key is left as it is.
+- Updated the setup message and the terminal server guide to remove the manual
+  admin-settings step. Full baseline: 414 checks with 54 skips; all six
+  documentation checks passed.
+- Not run: a live WebUI start with a replaced key; the startup sync is covered
+  by the database test, and the earlier WebUI E2E start already exercises the
+  same entry point.
+
+## 2026-12-02 02:43:36 +0100 — Verify the consolidated image declarations
+
+- Scope: all pinned Docker image declarations in the working and packaged
+  `config.ini` now live under `[images]`.
+- Checked that `[images] web_search_image` loads into `Settings.web_search_image`
+  and `LOAF_WEB_SEARCH_BASE_IMAGE`; `[web_search]` no longer carries an image
+  key. The other image settings remain `ollama_image`, `webui_image` and
+  `terminal_server_image`.
+- Updated the config test, the web search and configuration guides and the
+  proposal example. Full baseline: 413 checks with 54 skips; all six
+  documentation checks passed.
+
+## 2026-12-02 02:33:56 +0100 — Verify version paths and the status warning format
+
+- Scope: `loaf version` data/config paths and the formatted shared-namespace
+  warning in `loaf status`.
+- Checked a source checkout: version reported `data/` and `config/` under the
+  checkout; the documented Debian paths are `/var/lib/loaf` and `/etc/loaf`.
+  The shared-namespace warning now prints a header and indented lines, and the
+  status report still passes.
+- The updated deployment test covers the checkout and Debian path lines. Full
+  baseline: 413 checks with 54 skips; all six documentation checks passed.
+- Also re-verified the MCPO example sets with the real pipeline: general
+  coding/reasoning, hardware and Python examples each prepared and probed every
+  server successfully. The default MCPO setting is now false.
+
 ## 2026-12-02 02:07:51 +0100 — Verify parser hardening and warning annotations
 
 - Scope: the 11 Code Scanning alerts in `findings.json` and the manual review.
@@ -810,7 +980,7 @@ and the exported guide. `git diff --check` passed.
   disabled state and access grants. The baseline passed 317 of 370 cases
   with 53 opt-in skips. All six documentation checks passed separately.
 
-[MCPO examples](../mcpo.md#examples-to-use-alongside-open-terminal)
+[MCPO examples](../mcpo.md#example-definitions)
 
 ## 2026-11-29 11:35:06 +0100 — Verify the development cycle
 

@@ -26,7 +26,7 @@ loaf run offline
 ```
 
 `loaf build` and `loaf upgrade` build `loaf/searxng` from the pinned base image
-in `[web_search] image`. SearXNG gets its own `web-search` Compose profile. loaf
+in `[images] web_search_image`. SearXNG gets its own `web-search` Compose profile. loaf
 starts it before Open WebUI while a serving profile starts and keeps it running
 across profile switches, like the terminal server.
 
@@ -51,11 +51,18 @@ These `[web_search]` settings are part of the configuration reference.
 | --- | --- | --- |
 | `enabled` | `false` | Run SearXNG and enable Open WebUI web search for all models. |
 | `include_in_backup` | `true` | Include the `loaf/searxng` image in archives that hold images. |
-| `image` | `searxng/searxng:2026.12.1-6438ff578` | Base image that the local `loaf/searxng` image builds from. |
+| `confirmation` | `true` | Keep Open WebUI's per-request "data will be sent" dialog. `false` shows the same disclosure as a dismissible WebUI banner instead. |
 | `language` | `all` | SearXNG language parameter, passed to Open WebUI as `SEARXNG_LANGUAGE`. |
 | `result_count` | `5` | Web search results per query, from 1 to 20. |
 
-The service's JSON output and limiter are fixed in the image's `settings.yml`.
+Open WebUI asks for confirmation each time a web search sends a query. Set
+`confirmation = false` to avoid the repeated **Continue** prompts; the startup
+sync then keeps a dismissible **Web search** banner with the same disclosure and
+removes it again when confirmation is turned back on or web search is disabled.
+
+The base image is `[images] web_search_image`; pin it by tag or digest for
+repeatability. The service's JSON output and limiter are fixed in the image's
+`settings.yml`.
 It inherits the upstream SearXNG defaults for the engines.
 
 ## Transfer

@@ -60,10 +60,12 @@ x-webui: &webui
     VIDEO_GENERATION_POLL_INTERVAL: "${LOAF_WEBUI_VIDEO_POLL_INTERVAL:-5}"
     # The optional SearXNG service provides keyless web search; disabled leaves the settings inert.
     ENABLE_WEB_SEARCH: "${LOAF_WEB_SEARCH_ENABLE:-false}"
+    ENABLE_WEB_SEARCH_CONFIRMATION: "${LOAF_WEB_SEARCH_CONFIRMATION:-true}"
     WEB_SEARCH_ENGINE: searxng
     SEARXNG_QUERY_URL: http://searxng:8080/search
     SEARXNG_LANGUAGE: "${LOAF_WEB_SEARCH_LANGUAGE:-all}"
     WEB_SEARCH_RESULT_COUNT: "${LOAF_WEB_SEARCH_RESULT_COUNT:-5}"
+    WEBUI_BANNERS: "${LOAF_WEBUI_BANNERS:-[]}"
     # Keep the session signing key with the accounts, so that sign-ins survive new containers and profile
     # switches and move with the webui backup type. Open WebUI's start.sh creates the file when it is missing.
     WEBUI_SECRET_KEY_FILE: /app/backend/data/.webui_secret_key

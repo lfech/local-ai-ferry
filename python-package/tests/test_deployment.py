@@ -32,9 +32,8 @@ class DeploymentFilesTests(StockDefaultsTestCase):
     def test_a_project_with_settings_uses_this_loafs_files_and_ignores_its_own(self):
         (self.project / "config").mkdir()
         (self.project / "config/config.ini").touch()
-        # Neither a Compose file in the project nor a docker-project link from an earlier release changes them.
+        # A Compose file in the project does not change the deployment files.
         (self.project / "compose.yml").write_text("services: {}\n", encoding="utf-8")
-        (self.project / "docker-project").symlink_to(self.project, target_is_directory=True)
         code, output, _ = self.plan()
         self.assertEqual(code, 0)
         self.assertIn(f"--file {assets.DATA_DIR / 'compose.yml'}", output)
@@ -328,12 +327,20 @@ class GuideTests(unittest.TestCase):
             self.assertEqual(cli.main(["version"]), 0)
         report = output.getvalue()
         self.assertIn(f"loaf {assets.release_version()}\n", report)
-        self.assertIn(f"Deployment data: {assets.DATA_DIR}", report)
-        self.assertIn("Default deployment: current directory", report)
+        checkout = assets.source_checkout()
+        if checkout is not None:
+            self.assertRegex(report, rf"(?m)^Deployment data: +{re.escape(str(assets.data_path(checkout, Path('dist'))))}$")
+            self.assertRegex(report, rf"(?m)^Configuration: +{re.escape(str(checkout / 'config'))}$")
+        else:
+            self.assertRegex(report, r"(?m)^Deployment data: +")
+            self.assertRegex(report, r"(?m)^Configuration: +")
+        self.assertRegex(report, r"(?m)^Default deployment: +current directory")
         with patch.object(assets, "debian_package", return_value=True), redirect_stdout(io.StringIO()) as output:
             cli.main(["version"])
-        self.assertIn("Installation: Debian package", output.getvalue())
-        self.assertIn("Default deployment: system deployment", output.getvalue())
+        self.assertRegex(output.getvalue(), r"(?m)^Installation: +Debian package$")
+        self.assertRegex(output.getvalue(), r"(?m)^Deployment data: +/var/lib/loaf$")
+        self.assertRegex(output.getvalue(), r"(?m)^Configuration: +/etc/loaf$")
+        self.assertRegex(output.getvalue(), r"(?m)^Default deployment: +system deployment")
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             cli.main(["version", "--dry-run"])
 
@@ -426,16 +433,3 @@ class GuideTests(unittest.TestCase):
         self.assertNotIn("\\-\\-config\\-dir", globals_section)
 
 
-class CheckoutLauncherTests(unittest.TestCase):
-    def test_full_cleanup_removes_the_virtualenv_link_with_the_virtualenv(self):
-        from loaf import cleanup
-
-        with tempfile.TemporaryDirectory() as folder:
-            project = Path(folder).resolve()
-            (project / "python-package/src/loaf").mkdir(parents=True)
-            (project / "python-package/src/loaf/__init__.py").touch()
-            (project / ".venv/bin").mkdir(parents=True)
-            (project / "loaf").symlink_to(".venv/bin/loaf")
-            runtime = project / "runtime"
-            self.assertIn(project / "loaf", cleanup.project_targets(project, runtime, True))
-            self.assertNotIn(project / "loaf", cleanup.project_targets(project, runtime, False))

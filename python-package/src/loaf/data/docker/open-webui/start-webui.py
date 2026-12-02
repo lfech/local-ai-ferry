@@ -1,7 +1,8 @@
 """Start Open WebUI with loaf's terminal connection preset from the bearer key secret.
 
 Open WebUI stores TERMINAL_SERVER_CONNECTIONS only while its database holds no terminal connections,
-so a connection saved in its admin settings takes precedence over this preset.
+so a connection saved in its admin settings takes precedence over this preset. The startup sync still
+updates that saved connection's bearer key from this preset on every start.
 """
 
 import json

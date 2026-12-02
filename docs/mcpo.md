@@ -1,8 +1,8 @@
 # MCPO tool server
 
 MCPO connects pinned npm and Python Model Context Protocol servers to Open WebUI as
-OpenAPI tools. The `[mcpo] enabled` setting selects whether it runs. To prepare a deployment, copy the
-[example definition](examples/mcpo.json) into the configuration directory
+OpenAPI tools. It is off by default; the `[mcpo] enabled` setting selects whether it runs. To prepare a deployment, copy the
+[example definition](examples/mcpo/mcpo.code.json) into the configuration directory
 and enable MCPO in the same `config.ini`. MCPO requires Docker Engine 26
 or newer and WebUI sign-in.
 
@@ -21,7 +21,7 @@ and can point at a LAN npm mirror. The mirror must serve both package
 metadata and the package tarballs. Use a registry URL without credentials.
 
 ```bash
-cp docs/examples/mcpo.json config/mcpo.json
+cp docs/examples/mcpo/mcpo.code.json config/mcpo.json
 loaf build
 loaf download mcpo
 loaf run offline
@@ -94,16 +94,38 @@ For a protected value, stage the file in the tool's directory under
 Loaf includes that state in an MCPO backup. Use a separate deployment for
 tools that require different trust or access boundaries.
 
-## Examples to use alongside Open Terminal
+## Example definitions
 
-Use the [example definition](examples/mcpo.json) alongside Open Terminal
-when you want to carry review tasks or design relationships between chats.
-The task list, graph and results database live in the MCPO volume and
-can be shared with accounts granted access to each connection. These
-examples work offline after preparation. Keep the entries you want before
-downloading.
+MCPO is off by default. `docs/examples/mcpo/mcpo.code.json` is the recommended set for
+general coding and long reasoning; copy it and enable MCPO as shown above.
+All examples work offline after preparation. Keep only the entries you want
+before downloading.
 
-### Example for hardware, VHDL and firmware
+- **Long Reasoning** tracks hypotheses and next checks for a hard problem. The
+  example disables thought logging. [Sequential Thinking](https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking)
+- **Code Knowledge Graph** keeps entities and relationships such as modules,
+  symbols, tests and their findings across chats. The example disables the
+  delete tools. [Knowledge Graph Memory](https://github.com/modelcontextprotocol/servers/tree/main/src/memory)
+- **Coding Tasks** is a shared task list for a change, review or refactor. The
+  example disables permanent deletion. [Todokit 2.1.0](https://www.npmjs.com/package/@j0hanz/todokit-mcp/v/2.1.0)
+- **Scratch Files** reads and writes files only in its own state directory, for
+  snippets and notes that Open Terminal does not need to own.
+  [Filesystem](https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem)
+- **Code Results (SQLite)** records measurements, query results and comparisons.
+  The example limits paths to this tool's state directory and disables
+  arbitrary SQL writes, schema statements, schema imports and table drops.
+  [SQLite tools](https://github.com/spences10/mcp-sqlite-tools#tools)
+- **Time Zones** converts timestamps when coordinating a handoff or comparing
+  logs. [Time MCP server](https://pypi.org/project/mcp-server-time/)
+
+`docs/examples/mcpo/mcpo.python.json` shows both supported Python forms: a console
+script and `python -m`. Use it to check the pin and launcher for a Python tool.
+
+### Hardware, VHDL and firmware set
+
+Use `docs/examples/mcpo/mcpo.hardware.json` alongside Open Terminal for hardware
+work. It keeps the Design Traceability, Review Tasks, Time Zones,
+Troubleshooting Plan and Bench Results entries described below.
 
 **Design Traceability** adds a persistent graph. Use it to connect a board
 revision, a schematic net, an FPGA top-level port, an FPGA pin and the
@@ -112,37 +134,23 @@ the terminal, ask the model to record the relationship and its schematic
 revision. Store local schematic, issue or CI artifact URLs as references.
 [Knowledge Graph Memory](https://github.com/modelcontextprotocol/servers/tree/main/src/memory)
 
-### Review Tasks
-
-After running a hardware build in the terminal, ask the model to add
-“Review timing report” as a high-priority testing task. Another chat can
-list it or mark it complete. The example disables permanent deletion
+**Review Tasks** — after running a hardware build in the terminal, ask the
+model to add “Review timing report” as a high-priority testing task. Another
+chat can list it or mark it complete. The example disables permanent deletion
 through the tool. [Todokit 2.1.0](https://www.npmjs.com/package/@j0hanz/todokit-mcp/v/2.1.0)
 
-### Time Zones
-
-Ask the model to convert 08:00 UTC to Asia/Kolkata when coordinating a
-handoff or comparing timestamps in logs. The package also supports
-`"python", "-m", "mcp_server_time"` in place of the console script.
-[Time MCP server](https://pypi.org/project/mcp-server-time/2026.11.11/)
-
-### Troubleshooting Plan
-
-Ask the model to compare two explanations for a failed build and track
-which checks would distinguish them. Run the checks in Open Terminal and
-use the planning tool to revise the next steps as results come in. The
-example disables the server's thought logging.
+**Troubleshooting Plan** — ask the model to compare two explanations for a
+failed build and track which checks would distinguish them. Run the checks in
+Open Terminal and use the planning tool to revise the next steps as results
+come in. The example disables the server's thought logging.
 [Sequential Thinking](https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking)
 
-### Bench Results (SQLite)
-
-After measuring build times or board test results in Open Terminal, give
-the measurements to the model and ask it to create a results table,
-insert the measurements and compare runs with a read query. In another
-chat, ask it to open the database by name and query those results.
-The example limits file paths to this tool's
-state directory and disables arbitrary SQL writes, schema statements,
-schema imports and table drops.
+**Bench Results (SQLite)** — after measuring build times or board test results
+in Open Terminal, give the measurements to the model and ask it to create a
+results table, insert the measurements and compare runs with a read query. In
+another chat, ask it to open the database by name and query those results.
+The example limits file paths to this tool's state directory and disables
+arbitrary SQL writes, schema statements, schema imports and table drops.
 [SQLite tools](https://github.com/spences10/mcp-sqlite-tools#tools)
 
 ## Transfer the tools

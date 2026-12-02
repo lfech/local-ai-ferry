@@ -167,10 +167,9 @@ Remove loaf's runtime cache under `~/.local/share/loaf/`, or
 `$XDG_DATA_HOME/loaf/`, and recognized temporary files and Python bytecode in
 the selected project. Uses `--dry-run`.
 
-- `--full` also removes the project virtualenv, generated build and release
-  files and the `docker-project` link of an earlier release. It asks before it removes
-  cached installers, which an offline host cannot download again,
-  and keeps them without a terminal.
+- `--full` also removes the project virtualenv and generated build and release
+  files. It asks before it removes cached installers, which an offline host
+  cannot download again, and keeps them without a terminal.
 - `-f`, `--force` with `--full` removes cached installers without asking. The former `--yes` names it.
 
 Both modes keep Git history and working files, saved backups, settings,
@@ -184,8 +183,8 @@ original standalone executable, or the source setup command in a checkout.
 ### version
 
 Print the loaf version, including the build suffix for local packages, how it
-was installed, the Python interpreter, the deployment data directory and the
-default deployment. Takes the global options.
+was installed, the Python interpreter, the deployment data and configuration
+paths, and the default deployment. Takes the global options.
 
 ### docs
 
@@ -265,7 +264,9 @@ The command prints how to start offline serving after the downloads.
 
 `loaf run offline` or `loaf run online` starts Ollama and WebUI with the
 saved model store, and the terminal server when enabled. Starting one profile
-stops the other, because both use the same volumes.
+stops the other, because both use the same volumes. One Compose `up` starts the
+serving services; MCPO, web search and the terminal server start as Compose
+dependencies in the same pass.
 
 - `offline` puts Ollama on an internal network and gives WebUI its offline
   settings. It prints a note when chat containers have host or outbound access.
@@ -283,12 +284,13 @@ Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`,
 
 ### restart
 
-`loaf restart offline` or `loaf restart online` stops that profile and
-removes its containers like `loaf stop PROFILE`, then starts it like
-`loaf run PROFILE`, under one project lock. Every service of the profile
-starts with a new container, while `run` replaces only containers whose
-settings changed. The terminal server restarts too, unless the other profile
-serves. Without a profile, restart restarts the profile that serves now and
+`loaf restart offline` or `loaf restart online` recreates that profile's
+containers in one Compose `up --force-recreate` pass, after stopping the other
+profile, under one project lock. Optional services start as Compose
+dependencies in the same pass. Every service of the profile starts with a new
+container, while `run` replaces only containers whose settings changed. The
+terminal server is recreated too, unless the other profile serves. Without a
+profile, restart restarts the profile that serves now and
 refuses when none or both have running containers; a dry run then cannot ask
 Docker and needs the profile.
 
@@ -319,9 +321,13 @@ directory, WebUI URL and settings files, with the project's `.env` when
 - Docker and Compose: Compose 2.26.1 through 2.29.x warn and use the NVIDIA
   device reservation; older versions fail. Docker Engine 26 and 27 warn about
   Open Terminal's legacy bridge isolation.
-- Configuration: the launcher settings, the resolved Compose configuration
-  and, with the terminal server enabled, its key and APT source settings.
-- Local images and NVIDIA GPU access from a disposable container.
+- Configuration: the launcher settings, the resolved Compose configuration,
+  the optional terminal server, MCPO and web search states, and, with the
+  terminal server enabled, its key and APT source settings.
+- Local images and NVIDIA GPU access from a disposable container. Optional
+  service images are listed even when their service is disabled, so a stale
+  image is visible: a missing disabled image is `SKIP`, a built one is
+  `OK … optional`.
 - Storage and networking: volume readability, local model data including
   Ollama's `manifests-v2` catalog, and the WebUI host ports. A missing model
   volume names `loaf download` and `loaf restore models`; a missing WebUI
@@ -339,9 +345,10 @@ Stop the selected deployment's services and remove their Compose containers.
 `loaf stop offline` or `loaf stop online` stops only that profile's Ollama and
 WebUI; the terminal server stops with them unless the other profile still
 serves. Without a profile, `stop` stops every service, the downloader and the
-terminal server included. Named volumes, bind-mounted files, images and
-networks stay; container logs and files only in a container's writable layer
-go. Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, and `-a` or
+terminal server included. Compose removes the containers and any project
+network that no kept service still uses; a network used by the other profile
+stays. Named volumes, bind-mounted files, images, container logs and files in a
+container's writable layer stay. Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, and `-a` or
 `--attach`. A real run asks Docker whether the other profile serves while it
 holds the project lock, like `restart`. A dry run cannot ask Docker and says
 how a real run decides.
@@ -565,5 +572,8 @@ Set `NO_COLOR` for plain output.
   README links. The bundled suite writes reports and badges under
   `tests/docs/` in the deployment data directory.
 - `--cpu` enables Docker checks and runs the model workflows with CPU inference.
+- `--check-deps` reports every suite's readiness (tools, Python packages,
+  Docker and Compose, GPU access, network and images) without running tests.
+  It exits nonzero only when the default CLI baseline is incomplete.
 
 [Verification guide](specification/testing.md)

@@ -92,7 +92,7 @@ def containers(namespace: str) -> list[Resource]:
             if not name.startswith(prefix):
                 continue
             service = ("terminal helper" if TERMINAL_HELPER_LABEL in labels
-                       else "terminal chat" if TERMINAL_CHAT_LABEL in labels else "terminal draft")
+                       else "terminal-chat" if TERMINAL_CHAT_LABEL in labels else "terminal-draft")
         found.append((not compose, name, Resource(name, (service, container_state(state), name),
                                                   compose and state["Running"])))
     return [resource for *_, resource in sorted(found)]

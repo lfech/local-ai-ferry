@@ -160,7 +160,7 @@ for name, validate in (("models.ini", cli.read_models), (mcpo.DEFINITION, mcpo.r
     validate(target)
 PY
 
-# Reuse local inputs from an older checkout layout.
+# Locate the local install cache.
 checkout_cache=$("$host_python" -BI - "$source/python-package/src" "$PWD" <<'PY'
 from pathlib import Path
 import sys
@@ -169,7 +169,6 @@ source, project = map(Path, sys.argv[1:])
 sys.path.insert(0, str(source))
 from loaf import setup
 
-setup.migrate_install_cache(project)
 print(setup.cache_directory(project, setup.INSTALL_CACHE))
 PY
 )
@@ -532,7 +531,7 @@ run_logged bash -eu -c '
     test -f docs/.loaf-docs
     version_report=$("$launcher" version)
     grep -Fxq "loaf ${5#v}" <<< "$version_report"
-    grep -q "^Installation: standalone executable " <<< "$version_report"
+    grep -Eq "^Installation: +standalone executable " <<< "$version_report"
     "$launcher" docs readme | grep -q "^# Local AI Ferry"
     test ! -e .venv
     test ! -e .git

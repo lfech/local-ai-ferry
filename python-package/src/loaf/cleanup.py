@@ -15,10 +15,10 @@ from . import assets, config, locks, setup, transfer
 STAGING_PREFIXES = (".loaf-backup-", ".loaf-restore-", ".loaf-toolkit-", ".loaf-badges-", ".loaf-bootstrap-",
                     ".loaf-terminal-key-", ".loaf-wheels-", ".loaf-docker-", ".loaf-binary-", ".loaf-link-", ".loaf-docs-",
                     ".loaf-repository-", ".loaf-download-")
-FULL_PATHS = (".venv", "dist", setup.INSTALL_CACHE, setup.LEGACY_INSTALL_CACHE,
+FULL_PATHS = (".venv", "dist", setup.INSTALL_CACHE,
               "python-package/build", "python-package/dist")
 # Full paths that an offline host cannot download again; clean asks before removing them.
-OFFLINE_ONLY_PATHS = (setup.INSTALL_CACHE, setup.LEGACY_INSTALL_CACHE)
+OFFLINE_ONLY_PATHS = (setup.INSTALL_CACHE,)
 PROTECTED_NAMES = {".git", "backup", transfer.CHECKSUMS, ".env", config.TERMINAL_SECRET.name,
                    "terminal-server.key.old"}
 # Staged archive members inside backup and restore directories.
@@ -30,33 +30,11 @@ def local_directory(path: Path) -> bool:
     return path.is_dir() and path.resolve() == path
 
 
-# The docker-project link of releases before 0.5.0 to a loaf's deployment files; clean --full removes it.
-LEGACY_LINK = "docker-project"
-
-
-def managed_link(project: Path, runtime: Path) -> Path | None:
-    link = project / LEGACY_LINK
-    if link.is_symlink():
-        target = link.resolve()
-        if target == assets.DATA_DIR or (
-            target.is_relative_to(runtime / "runtime") and target.parts[-2:] == ("loaf", "data")
-        ):
-            return link
-    return None
-
-
-def retired_launcher(project: Path) -> Path | None:
-    launcher = project / transfer.LAUNCHER
-    return launcher if launcher.is_symlink() and launcher.readlink() == Path(".venv/bin/loaf") else None
-
-
-def project_targets(project: Path, runtime: Path, full: bool, *, system: bool = False) -> set[Path]:
-    link = managed_link(project, runtime)
+def project_targets(project: Path, full: bool, *, system: bool = False) -> set[Path]:
     package = project / setup.PYTHON_PACKAGE_DIR
     source = local_directory(package) and (package / "src/loaf/__init__.py").is_file()
-    # Standalone setup leaves settings; a project from before 0.5.0 may only have the docker-project link.
     settings = (project / "config" / config.CONFIG_NAME).is_file()
-    if not (system or source or link or settings or transfer.is_bundle(project)):
+    if not (system or source or settings or transfer.is_bundle(project)):
         return set()
 
     targets = {project / ".test-artifacts", project / "__pycache__"}
@@ -103,14 +81,10 @@ def project_targets(project: Path, runtime: Path, full: bool, *, system: bool = 
             targets.update(package.glob("*.egg-info"))
             if local_directory(package / "src"):
                 targets.update((package / "src").glob("*.egg-info"))
-        if link is not None:
-            targets.add(link)
-        if (launcher := retired_launcher(project)) is not None:
-            targets.add(launcher)
     return {path for path in targets if local_directory(path.parent) and (path.exists() or path.is_symlink())}
 
 
-def checkout_files(project: Path, retired_links: tuple[Path, ...] = ()) -> set[Path]:
+def checkout_files(project: Path) -> set[Path]:
     for folder in (project, *project.parents):
         marker = folder / ".git"
         if marker.is_file() or (marker / "HEAD").is_file() or (folder == project and marker.exists()):
@@ -121,8 +95,6 @@ def checkout_files(project: Path, retired_links: tuple[Path, ...] = ()) -> set[P
         return set()
     git = ["git", "-c", "core.fsmonitor=false"]
     listing = [*git, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
-    # Exclusion applies to untracked files. Tracked links stay protected.
-    listing.extend(f"--exclude=/{link.relative_to(folder).as_posix()}" for link in retired_links)
     entries = subprocess.check_output(listing, cwd=project)
     # git rm --cached can leave a working copy under a Git-ignored directory.
     entries += subprocess.check_output([
@@ -131,9 +103,8 @@ def checkout_files(project: Path, retired_links: tuple[Path, ...] = ()) -> set[P
     return {project / os.fsdecode(entry) for entry in entries.split(b"\0") if entry}
 
 
-def protected_files(project: Path, runtime: Path, system_config: Path | None = None) -> set[Path]:
-    retired = tuple(link for link in (managed_link(project, runtime), retired_launcher(project)) if link is not None)
-    paths = checkout_files(project, retired)
+def protected_files(project: Path, system_config: Path | None = None) -> set[Path]:
+    paths = checkout_files(project)
     # An unreadable configuration can hide a key inside a cleanup target.
     defaults = assets.config_dir()
     layers = (defaults, system_config) if system_config is not None else config.layers(defaults, project / "config")
@@ -222,13 +193,13 @@ def clean(project: Path, *, full: bool, dry_run: bool, confirm: Callable[[Path],
     with ExitStack() as stack:
         if not dry_run and home_exists:
             stack.enter_context(locks.runtime_cleanup_lock(home))
-        targets = project_targets(project, runtime, full, system=system_config is not None)
+        targets = project_targets(project, full, system=system_config is not None)
         if targets and not dry_run:
             stack.enter_context(locks.project_lock(project / locks.PROJECT_LOCK))
-            targets = project_targets(project, runtime, full, system=system_config is not None)
+            targets = project_targets(project, full, system=system_config is not None)
         if home_exists and runtime.exists():
             targets.add(runtime)
-        protected = protected_files(project, runtime, system_config) if targets else set()
+        protected = protected_files(project, system_config) if targets else set()
         planned = []
         caches = {project / name for name in OFFLINE_ONLY_PATHS} | {setup.data_path(project, setup.INSTALL_CACHE)}
         runtime_downloads = setup.PYTHON_RUNTIME_DIR.relative_to(setup.INSTALL_CACHE)

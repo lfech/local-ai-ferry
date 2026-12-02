@@ -21,7 +21,7 @@ from tests.docker_support import DOCKER_COMPOSE, DOCKER_ENGINE_26, command, comp
 
 
 def example():
-    return json.loads((ROOT / "docs/examples/mcpo.json").read_text(encoding="utf-8"))
+    return json.loads((ROOT / "docs/examples/mcpo/mcpo.hardware.json").read_text(encoding="utf-8"))
 
 
 def webui_connections_module():
@@ -33,6 +33,14 @@ def webui_connections_module():
 
 
 class McpoDefinitionTests(StockDefaultsTestCase):
+    def test_example_definitions_validate(self):
+        examples = sorted((ROOT / "docs/examples/mcpo").glob("*.json"))
+        self.assertEqual([path.name for path in examples],
+                         ["mcpo.code.json", "mcpo.hardware.json", "mcpo.python.json"])
+        for path in examples:
+            with self.subTest(example=path.name):
+                self.assertIn("mcpServers", mcpo.parse(path.read_bytes()))
+
     def test_definition_only_accepts_pinned_package_stdio(self):
         self.assertEqual(mcpo.parse(mcpo.json_bytes(example())), example())
         for spec in ("foo", "foo@latest", "foo@^1.0.0", "git+https://example/foo", "./foo@1.0.0"):
@@ -77,15 +85,22 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                         prepare.assert_not_called()
                     else:
                         self.assertIs(prepare.call_args.kwargs["online"], prepares)
-                    started = [step.arguments[-1] for step in execute.call_args.args[1] if step.arguments[0] == "up"]
-                    self.assertEqual(started, list(modes))
+                    started = [step.arguments for step in execute.call_args.args[1] if step.arguments[0] == "up"]
+                    if modes:
+                        self.assertEqual(len(started), 1)
+                        for service in modes:
+                            self.assertIn(service, started[0])
+                    else:
+                        self.assertEqual(started, [])
 
     def test_plans_start_mcpo_before_webui_and_stop_disabled_service(self):
         for profile in cli.SERVING:
             with self.subTest(profile=profile):
                 steps = cli.plan(profile, mcpo_server=True)
-                self.assertEqual(steps[2].arguments[-1], "mcpo")
-                self.assertEqual(steps[3].arguments[-1], cli.SERVICES[profile][-1])
+                up = steps[2].arguments
+                self.assertIn("mcpo", up)
+                for service in cli.SERVICES[profile]:
+                    self.assertIn(service, up)
                 self.assertIn("mcpo", cli.plan(profile, mcpo_server=False)[1].arguments)
         self.assertNotIn("mcpo", cli.plan("build", mcpo_server=False)[-1].arguments)
         self.assertIn("mcpo", cli.plan("build", mcpo_server=True)[-1].arguments)
@@ -294,6 +309,63 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 # Disabling web search updates the stored switch without dropping an existing capability.
                 connections.environment({}, path)
                 self.assertIs(value("web.search.enable"), False)
+
+    def test_webui_start_updates_the_saved_terminal_key(self):
+        connections = webui_connections_module()
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "webui.db"
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE config (key TEXT PRIMARY KEY, value JSON)")
+                db.execute("CREATE TABLE model (id TEXT PRIMARY KEY, meta JSON)")
+                db.execute("INSERT INTO config VALUES (?, ?)", (connections.TERMINAL_CONNECTIONS_KEY, json.dumps([
+                    {"id": "loaf-terminal", "key": "old-key", "enabled": True, "name": "My Terminal",
+                     "url": "http://terminal-server:8000", "server_type": "terminal"},
+                    {"id": "other", "key": "other-key"},
+                ])))
+                db.commit()
+                preset = {"TERMINAL_SERVER_CONNECTIONS": json.dumps([{
+                    "id": "loaf-terminal", "key": "new-key", "enabled": True,
+                    "url": "http://terminal-server:8000", "server_type": "terminal",
+                }])}
+                connections.environment(preset, path)
+
+                def stored():
+                    row = db.execute("SELECT value FROM config WHERE key = ?",
+                                     (connections.TERMINAL_CONNECTIONS_KEY,)).fetchone()[0]
+                    return {entry["id"]: entry for entry in json.loads(row)}
+
+                self.assertEqual(stored()["loaf-terminal"]["key"], "new-key")
+                self.assertEqual(stored()["loaf-terminal"]["name"], "My Terminal")
+                self.assertTrue(stored()["loaf-terminal"]["enabled"])
+                self.assertEqual(stored()["other"]["key"], "other-key")
+                # Without a preset key the saved connection keeps working with its stored key.
+                connections.environment({}, path)
+                self.assertEqual(stored()["loaf-terminal"]["key"], "new-key")
+
+    def test_webui_start_replaces_the_confirmation_with_a_banner(self):
+        connections = webui_connections_module()
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "webui.db"
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE config (key TEXT PRIMARY KEY, value JSON)")
+                db.execute("CREATE TABLE model (id TEXT PRIMARY KEY, meta JSON)")
+                db.execute("INSERT INTO config VALUES (?, ?)", (connections.BANNERS_KEY, json.dumps([
+                    {"id": "admin", "type": "info", "content": "keep"}])))
+                db.commit()
+
+                def banners():
+                    row = db.execute("SELECT value FROM config WHERE key = ?",
+                                     (connections.BANNERS_KEY,)).fetchone()[0]
+                    return {banner["id"]: banner for banner in json.loads(row)}
+
+                connections.environment({"ENABLE_WEB_SEARCH": "true",
+                                         "ENABLE_WEB_SEARCH_CONFIRMATION": "false"}, path)
+                self.assertIn(connections.BANNER_ID, banners())
+                self.assertIn("admin", banners())
+                connections.environment({"ENABLE_WEB_SEARCH": "true",
+                                         "ENABLE_WEB_SEARCH_CONFIRMATION": "true"}, path)
+                self.assertNotIn(connections.BANNER_ID, banners())
+                self.assertIn("admin", banners())
 
     def test_backup_type_is_opt_in_and_explicit_selection_is_supported(self):
         self.assertNotIn("mcpo", transfer.expand_types(["volumes"]))

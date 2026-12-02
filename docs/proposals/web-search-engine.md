@@ -78,16 +78,17 @@ images and offline preparation.
 
 ### Configuration
 
-New `[web_search]` section in the working and packaged `config.ini`:
+New `[web_search]` section and the image declaration in `[images]` in the
+working and packaged `config.ini`:
 
 ```ini
+[images]
+web_search_image = searxng/searxng:2026.12.1-6438ff578
+
 [web_search]
 # Optional SearXNG backend for Open WebUI web search.
 enabled = false
 include_in_backup = true
-image = searxng/searxng:2026.12.1-6438ff578
-# Egress for the search engines: web, connected, or none.
-network = web
 language = all
 result_count = 5
 ```
@@ -155,7 +156,7 @@ rather than relying on WebUI's seed-only behaviour.
 
 1. `config.py`: `Settings` fields, `LOAF_WEB_SEARCH_*` env, validators, INI map.
 2. `config/config.ini` and packaged `src/loaf/data/config/config.ini`: the
-   `[web_search]` section.
+   `[web_search]` section and `[images] web_search_image`.
 3. `data/docker/searxng/`: `Dockerfile` and `settings.yml`; `compose.yml` adds
    the `web-search` profile service and `search-control` network; a small
    Compose override wires WebUI's environment when enabled.

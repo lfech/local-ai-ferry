@@ -142,9 +142,11 @@ class PackageTests(unittest.TestCase):
             result = self.invoke_project(folder, '-v', 'run', 'offline', '--dry-run')
             self.assertEqual(result.returncode, 0, result.stderr)
             commands = result.stdout.splitlines()
+            # One Compose up starts the serving, web search and other dependent services.
             self.assertEqual(len(commands), 3)
             self.assertTrue(all(line.startswith(b'+ ') and b'LOAF_NAMESPACE' in line for line in commands))
             self.assertIn(b'docker', commands[0])
+            self.assertTrue(any(b'searxng' in line for line in commands))
             self.assertIn(b'--no-build', commands[-1])
             self.assertFalse((root / '.run.lock').exists())
 

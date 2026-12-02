@@ -8,7 +8,7 @@ from __future__ import annotations
 import argparse
 from configparser import ConfigParser, Error as INIError
 from contextlib import nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 import os
@@ -23,22 +23,16 @@ from tempfile import NamedTemporaryFile
 from typing import Iterator, Sequence
 import zlib
 
-from . import apt, assets, cleanup, completion, config, docs, integrations, mcpo, readiness, resources, setup, transfer, websearch
+from . import apt, assets, cleanup, completion, config, deployment, docs, integrations, mcpo, readiness, resources, setup, testdeps, transfer, websearch
 from .locks import AlreadyRunningError, PROJECT_LOCK, project_lock
 from .progress import wait_status
 from .selection import Selection
 
 
 # --- Command names and model-list grammar ---
-# One command vocabulary shared by argument parsing and the pure planner.
-SERVICES = {
-    "download": ("ollama-online",),
-    "online": ("ollama-connected", "open-webui-online"),
-    "offline": ("ollama-offline", "open-webui"),
-}
-PROFILES = tuple(SERVICES)
-# The serving profiles that loaf run starts and loaf stop and loaf restart can select.
-SERVING = ("offline", "online")
+SERVICES = deployment.SERVICES
+PROFILES = deployment.PROFILES
+SERVING = deployment.SERVING
 MODES = ("build", "upgrade", "download", "online", "offline", "status", "stop", "restart")
 # The commands that run Compose; run selects a serving profile, the plan's mode.
 COMPOSE_COMMANDS = ("build", "upgrade", "download", "run", "restart", "status", "stop")
@@ -152,15 +146,10 @@ def select_models_file(layers: Sequence[Path], override: Path | None, configured
 
 
 # --- Pure workflow planning: immutable steps, no subprocesses or file writes ---
-@dataclass(frozen=True)
-class Step:
-    profiles: tuple[str, ...]
-    arguments: tuple[str, ...]
-    description: str = field(default="", compare=False)
-
+Step = deployment.Step
 
 STOP_ALL = Step(PROFILES, ("stop",), "Stop all deployment services")
-STOP_WITH_TERMINAL = Step((*PROFILES, "terminal"), STOP_ALL.arguments, STOP_ALL.description)
+STOP_WITH_TERMINAL = Step((*PROFILES, deployment.TERMINAL_PROFILE), STOP_ALL.arguments, STOP_ALL.description)
 STOP_DEPLOYMENT = Step((*STOP_WITH_TERMINAL.profiles, mcpo.PROFILE), STOP_ALL.arguments, STOP_ALL.description)
 STOP_DOWNLOADER = Step(("download",), ("stop", *SERVICES["download"]), "Stop the model downloader")
 VALIDATE = Step(PROFILES, ("config", "--quiet"), "Validate the Compose configuration")
@@ -171,7 +160,7 @@ def plan(
     export_definitions: bool = False, import_definitions: bool = False,
     terminal_server: bool | None = None, remove_containers: bool = True, cpu: bool = False,
     serving: str | None = None, stop_terminal: bool = True, mcpo_server: bool | None = None,
-    web_search: bool | None = None,
+    web_search: bool | None = None, recreate: bool = False,
 ) -> list[Step]:
     """Return a deterministic plan; all validation happens before Docker runs.
 
@@ -185,7 +174,7 @@ def plan(
         raise ValueError("The wait timeout must be 0, for no limit, or a positive number of seconds.")
     if mode == "download" and not models:
         raise ValueError("Select at least one model for download or Modelfile export.")
-    profiles = PROFILES if terminal_server is None else (*PROFILES, "terminal")
+    profiles = PROFILES if terminal_server is None else (*PROFILES, deployment.TERMINAL_PROFILE)
     if mcpo_server is not None:
         profiles += (mcpo.PROFILE,)
     if web_search is not None:
@@ -196,7 +185,7 @@ def plan(
         options = ("--pull",) if mode == "upgrade" else ()
         builders = (*SERVICES["download"], *SERVICES["offline"])
         if terminal_server:
-            builders += ("terminal-server",)
+            builders += (deployment.TERMINAL_SERVICE,)
         if mcpo_server:
             builders += (mcpo.SERVICE,)
         if web_search:
@@ -204,37 +193,39 @@ def plan(
         description = "Refresh base images and rebuild the local images" if options else "Build the local images"
         return steps + [Step(profiles, ("build", *options, *builders), description)]
     if mode == "stop" and serving is None:
-        steps.append(Step(profiles, STOP_ALL.arguments, STOP_ALL.description))
         if remove_containers:
-            steps.append(Step(profiles, ("rm", "--force"), "Remove stopped deployment containers"))
+            steps.append(Step(profiles, ("down",), "Stop and remove all deployment services"))
+        else:
+            steps.append(Step(profiles, STOP_ALL.arguments, STOP_ALL.description))
         return steps
     if mode in ("stop", "restart") and serving not in SERVING:
         raise ValueError(f"Unknown serving profile: {serving}")
     if mode == "stop":
-        services = (*SERVICES[serving], *(("terminal-server",) if terminal_server and stop_terminal else ()))
+        services = (*SERVICES[serving], *((deployment.TERMINAL_SERVICE,) if terminal_server and stop_terminal else ()))
         if mcpo_server is False or (mcpo_server and stop_terminal):
             services += (mcpo.SERVICE,)
         if web_search is False or (web_search and stop_terminal):
             services += (websearch.SERVICE,)
-        steps.append(Step(profiles, ("stop", *services), f"Stop {serving} serving"))
+        # Compose down removes each container without the separate "Going to remove" list.
         if remove_containers:
-            steps.append(Step(profiles, ("rm", "--force", *services), f"Remove the stopped {serving} containers"))
+            steps.append(Step(profiles, ("down", *services), f"Stop and remove the {serving} containers"))
+        else:
+            steps.append(Step(profiles, ("stop", *services), f"Stop {serving} serving"))
         return steps
     if mode == "status":
         return [Step(profiles, ("ps", "--all"), "List all deployment containers")]
     if mode == "restart":
-        # Stop and remove the profile's containers, then start it like run: every service starts fresh.
-        stop = plan("stop", terminal_server=terminal_server, serving=serving, stop_terminal=stop_terminal,
-                    mcpo_server=mcpo_server, web_search=web_search)
-        return stop + plan(serving, wait_timeout=wait_timeout, terminal_server=terminal_server, cpu=cpu,
-                           mcpo_server=mcpo_server, web_search=web_search)[1:]
+        # Compose recreates the running containers and starts dependencies in one pass.
+        terminal = terminal_server if stop_terminal else None
+        return plan(serving, wait_timeout=wait_timeout, terminal_server=terminal, cpu=cpu,
+                    mcpo_server=mcpo_server, web_search=web_search, recreate=True)
 
     profile = mode
     targets = ("ollama-offline",) if import_definitions else SERVICES[profile]
     others = tuple(service for name in PROFILES if name != profile for service in SERVICES[name])
     start_terminal = terminal_server and profile in ("online", "offline") and not import_definitions
     if terminal_server is not None and not start_terminal:
-        others += ("terminal-server",)
+        others += (deployment.TERMINAL_SERVICE,)
     start_mcpo = mcpo_server and profile in SERVING and not import_definitions
     if mcpo_server is not None and not start_mcpo:
         others += (mcpo.SERVICE,)
@@ -246,7 +237,8 @@ def plan(
     stop = Step(profiles, ("stop",) if import_definitions else ("stop", *others),
                 STOP_ALL.description if import_definitions else "Stop services from other profiles")
     # Without --wait-timeout, Compose waits for readiness without a limit.
-    startup = ("up", "-d", "--no-build", "--pull", "never", "--wait",
+    startup = ("up", "-d", "--no-build", "--pull", "never",
+               *(("--force-recreate",) if recreate else ()), "--wait",
                *(("--wait-timeout", str(wait_timeout)) if wait_timeout else ()))
     wait = f"wait up to {wait_timeout}s for readiness" if wait_timeout else "wait for readiness"
     backend = "Ollama on CPU" if cpu else "Ollama"
@@ -258,13 +250,19 @@ def plan(
     if import_definitions:
         description = f"Start offline {backend} and import saved Modelfiles"
     steps.append(stop)
+    # One Compose invocation starts the serving services and optional dependencies in order.
+    serving_profiles = (profile,)
+    serving_targets = list(targets)
     if start_mcpo:
-        steps.append(Step((mcpo.PROFILE,), startup + (mcpo.SERVICE,), "Start the MCPO tool server"))
+        serving_profiles += (mcpo.PROFILE,)
+        serving_targets.append(mcpo.SERVICE)
     if start_web_search:
-        steps.append(Step((websearch.PROFILE,), startup + (websearch.SERVICE,), "Start the web search server"))
-    steps.append(Step((profile,), startup + targets, f"{description} and {wait}"))
+        serving_profiles += (websearch.PROFILE,)
+        serving_targets.append(websearch.SERVICE)
     if start_terminal:
-        steps.append(Step(("terminal",), startup + ("terminal-server",), "Start the terminal server"))
+        serving_profiles += (deployment.TERMINAL_PROFILE,)
+        serving_targets.append(deployment.TERMINAL_SERVICE)
+    steps.append(Step(serving_profiles, startup + tuple(serving_targets), f"{description} and {wait}"))
     if mode == "download":
         exec_args = ("exec", "-T", *targets)
         pulled = set()
@@ -357,7 +355,7 @@ class Compose:
             variables["CUDA_VISIBLE_DEVICES"] = self.settings.cuda_visible_devices
         if self.settings.terminal_server_enabled:
             variables["LOAF_TERMINAL_SECRET_FILE"] = str(self.terminal_secret_file())
-        if step is not None and "terminal-server" in step.arguments:
+        if step is not None and deployment.TERMINAL_SERVICE in step.arguments:
             variables.update(self.terminal_apt_variables(step))
         return variables
 
@@ -429,7 +427,7 @@ class Compose:
 
     def starts_terminal(self, step: Step) -> bool:
         return (self.settings.terminal_server_enabled and step.arguments[0] == "up"
-                and "terminal-server" in step.arguments)
+                and deployment.TERMINAL_SERVICE in step.arguments)
 
     def terminal_apt_source(self) -> apt.Source | None:
         configured = self.settings.terminal_server_apt_source_file
@@ -634,9 +632,9 @@ def follow_logs(compose: Compose, mode: str, *, dry_run: bool, import_definition
         profiles = (mode,)
         targets = ("ollama-offline",) if import_definitions else SERVICES[mode]
     if compose.settings.terminal_server_enabled and not import_definitions and mode != "download":
-        profiles += ("terminal",)
+        profiles += (deployment.TERMINAL_PROFILE,)
         if mode in ("online", "offline"):
-            targets += ("terminal-server",)
+            targets += (deployment.TERMINAL_SERVICE,)
     if compose.settings.mcpo_enabled and not import_definitions and mode != "download":
         profiles += (mcpo.PROFILE,)
         if mode in SERVING:
@@ -775,8 +773,10 @@ COMMAND_HELP = {
     ),
     "integration": CommandHelp("Print a host integration."),
     "test": CommandHelp(
-        "Run the verification suite from the checkout or Debian package.", ("--config-dir", "--cpu", "--badges"),
-        "Use --cpu to run the Docker and model workflow tests with CPU inference.",
+        "Run the verification suite from the checkout or Debian package.",
+        ("--config-dir", "--cpu", "--badges", "--check-deps"),
+        "Use --cpu to run the Docker and model workflow tests with CPU inference. "
+        "--check-deps reports which suites have every dependency.",
     ),
 }
 INTEGRATION_HELP = {
@@ -858,6 +858,7 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--allow-root", action="store_true",
         help="Prepare a source checkout as root although another user owns it.")
     add("--badges", action="store_true", help="Record test results and update badges for the groups that ran.")
+    add("--check-deps", action="store_true", help="Report which test suites have every dependency, without running them.")
     add("--full", action="store_true", help="Also remove generated installation files.")
     add("--full-licenses", action="store_true",
         help="Include full bundled notice texts in the standalone's LICENSE.txt.")
@@ -1056,20 +1057,28 @@ def run_debian_checkout_test_command(checkout: Path, arguments: Sequence[str]) -
         return 130
 
 
-def version_report() -> str:
-    if assets.debian_package():
+def version_report(project: Path | None = None, *, system: bool = False) -> str:
+    """Report the installation and the data and configuration paths it uses for this deployment type."""
+    if assets.debian_package() or system:
         default_config, data_dir = assets.system_directories()
-        system_config = config.system_directory() or default_config
-        deployment = f"system deployment ({system_config}, {data_dir})"
+        config_dir = config.system_directory() or default_config
+        project = data_dir
+        deployment = f"system deployment ({config_dir}, {data_dir})"
     else:
-        deployment = "current directory"
-    return (
-        f"loaf {assets.release_version()}\n"
-        f"Installation: {assets.installation()}\n"
-        f"Python: {sys.version.split()[0]} ({sys.executable})\n"
-        f"Deployment data: {assets.DATA_DIR}\n"
-        f"Default deployment: {deployment}\n"
+        project = (project or assets.source_checkout() or Path.cwd()).resolve()
+        config_dir = project / "config"
+        data_dir = assets.data_path(project, Path("dist"))
+        deployment = f"current directory ({project})"
+    fields = (
+        ("Installation:", assets.installation()),
+        ("Python:", f"{sys.version.split()[0]} ({sys.executable})"),
+        ("Deployment data:", str(data_dir)),
+        ("Configuration:", str(config_dir)),
+        ("Default deployment:", deployment),
     )
+    width = max(len(label) for label, _ in fields)
+    details = "\n".join(f"{label:<{width}}  {value}" for label, value in fields)
+    return f"loaf {assets.release_version()}\n{details}\n"
 
 
 def report_settings(layers: Sequence[Path], namespace_name: str, config_dir: Path, env_file: Path | None) -> None:
@@ -1085,10 +1094,12 @@ def warn_shared_deployment(layers: Sequence[Path], namespace_name: str, config_d
     shared = config.shared_system_deployment(tuple(layers), namespace_name)
     if shared is not None:
         print(
-            f"Warning: this project and the system deployment in {shared} use the same Docker namespace "
-            f"{config.namespace(namespace_name)}. Set [launcher] namespace in "
-            f"{config_dir / config.CONFIG_NAME} for a separate deployment, or set system_config = to skip "
-            "the system settings.", file=sys.stderr, flush=True,
+            "Warning — shared Docker namespace\n"
+            f"  This project and the system deployment in {shared} use the same Docker namespace "
+            f"{config.namespace(namespace_name)}.\n"
+            f"  Set [launcher] namespace in {config_dir / config.CONFIG_NAME} for a separate deployment,\n"
+            "  or set system_config = to skip the system settings.",
+            file=sys.stderr, flush=True,
         )
 
 
@@ -1202,8 +1213,6 @@ def setup_command(args, parts: Sequence[str], *, project: Path, config_dir: Path
         return 0
     with project_lock(lock_path):
         try:
-            if host_parts:
-                setup.migrate_install_cache(project)
             if host_parts and (standalone or system):
                 if archive is not None:
                     transfer.setup_from_archive(archive, project, installers=True)
@@ -1415,6 +1424,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error("--with-apt-repos is only supported by build and upgrade.")
     if args.badges and args.mode != "test":
         parser.error("--badges is only supported by test.")
+    if args.check_deps and args.mode != "test":
+        parser.error("--check-deps is only supported by test.")
+    if args.check_deps and args.badges:
+        parser.error("--check-deps does not run tests, so it cannot update badges.")
     if args.full and args.mode != "clean":
         parser.error("--full is only supported by clean.")
     if args.full_licenses and args.mode != "package":
@@ -1451,7 +1464,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 return 1
             return 0
         if args.mode == "version":
-            print(version_report(), end="")
+            print(version_report(args.project_dir, system=args.system), end="")
             return 0
         try:
             docs.show(docs_name)
@@ -1464,7 +1477,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         return 0
     if args.mode == "test":
         if args.dry_run or args.namespace_name is not None:
-            parser.error("test supports --system, --project-dir, --config-dir, -v, --cpu and --badges.")
+            parser.error("test supports --system, --project-dir, --config-dir, -v, --cpu, --badges and --check-deps.")
         if args.system and not assets.debian_package() and assets.system_deployment_installed():
             arguments = sys.argv[1:] if argv is None else argv
             try:
@@ -1525,7 +1538,6 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 if checkout_setup:
                     return run_debian_checkout_test_command(project_dir, sys.argv[1:] if argv is None else argv)
                 with project_lock(project_dir / PROJECT_LOCK):
-                    setup.migrate_install_cache(project_dir)
                     setup.install_test_packages(project_dir, **({"system": True} if system_mode else {}))
                 return 0
             if args.mode == "clean":
@@ -1724,6 +1736,9 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             print("Interrupted.", file=sys.stderr)
             return 130
     if args.mode == "test":
+        if args.check_deps:
+            namespace = config.namespace(settings.namespace_name)
+            return 0 if testdeps.print_suites(testdeps.check(namespace, settings)) else 1
         # A child isolates suite imports. Require a nonempty suite on every
         # supported Python version.
         runtime_dir = project_dir / "tests" if system_mode else setup.data_path(project_dir, Path("dist/tests"))
@@ -1928,13 +1943,12 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                             print("  Check saved Modelfiles against the Ollama model store")
                     else:
                         if "installers" in selected:
-                            setup.migrate_install_cache(project_dir)
-                        if script is not None:
-                            print("Build fallback launcher", file=sys.stderr, flush=True)
-                            result = build_executable(project_dir, script, verbose=args.verbose)
-                            if result:
-                                return result
-                            executable = project_dir / DIST_DIR / "loaf"
+                            if script is not None:
+                                print("Build fallback launcher", file=sys.stderr, flush=True)
+                                result = build_executable(project_dir, script, verbose=args.verbose)
+                                if result:
+                                    return result
+                                executable = project_dir / DIST_DIR / "loaf"
 
                         def prepare_services():
                             for step in steps:
@@ -2099,7 +2113,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             if mcpo_definition is None or args.dry_run:
                 execute_plan(compose, steps, lock_path=lock_path, dry_run=args.dry_run)
         if args.dry_run and args.mode in ("stop", "restart") and serving:
-            if "terminal-server" in steps[1].arguments:
+            if deployment.TERMINAL_SERVICE in steps[1].arguments:
                 other = next(profile for profile in SERVING if profile != serving)
                 print(f"A real run keeps the terminal server running when the {other} profile serves.")
             if args.mode == "restart" and not cpu:

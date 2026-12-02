@@ -741,24 +741,6 @@ class SetupTests(StockDefaultsTestCase):
             self.assertFalse((project / "loaf").is_symlink())
             self.assertFalse((project / "loaf").exists())
 
-    def test_migrate_install_cache_moves_existing_files_and_keeps_existing_destination(self):
-        with tempfile.TemporaryDirectory() as directory:
-            project = Path(directory)
-            previous = project / setup.LEGACY_INSTALL_CACHE
-            previous.mkdir()
-            (previous / "installer").write_bytes(b"cached")
-
-            setup.migrate_install_cache(project)
-            current = setup.data_path(project, setup.INSTALL_CACHE)
-            self.assertEqual((current / "installer").read_bytes(), b"cached")
-            self.assertFalse(previous.exists())
-
-            previous.mkdir()
-            (previous / "installer").write_bytes(b"legacy")
-            setup.migrate_install_cache(project)
-            self.assertEqual((current / "installer").read_bytes(), b"cached")
-            self.assertEqual((previous / "installer").read_bytes(), b"legacy")
-
     def test_failed_pip_install_displays_the_captured_log(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)

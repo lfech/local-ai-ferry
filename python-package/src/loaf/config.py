@@ -8,6 +8,7 @@ from math import isfinite
 import os
 from pathlib import Path
 import re
+import time
 from typing import Sequence
 from urllib.parse import urlsplit
 
@@ -102,6 +103,7 @@ class Settings:
     mcpo_npm_registry: str = NPM_REGISTRY
     web_search_enabled: bool = False
     web_search_include_in_backup: bool = True
+    web_search_confirmation: bool = True
     web_search_image: str = WEB_SEARCH_IMAGE
     web_search_language: str = "all"
     web_search_result_count: int = 5
@@ -156,9 +158,18 @@ class Settings:
             "LOAF_TERMINAL_WEBUI_ACCESS": self.terminal_server_webui_access,
             "LOAF_TERMINAL_TOOL_PALETTE": self.terminal_server_tool_palette,
             "LOAF_WEB_SEARCH_ENABLE": str(self.web_search_enabled).lower(),
+            "LOAF_WEB_SEARCH_CONFIRMATION": str(self.web_search_confirmation).lower(),
             "LOAF_WEB_SEARCH_BASE_IMAGE": self.web_search_image,
             "LOAF_WEB_SEARCH_LANGUAGE": self.web_search_language,
             "LOAF_WEB_SEARCH_RESULT_COUNT": str(self.web_search_result_count),
+            "LOAF_WEBUI_BANNERS": json.dumps([{
+                "id": "loaf-web-search-notice",
+                "type": "warning",
+                "title": "Web search",
+                "content": "Your query will be sent to the configured web search provider.",
+                "dismissible": True,
+                "timestamp": int(time.time()),
+            }] if self.web_search_enabled and not self.web_search_confirmation else []),
         }
 
     def webui_url(self, *, numeric_loopback: bool = False) -> str:
@@ -338,9 +349,6 @@ def web_search_result_count_value(value: str) -> int:
 
 
 def terminal_network_value(value: str) -> str:
-    if value == "internet":
-        # Old configuration files used a separate name for the same outbound bridge.
-        return "local"
     if value not in ("isolated", "host", "local"):
         raise ValueError("expected isolated, host or local")
     return value
@@ -379,6 +387,7 @@ SECTIONS = {
     },
     "images": {
         "ollama_image": image_value, "webui_image": image_value, "terminal_server_image": image_value,
+        "web_search_image": image_value,
     },
     "ollama": {"context_length": positive_int, "startup_timeout": positive_int, "cuda_visible_devices": str},
     "webui": {
@@ -422,17 +431,13 @@ SECTIONS = {
         "npm_registry": npm_registry_value,
     },
     "web_search": {
-        "enabled": boolean_value, "include_in_backup": boolean_value, "image": image_value,
+        "enabled": boolean_value, "include_in_backup": boolean_value, "confirmation": boolean_value,
         "language": web_search_language_value, "result_count": web_search_result_count_value,
     },
     "tests": {**dict.fromkeys(TEST_FLAGS, boolean_value), "log_file": optional_path_value},
     "package": {"system_config_dir": package_directory, "system_data_dir": package_directory,
                 "system_create_test_repository": boolean_value, "code_signature_fail_allow": boolean_value},
 }
-# Settings that were renamed, with their current names.
-RENAMED = {("launcher", "version"): "namespace"}
-
-
 SECTION_LINE = re.compile(r"\s*\[(?P<name>[^]]+)\]\s*")
 KEY_LINE = re.compile(r"(?P<comment>[#;]\s*)?(?P<key>[A-Za-z0-9_.-]+)\s*[=:]")
 
@@ -442,7 +447,6 @@ def edit_text(text: str, values: dict[tuple[str, str], str | None]) -> str:
 
     A value replaces the key's line in its section, or else the commented default (# key = ...), or else
     follows the section header; a missing section is appended. None removes an active setting.
-    Lines of renamed settings get the current name.
     """
     lines = text.splitlines(keepends=True)
     if lines and not lines[-1].endswith("\n"):
@@ -456,12 +460,6 @@ def edit_text(text: str, values: dict[tuple[str, str], str | None]) -> str:
             elif match := KEY_LINE.match(line.lstrip()):
                 yield index, section, match["key"].lower(), bool(match["comment"])
 
-    for (section, old), new in RENAMED.items():
-        for index, found, key, commented in list(entries()):
-            if (found, key, commented) == (section, old, False):
-                line = lines[index]
-                indent = len(line) - len(line.lstrip())
-                lines[index] = line[:indent] + new + line[indent + len(old):]
     for (section, key), value in values.items():
         matches = [(index, commented) for index, found, name, commented in entries() if (found, name) == (section, key)]
         if value is None:
@@ -573,9 +571,7 @@ def _read_values(path: Path) -> dict:
             try:
                 convert = SECTIONS[section][key]
             except KeyError as exc:
-                renamed = RENAMED.get((section, key))
-                hint = f" It is now [{section}] {renamed}." if renamed else ""
-                raise ConfigError(f"{path}: unknown setting [{section}] {key}.{hint}") from exc
+                raise ConfigError(f"{path}: unknown setting [{section}] {key}.") from exc
             try:
                 if any(character in value for character in ("\n", "\x00")):
                     raise ValueError("expected a single line of text")

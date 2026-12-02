@@ -275,8 +275,14 @@ RUN_CATALOG_TESTS=1 loaf test -v
 Run all opt-in checks together.
 
 ```bash
-RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1 RUN_MCPO_TESTS=1 loaf test -v
+RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 RUN_CPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1 \
+    RUN_MCPO_TESTS=1 loaf test -v
 ```
+
+`loaf test --check-deps` prints each suite's prerequisites without running
+it: tools, the extended Python test packages, Docker and Compose, GPU access,
+network reachability and local images. It exits nonzero only when the default
+CLI baseline is incomplete. `loaf status` includes the same readiness table.
 
 ## Check a release candidate
 

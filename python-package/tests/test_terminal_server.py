@@ -104,7 +104,8 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
                     # Open WebUI receives the bearer key for its preset connection.
                     self.assertIn("compose.terminal-webui.yml", output.getvalue())
                     if mode in ("online", "offline"):
-                        self.assertIn("--wait-timeout 300 terminal-server", output.getvalue())
+                        self.assertIn("terminal-server", output.getvalue().splitlines()[-1])
+                        self.assertIn("--wait-timeout 300", output.getvalue().splitlines()[-1])
         disabled = cli.Compose(DATA, settings=config.Settings()).command(cli.Step(("offline",), ("up",)))
         self.assertNotIn(str(DATA / "compose.terminal-webui.yml"), disabled)
         stop = cli.plan("offline", terminal_server=False)[1]
@@ -1193,7 +1194,7 @@ with urlopen(request, timeout=45) as response:
                 (settings_dir / "config.ini").write_text(
                     f"[webui]\nport = {port}\n[terminal_server]\nenabled = true\nnetwork = {network}\n"
                     f"apt_source_file = {source}\napt_repository_dir = {repository}\napt_keep_default_sources = false\n"
-                    "[mcpo]\nenabled = false\n"
+                    "[mcpo]\nenabled = false\n[web_search]\nenabled = false\n"
                 )
 
             def check_chat(session, source, repository):

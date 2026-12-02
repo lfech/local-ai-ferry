@@ -40,12 +40,10 @@ of the model list in effect, from `/etc/loaf` or else the packaged one. With
 `/etc/loaf` has settings and the project uses the same namespace, both
 operate the same Docker containers and volumes. `setup` and `status` warn
 about this. Set `[launcher] namespace` in the project for a separate
-deployment. A `[launcher] version` line from an earlier release fails with a
-pointer to its new name. Tests replace the system directory with `LOAF_SYSTEM_CONFIG_DIR`.
+deployment. Tests replace the system directory with `LOAF_SYSTEM_CONFIG_DIR`.
 
-A workspace from an earlier release with only a `docker-project` link has no
-settings: run `loaf setup config` to create them, and `loaf clean --full` to
-remove the unused link.
+A workspace without settings has no project configuration: run `loaf setup
+config` to create it.
 
 This example selects a separate deployment, a different model list and port,
 and an external backup directory.
@@ -82,8 +80,11 @@ off until `enabled = true`.
 and backup selection. [MCPO setup](mcpo.md)
 
 `[web_search]` configures the optional SearXNG backend that gives Open WebUI
-keyless web search, including its base image and backup selection. It stays off
-until `enabled = true`. [Web search](web-search.md)
+keyless web search, its confirmation or banner disclosure, and backup
+selection. It stays off until `enabled = true`. [Web search](web-search.md)
+
+`[images]` holds the pinned Docker base images for Ollama, Open WebUI, Open
+Terminal and SearXNG.
 
 [System deployment](installation.md#debian-package) ·
 [Model selection syntax](launcher.md#select-models) ·

@@ -32,22 +32,12 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertTrue(settings.api_keys_enable)
         self.assertEqual(settings.mcpo_tools, "all")
 
-    def test_managed_cache_paths_follow_a_checkout_move_and_a_portable_restore(self):
-        package = self.project / "python-package"
-        package.mkdir()
-        (package / "pyproject.toml").touch()
-        old = self.project / "dist/install-cache/terminal-server.key"
-        old.parent.mkdir(parents=True)
-        old.write_bytes(b"x" * 32)
-        self.assertEqual(config.terminal_secret_path(self.project, old), old)
-        setup.migrate_install_cache(self.project)
-        current = self.project / "data/install-cache/terminal-server.key"
-        self.assertEqual(config.terminal_secret_path(self.project, old), current)
-        self.assertEqual(current.read_bytes(), b"x" * 32)
-        portable = self.project / "portable"
+    def test_configured_paths_resolve_inside_the_project(self):
         source = Path("data/install-cache/deb/test-repository/apt-test-repository.list")
-        self.assertEqual(assets.deployment_path(portable, source),
-                         portable / "dist/install-cache/deb/test-repository/apt-test-repository.list")
+        portable = self.project / "portable"
+        self.assertEqual(assets.deployment_path(portable, source), (portable / source).resolve())
+        self.assertEqual(config.terminal_secret_path(self.project, Path("config/terminal-server.key")),
+                         (self.project / "config/terminal-server.key").resolve())
 
     def test_checkout_config_supplies_the_packaged_defaults(self):
         for filename in ("config.ini", "models.ini", "mcpo.json"):
@@ -128,15 +118,24 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertEqual(settings.compose_variables()["LOAF_TERMINAL_BASE_IMAGE"], "upstream:current")
 
     def test_web_search_settings_and_environment(self):
-        self.path.write_text("[web_search]\nenabled = true\nimage = searxng/searxng:test\n"
+        self.path.write_text("[images]\nweb_search_image = searxng/searxng:test\n\n"
+                             "[web_search]\nenabled = true\nconfirmation = false\n"
                              "language = en-US\nresult_count = 8\n")
         settings = config.load(self.config_dir)
         self.assertTrue(settings.web_search_enabled)
+        self.assertFalse(settings.web_search_confirmation)
         variables = settings.compose_variables()
         self.assertEqual(variables["LOAF_WEB_SEARCH_ENABLE"], "true")
+        self.assertEqual(variables["LOAF_WEB_SEARCH_CONFIRMATION"], "false")
+        self.assertIn("loaf-web-search-notice", variables["LOAF_WEBUI_BANNERS"])
         self.assertEqual(variables["LOAF_WEB_SEARCH_BASE_IMAGE"], "searxng/searxng:test")
         self.assertEqual(variables["LOAF_WEB_SEARCH_LANGUAGE"], "en-US")
         self.assertEqual(variables["LOAF_WEB_SEARCH_RESULT_COUNT"], "8")
+        # The default keeps Open WebUI's per-request confirmation and adds no banner.
+        self.path.write_text("[web_search]\nenabled = true\n")
+        settings = config.load(self.config_dir)
+        self.assertTrue(settings.web_search_confirmation)
+        self.assertEqual(settings.compose_variables()["LOAF_WEBUI_BANNERS"], "[]")
 
     def test_web_search_settings_are_validated(self):
         for source, message in (
@@ -159,19 +158,17 @@ class ConfigTests(StockDefaultsTestCase):
                 self.path.write_text(source)
                 config.load(self.config_dir)
 
-    def test_terminal_network_defaults_to_local_and_normalizes_legacy_internet(self):
+    def test_terminal_network_defaults_and_validates(self):
         self.assertEqual(config.load(self.config_dir).terminal_server_network, "local")
         for value in ("isolated", "host", "local"):
             with self.subTest(value=value):
                 self.path.write_text(f"[terminal_server]\nnetwork = {value}\n")
                 self.assertEqual(config.load(self.config_dir).compose_variables()["LOAF_TERMINAL_NETWORK"], value)
-        self.path.write_text("[terminal_server]\nnetwork = internet\n")
-        settings = config.load(self.config_dir)
-        self.assertEqual(settings.terminal_server_network, "local")
-        self.assertFalse(settings.terminal_server_apt_keep_default_sources)
-        self.path.write_text("[terminal_server]\nnetwork = connected\n")
-        with self.assertRaisesRegex(config.ConfigError, "expected isolated, host or local"):
-            config.load(self.config_dir)
+        for value in ("internet", "connected"):
+            with self.subTest(value=value):
+                self.path.write_text(f"[terminal_server]\nnetwork = {value}\n")
+                with self.assertRaisesRegex(config.ConfigError, "expected isolated, host or local"):
+                    config.load(self.config_dir)
 
     def test_builds_use_the_apt_settings_only_with_apt_repos(self):
         step = cli.Step(("terminal",), ("build", "terminal-server"))
@@ -267,11 +264,6 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertEqual(alone.variables(start)["LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES"], "true")
         apt_build = cli.Compose(self.project, settings=alone.settings, build_apt_sources=True)
         self.assertEqual(apt_build.variables(build)["LOAF_TERMINAL_BUILD_APT_KEEP_DEFAULT_SOURCES"], "true")
-        migrated = generated.parent / "mirror"
-        repository.rename(migrated)
-        self.path.write_text("[terminal_server]\nenabled = true\napt_repository_dir = install-cache/mirror\n")
-        legacy = cli.Compose(self.project, settings=config.load(self.config_dir))
-        self.assertEqual(legacy.variables(start)["LOAF_TERMINAL_APT_REPOSITORY_DIR"], str(migrated))
         # The current provisioner serves even without either APT setting.
         for network in ("isolated", "host", "local"):
             with self.subTest(network=network):
@@ -419,13 +411,12 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertNotIn("hf.co/example/example", output.getvalue())
 
     def test_edit_text_changes_single_lines_and_keeps_comments(self):
-        text = "# Header\n[launcher]\n# Blank selects loaf.\nversion = v1\n\n[terminal_server]\n# enabled = false\n"
+        text = "# Header\n[launcher]\n# Blank selects loaf.\nnamespace = v1\n\n[terminal_server]\n# enabled = false\n"
         edited = config.edit_text(text, {("launcher", "namespace"): "v2", ("terminal_server", "enabled"): "false",
                                          ("terminal_server", "secret_file"): "/etc/loaf/terminal-server.key",
                                          ("webui", "port"): "3100"})
         self.assertEqual(edited, "# Header\n[launcher]\n# Blank selects loaf.\nnamespace = v2\n\n[terminal_server]\n"
                                  "secret_file = /etc/loaf/terminal-server.key\nenabled = false\n\n[webui]\nport = 3100\n")
-        self.assertEqual(config.edit_text("[launcher]\r\nversion = v1\r\n", {}), "[launcher]\r\nnamespace = v1\r\n")
         with self.assertRaises(ValueError):
             config.edit_text("", {("launcher", "namespace"): "a\nb"})
 
@@ -438,7 +429,6 @@ class ConfigTests(StockDefaultsTestCase):
             ("[online]\nwebui_downloads = maybe\n", "expected true or false"),
             ("[webui]\nbind_address = example.org\n", "expected an IPv4 or IPv6 address"),
             ("[launcher]\nnamespace = Invalid.1\n", "expected a lowercase Compose name"),
-            ("[launcher]\nversion = v2\n", "unknown setting [launcher] version. It is now [launcher] namespace."),
             ("[launcher]\nwait_timeout = -1\n", "expected 0 to wait without a limit"),
             ("[launcher]\ndocker_env_enable = maybe\n", "expected true or false"),
             ("[terminal_server]\ncommand_wait_seconds = 241\n", "expected 0 to return at once or at most 240 seconds"),

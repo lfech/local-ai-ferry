@@ -39,7 +39,6 @@ class CleanupTests(StockDefaultsTestCase):
         self.git("init", "-q")
         self.git("add", ".")
         self.git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "Initial checkout")
-        (self.project / "docker-project").symlink_to(data, target_is_directory=True)
 
     def git(self, *arguments):
         return subprocess.check_output(["git", *arguments], cwd=self.project)
@@ -71,7 +70,6 @@ class CleanupTests(StockDefaultsTestCase):
             self.assertFalse(path.exists(), path)
         self.assertTrue(editable.is_file())
         self.assertTrue(cache.is_file())
-        self.assertTrue((self.project / "docker-project").is_symlink())
 
     def test_full_keeps_git_config_credentials_and_backups(self):
         overrides = b"[webui]\nport = 8819\n[terminal_server]\nsecret_file = python-package/dist/private\n"
@@ -99,14 +97,9 @@ class CleanupTests(StockDefaultsTestCase):
             self.assertEqual(path.read_bytes(), b"fixture")
         self.assertEqual(dist_backup.read_bytes(), custom_archive)
         self.assertEqual((self.project / "config/config.ini").read_bytes(), overrides)
-        self.assertEqual(self.git("status", "--porcelain"), before.replace(b"?? docker-project\n", b""))
-        for path in (".venv", "data/install-cache", "python-package/build", "docker-project"):
+        self.assertEqual(self.git("status", "--porcelain"), before)
+        for path in (".venv", "data/install-cache", "python-package/build"):
             self.assertFalse(os.path.lexists(self.project / path), path)
-
-    def test_full_preserves_a_tracked_legacy_link(self):
-        self.git("add", "docker-project")
-        self.assertEqual(self.invoke("--full")[0], 0)
-        self.assertTrue((self.project / "docker-project").is_symlink())
 
     def test_full_keeps_checkout_release_paths_in_a_portable_project(self):
         (self.project / "python-package/pyproject.toml").unlink()

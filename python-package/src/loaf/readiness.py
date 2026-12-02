@@ -9,7 +9,8 @@ import socket
 import subprocess
 from typing import TYPE_CHECKING
 
-from . import config, mcpo, transfer, websearch
+from . import config, mcpo, testdeps, transfer, websearch
+from .deployment import PROFILES, SERVING_OLLAMA, SERVING_WEBUI, TERMINAL_PROFILE, Step
 
 if TYPE_CHECKING:
     from .cli import Compose
@@ -17,8 +18,6 @@ if TYPE_CHECKING:
 
 MINIMUM_COMPOSE = (2, 26, 1)
 NATIVE_GPU_COMPOSE = (2, 30, 0)
-SERVING_WEBUI = ("open-webui", "open-webui-online")
-SERVING_OLLAMA = ("ollama-offline", "ollama-connected")
 
 
 def docker_output(compose: Compose, command: list[str]) -> str:
@@ -41,9 +40,7 @@ def parse_compose_release(version: str) -> tuple[int, int, int]:
 
 
 def compose_output(compose: Compose, *arguments: str) -> str:
-    from .cli import PROFILES, Step
-
-    profiles = (*PROFILES, "terminal") if compose.settings.terminal_server_enabled else PROFILES
+    profiles = ((*PROFILES, TERMINAL_PROFILE) if compose.settings.terminal_server_enabled else PROFILES)
     if compose.settings.mcpo_enabled:
         profiles += (mcpo.PROFILE,)
     if compose.settings.web_search_enabled:
@@ -171,15 +168,15 @@ def print_result(status: str, label: str, detail: str = "") -> None:
         print(f"        {line}", flush=True)
 
 
-def check(compose: Compose, *, cpu: bool = False) -> bool:
-    failed = False
+class _Reporter:
+    def __init__(self):
+        self.failed = False
 
-    def report(label, check_item, *, status="OK"):
-        nonlocal failed
+    def report(self, label, check_item, *, status="OK"):
         try:
             value = check_item()
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
-            failed = True
+            self.failed = True
             details = getattr(exc, "stderr", None) or str(exc)
             print_result("FAIL", label, details)
             return None
@@ -187,27 +184,27 @@ def check(compose: Compose, *, cpu: bool = False) -> bool:
             print_result(status, label, value if isinstance(value, str) else "")
         return value
 
+
+def _engine_version(compose: Compose):
+    version = docker_output(compose, ["docker", "version", "--format", "{{.Server.Version}}"])
+    match = re.match(r"(\d+)\.", version)
+    if not match:
+        raise ValueError(f"Unrecognized Docker Engine version {version!r}.")
+    major = int(match[1])
+    if major < 26 and compose.settings.terminal_server_enabled:
+        raise ValueError(f"Found {version!r}. Open Terminal requires Docker Engine 26 or newer.")
+    if major < 26 and compose.settings.mcpo_enabled:
+        raise ValueError(f"Found {version!r}. MCPO requires Docker Engine 26 or newer.")
+    return major, version
+
+
+def _docker_report(compose: Compose, report, cpu: bool):
     def compose_version():
         version = docker_output(compose, ["docker", "compose", "version", "--short"])
         return parse_compose_release(version), version
 
-    def compose_services():
-        return json.loads(compose_output(compose, "config", "--format", "json"))["services"]
-
-    def engine_version():
-        version = docker_output(compose, ["docker", "version", "--format", "{{.Server.Version}}"])
-        match = re.match(r"(\d+)\.", version)
-        if not match:
-            raise ValueError(f"Unrecognized Docker Engine version {version!r}.")
-        major = int(match[1])
-        if major < 26 and compose.settings.terminal_server_enabled:
-            raise ValueError(f"Found {version!r}. Open Terminal requires Docker Engine 26 or newer.")
-        if major < 26 and compose.settings.mcpo_enabled:
-            raise ValueError(f"Found {version!r}. MCPO requires Docker Engine 26 or newer.")
-        return major, version
-
     print("\nDocker and Compose", flush=True)
-    engine = report("Docker Engine version check", engine_version, status=None)
+    engine = report("Docker Engine version check", lambda: _engine_version(compose), status=None)
     if engine is not None:
         major, version = engine
         # Only an enabled terminal server uses the bridge isolation.
@@ -221,11 +218,18 @@ def check(compose: Compose, *, cpu: bool = False) -> bool:
             print_result("WARN", "Docker Compose", f"{version} — uses NVIDIA device reservations for GPU access")
         else:
             print_result("OK", "Docker Compose", version)
+    return engine[0] if engine is not None else 0
+
+
+def _configuration(compose: Compose, report, cpu: bool):
     print("\nConfiguration", flush=True)
     print_result("OK", "Launcher configuration")
     if cpu:
         print_result("OK", "Inference mode", "CPU")
-    services = report("Compose configuration", compose_services)
+    services = report(
+        "Compose configuration",
+        lambda: json.loads(compose_output(compose, "config", "--format", "json"))["services"],
+    )
     if compose.settings.terminal_server_enabled:
         def terminal_secret():
             config.read_terminal_secret(compose.terminal_secret_file())
@@ -240,38 +244,59 @@ def check(compose: Compose, *, cpu: bool = False) -> bool:
                 return "valid"
 
             report("Terminal server APT configuration", terminal_apt)
-    if services is None:
-        return False
+    # Optional services are reported even when disabled, so stale images never go unnoticed.
+    terminal_image = transfer.image_names(compose.namespace, include_terminal=True)[-1]
+    optional = (
+        (compose.settings.terminal_server_enabled, terminal_image, "terminal server"),
+        (compose.settings.mcpo_enabled, mcpo.image_name(compose.namespace), "MCPO"),
+        (compose.settings.web_search_enabled, websearch.image_name(compose.namespace), "web search"),
+    )
+    for enabled, _, label in optional:
+        print_result("OK" if enabled else "SKIP", f"Optional service {label}", "enabled" if enabled else "disabled")
+    return services, optional
+
+
+def _local_image(compose: Compose, image: str) -> str:
+    try:
+        return docker_output(compose, ["docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image])
+    except subprocess.CalledProcessError as exc:
+        problem = (exc.stderr or "").strip() or str(exc)
+        raise ValueError(f"{problem} Run loaf build, or loaf restore images on an offline host.") from exc
+
+
+def _images_report(compose: Compose, report, cpu: bool, services: dict, optional):
     try:
         backend_images = {services[service]["image"] for service in SERVING_OLLAMA}
         images = backend_images | {services[service]["image"] for service in (*SERVING_WEBUI, "ollama-online")}
         images.add(transfer.image_names(compose.namespace)[0])
-        if compose.settings.terminal_server_enabled:
-            images.add(services["terminal-server"]["image"])
-        if compose.settings.mcpo_enabled:
-            images.add(services[mcpo.SERVICE]["image"])
-        if compose.settings.web_search_enabled:
-            images.add(services[websearch.SERVICE]["image"])
+        for enabled, image, _ in optional:
+            if enabled:
+                images.add(image)
     except KeyError as exc:
         print_result("FAIL", "Serving configuration", f"Missing service or image {exc}")
-        return False
+        return None
     print("\nLocal images" if cpu else "\nLocal images and GPU", flush=True)
     available = set()
-    def local_image(image):
-        try:
-            return docker_output(compose, ["docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image])
-        except subprocess.CalledProcessError as exc:
-            problem = (exc.stderr or "").strip() or str(exc)
-            raise ValueError(f"{problem} Run loaf build, or loaf restore images on an offline host.") from exc
-
     for image in sorted(images):
-        platform = report(f"Local image {image}", lambda: local_image(image))
+        platform = report(f"Local image {image}", lambda: _local_image(compose, image))
         if platform is not None:
             available.add(image)
+    for enabled, image, label in optional:
+        if enabled or image in images:
+            continue
+        try:
+            platform = _local_image(compose, image)
+        except ValueError:
+            print_result("SKIP", f"Local image {image}", f"{label} is disabled")
+        else:
+            print_result("OK", f"Local image {image} — optional", platform)
     if not cpu:
         for image in sorted(backend_images & available):
             report(f"NVIDIA GPU access for {image}", lambda: check_gpu(compose, image))
+    return backend_images, available
 
+
+def _storage_report(compose: Compose, report, services: dict, backend_images: set, available: set) -> None:
     print("\nStorage and networking", flush=True)
     helper = next(iter(sorted(backend_images & available)), None)
     if helper is not None:
@@ -280,4 +305,19 @@ def check(compose: Compose, *, cpu: bool = False) -> bool:
     else:
         print_result("SKIP", "Volume mount checks", "Requires a local Ollama serving image")
     report("WebUI host ports", lambda: check_ports(compose, services))
-    return not failed
+
+
+def check(compose: Compose, *, cpu: bool = False) -> bool:
+    reporter = _Reporter()
+    report = reporter.report
+    docker_major = _docker_report(compose, report, cpu)
+    services, optional = _configuration(compose, report, cpu)
+    if services is None:
+        return False
+    images = _images_report(compose, report, cpu, services, optional)
+    if images is None:
+        return False
+    _storage_report(compose, report, services, *images)
+    testdeps.print_suites(testdeps.check(compose.namespace, compose.settings, images=images[1],
+                                         docker=True, docker_major=docker_major))
+    return not reporter.failed

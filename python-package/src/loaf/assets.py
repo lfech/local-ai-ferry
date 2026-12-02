@@ -13,7 +13,6 @@ DATA_DIR = Path(__file__).resolve().parent / "data"
 CHECKOUT_DATA = Path("python-package/src/loaf/data")
 CHECKOUT_STORAGE = Path("data")
 INSTALL_CACHE = Path("dist/install-cache")
-LEGACY_INSTALL_CACHE = Path("install-cache")
 # Only the Debian package build writes this marker into its deployment data.
 DEBIAN_PACKAGE_MARKER = DATA_DIR / "debian-package"
 # The release wheel and the Debian package carry the standalone executable that backups include.
@@ -66,14 +65,8 @@ def data_path(project: Path, relative: Path, *, checkout: bool | None = None) ->
 
 
 def deployment_path(project: Path, configured: Path) -> Path:
-    """Keep a configured path working after its installer cache moves."""
-    path = (project / configured.expanduser()).resolve()
-    if not path.exists():
-        for directory in (LEGACY_INSTALL_CACHE, INSTALL_CACHE, CHECKOUT_STORAGE / LEGACY_INSTALL_CACHE):
-            old = project / directory
-            if path.is_relative_to(old):
-                return (data_path(project, INSTALL_CACHE) / path.relative_to(old)).resolve()
-    return path
+    """Resolve a configured path inside the project."""
+    return (project / configured.expanduser()).resolve()
 
 
 def source_checkout() -> Path | None:

@@ -1,9 +1,10 @@
-"""Apply Open WebUI API key, managed MCPO settings and terminal defaults before startup."""
+"""Apply Open WebUI API key, managed MCPO settings, terminal defaults and the current terminal key."""
 
 from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
+import time
 
 ROOT = Path("/run/loaf-mcpo")
 DATABASE = Path("/app/backend/data/webui.db")
@@ -11,6 +12,9 @@ CONFIG_KEY = "tool_server.connections"
 MODEL_DEFAULTS_KEY = "models.default_metadata"
 API_KEYS_KEY = "auth.enable_api_keys"
 TERMINAL_CONNECTIONS_KEY = "terminal_server.connections"
+BANNERS_KEY = "ui.banners"
+BANNER_ID = "loaf-web-search-notice"
+BANNER_CONTENT = "Your query will be sent to the configured web search provider."
 PREFIX = "loaf-mcpo-"
 TOOL_PREFIX = "server:" + PREFIX
 # start-webui.py presets this connection id from the terminal bearer key.
@@ -119,6 +123,47 @@ def stored_connections(db):
     return value if isinstance(value, list) else None
 
 
+def sync_terminal_key(environ, db):
+    """Keep the saved loaf terminal connection aligned with the current bearer key on every start."""
+    if db is None:
+        return
+    preset = next((item for item in environment_json(environ, "TERMINAL_SERVER_CONNECTIONS", [])
+                   if isinstance(item, dict) and item.get("id") == TERMINAL_CONNECTION_ID
+                   and isinstance(item.get("key"), str)), None)
+    if preset is None:
+        return
+    try:
+        row = db.execute("SELECT value FROM config WHERE key = ?", (TERMINAL_CONNECTIONS_KEY,)).fetchone()
+    except sqlite3.OperationalError:
+        return
+    if not row:
+        return
+    raw = row[0]
+    try:
+        stored = json.loads(raw) if isinstance(raw, (str, bytes, bytearray)) else raw
+    except (TypeError, ValueError):
+        return
+    if not isinstance(stored, list):
+        return
+    changed = False
+    for entry in stored:
+        if isinstance(entry, dict) and entry.get("id") == TERMINAL_CONNECTION_ID and entry.get("key") != preset["key"]:
+            entry["key"] = preset["key"]
+            changed = True
+    if changed:
+        db.execute("UPDATE config SET value = ? WHERE key = ?", (json.dumps(stored), TERMINAL_CONNECTIONS_KEY))
+
+
+def select_banner(current, banner):
+    """Keep every administrator banner and replace only loaf's web search notice."""
+    if not isinstance(current, list):
+        current = []
+    kept = [item for item in current if not (isinstance(item, dict) and item.get("id") == BANNER_ID)]
+    if banner is not None:
+        kept.append(banner)
+    return kept
+
+
 def environment_json(environ, key, default):
     # Open WebUI treats absent or malformed environment JSON as unset.
     try:
@@ -162,6 +207,15 @@ def apply_settings(environ, desired, db=None):
             "web.search.result_count": search_count,
         }.items():
             update_setting(db, key, value, lambda _: value)
+        # Open WebUI seeds the terminal connection once; keep its key current on every start.
+        sync_terminal_key(environ, db)
+        # Without the per-request confirmation, keep the same disclosure as a WebUI banner.
+        confirmation = environ.get("ENABLE_WEB_SEARCH_CONFIRMATION", "true").lower() == "true"
+        banner = ({
+            "id": BANNER_ID, "type": "warning", "title": "Web search",
+            "content": BANNER_CONTENT, "dismissible": True, "timestamp": int(time.time()),
+        } if web_search and not confirmation else None)
+        update_setting(db, BANNERS_KEY, [], lambda current: select_banner(current or [], banner))
         # Any model with an explicit list overrides the global default in Open WebUI.
         fields = {column[1] for column in db.execute("PRAGMA table_info(model)")}
         if {"id", "meta"} <= fields:

@@ -53,6 +53,7 @@ class ReadinessTests(StockDefaultsTestCase):
         models = "loaf-v2-ollama"
         webui = "loaf-v2-open-webui"
         terminal = "loaf/open-terminal:v2"
+        search_image = "loaf/searxng:v2"
         downloader, backend, frontend = transfer.image_names("loaf-v2")
         port = {"host_ip": "127.0.0.1", "published": "3100", "protocol": "tcp", "target": 8080}
         services = {
@@ -84,6 +85,8 @@ class ReadinessTests(StockDefaultsTestCase):
                 return json.dumps({"services": services})
             if command[1:3] == ["image", "inspect"]:
                 if command[-1] == terminal and not terminal_built:
+                    raise subprocess.CalledProcessError(1, command, stderr="No such image")
+                if command[-1] == search_image:
                     raise subprocess.CalledProcessError(1, command, stderr="No such image")
                 return "linux/amd64"
             if command[1:3] == ["volume", "inspect"]:
@@ -123,7 +126,9 @@ class ReadinessTests(StockDefaultsTestCase):
             # Only an enabled terminal server uses the legacy bridge isolation of Docker Engine 26 and 27.
             self.assertIn("OK    Docker Engine — 26.1.5", status.getvalue())
             self.assertIn("\nConfiguration\n  OK    Launcher configuration\n  OK    Compose configuration", status.getvalue())
-            self.assertNotIn(terminal, status.getvalue())
+            self.assertIn(f"OK    Local image {terminal} — optional", status.getvalue())
+            self.assertIn("SKIP  Optional service web search — disabled", status.getvalue())
+            self.assertIn(f"SKIP  Local image {search_image} — web search is disabled", status.getvalue())
             for engine_version, expected in (("27.5.1", "OK"), ("28.0.0", "OK"), ("29.0.0", "OK")):
                 with self.subTest(engine_version=engine_version):
                     status.seek(0)
@@ -141,7 +146,7 @@ class ReadinessTests(StockDefaultsTestCase):
                           status.getvalue())
             models_missing = False
             self.assertEqual({call[-1] for call in calls if call[1:3] == ["image", "inspect"]},
-                             {downloader, backend, frontend})
+                             {downloader, backend, frontend, terminal, "loaf/mcpo:v2", "loaf/searxng:v2"})
             for compose_version, expected, exit_code in (
                 ("2.26.0", "FAIL", 1),
                 ("2.26.1-4", "WARN", 0),
@@ -173,7 +178,7 @@ class ReadinessTests(StockDefaultsTestCase):
             calls.clear()
             self.assertEqual(cli.main([*options, "--cpu"]), 0)
             report = status.getvalue()
-            self.assertNotIn("NVIDIA GPU access", report)
+            self.assertNotIn("NVIDIA GPU access for", report)
             self.assertIn("OK    Inference mode — CPU", report)
             self.assertIn(f"Volume {models} — readable", report)
             self.assertIn("Preflight passed.", report)

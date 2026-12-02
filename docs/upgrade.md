@@ -15,9 +15,8 @@ setting. `loaf setup --force` now needs the parts to replace, such as
 ## Upgrade a source checkout
 
 After updating an older checkout, run the source setup command to install
-`loaf`. A `docker-project` link from an earlier release is no longer used;
-`loaf clean --full` removes it. Existing Compose project names, image tags and volume names carry
-over to the new launcher.
+`loaf`. Deployments created before v1.0.0 are not migrated, so no
+`docker-project` link or old `[launcher] version` name is read.
 
 ## Upgrade the standalone executable
 
@@ -143,10 +142,7 @@ copy_volume open-webui loaf-open-webui --label com.docker.compose.project=loaf -
 copy_volume loaf-tools-HASH-users loaf-terminal-users --label loaf.terminal.project=loaf --label loaf.terminal.users=true
 ```
 
-For a deployment that used `--version VERSION`, add `--namespace VERSION` to
-the new loaf commands, and rename `[launcher] version` to `[launcher] namespace`
-in its `config.ini`. The old names were `VERSION-local-inference` for the
-project and volume prefix and `local/IMAGE:VERSION-local-inference` for the
-images.
+Deployments created with `--version` predate v1.0.0 and are not migrated.
+Select a namespace explicitly with `--namespace NAME` for a new deployment.
 
 [Docker names](cli-help.md#docker)

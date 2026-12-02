@@ -78,7 +78,7 @@ def cold_handoff(bundle, name, namespace, port, fixture, deb=None):
         if deb is not None:
             # The fixture's Docker comes from static binaries, so its Debian packages are absent.
             target("dpkg", "--force-depends", "-i", "/handoff/loaf.deb")
-            if "Installation: Debian package" not in target("loaf", "version", capture=True):
+            if "Debian package" not in target("loaf", "version", capture=True):
                 raise AssertionError("The installed loaf does not report the Debian package.")
             target("loaf", "backup", "--verify", "--archive", "/handoff")
             print("Debian package check passed. The system launcher verified the transferred backup offline.")
@@ -151,7 +151,7 @@ def rehearse(executable, root, compression, retain, *, chat_only, ollama_image, 
         f"[launcher]\nnamespace = {version}\nwait_timeout = 120\n"
         f"[images]\nollama_image = {ollama_image}\nwebui_image = {WEBUI_IMAGE}\n"
         f"[webui]\nport = {port}\n[ollama]\ncontext_length = 1024\n"
-        "[terminal_server]\nenabled = false\n[mcpo]\nenabled = false\n"
+        "[terminal_server]\nenabled = false\n[mcpo]\nenabled = false\n[web_search]\nenabled = false\n"
     )
     settings += f"[transfer]\ncompression_level = {compression}\n"
     (source / "config/config.ini").write_text(settings, encoding="utf-8")

@@ -1,0 +1,47 @@
+{
+  "mcpServers": {
+    "long-reasoning": {
+      "displayName": "Long Reasoning",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-sequential-thinking@2.2.0"],
+      "env": {
+        "DISABLE_THOUGHT_LOGGING": "true"
+      }
+    },
+    "code-memory": {
+      "displayName": "Code Knowledge Graph",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-memory@2.2.2"],
+      "env": {
+        "MEMORY_FILE_PATH": "{state}/code-memory.jsonl"
+      },
+      "disabledTools": ["delete_entities", "delete_observations", "delete_relations"]
+    },
+    "coding-tasks": {
+      "displayName": "Coding Tasks",
+      "command": "npx",
+      "args": ["-y", "@j0hanz/todokit-mcp@2.1.0", "--todo-file", "tasks.json"],
+      "disabledTools": ["delete_todo"]
+    },
+    "scratch-files": {
+      "displayName": "Scratch Files",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem@2.4.1", "."]
+    },
+    "code-results": {
+      "displayName": "Code Results (SQLite)",
+      "command": "npx",
+      "args": ["-y", "mcp-sqlite-tools@0.1.1"],
+      "env": {
+        "SQLITE_DEFAULT_PATH": "{state}",
+        "SQLITE_ALLOW_ABSOLUTE_PATHS": "false"
+      },
+      "disabledTools": ["drop_table", "execute_write_query", "execute_schema_query", "import_schema"]
+    },
+    "clock": {
+      "displayName": "Time Zones",
+      "command": "uvx",
+      "args": ["--from", "mcp-server-time==2026.11.27", "mcp-server-time"]
+    }
+  }
+}

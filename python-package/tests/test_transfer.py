@@ -571,20 +571,13 @@ class TransferTests(StockDefaultsTestCase):
             self.assertEqual(json.loads(rows["terminal_server.connections"]), [{"id": "other"}])
             self.assertNotIn("terminalId", json.loads(rows["models.default_metadata"]))
 
-    def test_restore_edits_single_settings_lines_and_migrates_renamed_ones(self):
+    def test_restore_edits_single_settings_lines(self):
         self.settings.write_text("# Keep this comment.\n[webui]\n# Port comment\nport = 8818\n", encoding="utf-8")
         self.images = image_payload(transfer.image_names("loaf-v2"))
         self.assertEqual(self.invoke("backup", "config", "--namespace", "v2"), 0, self.progress.getvalue())
         self.assertEqual(self.invoke("restore", "--namespace", "v2", project=self.destination), 0, self.progress.getvalue())
         self.assertEqual((self.destination / "config/config.ini").read_text(encoding="utf-8"),
                          "# Keep this comment.\n[webui]\n# Port comment\nport = 8818\n\n[launcher]\nnamespace = v2\n")
-        # Backups from before the rename carry [launcher] version.
-        recovered = self.root / "recovered"
-        recovered.mkdir()
-        (recovered / "config.ini").write_text("[launcher]\n# Name\nversion = v2\n", encoding="utf-8")
-        settings = transfer.stage_configuration(recovered, (), self.destination / "config", "v2")
-        self.assertEqual(settings.namespace_name, "v2")
-        self.assertEqual((recovered / "config.ini").read_text(encoding="utf-8"), "[launcher]\n# Name\nnamespace = v2\n")
 
     def test_web_search_image_is_optional_and_restore_disables_it(self):
         self.assertIn(f"{transfer.websearch.IMAGE}:latest",

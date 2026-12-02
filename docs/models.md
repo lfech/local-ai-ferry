@@ -9,7 +9,11 @@ a 223 MB chat model that can call tools. It is the smallest well-known model
 whose tool calls Ollama recognizes and returns reliably. Qwen3 0.6B in
 Q4_K_M, at 397 MB, is the next size, with more precise tool arguments.
 
-The [16 GB VRAM selection](examples/models/models.16gb.ini),
+The [24 GB VRAM selection](examples/models/models.24gb.ini),
+[48 GB VRAM selection](examples/models/models.48gb.ini) and
+[80 GB VRAM selection](examples/models/models.80gb.ini) cover single
+workstation and server GPUs. The
+[16 GB VRAM selection](examples/models/models.16gb.ini),
 [8 GB VRAM selection](examples/models/models.8gb.ini) and
 [6 GB VRAM selection](examples/models/models.6gb.ini) are ready to use. Each
 selected model is downloaded in turn.
@@ -58,6 +62,41 @@ Open WebUI. Use the context settings for the Ministral hardware profile.
 [Model selection](launcher.md#select-models) ·
 [Enable or disable a model's terminal access](terminal-server.md#use-the-terminal-from-a-model) ·
 [Ministral hardware profile](#6-gb-vram-hardware-profile)
+
+## 80 GB VRAM hardware profile
+
+| Model | Quantization | Approximate weights | KV at 32K | Conservative total |
+| --- | --- | --- | --- | --- |
+| [Llama-3.3-70B-Instruct](https://huggingface.co/bartowski/Llama-3.3-70B-Instruct-GGUF) | Q4_K_M | 42 GB | 10 GB | 55 GB |
+| [Qwen2.5-Coder-32B-Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-32B-Instruct-GGUF) | Q8_0 | 34 GB | 8 GB | 45 GB |
+
+This is the single-H100 or A100 80 GB class. Both choices leave room for the
+runtime and some desktop headroom at 32,768 context tokens. The 70B model is the
+better general assistant; the 32B coder at Q8_0 is the higher-precision coding
+choice. Run one at a time. Set `num_ctx = 32768` in WebUI.
+
+## 48 GB VRAM hardware profile
+
+| Model | Quantization | Approximate weights | KV at 16K | Conservative total |
+| --- | --- | --- | --- | --- |
+| [Qwen3-32B](https://huggingface.co/Qwen/Qwen3-32B-GGUF) | Q6_K | 26 GB | 4 GB | 33 GB |
+| [Qwen2.5-Coder-32B-Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-32B-Instruct-GGUF) | Q4_K_M | 19 GB | 4 GB | 26 GB |
+| [Llama-3.3-70B-Instruct](https://huggingface.co/bartowski/Llama-3.3-70B-Instruct-GGUF) | Q4_K_M | 42 GB | 2.5 GB at 8K | 48 GB |
+
+This covers 48 GB cards and two 24 GB cards. The 32B models fit at 32,768
+tokens; the 70B Q4 model is a tight 8,192-token fit and can spill to CPU.
+Choose one model for the best headroom.
+
+## 24 GB VRAM hardware profile
+
+| Model | Quantization | Approximate weights | KV | Conservative total |
+| --- | --- | --- | --- | --- |
+| [Qwen3-30B-A3B](https://huggingface.co/Qwen/Qwen3-30B-A3B-GGUF) | Q4_K_M | 18 GB | 1.5 GB at 16K | 22 GB |
+| [Qwen2.5-Coder-32B-Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-32B-Instruct-GGUF) | Q4_K_M | 19 GB | 2 GB at 8K | 24 GB |
+
+The 30B mixture-of-experts model activates about 3B parameters per token, so it
+is fast for its size and fits 16,384 tokens on a 24 GB card. The dense 32B coder
+is a tight 8,192-token fit. Run one at a time.
 
 ## 16 GB VRAM hardware profile
 
@@ -115,6 +154,82 @@ active model.
 [Published weights](https://huggingface.co/mistralai/Ministral-3-3B-Reasoning-2512-GGUF/tree/main) ·
 [Model dimensions](https://huggingface.co/mistralai/Ministral-3-3B-Reasoning-2512/raw/main/config.json) ·
 [Ollama KV cache](https://docs.ollama.com/faq#how-can-i-set-the-quantization-type-for-the-kv-cache)
+
+## Capacity planning for larger systems
+
+These are conservative single-host estimates. loaf exposes every visible NVIDIA
+GPU to one Ollama container; Ollama splits a model across GPUs by layer. It does
+**not** run one model across several hosts, and it does not use tensor
+parallelism.
+
+### Conservative formula
+
+- **Weights:** `GB ≈ parameters(B) × bits per weight / 8 × 1.05`. Use
+  `0.60 GB/B` for Q4_K_M, `0.70` for Q5_K_M, `0.82` for Q6_K and `1.06` for Q8_0.
+- **KV cache:** `bytes/token = 2 × layers × KV heads × head dimension × 2`
+  for FP16 K and V. Q8 KV halves it and Q4 KV halves it again.
+- **Usable VRAM:** 90% of the sum, to leave room for fragmentation and other
+  processes.
+- **Reserve:** about 3 GB for the runtime on one GPU and 4 GB on several GPUs.
+- **Concurrency:** every active chat gets its own KV cache. Multiply the KV
+  column by the number of concurrent chats you expect at that context length.
+
+| Model | Q4 weights | FP16 KV/token | KV at 8K | 16K | 32K |
+| --- | --- | --- | --- | --- | --- |
+| Qwen3-4B | 2.4 GB | 0.14 MB | 1.1 GB | 2.3 GB | 4.5 GB |
+| Qwen3-14B | 8.4 GB | 0.16 MB | 1.3 GB | 2.5 GB | 5.0 GB |
+| Qwen3-30B-A3B | 18 GB | 0.094 MB | 0.8 GB | 1.5 GB | 3.0 GB |
+| Qwen3-32B / Coder-32B | 19 GB | 0.25 MB | 2.0 GB | 4.0 GB | 8.0 GB |
+| Llama-3.3-70B | 42 GB | 0.31 MB | 2.5 GB | 5.0 GB | 10 GB |
+| Qwen3-235B-A22B | 141 GB | 0.18 MB | 1.5 GB | 2.9 GB | 5.9 GB |
+| Llama-3.1-405B | 243 GB | 0.49 MB | 3.9 GB | 7.9 GB | 16 GB |
+
+The KV figures are the usual FP16 cache. Ollama's `OLLAMA_KV_CACHE_TYPE=q8_0`
+halves them when quality allows. DeepSeek's 671B models use MLA, a compressed
+attention cache much smaller than this formula predicts; check the model's own
+configuration rather than scaling the 405B row.
+
+### What each class can run
+
+| Usable VRAM | Comfortable | Tight, short context | Example host |
+| --- | --- | --- | --- |
+| 5.4 GB | 3B Q4 at 16K | 4B Q5 at 8K | 6 GB laptop GPU |
+| 7.2 GB | 4B Q5 at 16K | 7B Q4 at 16K | 8 GB desktop GPU |
+| 14.4 GB | 14B Q5 at 16K | 32B Q4 at 8K | 16 GB desktop GPU |
+| 21.6 GB | 30B-A3B Q4 at 32K | 32B Q4 at 8K | 24 GB RTX 3090/4090 |
+| 43.2 GB | 32B Q6 at 32K | 70B Q4 at 8K | 48 GB A6000/L40S |
+| 72 GB | 70B Q4 at 32K, 70B Q6 at 16K | 70B Q8 at 8K | one H100/A100 80 GB |
+| 144 GB | 235B Q4 at 32K | 405B Q2 at 16K | 2× H100 80 GB |
+| 288 GB | 405B Q4 at 32K | 671B Q3 at 8K | 4× H100 80 GB |
+| 576 GB | 405B Q8 at 32K, 671B Q4 at 32K | 1T Q3 at 16K | 8× H100 80 GB |
+| ~2.0 TB | 671B Q8, 1.5T Q4 | 2T Q4 at 16K | DGX B300, 8× 288 GB |
+
+The 6 to 80 GB rows have ready examples above. The multi-GPU rows are
+calculations, not shipped model lists: their downloads range from roughly
+140 GB (235B Q4) to 400 GB (671B Q4) and beyond.
+
+### H100, 8× H100 and DGX B300
+
+- **One H100 80 GB:** 70B at Q4 with 32K context is comfortable (about 55 GB).
+  70B at Q8 does not fit at 16K once the KV cache and reserve are added.
+- **8× H100 80 GB (640 GB):** 405B Q8 or 671B Q4 fits at 32K within the 576 GB
+  usable budget. Ollama splits layers across the eight GPUs; NVLink helps
+  throughput, while PCIe hosts still fit but run slower. The host must be one
+  machine; loaf does not join GPUs across machines.
+- **DGX B300 (8× 288 GB, about 2.3 TB):** the capacity is not the limit for
+  current open models. About 2.0 TB usable fits 1.5T Q4 comfortably and 2T Q4
+  tightly. Blackwell Ultra needs a current driver and a CUDA/Ollama build that
+  supports it; verify that combination before relying on it. System RAM, disk
+  space, power and cooling become the practical limits.
+- **Concurrency:** an 8× H100 host is roughly a multi-user server, not a faster
+  single chat. At 32K, each 70B chat holds about 10 GB of KV, so the same
+  capacity that fits one 405B model can instead serve many 70B chats. Choose the
+  plan by workload, not by the largest model that fits.
+
+Hardware fits remain estimates. Compare them with the
+[catalog check](specification/testing.md#check-the-model-example-specifiers)
+and [recorded inference results](records/verification.md) before committing a
+model to a production host.
 
 ## Using the hardware well
 

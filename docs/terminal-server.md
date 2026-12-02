@@ -45,8 +45,8 @@ secret_file = config/terminal-server.key
 
 `loaf setup terminal-server-key` creates the key at the configured path with
 owner-only permissions and keeps an existing key unless `--force` replaces it;
-plain setup creates no key. After a replacement, update the key of the saved
-terminal connection in Open WebUI's admin settings.
+plain setup creates no key. After a replacement, the next Open WebUI start
+updates the key of the saved terminal connection automatically.
 A restore of the `terminal` type brings the backup's key instead. For a new
 deployment, run these commands while connected.
 

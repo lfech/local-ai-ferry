@@ -16,10 +16,10 @@ rm /usr/local/bin/loaf
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 cd "$(mktemp -d)"
-loaf version | grep -q '^Installation: Debian package$' || fail "version does not report the Debian package"
+loaf version | grep -Eq '^Installation: +Debian package$' || fail "version does not report the Debian package"
 rm "$local_site/loaf/__init__.py"
 rmdir "$local_site/loaf"
-loaf version | grep -q '^Default deployment: system deployment (/etc/loaf, /var/lib/loaf)$' || fail "default deployment"
+loaf version | grep -Eq '^Default deployment: +system deployment \(/etc/loaf, /var/lib/loaf\)$' || fail "default deployment"
 for mode in status download stop; do
     loaf "$mode" --dry-run | grep -Fqx 'Plan for /var/lib/loaf (loaf)' || fail "$mode system deployment"
 done
@@ -31,7 +31,7 @@ for mode in status download stop; do
 done
 loaf --project-dir . status --dry-run | grep -Fqx "Plan for $PWD (loaf-local-fixture)" || fail "explicit project settings"
 loaf --config-dir config download --dry-run | grep -Fqx "Plan for $PWD (loaf-local-fixture)" || fail "explicit download settings"
-loaf version | grep -Fqx 'Default deployment: system deployment (/etc/loaf, /var/lib/loaf)' || fail "version reports the system deployment"
+loaf version | grep -Eq '^Default deployment: +system deployment \(/etc/loaf, /var/lib/loaf\)$' || fail "version reports the system deployment"
 loaf --system status --dry-run | grep -Fqx 'Plan for /var/lib/loaf (loaf)' || fail "explicit system deployment"
 test_setup=$(loaf setup tests --dry-run)
 printf '%s\n' "$test_setup" | grep -Fq 'Try to install python3-aiohttp python3-httpx python3-yarl with APT.' \
@@ -66,7 +66,7 @@ standalone=/usr/lib/python3/dist-packages/loaf/data/standalone/loaf
 [ -x "$standalone" ] || fail "standalone executable"
 loaf --system backup config --dry-run | grep -Fxq "  Include the standalone executable $standalone" || fail "backup preview"
 if [ "$(uname -m)" = x86_64 ]; then
-    XDG_DATA_HOME=/tmp/standalone "$standalone" version | grep -q '^Installation: standalone executable ' \
+    XDG_DATA_HOME=/tmp/standalone "$standalone" version | grep -Eq '^Installation: +standalone executable ' \
         || fail "packaged standalone executable"
 fi
 # Slim images exclude /usr/share/man, so read the manual page from the package itself.

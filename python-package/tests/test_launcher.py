@@ -169,27 +169,28 @@ class PlanTests(unittest.TestCase):
                 cli.plan(mode, self.models, wait_timeout=-1)
 
     def test_stop_selects_one_serving_profile_and_keeps_the_terminal_on_request(self):
-        stop, remove = cli.plan('stop', serving='offline', terminal_server=True)[1:]
-        self.assertEqual(stop.arguments, ('stop', 'ollama-offline', 'open-webui', 'terminal-server'))
-        self.assertEqual(remove.arguments, ('rm', '--force', 'ollama-offline', 'open-webui', 'terminal-server'))
+        stopped = cli.plan('stop', serving='offline', terminal_server=True)[1:]
+        self.assertEqual([step.arguments for step in stopped],
+                         [('down', 'ollama-offline', 'open-webui', 'terminal-server')])
         kept = cli.plan('stop', serving='online', terminal_server=True, stop_terminal=False, remove_containers=False)
         self.assertEqual([step.arguments for step in kept[1:]], [('stop', 'ollama-connected', 'open-webui-online')])
-        self.assertEqual(cli.plan('stop', serving='offline')[1].arguments, ('stop', 'ollama-offline', 'open-webui'))
+        self.assertEqual(cli.plan('stop', serving='offline')[1].arguments,
+                         ('down', 'ollama-offline', 'open-webui'))
         with self.assertRaises(ValueError):
             cli.plan('stop', serving='download')
 
     def test_restart_stops_the_profile_and_starts_it_like_run(self):
         steps = cli.plan('restart', serving='offline', terminal_server=True, wait_timeout=60)
-        self.assertEqual([step.arguments for step in steps[:3]], [
-            ('config', '--quiet'),
-            ('stop', 'ollama-offline', 'open-webui', 'terminal-server'),
-            ('rm', '--force', 'ollama-offline', 'open-webui', 'terminal-server'),
-        ])
-        # The rest is run's plan without its second validation.
-        self.assertEqual(steps[3:], cli.plan('offline', terminal_server=True, wait_timeout=60)[1:])
+        self.assertEqual(steps[0].arguments, ('config', '--quiet'))
+        self.assertEqual(steps[1].arguments, ('stop', 'ollama-online', 'ollama-connected', 'open-webui-online'))
+        self.assertIn('--force-recreate', steps[2].arguments)
+        self.assertIn('ollama-offline', steps[2].arguments)
+        self.assertIn('terminal-server', steps[2].arguments)
+        # Restart is the run plan with forced recreation.
+        self.assertEqual(steps, cli.plan('offline', terminal_server=True, wait_timeout=60, recreate=True))
         kept = cli.plan('restart', serving='online', terminal_server=True, stop_terminal=False, cpu=True)
-        self.assertNotIn('terminal-server', kept[1].arguments)
-        self.assertIn('Ollama on CPU', kept[-2].description)
+        self.assertNotIn('terminal-server', kept[-1].arguments)
+        self.assertIn('Ollama on CPU', kept[-1].description)
         with self.assertRaises(ValueError):
             cli.plan('restart', serving=None)
 
@@ -398,7 +399,7 @@ class HelpTests(unittest.TestCase):
             "backup": ("--verify", "--no-terminal-server", "--export", "--no-export"),
             "restore": ("--import", "--no-import", "--archive PATH", "--cpu"),
             "stop": ("--no-remove-containers",),
-            "test": ("--config-dir PATH", "--badges", "--cpu"),
+            "test": ("--config-dir PATH", "--badges", "--cpu", "--check-deps"),
         }
         for command, expected in flags.items():
             with self.subTest(command=command):
@@ -406,7 +407,8 @@ class HelpTests(unittest.TestCase):
                 options = output.split("\nGlobal options:\n", 1)[0]
                 for flag in expected:
                     self.assertIn(flag, output if not flag.startswith("-") else options)
-                for flag in ("--cpu", "--full", "--verify", "--no-terminal-server", "--no-import", "--badges"):
+                for flag in ("--cpu", "--full", "--verify", "--no-terminal-server", "--no-import", "--badges",
+                     "--check-deps"):
                     self.assertEqual(flag in options, flag in expected, flag)
 
     def test_integration_help_lists_names_and_each_integration_has_its_own_flags(self):
@@ -651,7 +653,10 @@ class CliTests(StockDefaultsTestCase):
                     patch('loaf.cli.serving_state', return_value=cli.ServingState((profile,), False)), \
                     patch('loaf.cli.execute_plan') as execute, redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(self.invoke('restart'), 0)
-            self.assertEqual(execute.call_args.args[1][1].arguments[1:3], cli.SERVICES[profile])
+            up = execute.call_args.args[1][2].arguments
+            self.assertIn('--force-recreate', up)
+            for service in cli.SERVICES[profile]:
+                self.assertIn(service, up)
             self.assertIn(f"{profile.capitalize()} Ollama and Open WebUI are ready", output.getvalue())
         for running, message in (((), 'No serving profile of loaf runs.'),
                                  (('offline', 'online'), 'Both serving profiles have running containers.')):
@@ -671,7 +676,7 @@ class CliTests(StockDefaultsTestCase):
         with patch('loaf.cli.serving_state') as query, redirect_stdout(io.StringIO()) as output:
             self.assertEqual(self.invoke('restart', 'online', '--dry-run', '--cpu', '--wait-timeout', '30'), 0)
         query.assert_not_called()
-        self.assertIn('Stop online serving', output.getvalue())
+        self.assertIn('Stop services from other profiles', output.getvalue())
         self.assertIn('Start Ollama on CPU and Open WebUI with internet access and wait up to 30s', output.getvalue())
         self.assertNotIn('serves on CPU when Ollama serves on CPU now', output.getvalue())
         with redirect_stdout(io.StringIO()) as output:
@@ -896,11 +901,12 @@ class CliTests(StockDefaultsTestCase):
         for flags, removes in (([], True), (["--no-remove-containers"], False)):
             with self.subTest(flags=flags), redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(cli.main(["stop", "--dry-run", "--project-dir", str(ROOT), *flags]), 0)
-                self.assertIn("Stop all deployment services", output.getvalue())
-                self.assertEqual("Remove stopped deployment containers" in output.getvalue(), removes)
+                self.assertIn("Stop and remove all deployment services" if removes else "Stop all deployment services",
+                              output.getvalue())
+                self.assertNotIn("Remove stopped deployment containers", output.getvalue())
         step = cli.plan("stop", terminal_server=True)[-1]
         self.assertIn("terminal", step.profiles)
-        self.assertEqual(step.arguments, ("rm", "--force"))
+        self.assertEqual(step.arguments, ("down",))
         # -n and --remove-containers are gone: removal is the default and -n means dry run elsewhere.
         for flag in ("-n", "--remove-containers"):
             with self.subTest(flag=flag), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -962,6 +968,8 @@ class CliTests(StockDefaultsTestCase):
             (("setup", "test-dependencies"), "invalid setup part"),
             (("setup", "config", "--namespace", "v2"), "Omit --namespace"),
             (("run", "offline", "--badges"), "--badges is only supported by test"),
+            (("run", "offline", "--check-deps"), "--check-deps is only supported by test"),
+            (("test", "--check-deps", "--badges"), "--check-deps does not run tests, so it cannot update badges"),
             (("run", "offline", "--full"), "--full is only supported by clean"),
             (("run", "offline", "--backup-dir", "backup"), "--backup-dir is only supported by backup"),
             (("backup", "--verify", "--attach"), "--attach is available for Compose"),

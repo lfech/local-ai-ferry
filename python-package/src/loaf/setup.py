@@ -21,8 +21,8 @@ from typing import Iterable, Iterator, Sequence
 from urllib.parse import urlsplit
 from urllib.request import urlopen
 
-from . import assets, config, docs
-from .assets import INSTALL_CACHE, LEGACY_INSTALL_CACHE, data_path
+from . import assets, config
+from .assets import INSTALL_CACHE, data_path
 from .progress import format_bytes
 
 
@@ -242,8 +242,8 @@ def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group:
         Path(pending).unlink(missing_ok=True)
     config.read_terminal_secret(path)
     if existed:
-        print(f"Replaced the terminal server key at {path}. Open WebUI keeps the previous key in its saved terminal "
-              "connection: update the key of that connection in Open WebUI's admin settings.")
+        print(f"Replaced the terminal server key at {path}. The next Open WebUI start updates the saved "
+              "terminal connection with the new key.")
     elif existed is not None:
         print(f"Created terminal server key at {path}.")
 
@@ -316,19 +316,6 @@ def cache_directory(project: Path, relative: Path) -> Path:
     if directory.resolve() != directory.absolute() or (directory.exists() and not directory.is_dir()):
         raise SetupError(f"{directory} must be a local directory.")
     return directory
-
-
-def migrate_install_cache(project: Path) -> None:
-    """Move the old cache when the new location has yet to be created."""
-    target = cache_directory(project, INSTALL_CACHE)
-    if target.exists():
-        return
-    for relative in (INSTALL_CACHE, LEGACY_INSTALL_CACHE):
-        previous = project / relative
-        if previous != target and previous.is_dir() and previous.resolve() == previous.absolute():
-            target.parent.mkdir(exist_ok=True)
-            previous.rename(target)
-            return
 
 
 def toolkit_files(project: Path, *, download_to: Path | None = None) -> list[Path]:

@@ -293,8 +293,7 @@ effect after the restore. Nothing changes before all checks pass. Restore applie
 selected types in this order: `source`, `config`, `installers`, `images`,
 `models`, `webui`, `terminal`, `mcpo`. Restoring `config` keeps the backup's
 namespace and changes only the lines it needs in `config.ini`, so comments
-and other settings stay. A `[launcher] version` line from a backup made
-before the rename becomes `[launcher] namespace`. Restoring `models` or `webui` creates a missing volume with the
+and other settings stay. Restoring `models` or `webui` creates a missing volume with the
 labels that Compose gives its own volumes, so Compose later uses it without a
 warning. Restoring `terminal` creates the user volume with its ownership
 labels and installs the backup's bearer key. A virtualenv restore that
