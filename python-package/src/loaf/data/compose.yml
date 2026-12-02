@@ -58,6 +58,12 @@ x-webui: &webui
     ENABLE_VIDEO_GENERATION: "${LOAF_WEBUI_VIDEO_GENERATION:-false}"
     VIDEO_GENERATION_TIMEOUT: "${LOAF_WEBUI_VIDEO_TIMEOUT:-900}"
     VIDEO_GENERATION_POLL_INTERVAL: "${LOAF_WEBUI_VIDEO_POLL_INTERVAL:-5}"
+    # The optional SearXNG service provides keyless web search; disabled leaves the settings inert.
+    ENABLE_WEB_SEARCH: "${LOAF_WEB_SEARCH_ENABLE:-false}"
+    WEB_SEARCH_ENGINE: searxng
+    SEARXNG_QUERY_URL: http://searxng:8080/search
+    SEARXNG_LANGUAGE: "${LOAF_WEB_SEARCH_LANGUAGE:-all}"
+    WEB_SEARCH_RESULT_COUNT: "${LOAF_WEB_SEARCH_RESULT_COUNT:-5}"
     # Keep the session signing key with the accounts, so that sign-ins survive new containers and profile
     # switches and move with the webui backup type. Open WebUI's start.sh creates the file when it is missing.
     WEBUI_SECRET_KEY_FILE: /app/backend/data/.webui_secret_key
@@ -153,7 +159,7 @@ services:
       ollama-offline:
         condition: service_healthy
     # Publish the browser port through the web bridge.
-    networks: [inference, web, terminal-control]
+    networks: [inference, web, terminal-control, search-control]
 
   ollama-connected:
     <<: *ollama-gpu
@@ -176,7 +182,7 @@ services:
       <<: *webui-settings
       OFFLINE_MODE: "${LOAF_ONLINE_OFFLINE_MODE:-false}"
       HF_HUB_OFFLINE: "${LOAF_ONLINE_HF_HUB_OFFLINE:-0}"
-    networks: [connected, terminal-control]
+    networks: [connected, terminal-control, search-control]
 
   terminal-server:
     scale: 1
@@ -234,6 +240,41 @@ services:
     # Like Ollama and Open WebUI, come back when Docker restarts unless loaf stopped the service.
     restart: unless-stopped
 
+  searxng:
+    scale: 1
+    profiles: [web-search]
+    image: loaf/searxng:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    build:
+      context: ${LOAF_DOCKER_DIR:-./docker}/searxng
+      args:
+        SEARXNG_IMAGE: ${LOAF_WEB_SEARCH_BASE_IMAGE:-searxng/searxng:2026.12.1-6438ff578}
+    init: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    pids_limit: 256
+    mem_limit: 512m
+    # WebUI reaches the service internally; the web bridge gives the search engines
+    # their outbound route. Egress is fixed to web; disable web search on air-gapped hosts.
+    volumes:
+      # The baked settings file overrides the image's anonymous settings volume.
+      - type: bind
+        source: ${LOAF_DOCKER_DIR:-./docker}/searxng/settings.yml
+        target: /etc/searxng/settings.yml
+        read_only: true
+      - type: tmpfs
+        target: /var/cache/searxng
+    networks:
+      search-control: {}
+      web: {}
+    healthcheck:
+      test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
 secrets:
   terminal-server-key:
     file: ${LOAF_TERMINAL_SECRET_FILE:-./config/terminal-server.key}
@@ -265,6 +306,8 @@ networks:
     internal: true
     driver_opts:
       com.docker.network.bridge.inhibit_ipv4: "true"
+  search-control:
+    internal: true
   inference:
     # Local container communication, with no external network route.
     internal: true

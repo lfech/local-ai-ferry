@@ -23,7 +23,7 @@ from tempfile import NamedTemporaryFile
 from typing import Iterator, Sequence
 import zlib
 
-from . import apt, assets, cleanup, completion, config, docs, integrations, mcpo, readiness, resources, setup, transfer
+from . import apt, assets, cleanup, completion, config, docs, integrations, mcpo, readiness, resources, setup, transfer, websearch
 from .locks import AlreadyRunningError, PROJECT_LOCK, project_lock
 from .progress import wait_status
 from .selection import Selection
@@ -171,6 +171,7 @@ def plan(
     export_definitions: bool = False, import_definitions: bool = False,
     terminal_server: bool | None = None, remove_containers: bool = True, cpu: bool = False,
     serving: str | None = None, stop_terminal: bool = True, mcpo_server: bool | None = None,
+    web_search: bool | None = None,
 ) -> list[Step]:
     """Return a deterministic plan; all validation happens before Docker runs.
 
@@ -187,6 +188,8 @@ def plan(
     profiles = PROFILES if terminal_server is None else (*PROFILES, "terminal")
     if mcpo_server is not None:
         profiles += (mcpo.PROFILE,)
+    if web_search is not None:
+        profiles += (websearch.PROFILE,)
     steps = [Step(profiles, VALIDATE.arguments, VALIDATE.description)]
     if mode in ("build", "upgrade"):
         # Only the services that own build definitions produce images.
@@ -196,6 +199,8 @@ def plan(
             builders += ("terminal-server",)
         if mcpo_server:
             builders += (mcpo.SERVICE,)
+        if web_search:
+            builders += (websearch.SERVICE,)
         description = "Refresh base images and rebuild the local images" if options else "Build the local images"
         return steps + [Step(profiles, ("build", *options, *builders), description)]
     if mode == "stop" and serving is None:
@@ -209,6 +214,8 @@ def plan(
         services = (*SERVICES[serving], *(("terminal-server",) if terminal_server and stop_terminal else ()))
         if mcpo_server is False or (mcpo_server and stop_terminal):
             services += (mcpo.SERVICE,)
+        if web_search is False or (web_search and stop_terminal):
+            services += (websearch.SERVICE,)
         steps.append(Step(profiles, ("stop", *services), f"Stop {serving} serving"))
         if remove_containers:
             steps.append(Step(profiles, ("rm", "--force", *services), f"Remove the stopped {serving} containers"))
@@ -218,9 +225,9 @@ def plan(
     if mode == "restart":
         # Stop and remove the profile's containers, then start it like run: every service starts fresh.
         stop = plan("stop", terminal_server=terminal_server, serving=serving, stop_terminal=stop_terminal,
-                    mcpo_server=mcpo_server)
+                    mcpo_server=mcpo_server, web_search=web_search)
         return stop + plan(serving, wait_timeout=wait_timeout, terminal_server=terminal_server, cpu=cpu,
-                           mcpo_server=mcpo_server)[1:]
+                           mcpo_server=mcpo_server, web_search=web_search)[1:]
 
     profile = mode
     targets = ("ollama-offline",) if import_definitions else SERVICES[profile]
@@ -231,6 +238,9 @@ def plan(
     start_mcpo = mcpo_server and profile in SERVING and not import_definitions
     if mcpo_server is not None and not start_mcpo:
         others += (mcpo.SERVICE,)
+    start_web_search = web_search and profile in SERVING and not import_definitions
+    if web_search is not None and not start_web_search:
+        others += (websearch.SERVICE,)
     # Stop other volume writers before handing the store to a different profile.
     # Expose only Ollama when a full restore requests Modelfile replay.
     stop = Step(profiles, ("stop",) if import_definitions else ("stop", *others),
@@ -250,6 +260,8 @@ def plan(
     steps.append(stop)
     if start_mcpo:
         steps.append(Step((mcpo.PROFILE,), startup + (mcpo.SERVICE,), "Start the MCPO tool server"))
+    if start_web_search:
+        steps.append(Step((websearch.PROFILE,), startup + (websearch.SERVICE,), "Start the web search server"))
     steps.append(Step((profile,), startup + targets, f"{description} and {wait}"))
     if start_terminal:
         steps.append(Step(("terminal",), startup + ("terminal-server",), "Start the terminal server"))
@@ -629,6 +641,10 @@ def follow_logs(compose: Compose, mode: str, *, dry_run: bool, import_definition
         profiles += (mcpo.PROFILE,)
         if mode in SERVING:
             targets += (mcpo.SERVICE,)
+    if compose.settings.web_search_enabled and not import_definitions and mode != "download":
+        profiles += (websearch.PROFILE,)
+        if mode in SERVING:
+            targets += (websearch.SERVICE,)
     step = Step(profiles, ("logs", "--follow", "--tail", "0", *targets), "Follow live Compose logs")
     # Following output does not change services. Give up the project lock first
     # so another command or systemd's ExecStop can stop the deployment.
@@ -742,8 +758,8 @@ COMMAND_HELP = {
     "docker": CommandHelp("List or remove the deployment's containers, images, volumes and networks."),
     "backup": CommandHelp(
         "Save the deployment in a portable backup folder.",
-        (*TRANSFER_OPTIONS, "--verify", "--no-terminal-server", "--no-mcpo", "--export", "--models-file", "--wait-timeout",
-         "--attach"),
+        (*TRANSFER_OPTIONS, "--verify", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--export",
+         "--models-file", "--wait-timeout", "--attach"),
         "Types are source, config, installers, images, models, webui, terminal and mcpo.\n"
         "project means config and installers; volumes groups the deployment's data volumes.\n"
         "terminal adds webui. Omit types to save all available ones; terminal follows\n"
@@ -829,6 +845,8 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
              "the terminal server.")
     add("--no-mcpo", action="store_true",
         help="Leave out the MCPO image and state. Restore disables MCPO and removes its saved WebUI connections.")
+    add("--no-web-search", action="store_true",
+        help="Leave out the SearXNG web search image. Restore then disables web search.")
     add("--delete", action="store_true", help="Mirror the archived models: delete destination model data absent from it.")
     add("--export", dest="export_models", action=argparse.BooleanOptionalAction,
         help="Enable or disable exporting selected Modelfiles from the cached models before backup.")
@@ -1383,6 +1401,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error("--no-terminal-server is only supported when creating a backup.")
     if args.no_mcpo and (args.mode != "backup" or args.verify):
         parser.error("--no-mcpo is only supported when creating a backup.")
+    if args.no_web_search and (args.mode != "backup" or args.verify):
+        parser.error("--no-web-search is only supported when creating a backup.")
     if args.allow_root and args.mode not in INSTALL_MODES:
         parser.error("--allow-root is only supported by setup and install.")
     if args.delete and args.mode != "restore":
@@ -1754,7 +1774,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     # restart, and stop PROFILE with the terminal server, ask Docker what runs. A real run asks and plans under the
     # project lock, so that a concurrent loaf command cannot change the answer before the steps run.
     ask_docker = not args.dry_run and (args.mode == "restart" or (
-        args.mode == "stop" and serving is not None and (settings.terminal_server_enabled or settings.mcpo_enabled)))
+        args.mode == "stop" and serving is not None
+        and (settings.terminal_server_enabled or settings.mcpo_enabled or settings.web_search_enabled)))
     cpu_file = assets.DATA_DIR / "compose.cpu.yml"
     if (args.cpu or args.mode == "restart") and not cpu_file.is_file():
         parser.error(f"The CPU Compose override is missing: {cpu_file}.")
@@ -1801,7 +1822,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 export_definitions=export_models, import_definitions=import_models,
                 terminal_server=terminal, remove_containers=remove_containers, cpu=cpu,
                 serving=serving if args.mode in ("stop", "restart") else None,
-                mcpo_server=settings.mcpo_enabled,
+                mcpo_server=settings.mcpo_enabled, web_search=settings.web_search_enabled,
             )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
@@ -1883,6 +1904,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                     executable = None if script is not None else transfer.release_executable(project_dir)
                     skip_mcpo = args.no_mcpo or (settings.mcpo_enabled and not settings.mcpo_include_in_backup
                                                 and "mcpo" not in selected)
+                    skip_web_search = (args.no_web_search or not settings.web_search_enabled
+                                       or not settings.web_search_include_in_backup)
                     # Name the namespace in follow-up commands only when the project's settings select another one.
                     followup_name = None if namespace_name == settings.namespace_name else namespace_name
                     if args.dry_run:
@@ -1897,6 +1920,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                             print("  Include the Open Terminal image if available locally")
                         if skip_mcpo:
                             print("  Exclude the MCPO image and state")
+                        if skip_web_search:
+                            print("  Exclude the web search image")
                         for step in steps:
                             compose.preview(step)
                         if "models" in selected:
@@ -1921,6 +1946,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                             compression_level=settings.compression_level, terminal_key=compose.terminal_secret_file(),
                             skip_terminal_server=args.no_terminal_server, config_dir=config_dir,
                             skip_mcpo=skip_mcpo,
+                            skip_web_search=skip_web_search,
                             include_mcpo_image=settings.mcpo_enabled,
                             mcpo_definition=mcpo_path,
                             mcpo_registry=settings.mcpo_npm_registry,
@@ -1930,6 +1956,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                                                      ("Deployment", namespace), ("Contents", ", ".join(selected))),
                               flush=True)
                         print("\n" + transfer.file_hashes(hashes, created=True), flush=True)
+                        print("\nHandle the backup folder securely\n  It contains credentials and WebUI data. "
+                              "Restrict access and use an encrypted channel when transferring it.", flush=True)
                         if export_models or stops_services:
                             resume = next_command(project_dir, override_dir, followup_name, "run", "offline",
                                                   system=system_mode)
@@ -1979,7 +2007,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                     workflow_mode = "offline" if import_models else "restore"
                     timeout = args.wait_timeout if args.wait_timeout is not None else compose.settings.wait_timeout
                     steps = plan("offline", wait_timeout=timeout, import_definitions=True, cpu=args.cpu,
-                                 mcpo_server=False) \
+                                 mcpo_server=False, web_search=False) \
                         if import_models else []
                     if import_models:
                         print("\nImport Modelfiles", file=sys.stderr, flush=True)
@@ -2047,7 +2075,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 other = next(profile for profile in SERVING if profile != serving)
                 steps = plan(args.mode, wait_timeout=timeout, terminal_server=terminal,
                              remove_containers=remove_containers, cpu=cpu, serving=serving,
-                             stop_terminal=other not in state.profiles, mcpo_server=settings.mcpo_enabled)
+                             stop_terminal=other not in state.profiles, mcpo_server=settings.mcpo_enabled,
+                             web_search=settings.web_search_enabled)
                 if mcpo_definition is not None:
                     compose.mcpo_generation = mcpo.prepare(
                         project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry, online=False,

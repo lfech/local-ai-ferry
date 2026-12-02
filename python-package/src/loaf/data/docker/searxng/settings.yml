@@ -1,0 +1,19 @@
+# loaf's SearXNG settings: inherit the upstream defaults, expose JSON for Open WebUI,
+# and turn off the limiter because the service is only reachable from WebUI on an internal network.
+use_default_settings: true
+
+general:
+  instance_name: "Local AI Ferry"
+
+server:
+  # Fixed cookie-signing key for an internal-only service with no published port and
+  # no accounts. Use a per-deployment key if this image is ever exposed directly.
+  secret_key: "loaf-internal-searxng-cookie-key"
+  limiter: false
+  image_proxy: false
+
+search:
+  safe_search: 0
+  formats:
+    - html
+    - json

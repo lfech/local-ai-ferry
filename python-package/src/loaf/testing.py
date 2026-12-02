@@ -526,6 +526,10 @@ def run(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, log_file):
 
 def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, output):
     tests_dir = Path(tests_dir)
+    # A standalone runtime installs its test packages into a private target.
+    private = Path(runtime_dir) / "packages"
+    if private.is_dir() and str(private) not in sys.path:
+        sys.path.insert(0, str(private))
     suite = unittest.defaultTestLoader.discover(str(tests_dir), top_level_dir=str(tests_dir.parent))
     groups = grouped_suites(suite)
     if not groups:

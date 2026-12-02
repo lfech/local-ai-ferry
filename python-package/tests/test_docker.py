@@ -189,11 +189,25 @@ class ComposeContractTests(unittest.TestCase):
         self.assertEqual(set(self.services["ollama-offline"]["networks"]), {"inference"})
         self.assertTrue(self.rendered["networks"]["inference"]["internal"])
         webui = self.services["open-webui"]
-        self.assertEqual(set(webui["networks"]), {"inference", "web", "terminal-control"})
+        self.assertEqual(set(webui["networks"]), {"inference", "web", "terminal-control", "search-control"})
         self.assertEqual(webui["ports"][0]["host_ip"], "127.0.0.1")
         self.assertEqual(webui["environment"]["OLLAMA_BASE_URL"], "http://ollama-offline:11434")
         self.assertEqual(webui["environment"]["WEBUI_AUTH"], "true")
         self.assertEqual(webui["depends_on"]["ollama-offline"]["condition"], "service_healthy")
+
+    def test_web_search_profile_adds_internal_searxng_without_published_ports(self):
+        settings = config.Settings(web_search_enabled=True)
+        rendered = compose_config(profiles=(*cli.PROFILES, "web-search"), settings=settings)
+        service = rendered["services"]["searxng"]
+        self.assertEqual(service["profiles"], ["web-search"])
+        self.assertEqual(set(service["networks"]), {"search-control", "web"})
+        self.assertTrue(rendered["networks"]["search-control"]["internal"])
+        self.assertNotIn("ports", service)
+        self.assertIn("ALL", service["cap_drop"])
+        webui = rendered["services"]["open-webui"]
+        self.assertEqual(webui["environment"]["ENABLE_WEB_SEARCH"], "true")
+        self.assertEqual(webui["environment"]["WEB_SEARCH_ENGINE"], "searxng")
+        self.assertEqual(webui["environment"]["SEARXNG_QUERY_URL"], "http://searxng:8080/search")
 
     def test_connected_serving_retains_backend_alias_and_allows_downloads(self):
         connected = self.services["ollama-connected"]

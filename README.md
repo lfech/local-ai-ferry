@@ -2,10 +2,10 @@
 
 > ℹ️ [AI and Development Disclosure](#development-disclosure)&nbsp;&nbsp;-&nbsp;&nbsp;Read before use
 
-[![CLI baseline · 2026-12-01 21:09:26 — 332/332 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-01-210926-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
+[![CLI baseline · 2026-12-02 02:17:13 — 342/342 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-02-021713-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
 
 [![Docker · 2026-11-30 21:19:55 — 36/36 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-11-30-211955-0100--test-badge-run)
-[![Open Terminal · 2026-11-30 21:19:55 — 7/7 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-11-30-211955-0100--test-badge-run)
+[![Open Terminal · 2026-12-02 02:17:13 — 15/15 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-02-021713-0100--test-badge-run)
 [![GPU inference · 2026-11-30 21:19:55 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-11-30-211955-0100--test-badge-run)
 [![Model catalog · 2026-11-30 21:19:55 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-11-30-211955-0100--test-badge-run)
 
@@ -175,6 +175,7 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [Terminal server setup](docs/terminal-server.md) | Optional per-user Open Terminal workspaces, credentials and acceptance checks |
 | [Host integrations](docs/integrations.md) | Run loaf as a systemd service |
 | [MCPO tool server](docs/mcpo.md) | Prepare and transfer pinned npm and Python tools for Open WebUI |
+| [Web search](docs/web-search.md) | Optional keyless SearXNG backend for Open WebUI web search |
 | [Troubleshooting](docs/troubleshooting.md) | GPU access, imports and deployment failures |
 | [CLI reference](docs/cli-help.md) | Every command and its options, the one place that explains them |
 | [Architecture](docs/specification/architecture.md) | Launcher, CPU and GPU serving, Compose networks, Open Terminal and transfer design |
@@ -203,13 +204,18 @@ The project developed solely out of joy from creating things in a fast iterative
 approach with the AI taking the developer role and the author being the system
 engineer.
 
-- Development uses one of the following models:
-  + ChatGPT 6.2 Sol with 'Extra High' reasoning effort.
-  + Claude Opus 5.5 with "Extra High" reasoning effort.
+- Development uses one of the following models, one of:
+  + ChatGPT 6.2 Sol with 'Extra High' reasoning effort
+  + Claude Opus 5.5 with "Extra High" reasoning effort
+  + Deepseek V4.1 Flash 1017
 
-- Final verification and testing before each release use:
-  + ChatGPT 6.2 Sol with 'Max' reasoning effort.
-  + Claude Opus 5.5 with "Max" reasoning effort.
+- Final verification and testing before each release use, one of:
+  + ChatGPT 6.2 Sol with 'Max' reasoning effort
+  + Claude Opus 5.5 with "Max" reasoning effort
+  + Deepseek V4.1 Flash 1017
+
+Kimi K3.1 Pro with Kimi VS Code extension burnt all my 5-hour usage tokens in 15 Minutes,
+crashed two times and did write ~ 250 unusable code. Disregarded completely.
 
 I always enjoy getting feedback on my creations. Feel free to ask me anything,
 but also respect, that I am doing this in my free time and might need time to

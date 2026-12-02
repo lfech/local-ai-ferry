@@ -7,6 +7,10 @@ destination. The folder holds the archive and a standalone Linux amd64
 fallback launcher. The installed Debian launcher can restore directly from
 the copied folder or its original media.
 
+Treat the backup folder as sensitive: it contains credentials and WebUI data.
+Restrict access to it and use an encrypted channel when transferring it.
+`loaf backup` prints the same reminder before its next-step suggestions.
+
 [Debian restore](#debian-restore)
 
 ## Debian backup
@@ -135,7 +139,7 @@ available type and restore recovers everything in the archive.
 | `source` | Git history and working files of a source checkout, without settings, installer caches or the virtualenv | The project directory, replacing existing files with the archived ones |
 | `config` | Settings, saved Modelfiles and APT source files from `config/`, with links to other files there | The configuration directory |
 | `installers` | Cached Python wheels, NVIDIA and Docker Debian packages, the standalone Python runtime downloads and the optional APT test repository | `data/install-cache/` in a checkout or `dist/install-cache/` in another deployment. |
-| `images` | The three core images, plus the selected Open Terminal and MCPO images when available locally | The Docker image store |
+| `images` | The three core images, plus the selected Open Terminal, MCPO and SearXNG images when available locally | The Docker image store |
 | `models` | Ollama blobs, manifests and saved Modelfiles | The Ollama volume, merged |
 | `webui` | The Open WebUI volume with accounts, chats, settings, [saved functions](open-webui.md#move-installed-functions) and terminal connections | A new or empty volume |
 | `terminal` | The user volume with each account's `/home/user` folder, and the terminal bearer key | A new or empty user volume and the configured key file |
@@ -163,6 +167,12 @@ regular `config` type can still carry the selected definition when it
 is inside the configuration directory. Restoring the `mcpo` type enables the recovered
 definition. Restore `webui` as well to recover saved MCPO access grants.
 [MCPO setup](mcpo.md)
+
+Web search is included by default when `[web_search] enabled` and
+`include_in_backup` are true: the `images` type carries the local
+`loaf/searxng` image when it exists. The service has no volume. `--no-web-search`
+leaves out the image and restore sets `[web_search] enabled = false` in the
+restored settings. [Web search](web-search.md#transfer)
 
 `loaf backup --no-terminal-server` leaves out the terminal server: the Open
 Terminal image and the `terminal` type with the user volume and key.

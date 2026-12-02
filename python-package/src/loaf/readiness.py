@@ -9,7 +9,7 @@ import socket
 import subprocess
 from typing import TYPE_CHECKING
 
-from . import config, mcpo, transfer
+from . import config, mcpo, transfer, websearch
 
 if TYPE_CHECKING:
     from .cli import Compose
@@ -46,6 +46,8 @@ def compose_output(compose: Compose, *arguments: str) -> str:
     profiles = (*PROFILES, "terminal") if compose.settings.terminal_server_enabled else PROFILES
     if compose.settings.mcpo_enabled:
         profiles += (mcpo.PROFILE,)
+    if compose.settings.web_search_enabled:
+        profiles += (websearch.PROFILE,)
     step = Step(profiles, arguments)
     if compose.verbose:
         compose.trace(step)
@@ -109,6 +111,11 @@ def compose_containers(compose: Compose, *services: str) -> list[dict]:
     return json.loads(output) if output.startswith("[") else [json.loads(line) for line in output.splitlines()]
 
 
+def probe_address(address: str) -> str:
+    """Probe wildcard binds on loopback; it still conflicts with a wildcard listener."""
+    return {"0.0.0.0": "127.0.0.1", "": "127.0.0.1", "::": "::1", "::0": "::1"}.get(address, address)
+
+
 def check_ports(compose: Compose, services: dict) -> str:
     host = os.environ.get("DOCKER_HOST") if not os.environ.get("DOCKER_CONTEXT") else None
     if not host:
@@ -136,11 +143,15 @@ def check_ports(compose: Compose, services: dict) -> str:
             continue
         family = socket.AF_INET6 if ":" in address else socket.AF_INET
         kind = socket.SOCK_DGRAM if protocol == "udp" else socket.SOCK_STREAM
+        # CodeQL py/bind-socket-all-network-interfaces: this probe is transient and
+        # only checks port availability. Probe wildcard binds on loopback, which
+        # still conflicts with a process holding 0.0.0.0/:: on the same port.
+        address_to_probe = probe_address(address)
         try:
             with socket.socket(family, kind) as probe:
                 if os.name != "nt":
                     probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-                probe.bind((address, number))
+                probe.bind((address_to_probe, number))
                 if kind == socket.SOCK_STREAM:
                     probe.listen()
         except OSError as exc:
@@ -150,6 +161,9 @@ def check_ports(compose: Compose, services: dict) -> str:
 
 
 def print_result(status: str, label: str, detail: str = "") -> None:
+    # CodeQL py/clear-text-logging-sensitive-data: detail holds endpoints, image
+    # references and error text, never key material; secrets are only read to
+    # validate their file and are not passed to this reporter.
     lines = detail.strip().splitlines()
     prefix = f"  {status:<4}  {label}"
     print(prefix + (f" — {lines[0]}" if lines else ""), flush=True)
@@ -236,6 +250,8 @@ def check(compose: Compose, *, cpu: bool = False) -> bool:
             images.add(services["terminal-server"]["image"])
         if compose.settings.mcpo_enabled:
             images.add(services[mcpo.SERVICE]["image"])
+        if compose.settings.web_search_enabled:
+            images.add(services[websearch.SERVICE]["image"])
     except KeyError as exc:
         print_result("FAIL", "Serving configuration", f"Missing service or image {exc}")
         return False

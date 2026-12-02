@@ -25,6 +25,8 @@ DEFAULT_COMPRESSION_LEVEL = 4
 # Format 3 stores the terminal type as one user volume. Releases before v1.0.0 read only their own format.
 ARCHIVE_VERSION = 3
 OPEN_TERMINAL_IMAGE = "ghcr.io/open-webui/open-terminal:0.17.20-slim"
+# SearXNG is the optional keyless web search backend for Open WebUI.
+WEB_SEARCH_IMAGE = "searxng/searxng:2026.12.1-6438ff578"
 TERMINAL_SECRET = Path("config/terminal-server.key")
 # Open WebUI's terminal proxy gives a request 300 seconds; the command wait leaves time for the rest.
 COMMAND_WAIT_MAX = 240
@@ -98,6 +100,11 @@ class Settings:
     mcpo_config_file: Path = Path("mcpo.json")
     mcpo_include_in_backup: bool = True
     mcpo_npm_registry: str = NPM_REGISTRY
+    web_search_enabled: bool = False
+    web_search_include_in_backup: bool = True
+    web_search_image: str = WEB_SEARCH_IMAGE
+    web_search_language: str = "all"
+    web_search_result_count: int = 5
     run_docker_tests: bool = False
     run_gpu_tests: bool = False
     run_cpu_tests: bool = False
@@ -148,6 +155,10 @@ class Settings:
             "LOAF_TERMINAL_NETWORK": self.terminal_server_network,
             "LOAF_TERMINAL_WEBUI_ACCESS": self.terminal_server_webui_access,
             "LOAF_TERMINAL_TOOL_PALETTE": self.terminal_server_tool_palette,
+            "LOAF_WEB_SEARCH_ENABLE": str(self.web_search_enabled).lower(),
+            "LOAF_WEB_SEARCH_BASE_IMAGE": self.web_search_image,
+            "LOAF_WEB_SEARCH_LANGUAGE": self.web_search_language,
+            "LOAF_WEB_SEARCH_RESULT_COUNT": str(self.web_search_result_count),
         }
 
     def webui_url(self, *, numeric_loopback: bool = False) -> str:
@@ -313,6 +324,19 @@ def terminal_tool_palette_value(value: str) -> str:
     return value
 
 
+def web_search_language_value(value: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_,-]{1,32}", value):
+        raise ValueError("expected a language code such as all, en or en-US")
+    return value
+
+
+def web_search_result_count_value(value: str) -> int:
+    count = positive_int(value)
+    if not 1 <= count <= 20:
+        raise ValueError("expected from 1 to 20 results")
+    return count
+
+
 def terminal_network_value(value: str) -> str:
     if value == "internet":
         # Old configuration files used a separate name for the same outbound bridge.
@@ -396,6 +420,10 @@ SECTIONS = {
     "mcpo": {
         "enabled": boolean_value, "config_file": mcpo_path_value, "include_in_backup": boolean_value,
         "npm_registry": npm_registry_value,
+    },
+    "web_search": {
+        "enabled": boolean_value, "include_in_backup": boolean_value, "image": image_value,
+        "language": web_search_language_value, "result_count": web_search_result_count_value,
     },
     "tests": {**dict.fromkeys(TEST_FLAGS, boolean_value), "log_file": optional_path_value},
     "package": {"system_config_dir": package_directory, "system_data_dir": package_directory,
@@ -551,7 +579,7 @@ def _read_values(path: Path) -> dict:
             try:
                 if any(character in value for character in ("\n", "\x00")):
                     raise ValueError("expected a single line of text")
-                setting = (f"{section}_{key}" if section in ("terminal_server", "mcpo", "package")
+                setting = (f"{section}_{key}" if section in ("terminal_server", "mcpo", "web_search", "package")
                            else "namespace_name" if (section, key) == ("launcher", "namespace") else key)
                 values[setting] = convert(value)
             except ValueError as exc:

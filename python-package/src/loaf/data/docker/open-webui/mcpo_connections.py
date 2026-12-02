@@ -48,7 +48,11 @@ def merge(current, desired):
 
 def update_setting(db, key, default, update):
     row = db.execute("SELECT value FROM config WHERE key = ?", (key,)).fetchone() if db is not None else None
-    value = json.loads(row[0]) if row else default
+    if row:
+        raw = row[0]
+        value = json.loads(raw) if isinstance(raw, (str, bytes, bytearray)) else raw
+    else:
+        value = default
     updated = update(value)
     if row and updated != value:
         db.execute("UPDATE config SET value = ? WHERE key = ?", (json.dumps(updated), key))
@@ -76,6 +80,20 @@ def select_terminal(metadata, enabled):
     if metadata.get("terminalId") == TERMINAL_CONNECTION_ID:
         return {key: value for key, value in metadata.items() if key != "terminalId"}
     return metadata
+
+
+def select_web_search(metadata, enabled):
+    """Enable Open WebUI's web search capability for every model while the SearXNG backend is enabled.
+
+    When disabled the stored capability is left as it is; without a running engine
+    there is nothing to call, and an administrator may still turn it off per model.
+    """
+    if not enabled:
+        return metadata
+    current = metadata.get("capabilities")
+    capabilities = dict(current) if isinstance(current, dict) else {}
+    capabilities["web_search"] = True
+    return {**metadata, "capabilities": capabilities}
 
 
 def terminal_enabled(connections):
@@ -123,13 +141,27 @@ def apply_settings(environ, desired, db=None):
         # Open WebUI keeps its stored connections; an administrator can disable or remove loaf's entry.
         terminal = terminal_enabled(stored)
     initial_metadata = environment_json(environ, "DEFAULT_MODEL_METADATA", {})
+    web_search = environ.get("ENABLE_WEB_SEARCH", environ.get("LOAF_WEB_SEARCH_ENABLE", "false")).lower() == "true"
     metadata, seed_metadata = update_setting(
         db, MODEL_DEFAULTS_KEY, initial_metadata,
-        lambda current: select_terminal(select_tools(current or {}, tool_ids), terminal))
+        lambda current: select_web_search(select_terminal(select_tools(current or {}, tool_ids), terminal), web_search))
     if db is not None:
         if "ENABLE_API_KEYS" in environ:
             enabled = environ["ENABLE_API_KEYS"].lower() == "true"
             update_setting(db, API_KEYS_KEY, enabled, lambda _: enabled)
+        # Open WebUI seeds these rows from the environment only when missing; keep stored values in step.
+        try:
+            search_count = int(environ.get("WEB_SEARCH_RESULT_COUNT", "5"))
+        except ValueError:
+            search_count = 5
+        for key, value in {
+            "web.search.enable": web_search,
+            "web.search.engine": "searxng",
+            "web.search.searxng_query_url": "http://searxng:8080/search",
+            "web.search.searxng_language": environ.get("SEARXNG_LANGUAGE", "all"),
+            "web.search.result_count": search_count,
+        }.items():
+            update_setting(db, key, value, lambda _: value)
         # Any model with an explicit list overrides the global default in Open WebUI.
         fields = {column[1] for column in db.execute("PRAGMA table_info(model)")}
         if {"id", "meta"} <= fields:

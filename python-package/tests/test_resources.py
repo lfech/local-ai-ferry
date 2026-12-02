@@ -227,7 +227,7 @@ Networks (3)
 Plan for deployment loaf-v2
   Require that deployment loaf-v2 has no containers
   Remove the volumes loaf-v2-ollama, loaf-v2-open-webui, loaf-v2-terminal-users, loaf-v2-mcpo
-  Remove the images loaf/ollama-online:v2, loaf/ollama-offline:v2, loaf/open-webui:v2, loaf/open-terminal:v2, loaf/mcpo:v2
+  Remove the images loaf/ollama-online:v2, loaf/ollama-offline:v2, loaf/open-webui:v2, loaf/open-terminal:v2, loaf/mcpo:v2, loaf/searxng:v2
 """)
 
     def test_invalid_arguments_are_rejected_before_docker(self):

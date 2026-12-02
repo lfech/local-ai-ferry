@@ -81,6 +81,10 @@ off until `enabled = true`.
 `[mcpo]` configures the optional tool server, its definition path, registry
 and backup selection. [MCPO setup](mcpo.md)
 
+`[web_search]` configures the optional SearXNG backend that gives Open WebUI
+keyless web search, including its base image and backup selection. It stays off
+until `enabled = true`. [Web search](web-search.md)
+
 [System deployment](installation.md#debian-package) ·
 [Model selection syntax](launcher.md#select-models) ·
 [Archive contents](transfer.md#archive-contents) ·

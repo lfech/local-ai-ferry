@@ -18,6 +18,7 @@ import sys
 import sysconfig
 from tempfile import NamedTemporaryFile, TemporaryDirectory, gettempdir, mkdtemp, mkstemp
 from typing import Iterable, Iterator, Sequence
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 
 from . import assets, config, docs
@@ -447,6 +448,33 @@ def docker_cache(project: Path, suite: str) -> Path:
     return cache_directory(project, DOCKER_DEB_DIR / f"{suite}-{package_architecture()}")
 
 
+def apt_source_hosts(text: str, suffix: str) -> set[str]:
+    """Return the repository hosts of an APT .list or deb822 .sources file.
+
+    Parsing the URI host instead of searching the text avoids the incomplete URL
+    substring check that CodeQL reports as py/incomplete-url-substring-sanitization.
+    """
+    hosts = set()
+    if suffix == ".sources":
+        values = (line.partition(":")[2] for line in text.splitlines() if line.startswith("URIs:"))
+        for value in values:
+            for url in value.split():
+                if host := urlsplit(url).hostname:
+                    hosts.add(host)
+        return hosts
+    for line in text.splitlines():
+        words = line.split()
+        if not words or words[0].startswith("#") or words[0] not in ("deb", "deb-src"):
+            continue
+        for word in words[1:]:
+            if word.startswith("["):
+                continue
+            if host := urlsplit(word).hostname:
+                hosts.add(host)
+            break
+    return hosts
+
+
 def docker_sources(staging: Path, suite: str) -> list[str]:
     """Return APT options for a private package state that leaves the host's sources unchanged."""
     lists = staging / "lists"
@@ -457,7 +485,7 @@ def docker_sources(staging: Path, suite: str) -> list[str]:
         if source.suffix in (".list", ".sources") and source.is_file():
             text = source.read_text(encoding="utf-8", errors="replace")
             # Docker's repository is added below with the pinned key.
-            if suite in DOCKER_REPOSITORY_SUITES and "download.docker.com" in text:
+            if suite in DOCKER_REPOSITORY_SUITES and "download.docker.com" in apt_source_hosts(text, source.suffix):
                 continue
             (parts / source.name).write_text(text, encoding="utf-8")
     if suite in DOCKER_REPOSITORY_SUITES:
@@ -772,13 +800,25 @@ def install_test_packages(project: Path, *, system: bool = False) -> None:
     """Prepare the pinned dependencies for the selected test environment."""
     requirements = (assets.SYSTEM_TEST_SOURCE if system else project) / TEST_REQUIREMENTS
     if not requirements.is_file():
+        # A restored archive carries the pinned requirements next to its wheels.
+        staged = data_path(project, INSTALL_CACHE) / "tests/requirements.txt"
+        if staged.is_file():
+            requirements = staged
+    if not requirements.is_file():
         raise SetupError(f"No test requirements at {requirements}. Run setup tests in the loaf source checkout.")
     if sys.version_info < (3, 11):
         raise SetupError("The terminal server API tests require Python 3.11 or newer, like the terminal image.")
-    if sys.prefix == sys.base_prefix and not system:
+    # The standalone runtime already ships pip but no ensurepip, so it installs into a private target.
+    standalone = not system and assets.standalone_executable() is not None
+    if sys.prefix == sys.base_prefix and not system and not standalone:
         raise SetupError("Run setup tests with the virtualenv that runs loaf test, for example .venv/bin/loaf setup tests.")
     python = Path(sys.executable)
-    environment = trusted_system_test_environment(project) if system else Path(sys.prefix)
+    if system:
+        environment = trusted_system_test_environment(project)
+    elif standalone:
+        environment = data_path(project, Path("dist/tests")) / "packages"
+    else:
+        environment = Path(sys.prefix)
     if system:
         if environment.exists() and not (environment / "pyvenv.cfg").is_file():
             raise SetupError(f"{environment} is not a local Python virtualenv.")
@@ -820,9 +860,15 @@ def install_test_packages(project: Path, *, system: bool = False) -> None:
                 check_python_step(run_python_step(command))
             publish_wheels(staging, wheels, TEST_WHEEL_RECORD, inputs)
     print("Install the test packages from the wheel cache…", file=sys.stderr, flush=True)
-    check_python_step(run_python_step([
-        *pip_command(python), "install", "--no-index", "--find-links", str(wheels), "--requirement", str(requirements),
-    ], env=local_pip_environment()))
+    install = [*pip_command(python), "install", "--no-index", "--find-links", str(wheels), "--requirement", str(requirements)]
+    if standalone:
+        # Replace the target so packages removed from the requirements do not linger.
+        shutil.rmtree(environment, ignore_errors=True)
+        environment.mkdir(parents=True, exist_ok=True)
+        install = [*install, "--target", str(environment)]
+    check_python_step(run_python_step(install, env=local_pip_environment()))
+    # CodeQL py/clear-text-logging-sensitive-data: environment is a directory
+    # path; the requirements and pip command carry no key material.
     print(f"Test packages ready in {environment}")
 
 

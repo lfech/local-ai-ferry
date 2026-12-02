@@ -73,9 +73,14 @@ class ConfigTests(StockDefaultsTestCase):
              str(defaults.terminal_server_apt_keep_default_sources).lower()),
             (assets.DATA_DIR / "compose.yml", r"LOAF_TERMINAL_COMMAND_WAIT_SECONDS:-([^}]+)\}",
              str(defaults.terminal_server_command_wait_seconds)),
+            (assets.DATA_DIR / "compose.yml", r"LOAF_WEB_SEARCH_BASE_IMAGE:-([^}]+)\}", defaults.web_search_image),
+            (assets.DATA_DIR / "compose.yml", r"LOAF_WEB_SEARCH_LANGUAGE:-([^}]+)\}", defaults.web_search_language),
+            (assets.DATA_DIR / "compose.yml", r"LOAF_WEB_SEARCH_RESULT_COUNT:-([^}]+)\}",
+             str(defaults.web_search_result_count)),
             (docker / "ollama/Dockerfile", r"ARG OLLAMA_IMAGE=(\S+)", defaults.ollama_image),
             (docker / "open-webui/Dockerfile", r"ARG OPEN_WEBUI_IMAGE=(\S+)", defaults.webui_image),
             (docker / "terminal-server/Dockerfile", r"ARG OPEN_TERMINAL_IMAGE=(\S+)", defaults.terminal_server_image),
+            (docker / "searxng/Dockerfile", r"ARG SEARXNG_IMAGE=(\S+)", defaults.web_search_image),
         ):
             with self.subTest(path=path.name, pattern=pattern):
                 self.assertEqual(re.findall(pattern, path.read_text(encoding="utf-8")), [expected])
@@ -121,6 +126,27 @@ class ConfigTests(StockDefaultsTestCase):
             source.write("[images]\nterminal_server_image=upstream:current\n")
         settings = config.load(defaults, self.config_dir)
         self.assertEqual(settings.compose_variables()["LOAF_TERMINAL_BASE_IMAGE"], "upstream:current")
+
+    def test_web_search_settings_and_environment(self):
+        self.path.write_text("[web_search]\nenabled = true\nimage = searxng/searxng:test\n"
+                             "language = en-US\nresult_count = 8\n")
+        settings = config.load(self.config_dir)
+        self.assertTrue(settings.web_search_enabled)
+        variables = settings.compose_variables()
+        self.assertEqual(variables["LOAF_WEB_SEARCH_ENABLE"], "true")
+        self.assertEqual(variables["LOAF_WEB_SEARCH_BASE_IMAGE"], "searxng/searxng:test")
+        self.assertEqual(variables["LOAF_WEB_SEARCH_LANGUAGE"], "en-US")
+        self.assertEqual(variables["LOAF_WEB_SEARCH_RESULT_COUNT"], "8")
+
+    def test_web_search_settings_are_validated(self):
+        for source, message in (
+            ("[web_search]\nlanguage = has space\n", "language"),
+            ("[web_search]\nresult_count = 0\n", "positive integer"),
+            ("[web_search]\nresult_count = 21\n", "1 to 20"),
+        ):
+            with self.subTest(ini=source), self.assertRaisesRegex(config.ConfigError, message):
+                self.path.write_text(source)
+                config.load(self.config_dir)
 
     def test_retired_terminal_settings_are_rejected(self):
         for source, message in (

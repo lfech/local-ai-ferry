@@ -426,6 +426,9 @@ and `-a` or `--attach`.
 - `--no-mcpo` leaves out the MCPO image and the `mcpo` type. Restore
   disables the service in restored settings and removes its managed
   connections from restored WebUI data. [MCPO transfer](mcpo.md#transfer-the-tools)
+- `--no-web-search` leaves out the `loaf/searxng` image. Restoring such a
+  backup disables web search in the restored settings.
+  [Web search](web-search.md#transfer)
 - `--export`, `--no-export` enable or disable refreshing the selected
   Modelfiles from the cached models before saving `models`. The default comes
   from `[transfer] export_models`.

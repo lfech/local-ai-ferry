@@ -7,6 +7,109 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-02 02:07:51 +0100 — Verify parser hardening and warning annotations
+
+- Scope: the 11 Code Scanning alerts in `findings.json` and the manual review.
+- Hardened and checked: `setup.apt_source_hosts` parses APT `.list` and
+  deb822 `.sources` URI hosts; `readiness.probe_address` maps wildcard binds to
+  loopback; `archive_installers` warns on a stale test-wheel cache; the
+  standalone test target is cleared before installing.
+- Added tests for the APT host parser, the wildcard probe mapping, and target
+  cleanup. The readiness test still asserts a direct `127.0.0.1` bind, which
+  the loopback change does not affect.
+- Annotated the remaining sites: test-only secret fixtures, diagnostic logging
+  without key material, and the intentional plaintext backup of internal WebUI
+  and terminal data.
+- Outcome: the Docker-free baseline passed 412 checks with 54 skips; all six
+  documentation checks passed. The author dismisses the alerts with the
+  recorded reasons.
+- Not run: a fresh CodeQL scan after the changes.
+
+## 2026-12-02 01:53:55 +0100 — Verify restore destinations for all three deployment types
+
+- Scope: a live check that one backup restores settings and cached installers
+  into the destination each installation type expects.
+- Built a real backup from this checkout with `config` and `installers`, then
+  restored it into three fresh targets with
+  `python-package/tests/restore_destinations_check.py`:
+  - source checkout: settings to `<project>/config`, wheels and
+    `tests/requirements.txt` to `<project>/data/install-cache`;
+  - standalone: settings to `<project>/config`, installers to
+    `<project>/dist/install-cache`;
+  - system/Debian: settings to the system config directory, installers to
+    `<data>/dist/install-cache`.
+- In each target the restored test requirements resolved offline with
+  `pip install --dry-run --no-index --find-links <restored wheels>`, and the
+  wheel record and pinned wheels were present.
+- Outcome: all three destination checks passed. This confirms the archive
+  carries and places the test dependencies correctly per installation type.
+- Not run: Docker-backed types (images, models, webui, terminal, mcpo) and the
+  system group ownership of restored files, which need Docker and a
+  root-owned group; those remain covered by the opt-in Docker suites and the
+  existing transfer tests.
+
+## 2026-12-02 01:42:43 +0100 — Verify test dependencies travel to offline restores
+
+- Scope: ToDo item 1, whether `aiohttp`, `httpx`, `open_terminal`, `yarl` and
+  their requirements reach an offline restore in every packaging channel.
+- Checked a real `loaf backup installers` archive: the nested `installers.tar`
+  carries `aiohttp-3.11.16`, `httpx-0.28.1`, `open_terminal-0.17.20`,
+  `yarl-1.19.0`, the remaining transitive wheels and
+  `.loaf-test-wheel-cache.json`. Restore staging kept 61 wheels and the record,
+  and `pip install --dry-run --no-index --find-links <restored cache>
+  --requirement tests/requirements.txt` resolved offline with exit 0.
+- The checkout and non-checkout cache layouts are covered by
+  `test_installers_type_carries_the_test_wheel_cache`; the archive now also
+  carries `install-cache/tests/requirements.txt` for offline setup.
+- Standalone reuse-pip check: the extracted `python-build-standalone` runtime
+  (`/tmp` copy of the cached 3.13.18 runtime) installed `aiohttp 3.11.16`,
+  `httpx 0.28.1`, `yarl 1.19.0` and `open_terminal 0.17.20` from the wheel
+  cache with `--no-index --target` and imported all four. The runtime ships
+  pip, so no ensurepip restoration is needed.
+- Audit fixes made in the same tree: SearXNG stays running when only the other
+  serving profile is stopped, `--attach` follows its logs, the shared stop
+  decision includes web search, a `websearch.image_name` helper replaces list
+  ordering, and `python3-venv` is now a Debian dependency.
+- Outcome: the Docker-free baseline passed 410 checks with 54 skips; all six
+  documentation checks passed.
+- Not run: a build of the final standalone executable and a Debian virtualenv
+  creation on a fresh offline host. The reuse-pip path was verified with the
+  same runtime and wheel cache directly.
+
+## 2026-12-01 22:04:21 +0100 — Verify the SearXNG web search backend
+
+- Scope: the uncommitted web search implementation and the independent audit
+  of it.
+- Checked the Open WebUI v0.13.4 source for the `searxng` engine and the
+  stored keys `web.search.enable`, `web.search.engine`,
+  `web.search.searxng_query_url`, `web.search.searxng_language` and
+  `web.search.result_count`. The startup sync now rewrites them, so a change
+  to `[web_search]` reaches an existing database.
+- Audit findings resolved: the pinned image was corrected to the existing
+  multi-arch tag `searxng/searxng:2026.12.1-6438ff578` (verified with
+  `docker manifest inspect`); `settings.yml` was added to the wheel package
+  data; the internal control network expectation was updated and a SearXNG
+  Compose contract test added; the image's anonymous settings and cache
+  volumes are replaced by a read-only bind and a tmpfs; `--no-web-search` is
+  in the backup help; the third-party notice and commercial audit mention
+  SearXNG.
+- Outcome: the Docker-free baseline passed 406 checks with 69 skips; all six
+  documentation checks passed; the opt-in `test_docker.ComposeContractTests`
+  passed 15 checks with `RUN_DOCKER_TESTS=1`.
+- Live check: `python-package/tests/web_search_live.py` built `loaf/searxng`
+  from the pinned base, started it with the Compose settings bind and tmpfs
+  cache, got `/healthz` 200 and a `/search?format=json&q=wikipedia` response
+  with 25 results.
+- End-to-end check: `python-package/tests/web_search_e2e.py` started the
+  packaged Compose `open-webui` and `searxng` services without Ollama, signed
+  up the first WebUI admin, and called Open WebUI's authenticated
+  `/api/v1/retrieval/process/web/search` endpoint. It returned 5 results
+  through SearXNG. Containers, volumes and test images were removed.
+- Not run: a model-driven `web_search` tool call in a chat stays out of scope;
+  this checked the retrieval endpoint that the tool uses. The author-owned
+  architecture and testing specifications were not changed; their service,
+  network and image lists still need the author's update.
+
 ## 2026-12-01 21:09:08 +0100 — Verify the Kilo test alignment and the default terminal machine
 
 - Scope: the uncommitted Kilo integration test alignment and the new Open WebUI

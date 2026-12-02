@@ -3,6 +3,60 @@
 `loaf test --badges` writes dated suite reports here. The
 [verification record](verification.md) describes verification scope and findings.
 
+## 2026-12-02 02:17:13 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 412 cases and 54 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 342/342 |
+| Open Terminal | 15/15 |
+
+## 2026-12-02 02:08:08 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 412 cases and 54 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 342/342 |
+| Open Terminal | 15/15 |
+
+## 2026-12-02 01:52:04 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 410 cases and 54 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 340/340 |
+| Open Terminal | 15/15 |
+
+## 2026-12-02 01:43:01 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 409 cases and 54 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 339/339 |
+| Open Terminal | 15/15 |
+
+## 2026-12-01 22:04:34 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 406 cases and 69 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 337/337 |
+
 ## 2026-12-01 21:09:26 +0100 — Test badge run
 
 `loaf test --badges` passed on Linux with Python 3.13.5.

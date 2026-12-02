@@ -131,6 +131,8 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             key = Path(folder) / "terminal-server.key"
             self.assertEqual(module.environment({"PATH": "/bin"}, key), {"PATH": "/bin"})
             secret = 'k"\\' + "x" * 30
+            # CodeQL py/clear-text-storage-sensitive-data: a throwaway fixture key
+            # for this temp directory, not a real credential.
             key.write_bytes(secret.encode() + b"\r\n")
             environment = module.environment({"PATH": "/bin"}, key)
             connection, = json.loads(environment["TERMINAL_SERVER_CONNECTIONS"])
@@ -278,6 +280,8 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             project = Path(folder)
             source = project / "mirror.list"
             secret = "audit-private-mirror-marker"
+            # CodeQL py/clear-text-storage-sensitive-data: a marker in a temporary
+            # APT source fixture, used to prove it stays out of verbose output.
             source.write_text(f"deb https://user:{secret}@mirror.invalid/debian trixie main\n")
             settings = config.Settings(terminal_server_enabled=True, terminal_server_apt_source_file=source)
             compose = cli.Compose(project, settings=settings, build_apt_sources=True, verbose=True)
@@ -1328,6 +1332,8 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
             project = Path(folder)
             secret = secrets.token_hex(32).encode() + b"\n"
             key = project / "source.key"
+            # CodeQL py/clear-text-storage-sensitive-data: a generated fixture key
+            # inside a temporary test project.
             key.write_bytes(secret)
             archive = project / "backup" / "fixture.tar.gz"
             transfer.create_labeled_volume(project, users, transfer.terminal_volume_labels(namespace), "local", {})
@@ -1489,6 +1495,8 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
                     "docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", container,
                 ])))
 
+            # CodeQL py/clear-text-storage-sensitive-data: this is the Compose
+            # fixture for the test run, not secret material.
             path.write_text(json.dumps(fixture), encoding="utf-8")
             try:
                 webui_container = start()
@@ -1507,6 +1515,8 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
                 # Exercise a palette change without replacing the saved chat's workspace.
                 palette = "reduced" if profile == "offline" else "standard"
                 services["terminal-server"]["environment"]["LOAF_TERMINAL_TOOL_PALETTE"] = palette
+                # CodeQL py/clear-text-storage-sensitive-data: refreshed Compose
+                # fixture only, not secret material.
                 path.write_text(json.dumps(fixture), encoding="utf-8")
                 self.assertEqual(webui_networks(start()), {control})
                 check("reopen", retained, palette)

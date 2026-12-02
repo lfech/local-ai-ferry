@@ -45,6 +45,7 @@ loaf = [
     "data/docker/*/Dockerfile",
     "data/docker/*/.dockerignore",
     "data/docker/*/*.sh",
+    "data/docker/*/*.yml",
     "data/docker/terminal-server/*.py",
     "data/docker/open-webui/*.py",
     "data/docker/mcpo/*.py",

@@ -1,0 +1,79 @@
+# Web search for Open WebUI
+
+Open WebUI's web search is optional and needs a search backend. loaf can run a
+small, keyless **SearXNG** service and make it the backend for every model, so
+web search works with the `open-webui:main-slim` image that no longer ships its
+own DuckDuckGo search.
+
+[Open WebUI models](open-webui.md) · [Configuration](configuration.md) ·
+[Backup and transfer](transfer.md) · [Troubleshooting](troubleshooting.md)
+
+## Enable and serve
+
+SearXNG is off by default because it sends queries to third-party search
+engines and needs outbound access. Enable it in `config/config.ini`:
+
+```ini
+[web_search]
+enabled = true
+```
+
+Then build the local image while connected and start a serving profile:
+
+```bash
+loaf build
+loaf run offline
+```
+
+`loaf build` and `loaf upgrade` build `loaf/searxng` from the pinned base image
+in `[web_search] image`. SearXNG gets its own `web-search` Compose profile. loaf
+starts it before Open WebUI while a serving profile starts and keeps it running
+across profile switches, like the terminal server.
+
+Open WebUI reaches SearXNG at `http://searxng:8080/search` over the internal
+`search-control` network; SearXNG uses the `web` bridge for outbound access to
+the engines it queries. The service is never published on a host port.
+
+## Model capability
+
+While web search is enabled, loaf's WebUI startup sync sets the **Web Search**
+capability for every model in Open WebUI's global model defaults. A model's own
+capability setting still wins, so a model can keep web search off.
+
+The startup sync also writes the engine settings into the WebUI environment, so
+changing `[web_search]` takes effect on the next `loaf run` or `loaf restart`.
+
+## Settings
+
+These `[web_search]` settings are part of the configuration reference.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `enabled` | `false` | Run SearXNG and enable Open WebUI web search for all models. |
+| `include_in_backup` | `true` | Include the `loaf/searxng` image in archives that hold images. |
+| `image` | `searxng/searxng:2026.12.1-6438ff578` | Base image that the local `loaf/searxng` image builds from. |
+| `language` | `all` | SearXNG language parameter, passed to Open WebUI as `SEARXNG_LANGUAGE`. |
+| `result_count` | `5` | Web search results per query, from 1 to 20. |
+
+The service's JSON output and limiter are fixed in the image's `settings.yml`.
+It inherits the upstream SearXNG defaults for the engines.
+
+## Transfer
+
+The SearXNG image belongs to the `images` archive type. When web search is
+enabled, backup saves the matching local `loaf/searxng` image; `--no-web-search`
+leaves it out and restore disables web search in the restored settings. The
+service keeps no durable state: its settings file is mounted read-only and its
+cache is a temporary filesystem, so it creates no named or anonymous volume.
+
+[Archive types](transfer.md#select-archive-types) ·
+[Backup options](cli-help.md#backup)
+
+## Offline and safety
+
+SearXNG itself must reach the search engines, so web search works only where
+the host has outbound access. Keep `enabled = false` on an air-gapped host.
+Queries and the client's address leave the host for the engines SearXNG uses.
+
+The limiter is off and the service is internal-only: it is reachable only from
+Open WebUI over `search-control` and has no published port and no accounts.

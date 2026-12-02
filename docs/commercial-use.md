@@ -53,6 +53,9 @@ exception covers personal, non-commercial use on one's own behalf.
 - [ ] Record the actual WebUI image, Ollama image, model files, and optional
   extensions in the deployment. Check their licenses and applicable vendor
   agreements, including GPU drivers, CUDA, and any hosted services you enable.
+- [ ] The optional SearXNG web search image is AGPL-3.0-or-later. Keep its
+  license notice and meet the source-offer duties where you redistribute the
+  image or a modified version. [Web search](web-search.md)
 - [ ] Keep Open WebUI branding visible or document the applicable exception
   or written permission for the intended changes.
 - [ ] For a deployment using Tether, have the customer confirm its production

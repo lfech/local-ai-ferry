@@ -7,6 +7,57 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-02 02:17 CET — Warn that a backup must be handled securely
+
+`loaf backup` now prints a short reminder after the file hashes and before the
+next-step suggestions: the backup folder contains credentials and WebUI data,
+so access must be restricted and transfers must use an encrypted channel. The
+transfer guide repeats the reminder.
+
+## 2026-12-02 02:07 CET — Harden parsers and annotate static-analysis warnings
+
+Reviewed the 11 Code Scanning alerts in `findings.json` and added a rationale
+comment at every affected code site. The APT source filter now parses URI hosts
+instead of matching a substring, readiness probes wildcard binds on loopback,
+backup warns when the test-wheel cache is stale for `tests/requirements.txt`,
+and the standalone test target is cleared before installing. Test-only secret
+writes are annotated as fixtures. Author decisions are recorded in the
+resolutions list. [Warnings](../issues/issues.md) ·
+[Resolutions](../issues/resolutions.md)
+
+## 2026-12-02 01:42 CET — Verify test dependencies in backups and fix shared web search stops
+
+Backups already carry the cached test wheels and `.loaf-test-wheel-cache.json`
+through the `installers` type, because `loaf setup tests` writes them into the
+same wheel cache. A regression test now checks the archive and restore staging
+for both the checkout (`data/install-cache`) and the standalone or system
+(`dist/install-cache`) layouts, including the pinned requirements file. The
+audit fixes also keep SearXNG running when only the other serving profile
+stops, follow its logs with `--attach`, include it in the shared stop decision,
+add a `websearch.image_name` helper, and add `python3-venv` to the Debian
+dependencies so the offline test virtualenv can be created.
+
+The standalone runtime already ships pip but not ensurepip. `loaf setup tests`
+now installs the pinned wheels offline with that pip into a private
+`dist/tests/packages` target, and the test runner adds it to its import path.
+This adds only the 329-byte requirements file to the runtime payload instead
+of restoring ensurepip (about 1.9 MB compressed).
+[ToDo item](../specification/todo.md)
+
+## 2026-12-01 22:04 CET — Implement the optional SearXNG web search backend
+
+The `[web_search]` settings add a keyless SearXNG service in the `web-search`
+Compose profile. loaf builds `loaf/searxng` from a pinned dated upstream tag.
+The service joins the internal `search-control` network and the `web` egress
+bridge, binds its settings read-only and keeps a tmpfs cache, so it creates no
+persistent volume. WebUI receives the `searxng` engine settings and the startup
+sync keeps Open WebUI's stored web search rows and the global web search
+capability in step with `enabled`. Disabling web search is the air-gapped mode.
+Backup includes the image with the `images` type; `--no-web-search` leaves it
+out and restore disables web search. The proposal's network-choice question is
+settled on the fixed `web` bridge. [Web search](../web-search.md) ·
+[Proposal](../proposals/web-search-engine.md)
+
 ## 2026-12-01 21:32 CET — Propose a keyless web search engine for Open WebUI
 
 The web search proposal recommends a pinned SearXNG service, the only mature

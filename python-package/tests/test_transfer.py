@@ -586,6 +586,49 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(settings.namespace_name, "v2")
         self.assertEqual((recovered / "config.ini").read_text(encoding="utf-8"), "[launcher]\n# Name\nnamespace = v2\n")
 
+    def test_web_search_image_is_optional_and_restore_disables_it(self):
+        self.assertIn(f"{transfer.websearch.IMAGE}:latest",
+                      transfer.image_names("loaf", include_web_search=True))
+        with TemporaryDirectory() as folder:
+            recovered = Path(folder)
+            (recovered / "config.ini").write_text("[web_search]\nenabled = true\n", encoding="utf-8")
+            settings = transfer.stage_configuration(recovered, (), self.destination / "config", "loaf",
+                                                    disable_web_search=True)
+            self.assertFalse(settings.web_search_enabled)
+            self.assertIn("enabled = false", (recovered / "config.ini").read_text(encoding="utf-8"))
+
+    def test_installers_type_carries_the_test_wheel_cache(self):
+        names = ("aiohttp-3.11.16-py3-none-any.whl", "httpx-0.28.1-py3-none-any.whl",
+                 "open_terminal-0.17.20-py3-none-any.whl")
+        # A checkout keeps generated data under data/, a standalone or system deployment under dist/.
+        for checkout, cache in ((True, "data/install-cache"), (False, "dist/install-cache")):
+            with self.subTest(checkout=checkout), TemporaryDirectory() as folder:
+                project = Path(folder)
+                if checkout:
+                    (project / "python-package").mkdir()
+                    (project / "python-package/pyproject.toml").write_text("")
+                requirements = project / "python-package/tests/requirements.txt"
+                requirements.parent.mkdir(parents=True, exist_ok=True)
+                requirements.write_text("aiohttp==3.11.16\nhttpx==0.28.1\nopen-terminal==0.17.20\n", encoding="utf-8")
+                wheels = project / cache / "wheels"
+                wheels.mkdir(parents=True)
+                for name in (*names, ".loaf-test-wheel-cache.json"):
+                    (wheels / name).write_bytes(b"cached")
+                archive = project / "installers.tar"
+                with patch("loaf.transfer.toolkit_files", return_value=[]):
+                    transfer.archive_installers(project, archive, exclude_file=None, prepare_wheels=False)
+                with tarfile.open(archive) as saved:
+                    members = set(saved.getnames())
+                for name in names:
+                    self.assertIn(f"install-cache/wheels/{name}", members)
+                self.assertIn("install-cache/wheels/.loaf-test-wheel-cache.json", members)
+                self.assertIn("install-cache/tests/requirements.txt", members)
+                staged = project / "staged"
+                transfer.stage_files(archive, staged, "install-cache")
+                for name in names:
+                    self.assertTrue((staged / "install-cache/wheels" / name).is_file())
+                self.assertTrue((staged / "install-cache/tests/requirements.txt").is_file())
+
     def test_dry_runs_report_the_errors_of_a_real_run(self):
         self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
         self.assertEqual(self.invoke("restore", "terminal", "--dry-run", "--archive", str(self.bundle), custom=False,
@@ -689,10 +732,14 @@ class TransferTests(StockDefaultsTestCase):
 
     def test_backup_names_the_command_that_resumes_serving(self):
         self.assertEqual(self.invoke("backup", "config", "webui"), 0, self.progress.getvalue())
-        self.assertIn("\nResume serving\n  The backup stopped the deployment's services.\n", self.output.getvalue())
-        self.assertTrue(self.output.getvalue().rstrip().endswith(" offline"))
+        output = self.output.getvalue()
+        self.assertIn("\nResume serving\n  The backup stopped the deployment's services.\n", output)
+        self.assertIn("Handle the backup folder securely", output)
+        self.assertLess(output.index("Handle the backup folder securely"), output.index("Resume serving"))
+        self.assertTrue(output.rstrip().endswith(" offline"))
         self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
         self.assertNotIn("Resume serving", self.output.getvalue())
+        self.assertIn("Handle the backup folder securely", self.output.getvalue())
 
     def test_installers_carry_the_cached_python_runtime(self):
         runtime = setup.data_path(self.project, setup.PYTHON_RUNTIME_DIR) / "cpython-runtime.tar.gz"

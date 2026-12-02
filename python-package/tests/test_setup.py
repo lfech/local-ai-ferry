@@ -273,6 +273,49 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertFalse(setup.wheels_are_current(wheels, {}, setup.WHEEL_CACHE_RECORD))
             self.assertFalse([path for path in wheels.iterdir() if path.name.startswith(".loaf-wheels-")])
 
+    def test_apt_source_hosts_parses_list_and_deb822_sources(self):
+        self.assertEqual(
+            setup.apt_source_hosts(
+                "deb [arch=amd64] https://download.docker.com/linux/debian trixie stable\n"
+                "deb https://user:pass@mirror.invalid/debian trixie main\n", ".list"),
+            {"download.docker.com", "mirror.invalid"})
+        self.assertEqual(
+            setup.apt_source_hosts(
+                "Types: deb\nURIs: https://download.docker.com/linux/debian https://cache.invalid/debian\n",
+                ".sources"),
+            {"download.docker.com", "cache.invalid"})
+        self.assertEqual(setup.apt_source_hosts("# deb https://download.docker.com/x\n", ".list"), set())
+
+    @unittest.skipIf(sys.version_info < (3, 11), "setup tests requires Python 3.11 or newer.")
+    def test_standalone_setup_tests_install_into_a_private_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            requirements = project / setup.TEST_REQUIREMENTS
+            requirements.parent.mkdir(parents=True)
+            requirements.write_text("aiohttp==1\n", encoding="utf-8")
+            target = setup.data_path(project, Path("dist/tests")) / "packages"
+            target.mkdir(parents=True)
+            (target / "stale-package.py").write_text("", encoding="utf-8")
+            calls = []
+
+            def pip(command, **kwargs):
+                calls.append(command)
+                return subprocess.CompletedProcess(command, 0, stdout="")
+
+            with (
+                patch.object(sys, "base_prefix", "/usr"), patch.object(sys, "prefix", "/usr"),
+                patch.object(setup.assets, "standalone_executable", return_value=Path("/opt/loaf")),
+                patch.object(setup, "wheels_are_current", return_value=True),
+                patch.object(setup.subprocess, "run", side_effect=pip),
+                redirect_stdout(StringIO()), redirect_stderr(StringIO()),
+            ):
+                setup.install_test_packages(project)
+            install = next(command for command in calls if "install" in command)
+            self.assertEqual(install[install.index("--target") + 1], str(target))
+            self.assertIn("--no-index", install)
+            self.assertTrue(target.is_dir())
+            self.assertFalse((target / "stale-package.py").exists())
+
     def test_test_requirements_pin_the_bundled_open_terminal_version(self):
         pins = dict(
             line.split("==") for line in (ROOT / setup.TEST_REQUIREMENTS).read_text(encoding="utf-8").splitlines()

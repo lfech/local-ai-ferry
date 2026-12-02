@@ -16,6 +16,14 @@ from tests import ROOT, StockDefaultsTestCase
 
 
 class ReadinessTests(StockDefaultsTestCase):
+    def test_wildcard_port_probes_use_loopback(self):
+        self.assertEqual(readiness.probe_address("0.0.0.0"), "127.0.0.1")
+        self.assertEqual(readiness.probe_address(""), "127.0.0.1")
+        self.assertEqual(readiness.probe_address("::"), "::1")
+        self.assertEqual(readiness.probe_address("::0"), "::1")
+        self.assertEqual(readiness.probe_address("127.0.0.1"), "127.0.0.1")
+        self.assertEqual(readiness.probe_address("192.0.2.5"), "192.0.2.5")
+
     def test_model_probe_follows_v2_manifest_links_to_existing_blobs(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

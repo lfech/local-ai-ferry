@@ -13,7 +13,7 @@ import shlex
 import unittest
 from unittest.mock import patch
 
-from loaf import cli, transfer
+from loaf import cli, config, transfer, websearch
 from tests import DATA, ROOT, StockDefaultsTestCase
 
 
@@ -861,13 +861,36 @@ class CliTests(StockDefaultsTestCase):
         # A transferred cache/config volume is sufficient to boot an offline host.
         with patch('loaf.cli.execute_plan') as mocked, redirect_stdout(io.StringIO()):
             self.assertEqual(self.invoke('run', 'offline', '--dry-run'), 0)
-        self.assertEqual(mocked.call_args.args[1], cli.plan('offline', terminal_server=False, mcpo_server=False))
+        self.assertEqual(mocked.call_args.args[1], cli.plan('offline', terminal_server=False, mcpo_server=False,
+                                                            web_search=False))
         # offline reads no model list, so it refuses the option instead of ignoring it.
         with patch('loaf.cli.execute_plan') as mocked, redirect_stderr(io.StringIO()) as errors, \
                 self.assertRaises(SystemExit):
             self.invoke('run', 'offline', '--models-file', 'not-present', '--dry-run')
         self.assertIn('--models-file is supported by download', errors.getvalue())
         mocked.assert_not_called()
+
+    def test_web_search_starts_with_serving_and_can_be_omitted(self):
+        enabled = cli.plan("offline", web_search=True)
+        self.assertTrue(any(websearch.PROFILE in step.profiles for step in enabled))
+        self.assertIn(websearch.SERVICE, [argument for step in enabled for argument in step.arguments])
+        disabled = cli.plan("offline", web_search=False)
+        started = [argument for step in disabled if "up" in step.arguments for argument in step.arguments]
+        self.assertNotIn(websearch.SERVICE, started)
+        settings = config.Settings(web_search_enabled=True)
+        self.assertEqual(cli.Compose(ROOT, settings=settings).variables()["LOAF_WEB_SEARCH_ENABLE"], "true")
+
+    def test_stop_keeps_shared_web_search_while_the_other_profile_serves(self):
+        def arguments(**options):
+            return [argument for step in cli.plan("stop", serving="offline", terminal_server=False, mcpo_server=False,
+                                                  web_search=True, **options) for argument in step.arguments]
+
+        self.assertNotIn(websearch.SERVICE, arguments(stop_terminal=False))
+        self.assertIn(websearch.SERVICE, arguments(stop_terminal=True))
+        # A disabled setting still stops a service that was started before.
+        self.assertIn(websearch.SERVICE, [
+            argument for step in cli.plan("stop", serving="offline", terminal_server=False, mcpo_server=False,
+                                          web_search=False) for argument in step.arguments])
 
     def test_stop_removes_containers_by_default_and_allows_keeping_them(self):
         for flags, removes in (([], True), (["--no-remove-containers"], False)):

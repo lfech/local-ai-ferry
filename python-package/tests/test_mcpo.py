@@ -264,6 +264,37 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 connections.environment({}, path)
                 self.assertNotIn("terminalId", metadata())
 
+    def test_webui_start_syncs_web_search_settings_and_capability(self):
+        connections = webui_connections_module()
+        enabled = {"ENABLE_WEB_SEARCH": "true", "SEARXNG_LANGUAGE": "en-US", "WEB_SEARCH_RESULT_COUNT": "7"}
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "webui.db"
+            started = connections.environment(enabled, path)
+            metadata = json.loads(started["DEFAULT_MODEL_METADATA"])
+            self.assertIs(metadata["capabilities"]["web_search"], True)
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE config (key TEXT PRIMARY KEY, value JSON)")
+                db.execute("CREATE TABLE model (id TEXT PRIMARY KEY, meta JSON)")
+                db.executemany("INSERT INTO config VALUES (?, ?)", (
+                    (connections.MODEL_DEFAULTS_KEY, json.dumps({"capabilities": {"web_search": False}})),
+                    ("web.search.enable", "false"),
+                    ("web.search.searxng_language", json.dumps("all")),
+                    ("web.search.result_count", "3"),
+                ))
+                db.commit()
+                connections.environment(enabled, path)
+
+                def value(key):
+                    raw = db.execute("SELECT value FROM config WHERE key = ?", (key,)).fetchone()[0]
+                    return json.loads(raw) if isinstance(raw, (str, bytes, bytearray)) else raw
+
+                self.assertIs(value("web.search.enable"), True)
+                self.assertEqual(value("web.search.searxng_language"), "en-US")
+                self.assertEqual(value("web.search.result_count"), 7)
+                # Disabling web search updates the stored switch without dropping an existing capability.
+                connections.environment({}, path)
+                self.assertIs(value("web.search.enable"), False)
+
     def test_backup_type_is_opt_in_and_explicit_selection_is_supported(self):
         self.assertNotIn("mcpo", transfer.expand_types(["volumes"]))
         self.assertIn("mcpo", transfer.expand_types(["volumes"], mcpo_available=True))
@@ -332,7 +363,7 @@ class McpoWorkflowTests(unittest.TestCase):
             self.addCleanup(remove, "image", "rm", image, helper, backend, webui_image)
             self.addCleanup(remove, "volume", "rm", volume, webui_volume, f"{namespace}-ollama")
             self.addCleanup(remove, "network", "rm", *(f"{namespace}_{key}" for key in (
-                "mcpo-control", "inference", "web", "terminal-control",
+                "mcpo-control", "inference", "web", "terminal-control", "search-control",
             )))
             self.addCleanup(remove, "rm", "-f", f"{namespace}-mcpo-1", f"{namespace}-open-webui-1")
             compose_command(compose, cli.Step(("mcpo",), ("build", "mcpo")), timeout=240)

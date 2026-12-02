@@ -3,9 +3,9 @@ Version: @VERSION@
 Architecture: all
 Maintainer: @MAINTAINER@
 Installed-Size: @INSTALLED_SIZE@
-Depends: python3 (>= 3.10), docker-ce-cli | docker-cli | docker.io, docker-compose-plugin (>= 2.26.1) | docker-compose (>= 2.26.1), docker-buildx-plugin | docker-buildx, git, openssl
+Depends: python3 (>= 3.10), docker-ce-cli | docker-cli | docker.io, docker-compose-plugin (>= 2.26.1) | docker-compose (>= 2.26.1), docker-buildx-plugin | docker-buildx, git, openssl, python3-venv
 Recommends: docker-ce (>= 5:26) | docker.io (>= 26)
-Suggests: nvidia-container-toolkit, python3-venv
+Suggests: nvidia-container-toolkit
 Section: admin
 Priority: optional
 Homepage: @HOMEPAGE@

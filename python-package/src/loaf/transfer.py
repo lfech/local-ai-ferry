@@ -22,12 +22,12 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
 from typing import Callable, Iterable
 import zlib
 
-from . import assets, config, docs, locks, mcpo
+from . import assets, config, docs, locks, mcpo, websearch
 from .progress import Progress, TrackedStream
 from .selection import Selection
 from .setup import (
     INSTALL_CACHE, LEGACY_INSTALL_CACHE, PYTHON_PACKAGE_DIR, PYTHON_RUNTIME_DIR, PYTHON_WHEEL_DIR, RELEASE_DIR, SYSTEM_GROUP,
-    TEST_REPOSITORY_DIR, TEST_REPOSITORY_LIST, TEST_REPOSITORY_SOURCE, TEST_WHEEL_RECORD,
+    TEST_REPOSITORY_DIR, TEST_REPOSITORY_LIST, TEST_REPOSITORY_SOURCE, TEST_REQUIREMENTS, TEST_WHEEL_RECORD,
     TOOLKIT_DIR, TOOLKIT_PACKAGES, WHEEL_CACHE_RECORD, SetupError, data_path, docker_installer_files, file_digest,
     prepare_python_wheels, protect_terminal_key, toolkit_files,
 )
@@ -167,10 +167,12 @@ class TransferError(ValueError):
     """The project, archive or Docker volumes cannot be transferred."""
 
 
-def image_names(namespace: str, *, include_terminal: bool = False, include_mcpo: bool = False) -> tuple[str, ...]:
+def image_names(namespace: str, *, include_terminal: bool = False, include_mcpo: bool = False,
+                include_web_search: bool = False) -> tuple[str, ...]:
     tag = config.namespace_name(namespace) or "latest"
     return tuple(f"{image}:{tag}" for image in (
         *IMAGES, *((TERMINAL_IMAGE,) if include_terminal else ()), *((mcpo.IMAGE,) if include_mcpo else ()),
+        *((websearch.IMAGE,) if include_web_search else ()),
     ))
 
 
@@ -375,6 +377,10 @@ class Archive:
         return self.manifest.get("skip_mcpo") is True
 
     @property
+    def skip_web_search(self) -> bool:
+        return self.manifest.get("skip_web_search") is True
+
+    @property
     def items(self) -> dict[str, dict]:
         return {item["type"]: item for item in self.manifest["items"]}
 
@@ -429,6 +435,8 @@ def validate_manifest(data, minimum: int, name: str) -> dict:
         raise invalid("unexpected skip_terminal_server.")
     if data.get("skip_mcpo", True) is not True or ("skip_mcpo" in data and "mcpo" in kinds):
         raise invalid("unexpected skip_mcpo.")
+    if data.get("skip_web_search", True) is not True:
+        raise invalid("unexpected skip_web_search.")
     if "mcpo" in kinds and not {"mcpo.tar", MCPO_DEFINITION} <= paths:
         raise invalid("mcpo requires a volume and its definition.")
     # Backups since 0.5.0 record the launcher that the folder carries.
@@ -850,6 +858,24 @@ def archive_installers(project: Path, destination: Path, *, exclude_file: Path |
                for package in packages if package.resolve() != exclude_file]
     entries += [(path, (INSTALLER_ARCHIVE_ROOT / path.relative_to(cache)).as_posix())
                 for path in sorted(paths) if path.resolve() != exclude_file]
+    # Keep the pinned test requirements beside the wheels so an offline setup needs no checkout.
+    requirements = project / TEST_REQUIREMENTS
+    if not requirements.is_file():
+        requirements = assets.SYSTEM_TEST_SOURCE / TEST_REQUIREMENTS
+    if requirements.is_file():
+        # Warn when the wheel cache was built for another requirements file, so a
+        # backup never pairs new pins with old wheels without notice.
+        record = wheels / TEST_WHEEL_RECORD
+        if record.is_file() and not record.is_symlink():
+            try:
+                recorded = json.loads(record.read_text(encoding="utf-8")).get("inputs", {}).get("requirements")
+            except (OSError, ValueError):
+                recorded = None
+            if recorded is not None and recorded != file_digest(requirements):
+                print("Warning: the cached test wheels do not match tests/requirements.txt. "
+                      "Run loaf setup tests before backing up.", file=sys.stderr, flush=True)
+        entries.append((requirements.resolve(),
+                        (INSTALLER_ARCHIVE_ROOT / "tests/requirements.txt").as_posix()))
     write_tar(destination, "Archive installers.tar", entries)
 
 
@@ -949,7 +975,8 @@ def publish_project_files(files: list[tuple[Path, Path]], group: int | None = No
 
 def stage_configuration(recovered: Path, lower: tuple[Path, ...], destination: Path, namespace_name: str,
                         terminal_key: Path | None = None, *, disable_terminal: bool = False,
-                        restore_mcpo: bool = False, disable_mcpo: bool = False) -> config.Settings:
+                        restore_mcpo: bool = False, disable_mcpo: bool = False,
+                        disable_web_search: bool = False) -> config.Settings:
     """Load recovered settings over the lower configuration layers and keep the backup's namespace.
 
     Changes edit single lines, so comments stay. Renamed settings get their current names. A given terminal
@@ -979,6 +1006,8 @@ def stage_configuration(recovered: Path, lower: tuple[Path, ...], destination: P
         pinned.update({("mcpo", "enabled"): "true", ("mcpo", "config_file"): mcpo.DEFINITION})
     if disable_mcpo and settings.mcpo_enabled:
         pinned[("mcpo", "enabled")] = "false"
+    if disable_web_search and settings.web_search_enabled:
+        pinned[("web_search", "enabled")] = "false"
     return write(config.edit_text(current, pinned)) if pinned else settings
 
 
@@ -1292,9 +1321,11 @@ def saved_image_tags(source, label: str | None = None, *, image_ids: dict | None
     return platforms
 
 
-def check_image_tags(platforms: dict[str, set[str]], namespace: str, *, skip_mcpo: bool = False) -> dict[str, set[str]]:
+def check_image_tags(platforms: dict[str, set[str]], namespace: str, *, skip_mcpo: bool = False,
+                     skip_web_search: bool = False) -> dict[str, set[str]]:
     core = set(image_names(namespace))
-    allowed = set(image_names(namespace, include_terminal=True, include_mcpo=not skip_mcpo))
+    allowed = set(image_names(namespace, include_terminal=True, include_mcpo=not skip_mcpo,
+                            include_web_search=not skip_web_search))
     if not core <= platforms.keys() <= allowed:
         raise TransferError(
             f"Backup image tags {', '.join(sorted(platforms))} do not match namespace {namespace}. Select the "
@@ -1729,6 +1760,7 @@ def backup(
     terminal_key: Path | None = None,
     skip_terminal_server: bool = False,
     skip_mcpo: bool = False,
+    skip_web_search: bool = False,
     include_mcpo_image: bool = False,
     mcpo_definition: Path | None = None,
     mcpo_registry: str = config.NPM_REGISTRY,
@@ -1788,6 +1820,10 @@ def backup(
                 mcpo_image = mcpo.image_name(namespace)
                 if local_image(project, mcpo_image):
                     images += (mcpo_image,)
+            if not skip_web_search:
+                search_image = websearch.image_name(namespace)
+                if local_image(project, search_image):
+                    images += (search_image,)
             docker_archive(project, ["docker", "image", "save", *images], staging / "images.tar", "Save images.tar")
             add("images", "images.tar", images=list(images))
         if {"models", *SERVICE_TYPES} & set(types):
@@ -1805,6 +1841,10 @@ def backup(
             require_inactive_volume(project, webui)
             # A deployment that never started WebUI saves an empty volume.
             ensure_compose_volume(project, namespace, "open-webui")
+            # CodeQL py/clear-text-storage-sensitive-data: a backup intentionally
+            # carries WebUI data such as API keys and the terminal connection.
+            # The archive is published owner/group-readable and is documented as
+            # sensitive; encrypt it if it leaves a trusted host.
             docker_archive(project, volume_command(namespace=namespace, volumes={webui: "webui"}),
                            staging / "webui.tar", "Save webui.tar")
             add("webui", "webui.tar")
@@ -1817,6 +1857,9 @@ def backup(
                 docker_archive(project, volume_command(namespace=namespace, volumes={users: "users"}),
                                staging / TERMINAL_VOLUME, f"Save {TERMINAL_VOLUME}")
                 members.append(TERMINAL_VOLUME)
+            # CodeQL py/clear-text-storage-sensitive-data (disregarded): the
+            # terminal connection is internal and the key must survive a restore.
+            # The archive is owner/group-readable only.
             (staging / TERMINAL_KEY).write_bytes(key)
             add("terminal", *members, TERMINAL_KEY)
         if definition is not None:
@@ -1835,6 +1878,7 @@ def backup(
             "loaf": assets.release_version(), "deployment": namespace_name,
             **({"skip_terminal_server": True} if skip_terminal_server else {}),
             **({"skip_mcpo": True} if skip_mcpo else {}),
+            **({"skip_web_search": True} if skip_web_search else {}),
             **({"launcher": launcher} if launcher is not None else {}), "items": items,
         }
         # Publish only after all payloads are complete, preserving any old backup
@@ -1890,7 +1934,8 @@ def verify_backup(archive: Archive, namespace: str) -> None:
     print(report("Check backup archive", ("Archive", archive.path)), file=sys.stderr, flush=True)
     digest = sha256()
     checked = unpack(archive, None, set(), digest=digest)
-    platforms = check_image_tags(checked["images.tar"][0], namespace, skip_mcpo=archive.skip_mcpo) \
+    platforms = check_image_tags(checked["images.tar"][0], namespace, skip_mcpo=archive.skip_mcpo,
+                                   skip_web_search=archive.skip_web_search) \
         if "images.tar" in checked else {}
     check_mcpo_members(checked, namespace)
     manifest = archive.manifest
@@ -2011,7 +2056,8 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
 
         # The content checks also run before the first change. unpack checked each member.
         if "images" in requested:
-            check_image_tags(checked["images.tar"][0], namespace, skip_mcpo=archive.skip_mcpo)
+            check_image_tags(checked["images.tar"][0], namespace, skip_mcpo=archive.skip_mcpo,
+                             skip_web_search=archive.skip_web_search)
         mcpo_images = check_mcpo_members(checked, namespace)
         if restores_mcpo:
             restored_image = mcpo.image_name(namespace)
@@ -2053,7 +2099,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
             settings = restored_settings = stage_configuration(
                 files / "config", lower, config_dir, namespace_name, system_key,
                 disable_terminal=archive.skip_terminal_server, restore_mcpo=restores_mcpo,
-                disable_mcpo=archive.skip_mcpo)
+                disable_mcpo=archive.skip_mcpo, disable_web_search=archive.skip_web_search)
         if "installers" in requested:
             stage_files(staging / "installers.tar", files, INSTALLER_ARCHIVE_ROOT.as_posix())
         checkout_entries = checkout_targets(checkout_staging / "checkout", project) if "source" in requested else []

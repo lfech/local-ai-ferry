@@ -1,6 +1,7 @@
 # Proposal: a keyless web search engine for Open WebUI
 
-Status: proposal for the author's decision. Not implemented.
+Status: accepted and implemented on 2026-12-01. The service uses the `web`
+egress bridge; disabling it is the air-gap control.
 Date: 2026-12-01.
 ToDo: [core functionality item 1](../specification/todo.md).
 
@@ -51,7 +52,7 @@ Confirmed against the upstream source shipped with the pinned WebUI:
 
 A new optional Compose service `searxng`, profile `web-search`, image
 `loaf/searxng:<namespace>` built from a pinned `searxng/searxng:<dated-tag>`
-(for example `2026.12.1-6438ff563`). The image carries a baked `settings.yml`:
+(for example `2026.12.1-6438ff578`). The image carries a baked `settings.yml`:
 
 - `search.formats: [html, json]` so WebUI can use the JSON API.
 - `server.limiter: false`; the instance is internal and never bound to a host
@@ -84,7 +85,7 @@ New `[web_search]` section in the working and packaged `config.ini`:
 # Optional SearXNG backend for Open WebUI web search.
 enabled = false
 include_in_backup = true
-image = searxng/searxng:2026.12.1-6438ff563
+image = searxng/searxng:2026.12.1-6438ff578
 # Egress for the search engines: web, connected, or none.
 network = web
 language = all

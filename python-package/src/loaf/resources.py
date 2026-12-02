@@ -99,7 +99,7 @@ def containers(namespace: str) -> list[Resource]:
 
 
 def images(namespace: str) -> list[Resource]:
-    expected = transfer.image_names(namespace, include_terminal=True, include_mcpo=True)
+    expected = transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True)
     listed = {}
     for line in docker_output(["image", "ls", "--format", "{{json .}}"]).splitlines():
         record = json.loads(line)
@@ -171,7 +171,7 @@ def plan(namespace: str, kinds: Sequence[str]) -> list[str]:
         "volumes": "Remove the volumes " + ", ".join(
             [*transfer.volume_names(namespace), transfer.terminal_volume(namespace), f"{namespace}-mcpo"]),
         "images": "Remove the images " + ", ".join(
-            transfer.image_names(namespace, include_terminal=True, include_mcpo=True)),
+            transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True)),
     }
     check = [] if "containers" in kinds else [f"Require that deployment {namespace} has no containers"]
     return check + [steps[kind] for kind in REMOVAL_ORDER if kind in kinds]
