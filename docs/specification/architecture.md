@@ -44,7 +44,9 @@ The Python package ships the [deployment data](../../python-package/src/loaf/dat
 with one Compose file, the Ollama and Open WebUI build contexts, the optional
 terminal server context and the default configuration. Both Ollama images
 build from one context with a multi-stage Dockerfile for registry bases and
-the bundled CPU, CUDA 12 and CUDA 13 recipes. Each Dockerfile and default build secret
+the bundled CPU, CUDA 12, CUDA 13 and ROCm recipes. The ROCm recipe takes
+Ollama's separate ROCm build, whose upstream image BuildKit pulls only for
+that recipe. Each Dockerfile and default build secret
 stays inside its context, which Compose always allows Buildx to read.
 `loaf setup` runs selectable parts like the types of `loaf backup`; `all`,
 the default, holds every part that applies to the installation type: the
@@ -156,6 +158,23 @@ for Compose 2.30 and newer and a device reservation for 2.26.1 through 2.29.x.
 With `--cpu`, the launcher applies `compose.cpu.yml` to remove the GPU
 requests and hide GPU devices from Ollama. CPU serving uses the same image,
 volumes and startup wrapper.
+
+`[ollama] gpu_backend = rocm` selects AMD ROCm instead of CUDA (experimental,
+not yet tested on AMD hardware). It requires the `loaf-ollama-rocm` recipe; a
+bundled recipe of the other backend is a configuration error. The platform is
+detected from the kernel release, or set with `gpu_platform`. On native Debian
+the launcher adds `compose.rocm.yml`, which maps `/dev/kfd` and `/dev/dri`; in
+WSL2 it adds `compose.rocm-wsl.yml`, which maps `/dev/dxg` and binds WSL's
+DXCore and the ROCDXG library and device list from `rocdxg_dir` read-only
+without creating missing host paths. Both overlays reset the NVIDIA request
+like `compose.cpu.yml`, which takes their place with `--cpu`. Models, volumes
+and the network topology are the same for every backend; the destination of a
+backup resolves its own platform. Before a run or restart changes anything,
+the launcher checks that the mapped host files exist. After the start, it
+requires a ROCm device in Ollama's GPU discovery log and fails otherwise, so
+a GPU request never falls back to CPU unnoticed. Status runs the same
+discovery in a disposable, network-disabled probe container. Vulkan is not
+implemented.
 
 The startup wrapper waits for the local API, then recursively imports saved
 `.model` files from `/ollama/config`. With no exports, Ollama serves existing

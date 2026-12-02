@@ -9,7 +9,7 @@ import socket
 import subprocess
 from typing import TYPE_CHECKING
 
-from . import assets, config, mcpo, testdeps, transfer, websearch
+from . import acceleration, assets, config, mcpo, testdeps, transfer, websearch
 from .deployment import PROFILES, SERVING_OLLAMA, SERVING_WEBUI, TERMINAL_PROFILE, Step
 
 if TYPE_CHECKING:
@@ -66,6 +66,22 @@ def check_gpu(compose: Compose, image: str) -> str:
     if not any(line.startswith("GPU ") for line in devices.splitlines()):
         raise ValueError(unavailable)
     return devices
+
+
+def check_rocm(compose: Compose, image: str) -> str:
+    """Start Ollama in a network-disabled probe container with the ROCm devices and require a ROCm GPU."""
+    if missing := acceleration.missing_host_files(compose.settings):
+        raise ValueError(f"The host lacks {', '.join(map(str, missing))}.")
+    command = probe_container(
+        *acceleration.probe_options(compose.settings), "--tmpfs", "/tmp", "--tmpfs", "/root", "--tmpfs", "/ollama",
+        "--entrypoint", "sh", image, "-c", acceleration.DISCOVERY_SCRIPT)
+    result = subprocess.run(command, cwd=compose.project_dir, env=compose.environment(compose.variables()),
+                            capture_output=True, encoding="utf-8", errors="replace", timeout=90)
+    if result.returncode:
+        detail = result.stderr.strip().splitlines() or ["no output"]
+        raise ValueError(f"Docker could not start the probe: {detail[-1]}")
+    acceleration.require_rocm(result.stdout)
+    return "; ".join(acceleration.rocm_devices(result.stdout))
 
 
 def check_volume(compose: Compose, image: str, volume: str, *, models: bool) -> str:
@@ -214,7 +230,7 @@ def _docker_report(compose: Compose, report, cpu: bool):
     compose_release = report("Docker Compose", compose_version, status=None)
     if compose_release is not None:
         release, version = compose_release
-        if release < NATIVE_GPU_COMPOSE and not cpu:
+        if release < NATIVE_GPU_COMPOSE and not cpu and compose.settings.gpu_backend == "cuda":
             print_result("WARN", "Docker Compose", f"{version} — uses NVIDIA device reservations for GPU access")
         else:
             print_result("OK", "Docker Compose", version)
@@ -291,8 +307,13 @@ def _images_report(compose: Compose, report, cpu: bool, services: dict, optional
         else:
             print_result("OK", f"Local image {image} — optional", platform)
     if not cpu:
+        rocm = compose.settings.gpu_backend == "rocm"
         for image in sorted(backend_images & available):
-            report(f"NVIDIA GPU access for {image}", lambda: check_gpu(compose, image))
+            if rocm:
+                report(f"AMD ROCm GPU for {image} on {acceleration.platform(compose.settings)}",
+                       lambda: check_rocm(compose, image))
+            else:
+                report(f"NVIDIA GPU access for {image}", lambda: check_gpu(compose, image))
     return backend_images, available
 
 

@@ -68,7 +68,8 @@ enabled. The provisioner uses the Compose profile `terminal` and service
 
 ### Serve on CPU
 
-Both serving commands use NVIDIA GPU acceleration by default. Add `--cpu`
+Both serving commands use NVIDIA GPU acceleration by default, or
+[AMD ROCm](#serve-on-amd-gpus) when configured (⚠️ experimental, untested on AMD hardware). Add `--cpu`
 when preparing or testing the deployment on a machine without GPU access.
 
 ```bash
@@ -82,6 +83,57 @@ server. CPU inference uses system RAM and can take longer than GPU inference.
 `loaf restart` keeps serving on CPU without `--cpu`; `loaf run offline`
 without it returns to GPU inference. Run `loaf backup` as usual and start the
 destination with `loaf run offline` for NVIDIA inference.
+
+### Serve on AMD GPUs
+
+> ⚠️ **Experimental and not yet tested on AMD hardware.**\
+> AMD ROCm serving has been tested only with mocked devices and on CPU. GPU
+> discovery and inference on a real AMD GPU, natively or in WSL2, are still
+> unverified. Prepare an NVIDIA or CPU fallback before you rely on it.
+
+Loaf can serve on an AMD GPU with ROCm on native Debian and in Debian in
+WSL2. Select the backend and its bundled image recipe in `config.ini`, then
+build the images.
+
+```ini
+[images]
+ollama_image = loaf-ollama-rocm
+
+[ollama]
+gpu_backend = rocm
+```
+
+```bash
+loaf build
+loaf status
+loaf run offline
+```
+
+Loaf detects the platform from the kernel release; set
+`[ollama] gpu_platform = native` or `wsl2` to override it.
+
+| Platform | Host requirement | Devices and files passed to Ollama |
+| --- | --- | --- |
+| Native Debian | The kernel's `amdgpu` driver with a GPU that ROCm supports. Your login needs no extra groups; Ollama runs as root in its container. | `/dev/kfd`, `/dev/dri` |
+| WSL2 | An AMD Windows driver with WSL support and AMD's ROCDXG installation in the WSL distribution. Do not install a Linux AMD kernel driver in WSL. | `/dev/dxg`, WSL's `libdxcore.so`, `librocdxg.so` and `dids.conf` from `[ollama] rocdxg_dir`, default `/opt/rocm` |
+
+Before it changes anything, `loaf run` checks that these files exist. After
+the start, it reads Ollama's GPU discovery and fails when Ollama found no
+ROCm GPU, so a GPU request never ends up on the CPU unnoticed. `loaf status`
+runs the same discovery in a disposable, network-disabled probe container and
+names the GPU it found. `[ollama] rocr_visible_devices` selects GPUs by
+ROCm index or UUID; blank uses all of them. `--cpu` serves on CPU with the
+ROCm image too, and `loaf restart` keeps it there.
+
+The `loaf-ollama-rocm` recipe is Ollama's ROCm build on the Debian base of
+the other recipes, about 3 GB. Backups carry it like any other image, so the
+destination needs no download, but it needs the host requirement above.
+AMD's compatibility lists name supported GPUs and Ubuntu releases; a
+combination outside them may not work.
+
+[AMD GPU proposal](proposals/amd-gpu-support.md) ·
+[Ollama GPU support](https://docs.ollama.com/gpu) ·
+[ROCDXG](https://github.com/ROCm/librocdxg)
 
 ### Stop and inspect the deployment
 

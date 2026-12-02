@@ -7,6 +7,60 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-02 15:17:47 +0100 — Re-verify ROCm after the specification and warning updates; Docker cleanup
+
+- Fast suite: 430 tests, all passing, 56 opt-in skips. `test_acceleration` with `RUN_DOCKER_TESTS=1`: 9 pass,
+  1 skipped, because the recipe test needs the deleted upstream ROCm image (it passed at 15:09).
+  Documentation checks pass.
+- With the installed launcher on this WSL2 host, dry runs selected `compose.rocm-wsl.yml`, or
+  `compose.cpu.yml` with `--cpu`. A real `run offline` without ROCDXG was refused with the missing
+  `librocdxg.so` and `dids.conf`, and created no containers.
+- The CI failure from the GitHub Verify log is the test fixed at 15:09. `tests.test_debian` passed on
+  Debian 12 and 13 then; the code has not changed since.
+- Docker cleanup for the default deployment (`loaf`, CUDA 12 recipe):
+  - Removed the upstream images `ollama/ollama:0.40.18-rocm` and `ollama/ollama:0.40.18`,
+    `debian:12-slim` and `debian:13-slim`, all pulled during this session's builds and tests, plus the
+    superseded untagged Open WebUI image with its stopped `loaf-open-webui-online-1` container, and the
+    2.9 GB build cache. About 11.3 GB freed.
+  - Kept the six `loaf/*:latest` images, all four volumes with models, chats and terminal folders, the
+    project networks and the other stopped deployment containers.
+  - The next `loaf build` or `loaf upgrade` pulls the base images again, so build while connected.
+
+## 2026-12-02 15:09:00 +0100 — Verify ROCm serving without AMD hardware
+
+Scope: ToDo AMD item on the WSL2 Debian 13 host (Intel HD Graphics 630, `/dev/dxg` and DXCore present, no
+KFD, no ROCDXG, no AMD GPU). Development ran in a plain copy of the checkout with its own virtualenv; the
+verified files were then copied into the checkout. Live tests used the namespace `loaf-amdtest`, removed
+afterwards.
+
+- **Checkpoint A** (after iteration 6): the copy's fast suite passed, and dry runs selected
+  `compose.rocm-wsl.yml`, `compose.rocm.yml` or, with `--cpu`, `compose.cpu.yml`.
+- **Checkpoint B** (after iteration 9), live:
+  - Image: the `loaf-ollama-rocm` recipe built at 2.97 GB, against 3.3 GB upstream.
+  - `docker compose config` with each overlay: no NVIDIA reservation or `gpus`; AMD devices,
+    `OLLAMA_VULKAN=0` and, for WSL2, the three read-only binds.
+  - WSL2 without ROCDXG: `loaf status` reported FAIL naming `librocdxg.so` and `dids.conf`;
+    `loaf run offline` stopped with exit 1 before any Compose command.
+  - WSL2 with an empty fake ROCDXG: the container started with `/dev/dxg` and the three binds. Ollama's HIP
+    discovery crashed and Ollama reported `library=cpu`. `loaf run offline` then exited 1 with "discovered
+    no ROCm GPU (found cpu)" and the discovery lines; `loaf status` reported the same from its probe.
+  - Native platform without `/dev/kfd`: the run was refused before any change.
+  - `loaf run offline --cpu` with the ROCm image served; `Granite-4.0-H-350M` answered "OK" with
+    `ollama ps` showing `100% CPU`. `loaf restart` kept CPU serving.
+- **After the merge into the checkout:**
+  - Fast suite: 430 tests, all passing, 56 opt-in skips. It needed one `loaf setup wheels editable`,
+    because the installed package metadata held the old notices.
+  - `test_acceleration` with `RUN_DOCKER_TESTS=1`: 10 cases pass, including the recipe build, contents
+    and CPU-only discovery, and the overlay rendering.
+- **Opt-in Docker suite** (`RUN_DOCKER_TESTS=1`): 436 tests, 2 failures with one cause, which predates the
+  AMD work. `test_setup_writes_the_default_configuration_into_the_selected_directory` ran the real default
+  setup parts, and with them Docker and toolkit caching, because that test did not mock them. In the
+  network-less Debian package containers this failed. On the development host it had downloaded packages
+  into a temporary project unnoticed. The test now mocks the host parts. `tests.test_debian` then passed
+  (2 cases, Debian 12 and 13).
+- Not verified: discovery and GPU offload on AMD hardware, native or WSL2, and the opt-in GPU, CPU-model,
+  Open Terminal and MCPO suites.
+
 ## 2026-12-02 14:37:19 +0100 — Verify the Open WebUI settings sync on run and restart
 
 Scope: a separate namespace `loaf-synctest` on the development host (CPU

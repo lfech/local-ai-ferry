@@ -12,7 +12,7 @@ import time
 from typing import Sequence
 from urllib.parse import urlsplit
 
-from . import assets
+from . import acceleration, assets
 
 
 CONFIG_NAME = "config.ini"
@@ -56,6 +56,10 @@ class Settings:
     context_length: int = 16384
     startup_timeout: int = 60
     cuda_visible_devices: str = ""
+    gpu_backend: str = "cuda"
+    gpu_platform: str = "auto"
+    rocr_visible_devices: str = ""
+    rocdxg_dir: Path = Path("/opt/rocm")
     bind_address: str = "127.0.0.1"
     port: int = 3000
     auth: bool = True
@@ -128,6 +132,7 @@ class Settings:
             "LOAF_INI_WEBUI_IMAGE": self.webui_image,
             "LOAF_INI_CONTEXT_LENGTH": str(self.context_length),
             "LOAF_INI_STARTUP_TIMEOUT": str(self.startup_timeout),
+            "LOAF_ROCDXG_DIR": str(self.rocdxg_dir),
             "LOAF_WEBUI_BIND_ADDRESS": self.bind_address,
             "LOAF_WEBUI_PORT": str(self.port),
             "LOAF_WEBUI_AUTH": str(self.auth).lower(),
@@ -325,6 +330,24 @@ def terminal_webui_access_value(value: str) -> str:
     return value
 
 
+def gpu_backend_value(value: str) -> str:
+    if value not in ("cuda", "rocm"):
+        raise ValueError("expected cuda or rocm")
+    return value
+
+
+def gpu_platform_value(value: str) -> str:
+    if value not in ("auto", "native", "wsl2"):
+        raise ValueError("expected auto, native or wsl2")
+    return value
+
+
+def absolute_path_value(value: str) -> Path:
+    if not Path(value).is_absolute():
+        raise ValueError("expected an absolute path")
+    return Path(value)
+
+
 def mcpo_tools_value(value: str) -> str:
     if value not in ("all", "none"):
         raise ValueError("expected all or none")
@@ -391,7 +414,9 @@ SECTIONS = {
         "ollama_image": image_value, "webui_image": image_value, "terminal_server_image": image_value,
         "web_search_image": image_value,
     },
-    "ollama": {"context_length": positive_int, "startup_timeout": positive_int, "cuda_visible_devices": str},
+    "ollama": {"context_length": positive_int, "startup_timeout": positive_int, "cuda_visible_devices": str,
+               "gpu_backend": gpu_backend_value, "gpu_platform": gpu_platform_value, "rocr_visible_devices": str,
+               "rocdxg_dir": absolute_path_value},
     "webui": {
         "bind_address": address_value, "port": port_value, "auth": boolean_value,
         "api_keys_enable": boolean_value, "mcpo_tools": mcpo_tools_value,
@@ -506,7 +531,12 @@ def load(*directories: Path, system: bool = False) -> Settings:
         values.update(_read_values(directory / CONFIG_NAME))
     # system_config selects a layer and is not a deployment setting.
     values.pop("system_config", None)
-    return Settings(**values)
+    settings = Settings(**values)
+    try:
+        acceleration.check_image(settings.gpu_backend, settings.ollama_image)
+    except acceleration.AccelerationError as exc:
+        raise ConfigError(str(exc)) from exc
+    return settings
 
 
 def system_directory() -> Path | None:

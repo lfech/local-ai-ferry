@@ -560,6 +560,8 @@ class SetupTests(StockDefaultsTestCase):
             with (
                 patch.dict(os.environ, LOAF_SYSTEM_CONFIG_DIR=str(system)),
                 patch.object(setup, "bundled_release", return_value=project / "runtime"),
+                # The default parts would also cache Docker and toolkit packages on the test host.
+                host_actions(),
                 redirect_stdout(StringIO()) as log,
                 redirect_stderr(StringIO()),
             ):

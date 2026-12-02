@@ -7,6 +7,87 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-02 15:17 CET — Specify ROCm and mark it untested on AMD hardware
+
+- The author approved the specification change: [architecture](../specification/architecture.md) now
+  describes the ROCm recipe, the backend and platform selection, the two overlays, the host check and the
+  discovery check. It states that Vulkan is not implemented.
+- AMD serving carries a visible ⚠️ "experimental and not yet tested on AMD hardware" warning in the README,
+  [Serve on AMD GPUs](../launcher.md#serve-on-amd-gpus), the CLI and configuration references, and a
+  WARNING line in `config.ini`.
+- GitHub Verify (Python 3.13, Debian package job) failed in
+  `test_setup_writes_the_default_configuration_into_the_selected_directory`. The test ran the real default
+  `docker` part, which tried to install Docker from a just-cached APT index in the package container. The
+  fix, which mocks the host parts in that test, came with the ROCm work.
+
+## 2026-12-02 15:05 CET — Serve on AMD GPUs with ROCm, natively and in WSL2 (experimental)
+
+The [AMD GPU proposal](../proposals/amd-gpu-support.md#implementation-status) was implemented in a plain copy
+of the checkout and merged after verification. The user guide is
+[Serve on AMD GPUs](../launcher.md#serve-on-amd-gpus).
+
+**Development and test strategy.** The development host has an Intel HD Graphics 630 under WSL2: `/dev/dxg`
+and DXCore exist, but there is neither an AMD GPU, KFD nor ROCDXG. So the work was split into what can be
+proven here and what only hardware proves:
+
+- Real here: the upstream ROCm image and its layout, the recipe build, Compose rendering of the overlays,
+  device and library passthrough of `/dev/dxg` and DXCore, Ollama's discovery log format, CPU inference with
+  the ROCm image, and every failure path.
+- Faked: an empty `librocdxg.so` and `dids.conf` in a scratch `rocdxg_dir`, so that the WSL2 overlay
+  starts. HIP discovery then crashes inside Ollama and Ollama falls back to `library=cpu`, which is exactly
+  the silent fallback that loaf must refuse.
+- Mocked in unit tests: platform detection, missing device nodes, the ROCm `inference compute` log line
+  with illustrative GPU fields, and Docker.
+- Not provable here: discovery and offload on a real AMD GPU (proposal T04, T05, T09, T10).
+
+**Iterations.**
+
+1. Feasibility: pulled `ollama/ollama:0.40.18-rocm` (Ubuntu 24.04, 3.3 GB). Its ROCm 7.2 runtime is
+   self-contained in `/usr/lib/ollama/rocm_v7_2`, including libdrm, libnuma and libelf. Its `ollama`
+   binary differs from the CUDA image's binary. Ollama logs each device as `msg="inference compute" …
+   library=…`.
+2. Recipe `loaf-ollama-rocm`: the ROCm build on `debian:13-slim`, 2.97 GB.
+3. Settings: `[ollama] gpu_backend`, `gpu_platform`, `rocr_visible_devices`, `rocdxg_dir`. Loading
+   refuses a bundled recipe that does not match the backend.
+4. `acceleration.py`: platform detection from the kernel release, overlay selection and the host check.
+5. Overlays `compose.rocm.yml` and `compose.rocm-wsl.yml`. They reset the NVIDIA request like
+   `compose.cpu.yml`; WSL binds use `create_host_path: false`.
+6. CLI: Compose file selection for `run`, `restart` and `status`, `ROCR_VISIBLE_DEVICES` passed only when
+   set, a host check before any change, and after the start a check of Ollama's discovery that fails
+   without a ROCm GPU. Checkpoint A: the suite and the dry-run Compose files per platform.
+7. `loaf status` probe: Ollama's discovery in a read-only, network-disabled container with the same
+   devices and mounts.
+8. Live fake tests in the namespace `loaf-amdtest`. They found that the read-only probe needs a tmpfs
+   `/ollama`, and that the error buried the discovery lines in health-check logs, so the error now shows
+   only discovery lines without ANSI codes.
+9. CPU inference with the slim ROCm image (`Granite-4.0-H-350M` answered, `100% CPU`) and `restart`
+   keeping CPU. Checkpoint B.
+10. Docs, notices, packaging of the overlays and focused tests (`test_acceleration.py`, 10 cases, 2 of them
+    opt-in Docker), then merge into the checkout.
+
+**Size of the ROCm change (added non-blank, non-comment lines):** Python 176 (`acceleration.py` 99,
+`config.py` 27, `cli.py` 26, `readiness.py` 22, packaging 2), Compose and Dockerfile 71, tests 189, guides,
+notices and settings about 65.
+
+**Effort estimates.**
+
+- AMD ROCm: done here at about 250 lines of code, 190 lines of tests and 65 lines of documentation. To
+  complete the proposal:
+  - hardware qualification on one native and one WSL2 AMD system: days of testing, little code;
+  - the archive runtime manifest: about 60 lines;
+  - Radeon-only rocBLAS pruning: about 15 lines plus a build setting;
+  - bundling ROCDXG in a WSL image: about 40 lines, after AMD's packaging is checked.
+- Vulkan, on top of this work: about 200 lines in total.
+  - About 10 lines for a `loaf-ollama-vulkan` recipe: the CPU stage plus `/usr/lib/ollama/vulkan`, which
+    the standard Ollama image ships, and `libvulkan1` with Mesa's Vulkan drivers.
+  - About 20 lines for a `compose.vulkan.yml` overlay with `/dev/dri`, `OLLAMA_VULKAN=1` and
+    `GGML_VK_VISIBLE_DEVICES`.
+  - About 40 lines to generalize `acceleration.py` from ROCm to a backend table (library name, devices,
+    recipe) and about 10 lines of settings and status.
+  - About 60 lines of tests and 40 lines of documentation.
+  - Without the ROCm groundwork, Vulkan alone would be about 370 lines. Vulkan in WSL2 (Mesa `dzn` over
+    `/dev/dxg`) needs a separate feasibility test first.
+
 ## 2026-12-02 14:37 CET — Apply the loaf settings to Open WebUI on every run and restart
 
 Open WebUI seeds most settings from its environment only when they are

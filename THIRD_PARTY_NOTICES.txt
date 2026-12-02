@@ -42,7 +42,8 @@ exact texts have been reviewed. See docs/releases.md and docs/commercial-use.md.
   seats. The personal-use exception is non-commercial. Check for separate
   rights before redistributing the client.
   https://github.com/open-webui/tether/blob/main/LICENSE
-- Container images, host installers, NVIDIA drivers and CUDA components,
+- Container images, host installers, NVIDIA drivers and CUDA components, AMD
+  ROCm components,
   prepared MCP tools, model weights and optional integrations can carry
   additional terms. Review the exact artifacts and dependencies included in
   your deployment or backup. Preserve their applicable notices.
@@ -80,6 +81,11 @@ required notices and follow the applicable attribution and modification terms.
   https://github.com/searxng/searxng/blob/master/LICENSE
 - uv 0.13.10 — Apache-2.0 or MIT.
   https://github.com/astral-sh/uv#license
+- AMD ROCm runtime libraries in Ollama's ROCm build, copied by the
+  loaf-ollama-rocm recipe: HIP, rocBLAS, hipBLAS, hipBLASLt, rocSOLVER, ROCr
+  and Comgr under MIT, BSD or NCSA-style terms; the bundled libdrm under MIT,
+  and libnuma and libelf under the LGPL. Check the exact versions.
+  https://rocm.docs.amd.com/en/latest/about/license.html
 - NVIDIA Container Toolkit and libnvidia-container — Apache-2.0.
   https://github.com/NVIDIA/nvidia-container-toolkit/blob/main/LICENSE
   https://github.com/NVIDIA/libnvidia-container/blob/main/LICENSE

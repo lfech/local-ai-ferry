@@ -292,7 +292,10 @@ Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`,
 `--wait-timeout SECONDS`, and `-a` or `--attach`. The former commands
 `loaf offline` and `loaf online` point to this one.
 
-- `--cpu` selects CPU inference. The default uses NVIDIA GPU acceleration.
+- `--cpu` selects CPU inference. The default uses NVIDIA GPU acceleration, or
+  [AMD ROCm](launcher.md#serve-on-amd-gpus) with `[ollama] gpu_backend = rocm`
+  (⚠️ experimental, untested on AMD hardware).
+  ROCm serving fails when Ollama discovers no ROCm GPU.
 
 [Offline operation](configuration.md#networking-and-offline-operation) ·
 [CPU serving](launcher.md#serve-on-cpu)
@@ -339,7 +342,8 @@ directory, WebUI URL and settings files, with the project's `.env` when
 - Configuration: the launcher settings, the resolved Compose configuration,
   the optional terminal server, MCPO and web search states, and, with the
   terminal server enabled, its key and APT source settings.
-- Local images and NVIDIA GPU access from a disposable container. Optional
+- Local images and GPU access from a disposable container: NVIDIA, or Ollama's
+  ROCm GPU discovery with `gpu_backend = rocm`. Optional
   service images are listed even when their service is disabled, so a stale
   image is visible: a missing disabled image is `SKIP`, a built one is
   `OK … optional`.
@@ -352,7 +356,7 @@ directory, WebUI URL and settings files, with the project's `.env` when
 A failure gives a nonzero exit status. Uses `--config-dir PATH`,
 `--namespace NAME`, `--dry-run`, and `-a` or `--attach`.
 
-- `--cpu` checks CPU serving readiness and skips the NVIDIA probe.
+- `--cpu` checks CPU serving readiness and skips the GPU probe.
 
 ### stop
 

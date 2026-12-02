@@ -130,6 +130,7 @@ services:
       args: &ollama-build-args
         OLLAMA_IMAGE: ${OLLAMA_IMAGE:-${LOAF_INI_OLLAMA_IMAGE:-loaf-ollama-cuda13}}
         OLLAMA_SOURCE:
+        OLLAMA_ROCM_SOURCE:
     volumes:
       - ollama:/ollama
     # Has Internet access for manual `ollama pull` commands.

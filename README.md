@@ -13,7 +13,9 @@ Local AI Ferry prepares and runs local AI deployments and transfers them to
 offline or air-gapped machines (web-connected usage is also supported). 
 Its `loaf` CLI runs Ollama and Open WebUI with Docker Compose on Debian or
 Debian in WSL2. It uses NVIDIA acceleration by default and also supports CPU
-inference.
+inference and [AMD ROCm](docs/launcher.md#serve-on-amd-gpus).
+
+> ⚠️ **AMD ROCm serving is experimental and not yet tested on AMD hardware.**
 
 Prepare a deployment on a connected machine with the [Quick Setup](#quick-setup),
 then move it with `loaf backup` and restore the backup folder on the offline
@@ -199,7 +201,7 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [To-do](docs/specification/todo.md) | Features planned for the current development cycle |
 | [Web search proposal](docs/proposals/done/web-search-engine.md) | Implemented keyless SearXNG backend for Open WebUI |
 | [Agent settings proposal](docs/proposals/open-webui-agent-settings.md) | Proposed agent-capable Open WebUI defaults for local models |
-| [AMD GPU proposal](docs/proposals/amd-gpu-support.md) | Proposed ROCm and ROCDXG acceleration for native Debian and WSL2 |
+| [AMD GPU proposal](docs/proposals/amd-gpu-support.md) | ROCm and ROCDXG acceleration for native Debian and WSL2; implemented, ⚠️ untested on AMD hardware |
 
 ## Development disclosure
 

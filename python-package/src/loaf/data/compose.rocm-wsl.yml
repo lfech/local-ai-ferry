@@ -1,0 +1,45 @@
+# AMD ROCm in WSL2 through ROCDXG: the Windows AMD driver serves the GPU over /dev/dxg and DXCore.
+# loaf adds this file for [ollama] gpu_backend = rocm in WSL2. [ollama] rocdxg_dir is the WSL ROCm installation
+# that provides librocdxg and its device list. Missing files fail the start instead of becoming directories.
+x-rocm-environment: &rocm-environment
+  ROCR_VISIBLE_DEVICES:
+  OLLAMA_VULKAN: "0"
+  # ROCm releases before 7.13 detect DXG devices only on request.
+  HSA_ENABLE_DXG_DETECTION: "1"
+
+x-rocdxg-mounts: &rocdxg-mounts
+  - type: bind
+    source: /usr/lib/wsl/lib/libdxcore.so
+    target: /usr/lib/libdxcore.so
+    read_only: true
+    bind: {create_host_path: false}
+  - type: bind
+    source: ${LOAF_ROCDXG_DIR:-/opt/rocm}/lib/librocdxg.so
+    target: /usr/lib/librocdxg.so
+    read_only: true
+    bind: {create_host_path: false}
+  - type: bind
+    source: ${LOAF_ROCDXG_DIR:-/opt/rocm}/share/rocdxg/dids.conf
+    target: /usr/share/rocdxg/dids.conf
+    read_only: true
+    bind: {create_host_path: false}
+
+services:
+  ollama-offline:
+    gpus: !reset []
+    deploy:
+      resources:
+        reservations:
+          devices: !reset []
+    devices: [/dev/dxg]
+    volumes: *rocdxg-mounts
+    environment: *rocm-environment
+  ollama-connected:
+    gpus: !reset []
+    deploy:
+      resources:
+        reservations:
+          devices: !reset []
+    devices: [/dev/dxg]
+    volumes: *rocdxg-mounts
+    environment: *rocm-environment

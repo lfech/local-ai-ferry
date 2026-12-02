@@ -5,7 +5,7 @@
 | | |
 |---|---|
 | Project | [Local AI Ferry (LoAF)](https://github.com/lfech/local-ai-ferry) |
-| Status | Proposed — pending author approval and hardware validation |
+| Status | Partly implemented on 2026-12-02 (ROCm native and WSL2, experimental) — pending hardware validation. See [Implementation status](#implementation-status) |
 | Scope | Python orchestration, Docker Compose, Ollama images, setup, diagnostics, offline transfer |
 | Target | Debian 12/13 on amd64, native and WSL 2 |
 | Date | 2026-12-02 |
@@ -813,6 +813,24 @@ LoAF's `AGENTS.md` reserves specification changes for author approval. [15] Keep
 **Final recommendation:** implement the smallest backend resolver that can correctly select native and WSL ROCm execution, while retaining the existing CPU/CUDA deployment paths. Prioritise a real WSL feasibility test and disconnected end-to-end qualification over image optimisation or new inference engines.
 
 ---
+
+## Implementation status
+
+Implemented on 2026-12-02 without AMD hardware, as the smallest variant of sections 4 to 8. The user guide is
+[Serve on AMD GPUs](../launcher.md#serve-on-amd-gpus).
+
+| Proposal element | Implemented as | Deviation |
+|---|---|---|
+| Backend resolver (§4) | One module, `acceleration.py`: platform detection, recipe check, overlay selection, host check, discovery check | No `acceleration/` package and no `AccelerationPlan` class; `--cpu` remains the CPU selection |
+| INI keys (§5) | `[ollama] gpu_backend = cuda\|rocm`, `gpu_platform = auto\|native\|wsl2`, `rocr_visible_devices`, `rocdxg_dir` | No `auto` backend and no automatic vendor choice; the default stays CUDA |
+| Overlays (§6) | `compose.rocm.yml` (`/dev/kfd`, `/dev/dri`) and `compose.rocm-wsl.yml` (`/dev/dxg`, DXCore, ROCDXG with `create_host_path: false`) | NVIDIA reservations stay in the base file; the overlays reset them like `compose.cpu.yml` |
+| Image (§7) | Recipe `loaf-ollama-rocm`: Ollama 0.40.18's ROCm build (ROCm 7.2) on `debian:13-slim`, 2.97 GB instead of 3.3 GB | ROCDXG stays host-mounted; no separate WSL image |
+| Diagnostics (§8) | `loaf status` runs Ollama's discovery in a network-disabled probe; `run` and `restart` fail when Ollama found no ROCm GPU | No model offload check; that needs a loaded model |
+| Offline transfer (§9) | Backups carry the built image like the other recipes | No runtime manifest in `loaf.json` |
+| Vulkan (§10) | Not implemented | Effort estimate in the development record |
+
+Not yet done: qualification on AMD hardware (T04, T05, T09, T10 of §11), the archive runtime manifest, the
+Radeon-only rocBLAS pruning (Instinct kernels take about 476 MB) and Vulkan.
 
 ## 15. References
 

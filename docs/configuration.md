@@ -164,7 +164,8 @@ images used by the selected recipe.
 - For GPU selection, an exported `CUDA_VISIBLE_DEVICES` takes precedence over
   `cuda_visible_devices`. When the INI setting is blank and `docker_env_enable`
   is on, Compose can also read `CUDA_VISIBLE_DEVICES` from `.env`. Use
-  comma-separated NVIDIA device IDs or UUIDs.
+  comma-separated NVIDIA device IDs or UUIDs. `ROCR_VISIBLE_DEVICES` and
+  `rocr_visible_devices` work the same way for AMD GPUs.
 - For `loaf test`, an exported `RUN_DOCKER_TESTS`, `RUN_GPU_TESTS`, `RUN_CPU_TESTS`,
   `RUN_CATALOG_TESTS`, `RUN_TERMINAL_SERVER_TESTS`, `RUN_MCPO_TESTS`,
   `ALLOW_LEGACY_TERMINAL_BRIDGE`, or `USE_MEMORY_TMP`
@@ -224,12 +225,15 @@ network. Ollama services publish no host ports.
 
 Both serving backends request NVIDIA devices by default. With `--cpu`, the
 launcher adds the packaged `compose.cpu.yml` override, which removes the device
-requests and hides CUDA devices. The optional terminal server connects to Open
-WebUI through the internal `terminal-control` network.
+requests and hides CUDA devices. With `[ollama] gpu_backend = rocm`, it adds
+`compose.rocm.yml` on native Debian or `compose.rocm-wsl.yml` in WSL2 instead,
+which replace the NVIDIA request with the AMD device nodes. ⚠️ AMD serving is
+experimental and not yet tested on AMD hardware. The optional terminal server
+connects to Open WebUI through the internal `terminal-control` network.
 
 [Open WebUI ports and downloads](open-webui.md#network-and-offline-access) ·
 [Compose compatibility](debian.md#prepare-debian-before-disconnecting-it) ·
-[CPU serving](launcher.md#serve-on-cpu) ·
+[CPU serving](launcher.md#serve-on-cpu) · [AMD GPUs](launcher.md#serve-on-amd-gpus) ·
 [Workspace isolation](terminal-server.md#workspace-policy)
 
 ## Services and storage

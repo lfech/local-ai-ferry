@@ -23,7 +23,7 @@ from tempfile import NamedTemporaryFile
 from typing import Iterator, Sequence
 import zlib
 
-from . import apt, assets, cleanup, completion, config, deployment, docs, integrations, mcpo, readiness, resources, setup, testdeps, transfer, websearch
+from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, integrations, mcpo, readiness, resources, setup, testdeps, transfer, websearch
 from .locks import AlreadyRunningError, PROJECT_LOCK, project_lock
 from .progress import wait_status
 from .selection import Selection
@@ -364,6 +364,9 @@ class Compose:
             variables["LOAF_DOCKER_DIR"] = str(compose_dir / "docker")
         if self.settings.cuda_visible_devices and "CUDA_VISIBLE_DEVICES" not in os.environ:
             variables["CUDA_VISIBLE_DEVICES"] = self.settings.cuda_visible_devices
+        # An empty visibility variable hides every GPU, so it is passed only when configured.
+        if self.settings.rocr_visible_devices and "ROCR_VISIBLE_DEVICES" not in os.environ:
+            variables["ROCR_VISIBLE_DEVICES"] = self.settings.rocr_visible_devices
         if self.settings.terminal_server_enabled:
             variables["LOAF_TERMINAL_SECRET_FILE"] = str(self.terminal_secret_file())
         if step is not None and deployment.TERMINAL_SERVICE in step.arguments:
@@ -877,7 +880,7 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
         help="Enable or disable starting offline Ollama to apply saved Modelfiles after restore.")
     add("--no-remove-containers", dest="remove_containers", action="store_false", default=None,
         help="Keep the stopped service containers and their logs.")
-    add("--cpu", action="store_true", help="Use CPU inference instead of the default NVIDIA GPU.")
+    add("--cpu", action="store_true", help="Use CPU inference instead of the configured NVIDIA or AMD GPU.")
     add("--allow-root", action="store_true",
         help="Prepare a source checkout as root although another user owns it.")
     add("--badges", action="store_true", help="Record test results and update badges for the groups that ran.")
@@ -1834,7 +1837,21 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error(f"The CPU Compose override is missing: {cpu_file}.")
     # restart also serves on CPU when Ollama serves on CPU now; it decides under the lock.
     cpu = args.cpu
-    compose_files = (compose_file, *((cpu_file,) if cpu else ()))
+
+    def serving_files(on_cpu: bool) -> tuple[Path, ...]:
+        # CPU serving resets the GPU requests; ROCm replaces the NVIDIA request with the platform's devices.
+        gpu = acceleration.overlay(settings, cpu=on_cpu)
+        return (compose_file, *((cpu_file,) if on_cpu else ()), *((gpu,) if gpu else ()))
+
+    compose_files = serving_files(cpu)
+
+    def check_gpu_host(on_cpu: bool) -> None:
+        """Name the device nodes and WSL libraries that ROCm serving maps and the host lacks, before any change."""
+        if args.mode in ("run", "restart") and acceleration.overlay(settings, cpu=on_cpu):
+            if missing := acceleration.missing_host_files(settings):
+                raise acceleration.AccelerationError(
+                    f"ROCm serving on {acceleration.platform(settings)} needs {', '.join(map(str, missing))}. "
+                    "See docs/launcher.md#serve-on-amd-gpus, or serve on CPU with --cpu.")
     if args.mode in INSTALL_MODES and args.namespace_name is not None:
         parser.error(f"{args.mode} prepares the checkout and host. Omit --namespace.")
     override_dir = config_dir if args.config_dir is not None else None
@@ -2122,7 +2139,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                                                                 "restart", "offline", system=system_mode))
                     serving = workflow_mode = state.profiles[0]
                 cpu = args.cpu or (args.mode == "restart" and state.cpu)
-                compose = Compose(project_dir, files=(compose_file, *((cpu_file,) if cpu else ())), namespace=namespace,
+                compose = Compose(project_dir, files=serving_files(cpu), namespace=namespace,
                                   settings=settings, verbose=args.verbose)
                 # The terminal server serves both profiles, so stopping one keeps it while the other one serves.
                 other = next(profile for profile in SERVING if profile != serving)
@@ -2135,9 +2152,12 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                         project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry, online=False,
                     )
                 note_terminal_network(settings, args.mode, serving)
+                check_gpu_host(cpu)
                 execute_plan(compose, steps, lock_path=None)
         else:
             note_terminal_network(settings, args.mode, serving)
+            if not args.dry_run:
+                check_gpu_host(cpu)
             if mcpo_definition is not None:
                 if args.dry_run:
                     action = "Prepare missing" if mcpo_download else "Check prepared"
@@ -2161,7 +2181,13 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             # Name the namespace in follow-up commands only when the project's settings select another one.
             followup_name = None if namespace_name == settings.namespace_name else namespace_name
             if args.mode in ("run", "restart"):
-                compute = " on CPU" if cpu else ""
+                if acceleration.overlay(settings, cpu=cpu):
+                    # Device nodes do not prove a working runtime: Ollama would serve on the CPU without a word.
+                    ollama = SERVICES[serving][0]
+                    acceleration.require_rocm(docker_query(
+                        compose.command(Step((serving,), ("logs", "--no-log-prefix", ollama))),
+                        compose.environment(compose.variables())))
+                compute = " on CPU" if cpu else " on an AMD GPU" if acceleration.overlay(settings, cpu=cpu) else ""
                 print(f"{serving.capitalize()} Ollama{compute} and Open WebUI are ready at {settings.webui_url()}", flush=True)
             elif args.mode in ("build", "upgrade"):
                 print("Local images are ready.", flush=True)
@@ -2178,7 +2204,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     except subprocess.CalledProcessError as exc:
         return command_failure(exc)
     except (OSError, config.ConfigError, AlreadyRunningError, setup.SetupError, transfer.TransferError,
-            DockerQueryError, tarfile.TarError, EOFError, zlib.error) as exc:
+            DockerQueryError, acceleration.AccelerationError, tarfile.TarError, EOFError, zlib.error) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

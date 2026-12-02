@@ -1,0 +1,25 @@
+# AMD ROCm on native Debian: the amdgpu kernel driver exposes KFD and the DRM render nodes.
+# loaf adds this file for [ollama] gpu_backend = rocm on a native host; Compose 2.26 needs !reset on each service.
+x-rocm-environment: &rocm-environment
+  # Unset keeps every GPU; [ollama] rocr_visible_devices selects some.
+  ROCR_VISIBLE_DEVICES:
+  # The ROCm build carries no Vulkan runtime; keep Ollama from looking for one.
+  OLLAMA_VULKAN: "0"
+
+services:
+  ollama-offline:
+    gpus: !reset []
+    deploy:
+      resources:
+        reservations:
+          devices: !reset []
+    devices: [/dev/kfd, /dev/dri]
+    environment: *rocm-environment
+  ollama-connected:
+    gpus: !reset []
+    deploy:
+      resources:
+        reservations:
+          devices: !reset []
+    devices: [/dev/kfd, /dev/dri]
+    environment: *rocm-environment
