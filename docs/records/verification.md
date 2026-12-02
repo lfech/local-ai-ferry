@@ -7,6 +7,15 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-02 04:13:28 +0100 — Verify the dependency test on Python 3.10
+
+- GitHub's Verify matrix runs Python 3.10, where the CLI baseline is not
+  complete because the setup and release tests require 3.11. The
+  all-suites-ready test now skips below 3.11 instead of asserting against an
+  incomplete baseline.
+- Python 3.13: 416 checks passed with 54 skips; documentation checks passed.
+  The 3.10 path is covered by the skip condition (no local 3.10 interpreter).
+
 ## 2026-12-02 04:06:25 +0100 — Verify stop output and the CI workflows since v0.9.0
 
 - `loaf stop` now emits one `down` pass; the non-optional line

@@ -3,6 +3,17 @@
 `loaf test --badges` writes dated suite reports here. The
 [verification record](verification.md) describes verification scope and findings.
 
+## 2026-12-02 04:13:45 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 416 cases and 54 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 346/346 |
+| Open Terminal | 15/15 |
+
 ## 2026-12-02 04:06:47 +0100 — Test badge run
 
 `loaf test --badges` passed on Linux with Python 3.13.5.

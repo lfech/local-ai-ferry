@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stdout
 import io
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +10,7 @@ from loaf import testdeps
 
 
 class TestDepsTests(unittest.TestCase):
+    @unittest.skipIf(sys.version_info < (3, 11), "The CLI baseline requires Python 3.11 or newer.")
     def test_every_suite_is_ready_with_all_dependencies(self):
         with (
             patch.object(testdeps.shutil, "which", return_value="/usr/bin/tool"),
