@@ -817,7 +817,7 @@ LoAF's `AGENTS.md` reserves specification changes for author approval. [15] Keep
 ## Implementation status
 
 Implemented on 2026-12-02 without AMD hardware, as the smallest variant of sections 4 to 8. The user guide is
-[Serve on AMD GPUs](../launcher.md#serve-on-amd-gpus).
+[Serve on AMD GPUs](../../launcher.md#serve-on-amd-gpus).
 
 | Proposal element | Implemented as | Deviation |
 |---|---|---|

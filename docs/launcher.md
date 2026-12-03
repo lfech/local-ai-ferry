@@ -133,7 +133,7 @@ destination needs no download, but it needs the host requirement above.
 AMD's compatibility lists name supported GPUs and Ubuntu releases; a
 combination outside them may not work.
 
-[AMD GPU proposal](proposals/amd-gpu-support.md) ·
+[AMD GPU proposal](proposals/done/amd-gpu-support.md) ·
 [Ollama GPU support](https://docs.ollama.com/gpu) ·
 [ROCDXG](https://github.com/ROCm/librocdxg)
 

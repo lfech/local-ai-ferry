@@ -181,7 +181,7 @@ local APT case now uses `sudo apt`).
 
 ## 2026-12-02 15:05 CET — Serve on AMD GPUs with ROCm, natively and in WSL2 (experimental)
 
-The [AMD GPU proposal](../proposals/amd-gpu-support.md#implementation-status) was implemented in a plain copy
+The [AMD GPU proposal](../proposals/done/amd-gpu-support.md#implementation-status) was implemented in a plain copy
 of the checkout and merged after verification. The user guide is
 [Serve on AMD GPUs](../launcher.md#serve-on-amd-gpus).
 
@@ -272,7 +272,7 @@ Compose (re)created the container.
 
 ## 2026-12-02 14:17 CET — Propose agent-capable Open WebUI defaults
 
-The [agent settings proposal](../proposals/open-webui-agent-settings.md) covers
+The [agent settings proposal](../proposals/done/open-webui-agent-settings.md) covers
 ToDo item 2. Most agent features are already on, so the proposal focuses on
 context and loop limits for small local models. It proposes native calling
 as an explicit default, local BM25 tool search, lazy skill loading, chart

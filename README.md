@@ -203,8 +203,10 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [Resolutions](docs/issues/resolutions.md) | Decisions for active issues |
 | [To-do](docs/specification/todo.md) | Features planned for the current development cycle |
 | [Web search proposal](docs/proposals/done/web-search-engine.md) | Implemented keyless SearXNG backend for Open WebUI |
-| [Agent settings proposal](docs/proposals/open-webui-agent-settings.md) | Proposed agent-capable Open WebUI defaults for local models |
-| [AMD GPU proposal](docs/proposals/amd-gpu-support.md) | ROCm and ROCDXG acceleration for native Debian and WSL2; implemented, ⚠️ untested on AMD hardware |
+| [Agent settings proposal](docs/proposals/done/open-webui-agent-settings.md) | Proposed agent-capable Open WebUI defaults for local models |
+| [AMD GPU proposal](docs/proposals/done/amd-gpu-support.md) | ROCm and ROCDXG acceleration for native Debian and WSL2; implemented, ⚠️ untested on AMD hardware |
+| [Live model research proposal](docs/proposals/llm-research.md) | Proposed offline research workbench with request-scoped interventions on the served model |
+| [Live model research plan](docs/proposals/llm-research-todos.md) | Feasibility results and implementation TODOs for the research proposal, awaiting author review |
 
 ## Development disclosure
 

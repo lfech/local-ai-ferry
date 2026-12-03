@@ -2,7 +2,7 @@
 
 Status: proposed, pending author decision.
 Date: 2026-12-02.
-ToDo: [core functionality item 2](../specification/todo.md).
+ToDo: [core functionality item 2](../../specification/todo.md).
 Scope: Open WebUI `v0.13.4-slim` as pinned in `[images] webui_image`, Ollama models served by loaf,
 offline and online profiles.
 
@@ -72,7 +72,7 @@ Builtin tools require native tool calling, which only models with tool
 support provide. Open WebUI's own guidance says that models below roughly 30B
 often fail multi-step tool chains. For agent work:
 
-- Recommend in [Models](../models.md) a tool-capable profile with at least a
+- Recommend in [Models](../../models.md) a tool-capable profile with at least a
   32768-token context, and keep Granite 350M as the smoke-test default.
 - Document that each enabled builtin category costs prompt tokens on every
   request. With tool search enabled, deferred schemas are loaded only when
@@ -117,7 +117,7 @@ Checked on 2026-12-02 against the source inside the locally built
 
 Not verified here: model behaviour with these defaults. That needs a chat
 run with a tool-capable model on the GPU host, as in the
-[fast chat check](../specification/testing.md).
+[fast chat check](../../specification/testing.md).
 
 ## Implementation sketch
 
@@ -128,9 +128,9 @@ run with a tool-capable model on the GPU host, as in the
 - `compose.yml`: the matching environment entries in `x-webui`, plus the fixed
   `DEFAULT_MODEL_PARAMS`, `DEFAULT_MODEL_METADATA`,
   `ENABLE_SKILL_LAZY_LOADING` and `TOOL_SEARCH_ENGINE=bm25`.
-- Docs: [Open WebUI settings](../open-webui.md#subagents-python-and-media-generation)
-  and [Configuration](../configuration.md), plus an agent section in
-  [Models](../models.md).
+- Docs: [Open WebUI settings](../../open-webui.md#subagents-python-and-media-generation)
+  and [Configuration](../../configuration.md), plus an agent section in
+  [Models](../../models.md).
 - Tests: Compose variable mapping and validation in `test_config`, and
   `docker compose config` rendering in the Docker suite.
 - Estimated size: about 60 lines of Python and Compose, 40 lines of tests and

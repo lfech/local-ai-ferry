@@ -311,7 +311,7 @@ Debian package installed, no password-less sudo).
 ## 2026-12-02 14:17:04 +0100 — Check the agent settings proposal against the pinned image
 
 Scope: ToDo item 2. Every default and environment variable name in the
-[proposal](../proposals/open-webui-agent-settings.md) was read from
+[proposal](../proposals/done/open-webui-agent-settings.md) was read from
 `open_webui/config.py`, `env.py`, `utils/tools.py` and `utils/models.py`
 inside the local `loaf/open-webui:latest`, built from `v0.13.4-slim`.
 
