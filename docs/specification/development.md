@@ -8,12 +8,13 @@ design, and the [development record](../records/development.md) and
 
 See the [development rules](#development-rules). Skip empty steps.
 
-1. Resolve and carry out [problem fixes](#issue-fixing)
-2. Implement new [core functionality](#core-functionality)
-2. Execute and record a few items in traceability according to [Assessment](quality-assurance.md)
-3. Test according to [testing](#testing)
-4. Run the additional [audit](#audit)
-5. Update record entries as necessary in the folder [Records](../records/)
+1. If working on a non-main branch, ask the author whether to merge the main branch with the latest changes into the current branch. Always test this merges before continuing.
+2. Resolve and carry out [problem fixes](#issue-fixing)
+3. Implement new [core functionality](#core-functionality)
+4. Execute and record a few items in traceability according to [Assessment](quality-assurance.md)
+5. Test according to [testing](#testing)
+6. Run the additional [audit](#audit)
+7. Update record entries as necessary in the folder [Records](../records/)
 
 ### Issue Fixing
 
