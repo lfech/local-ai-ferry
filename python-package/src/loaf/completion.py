@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import shlex
 
-from . import assets, docs, locks, resources, transfer
+from . import assets, docs, locks, research, resources, transfer
 
 
 MARKER = "# loaf Bash completion"
@@ -40,7 +40,7 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
         "download": list(cli.DOWNLOAD_PARTS),
         "backup": [*transfer.TYPES, *transfer.ALIASES], "restore": [*transfer.TYPES, *transfer.ALIASES],
         "docs": [*docs.guides(), docs.MANUAL],
-        "run": list(cli.SERVING), "stop": list(cli.SERVING), "restart": list(cli.SERVING),
+        **{command: [*cli.SERVING, research.PROFILE] for command in ("run", "stop", "restart")},
         "docker rm": list(resources.SELECTABLE),
     }
     arguments["download mcpo"] = arguments["download"]
@@ -65,6 +65,7 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
             options[f"{command} {subcommand}"] = option_words((*sub.options, *common))
 
     download_model_flags = set(option_words(cli.DOWNLOAD_MODEL_OPTIONS))
+    # Without the models part, download takes no model options; "download mcpo" stands for every such selection.
     options["download mcpo"] = [flag for flag in options["download"] if flag not in download_model_flags]
     options["backup --verify"] = option_words((*cli.TRANSFER_OPTIONS, *cli.GLOBAL_OPTIONS))
 
@@ -165,7 +166,8 @@ _loaf() {{
     [[ -n ${{options[$key]+set}} ]] || key={TOP}
     case $key in
         download)
-            [[ ${{used[*]}} == mcpo || ${{used[*]}} == +mcpo ]] && key="download mcpo" ;;
+            [[ -n ${{used[*]}} && " ${{used[*]}} " != *" models "* && " ${{used[*]}} " != *" +models "* \
+               && " ${{used[*]}} " != *" -"* ]] && key="download mcpo" ;;
         backup)
             (( verify_backup )) && key="backup --verify" ;;
     esac

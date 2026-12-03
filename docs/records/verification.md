@@ -7,6 +7,27 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-03 14:10:00 +0100 — Verify live model research on the CPU host (branch llm-research)
+
+Scope: a scratch project with namespace `rx`, research enabled, the terminal server, MCPO and web search off,
+`loaf build` with the current Ollama image as external base, Docker Engine 26.1.5, Compose 2.26.1, no GPU.
+Model `hf.co/ggml-org/stories15M_MOE:F16` pulled through Ollama; recipe `stories15m-moe-shakespeare`.
+
+- `loaf download research` downloaded and staged the adapter (43 LoRA pairs fit); a second run downloaded
+  nothing. `loaf run offline --cpu`, `loaf run research` and `loaf status --cpu` reported the staged adapter,
+  the dispatcher and the controller as OK.
+- `loaf research submit adapter-margin --wait`: margins −4.378604 (base), −0.965217 (0.5), +6.470801 (adapter)
+  for "Look in thy glass", spread 0; `reproduce`: drift 0. Six WebUI streams through Ollama during two runs were
+  identical to the reference; the Ollama and WebUI container IDs did not change across `run`, `restart` and
+  `stop research`. `restart offline` stopped the controller; `run offline` kept it.
+- The dispatcher returned 401 without the key, 403 for `POST /lora-adapters` and `POST /props`, 410 for an
+  ended runner and 400 for empty, unknown or duplicate adapter IDs.
+- `backup research` and `backup research-runs` passed `backup --verify`; restore on another host was not run.
+- OTLP export reached Langfuse 4.92 (experiments, items, generations and scores) and OpenLIT 2.2.0
+  (`otel_traces`). Results and the WebUI telemetry comparison are in the
+  [implementation report](../proposals/llm-research/llm-research-report.md).
+- Skipped: GPU runners, a research Docker suite in `loaf test`, restore of the new types on a second host.
+
 ## 2026-12-02 23:54:56 +0100 — Verify the Debian package test with committed defaults
 
 Scope: `RUN_DOCKER_TESTS=1 python -m unittest tests.test_debian` on the WSL2 development host.

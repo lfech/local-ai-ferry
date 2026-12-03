@@ -7,6 +7,27 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-03 14:10 CET — Live model research through a dispatcher in the Ollama image (branch llm-research)
+
+Implements the author's decisions D1–D10 for the [research proposal](../proposals/llm-research/llm-research.md);
+details, measurements and the drafted specification changes are in the
+[implementation report](../proposals/llm-research/llm-research-report.md).
+
+- The Ollama images install `research-runner` in front of the bundled llama-server and
+  `research-dispatcher.py`. With `[research] enabled = true`, model runners preload staged adapters at scale 0
+  and the serving container runs the dispatcher on the internal `research-control` network.
+- New `loaf/research` controller image, `compose.research*.yml` overlays, `[research]` settings, the
+  `research-key` setup part, the `research` download part, `loaf run|stop|restart research`,
+  `loaf research submit|list|show|cancel|export|reproduce|runners`, a research block in `loaf status`, and the
+  backup types `research` and `research-runs`.
+- The CPU reference recipe `stories15m-moe-shakespeare`, the `adapter-margin` experiment and
+  `model-examples/models.research.ini`.
+- OTLP/HTTP export of runs with GenAI and Langfuse experiment attributes, Langfuse scores, and the example WebUI
+  function `otel_chat_traces.py`.
+- Deviation from D7: the controller runs as root with only `DAC_OVERRIDE`, like the terminal server, to read
+  the owner-only key that Compose bind-mounts.
+- `docs/specification/` is unchanged: the edits were not permitted in this session; the report drafts them.
+
 ## 2026-12-02 23:54 CET — Explain the Debian package test's configuration mismatch
 
 - `test_debian` stops before it starts the Debian containers when `config/config.ini`, `models.ini` or

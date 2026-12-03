@@ -22,7 +22,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
 from typing import Callable, Iterable
 import zlib
 
-from . import assets, config, docs, locks, mcpo, websearch
+from . import assets, config, docs, locks, mcpo, research, websearch
 from .progress import Progress, TrackedStream
 from .selection import Selection
 from .setup import (
@@ -49,13 +49,16 @@ EXECUTABLE_HEADER = b"#!/bin/bash\n# loaf standalone backup launcher v1\n"
 # The gzip-compressed runtime payload follows this marker.
 PAYLOAD_MARKER = b"\n__LOAF_PAYLOAD__\n\x1f\x8b"
 # Archive types in backup and restore order. Each type has one destination.
-TYPES = ("source", "config", "installers", "images", "models", "webui", "terminal", "mcpo")
-ALIASES = {"project": ("config", "installers"), "volumes": ("models", "webui", "terminal", "mcpo")}
+TYPES = ("source", "config", "installers", "images", "models", "webui", "terminal", "mcpo", "research",
+         "research-runs")
+ALIASES = {"project": ("config", "installers"), "volumes": ("models", "webui", "terminal", "mcpo", "research")}
 REQUIRED_TYPES = {"terminal": ("webui",)}
 # Types without namespaced Docker resources or settings can restore into another namespace.
-PORTABLE_TYPES = ("source", "installers", "models")
+PORTABLE_TYPES = ("source", "installers", "models", "research")
 # Types whose capture requires stopped services. Models use a consistent snapshot instead.
-SERVICE_TYPES = ("webui", "terminal", "mcpo")
+SERVICE_TYPES = ("webui", "terminal", "mcpo", "research-runs")
+# Each research volume, by archive type, with its directory in the archive.
+RESEARCH_VOLUMES = {"research": ("research", "research"), "research-runs": ("research-runs", "runs")}
 TERMINAL_VOLUME = "terminal/users.tar"
 TERMINAL_KEY = "terminal/terminal-server.key"
 MCPO_DEFINITION = "mcpo/definition.json"
@@ -133,11 +136,11 @@ class TransferError(ValueError):
 
 
 def image_names(namespace: str, *, include_terminal: bool = False, include_mcpo: bool = False,
-                include_web_search: bool = False) -> tuple[str, ...]:
+                include_web_search: bool = False, include_research: bool = False) -> tuple[str, ...]:
     tag = config.namespace_name(namespace) or "latest"
     return tuple(f"{image}:{tag}" for image in (
         *IMAGES, *((TERMINAL_IMAGE,) if include_terminal else ()), *((mcpo.IMAGE,) if include_mcpo else ()),
-        *((websearch.IMAGE,) if include_web_search else ()),
+        *((websearch.IMAGE,) if include_web_search else ()), *((research.IMAGE,) if include_research else ()),
     ))
 
 
@@ -166,18 +169,24 @@ def type_selection(names) -> Selection:
 
 
 def expand_types(names, *, terminal_available: bool = True, mcpo_available: bool = False,
-                 defaults=()) -> tuple[str, ...]:
-    """Resolve archive types and aliases. The terminal type needs the WebUI data that owns its accounts."""
-    unavailable = {kind for kind, available in (("terminal", terminal_available), ("mcpo", mcpo_available))
-                   if not available}
+                 research_available: bool = False, defaults=()) -> tuple[str, ...]:
+    """Resolve archive types and aliases. The terminal type needs the WebUI data that owns its accounts.
+
+    An alias leaves out the types of disabled services; a named type stays.
+    """
+    unavailable = {kind for kind, available in (("terminal", terminal_available), ("mcpo", mcpo_available),
+                                                ("research", research_available)) if not available}
     selection = names if isinstance(names, Selection) else type_selection(names)
     return selection.resolve(defaults, aliases=ALIASES, available=set(TYPES) - unavailable, requires=REQUIRED_TYPES)
 
 
-def default_backup_types(project: Path, *, terminal: bool, mcpo_enabled: bool = False) -> tuple[str, ...]:
-    """Back up every available type. The source exists only in a checkout; the settings decide the terminal type."""
+def default_backup_types(project: Path, *, terminal: bool, mcpo_enabled: bool = False, research_enabled: bool = False,
+                         research_runs: bool = False) -> tuple[str, ...]:
+    """Back up every available type. The source exists only in a checkout; the settings decide the terminal, MCPO and
+    research types."""
     checkout = checkout_paths(project) is not None
-    absent = {kind for kind, available in (("source", checkout), ("terminal", terminal), ("mcpo", mcpo_enabled))
+    absent = {kind for kind, available in (("source", checkout), ("terminal", terminal), ("mcpo", mcpo_enabled),
+                                           ("research", research_enabled), ("research-runs", research_runs))
               if not available}
     return tuple(kind for kind in TYPES if kind not in absent)
 
@@ -548,6 +557,8 @@ def check_member(name: str, stream):
             validate_volume_payload(stream, {"webui"}, name)
         elif name == "mcpo.tar":
             return validate_mcpo_payload(stream)
+        elif name in ("research.tar", "research-runs.tar"):
+            validate_volume_payload(stream, {RESEARCH_VOLUMES[name.removesuffix(".tar")][1]}, name)
         elif name == MCPO_DEFINITION:
             try:
                 return mcpo.parse(stream.read(mcpo.LIMIT + 1))
@@ -1348,7 +1359,7 @@ def check_image_tags(platforms: dict[str, set[str]], namespace: str, *, skip_mcp
                      skip_web_search: bool = False) -> dict[str, set[str]]:
     core = set(image_names(namespace))
     allowed = set(image_names(namespace, include_terminal=True, include_mcpo=not skip_mcpo,
-                            include_web_search=not skip_web_search))
+                            include_web_search=not skip_web_search, include_research=True))
     if not core <= platforms.keys() <= allowed:
         raise TransferError(
             f"Backup image tags {', '.join(sorted(platforms))} do not match namespace {namespace}. Select the "
@@ -1791,6 +1802,7 @@ def backup(
     skip_mcpo: bool = False,
     skip_web_search: bool = False,
     include_mcpo_image: bool = False,
+    include_research_image: bool = False,
     mcpo_definition: Path | None = None,
     mcpo_registry: str = config.NPM_REGISTRY,
     config_dir: Path | None = None,
@@ -1853,6 +1865,8 @@ def backup(
                 search_image = websearch.image_name(namespace)
                 if local_image(project, search_image):
                     images += (search_image,)
+            if include_research_image and local_image(project, research.image_name(namespace)):
+                images += (research.image_name(namespace),)
             docker_archive(project, ["docker", "image", "save", *images], staging / "images.tar", "Save images.tar")
             add("images", "images.tar", images=list(images))
         if {"models", *SERVICE_TYPES} & set(types):
@@ -1901,6 +1915,18 @@ def backup(
             with (staging / "mcpo.tar").open("rb") as payload:
                 validate_mcpo_payload(payload)
             add("mcpo", "mcpo.tar", MCPO_DEFINITION)
+
+        for kind in ("research", "research-runs"):
+            if kind not in types:
+                continue
+            key, directory = RESEARCH_VOLUMES[kind]
+            volume = f"{namespace}-{key}"
+            if kind == "research-runs":
+                require_inactive_volume(project, volume)
+            ensure_compose_volume(project, namespace, key)
+            docker_archive(project, volume_command(namespace=namespace, volumes={volume: directory}),
+                           staging / f"{kind}.tar", f"Save {kind}.tar")
+            add(kind, f"{kind}.tar")
 
         manifest = {
             "format": ARCHIVE_FORMAT, "version": ARCHIVE_VERSION, "created": datetime.now().astimezone().isoformat(),
@@ -2088,6 +2114,12 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
     restores_users = "terminal" in requested and TERMINAL_VOLUME in {
         member["path"] for member in items["terminal"]["members"]}
     existing_users = require_empty_volume(project, namespace, users) if restores_users else None
+    research_targets = {kind: f"{namespace}-{RESEARCH_VOLUMES[kind][0]}" for kind in RESEARCH_VOLUMES
+                        if kind in requested}
+    if research_targets and "images" not in requested:
+        require_helper_image(project, namespace)
+    for volume in research_targets.values():
+        require_empty_volume(project, namespace, volume)
     mcpo_volume = mcpo.volume_name(namespace)
     restores_mcpo = "mcpo" in requested
     if restores_mcpo and (existing_mcpo := require_empty_volume(project, namespace, mcpo_volume)) is not None:
@@ -2183,7 +2215,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
         if "images" in requested:
             print("\nLoad Docker images", file=sys.stderr, flush=True)
             docker_archive(project, ["docker", "image", "load"], staging / "images.tar", "Load images.tar", send=True)
-        if {"models", *SERVICE_TYPES} & set(requested):
+        if {"models", "research", *SERVICE_TYPES} & set(requested):
             print("\nRestore volumes and runtime data", file=sys.stderr, flush=True)
         if model_command is not None:
             ensure_compose_volume(project, namespace, "ollama")
@@ -2207,6 +2239,11 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
             check_mcpo_volume(volume, namespace)
             docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={mcpo_volume: "mcpo"}),
                            staging / "mcpo.tar", "Restore mcpo.tar", send=True)
+        for kind, volume in research_targets.items():
+            key, directory = RESEARCH_VOLUMES[kind]
+            ensure_compose_volume(project, namespace, key)
+            docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={volume: directory}),
+                           staging / f"{kind}.tar", f"Restore {kind}.tar", send=True)
     if terminal is not None:
         print(f"  Terminal server key available at {terminal_key}.", file=sys.stderr, flush=True)
     return RestoredBackup(requested, restored_settings)

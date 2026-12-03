@@ -10,7 +10,7 @@ import socket
 import subprocess
 from typing import TYPE_CHECKING
 
-from . import acceleration, assets, config, mcpo, testdeps, transfer, websearch
+from . import acceleration, assets, config, mcpo, research, testdeps, transfer, websearch
 from .deployment import PROFILES, SERVING_OLLAMA, SERVING_WEBUI, TERMINAL_PROFILE, Step
 
 if TYPE_CHECKING:
@@ -46,6 +46,8 @@ def compose_output(compose: Compose, *arguments: str) -> str:
         profiles += (mcpo.PROFILE,)
     if compose.settings.web_search_enabled:
         profiles += (websearch.PROFILE,)
+    if compose.settings.research_enabled:
+        profiles += (research.PROFILE,)
     step = Step(profiles, arguments)
     if compose.verbose:
         compose.trace(step)
@@ -262,6 +264,12 @@ def _configuration(compose: Compose, report, cpu: bool):
             return "valid"
 
         report("Terminal server key file", terminal_secret)
+    if compose.settings.research_enabled:
+        def research_secret():
+            config.read_research_secret(compose.research_secret_file())
+            return "valid"
+
+        report("Research key file", research_secret)
         if compose.settings.terminal_server_apt_source_file or compose.settings.terminal_server_apt_repository_dir:
             def terminal_apt():
                 source, repository = compose.terminal_apt_inputs(serving=True)
@@ -276,6 +284,7 @@ def _configuration(compose: Compose, report, cpu: bool):
         (compose.settings.terminal_server_enabled, terminal_image, "terminal server"),
         (compose.settings.mcpo_enabled, mcpo.image_name(compose.namespace), "MCPO"),
         (compose.settings.web_search_enabled, websearch.image_name(compose.namespace), "web search"),
+        (compose.settings.research_enabled, research.image_name(compose.namespace), "research"),
     )
     for enabled, _, label in optional:
         print_result("OK" if enabled else "SKIP", f"Optional service {label}", "enabled" if enabled else "disabled")
@@ -383,6 +392,50 @@ def _storage_report(compose: Compose, reporter: _Reporter, services: dict, backe
     reporter.report("WebUI host ports", lambda: check_ports(compose, services))
 
 
+def _research_report(compose: Compose, reporter: _Reporter, available: set) -> None:
+    """Research readiness: the staged adapters, the dispatcher in the serving Ollama and the controller."""
+    print("\nResearch", flush=True)
+    image = research.image_name(compose.namespace)
+    config_volume, _ = research.volume_names(compose.namespace)
+
+    def staged():
+        if image not in available:
+            raise ValueError(f"needs the local image {image}. Run loaf build.")
+        listed = json.loads(docker_output(compose, [
+            *probe_container("-v", f"{config_volume}:/research/config:ro", "--entrypoint", "python3"),
+            image, research.CLIENT[1], "staged"]))["adapters"]
+        if not listed:
+            raise ValueError(f"no adapters in {config_volume}. Run loaf download research.")
+        return f"{len(listed)} in {config_volume}; {research.describe(compose.settings)}"
+
+    reporter.report("Staged research adapters", staged)
+    running = compose_output(compose, "ps", "--status", "running", "--format", "{{.Service}}").split()
+    serving = [service for service in SERVING_OLLAMA if service in running]
+    if not serving:
+        print_result("SKIP", "Research dispatcher", "no serving profile runs")
+    else:
+        def dispatcher():
+            profile = "offline" if serving[0] == "ollama-offline" else "online"
+            try:
+                docker_output(compose, compose.command(research.dispatcher_check(profile)))
+            except subprocess.CalledProcessError as exc:
+                raise ValueError(f"{serving[0]} has no research dispatcher. It started before [research] enabled = "
+                                 "true or from an image without the research hook: run loaf build, then loaf run "
+                                 "with its profile.") from exc
+            return f"{serving[0]} port {research.DISPATCHER_PORT}"
+
+        reporter.report("Research dispatcher", dispatcher)
+    if research.SERVICE not in running:
+        print_result("SKIP", "Research controller", "stopped; start it with loaf run research")
+        return
+
+    def runners():
+        output = docker_output(compose, compose.command(research.client_step("runners")))
+        return "running\n" + output if compose.verbose else "running"
+
+    reporter.report("Research controller", runners)
+
+
 def check(compose: Compose, *, cpu: bool = False) -> bool:
     reporter = _Reporter()
     report = reporter.report
@@ -394,6 +447,8 @@ def check(compose: Compose, *, cpu: bool = False) -> bool:
     if images is None:
         return False
     _storage_report(compose, reporter, services, *images)
+    if compose.settings.research_enabled:
+        _research_report(compose, reporter, images[1])
     testdeps.print_suites(testdeps.check(
         compose.namespace, compose.settings, images=images[1], docker=True, docker_major=docker_major,
         gpu=reporter.gpu, python=testdeps.test_python(compose.project_dir, assets.debian_package()),

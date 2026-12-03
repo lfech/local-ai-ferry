@@ -1,0 +1,17 @@
+# compose.research-telemetry.yml - loaf adds this file when [research] otlp_network is set.
+# The controller joins that existing network, such as a Langfuse or OpenLIT deployment's, to send its
+# experiment traces to [research] otlp_endpoint. The headers file holds the endpoint's credentials.
+services:
+  research-controller:
+    networks: [research-control, research-telemetry]
+    secrets: [research-otlp-headers]
+
+secrets:
+  research-otlp-headers:
+    # Without [research] otlp_headers_file, the controller reads an empty file and sends no extra headers.
+    file: ${LOAF_RESEARCH_OTLP_HEADERS_FILE:-/dev/null}
+
+networks:
+  research-telemetry:
+    name: ${LOAF_RESEARCH_OTLP_NETWORK}
+    external: true

@@ -58,13 +58,16 @@ class CompletionScriptTests(unittest.TestCase):
             (("completion", ""), ["install", "remove", "print"]),
             (("docs", "rea"), ["readme"]),
             (("package", ""), ["binary", "debian"]),
-            (("download", ""), ["models", "mcpo"]),
-            (("download", "mcpo", ""), ["models"]),
+            (("download", ""), ["models", "mcpo", "research"]),
+            (("download", "mcpo", ""), ["models", "research"]),
+            (("run", ""), ["offline", "online", "research"]),
+            (("research", ""), list(cli.RESEARCH_HELP)),
             (("setup", ""), ["all", *cli.SETUP_PARTS]),
             (("install", ""), ["all", *cli.SETUP_PARTS]),
             (("setup", "link"), []),
             (("install", "link"), []),
             (("setup", "t"), ["toolkit", "test-packages", "terminal-server-key"]),
+            (("setup", "r"), ["research-key"]),
             (("setup", "-do"), ["-docker", "-docs"]),
             (("setup", "tests"), []),
             (("backup", "models", "vo"), ["volumes"]),
@@ -81,9 +84,9 @@ class CompletionScriptTests(unittest.TestCase):
         self.assertIn("--no-remove-containers", self.complete("stop", "-"))
         self.assertNotIn("-n", self.complete("stop", "-"))
         self.assertIn("--wait-timeout", self.complete("download", "--"))
-        self.assertEqual(self.complete("run", ""), ["offline", "online"])
+        self.assertEqual(self.complete("run", ""), ["offline", "online", "research"])
         self.assertEqual(self.complete("stop", "on"), ["online"])
-        self.assertEqual(self.complete("restart", ""), ["offline", "online"])
+        self.assertEqual(self.complete("restart", ""), ["offline", "online", "research"])
         self.assertIn("--cpu", self.complete("run", "offline", "--c"))
         self.assertEqual(self.complete("--project-dir", "/tmp", "restore", "mo"), ["models"])
         self.assertEqual(self.complete("backup", "--namespace", "=", "v1", "vol"), ["volumes"])

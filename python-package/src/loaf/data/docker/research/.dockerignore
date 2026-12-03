@@ -1,0 +1,6 @@
+# The image carries only the controller's modules.
+*
+!controller.py
+!client.py
+!gguf.py
+!otlp.py

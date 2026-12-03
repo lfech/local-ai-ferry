@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# research-runner - Ollama starts its llama.cpp runner through this file, installed as llama-server.
+# Without [research] enabled = true it runs the bundled llama-server unchanged. With research enabled, a
+# model runner also gets the research adapters staged for its model file, each at global scale 0 so that
+# ordinary requests keep the base model, and the metrics endpoint. Requests choose adapter scales
+# themselves. The process keeps this PID, so Ollama supervises the runner as before.
+set -u
+real=/usr/lib/ollama/llama-server-ollama
+hooks=/research/config/runner
+adapters=/research/config/adapters
+
+if [[ "${LOAF_RESEARCH_ENABLE:-false}" != true ]]; then
+    exec "$real" "$@"
+fi
+
+model=""
+previous=""
+for argument in "$@"; do
+    [[ "$previous" == --model ]] && model=$argument
+    previous=$argument
+done
+# Device discovery and other invocations without a model pass through unchanged.
+[[ -n "$model" ]] || exec "$real" "$@"
+
+extra=(--metrics)
+digest=${model##*/sha256-}
+if [[ "$digest" =~ ^[0-9a-f]{64}$ && -r "$hooks/$digest" ]]; then
+    while IFS= read -r name || [[ -n "$name" ]]; do
+        [[ -z "$name" || "$name" == \#* ]] && continue
+        # loaf writes adapter file names only; anything else is refused instead of passed to the runner.
+        if [[ ! "$name" =~ ^[0-9a-f]{64}\.gguf$ || ! -r "$adapters/$name" ]]; then
+            printf 'research-runner: ignoring hook %q for model %s\n' "$name" "$digest" >&2
+            continue
+        fi
+        extra+=(--lora-scaled "$adapters/$name:0")
+    done < "$hooks/$digest"
+fi
+exec "$real" "$@" "${extra[@]}"

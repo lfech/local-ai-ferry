@@ -319,6 +319,16 @@ describe what a setting does. Change a value in the system or project
 | `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
+| `[research] enabled` | `false` | Opt-in: Ollama then starts its runners through the research hook and runs the research dispatcher. [Research](research.md) |
+| `[research] secret_file` | `config/research.key` | The bearer key of the dispatcher and the controller stays with the project's settings. |
+| `[research] recipes` | `stories15m-moe-shakespeare` | The CPU reference recipe, whose 73 MB model and 16 MB adapter suit any host. |
+| `[research] api_port` | blank | The controller's API stays inside its container; `loaf research` reaches it. |
+| `[research] api_bind_address` | `127.0.0.1` | A published API answers only on this host. |
+| `[research] include_in_backup` | `true` | Recipes, adapters and manifests move with the deployment. |
+| `[research] include_runs_in_backup` | `false` | Raw runner responses can be large and hold the prompts' token IDs. |
+| `[research] otlp_endpoint` | blank | Experiment traces leave the controller only when configured. |
+| `[research] otlp_headers_file` | blank | No credentials are needed without an endpoint. |
+| `[research] otlp_network` | blank | The controller stays on its internal network. |
 | `[tests] log_file` | blank | Non-verbose runs log to the deployment's test directory. |
 | `[tests] run_docker_tests` | `false` | Opt-in: needs Docker and builds images. |
 | `[tests] run_gpu_tests` | `false` | Opt-in: needs a GPU and a model download. |
@@ -326,6 +336,7 @@ describe what a setting does. Change a value in the system or project
 | `[tests] run_catalog_tests` | `false` | Opt-in: needs internet access. |
 | `[tests] run_terminal_server_tests` | `false` | Opt-in: needs Docker and the built images. |
 | `[tests] run_mcpo_tests` | `false` | Opt-in: needs Docker and builds the MCPO image. |
+| `[tests] run_research_tests` | `false` | Opt-in: needs Docker, the research images and the 73 MB reference model. |
 | `[tests] allow_legacy_terminal_bridge` | `false` | The tests check the production isolation, which needs Docker Engine 28. |
 | `[tests] use_memory_tmp` | `false` | Model scratch space stays on disk in `/var/tmp`. |
 | `[package] system_config_dir` | `/etc/loaf` | The Debian location for host configuration. |

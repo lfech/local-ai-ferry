@@ -146,7 +146,7 @@ class ReadinessTests(StockDefaultsTestCase):
                           status.getvalue())
             models_missing = False
             self.assertEqual({call[-1] for call in calls if call[1:3] == ["image", "inspect"]},
-                             {downloader, backend, frontend, terminal, "loaf/mcpo:v2", "loaf/searxng:v2"})
+                             {downloader, backend, frontend, terminal, "loaf/mcpo:v2", "loaf/searxng:v2", "loaf/research:v2"})
             for compose_version, expected, exit_code in (
                 ("2.26.0", "FAIL", 1),
                 ("2.26.1-4", "WARN", 0),

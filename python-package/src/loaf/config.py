@@ -30,6 +30,8 @@ OPEN_TERMINAL_IMAGE = "ghcr.io/open-webui/open-terminal:0.17.20-slim"
 # SearXNG is the optional keyless web search backend for Open WebUI.
 WEB_SEARCH_IMAGE = "searxng/searxng:2026.12.1-6438ff578"
 TERMINAL_SECRET = Path("config/terminal-server.key")
+# The bearer key that the research controller and the dispatcher in the Ollama container share.
+RESEARCH_SECRET = Path("config/research.key")
 # Open WebUI's terminal proxy gives a request 300 seconds; the command wait leaves time for the rest.
 COMMAND_WAIT_MAX = 240
 # The longest readiness wait, one week. Compose rejects values beyond its own duration range.
@@ -38,9 +40,11 @@ WAIT_TIMEOUT_MAX = 7 * 24 * 3600
 SIGNING_KEY_URL = "https://github.com/lfech/local-ai-ferry/releases/latest/download/loaf-signing-key.pem"
 CODE_SIGNATURE_MODES = ("integrity", "authentication")
 TERMINAL_KEY_PATTERN = re.compile(rb"[!-~]{32,512}(?:\r?\n)?")
+# Recipe and experiment names, which are also their file names in the research configuration volume.
+RESEARCH_NAME = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
 TEST_FLAGS = (
     "run_docker_tests", "run_gpu_tests", "run_cpu_tests", "run_catalog_tests", "run_terminal_server_tests",
-    "run_mcpo_tests", "allow_legacy_terminal_bridge", "use_memory_tmp",
+    "run_mcpo_tests", "run_research_tests", "allow_legacy_terminal_bridge", "use_memory_tmp",
 )
 NPM_REGISTRY = "https://registry.npmjs.org/"
 
@@ -50,7 +54,7 @@ class ConfigError(ValueError):
 
 
 # The Settings fields of these sections carry the section name: [mcpo] enabled is mcpo_enabled.
-PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "package")
+PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "research", "package")
 
 
 def setting(section: str, parse, default, *, key: str | None = None, env: str | None = None):
@@ -261,6 +265,37 @@ def web_search_result_count_value(value: str) -> int:
     return count
 
 
+def research_recipes_value(value: str) -> tuple[str, ...]:
+    names = tuple(name.strip() for name in value.split(",") if name.strip())
+    for name in names:
+        if not RESEARCH_NAME.fullmatch(name):
+            raise ValueError(f"invalid recipe name {name!r}: use lowercase letters, digits, dots and hyphens")
+    if len(set(names)) != len(names):
+        raise ValueError("a recipe is named twice")
+    return names
+
+
+def docker_network_value(value: str) -> str:
+    if value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value):
+        raise ValueError("expected a Docker network name, or blank")
+    return value
+
+
+def optional_port_value(value: str) -> int | None:
+    return port_value(value) if value else None
+
+
+def otlp_endpoint_value(value: str) -> str:
+    if not value:
+        return ""
+    url = urlsplit(value)
+    if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.query
+            or url.fragment or any(character.isspace() for character in value)):
+        raise ValueError("expected an http(s) OTLP endpoint URL without credentials, a query or a fragment, or blank")
+    url.port
+    return value.rstrip("/")
+
+
 def terminal_network_value(value: str) -> str:
     if value not in ("isolated", "host", "local"):
         raise ValueError("expected isolated, host or local")
@@ -379,12 +414,29 @@ class Settings:
     web_search_language: str = setting("web_search", web_search_language_value, "all", env="LOAF_WEB_SEARCH_LANGUAGE")
     web_search_result_count: int = setting("web_search", web_search_result_count_value, 5,
                                            env="LOAF_WEB_SEARCH_RESULT_COUNT")
+    # The research dispatcher in the Ollama serving containers and the research controller, off by default.
+    research_enabled: bool = setting("research", boolean_value, False, env="LOAF_RESEARCH_ENABLE")
+    research_secret_file: Path = setting("research", path_value, RESEARCH_SECRET)
+    research_recipes: tuple[str, ...] = setting("research", research_recipes_value, ("stories15m-moe-shakespeare",))
+    # Blank keeps the controller's API inside its container; a port publishes it on api_bind_address.
+    research_api_port: int | None = setting("research", optional_port_value, None)
+    research_api_bind_address: str = setting("research", address_value, "127.0.0.1",
+                                             env="LOAF_RESEARCH_API_BIND_ADDRESS")
+    research_include_in_backup: bool = setting("research", boolean_value, True)
+    research_include_runs_in_backup: bool = setting("research", boolean_value, False)
+    # Optional OTLP/HTTP base URL, such as Langfuse's /api/public/otel, for experiment traces.
+    research_otlp_endpoint: str = setting("research", otlp_endpoint_value, "", env="LOAF_RESEARCH_OTLP_ENDPOINT")
+    research_otlp_headers_file: Path | None = setting("research", optional_path_value, None)
+    # An existing Docker network through which the controller reaches the OTLP endpoint, such as a Langfuse
+    # or OpenLIT deployment's. Blank keeps the controller on its internal network only.
+    research_otlp_network: str = setting("research", docker_network_value, "", env="LOAF_RESEARCH_OTLP_NETWORK")
     run_docker_tests: bool = setting("tests", boolean_value, False)
     run_gpu_tests: bool = setting("tests", boolean_value, False)
     run_cpu_tests: bool = setting("tests", boolean_value, False)
     run_catalog_tests: bool = setting("tests", boolean_value, False)
     run_terminal_server_tests: bool = setting("tests", boolean_value, False)
     run_mcpo_tests: bool = setting("tests", boolean_value, False)
+    run_research_tests: bool = setting("tests", boolean_value, False)
     allow_legacy_terminal_bridge: bool = setting("tests", boolean_value, False)
     use_memory_tmp: bool = setting("tests", boolean_value, False)
     log_file: Path | None = setting("tests", optional_path_value, None)
@@ -404,6 +456,8 @@ class Settings:
             if variable := field.metadata.get("env"):
                 value = getattr(self, field.name)
                 values[variable] = str(value).lower() if isinstance(value, bool) else str(value)
+        if self.research_api_port is not None:
+            values["LOAF_RESEARCH_API_PORT"] = str(self.research_api_port)
         return {
             **values,
             "LOAF_ONLINE_NO_CLOUD": str(not self.ollama_cloud).lower(),
@@ -558,6 +612,16 @@ def read_terminal_secret(path: Path) -> bytes:
 
 def terminal_secret_path(project: Path, configured: Path) -> Path:
     return assets.deployment_path(project, configured)
+
+
+def read_research_secret(path: Path) -> bytes:
+    if not path.is_file():
+        raise FileNotFoundError(f"Research key file is missing: {path}. Create it with 'loaf setup research-key'.")
+    with path.open("rb") as source:
+        key = source.read(515)
+    if not TERMINAL_KEY_PATTERN.fullmatch(key):
+        raise ConfigError(f"Invalid research key in {path}: expected 32–512 printable ASCII characters without spaces.")
+    return key
 
 
 def _read_values(path: Path) -> dict:

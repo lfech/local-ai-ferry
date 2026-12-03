@@ -85,8 +85,9 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertEqual(cli.main(["--project-dir", directory, "setup", "-apt-repository"]), 0)
                 self.assertIn("Skip docker: The Docker packages need Debian 12", output.getvalue())
                 self.assertIn("Skip terminal-server-key: The terminal server is disabled.", output.getvalue())
-                self.assertIn("Skipped docker, terminal-server-key. Run loaf setup docker terminal-server-key after "
-                              "resolving the reasons above.", output.getvalue())
+                self.assertIn("Skip research-key: Research is disabled.", output.getvalue())
+                self.assertIn("Skipped docker, terminal-server-key, research-key. Run loaf setup docker "
+                              "terminal-server-key research-key after resolving the reasons above.", output.getvalue())
                 actions["install_toolkit"].assert_called_once()
                 actions["create_test_repository"].assert_not_called()
                 self.assertEqual(cli.main(["--project-dir", directory, "setup", "docker", "toolkit"]), 1)
@@ -138,7 +139,7 @@ class SetupTests(StockDefaultsTestCase):
                 (("setup", "docs"), None, "setup docs does not apply to a source checkout. It carries its own guides"),
                 (("setup", "venv"), Path(directory) / "runtime",
                  "setup venv does not apply to a standalone or wheel deployment. Its parts are docker, toolkit, "
-                 "test-packages, config, terminal-server-key, apt-repository, signature-key."),
+                 "test-packages, config, terminal-server-key, research-key, apt-repository, signature-key."),
             ):
                 with (self.subTest(arguments=arguments), patch.object(setup, "bundled_release", return_value=bundled),
                       redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit)):
@@ -200,7 +201,7 @@ class SetupTests(StockDefaultsTestCase):
                 actions[name].assert_called_once()
             # The fixture defaults disable the terminal server, so its key and repository wait until it is enabled.
             actions["create_test_repository"].assert_not_called()
-            self.assertIn("Skipped terminal-server-key, apt-repository.", log.getvalue())
+            self.assertIn("Skipped terminal-server-key, research-key, apt-repository.", log.getvalue())
             self.assertIn("Deployment ready", log.getvalue())
             self.assertTrue((project / "config/config.ini").is_file())
             self.assertTrue((project / "config/models.ini").is_file())

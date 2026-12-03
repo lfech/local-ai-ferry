@@ -274,14 +274,19 @@ def pin_signature_key(config_file: Path, url: str, pinned: str, *, force: bool =
 
 
 def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group: str | None = None,
-                        force: bool = False) -> None:
-    """Create the terminal server key, from a backup when given. An existing key stays unless force replaces it."""
+                        force: bool = False, research: bool = False) -> None:
+    """Create the terminal server key, or with research the research key, from a backup when given.
+
+    An existing key stays unless force replaces it.
+    """
+    label = "research key" if research else "terminal server key"
+    check = config.read_research_secret if research else config.read_terminal_secret
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise SetupError(f"{path} must be a file.")
     existed = path.exists()
     if existed and not force:
-        config.read_terminal_secret(path)
-        print(f"Keep the existing terminal server key at {path}. Add --force to replace it.")
+        check(path)
+        print(f"Keep the existing {label} at {path}. Add --force to replace it.")
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, pending = mkstemp(dir=path.parent, prefix=".loaf-terminal-key-")
@@ -299,12 +304,13 @@ def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group:
                 existed = None
     finally:
         Path(pending).unlink(missing_ok=True)
-    config.read_terminal_secret(path)
+    check(path)
     if existed:
-        print(f"Replaced the terminal server key at {path}. The next Open WebUI start updates the saved "
-              "terminal connection with the new key.")
+        print(f"Replaced the research key at {path}. Restart the serving profile and the research controller to "
+              "use it." if research else f"Replaced the terminal server key at {path}. The next Open WebUI start "
+              "updates the saved terminal connection with the new key.")
     elif existed is not None:
-        print(f"Created terminal server key at {path}.")
+        print(f"Created {label} at {path}.")
 
 
 def protect_terminal_key(path: str | Path, group: str | None) -> None:

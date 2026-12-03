@@ -897,7 +897,7 @@ class CliTests(StockDefaultsTestCase):
         with patch('loaf.cli.execute_plan') as mocked, redirect_stdout(io.StringIO()):
             self.assertEqual(self.invoke('run', 'offline', '--dry-run'), 0)
         self.assertEqual(mocked.call_args.args[1], cli.plan('offline', terminal_server=False, mcpo_server=False,
-                                                            web_search=False))
+                                                            web_search=False, research_server=False))
         # offline reads no model list, so it refuses the option instead of ignoring it.
         with patch('loaf.cli.execute_plan') as mocked, redirect_stderr(io.StringIO()) as errors, \
                 self.assertRaises(SystemExit):

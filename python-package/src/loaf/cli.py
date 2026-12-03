@@ -24,7 +24,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Iterator, Sequence
 import zlib
 
-from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, integrations, mcpo, readiness, resources, setup, testdeps, transfer, websearch
+from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, integrations, mcpo, readiness, research, resources, setup, testdeps, transfer, websearch
 from .locks import AlreadyRunningError, PROJECT_LOCK, project_lock
 from .progress import wait_status
 from .selection import Selection
@@ -43,7 +43,7 @@ INSTALL_MODES = ("setup", "install")
 DIST_DIR = setup.RELEASE_DIR
 PACKAGE_SCRIPT = Path("scripts/build-release.sh")
 PACKAGE_TARGETS = ("binary", "debian")
-DOWNLOAD_PARTS = ("models", "mcpo")
+DOWNLOAD_PARTS = ("models", "mcpo", "research")
 # Tags may be quantization names or complete GGUF filenames. This conservative
 # grammar checks syntax locally; repository/tag availability is a separate check.
 MODEL_PATTERN = re.compile(
@@ -156,7 +156,8 @@ Step = deployment.Step
 
 STOP_ALL = Step(PROFILES, ("stop",), "Stop all deployment services")
 STOP_WITH_TERMINAL = Step((*PROFILES, deployment.TERMINAL_PROFILE), STOP_ALL.arguments, STOP_ALL.description)
-STOP_DEPLOYMENT = Step((*STOP_WITH_TERMINAL.profiles, mcpo.PROFILE), STOP_ALL.arguments, STOP_ALL.description)
+STOP_DEPLOYMENT = Step((*STOP_WITH_TERMINAL.profiles, mcpo.PROFILE, research.PROFILE), STOP_ALL.arguments,
+                       STOP_ALL.description)
 STOP_DOWNLOADER = Step(("download",), ("stop", *SERVICES["download"]), "Stop the model downloader")
 VALIDATE = Step(PROFILES, ("config", "--quiet"), "Validate the Compose configuration")
 
@@ -166,13 +167,14 @@ def plan(
     export_definitions: bool = False, import_definitions: bool = False,
     terminal_server: bool | None = None, remove_containers: bool = True, cpu: bool = False,
     serving: str | None = None, stop_terminal: bool = True, mcpo_server: bool | None = None,
-    web_search: bool | None = None, recreate: bool = False,
+    web_search: bool | None = None, recreate: bool = False, research_server: bool | None = None,
 ) -> list[Step]:
     """Return a deterministic plan; all validation happens before Docker runs.
 
     stop takes the serving profile to stop, or None for every profile, and restart the profile to stop and start
     again. stop_terminal decides whether the terminal server stops with a selected profile; the caller keeps it
-    for the other running profile.
+    for the other running profile. The research controller stops with a stopped or restarted serving profile and
+    never starts with one: loaf run research starts it.
     """
     if mode not in MODES:
         raise ValueError(f"Unknown mode: {mode}")
@@ -185,6 +187,8 @@ def plan(
         profiles += (mcpo.PROFILE,)
     if web_search is not None:
         profiles += (websearch.PROFILE,)
+    if research_server is not None:
+        profiles += (research.PROFILE,)
     steps = [Step(profiles, VALIDATE.arguments, VALIDATE.description)]
     if mode in ("build", "upgrade"):
         # Only the services that own build definitions produce images.
@@ -196,6 +200,8 @@ def plan(
             builders += (mcpo.SERVICE,)
         if web_search:
             builders += (websearch.SERVICE,)
+        if research_server:
+            builders += (research.SERVICE,)
         description = "Refresh base images and rebuild the local images" if options else "Build the local images"
         return steps + [Step(profiles, ("build", *options, *builders), description)]
     if mode == "stop" and serving is None:
@@ -212,6 +218,8 @@ def plan(
             services += (mcpo.SERVICE,)
         if web_search is False or (web_search and stop_terminal):
             services += (websearch.SERVICE,)
+        if research_server is False or (research_server and stop_terminal):
+            services += (research.SERVICE,)
         # Compose down removes each container without the separate "Going to remove" list.
         if remove_containers:
             steps.append(Step(profiles, ("down", *services), f"Stop and remove the {serving} containers"))
@@ -224,7 +232,7 @@ def plan(
         # Compose recreates the running containers and starts dependencies in one pass.
         terminal = terminal_server if stop_terminal else None
         return plan(serving, wait_timeout=wait_timeout, terminal_server=terminal, cpu=cpu,
-                    mcpo_server=mcpo_server, web_search=web_search, recreate=True)
+                    mcpo_server=mcpo_server, web_search=web_search, recreate=True, research_server=research_server)
 
     profile = mode
     targets = ("ollama-offline",) if import_definitions else SERVICES[profile]
@@ -238,6 +246,10 @@ def plan(
     start_web_search = web_search and profile in SERVING and not import_definitions
     if web_search is not None and not start_web_search:
         others += (websearch.SERVICE,)
+    # A restart replaces the runners that the controller's runs use, so the controller stops with it; a plain run
+    # keeps it, and Compose recreates Ollama only when its settings changed.
+    if research_server is not None and (recreate or profile not in SERVING or import_definitions):
+        others += (research.SERVICE,)
     # Stop other volume writers before handing the store to a different profile.
     # Expose only Ollama when a full restore requests Modelfile replay.
     stop = Step(profiles, ("stop",) if import_definitions else ("stop", *others),
@@ -342,6 +354,7 @@ class Compose:
             files += (assets.DATA_DIR / "compose.terminal-webui.yml",)
         if self.settings.mcpo_enabled:
             files += (assets.DATA_DIR / "compose.mcpo-webui.yml",)
+        files += research.compose_files(self.settings)
         if self.starts_terminal(step):
             if self.settings.terminal_server_apt_source_file is not None:
                 files += (assets.DATA_DIR / "compose.terminal-apt-source.yml",)
@@ -370,6 +383,11 @@ class Compose:
             variables["ROCR_VISIBLE_DEVICES"] = self.settings.rocr_visible_devices
         if self.settings.terminal_server_enabled:
             variables["LOAF_TERMINAL_SECRET_FILE"] = str(self.terminal_secret_file())
+        if self.settings.research_enabled:
+            variables["LOAF_RESEARCH_SECRET_FILE"] = str(self.research_secret_file())
+            if self.settings.research_otlp_headers_file is not None:
+                variables["LOAF_RESEARCH_OTLP_HEADERS_FILE"] = str(
+                    config.terminal_secret_path(self.project_dir, self.settings.research_otlp_headers_file))
         if step is not None and deployment.TERMINAL_SERVICE in step.arguments:
             variables.update(self.terminal_apt_variables(step))
         return variables
@@ -433,6 +451,9 @@ class Compose:
         if target.is_symlink() or (target.exists() and not target.is_file()):
             raise OSError(f"{target} must be a regular file.")
         return target
+
+    def research_secret_file(self) -> Path:
+        return config.terminal_secret_path(self.project_dir, self.settings.research_secret_file)
 
     def terminal_secret_file(self) -> Path:
         return config.terminal_secret_path(self.project_dir, self.settings.terminal_server_secret_file)
@@ -710,13 +731,14 @@ TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--backup-dir", "--archive")
 SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--force", "--repository-dir")
 # Setup parts in the order they run.
 SETUP_PARTS = ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "docs",
-               "terminal-server-key", "apt-repository", "signature-key")
+               "terminal-server-key", "research-key", "apt-repository", "signature-key")
 # The parts that apply to each installation. all, the default, selects every one of them.
 INSTALLATION_PARTS = {
     "checkout": ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "terminal-server-key",
-                 "apt-repository"),
-    "standalone": ("docker", "toolkit", "test-packages", "config", "docs", "terminal-server-key", "apt-repository"),
-    "system": ("docker", "toolkit", "venv", "test-packages", "terminal-server-key", "apt-repository"),
+                 "research-key", "apt-repository"),
+    "standalone": ("docker", "toolkit", "test-packages", "config", "docs", "terminal-server-key", "research-key",
+                   "apt-repository"),
+    "system": ("docker", "toolkit", "venv", "test-packages", "terminal-server-key", "research-key", "apt-repository"),
 }
 INSTALLATION_NAMES = {"checkout": "a source checkout", "standalone": "a standalone or wheel deployment",
                       "system": "the Debian system deployment"}
@@ -759,7 +781,7 @@ RENAMED_OPTIONS = {
 ADOPT_NOTE = "Run inside a copied backup folder to make it the project. The backup moves to backup/.\n"
 SETUP_NOTES = (
     "Parts are all, docker, toolkit, venv, wheels, editable, test-packages, config, docs,\n"
-    "terminal-server-key, apt-repository and signature-key. all is the default and runs every\n"
+    "terminal-server-key, research-key, apt-repository and signature-key. all is the default and runs every\n"
     "part that applies to the installation except signature-key; setup skips a default part\n"
     "that the host cannot use yet. Use --force to replace existing files for the selected parts.\n"
     "'setup apt-repository' prints the settings that use the generated repository.\n"
@@ -790,31 +812,38 @@ COMMAND_HELP = {
     "build": CommandHelp("Build the local deployment images.", (*COMPOSE_OPTIONS, "--with-apt-repos")),
     "upgrade": CommandHelp("Pull updated base images and rebuild local images.", (*COMPOSE_OPTIONS, "--with-apt-repos")),
     "download": CommandHelp(
-        "Download selected Ollama models and prepare enabled MCPO tools.", (*DEPLOYMENT_OPTIONS, *DOWNLOAD_MODEL_OPTIONS),
-        "Parts are models and mcpo. Omit the parts to download models and prepare tools if MCPO is enabled.",
+        "Download selected Ollama models, prepare enabled MCPO tools and stage research recipes.",
+        (*DEPLOYMENT_OPTIONS, *DOWNLOAD_MODEL_OPTIONS),
+        "Parts are models, mcpo and research. Omit the parts to download models, and to prepare tools and stage\n"
+        "research recipes when MCPO and research are enabled.",
     ),
     "run": CommandHelp(
         "Start Ollama and WebUI: offline for disconnected use, online with internet access.",
-        (*START_OPTIONS, "--cpu"), "Profiles are offline and online. Starting one stops the other.",
+        (*START_OPTIONS, "--cpu"), "Profiles are offline and online. Starting one stops the other.\n"
+        "research starts the research controller next to the serving profile, which stays as it is.",
     ),
     "restart": CommandHelp(
         "Stop a serving profile and start it again with new containers.", (*START_OPTIONS, "--cpu"),
-        "Profiles are offline and online. Without one, restart restarts the profile that serves now.",
+        "Profiles are offline and online. Without one, restart restarts the profile that serves now.\n"
+        "research recreates only the research controller with its current settings.",
     ),
     "status": CommandHelp("Check deployment readiness and list containers.", (*COMPOSE_OPTIONS, "--cpu")),
     "stop": CommandHelp(
         "Stop deployment services and remove their containers.", (*COMPOSE_OPTIONS, "--no-remove-containers"),
-        "Name offline or online to stop only that profile. Without a profile, stop stops every service.",
+        "Name offline or online to stop only that profile, which also stops the research controller.\n"
+        "research stops only the controller. Without a profile, stop stops every service.",
     ),
     "docker": CommandHelp("List or remove the deployment's containers, images, volumes and networks."),
+    "research": CommandHelp("Submit, inspect and export research experiments on the serving models."),
     "backup": CommandHelp(
         "Save the deployment in a portable backup folder.",
         (*TRANSFER_OPTIONS, "--verify", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--export",
          "--models-file", "--wait-timeout", "--attach"),
-        "Types are source, config, installers, images, models, webui, terminal and mcpo.\n"
-        "project means config and installers; volumes groups the deployment's data volumes.\n"
-        "terminal adds webui. Omit types to save all available ones; terminal follows\n"
-        "[terminal_server] enabled and include_in_backup. Use --archive with --verify.",
+        "Types are source, config, installers, images, models, webui, terminal, mcpo, research\n"
+        "and research-runs. project means config and installers; volumes groups the deployment's\n"
+        "data volumes except research-runs. terminal adds webui. Omit types to save all available\n"
+        "ones; terminal and research follow their enabled and include_in_backup settings, and\n"
+        "research-runs [research] include_runs_in_backup. Use --archive with --verify.",
     ),
     "restore": CommandHelp(
         "Restore selected types from a backup.",
@@ -864,7 +893,27 @@ COMPLETION_HELP = {
     "remove": CommandHelp("Remove the Bash completion that install created."),
     "print": CommandHelp("Print the Bash completion script."),
 }
-SUBCOMMAND_HELP = {"integration": INTEGRATION_HELP, "docker": DOCKER_HELP, "completion": COMPLETION_HELP}
+RESEARCH_OPTIONS = ("--config-dir", "--namespace")
+RESEARCH_HELP = {
+    "submit": CommandHelp(
+        "Run a staged experiment by name, or an experiment manifest file.", (*RESEARCH_OPTIONS, "--wait"),
+        "With --wait, print the result and return nonzero unless the run completes.",
+    ),
+    "list": CommandHelp("List the research runs.", RESEARCH_OPTIONS),
+    "show": CommandHelp("Show a run's state and result.", RESEARCH_OPTIONS),
+    "cancel": CommandHelp("Cancel an active run at its next request.", RESEARCH_OPTIONS),
+    "export": CommandHelp(
+        "Write a run's manifest, recipe and result as a .tar.gz file.", (*RESEARCH_OPTIONS, "--output", "--with-raw"),
+        "--with-raw adds every raw runner response, which holds the prompts' token IDs.",
+    ),
+    "reproduce": CommandHelp(
+        "Run a completed run's manifest again and compare its result within the tolerance.",
+        (*RESEARCH_OPTIONS, "--wait"),
+    ),
+    "runners": CommandHelp("List the model runners that Ollama has loaded through the research hook.", RESEARCH_OPTIONS),
+}
+SUBCOMMAND_HELP = {"integration": INTEGRATION_HELP, "docker": DOCKER_HELP, "completion": COMPLETION_HELP,
+                   "research": RESEARCH_HELP}
 CLI_USAGE = "%(prog)s [GLOBAL OPTIONS] COMMAND [OPTIONS]"
 
 
@@ -938,6 +987,9 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("-a", "--attach", action="store_true", help="Follow live Compose logs after the workflow.")
     add("--with-apt-repos", action="store_true",
         help="Apply the [terminal_server] APT settings to the terminal image build.")
+    add("--wait", action="store_true", help="Wait for the research run and print its result.")
+    add("--output", type=Path, metavar="PATH", help="Write the research export to PATH (default: RUN.tar.gz).")
+    add("--with-raw", action="store_true", help="Include the raw runner responses in the research export.")
     if selected is None:
         # Former options only point to their new form.
         for flag in (*RENAMED_OPTIONS, "--link-docker-project"):
@@ -961,6 +1013,9 @@ def command_arguments(command: str, subcommand: str | None = None) -> str:
         return "[OPTIONS] [TARGET ...]"
     if command == "run":
         return "[OPTIONS] PROFILE"
+    if command == "research" and subcommand is not None:
+        operand = research.COMMANDS[subcommand]
+        return f"{operand} [OPTIONS]" if operand else "[OPTIONS]"
     if command in ("stop", "restart"):
         return "[OPTIONS] [PROFILE]"
     if command == "docs":
@@ -1272,6 +1327,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
     checkout = not (system or standalone)
     lock_path = project / PROJECT_LOCK
     key_path = config.terminal_secret_path(project, settings.terminal_server_secret_file)
+    research_key_path = config.terminal_secret_path(project, settings.research_secret_file)
     models_name = None if settings.models_file is not None else "models.ini"
     terminal_image = transfer.image_names(namespace, include_terminal=True)[-1]
     repository_dir = (args.repository_dir.expanduser().absolute() if args.repository_dir is not None
@@ -1311,6 +1367,9 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         for part in parts:
             if part in descriptions:
                 print(descriptions[part])
+            elif part == "research-key":
+                print(f"{'Replace' if force and research_key_path.exists() else 'Create'} the research key at "
+                      f"{research_key_path}" + (" if missing." if not force else "."))
             elif part == "terminal-server-key":
                 from_backup = archive is not None and "terminal" in archive.items
                 print(f"{'Replace' if force and key_path.exists() else 'Create'} the terminal server key at {key_path}"
@@ -1324,6 +1383,12 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         from_backup = archive is not None and "terminal" in archive.items and (force or not key_path.exists())
         archived_key = transfer.setup_from_archive(archive, project, installers=False) if from_backup else None
         setup.ensure_terminal_key(key_path, archived_key, group=setup.SYSTEM_GROUP if system else None, force=force)
+
+    def research_key():
+        if not settings.research_enabled and "research-key" not in named:
+            raise setup.PartUnavailable("Research is disabled.")
+        setup.ensure_terminal_key(research_key_path, group=setup.SYSTEM_GROUP if system else None, force=force,
+                                  research=True)
 
     def apt_repository():
         if not settings.terminal_server_enabled and "apt-repository" not in named:
@@ -1342,6 +1407,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
                                                       **({"system": True} if system else {})),
         "docs": lambda: docs.export(project, force=force),
         "terminal-server-key": terminal_key,
+        "research-key": research_key,
         "apt-repository": apt_repository,
         "signature-key": lambda: setup.pin_signature_key(
             config_dir / config.CONFIG_NAME, settings.package_code_signature_key_url,
@@ -1547,6 +1613,7 @@ def backup_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
                 skip_mcpo=skip_mcpo,
                 skip_web_search=skip_web_search,
                 include_mcpo_image=scope.settings.mcpo_enabled,
+                include_research_image=scope.settings.research_enabled,
                 mcpo_definition=mcpo_path,
                 mcpo_registry=scope.settings.mcpo_npm_registry,
                 system=scope.system_mode,
@@ -1679,6 +1746,117 @@ def status_command(args, scope: Scope, *, compose: Compose, steps: Sequence[Step
     return 0
 
 
+def research_profiles(settings: config.Settings) -> tuple[str, ...]:
+    profiles = (*PROFILES, research.PROFILE)
+    if settings.terminal_server_enabled:
+        profiles += (deployment.TERMINAL_PROFILE,)
+    if settings.mcpo_enabled:
+        profiles += (mcpo.PROFILE,)
+    if settings.web_search_enabled:
+        profiles += (websearch.PROFILE,)
+    return profiles
+
+
+def require_research(scope: Scope) -> None:
+    if not scope.settings.research_enabled:
+        raise research.ResearchError(
+            "Research is disabled. Set [research] enabled = true, create the key with "
+            + next_command(scope.project_dir, scope.override_dir, None, "setup", "research-key",
+                           system=scope.system_mode)
+            + ", then apply it to the serving profile with loaf run offline or loaf run online.")
+
+
+def controller_running(compose: Compose) -> bool:
+    step = Step((research.PROFILE,), ("ps", "--status", "running", "--services", research.SERVICE))
+    environment = compose.environment(compose.variables(step))
+    return research.SERVICE in docker_query(compose.command(step), environment, compose.project_dir).split()
+
+
+def research_lifecycle(args, scope: Scope, compose: Compose, action: str, *, timeout: int,
+                       remove_containers: bool) -> int:
+    """Start, recreate or stop only the research controller; the serving containers stay as they are."""
+    require_research(scope)
+    lock_path = scope.project_dir / PROJECT_LOCK
+    steps = [Step(research_profiles(scope.settings), VALIDATE.arguments, VALIDATE.description),
+             *research.lifecycle_steps(action, wait_timeout=timeout, remove_containers=remove_containers)]
+    if action == "stop":
+        execute_plan(compose, steps, lock_path=lock_path, dry_run=args.dry_run)
+        if not args.dry_run:
+            print("The research controller is stopped; its active runs were cancelled.", flush=True)
+        return 0
+    config.read_research_secret(compose.research_secret_file())
+    if args.dry_run:
+        print("A real run first checks that a serving profile runs with the research dispatcher.")
+        execute_plan(compose, steps, lock_path=lock_path, dry_run=True)
+        return 0
+    with project_lock(lock_path):
+        state = serving_state(compose)
+        if len(state.profiles) != 1:
+            raise research.ResearchError(
+                ("Both serving profiles have running containers. " if state.profiles else "No serving profile runs. ")
+                + "Start one first: " + next_command(scope.project_dir, scope.override_dir, None, "run", "offline",
+                                                     system=scope.system_mode))
+        serving = state.profiles[0]
+        try:
+            docker_query(compose.command(research.dispatcher_check(serving)),
+                         compose.environment(compose.variables()), compose.project_dir)
+        except DockerQueryError as exc:
+            raise research.ResearchError(
+                f"The {serving} Ollama container has no research dispatcher ({exc}). It started before [research] "
+                f"enabled = true, or from an image without the research hook: run loaf build, then loaf run "
+                f"{serving}.") from exc
+        execute_plan(compose, steps, lock_path=None)
+    print("The research controller is ready. Submit an experiment, for example: "
+          + next_command(scope.project_dir, scope.override_dir, None, "research", "submit", "adapter-margin", "--wait",
+                         system=scope.system_mode), flush=True)
+    if args.attach:
+        compose.execute(Step((research.PROFILE,), ("logs", "--follow", "--tail", "0", research.SERVICE)))
+    return 0
+
+
+def research_client(args, scope: Scope, compose: Compose, command: str, operand: str | None) -> int:
+    """Run one research command in the controller; manifests travel on standard input, exports on output."""
+    require_research(scope)
+    if not controller_running(compose):
+        raise research.ResearchError("The research controller is not running. Start it with: " + next_command(
+            scope.project_dir, scope.override_dir, None, "run", "research", system=scope.system_mode))
+    arguments, stdin = [], None
+    if command == "submit":
+        path = Path(operand)
+        if path.suffix == ".json" or path.is_file():
+            with path.open("rb") as source:
+                stdin = source.read(1024 * 1024 + 1)
+            arguments = ["-"]
+        elif config.RESEARCH_NAME.fullmatch(operand):
+            arguments = [operand]
+        else:
+            raise research.ResearchError(f"{operand} is neither a manifest file nor a staged experiment name.")
+    elif operand is not None:
+        arguments = [operand]
+    if args.wait:
+        arguments.append("--wait")
+    if command == "export" and args.with_raw:
+        arguments.append("--raw")
+    step = research.client_step(command, *arguments)
+    if compose.verbose:
+        compose.trace(step)
+    environment = compose.environment(compose.variables(step))
+    if command != "export":
+        return subprocess.run(compose.command(step), cwd=compose.project_dir, env=environment, input=stdin,
+                              check=False).returncode
+    output = (args.output or Path(f"{operand}.tar.gz")).absolute()
+    with NamedTemporaryFile(dir=output.parent, prefix=f".{output.name}.", delete=False) as pending:
+        result = subprocess.run(compose.command(step), cwd=compose.project_dir, env=environment, stdout=pending,
+                                check=False)
+    if result.returncode:
+        Path(pending.name).unlink(missing_ok=True)
+        return result.returncode
+    Path(pending.name).chmod(0o600)
+    os.replace(pending.name, output)
+    print(f"Wrote {output}" + (" with the raw runner responses." if args.with_raw else "."), flush=True)
+    return 0
+
+
 def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -> int:
     # Only full option names: a prefix such as --all must not select --allow-root.
     parser = ArgumentParser(prog="loaf", usage=CLI_USAGE, add_help=False, allow_abbrev=False)
@@ -1712,6 +1890,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     docker_command = None
     docker_types = ()
     completion_command = None
+    research_command = None
+    research_operand = None
     targets = ()
     components = None
     setup_selection = None
@@ -1753,9 +1933,18 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             parser.error("invalid completion command. Use install, remove or print.")
         completion_command = args.arguments[0]
     elif args.mode in ("run", "stop", "restart") and args.arguments:
-        if len(args.arguments) != 1 or args.arguments[0] not in SERVING:
-            parser.error(f"{args.mode} takes one profile: offline or online.")
+        if len(args.arguments) != 1 or args.arguments[0] not in (*SERVING, research.PROFILE):
+            parser.error(f"{args.mode} takes one profile: offline, online or research.")
         serving = args.arguments[0]
+    elif args.mode == "research" and args.arguments:
+        research_command, *operands = args.arguments
+        if research_command not in RESEARCH_HELP:
+            parser.error(f"invalid research command. Use {', '.join(RESEARCH_HELP)}.")
+        if len(operands) != (1 if research.COMMANDS[research_command] else 0):
+            parser.error(f"research {research_command} takes "
+                         + (research.COMMANDS[research_command] if research.COMMANDS[research_command] else "no arguments")
+                         + f". See 'loaf research {research_command} --help'.")
+        research_operand = operands[0] if operands else None
     elif args.mode == "package":
         if args.reset_version_counter:
             if args.arguments or args.full_licenses or args.default_config_dir is not None:
@@ -1774,7 +1963,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             parser.error("Use the integration name with loaf integration.")
         parser.error(f"Unexpected arguments for {args.mode}. See 'loaf {args.mode} --help'.")
     if args.help:
-        show_help(args.mode, integration or docker_command or completion_command)
+        show_help(args.mode, integration or docker_command or completion_command or research_command)
     if args.version:
         if args.mode is not None:
             parser.error("--version takes no command. Use loaf version for the installation details.")
@@ -1796,6 +1985,14 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error("docker requires a command: ps or rm.")
     if args.mode == "completion" and completion_command is None:
         parser.error("completion requires a command: install, remove or print.")
+    if args.mode == "research" and research_command is None:
+        parser.error(f"research requires a command: {', '.join(RESEARCH_HELP)}.")
+    if args.wait and research_command not in ("submit", "reproduce"):
+        parser.error("--wait is only supported by research submit and research reproduce.")
+    if (args.output is not None or args.with_raw) and research_command != "export":
+        parser.error("--output and --with-raw are only supported by research export.")
+    if args.mode == "research" and args.dry_run:
+        parser.error("research commands talk to the running controller. Omit --dry-run.")
     if docker_command == "rm" and not docker_types:
         parser.error("docker rm requires one or more types: all, containers, images, volumes or networks.")
     if docker_command == "ps" and args.dry_run:
@@ -1804,7 +2001,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             and args.mode not in INSTALL_MODES:
         parser.error("--force is only supported by setup, docker rm and clean --full.")
     editor_integration = integration in ("continue", "kilo")
-    named = (transfer.expand_types(components, mcpo_available=True, defaults=transfer.TYPES)
+    named = (transfer.expand_types(components, mcpo_available=True, research_available=True, defaults=transfer.TYPES)
              if components is not None and args.arguments else ())
     # Named types decide these options before any backup is searched; the defaults are checked later.
     if args.mode == "backup" and args.export_models and named and "models" not in named:
@@ -1995,10 +2192,13 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             mcpo_available = settings.mcpo_enabled and not args.no_mcpo
             defaults = (transfer.default_backup_types(
                 project_dir, terminal=terminal and settings.terminal_server_include_in_backup,
-                mcpo_enabled=mcpo_available and settings.mcpo_include_in_backup)
+                mcpo_enabled=mcpo_available and settings.mcpo_include_in_backup,
+                research_enabled=settings.research_enabled and settings.research_include_in_backup,
+                research_runs=settings.research_enabled and settings.research_include_runs_in_backup)
                 if not components.operations or not components.operations[0][0] else ())
             selected = transfer.expand_types(components, terminal_available=terminal,
-                                             mcpo_available=mcpo_available, defaults=defaults)
+                                             mcpo_available=mcpo_available,
+                                             research_available=settings.research_enabled, defaults=defaults)
             if args.no_terminal_server and "terminal" in selected:
                 parser.error("--no-terminal-server leaves out the terminal type. Omit one of them.")
             if args.no_mcpo and "mcpo" in selected:
@@ -2039,20 +2239,25 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     workflow_mode = serving if args.mode in ("run", "restart") else args.mode
     download_parts = ()
     if args.mode == "download":
-        download_parts = download_selection.resolve(DOWNLOAD_PARTS if settings.mcpo_enabled else ("models",))
+        defaults = ("models", *(("mcpo",) if settings.mcpo_enabled else ()),
+                    *(("research",) if settings.research_enabled else ()))
+        download_parts = download_selection.resolve(defaults)
         if not download_parts:
             parser.error("No enabled download parts selected.")
         if "models" not in download_parts:
             workflow_mode = None
         if "mcpo" in download_parts and not settings.mcpo_enabled:
             parser.error("The mcpo download part requires [mcpo] enabled = true in config.ini.")
+        if "research" in download_parts and not settings.research_enabled:
+            parser.error("The research download part requires [research] enabled = true in config.ini.")
     if export_models:
         workflow_mode = "download"
     elif import_models:
         workflow_mode = "offline"
     if args.models_file is not None and not export_models and args.mode != "download" and not editor_integration:
         parser.error("--models-file is supported by download, backup --export, integration continue and integration kilo.")
-    if args.wait_timeout is not None and workflow_mode not in SERVICES and args.mode != "restart":
+    if args.wait_timeout is not None and workflow_mode not in SERVICES and args.mode != "restart" \
+            and not (args.mode == "run" and serving == research.PROFILE):
         parser.error("--wait-timeout is only supported by commands that start services.")
     if args.with_apt_repos and not settings.terminal_server_enabled:
         parser.error("--with-apt-repos applies to the terminal image, which builds only with [terminal_server] "
@@ -2131,9 +2336,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error(message)
     # restart, and stop PROFILE with the terminal server, ask Docker what runs. A real run asks and plans under the
     # project lock, so that a concurrent loaf command cannot change the answer before the steps run.
-    ask_docker = not args.dry_run and (args.mode == "restart" or (
+    ask_docker = not args.dry_run and serving != research.PROFILE and (args.mode == "restart" or (
         args.mode == "stop" and serving is not None
-        and (settings.terminal_server_enabled or settings.mcpo_enabled or settings.web_search_enabled)))
+        and (settings.terminal_server_enabled or settings.mcpo_enabled or settings.web_search_enabled
+             or settings.research_enabled)))
     cpu_file = assets.DATA_DIR / "compose.cpu.yml"
     if (args.cpu or args.mode == "restart") and not cpu_file.is_file():
         parser.error(f"The CPU Compose override is missing: {cpu_file}.")
@@ -2192,13 +2398,15 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         mcpo_definition = mcpo.read(mcpo_path) if mcpo_download or mcpo_serving else None
         timeout = args.wait_timeout if args.wait_timeout is not None else settings.wait_timeout
         terminal = settings.terminal_server_enabled
-        if workflow_mode in MODES and (args.mode != "restore" or args.dry_run) and not ask_docker:
+        if workflow_mode in MODES and (args.mode != "restore" or args.dry_run) and not ask_docker \
+                and serving != research.PROFILE:
             steps = plan(
                 "restart" if args.mode == "restart" else workflow_mode, models, wait_timeout=timeout,
                 export_definitions=export_models, import_definitions=import_models,
                 terminal_server=terminal, remove_containers=remove_containers, cpu=cpu,
                 serving=serving if args.mode in ("stop", "restart") else None,
                 mcpo_server=settings.mcpo_enabled, web_search=settings.web_search_enabled,
+                research_server=settings.research_enabled,
             )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
@@ -2233,6 +2441,11 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                                  standalone=standalone_setup)
         compose = Compose(project_dir, files=compose_files, namespace=namespace, settings=settings, verbose=args.verbose,
                           build_apt_sources=args.with_apt_repos)
+        if serving == research.PROFILE:
+            return research_lifecycle(args, scope, compose, args.mode, timeout=timeout,
+                                      remove_containers=remove_containers)
+        if args.mode == "research":
+            return research_client(args, scope, compose, research_command, research_operand)
         if settings.terminal_server_enabled and args.mode in ("run", "restart"):
             if not compose.terminal_secret_file().exists():
                 raise FileNotFoundError(
@@ -2286,7 +2499,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 steps = plan(args.mode, wait_timeout=timeout, terminal_server=terminal,
                              remove_containers=remove_containers, cpu=cpu, serving=serving,
                              stop_terminal=other not in state.profiles, mcpo_server=settings.mcpo_enabled,
-                             web_search=settings.web_search_enabled)
+                             web_search=settings.web_search_enabled, research_server=settings.research_enabled)
                 if mcpo_definition is not None:
                     compose.mcpo_generation = mcpo.prepare(
                         project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry, online=False,
@@ -2311,6 +2524,11 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                         execute_plan(compose, steps, lock_path=None)
             if mcpo_definition is None or args.dry_run:
                 execute_plan(compose, steps, lock_path=lock_path, dry_run=args.dry_run)
+            if "research" in download_parts:
+                # After the models: staging checks each adapter against its model's weights in the Ollama store.
+                with nullcontext() if args.dry_run else project_lock(lock_path):
+                    research.stage(project_dir, namespace, settings, layer_dirs, dry_run=args.dry_run,
+                                   verbose=args.verbose)
         if args.dry_run and args.mode in ("stop", "restart") and serving:
             if deployment.TERMINAL_SERVICE in steps[1].arguments:
                 other = next(profile for profile in SERVING if profile != serving)
@@ -2344,7 +2562,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     except subprocess.CalledProcessError as exc:
         return command_failure(exc)
     except (OSError, config.ConfigError, AlreadyRunningError, setup.SetupError, transfer.TransferError,
-            DockerQueryError, acceleration.AccelerationError, tarfile.TarError, EOFError, zlib.error) as exc:
+            DockerQueryError, acceleration.AccelerationError, research.ResearchError, tarfile.TarError, EOFError,
+            zlib.error) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

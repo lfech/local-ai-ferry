@@ -187,6 +187,7 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [Host integrations](docs/integrations.md) | Run loaf as a systemd service |
 | [MCPO tool server](docs/mcpo.md) | Prepare and transfer pinned npm and Python tools for Open WebUI |
 | [Web search](docs/web-search.md) | Optional keyless SearXNG backend for Open WebUI web search |
+| [Research](docs/research.md) | Experiments on the served models through the research hook, dispatcher and controller; Langfuse and OpenLIT telemetry |
 | [Troubleshooting](docs/troubleshooting.md) | GPU access, imports and deployment failures |
 | [CLI reference](docs/cli-help.md) | Every command and its options, the one place that explains them |
 | [Architecture](docs/specification/architecture.md) | Launcher, CPU and GPU serving, Compose networks, Open Terminal and transfer design |
@@ -205,8 +206,9 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [Web search proposal](docs/proposals/done/web-search-engine.md) | Implemented keyless SearXNG backend for Open WebUI |
 | [Agent settings proposal](docs/proposals/done/open-webui-agent-settings.md) | Proposed agent-capable Open WebUI defaults for local models |
 | [AMD GPU proposal](docs/proposals/done/amd-gpu-support.md) | ROCm and ROCDXG acceleration for native Debian and WSL2; implemented, ⚠️ untested on AMD hardware |
-| [Live model research proposal](docs/proposals/llm-research.md) | Proposed offline research workbench with request-scoped interventions on the served model |
-| [Live model research plan](docs/proposals/llm-research-todos.md) | Feasibility results and implementation TODOs for the research proposal, awaiting author review |
+| [Live model research proposal](docs/proposals/llm-research/llm-research.md) | Proposed offline research workbench with request-scoped interventions on the served model |
+| [Live model research plan](docs/proposals/llm-research/llm-research-todos.md) | Feasibility results and the implementation plan with the author's decisions |
+| [Live model research report](docs/proposals/llm-research/llm-research-report.md) | Implementation of the research dispatcher and controller, and the Langfuse and OpenLIT coupling experiments |
 
 ## Development disclosure
 

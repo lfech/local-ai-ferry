@@ -42,6 +42,16 @@ ENV OLLAMA_HOST=0.0.0.0:11434 \
     OLLAMA_MODELS=/ollama/models \
     OLLAMA_NOPRUNE=true
 EXPOSE 11434
+# The research hook: Ollama starts its llama.cpp runner through research-runner, which runs the bundled
+# llama-server unchanged unless [research] enabled = true. The dispatcher needs Python's standard library.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 \
+    && rm -rf /var/lib/apt/lists/*
+COPY research-runner research-dispatcher.py /usr/local/lib/loaf/
+RUN sed -i 's/\r$//' /usr/local/lib/loaf/research-runner \
+    && mv /usr/lib/ollama/llama-server /usr/lib/ollama/llama-server-ollama \
+    && install -m 0755 /usr/local/lib/loaf/research-runner /usr/lib/ollama/llama-server \
+    && rm /usr/local/lib/loaf/research-runner
 
 FROM runtime AS ollama-online
 RUN apt-get update \

@@ -1,0 +1,20 @@
+{
+ "schema": "loaf.research.experiment/1",
+ "name": "adapter-margin",
+ "kind": "adapter-sweep",
+ "recipe": "stories15m-moe-shakespeare",
+ "description": "How the Shakespeare adapter shifts the next-token choice between two candidates, per example.",
+ "examples": [
+  {"name": "glass", "prompt": "Look in thy glass", "candidates": [" in", " was"]},
+  {"name": "time", "prompt": "Once upon a time, there was a", "candidates": [" little", " king"]}
+ ],
+ "arms": [
+  {"name": "base", "adapters": {"shakespeare": 0.0}},
+  {"name": "half", "adapters": {"shakespeare": 0.5}},
+  {"name": "adapter", "adapters": {"shakespeare": 1.0}}
+ ],
+ "repeats": 3,
+ "temperature": 0,
+ "seed": 1,
+ "top_k": 20
+}
