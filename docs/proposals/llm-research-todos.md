@@ -2,6 +2,8 @@
 
 Plan for review · 3 December 2026 · baseline `f09bb9f` · [Proposal](llm-research.md)
 
+The decisions are recorded in [Proposal decisions](../specification/todo.md#proposal-llm-research-todosmd-decisions)
+
 Status: **awaiting the author's review**. Nothing here is implemented. The decisions in
 [section 1](#1-decisions-for-the-author) change the specification and need the author's approval
 before work starts. The [specification](../specification/) stays unchanged until then.
