@@ -8,8 +8,9 @@ design, and the [development record](../records/development.md) and
 
 See the [development rules](#development-rules). Skip empty steps.
 
-1. Resolve and carry out [problem fixes](#issue-fixing).
-2. Implement new [core functionality](#core-functionality). 
+1. Resolve and carry out [problem fixes](#issue-fixing)
+2. Implement new [core functionality](#core-functionality)
+2. Execute and record a few items in traceability according to [Assessment](quality-assurance.md)
 3. Test according to [testing](#testing)
 4. Run the additional [audit](#audit)
 5. Update record entries as necessary in the folder [Records](../records/)
