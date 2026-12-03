@@ -199,6 +199,7 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [Release Record](docs/records/releases.md) | Release records with explanations |
 | [Verification record](docs/records/verification.md) | Verification scope, findings and follow-up checks |
 | [Problems](docs/issues/issues.md) | Active issues |
+| [Assesment of Quality](docs/issues/assesment.md) | Active issues |
 | [Resolutions](docs/issues/resolutions.md) | Decisions for active issues |
 | [To-do](docs/specification/todo.md) | Features planned for the current development cycle |
 | [Web search proposal](docs/proposals/done/web-search-engine.md) | Implemented keyless SearXNG backend for Open WebUI |
