@@ -170,8 +170,16 @@ def stored_connections(db):
     return value if isinstance(value, list) else None
 
 
-def sync_terminal_key(environ, db):
-    """Keep the saved loaf terminal connection aligned with the current bearer key on every start."""
+# Names that earlier loaf releases preset for the terminal connection; the startup sync replaces them.
+FORMER_TERMINAL_NAMES = ("Terminal",)
+
+
+def sync_terminal_connection(environ, db):
+    """Keep the saved loaf terminal connection aligned with the current bearer key on every start.
+
+    It also renames a connection that still has a name that loaf preset earlier; a name that an administrator
+    chose stays.
+    """
     if db is None:
         return
     preset = next((item for item in environment_json(environ, "TERMINAL_SERVER_CONNECTIONS", [])
@@ -194,8 +202,13 @@ def sync_terminal_key(environ, db):
         return
     changed = False
     for entry in stored:
-        if isinstance(entry, dict) and entry.get("id") == TERMINAL_CONNECTION_ID and entry.get("key") != preset["key"]:
+        if not (isinstance(entry, dict) and entry.get("id") == TERMINAL_CONNECTION_ID):
+            continue
+        if entry.get("key") != preset["key"]:
             entry["key"] = preset["key"]
+            changed = True
+        if entry.get("name") in FORMER_TERMINAL_NAMES and isinstance(preset.get("name"), str):
+            entry["name"] = preset["name"]
             changed = True
     if changed:
         db.execute("UPDATE config SET value = ? WHERE key = ?", (json.dumps(stored), TERMINAL_CONNECTIONS_KEY))
@@ -224,8 +237,8 @@ def apply_settings(environ, desired, db=None):
     initial_servers = environment_json(environ, "TOOL_SERVER_CONNECTIONS", [])
     servers, seed_servers = update_setting(db, CONFIG_KEY, initial_servers, lambda current: merge(current, desired))
     if db is not None:
-        # Open WebUI seeds the terminal connection once; keep its key current on every start.
-        sync_terminal_key(environ, db)
+        # Open WebUI seeds the terminal connection once; keep its key and loaf's name current on every start.
+        sync_terminal_connection(environ, db)
     sync = config_sync_enabled(environ)
     tool_ids = []
     if environ.get("LOAF_MCPO_TOOLS", "all") == "all":

@@ -20,7 +20,7 @@ GRANTS = {"admins": [], "users": [{"principal_type": "user", "principal_id": "*"
 
 def terminal_connections(key: str, access: str) -> str:
     return json.dumps([{
-        "id": "loaf-terminal", "name": "Terminal", "enabled": True, "url": "http://terminal-server:8000",
+        "id": "loaf-terminal", "name": "Open Terminal", "enabled": True, "url": "http://terminal-server:8000",
         "path": "/openapi.json", "auth_type": "bearer", "key": key, "server_type": "terminal",
         "config": {"access_grants": GRANTS[access]},
     }])

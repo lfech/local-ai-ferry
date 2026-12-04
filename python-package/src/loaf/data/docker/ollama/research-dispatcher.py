@@ -35,6 +35,9 @@ GET_ENDPOINTS = {"health", "props", "lora-adapters", "slots", "metrics"}
 POST_ENDPOINTS = {"completion", "tokenize", "detokenize", "apply-template"}
 DIGEST = re.compile(r"sha256-([0-9a-f]{64})$")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}")
+ADAPTER_PATH = re.compile(r"/research/config/adapters/([0-9a-f]{64})\.gguf")
+# ggml loads one shared library per compute backend, such as libggml-cpu-haswell.so or libggml-cuda.so.
+BACKEND = re.compile(r"/libggml-([a-z0-9_-]+)\.so")
 
 
 class RequestError(Exception):
@@ -48,6 +51,15 @@ def boot_time() -> float:
         if line.startswith("btime "):
             return float(line.split()[1])
     return 0.0
+
+
+def backends(pid: int) -> list[str]:
+    """The ggml compute backends that a runner process has loaded: the device its results come from."""
+    try:
+        maps = (PROC / str(pid) / "maps").read_text()
+    except OSError:
+        return []
+    return sorted({name for name in BACKEND.findall(maps) if name != "base"})
 
 
 def runner(pid: int) -> dict | None:
@@ -71,7 +83,7 @@ def runner(pid: int) -> dict | None:
         "started": round(boot_time() + ticks / os.sysconf("SC_CLK_TCK"), 2),
         "port": int(options["--port"]), "model_path": model, "digest": match.group(1) if match else None,
         "research_adapters": adapters, "parallel": int(options.get("-np", "1")),
-        "context": int(options.get("-c", "0")), "args": args[1:],
+        "context": int(options.get("-c", "0")), "backends": backends(pid), "args": args[1:],
     }
 
 
@@ -142,23 +154,43 @@ def reload(name: str, keep_alive: str, wait: float = 120.0) -> dict:
     return load(name, keep_alive)
 
 
-def check_adapter_selection(target: dict, body: dict) -> None:
-    """Every request that names adapters must name each loaded adapter by a known ID.
+def scale(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and -8 <= value <= 8
 
-    llama-server treats an empty list as "use the global scales" and ignores unknown IDs, so such a request
-    would silently measure something else than it asks for.
+
+def bind_adapter_scales(target: dict, body: dict) -> None:
+    """Bind a complete adapter scale vector to one completion, or refuse it.
+
+    A request names adapters either by the SHA-256 of their staged file ("adapters": {"<sha256>": scale}) or by
+    the runner's own IDs ("lora": [{"id": 0, "scale": 0.5}]). Either way it must name each loaded adapter once:
+    llama-server treats an empty list as "use the global scales" and ignores unknown IDs, so such a request would
+    silently measure something else than it asks for. The global scales must still be 0, the value that keeps
+    ordinary chats on the base model.
     """
-    if "lora" not in body:
+    if "lora" not in body and "adapters" not in body:
+        return
+    if "lora" in body and "adapters" in body:
+        raise RequestError(HTTPStatus.BAD_REQUEST, "name adapters either by lora ID or by sha256, not both")
+    _, raw = http_json("GET", f"http://127.0.0.1:{target['port']}/lora-adapters", timeout=30)
+    loaded = json.loads(raw)
+    if any(item.get("scale") != 0 for item in loaded):
+        raise RequestError(HTTPStatus.CONFLICT, "a global adapter scale of this runner is not 0")
+    if "adapters" in body:
+        by_digest = {match.group(1): item["id"] for item in loaded
+                     if (match := ADAPTER_PATH.fullmatch(str(item.get("path", ""))))}
+        selection = body.pop("adapters")
+        if not isinstance(selection, dict) or set(selection) != set(by_digest) or not all(
+                scale(value) for value in selection.values()):
+            raise RequestError(HTTPStatus.BAD_REQUEST, "adapters must map the sha256 of each loaded adapter "
+                                                        f"{sorted(by_digest)} to a scale from -8 to 8")
+        body["lora"] = [{"id": by_digest[digest], "scale": float(value)} for digest, value in selection.items()]
         return
     selection = body["lora"]
-    if not isinstance(selection, list) or not selection:
-        raise RequestError(HTTPStatus.BAD_REQUEST, "lora must list every loaded adapter with its scale")
-    _, raw = http_json("GET", f"http://127.0.0.1:{target['port']}/lora-adapters", timeout=30)
-    loaded = {item["id"] for item in json.loads(raw)}
-    named = [item.get("id") if isinstance(item, dict) else None for item in selection]
-    if sorted(named, key=str) != sorted(loaded) or not all(
-            isinstance(item.get("scale"), (int, float)) for item in selection):
-        raise RequestError(HTTPStatus.BAD_REQUEST, f"lora must name each loaded adapter id {sorted(loaded)} once")
+    ids = {item["id"] for item in loaded}
+    named = [item.get("id") if isinstance(item, dict) else None for item in selection] \
+        if isinstance(selection, list) else []
+    if not named or sorted(named, key=str) != sorted(ids) or not all(scale(item.get("scale")) for item in selection):
+        raise RequestError(HTTPStatus.BAD_REQUEST, f"lora must name each loaded adapter id {sorted(ids)} once")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -228,9 +260,14 @@ class Handler(BaseHTTPRequestHandler):
             raise RequestError(HTTPStatus.GONE, f"runner {runner_id} is no longer running")
         body = self.body() if method == "POST" else None
         if body is not None and endpoint == "completion":
-            body["stream"] = False
-            check_adapter_selection(target, body)
+            # A research completion recomputes its whole prompt, so that no other request's cache shapes it.
+            body["stream"], body["cache_prompt"] = False, False
+            bind_adapter_scales(target, body)
         status, raw = http_json(method, f"http://127.0.0.1:{target['port']}/{endpoint}", body)
+        if body is not None and endpoint == "completion" and status == 200:
+            reused = json.loads(raw).get("timings", {}).get("cache_n", 0)
+            if reused:
+                raise RequestError(HTTPStatus.BAD_GATEWAY, f"the runner reused {reused} cached prompt tokens")
         content_type = "text/plain; version=0.0.4" if endpoint == "metrics" else "application/json"
         self.reply(HTTPStatus(status), None, raw=raw, content_type=content_type)
 

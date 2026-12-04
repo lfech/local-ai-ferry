@@ -1,7 +1,6 @@
 # compose.research.yml - loaf adds this file when [research] enabled = true.
 # The Ollama serving containers start their model runners through the research hook and run the research
-# dispatcher on the internal research-control network. The research controller joins only that network;
-# loaf run research starts it, loaf stop research stops it, and it stops with the serving profile.
+# dispatcher on the internal research-control network, where the research controller of compose.yml reaches it.
 x-research-ollama: &research-ollama
   environment:
     LOAF_RESEARCH_ENABLE: "true"
@@ -27,55 +26,3 @@ services:
         aliases: [ollama-offline]
       research-control:
         aliases: [research-dispatcher]
-
-  research-controller:
-    scale: 1
-    profiles: [research]
-    image: loaf/research:${LOAF_NAMESPACE:-latest}
-    pull_policy: never
-    build:
-      context: ${LOAF_DOCKER_DIR:-./docker}/research
-    init: true
-    read_only: true
-    security_opt: [no-new-privileges:true]
-    cap_drop: [ALL]
-    # A bind-mounted secret keeps the project user's owner-only permissions.
-    cap_add: [DAC_OVERRIDE]
-    pids_limit: 128
-    mem_limit: 512m
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=64m
-    environment:
-      LOAF_RESEARCH_NAMESPACE: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}"
-      LOAF_RESEARCH_OTLP_ENDPOINT: "${LOAF_RESEARCH_OTLP_ENDPOINT:-}"
-    secrets: [research-key]
-    volumes:
-      - type: volume
-        source: research
-        target: /research/config
-        read_only: true
-      - research-runs:/research/runs
-    # No depends_on: Compose would recreate a changed Ollama service when it starts the controller.
-    networks: [research-control]
-    healthcheck:
-      test: [CMD, python3, /opt/loaf-research/client.py, health]
-      interval: 5s
-      timeout: 5s
-      retries: 6
-      start_period: 10s
-    stop_grace_period: 30s
-    restart: unless-stopped
-
-secrets:
-  research-key:
-    file: ${LOAF_RESEARCH_SECRET_FILE:-./config/research.key}
-
-volumes:
-  research:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research"
-  research-runs:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-runs"
-
-networks:
-  research-control:
-    internal: true

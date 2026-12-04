@@ -684,9 +684,12 @@ class Workspaces:
             workspace = self.active.get(key)
             if workspace is None:
                 if not self.has_slot(key, owner_key):
-                    # An account at its own limit gives up one of its idle containers first.
+                    # An account at its own limit gives up its least recently used container without running
+                    # work at once, so that its draft or another chat can start; otherwise Open WebUI's folder
+                    # menu fails with a generic message. Other accounts' containers keep idle_seconds.
                     full = self.account_slots(owner_key) >= self.policy.per_account
-                    await self.reclaim_idle(one=True, owner_key=owner_key if full else None)
+                    await self.reclaim_idle(one=True, owner_key=owner_key if full else None,
+                                            minimum=0 if full else None)
                 if not self.has_slot(key, owner_key):
                     if self.account_slots(owner_key) >= self.policy.per_account:
                         raise web.HTTPServiceUnavailable(
@@ -727,8 +730,10 @@ class Workspaces:
                         del self.active[key]
                         await self.park(key, workspace.container)
 
-    async def idle(self, workspace):
-        if workspace.active or monotonic() - workspace.used < self.policy.idle_seconds:
+    async def idle(self, workspace, minimum=None):
+        """Whether a container has no request, stream or process, and has been unused for minimum seconds."""
+        seconds = self.policy.idle_seconds if minimum is None else minimum
+        if workspace.active or monotonic() - workspace.used < seconds:
             return False
         await self.close_terminals(workspace)
         processes = await self.docker.call("GET", f"/containers/{workspace.container}/top",
@@ -760,12 +765,12 @@ class Workspaces:
         except (ClientError, TimeoutError, ValueError):
             LOG.warning("Could not close the disconnected terminals of an idle workspace")
 
-    async def reclaim_idle(self, *, one=False, owner_key=None):
-        # The caller holds the lock so a container cannot be leased while it stops.
-        for key, workspace in list(self.active.items()):
+    async def reclaim_idle(self, *, one=False, owner_key=None, minimum=None):
+        # The caller holds the lock so a container cannot be leased while it stops. Least recently used first.
+        for key, workspace in sorted(self.active.items(), key=lambda item: item[1].used):
             if owner_key is not None and workspace.owner_key != owner_key:
                 continue
-            if not await self.idle(workspace):
+            if not await self.idle(workspace, minimum):
                 continue
             del self.active[key]
             if key in self.temporary:

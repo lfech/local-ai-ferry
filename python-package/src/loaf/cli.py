@@ -911,6 +911,11 @@ RESEARCH_HELP = {
         (*RESEARCH_OPTIONS, "--wait"),
     ),
     "runners": CommandHelp("List the model runners that Ollama has loaded through the research hook.", RESEARCH_OPTIONS),
+    "capabilities": CommandHelp(
+        "Show the operations the controller offers, where they are qualified, and the staged experiments' digests.",
+        RESEARCH_OPTIONS,
+        "A conformance experiment, such as adapter-margin, qualifies its operations on the runner's build and device.",
+    ),
 }
 SUBCOMMAND_HELP = {"integration": INTEGRATION_HELP, "docker": DOCKER_HELP, "completion": COMPLETION_HELP,
                    "research": RESEARCH_HELP}
@@ -2452,6 +2457,13 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                     f"Terminal server key file is missing: {compose.terminal_secret_file()}. Create it with: "
                     + next_command(project_dir, override_dir, None, "setup", "terminal-server-key", system=system_mode))
             config.read_terminal_secret(compose.terminal_secret_file())
+        if settings.research_enabled and args.mode in ("run", "restart"):
+            # Compose mounts the key into Ollama; name the setup part instead of Compose's missing-file error.
+            if not compose.research_secret_file().exists():
+                raise FileNotFoundError(
+                    f"Research key file is missing: {compose.research_secret_file()}. Create it with: "
+                    + next_command(project_dir, override_dir, None, "setup", "research-key", system=system_mode))
+            config.read_research_secret(compose.research_secret_file())
         if (settings.terminal_server_enabled and args.mode in ("run", "restart")) or args.with_apt_repos:
             # Refuse a missing or unusable APT setting before any service changes, also in dry runs.
             source, repository = compose.terminal_apt_inputs(serving=not args.with_apt_repos)

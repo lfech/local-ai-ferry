@@ -424,11 +424,12 @@ controller with `docker compose exec`, so its API needs no host port. Each uses
 | --- | --- |
 | `research submit NAME\|FILE` | Runs a staged experiment by name, or a manifest file. `--wait` prints the result and returns nonzero unless the run completes. |
 | `research list` | Lists the runs with their state. |
-| `research show RUN` | Shows a run's state, runner, margins per arm and example, and its reproduction. |
+| `research show RUN` | Shows a run's state, runner and device, margins per arm and example, its conformance and its reproduction. |
 | `research cancel RUN` | Cancels an active run at its next request. |
 | `research export RUN` | Writes the manifest, recipe, environment and result as `RUN.tar.gz`, or to `--output PATH`. `--with-raw` adds the raw runner responses. |
 | `research reproduce RUN` | Runs a completed run's manifest again and compares each arm within the tolerance. Takes `--wait`. |
-| `research runners` | Lists the model runners that Ollama loaded through the research hook. |
+| `research runners` | Lists the model runners that Ollama loaded through the research hook, with their device. |
+| `research capabilities` | Shows the operations that the controller offers, the runner builds and devices where a conformance experiment qualified them, and each staged experiment's manifest digest. [Capabilities](research.md#capabilities-and-api-v2) |
 
 `run research`, `restart research` and `stop research` start, recreate and stop
 only the controller; the serving containers keep running. `run research` first

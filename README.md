@@ -206,9 +206,11 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [Web search proposal](docs/proposals/done/web-search-engine.md) | Implemented keyless SearXNG backend for Open WebUI |
 | [Agent settings proposal](docs/proposals/done/open-webui-agent-settings.md) | Proposed agent-capable Open WebUI defaults for local models |
 | [AMD GPU proposal](docs/proposals/done/amd-gpu-support.md) | ROCm and ROCDXG acceleration for native Debian and WSL2; implemented, ⚠️ untested on AMD hardware |
-| [Live model research proposal](docs/proposals/llm-research/llm-research.md) | Proposed offline research workbench with request-scoped interventions on the served model |
-| [Live model research plan](docs/proposals/llm-research/llm-research-todos.md) | Feasibility results and the implementation plan with the author's decisions |
-| [Live model research report](docs/proposals/llm-research/llm-research-report.md) | Implementation of the research dispatcher and controller, and the Langfuse and OpenLIT coupling experiments |
+| [Live model research proposal](docs/proposals/llm-research/done/llm-research-initial.md) | Proposed offline research workbench with request-scoped interventions on the served model |
+| [Live model research plan](docs/proposals/llm-research/done/llm-research-eval.md) | Feasibility results and the implementation plan with the author's decisions |
+| [Live model research report](docs/proposals/llm-research/done/llm-research-report.md) | Implementation of the research dispatcher and controller, and the Langfuse and OpenLIT coupling experiments |
+| [Live model research to-do](docs/proposals/llm-research/llm-research-todo.md) | Consolidated proposal for the research workbench: contracts, training, telemetry and acceptance gates |
+| [Live model research iteration report](docs/proposals/llm-research/llm-research-todo-report.md) | Research contracts and gate 1 on CPU, the training and conversion experiment, and open decisions |
 
 ## Development disclosure
 

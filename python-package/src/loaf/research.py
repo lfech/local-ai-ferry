@@ -27,9 +27,10 @@ CLIENT = ("python3", "/opt/loaf-research/client.py")
 DISPATCHER_PORT = 8085
 # The research subcommands that the controller's client runs, with whether they take a run ID.
 COMMANDS = {"submit": "NAME|FILE", "list": "", "show": "RUN", "cancel": "RUN", "export": "RUN", "reproduce": "RUN",
-            "runners": ""}
+            "runners": "", "capabilities": ""}
 RECIPES_DIR = Path("research/recipes")
 EXPERIMENTS_DIR = Path("research/experiments")
+ADAPTERS_DIR = Path("research/adapters")
 DOWNLOAD_CHUNK = 1 << 20
 
 
@@ -80,12 +81,12 @@ def client_step(command: str, *arguments: str) -> Step:
                 f"Run research {command} in the controller")
 
 
-def find_files(layer_dirs: Sequence[Path], directory: Path) -> dict[str, Path]:
-    """The JSON files of one research directory across the settings layers; a higher layer wins by name."""
+def find_files(layer_dirs: Sequence[Path], directory: Path, pattern: str = "*.json") -> dict[str, Path]:
+    """The files of one research directory across the settings layers; a higher layer wins by name."""
     found = {}
     for layer in layer_dirs:
-        for path in sorted((layer / directory).glob("*.json")):
-            found[path.stem] = path
+        for path in sorted((layer / directory).glob(pattern)):
+            found[path.stem if pattern == "*.json" else path.name] = path
     return found
 
 
@@ -109,14 +110,18 @@ def recipe_files(layer_dirs: Sequence[Path], names: Sequence[str]) -> dict[str, 
 
 
 def adapters(recipe: dict, path: Path) -> list[dict]:
+    """The recipe's adapters, each with a sha256, a size and either an https url or a file name."""
     items = recipe.get("adapters")
     if not isinstance(items, list) or not items:
         raise ResearchError(f"{path}: expected a list of adapters")
     for item in items:
-        if not (isinstance(item, dict) and isinstance(item.get("url"), str) and item["url"].startswith("https://")
-                and isinstance(item.get("sha256"), str) and len(item["sha256"]) == 64
-                and type(item.get("size")) is int):
-            raise ResearchError(f"{path}: each adapter needs an https url, a sha256 and a size")
+        url, file = (item.get("url"), item.get("file")) if isinstance(item, dict) else (None, None)
+        if not ((isinstance(url, str) and url.startswith("https://") and file is None)
+                or (url is None and isinstance(file, str) and "/" not in file and file.endswith(".gguf"))) \
+                or not (isinstance(item.get("sha256"), str) and len(item["sha256"]) == 64
+                        and type(item.get("size")) is int):
+            raise ResearchError(f"{path}: each adapter needs a sha256, a size and either an https url or the name "
+                                f"of a .gguf file in {ADAPTERS_DIR}/")
     return items
 
 
@@ -141,6 +146,7 @@ def stage(project: Path, namespace: str, settings: config.Settings, layer_dirs: 
     """Download the configured recipes' adapters and stage recipes, manifests and runner hooks in the volume."""
     files = recipe_files(layer_dirs, settings.research_recipes)
     experiments = find_files(layer_dirs, EXPERIMENTS_DIR)
+    local_adapters = find_files(layer_dirs, ADAPTERS_DIR, "*.gguf")
     recipes = {name: read_json(path) for name, path in files.items()}
     image = image_name(namespace)
     config_volume, _ = volume_names(namespace)
@@ -167,9 +173,16 @@ def stage(project: Path, namespace: str, settings: config.Settings, layer_dirs: 
             for adapter in adapters(recipe, files[name]):
                 if adapter["sha256"] in present:
                     continue
+                destination = source / "adapters" / f"{adapter['sha256']}.gguf"
+                if "file" in adapter:
+                    if adapter["file"] not in local_adapters:
+                        raise ResearchError(f"Recipe {name} names the adapter file {adapter['file']}, which no "
+                                            f"settings layer has in {ADAPTERS_DIR}/.")
+                    # The controller's image checks its size and SHA-256 like those of a download.
+                    shutil.copyfile(local_adapters[adapter["file"]], destination)
+                    continue
                 print(f"Download {adapter.get('name', 'adapter')} of {name}: {adapter['url']}", flush=True)
-                download(adapter["url"], source / "adapters" / f"{adapter['sha256']}.gguf", adapter["sha256"],
-                         adapter["size"])
+                download(adapter["url"], destination, adapter["sha256"], adapter["size"])
         for name, path in experiments.items():
             if read_json(path).get("recipe") in recipes:
                 shutil.copyfile(path, source / "experiments" / f"{name}.json")

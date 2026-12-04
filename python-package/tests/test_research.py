@@ -45,20 +45,28 @@ RECIPE = json.loads((ROOT / "config/research/recipes/stories15m-moe-shakespeare.
 EXPERIMENT = json.loads((ROOT / "config/research/experiments/adapter-margin.json").read_text())
 
 
-def gguf_file(path: Path, metadata: dict, tensors: dict[str, tuple[int, ...]]) -> Path:
-    """Write a GGUF header with string and uint32 metadata and tensor infos, enough for the reader."""
+def gguf_file(path: Path, metadata: dict, tensors: dict[str, tuple[int, ...]], kind: int = 0,
+              data: dict[str, bytes] | None = None) -> Path:
+    """Write a GGUF file with string and uint32 metadata and tensors of one type, zeros unless data names them."""
     def text(value: str) -> bytes:
-        data = value.encode()
-        return struct.pack("<Q", len(data)) + data
+        encoded = value.encode()
+        return struct.pack("<Q", len(encoded)) + encoded
 
+    block_bytes, block_values = gguf.FLOAT_TYPES[kind][1:3]
     out = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(metadata))
     for key, value in metadata.items():
         out += text(key) + (struct.pack("<I", 8) + text(value) if isinstance(value, str)
                             else struct.pack("<II", 4, value))
+    payload = b""
     for name, shape in tensors.items():
+        count = 1
+        for size in shape:
+            count *= size
+        values = (data or {}).get(name, bytes(count // block_values * block_bytes))
         out += text(name) + struct.pack("<I", len(shape)) + b"".join(struct.pack("<Q", size) for size in shape)
-        out += struct.pack("<IQ", 0, 0)
-    path.write_bytes(out)
+        out += struct.pack("<IQ", kind, len(payload))
+        payload += values + bytes(-len(values) % 32)
+    path.write_bytes(out + bytes(-len(out) % 32) + payload)
     return path
 
 
@@ -217,8 +225,9 @@ class RunnerHookTests(unittest.TestCase):
 
 
 class FakeRunner(BaseHTTPRequestHandler):
-    adapters = [{"id": 0, "path": "/research/config/adapters/x.gguf", "scale": 0.0}]
+    adapters = [{"id": 0, "path": f"/research/config/adapters/{'a' * 64}.gguf", "scale": 0.0}]
     received = []
+    cache_n = 0
 
     def log_message(self, *args):
         pass
@@ -229,7 +238,7 @@ class FakeRunner(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeRunner.received.append((self.path, body))
-        self.answer({"content": "", "echo": body})
+        self.answer({"content": "", "echo": body, "timings": {"cache_n": self.cache_n}})
 
     def answer(self, payload):
         data = json.dumps(payload).encode()
@@ -306,6 +315,39 @@ class DispatcherTests(unittest.TestCase):
         status, body = self.call("POST", path, {"prompt": [1], "stream": True, "lora": [{"id": 0, "scale": 1.0}]})
         self.assertEqual(status, 200)
         self.assertFalse(body["echo"]["stream"])
+        self.assertFalse(body["echo"]["cache_prompt"])
+
+    def test_adapters_named_by_sha256_resolve_to_the_runners_ids(self):
+        path = "/v1/runners/10-20/completion"
+        status, body = self.call("POST", path, {"prompt": [1], "adapters": {"a" * 64: 0.5}})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["echo"]["lora"], [{"id": 0, "scale": 0.5}])
+        self.assertNotIn("adapters", body["echo"])
+        for adapters in ({}, {"b" * 64: 1.0}, {"a" * 64: 1.0, "b" * 64: 0.0}, {"a" * 64: "1"}, {"a" * 64: 9.0}):
+            with self.subTest(adapters=adapters):
+                self.assertEqual(self.call("POST", path, {"prompt": [1], "adapters": adapters})[0], 400)
+        both = {"prompt": [1], "adapters": {"a" * 64: 1.0}, "lora": [{"id": 0, "scale": 1.0}]}
+        self.assertEqual(self.call("POST", path, both)[0], 400)
+
+    def test_a_nonzero_global_scale_or_a_reused_cache_refuses_the_measurement(self):
+        path = "/v1/runners/10-20/completion"
+        with patch.object(FakeRunner, "adapters", [{**FakeRunner.adapters[0], "scale": 1.0}]):
+            self.assertEqual(self.call("POST", path, {"prompt": [1], "adapters": {"a" * 64: 0.0}})[0], 409)
+        with patch.object(FakeRunner, "cache_n", 4):
+            status, body = self.call("POST", path, {"prompt": [1], "adapters": {"a" * 64: 0.0}})
+        self.assertEqual(status, 502)
+        self.assertIn("reused 4 cached prompt tokens", body["error"])
+
+    def test_the_runners_backends_name_its_device(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "7").mkdir()
+            (Path(folder) / "7/maps").write_text(
+                "7f0 r-xp 0 08:01 1 /usr/lib/ollama/libggml-base.so.1\n"
+                "7f1 r-xp 0 08:01 2 /usr/lib/ollama/libggml-cpu-haswell.so\n"
+                "7f2 r-xp 0 08:01 3 /usr/lib/ollama/cuda_v12/libggml-cuda.so\n")
+            with patch.object(dispatcher, "PROC", Path(folder)):
+                self.assertEqual(dispatcher.backends(7), ["cpu-haswell", "cuda"])
+                self.assertEqual(dispatcher.backends(8), [])
 
 
 def token(word: str) -> int:
@@ -321,12 +363,15 @@ class FakeDispatcher:
         self.scores, self.cache_n, self.scale, self.missing = scores, cache_n, scale, missing_from_top
         self.requests = []
         path = f"/research/config/adapters/{RECIPE['adapters'][0]['sha256']}.gguf"
-        self.runner_info = {"id": "5-6", "research_adapters": [path]}
+        self.runner_info = {"id": "5-6", "research_adapters": [path], "backends": ["cpu-haswell"], "parallel": 1,
+                            "digest": RECIPE["model"]["sha256"], "context": 256}
         self.adapters = [{"id": 0, "path": path, "scale": scale}]
 
     def call(self, method, path, body=None):
         if path == "/v1/models":
             return {"models": [{"name": "stories15m-moe:latest", "digest": RECIPE["model"]["sha256"]}]}
+        if path == "/v1/runners":
+            return {"runners": [self.runner_info]}
         return self.runner_info
 
     def runner(self, runner_id, method, endpoint, body=None):
@@ -337,7 +382,7 @@ class FakeDispatcher:
         if endpoint == "tokenize":
             return {"tokens": [1] + [token(word) for word in body["content"].split(" ")]}
         self.requests.append(body)
-        scale = body["lora"][0]["scale"]
+        scale, = body["adapters"].values()
         ids = [token for token in self.scores[scale]]
         entries = [{"id": token, "logprob": value} for token, value in self.scores[scale].items()]
         if self.missing and body["n_probs"] < controller.FULL_VOCABULARY:
@@ -358,7 +403,8 @@ class ControllerTests(unittest.TestCase):
             patcher = patch.object(controller, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        self.manifest = {**EXPERIMENT, "examples": EXPERIMENT["examples"][:1], "repeats": 2}
+        self.manifest = {key: value for key, value in EXPERIMENT.items() if key != "expected"}
+        self.manifest.update(examples=EXPERIMENT["examples"][:1], repeats=2)
 
     def candidate_ids(self):
         prompt = self.manifest["examples"][0]["prompt"]
@@ -387,12 +433,18 @@ class ControllerTests(unittest.TestCase):
         fake = FakeDispatcher(scores)
         result = self.experiment(fake).run()
         self.assertEqual(len(fake.requests), 6)
-        self.assertTrue(all(request["cache_prompt"] is False and len(request["lora"]) == 1
-                            for request in fake.requests))
+        digest = RECIPE["adapters"][0]["sha256"]
+        self.assertEqual([request["adapters"] for request in fake.requests],
+                         [{digest: scale} for scale in (0.0, 0.5, 1.0)] * 2)
+        self.assertTrue(all(request["cache_prompt"] is False for request in fake.requests))
         arms = result["examples"][0]["arms"]
         self.assertEqual(list(arms), ["base", "half", "adapter"])
         self.assertEqual((arms["base"]["mean"], arms["adapter"]["effect"]), (-4.0, 10.0))
         self.assertTrue(result["repeatable"])
+        environment = result["environment"]
+        self.assertEqual((environment["device"], environment["adapters"][0]["sha256"]), ("cpu-haswell", digest))
+        self.assertEqual(result["observations"][0]["adapter_vector"], {digest: 0.0})
+        self.assertIsNone(result["conformance"])
         raw = sorted((self.root / "runs/run/raw").iterdir())
         self.assertEqual(len(raw), 6)
         with gzip.open(raw[0], "rt") as source:
@@ -411,6 +463,7 @@ class ControllerTests(unittest.TestCase):
         result = self.experiment(unavailable).run()
         self.assertIsNone(result["examples"][0]["arms"]["base"]["mean"])
         self.assertEqual(result["examples"][0]["arms"]["base"]["unavailable"], 2)
+        self.assertIn("full-vocabulary", result["observations"][0]["missing_reason"])
 
     def test_reused_cache_and_global_scales_stop_the_run(self):
         first, second = self.candidate_ids()
@@ -419,6 +472,104 @@ class ControllerTests(unittest.TestCase):
             self.experiment(FakeDispatcher(scores, cache_n=3)).run()
         with self.assertRaisesRegex(controller.ResearchError, "global adapter scale"):
             self.experiment(FakeDispatcher(scores, scale=1.0)).run()
+
+    def scores(self):
+        first, second = self.candidate_ids()
+        return {0.0: {first: -5.0, second: -1.0}, 0.5: {first: -2.0, second: -2.5}, 1.0: {first: -1.0, second: -7.0}}
+
+    def jobs(self, fake):
+        store = controller.Store(self.root / "runs")
+        self.addCleanup(store.db.close)
+        return controller.Jobs(store, fake, None)
+
+    def finish(self, jobs, run_id):
+        with jobs.lock:
+            thread = jobs.threads.get(run_id)
+        if thread is not None:
+            thread.join(10)
+        return jobs.store.run(run_id)
+
+    def test_a_conformance_fixture_qualifies_its_operations_on_the_runners_build_and_device(self):
+        expected = {"tolerance": 0.01, "margins": {"glass": {"base": -4.0, "half": 0.5, "adapter": 6.0}}}
+        jobs = self.jobs(FakeDispatcher(self.scores()))
+        # A fixture that misses its margins qualifies nothing.
+        wrong = {**expected, "margins": {"glass": {**expected["margins"]["glass"], "adapter": 7.0}}}
+        run_id, _ = jobs.submit({**self.manifest, "expected": wrong})
+        self.assertEqual(self.finish(jobs, run_id)["state"], "completed")
+        self.assertFalse(json.loads((self.root / "runs" / run_id / "result.json").read_text())["conformance"]["passed"])
+        self.assertEqual(jobs.store.qualifications(), [])
+        run_id, _ = jobs.submit({**self.manifest, "expected": expected})
+        self.finish(jobs, run_id)
+        result = json.loads((self.root / "runs" / run_id / "result.json").read_text())
+        self.assertEqual((result["conformance"]["passed"], result["conformance"]["max_deviation"]), (True, 0.0))
+        for operation in controller.SWEEP_OPERATIONS:
+            self.assertEqual(jobs.store.qualified(operation, "b1-f5e6915c2", "cpu-haswell"), run_id)
+        self.assertIsNone(jobs.store.qualified("serve.lora.scale/1", "b1-f5e6915c2", "cuda"))
+        with self.assertRaises(controller.ResearchError):
+            controller.validate_experiment({**self.manifest, "expected": {"tolerance": 0.01, "margins": {}}})
+
+    def test_a_required_operation_must_be_qualified_on_the_runner(self):
+        jobs = self.jobs(FakeDispatcher(self.scores()))
+        run_id, _ = jobs.submit(self.manifest, requires=("serve.lora.scale/1",))
+        record = self.finish(jobs, run_id)
+        self.assertEqual(record["state"], "failed")
+        self.assertIn("serve.lora.scale/1 is not qualified on runner build b1-f5e6915c2 and device cpu-haswell",
+                      record["error"])
+        jobs.store.qualify(["serve.lora.scale/1"], "b1-f5e6915c2", "cpu-haswell", "fixture")
+        run_id, _ = jobs.submit(self.manifest, requires=("serve.lora.scale/1",))
+        self.assertEqual(self.finish(jobs, run_id)["state"], "completed")
+
+    def test_v2_submissions_pin_a_staged_manifest_and_retry_without_a_second_run(self):
+        (self.root / "config/experiments").mkdir()
+        staged = (json.dumps(self.manifest, indent=1, sort_keys=True) + "\n").encode()
+        (self.root / "config/experiments/adapter-margin.json").write_bytes(staged)
+        from hashlib import sha256
+        digest = "sha256:" + sha256(staged).hexdigest()
+        fake = FakeDispatcher(self.scores())
+        jobs = self.jobs(fake)
+        found = controller.capabilities(fake, jobs.store)
+        self.assertEqual(found["experiments"], [{"name": "adapter-margin", "recipe": RECIPE["name"],
+                                                 "manifest_digest": digest, "conformance": False}])
+        provider, = found["providers"]
+        self.assertEqual([item["name"] for item in provider["operations"]], list(controller.OPERATIONS))
+        self.assertEqual(provider["runners"][0]["device"], "cpu-haswell")
+        self.assertEqual(provider["runners"][0]["adapters"], [RECIPE["adapters"][0]["sha256"]])
+        manifest, requires = controller.submission({"manifest_digest": digest, "requires": ["score.logprob/1"]}, fake)
+        self.assertEqual((manifest["name"], requires), ("adapter-margin", ("score.logprob/1",)))
+        for body, error in (({"manifest_digest": digest, "requires": ["train.lora/1"]}, controller.Unsupported),
+                            ({"manifest_digest": "sha256:" + "0" * 64}, controller.Unsupported),
+                            ({"manifest_digest": digest, "runner": "1-2"}, controller.Conflict),
+                            ({"manifest_digest": "adapter-margin"}, controller.ResearchError),
+                            ({"manifest_digest": digest, "extra": 1}, controller.ResearchError)):
+            with self.subTest(body=body), self.assertRaises(error):
+                controller.submission(body, fake)
+        self.assertEqual(controller.submission({"manifest_digest": digest, "runner": "5-6"}, fake)[0]["name"],
+                         "adapter-margin")
+        first, replayed = jobs.submit(manifest, idempotency=("seal-017", "request-a"))
+        self.assertFalse(replayed)
+        self.finish(jobs, first)
+        # The same key and request return the first run, also after a controller restart; another request is refused.
+        restarted = self.jobs(fake)
+        self.assertEqual(restarted.submit(manifest, idempotency=("seal-017", "request-a")), (first, True))
+        with self.assertRaises(controller.Conflict):
+            restarted.submit(manifest, idempotency=("seal-017", "request-b"))
+        self.assertEqual(len(restarted.store.runs()), 1)
+
+    def test_a_runner_reloads_when_its_adapters_differ_from_the_staged_hook(self):
+        fake = FakeDispatcher(self.scores())
+        calls = []
+        original = fake.call
+        fake.call = lambda method, path, body=None: calls.append(path) or original(method, path, body)
+        digest = RECIPE["adapters"][0]["sha256"]
+        (self.root / "config/runner").mkdir()
+        (self.root / "config/runner" / RECIPE["model"]["sha256"]).write_text(f"{digest}.gguf\n")
+        self.assertFalse(self.experiment(fake).resolve_runner()[2])
+        # A rolled-back adapter is still loaded: the next run reloads the runner without it.
+        fake.runner_info = {**fake.runner_info,
+                            "research_adapters": [*fake.runner_info["research_adapters"], "/research/config/adapters/"
+                                                  + "b" * 64 + ".gguf"]}
+        self.assertTrue(self.experiment(fake).resolve_runner()[2])
+        self.assertEqual(calls.count("/v1/runners/reload"), 1)
 
     def test_runs_left_active_become_incomplete(self):
         store = controller.Store(self.root / "runs")
@@ -429,41 +580,115 @@ class ControllerTests(unittest.TestCase):
 
 
 class StagingTests(unittest.TestCase):
-    def test_staging_checks_adapters_and_writes_runner_hooks(self):
+    def stage_source(self, base: Path, name: str, adapter: Path, model: str) -> dict:
+        """Put one recipe with one adapter and one experiment into a staging source folder."""
+        from hashlib import sha256
+        digest = sha256(adapter.read_bytes()).hexdigest()
+        for kind in ("recipes", "experiments", "adapters"):
+            (base / "stage" / kind).mkdir(parents=True, exist_ok=True)
+        adapter.rename(base / "stage/adapters" / f"{digest}.gguf")
+        recipe = {**RECIPE, "name": name, "model": {**RECIPE["model"], "sha256": model},
+                  "adapters": [{**RECIPE["adapters"][0], "sha256": digest,
+                                "size": (base / "stage/adapters" / f"{digest}.gguf").stat().st_size}]}
+        (base / "stage/recipes" / f"{name}.json").write_text(json.dumps(recipe))
+        (base / "stage/experiments" / f"check-{name}.json").write_text(
+            json.dumps({**EXPERIMENT, "name": f"check-{name}", "recipe": name}))
+        return recipe
+
+    def stage(self, base: Path) -> tuple[int, str]:
+        with patch.object(controller, "CONFIG", base / "volume"), redirect_stdout(io.StringIO()) as output, \
+                redirect_stderr(output):
+            code = client.main(["stage", "--source", str(base / "stage"), "--ollama", str(base / "ollama")])
+        return code, output.getvalue()
+
+    def test_staging_checks_adapters_records_their_identity_and_mirrors_the_selection(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
             shape = {"llama.block_count": 1, "llama.embedding_length": 4}
             weights = gguf_file(base / "weights", {"general.architecture": "llama", **shape},
                                 {"blk.0.attn_q.weight": (4, 4)})
-            adapter_dir = base / "stage/adapters"
-            adapter_dir.mkdir(parents=True)
-            adapter = gguf_file(adapter_dir / "pending", {"general.architecture": "llama", "general.type": "adapter",
-                                                          "adapter.type": "lora", **shape},
-                                {"blk.0.attn_q.weight.lora_a": (4, 2), "blk.0.attn_q.weight.lora_b": (2, 4)})
             from hashlib import sha256
-            digest, model = sha256(adapter.read_bytes()).hexdigest(), sha256(weights.read_bytes()).hexdigest()
-            adapter.rename(adapter_dir / f"{digest}.gguf")
+            model = sha256(weights.read_bytes()).hexdigest()
             (base / "ollama/models/blobs").mkdir(parents=True)
             weights.rename(base / f"ollama/models/blobs/sha256-{model}")
-            recipe = {**RECIPE, "name": "tiny", "model": {**RECIPE["model"], "sha256": model},
-                      "adapters": [{**RECIPE["adapters"][0], "sha256": digest,
-                                    "size": (adapter_dir / f"{digest}.gguf").stat().st_size}]}
-            (base / "stage/recipes").mkdir()
-            (base / "stage/experiments").mkdir()
-            (base / "stage/recipes/tiny.json").write_text(json.dumps(recipe))
-            (base / "stage/experiments/check.json").write_text(json.dumps({**EXPERIMENT, "name": "check",
-                                                                            "recipe": "tiny"}))
-            with patch.object(controller, "CONFIG", base / "volume"), redirect_stdout(io.StringIO()):
-                self.assertEqual(client.main(["stage", "--source", str(base / "stage"),
-                                              "--ollama", str(base / "ollama")]), 0)
+            lora = {"general.architecture": "llama", "general.type": "adapter", "adapter.type": "lora", **shape}
+            pair = {"blk.0.attn_q.weight.lora_a": (4, 2), "blk.0.attn_q.weight.lora_b": (2, 4)}
+            first = self.stage_source(base, "tiny", gguf_file(base / "a", lora, pair, kind=1), model)
+            code, output = self.stage(base)
+            self.assertEqual(code, 0, output)
+            digest = first["adapters"][0]["sha256"]
             self.assertEqual((base / f"volume/runner/{model}").read_text(), f"{digest}.gguf\n")
-            self.assertTrue((base / f"volume/adapters/{digest}.gguf").is_file())
-            self.assertTrue((base / "volume/experiments/check.json").is_file())
-            # A wrong shape is refused before anything is staged.
-            wrong = gguf.read_header(adapter_dir / f"{digest}.gguf")
+            identity = json.loads((base / f"volume/adapters/{digest}.json").read_text())
+            self.assertEqual({key: identity[key] for key in ("sha256", "model_sha256", "ranks", "pairs", "finite",
+                                                             "tensor_types")},
+                             {"sha256": digest, "model_sha256": model, "ranks": [2], "pairs": 1, "finite": True,
+                              "tensor_types": ["F16"]})
+            self.assertEqual(identity["tensors"]["blk.0.attn_q.weight.lora_a"], [4, 2])
+            # A second selection replaces the first: its recipe, experiment, adapter and hook go (a rollback).
+            for kind in ("recipes", "experiments", "adapters"):
+                for path in (base / "stage" / kind).iterdir():
+                    path.unlink()
+            second = self.stage_source(base, "other", gguf_file(base / "b", lora, pair, kind=0), model)
+            code, output = self.stage(base)
+            self.assertEqual(code, 0, output)
+            self.assertIn("Removed recipe tiny", output)
+            other = second["adapters"][0]["sha256"]
+            self.assertEqual(sorted(path.name for path in (base / "volume/adapters").iterdir()),
+                             sorted([f"{other}.gguf", f"{other}.json"]))
+            self.assertEqual([path.name for path in (base / "volume/experiments").iterdir()], ["check-other.json"])
+            self.assertEqual((base / f"volume/runner/{model}").read_text(), f"{other}.gguf\n")
+            # A NaN coefficient is refused before anything changes.
+            nan = {"blk.0.attn_q.weight.lora_a": struct.pack("<8f", 0, 0, 0, float("nan"), 0, 0, 0, 0)}
+            for kind in ("recipes", "experiments", "adapters"):
+                for path in (base / "stage" / kind).iterdir():
+                    path.unlink()
+            self.stage_source(base, "broken", gguf_file(base / "c", lora, pair, data=nan), model)
+            code, output = self.stage(base)
+            self.assertEqual(code, 1)
+            self.assertIn("infinite or NaN", output)
+            self.assertTrue((base / f"volume/adapters/{other}.gguf").is_file())
+            # A wrong shape is refused as well.
+            wrong = gguf.read_header(base / f"volume/adapters/{other}.gguf")
             with self.assertRaises(gguf.GGUFError):
                 gguf.check_adapter(gguf.Header(3, {"general.architecture": "llama"},
                                                {"blk.0.attn_q.weight": (8, 4)}), wrong)
+
+    def test_the_finiteness_check_reads_each_float_encoding(self):
+        shape = {"t": (64,)}
+        cases = {
+            0: (struct.pack("<64f", *([1.5] * 64)), [struct.pack("<64f", *([0.0] * 63 + [value]))
+                                                     for value in (float("inf"), float("-inf"), float("nan"))]),
+            1: (struct.pack("<64e", *([65504.0] * 64)), [struct.pack("<64e", *([0.0] * 63 + [float("inf")]))]),
+            # BF16 is the upper half of F32: 0x7F80 is infinity, 0x7F7F the largest finite value.
+            30: (struct.pack("<64H", *([0x7F7F] * 64)), [struct.pack("<64H", *([0] * 63 + [0x7FC0])),
+                                                         struct.pack("<64H", *([0] * 63 + [0xFF80]))]),
+            # Two Q8_0 blocks: an F16 scale and 32 int8 values each.
+            8: ((struct.pack("<e", 2.0) + bytes(range(32))) * 2,
+                [(struct.pack("<e", 2.0) + bytes(32)) + (struct.pack("<e", float("nan")) + bytes(32))]),
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            for kind, (finite, broken) in cases.items():
+                with self.subTest(kind=gguf.FLOAT_TYPES[kind][0]):
+                    path = gguf_file(Path(folder) / "f", {"general.architecture": "llama"}, shape, kind, {"t": finite})
+                    gguf.check_finite(path, gguf.read_header(path))
+                    for data in broken:
+                        path = gguf_file(Path(folder) / "f", {"general.architecture": "llama"}, shape, kind,
+                                         {"t": data})
+                        with self.assertRaisesRegex(gguf.GGUFError, "infinite or NaN"):
+                            gguf.check_finite(path, gguf.read_header(path))
+
+    def test_recipes_take_an_https_url_or_a_local_adapter_file(self):
+        local = {**RECIPE["adapters"][0], "file": "trained.gguf"}
+        del local["url"]
+        controller.validate_recipe({**RECIPE, "adapters": [local]})
+        research.adapters({"adapters": [local]}, Path("x.json"))
+        for adapter in ({**local, "url": RECIPE["adapters"][0]["url"]}, {**local, "file": "../trained.gguf"},
+                        {**local, "file": "trained.bin"}):
+            with self.subTest(adapter=adapter):
+                with self.assertRaises(controller.ResearchError):
+                    controller.validate_recipe({**RECIPE, "adapters": [adapter]})
+                with self.assertRaises(research.ResearchError):
+                    research.adapters({"adapters": [adapter]}, Path("x.json"))
 
 
 class TelemetryTests(unittest.TestCase):
@@ -473,7 +698,7 @@ class TelemetryTests(unittest.TestCase):
         observation = {"arm": "base", "repeat": 0, "sequence": 1, "route": "top-k", "margin": -4.0,
                        "logprobs": [-5.0, -1.0], "score_stage": "pre-sampling", "prompt_n": 2}
         span = otlp.arm_span("run", observation, example, 1, 2, {"temperature": 0, "seed": 1,
-                                                                 "lora": [{"id": 0, "scale": 0.0}]})
+                                                                 "adapters": {"a" * 64: 0.0}})
         spans = exporter.spans("run", EXPERIMENT, {"state": "completed"}, [span], {"model": "m"})
         self.assertEqual(len(spans), 2)
         attributes = {item["key"]: item["value"] for item in spans[0]["attributes"]}

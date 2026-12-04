@@ -1,7 +1,7 @@
 """loaf research client: the commands that loaf runs in the research controller's image.
 
-In the running controller (docker compose exec): health, runners, submit, list, show, cancel, export and
-reproduce. In a disposable, network-less container: staged and stage, which put recipes, adapters, experiment
+In the running controller (docker compose exec): health, runners, capabilities, submit, list, show, cancel,
+export and reproduce. In a disposable, network-less container: staged and stage, which put recipes, adapters, experiment
 manifests and runner hooks into the research configuration volume.
 """
 
@@ -71,8 +71,29 @@ def runners(args) -> int:
         print("No model runner is loaded. A run loads its recipe's model.")
     for item in found:
         adapters = len(item["research_adapters"])
-        print(f"{item['id']}  sha256:{(item['digest'] or '?')[:12]}  slots {item['parallel']}  "
-              f"context {item['context']}  research adapters {adapters}")
+        print(f"{item['id']}  sha256:{(item['digest'] or '?')[:12]}  device {controller.device_name(item)}  "
+              f"slots {item['parallel']}  context {item['context']}  research adapters {adapters}")
+    return 0
+
+
+def capabilities(args) -> int:
+    found = call("GET", "/v2/capabilities")
+    if args.json:
+        print(json.dumps(found, indent=1))
+        return 0
+    for provider in found["providers"]:
+        print(f"Provider {provider['name']}: observation {provider['observation']}, adapters "
+              f"{', '.join(provider['formats']['adapter'])}, one run at a time")
+        for operation in provider["operations"]:
+            places = ", ".join(f"{item['build']} on {item['device']} (run {item['run']})"
+                               for item in operation["qualified_on"]) or "not yet; run a conformance experiment"
+            print(f"  {operation['name']:<20} qualified: {places}")
+        for runner in provider["runners"]:
+            print(f"  Runner {runner['generation']}  sha256:{runner['model_sha256'][:12]}  build {runner['build']}  "
+                  f"device {runner['device']}  qualified {', '.join(runner['qualified']) or 'none'}")
+    for experiment in found["experiments"]:
+        print(f"Experiment {experiment['name']}  {experiment['manifest_digest']}"
+              + ("  conformance" if experiment["conformance"] else ""))
     return 0
 
 
@@ -85,7 +106,8 @@ def summary(record: dict) -> str:
     if result:
         environment = result["environment"]
         lines.append(f"  Model {environment['model']}  runner {environment['runner']['id']}  "
-                     f"build {environment['build_info']}" + ("  (runner reloaded)" if environment["reloaded"] else ""))
+                     f"build {environment['build_info']}  device {environment.get('device', 'unknown')}"
+                     + ("  (runner reloaded)" if environment["reloaded"] else ""))
         if environment.get("build_info_expected") and environment["build_info_expected"] != environment["build_info"]:
             lines.append(f"  Note: the recipe expects build {environment['build_info_expected']}")
         lines.append(f"  Metric {result['metric_definition']}")
@@ -98,6 +120,13 @@ def summary(record: dict) -> str:
                 missing = f"  {arm['unavailable']} unavailable" if arm["unavailable"] else ""
                 lines.append(f"    {name:<16} margin {mean}  spread {arm['spread'] or 0:.2e}{effect}{missing}")
         lines.append(f"  Repeatable within {result['tolerance']}: {'yes' if result['repeatable'] else 'no'}")
+        check = result.get("conformance")
+        if check:
+            deviation = "unavailable" if check["max_deviation"] is None else f"{check['max_deviation']:.2e}"
+            lines.append(f"  Conformance within {check['tolerance']}: {'passed' if check['passed'] else 'failed'} "
+                         f"(max deviation {deviation})"
+                         + (f"; qualifies {', '.join(check['operations'])} on this build and device"
+                            if check["passed"] else ""))
     reproduction = record.get("reproduction")
     if reproduction:
         drift = reproduction["max_drift"]
@@ -182,8 +211,21 @@ def staged(_args) -> int:
     return 0
 
 
+def write_json(path: Path, value) -> None:
+    """Replace a file atomically, readable by Ollama's and the controller's users."""
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as pending:
+        pending.write(json.dumps(value, indent=1, sort_keys=True) + "\n")
+    os.chmod(pending.name, 0o644)
+    os.replace(pending.name, path)
+
+
 def stage(args) -> int:
-    """Stage recipes, adapters and manifests from args.source, and write the runner hooks of every recipe."""
+    """Make the volume hold exactly the recipes in args.source, their adapters and experiments, and runner hooks.
+
+    Each adapter is checked against its recipe's size and SHA-256, its base model's tensors and finite values,
+    and gets an identity record next to it. Recipes, experiments and adapters that the source no longer names are
+    removed, which rolls an adapter back once Ollama loads the model again.
+    """
     source, target, ollama = Path(args.source), controller.CONFIG, Path(args.ollama)
     recipes = {}
     for path in sorted((source / "recipes").glob("*.json")):
@@ -196,9 +238,14 @@ def stage(args) -> int:
         manifest = controller.validate_experiment(controller.parse_json(path.read_bytes(), path.name))
         if manifest["name"] != path.stem:
             raise controller.ResearchError(f"{path.name}: the experiment is named {manifest['name']}")
+        if manifest["recipe"] not in recipes:
+            raise controller.ResearchError(f"experiment {manifest['name']} uses recipe {manifest['recipe']}, "
+                                           "which is not staged")
         experiments[manifest["name"]] = manifest
     for name in ("recipes", "experiments", "adapters", "runner"):
         (target / name).mkdir(parents=True, exist_ok=True)
+    # Check every adapter before the volume changes.
+    pending: dict[str, tuple[Path | None, dict]] = {}
     for recipe in recipes.values():
         digest = recipe["model"]["sha256"]
         weights = ollama / "models" / "blobs" / f"sha256-{digest}"
@@ -209,34 +256,50 @@ def stage(args) -> int:
                 "loaf download models, then stage again.")
         base = gguf.read_header(weights)
         for adapter in recipe["adapters"]:
-            destination = target / "adapters" / f"{adapter['sha256']}.gguf"
-            if destination.is_file() and destination.stat().st_size == adapter["size"]:
+            staged_file = target / "adapters" / f"{adapter['sha256']}.gguf"
+            identity_file = staged_file.with_suffix(".json")
+            if staged_file.is_file() and identity_file.is_file() and staged_file.stat().st_size == adapter["size"]:
                 print(f"Keep adapter {adapter['name']} of {recipe['name']}.")
+                pending[adapter["sha256"]] = (None, {})
                 continue
-            downloaded = source / "adapters" / f"{adapter['sha256']}.gguf"
-            if not downloaded.is_file():
+            supplied = source / "adapters" / f"{adapter['sha256']}.gguf"
+            candidate = supplied if supplied.is_file() else staged_file
+            if not candidate.is_file():
                 raise controller.ResearchError(f"adapter {adapter['name']} of {recipe['name']} was not downloaded")
-            if downloaded.stat().st_size != adapter["size"] or file_sha256(downloaded) != adapter["sha256"]:
+            if candidate.stat().st_size != adapter["size"] or file_sha256(candidate) != adapter["sha256"]:
                 raise controller.ResearchError(f"adapter {adapter['name']} does not match its recorded size and sha256")
-            pairs = gguf.check_adapter(base, gguf.read_header(downloaded))
-            with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as pending:
-                with downloaded.open("rb") as data:
-                    shutil.copyfileobj(data, pending, 1 << 20)
-            os.chmod(pending.name, 0o644)
-            os.replace(pending.name, destination)
-            print(f"Staged adapter {adapter['name']} of {recipe['name']}: {pairs} LoRA tensor pairs fit the model.")
+            header = gguf.read_header(candidate)
+            identity = gguf.adapter_identity(base, header)
+            gguf.check_finite(candidate, header)
+            pending[adapter["sha256"]] = (candidate, {
+                "schema": "loaf.research.adapter/1", "sha256": adapter["sha256"], "size": adapter["size"],
+                "model_sha256": digest, "recipe": recipe["name"], "name": adapter["name"],
+                "license": adapter["license"], "origin": adapter.get("url") or adapter.get("file"),
+                "finite": True, "staged": controller.now(), **identity})
+            print(f"Checked adapter {adapter['name']} of {recipe['name']}: {identity['pairs']} LoRA tensor pairs of "
+                  f"rank {', '.join(map(str, identity['ranks']))} fit the model, every value is finite.")
+    for digest, (candidate, identity) in pending.items():
+        destination = target / "adapters" / f"{digest}.gguf"
+        if candidate is not None and candidate != destination:
+            with tempfile.NamedTemporaryFile(dir=destination.parent, delete=False) as copy:
+                with candidate.open("rb") as data:
+                    shutil.copyfileobj(data, copy, 1 << 20)
+            os.chmod(copy.name, 0o644)
+            os.replace(copy.name, destination)
+        if identity:
+            write_json(destination.with_suffix(".json"), identity)
     for kind, values in (("recipes", recipes), ("experiments", experiments)):
         for name, value in values.items():
-            path = target / kind / f"{name}.json"
-            path.write_text(json.dumps(value, indent=1, sort_keys=True) + "\n")
-            path.chmod(0o644)
-    staged_recipes = {path.stem: controller.validate_recipe(controller.parse_json(path.read_bytes(), path.name))
-                      for path in (target / "recipes").glob("*.json")}
-    for name, manifest in experiments.items():
-        if manifest["recipe"] not in staged_recipes:
-            raise controller.ResearchError(f"experiment {name} uses recipe {manifest['recipe']}, which is not staged")
+            write_json(target / kind / f"{name}.json", value)
+        for path in (target / kind).glob("*.json"):
+            if path.stem not in values:
+                path.unlink()
+                print(f"Removed {kind[:-1]} {path.stem}, which [research] recipes no longer selects.")
+    for path in (target / "adapters").iterdir():
+        if path.name.split(".", 1)[0] not in pending:
+            path.unlink()
     hooks: dict[str, list[str]] = {}
-    for recipe in staged_recipes.values():
+    for recipe in recipes.values():
         names = hooks.setdefault(recipe["model"]["sha256"], [])
         names += [f"{adapter['sha256']}.gguf" for adapter in recipe["adapters"]
                   if f"{adapter['sha256']}.gguf" not in names]
@@ -256,7 +319,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog="loaf research")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("health")
-    for name in ("runners", "list"):
+    for name in ("runners", "capabilities", "list"):
         commands.add_parser(name).add_argument("--json", action="store_true")
     command = commands.add_parser("submit")
     command.add_argument("name")
@@ -276,7 +339,7 @@ def main(argv=None) -> int:
     command.add_argument("--source", required=True)
     command.add_argument("--ollama", default="/ollama")
     args = parser.parse_args(argv)
-    handlers = {"health": health, "runners": runners, "submit": submit, "reproduce": reproduce, "list": list_runs,
+    handlers = {"health": health, "runners": runners, "capabilities": capabilities, "submit": submit, "reproduce": reproduce, "list": list_runs,
                 "show": show, "cancel": cancel, "export": export, "staged": staged, "stage": stage}
     try:
         return handlers[args.command](args)

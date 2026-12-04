@@ -1,7 +1,7 @@
 # Live model research: implementation report
 
-Report · 3 December 2026 · branch `llm-research` · [Proposal](llm-research.md) ·
-[Plan](llm-research-todos.md) · [Decisions](../../specification/todo.md#proposal-llm-research-todosmd-decisions)
+Report · 3 December 2026 · branch `llm-research` · [Proposal](llm-research-initial.md) ·
+[Plan](llm-research-eval.md) · [Decisions](../../../specification/todo.md#proposal-llm-research-todosmd-decisions)
 
 This report covers the first implementation of the author's decisions D1–D10, the evaluation of the
 research dispatcher approach, and experiments that couple research runs and ordinary chats to the

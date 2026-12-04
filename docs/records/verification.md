@@ -7,6 +7,63 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-04 12:40:00 +0100 — Verify research contracts, gate 1 and the terminal fixes (branch llm-research)
+
+Scope: the WSL2 host (4 CPUs, 7.7 GB RAM, no GPU), Docker Engine 26.1.5, Compose 2.26.1. A scratch copy of the
+working tree with namespace `rx` used the CPU overlay, the terminal server on, and MCPO and web search off.
+Experiment images derived from the earlier `rx` builds carried the changed scripts. The model was
+`hf.co/ggml-org/stories15M_MOE:F16` with llama.cpp `f5e6915c2`. This is development verification. The test phase
+of the workflow (`loaf test` and the Docker suites) and the audit follow the author's review of the
+[iteration report](../proposals/llm-research/llm-research-todo-report.md).
+
+- **Terminal issues.**
+  - Headless Chromium (Playwright 1.57) against Open WebUI v0.13.4 reproduced "Failed to load recent folders"
+    and the 503 "This account already uses 1 terminal workspaces" with `max_workspaces_per_account = 1`.
+  - With the changed provisioner, the folder picker of a new chat saved its selection (`files/write` 200, no
+    toast), and the parked chat resumed with cwd `/home/chat`.
+  - `/api/v1/terminals/` listed the stored connection as "Open Terminal" after a restart.
+  - Implementation: `provisioner.py` `lease`, `idle` and `reclaim_idle`; `mcpo_connections.py`
+    `sync_terminal_connection`.
+- **Unit checks**: `tests.test_research` (29), `tests.test_terminal_server` (37, 7 skipped), `tests.test_mcpo`
+  (21, 1 skipped), `tests.test_documentation` (7) and `tests.test_config` (25) passed.
+- **Conformance and capabilities.**
+  - `adapter-margin`: maximum deviation 3.6e-7 from the pinned margins, which qualified `score.logprob/1` and
+    `serve.lora.scale/1` on `b1-f5e6915c2` / `cpu-haswell`.
+  - Live API v2 checks: 202 and a replay with the same `Idempotency-Key`; 409 for another body and for ended
+    generation `1-1`; 422 for `train.lora/1` and an unknown digest.
+  - The dispatcher answered 400 for `adapters: {}`, an unknown SHA-256 and `lora: []`, 403 for
+    `POST /lora-adapters` and 410 for an ended runner.
+- **Gate 1**: `RUN_DOCKER_TESTS=1 RUN_RESEARCH_TESTS=1 LOAF_TEST_RESEARCH_TAG=rx` ran
+  `tests/test_docker_research.py`: 1 test, passed in 180 s. It covers conformance within 1e-4, six identical
+  streams during the sweep, unchanged container IDs, the dispatcher's refusals, and a reproduction after
+  restoring `models`, `research` and `research-runs` into a second namespace (drift within 1e-4). No resources
+  were left behind.
+- **Training, conversion and rollback**:
+  - The PyTorch and llama.cpp margins of the official adapter differed by at most 3.3e-3. The pinned converter
+    reproduced all 86 tensors of the shipped adapter byte for byte.
+  - A rank-8 LoRA trained in 286 s on CPU, was staged as a local file, and hot-reloaded. Its margins differed
+    from PyTorch by at most 2.4e-3.
+  - Removing its recipe and staging again removed it, and the next run reloaded the runner with one adapter.
+- **Serving overhead**: medians of 357–390 tokens/s with research disabled, 358–360 armed idle, 263 during
+  sweeps. Runner peak RSS was 102, 119 and 282 MB.
+- **Research toggle**: `loaf restart offline --cpu` after `[research] enabled = false` stopped the running
+  controller. Before the Compose change it failed with "no such service: research-controller". It also worked
+  without a key file.
+- **Skipped**: GPU runners; gate 2 (collector, Langfuse, OpenLIT); the training job API; SEAL; `loaf test` and
+  the other Docker suites; restore on a second physical host.
+
+Traceability of this iteration's research requirements (identifiers local to this record):
+
+| Requirement | Implementation | Verification |
+| --- | --- | --- |
+| R-RES-1: a measurement names every loaded adapter with an explicit scale. | `research-dispatcher.py` `bind_adapter_scales` | `DispatcherTests` (scale vector tests); gate 1 refusals |
+| R-RES-2: ordinary chats stay on the base model during research. | Hook at scale 0; 409 for a nonzero global scale | `test_a_nonzero_global_scale…`; gate 1 identical streams |
+| R-RES-3: no measurement uses another request's cache. | Forced `cache_prompt: false`; 502 on `cache_n` | `test_a_nonzero_global_scale_or_a_reused_cache…`; gate 1 `cache_n` = 0 |
+| R-RES-4: only finite, fitting conventional LoRA adapters are staged. | `gguf.check_finite`, `adapter_identity`, `client.stage` | `StagingTests` (3); live staging |
+| R-RES-5: a retried submission never starts a second run. | `Jobs.submit`, table `submissions` | `test_v2_submissions_pin…` (restart included); live replay |
+| R-RES-6: an operation counts as qualified only where its fixture passed. | `conformance`, `Store.qualify`, `requires` | `test_a_conformance_fixture…`, `test_a_required_operation…` |
+| R-TRM-1: a new chat's folder menu works at the account limit. | `provisioner.py` `lease` | `test_an_account_at_its_limit…`; Chromium reproduction |
+
 ## 2026-12-03 14:10:00 +0100 — Verify live model research on the CPU host (branch llm-research)
 
 Scope: a scratch project with namespace `rx`, research enabled, the terminal server, MCPO and web search off,
@@ -25,7 +82,7 @@ Model `hf.co/ggml-org/stories15M_MOE:F16` pulled through Ollama; recipe `stories
 - `backup research` and `backup research-runs` passed `backup --verify`; restore on another host was not run.
 - OTLP export reached Langfuse 4.92 (experiments, items, generations and scores) and OpenLIT 2.2.0
   (`otel_traces`). Results and the WebUI telemetry comparison are in the
-  [implementation report](../proposals/llm-research/llm-research-report.md).
+  [implementation report](../proposals/llm-research/done/llm-research-report.md).
 - Skipped: GPU runners, a research Docker suite in `loaf test`, restore of the new types on a second host.
 
 ## 2026-12-02 23:54:56 +0100 — Verify the Debian package test with committed defaults

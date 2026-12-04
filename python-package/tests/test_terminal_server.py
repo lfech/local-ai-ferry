@@ -22,7 +22,7 @@ import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 from loaf import cli, config, transfer
@@ -139,7 +139,7 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             connection, = json.loads(environment["TERMINAL_SERVER_CONNECTIONS"])
             self.assertEqual(environment["PATH"], "/bin")
             self.assertEqual(connection, {
-                "id": "loaf-terminal", "name": "Terminal", "enabled": True, "url": "http://terminal-server:8000",
+                "id": "loaf-terminal", "name": "Open Terminal", "enabled": True, "url": "http://terminal-server:8000",
                 "path": "/openapi.json", "auth_type": "bearer", "key": secret, "server_type": "terminal",
                 "config": {"access_grants": []},
             })
@@ -641,10 +641,45 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
                     pass
             self.assertIn(message, refused.exception.text)
         # A busy account first gives up one of its own idle containers.
-        manager.idle = AsyncMock(side_effect=lambda workspace: workspace.owner_key == owner_a)
+        manager.idle = AsyncMock(side_effect=lambda workspace, minimum=None: workspace.owner_key == owner_a)
         await manager.reclaim_idle(one=True, owner_key=owner_a)
         self.assertEqual(manager.account_slots(owner_a), 1)
         self.assertEqual(manager.account_slots(module.account_key("B")), 1)
+
+    async def test_an_account_at_its_limit_takes_its_least_recently_used_quiet_slot_at_once(self):
+        # Open WebUI's folder menu reports only "Failed to save recent folders" when the draft cannot start.
+        module = self.module
+        policy = module.Policy("test-project", 1, 256, 3, 900, 1, "local", {}, per_account=2)
+        manager = module.Workspaces(policy, AsyncMock(), None, "provisioner", "image", None)
+        manager.check_chat = AsyncMock()
+        manager.park = AsyncMock()
+        manager.close_terminals = AsyncMock()
+        manager.docker.call = AsyncMock(return_value={"Processes": [["1"], ["7"]]})
+        owner_a, owner_b = module.account_key("A"), module.account_key("B")
+        now = module.monotonic()
+        older, newer, other = (module.workspace_key(owner_a, "chat-1"), module.workspace_key(owner_a, "chat-2"),
+                               owner_b)
+        for key, owner_key, used in ((newer, owner_a, now - 5), (older, owner_a, now - 30), (other, owner_b, now - 60)):
+            manager.active[key] = module.Workspace(key, "net", "127.0.0.1", key, owner_key=owner_key, used=used)
+        manager.open = AsyncMock(side_effect=lambda key, *args: module.Workspace(key, "net", "127.0.0.1", "c",
+                                                                                 owner_key=owner_a))
+        manager.apply_directory = AsyncMock()
+        health = MagicMock()
+        health.__aenter__.return_value.status = 200
+        manager.client = MagicMock()
+        manager.client.get.return_value = health
+        async with manager.lease("A"):
+            pass
+        manager.park.assert_awaited_once_with(older, older)
+        self.assertNotIn(older, manager.active)
+        self.assertIn(newer, manager.active)
+        self.assertIn(other, manager.active)
+        # A container with running work keeps its slot: the account's next request is refused.
+        manager.docker.call = AsyncMock(return_value={"Processes": [["1"], ["7"], ["9"]]})
+        with self.assertRaises(web.HTTPServiceUnavailable) as refused:
+            async with manager.lease("A", "chat-3"):
+                pass
+        self.assertIn("This account already uses 2 terminal workspaces", refused.exception.text)
 
     async def test_deleted_accounts_lose_their_draft_containers_and_folders(self):
         module = self.module

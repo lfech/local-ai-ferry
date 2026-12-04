@@ -1,12 +1,13 @@
 """Read GGUF headers with the standard library, and check that a LoRA adapter fits its base model.
 
-Only the header is read: metadata, which keeps arrays as their length beyond eight items, and tensor shapes.
-Limits on counts and string lengths keep a damaged or hostile file from exhausting memory.
+The header gives metadata, which keeps arrays as their length beyond eight items, and each tensor's shape, type
+and offset. Limits on counts and string lengths keep a damaged or hostile file from exhausting memory. Only the
+finiteness check reads tensor data, one tensor at a time.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import struct
 
@@ -24,11 +25,22 @@ class GGUFError(ValueError):
     """The file is not a GGUF file this reader accepts, or an adapter does not fit its base model."""
 
 
+# Tensor types whose coefficients the finiteness check reads: name, bytes per block, values per block, and where a
+# block's exponent sits: (byte index of its high bits, their mask, mask of the next lower byte or 0).
+FLOAT_TYPES = {0: ("F32", 4, 1, (3, 0x7F, 0x80)), 1: ("F16", 2, 1, (1, 0x7C, 0)),
+               30: ("BF16", 2, 1, (1, 0x7F, 0x80)),
+               # Q8_0 blocks start with an F16 scale followed by 32 int8 values, which are always finite.
+               8: ("Q8_0", 34, 32, (1, 0x7C, 0))}
+
+
 @dataclass(frozen=True)
 class Header:
     version: int
     metadata: dict
     tensors: dict[str, tuple[int, ...]]
+    types: dict[str, int] = field(default_factory=dict)
+    offsets: dict[str, int] = field(default_factory=dict)
+    data_start: int = 0
 
     @property
     def architecture(self) -> str:
@@ -75,17 +87,55 @@ def read_header(path: Path) -> Header:
         for _ in range(metadata_count):
             key = text()
             metadata[key] = value(unpack("<I"))
-        tensors = {}
+        tensors, types, offsets = {}, {}, {}
         for _ in range(tensor_count):
             name = text()
             dimensions = unpack("<I")
             if dimensions > 8:
                 raise GGUFError(f"{path.name}: tensor {name} has {dimensions} dimensions")
-            shape = tuple(unpack("<Q") for _ in range(dimensions))
-            unpack("<I")  # tensor type
-            unpack("<Q")  # data offset
-            tensors[name] = shape
-    return Header(version, metadata, tensors)
+            tensors[name] = tuple(unpack("<Q") for _ in range(dimensions))
+            types[name] = unpack("<I")
+            offsets[name] = unpack("<Q")
+        alignment = metadata.get("general.alignment", 32)
+        if not isinstance(alignment, int) or not 0 < alignment <= 1 << 16:
+            raise GGUFError(f"{path.name}: implausible alignment {alignment}")
+        data_start = -(-source.tell() // alignment) * alignment
+    return Header(version, metadata, tensors, types, offsets, data_start)
+
+
+def nonfinite(blob: bytes, step: int, exponent: tuple[int, int, int]) -> bool:
+    """Whether a block's exponent bits are all ones, which marks an infinity or NaN."""
+    index, mask, lower = exponent
+    marks = blob[index::step].translate(bytes(int(value & mask == mask) for value in range(256)))
+    position = marks.find(1)
+    while position != -1:
+        # F32 and BF16 keep the lowest exponent bit in the next lower byte.
+        if not lower or blob[position * step + index - 1] & lower:
+            return True
+        position = marks.find(1, position + 1)
+    return False
+
+
+def check_finite(path: Path, header: Header) -> None:
+    """Raise GGUFError unless every coefficient of every tensor is finite."""
+    with path.open("rb") as source:
+        for name, shape in header.tensors.items():
+            kind = header.types.get(name)
+            if kind not in FLOAT_TYPES:
+                raise GGUFError(f"{path.name}: tensor {name} has type {kind}, whose values this check cannot read")
+            label, block_bytes, block_values, exponent = FLOAT_TYPES[kind]
+            count = 1
+            for size in shape:
+                count *= size
+            if count % block_values:
+                raise GGUFError(f"{path.name}: tensor {name} does not fill whole {label} blocks")
+            length = count // block_values * block_bytes
+            source.seek(header.data_start + header.offsets[name])
+            blob = source.read(length)
+            if len(blob) != length:
+                raise GGUFError(f"{path.name}: tensor {name} is truncated")
+            if nonfinite(blob, block_bytes, exponent):
+                raise GGUFError(f"{path.name}: tensor {name} holds an infinite or NaN value")
 
 
 def check_adapter(base: Header, adapter: Header) -> int:
@@ -116,3 +166,23 @@ def check_adapter(base: Header, adapter: Header) -> int:
     if not pairs:
         raise GGUFError("the adapter has no LoRA tensor pairs")
     return pairs
+
+
+def adapter_identity(base: Header, adapter: Header) -> dict:
+    """What a run records about an adapter besides its SHA-256: the facts that decide what a scale means.
+
+    llama.cpp scales a conventional LoRA by alpha / rank times the request's scale. Variants such as activated
+    LoRA change the meaning of a scale and need their own capability, so they are refused here.
+    """
+    pairs = check_adapter(base, adapter)
+    if any(key.startswith("adapter.alora.") for key in adapter.metadata):
+        raise GGUFError("the adapter is an activated LoRA, which loaf research does not support")
+    alpha = adapter.metadata.get("adapter.lora.alpha")
+    ranks = sorted({shape[1] for name, shape in adapter.tensors.items() if name.endswith(".lora_a")})
+    return {
+        "type": "lora", "architecture": adapter.architecture, "pairs": pairs, "ranks": ranks, "alpha": alpha,
+        "scaling": "alpha/rank" if alpha else "1",
+        "tensor_types": sorted({FLOAT_TYPES.get(kind, (str(kind),))[0] for kind in adapter.types.values()}),
+        "tensors": {name: list(shape) for name, shape in sorted(adapter.tensors.items())},
+        "source_model": adapter.metadata.get("general.base_model.0.name"),
+    }

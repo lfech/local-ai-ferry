@@ -282,9 +282,52 @@ services:
       start_period: 20s
     restart: unless-stopped
 
+  # loaf run research starts the controller, loaf stop research stops it, and it stops with the serving profile.
+  # Defined here, also without [research] enabled = true, so that a stop or restart can remove it after research
+  # was turned off. compose.research.yml connects the Ollama serving containers to it.
+  research-controller:
+    scale: 1
+    profiles: [research]
+    image: loaf/research:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    build:
+      context: ${LOAF_DOCKER_DIR:-./docker}/research
+    init: true
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    # A bind-mounted secret keeps the project user's owner-only permissions.
+    cap_add: [DAC_OVERRIDE]
+    pids_limit: 128
+    mem_limit: 512m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    environment:
+      LOAF_RESEARCH_NAMESPACE: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}"
+      LOAF_RESEARCH_OTLP_ENDPOINT: "${LOAF_RESEARCH_OTLP_ENDPOINT:-}"
+    secrets: [research-key]
+    volumes:
+      - type: volume
+        source: research
+        target: /research/config
+        read_only: true
+      - research-runs:/research/runs
+    # No depends_on: Compose would recreate a changed Ollama service when it starts the controller.
+    networks: [research-control]
+    healthcheck:
+      test: [CMD, python3, /opt/loaf-research/client.py, health]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+    stop_grace_period: 30s
+    restart: unless-stopped
+
 secrets:
   terminal-server-key:
     file: ${LOAF_TERMINAL_SECRET_FILE:-./config/terminal-server.key}
+  research-key:
+    file: ${LOAF_RESEARCH_SECRET_FILE:-./config/research.key}
   # The text of apt_source_file for loaf build --with-apt-repos. Buildx reads no file outside the build context.
   terminal-apt-source:
     environment: LOAF_TERMINAL_BUILD_APT_SOURCE
@@ -301,6 +344,10 @@ volumes:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-open-webui"
   mcpo:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-mcpo"
+  research:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research"
+  research-runs:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-runs"
 
 # --- Routing: downloader access and browser publishing are separate from Ollama ---
 networks:
@@ -314,6 +361,8 @@ networks:
     driver_opts:
       com.docker.network.bridge.inhibit_ipv4: "true"
   search-control:
+    internal: true
+  research-control:
     internal: true
   inference:
     # Local container communication, with no external network route.

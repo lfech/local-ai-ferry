@@ -7,11 +7,51 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-04 12:40 CET — Research contracts, gate 1, and two terminal fixes (branch llm-research)
+
+Iteration on the [consolidated research to-do](../proposals/llm-research/llm-research-todo.md); scope, experiments
+and open decisions are in the [iteration report](../proposals/llm-research/llm-research-todo-report.md). `main`
+(65062ea) is merged into the working tree; the merge commit awaits the author's signature.
+
+- **Terminal issues.**
+  - "Failed to save recent folders" came from an account at `max_workspaces_per_account`: its draft container
+    could not start, and Open WebUI hid the terminal server's reason. The account's least recently used
+    container without a request, terminal stream or process now gives up its slot at once instead of after
+    `idle_seconds`.
+  - The preset terminal connection is named "Open Terminal". WebUI's startup sync renames a stored connection
+    that still has the earlier preset name "Terminal".
+- **Dispatcher.**
+  - Completions name adapters by SHA-256 or by runner ID, always with every loaded adapter.
+  - Nonzero global scales are refused (409), `cache_prompt` is forced off, and an answer with reused cached
+    tokens is refused (502).
+  - Each runner reports its ggml backends as its device.
+- **Controller.**
+  - API v2: `GET /v2/capabilities`, and `POST /v2/runs` pinned to a staged manifest digest with
+    `Idempotency-Key` (202, 409, 422).
+  - Conformance qualification per runner build and device, and `requires`.
+  - Provenance of device, adapter vectors, identity, sampler, cache policy and missing-score reasons.
+  - A runner reloads when its adapters differ from the staged hook.
+- **Staging.**
+  - It checks finite coefficients (F32, F16, BF16, Q8_0) and refuses activated LoRA.
+  - It writes an identity record per adapter and mirrors `[research] recipes`, which gives rollback.
+  - Recipes may name a local adapter `file` from `research/adapters/`.
+- **CLI**: `loaf research capabilities`; `runners` and `show` print the device and the conformance.
+- **Compose**: the research controller, its secret, volumes and network are defined in `compose.yml` under profile
+  `research`. A restart after turning research off failed with "no such service: research-controller".
+- **Fixture and gate 1**:
+  - `adapter-margin` carries its pinned margins as the conformance fixture.
+  - `tests/test_docker_research.py` (`RUN_DOCKER_TESTS=1 RUN_RESEARCH_TESTS=1`) runs it beside ordinary streams
+    and reproduces it after a restore into a second namespace.
+- **Docs**: [Research](../research.md), [CLI reference](../cli-help.md#research),
+  [Terminal server](../terminal-server.md#workspace-policy) and [Troubleshooting](../troubleshooting.md#terminal-connection).
+  The links to the moved proposal files are fixed.
+- `docs/specification/` is unchanged; the report lists the proposed additions.
+
 ## 2026-12-03 14:10 CET — Live model research through a dispatcher in the Ollama image (branch llm-research)
 
-Implements the author's decisions D1–D10 for the [research proposal](../proposals/llm-research/llm-research.md);
+Implements the author's decisions D1–D10 for the [research proposal](../proposals/llm-research/done/llm-research-initial.md);
 details, measurements and the drafted specification changes are in the
-[implementation report](../proposals/llm-research/llm-research-report.md).
+[implementation report](../proposals/llm-research/done/llm-research-report.md).
 
 - The Ollama images install `research-runner` in front of the bundled llama-server and
   `research-dispatcher.py`. With `[research] enabled = true`, model runners preload staged adapters at scale 0

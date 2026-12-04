@@ -319,7 +319,7 @@ describe what a setting does. Change a value in the system or project
 | `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
-| `[research] enabled` | `false` | Opt-in: Ollama then starts its runners through the research hook and runs the research dispatcher. [Research](research.md) |
+| `[research] enabled` | `true` | Prepared like the other optional services: Ollama starts its runners through the research hook, which keeps ordinary chats on the base model, and runs the research dispatcher. The controller still starts only with `loaf run research`. [Research](research.md) |
 | `[research] secret_file` | `config/research.key` | The bearer key of the dispatcher and the controller stays with the project's settings. |
 | `[research] recipes` | `stories15m-moe-shakespeare` | The CPU reference recipe, whose 73 MB model and 16 MB adapter suit any host. |
 | `[research] api_port` | blank | The controller's API stays inside its container; `loaf research` reaches it. |

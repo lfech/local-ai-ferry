@@ -76,7 +76,7 @@ file, start the deployment, and update the stored WebUI connection.
 Open WebUI starts with the connection already set up. With the terminal
 server enabled, loaf mounts the bearer key in the WebUI container, and its
 start script passes the connection to Open WebUI's `TERMINAL_SERVER_CONNECTIONS`
-setting: **Terminal** at `http://terminal-server:8000` with **Bearer**
+setting: **Open Terminal** at `http://terminal-server:8000` with **Bearer**
 authentication and the key. The key does not appear in the container's
 configuration. Open WebUI stores the connection when it has no terminal
 connections yet, which is the case when WebUI first starts with the terminal
@@ -88,7 +88,9 @@ and add the groups to the connection in the Open WebUI admin
 **Settings → Integrations → Open Terminal**.
 
 Afterwards Open WebUI keeps its stored connection, including changes made in
-its admin settings, and ignores the preset. After a key rotation, or for a
+its admin settings, and ignores the preset. Each start of WebUI only renames
+a stored connection that still has the earlier preset name **Terminal** to
+**Open Terminal**; a name chosen in the admin settings stays. After a key rotation, or for a
 WebUI that first started without the terminal server, add or update the
 connection there: a direct connection to `http://terminal-server:8000` with
 **Bearer** authentication and the key. Verify and save it.
@@ -367,9 +369,9 @@ shipped values and the reasons for them are in
 | `cpus` | CPU limit per container. |
 | `memory_mib` | Memory limit per container. |
 | `max_workspaces` | Limit on running containers of all accounts together, one per chat or account draft. |
-| `max_workspaces_per_account` | Limit on the running containers of one account. When it is reached, the account's next chat first stops one of the account's idle containers. |
+| `max_workspaces_per_account` | Limit on the running containers of one account. When it is reached, the account's next chat or draft first stops the account's least recently used container that has no request, attached terminal stream or running process, without waiting for `idle_seconds`. Only when every container still works is the request refused. |
 | `root` | `false` runs commands as the account's user with `sudo` for the APT tools; `true` runs them as root. [Install packages in a chat](#install-packages-in-a-chat) |
-| `idle_seconds` | Minimum time before stopping an idle container. When the limit is full, another chat can take an eligible slot immediately. |
+| `idle_seconds` | Time without use after which the provisioner stops an idle container. An account at its own limit does not wait for it. |
 | `command_seconds` | Runtime limit for commands started through the tool API. Interactive shells use their terminal sessions. |
 | `command_wait_seconds` | Time from 0 to 240 seconds that `run_command` and `get_process_status` wait for a command when the model names no wait, so that its output comes in the same tool call. `0` returns at once. [Use the terminal from a model](#use-the-terminal-from-a-model) |
 | `volume_driver` and `volume_options` | Docker volume driver and JSON object of string options for the user volume. Configure a quota-capable volume driver to enforce a hard disk limit. |

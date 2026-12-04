@@ -111,6 +111,15 @@ terminal lets you switch between `/home/user` and `/home/chat`.
 To set the working directory for the model, use the **Working Directory**
 folder button next to the terminal selector below the chat input.
 
+If that menu shows "Failed to load recent folders" or a selection reports
+"Failed to save recent folders", the account's container could not start.
+Open WebUI hides the terminal server's reason. Usually every container of the
+account still runs work, up to `[terminal_server] max_workspaces_per_account`:
+a container without a request, attached terminal stream or running process
+gives up its slot as soon as the account needs one. End a command that still
+runs, or raise the limit. `docker logs loaf-terminal-server-1` names other causes.
+[Workspace policy](terminal-server.md#workspace-policy)
+
 [Enable and connect](terminal-server.md#enable-and-connect) ·
 [Terminal setup](terminal-server.md#enable-and-connect) ·
 [Model settings](terminal-server.md#use-the-terminal-from-a-model) ·

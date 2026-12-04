@@ -428,6 +428,26 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 connections.environment({}, path)
                 self.assertEqual(stored()["loaf-terminal"]["key"], "new-key")
 
+    def test_webui_start_renames_only_the_former_preset_terminal_name(self):
+        connections = webui_connections_module()
+        preset = {"TERMINAL_SERVER_CONNECTIONS": json.dumps([{"id": "loaf-terminal", "name": "Open Terminal",
+                                                               "key": "key", "server_type": "terminal"}])}
+        for saved, expected in (("Terminal", "Open Terminal"), ("Build host", "Build host")):
+            with self.subTest(saved=saved), TemporaryDirectory() as folder:
+                path = Path(folder) / "webui.db"
+                with closing(sqlite3.connect(path)) as db:
+                    db.execute("CREATE TABLE config (key TEXT PRIMARY KEY, value JSON)")
+                    db.execute("CREATE TABLE model (id TEXT PRIMARY KEY, meta JSON)")
+                    db.execute("INSERT INTO config VALUES (?, ?)", (connections.TERMINAL_CONNECTIONS_KEY, json.dumps([
+                        {"id": "loaf-terminal", "key": "key", "name": saved, "server_type": "terminal"},
+                        {"id": "other", "key": "other-key", "name": "Terminal"}])))
+                    db.commit()
+                    connections.environment(preset, path)
+                    row = db.execute("SELECT value FROM config WHERE key = ?",
+                                     (connections.TERMINAL_CONNECTIONS_KEY,)).fetchone()[0]
+                    names = {entry["id"]: entry["name"] for entry in json.loads(row)}
+                    self.assertEqual(names, {"loaf-terminal": expected, "other": "Terminal"})
+
     def test_webui_start_replaces_the_confirmation_with_a_banner(self):
         connections = webui_connections_module()
         with TemporaryDirectory() as folder:
