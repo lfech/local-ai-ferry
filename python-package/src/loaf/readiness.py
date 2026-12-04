@@ -284,10 +284,15 @@ def _configuration(compose: Compose, report, cpu: bool):
         (compose.settings.terminal_server_enabled, terminal_image, "terminal server"),
         (compose.settings.mcpo_enabled, mcpo.image_name(compose.namespace), "MCPO"),
         (compose.settings.web_search_enabled, websearch.image_name(compose.namespace), "web search"),
-        (compose.settings.research_enabled, research.image_name(compose.namespace), "research"),
     )
-    for enabled, _, label in optional:
+    # Every research image, enabled when its [research.<service>] section is.
+    needed = research.images(compose.settings, compose.namespace)
+    tag = config.namespace_name(compose.namespace) or "latest"
+    optional += tuple((f"{image}:{tag}" in needed, f"{image}:{tag}", "research") for image in research.ALL_IMAGES)
+    for enabled, _, label in optional[:3]:
         print_result("OK" if enabled else "SKIP", f"Optional service {label}", "enabled" if enabled else "disabled")
+    print_result("OK" if compose.settings.research_enabled else "SKIP", "Optional service research",
+                 research.describe_modes(compose.settings))
     return services, optional
 
 
@@ -323,7 +328,9 @@ def _images_report(compose: Compose, reporter: _Reporter, cpu: bool, services: d
         try:
             platform = _local_image(compose, image)
         except ValueError:
-            print_result("SKIP", f"Local image {image}", f"{label} is disabled")
+            # The images of research services that are off are listed only when present.
+            if label != "research":
+                print_result("SKIP", f"Local image {image}", f"{label} is disabled")
         else:
             print_result("OK", f"Local image {image} — optional", platform)
     if rocm:
@@ -425,15 +432,38 @@ def _research_report(compose: Compose, reporter: _Reporter, available: set) -> N
             return f"{serving[0]} port {research.DISPATCHER_PORT}"
 
         reporter.report("Research dispatcher", dispatcher)
-    if research.SERVICE not in running:
-        print_result("SKIP", "Research controller", "stopped; start it with loaf run research")
-        return
+    for component in research.COMPONENTS:
+        selected = research.mode(compose.settings, component.name)
+        if selected == "false":
+            continue
+        up = [service for service in component.services if service in running]
+        if not up:
+            starts = "the serving profile" if selected == "true" else "loaf run research"
+            print_result("SKIP", component.label, f"stopped; it starts with {starts}")
+            continue
+        if len(up) < len(component.services):
+            missing = ", ".join(service for service in component.services if service not in up)
+            reporter.fail(component.label, f"{missing} not running; run loaf run research")
+            continue
+        if component.name == "telemetry":
+            def collector():
+                counts = json.loads(docker_output(compose, compose.command(research.collector_counts_step())))
+                return research.describe_counts(counts)
 
-    def runners():
-        output = docker_output(compose, compose.command(research.client_step("runners")))
-        return "running\n" + output if compose.verbose else "running"
+            line, dropped = reporter.report(component.label, collector, status=None) or ("", False)
+            if line:
+                # Dropped data is lost for that destination only; the run records stay complete.
+                print_result("WARN" if dropped else "OK", component.label, f"running; {line}")
+        elif component.name == "controller":
+            def runners():
+                output = docker_output(compose, compose.command(research.client_step("runners")))
+                return "running\n" + output if compose.verbose else "running"
 
-    reporter.report("Research controller", runners)
+            reporter.report(component.label, runners)
+        else:
+            address = research.web_url(getattr(compose.settings, f"research_{component.name}_bind_address"),
+                                       getattr(compose.settings, f"research_{component.name}_port"))
+            print_result("OK", component.label, f"running at {address}")
 
 
 def check(compose: Compose, *, cpu: bool = False) -> bool:

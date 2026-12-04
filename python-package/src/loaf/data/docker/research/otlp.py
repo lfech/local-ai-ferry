@@ -7,7 +7,8 @@ each run. Export failures are recorded in the run directory and never fail the r
 
 The same spans carry Langfuse's attributes: a run becomes a Langfuse experiment whose items are the
 measurements, keyed by example, arm and repeat, so that runs and their reproductions compare item by item. With
-a Langfuse endpoint (a path ending in /api/public/otel), each margin also becomes a numeric Langfuse score.
+Langfuse enabled, each margin also becomes a numeric Langfuse score, which the telemetry collector's score relay
+forwards with the Langfuse project credentials. The controller authenticates to the relay with the research key.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import time
 import urllib.error
 import urllib.request
 
-HEADERS_FILE = Path(os.environ.get("LOAF_RESEARCH_OTLP_HEADERS_FILE", "/run/secrets/research-otlp-headers"))
+KEY_FILE = Path(os.environ.get("LOAF_RESEARCH_KEY_FILE", "/run/secrets/research-key"))
 SCOPE = {"name": "loaf.research", "version": "1"}
 BATCH = 64
 
@@ -61,6 +62,7 @@ def arm_span(run_id: str, observation: dict, example: dict, start_ns: int, end_n
             "loaf.research.arm": observation["arm"], "loaf.research.repeat": observation["repeat"],
             "loaf.research.sequence": observation["sequence"], "loaf.research.example": example["name"],
             "loaf.research.candidates": candidates, "loaf.research.adapter_scales": body["adapters"],
+            "loaf.research.scale": (float(next(iter(body["adapters"].values()))) if len(body["adapters"]) == 1 else None),
             "loaf.research.route": observation["route"], "loaf.research.margin": observation["margin"],
             "loaf.research.logprobs": observation["logprobs"],
             "loaf.research.score_stage": observation["score_stage"],
@@ -73,28 +75,26 @@ def arm_span(run_id: str, observation: dict, example: dict, start_ns: int, end_n
 
 
 class Exporter:
-    def __init__(self, endpoint: str, headers: dict[str, str], namespace: str):
-        self.endpoint, self.headers, self.namespace = endpoint.rstrip("/"), headers, namespace
-        self.langfuse = self.endpoint.endswith("/api/public/otel")
+    """Sends a run's traces to the telemetry collector, and its scores to the collector's Langfuse score relay."""
+
+    def __init__(self, endpoint: str, namespace: str, scores_endpoint: str = "", key: bytes = b""):
+        self.endpoint, self.namespace = endpoint.rstrip("/"), namespace
+        self.scores_endpoint, self.key = scores_endpoint, key
 
     @classmethod
     def from_environment(cls, namespace: str) -> "Exporter | None":
         endpoint = os.environ.get("LOAF_RESEARCH_OTLP_ENDPOINT", "")
         if not endpoint:
             return None
-        headers = {}
-        if HEADERS_FILE.is_file():
-            for line in HEADERS_FILE.read_text().splitlines():
-                name, separator, value = line.partition(":")
-                if separator and name.strip() and not line.lstrip().startswith("#"):
-                    headers[name.strip()] = value.strip()
-        return cls(endpoint, headers, namespace)
+        scores = os.environ.get("LOAF_RESEARCH_SCORES_ENDPOINT", "")
+        return cls(endpoint, namespace, scores, KEY_FILE.read_bytes().strip() if scores else b"")
 
-    def post(self, url: str, payload: dict) -> int:
+    def post(self, url: str, payload: dict, headers: dict | None = None):
         request = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
-                                         headers={"Content-Type": "application/json", **self.headers})
-        with urllib.request.urlopen(request, timeout=30) as response:
-            return response.status
+                                         headers={"Content-Type": "application/json", **(headers or {})})
+        with urllib.request.urlopen(request, timeout=120) as response:
+            data = response.read()
+            return json.loads(data) if data[:1] == b"{" else response.status
 
     def spans(self, run_id: str, manifest: dict, record: dict, measured: list[dict], context: dict) -> list[dict]:
         """One root span per measurement, and one for the run's summary."""
@@ -155,23 +155,26 @@ class Exporter:
                          for span in spans[index:index + BATCH]]
                 status["traces"].append(self.post(f"{self.endpoint}/v1/traces", {"resourceSpans": [
                     {"resource": resource, "scopeSpans": [{"scope": SCOPE, "spans": batch}]}]}))
-            if self.langfuse:
+            if self.scores_endpoint:
                 status["scores"] = self.langfuse_scores(run_id, spans)
         except (urllib.error.URLError, OSError, ValueError) as exc:
             status["error"] = f"{type(exc).__name__}: {exc}"
         (directory / "telemetry.json").write_text(json.dumps(status, indent=1))
 
-    def langfuse_scores(self, run_id: str, spans: list[dict]) -> int:
-        """Record each measured margin as a numeric Langfuse score on its observation."""
-        base = self.endpoint.removesuffix("/otel")
-        count = 0
-        for span in spans:
-            if span.get("margin") is None:
-                continue
-            self.post(f"{base}/scores", {
-                "id": identifier(run_id, span["spanId"], "score"), "traceId": span["traceId"],
-                "observationId": span["spanId"], "name": "logprob-margin", "value": span["margin"],
-                "dataType": "NUMERIC", "comment": span["name"],
-            })
-            count += 1
-        return count
+    def langfuse_scores(self, run_id: str, spans: list[dict]) -> dict:
+        """Record each measured margin as a numeric Langfuse score on its observation, through the score relay.
+
+        Stable IDs make a repeated export update the same scores. The relay answers how many Langfuse accepted.
+        """
+        scores = [{
+            "id": identifier(run_id, span["spanId"], "score"), "traceId": span["traceId"],
+            "observationId": span["spanId"], "name": "logprob-margin", "value": span["margin"],
+            "dataType": "NUMERIC", "comment": span["name"],
+        } for span in spans if span.get("margin") is not None]
+        status = {"sent": 0, "failed": 0}
+        for index in range(0, len(scores), BATCH):
+            batch = self.post(self.scores_endpoint, {"scores": scores[index:index + BATCH]},
+                              {"Authorization": "Bearer " + self.key.decode()})
+            for key in status:
+                status[key] += batch[key]
+        return status

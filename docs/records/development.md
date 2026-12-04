@@ -7,6 +7,38 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-04 15:01 CET — Managed research telemetry and transfer on llm-research
+
+- The master research switch controls the dispatcher. The controller, collector, Langfuse and OpenLIT each
+  support automatic, manual and off modes. A manual research start keeps the serving containers in place.
+- Loaf builds the pinned Langfuse and OpenLIT stacks, generates their credentials and publishes their browser
+  interfaces on configurable loopback ports by default. A fresh Debian install initializes the research key.
+- The collector routes research and chat traces, relays batched Langfuse scores, and sends runner metrics to
+  OpenLIT. The packaged OpenLIT dashboard charts experiment margins, latency and runner throughput.
+- The Langfuse and OpenLIT archive types save their databases and credential files together. Restore checks
+  credential conflicts before applying volumes and publishes new credential files after the volume restore.
+- The managed acceptance test covers the CPU fixture alongside ordinary requests, live telemetry, an OpenLIT
+  outage and the Langfuse restore. [Research guide](../research.md) · [Verification](verification.md)
+
+## 2026-12-04 13:26 CET — Telemetry collector for Langfuse and OpenLIT, gate 2 (branch llm-research)
+
+Gate 2 of the [research to-do](../proposals/llm-research/llm-research-todo.md); measurements are in the
+[iteration report](../proposals/llm-research/llm-research-todo-report.md#gate-2-telemetry-collector-second-session).
+
+- New `[telemetry]` section: `enabled`, `network`, `langfuse_endpoint`, `langfuse_key_file`, `openlit_endpoint`,
+  `retry_seconds`, with cross-checks before Docker runs.
+- Service `telemetry-collector` in `compose.yml` (profile `research`) and the overlay `compose.telemetry.yml`.
+  The collector starts and stops with the research controller, which then sends its traces to it over the
+  internal `telemetry` network. A leftover collector is removed once `[telemetry]` is off.
+- `loaf/research` carries the OpenTelemetry Collector 0.166.0 core binary, pinned by digest. `collector.py` builds
+  its configuration with a bounded queue and bounded retries per destination. It reads the Langfuse key as root
+  and runs the collector as `nobody` without capabilities.
+- `loaf status` reports the spans sent and dropped per destination, and warns on drops.
+- The gate test also covers the collector, with stand-in destinations, one of them down.
+- `loaf setup editable` reinstalls when the license files change, not only `pyproject.toml`.
+- Docs: [Research telemetry](../research.md#telemetry-with-langfuse-and-openlit),
+  [Configuration](../configuration.md), [CLI reference](../cli-help.md#research), and the third-party notice.
+
 ## 2026-12-04 12:40 CET — Research contracts, gate 1, and two terminal fixes (branch llm-research)
 
 Iteration on the [consolidated research to-do](../proposals/llm-research/llm-research-todo.md); scope, experiments

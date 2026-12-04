@@ -319,16 +319,26 @@ describe what a setting does. Change a value in the system or project
 | `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
-| `[research] enabled` | `true` | Prepared like the other optional services: Ollama starts its runners through the research hook, which keeps ordinary chats on the base model, and runs the research dispatcher. The controller still starts only with `loaf run research`. [Research](research.md) |
-| `[research] secret_file` | `config/research.key` | The bearer key of the dispatcher and the controller stays with the project's settings. |
+| `[research] enabled` | `true` | The master switch. Ollama starts its runners through the research hook, which keeps ordinary chats on the base model, and runs the research dispatcher; each research service follows its own section. [Research](research.md) |
+| `[research] secret_file` | `config/research.key` | The bearer key of the dispatcher and the research services stays with the project's settings. |
 | `[research] recipes` | `stories15m-moe-shakespeare` | The CPU reference recipe, whose 73 MB model and 16 MB adapter suit any host. |
-| `[research] api_port` | blank | The controller's API stays inside its container; `loaf research` reaches it. |
-| `[research] api_bind_address` | `127.0.0.1` | A published API answers only on this host. |
 | `[research] include_in_backup` | `true` | Recipes, adapters and manifests move with the deployment. |
-| `[research] include_runs_in_backup` | `false` | Raw runner responses can be large and hold the prompts' token IDs. |
-| `[research] otlp_endpoint` | blank | Experiment traces leave the controller only when configured. |
-| `[research] otlp_headers_file` | blank | No credentials are needed without an endpoint. |
-| `[research] otlp_network` | blank | The controller stays on its internal network. |
+| `[research.controller] enabled` | `manual` | The controller starts only with `loaf run research`, so experiments are injected into a running deployment. |
+| `[research.controller] api_port` | blank | The controller's API stays inside its container; `loaf research` reaches it. |
+| `[research.controller] api_bind_address` | `127.0.0.1` | A published API answers only on this host. |
+| `[research.controller] include_runs_in_backup` | `false` | Raw runner responses can be large and hold the prompts' token IDs. |
+| `[research.telemetry] enabled` | `false` | Enable the collector for at least one managed destination. [Telemetry](research.md#telemetry-with-langfuse-and-openlit) |
+| `[research.telemetry] retry_seconds` | `120` | How long each OTLP exporter retries a failed request, from 5 to 3600 seconds. |
+| `[research.langfuse] enabled` | `false` | Starts Langfuse and its databases when selected. |
+| `[research.langfuse] port` | `3200` | Host port for the Langfuse UI. |
+| `[research.langfuse] bind_address` | `127.0.0.1` | The UI answers only on this host. |
+| `[research.langfuse] secret_file` | `config/research-langfuse.env` | Langfuse's passwords and keys stay with the project's settings. |
+| `[research.langfuse] include_in_backup` | `true` | Experiments, traces and scores move with the deployment. |
+| `[research.openlit] enabled` | `false` | Starts OpenLIT and its ClickHouse database when selected. |
+| `[research.openlit] port` | `3300` | Host port for the OpenLIT UI. |
+| `[research.openlit] bind_address` | `127.0.0.1` | The UI answers only on this host. |
+| `[research.openlit] secret_file` | `config/research-openlit.env` | OpenLIT's database password stays with the project's settings. |
+| `[research.openlit] include_in_backup` | `true` | Traces, metrics and dashboards move with the deployment. |
 | `[tests] log_file` | blank | Non-verbose runs log to the deployment's test directory. |
 | `[tests] run_docker_tests` | `false` | Opt-in: needs Docker and builds images. |
 | `[tests] run_gpu_tests` | `false` | Opt-in: needs a GPU and a model download. |

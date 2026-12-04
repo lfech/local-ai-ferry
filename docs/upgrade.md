@@ -34,6 +34,10 @@ replaces a changed `/etc/loaf/config.ini`, and the package keeps an existing
 terminal server key. Build the images while connected with
 `/usr/bin/loaf --system build`, or load newer images from a backup.
 
+If the deployment uses research, update the research settings for the managed services and run
+`loaf --system setup research-key` before starting the upgraded deployment.
+[Research settings migration](research.md#upgrade-the-earlier-research-settings)
+
 ## Upgrade an existing terminal deployment
 
 Rebuild with `loaf build`, then run `loaf run online` or `loaf run offline`.

@@ -100,7 +100,7 @@ reason instead. Parts run in the order of the list below.
 | `config` | Creates the project's settings: a `config.ini` with every key commented out and a copy of the model list in effect. [Settings files](configuration.md#project-configuration) | Yes | Yes | Named |
 | `docs` | Writes the guides of the release to `docs/`. A source checkout carries its own guides. | No | Yes | Named |
 | `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with a backup folder, it takes the backup's key, which the backup's Open WebUI data uses. Without the part name, setup skips it while the terminal server is disabled. [Terminal server key](terminal-server.md#enable-and-connect) | Yes | Yes | Yes |
-| `research-key` | Creates the research key, which the research dispatcher and controller share, with owner-only permissions. Without the part name, setup skips it while research is disabled. [Research](research.md) | Yes | Yes | Yes |
+| `research-key` | Creates the shared research key and credentials for the enabled Langfuse and OpenLIT services. Setup preserves existing database credentials and skips this part by default while research is disabled. [Research](research.md) | Yes | Yes | Yes |
 | `apt-repository` | Builds the local APT test repository from the built terminal image in the installer cache's `deb/test-repository/`, which backups carry, and prints the settings that use it. It needs network access. Without the part name, setup skips it while the terminal server is disabled or its image is missing. [APT file repository test](terminal-server.md#apt-file-repository-test) | Yes | Yes | Yes |
 | `signature-key` | Downloads the release's public signing key from `[package] code_signature_key_url`, prints its SHA-256, and pins it with `code_signature = authentication` in the deployment's `config.ini`. It refuses a key that did not sign the running installation, and replaces a different pinned key only with `--force`. A wheel deployment has no signature. [Code signature checks](configuration.md#code-signature-checks) | No | Named | Named |
 
@@ -289,11 +289,11 @@ The command prints how to start offline serving after the downloads.
 saved model store, and the terminal server when enabled. Starting one profile
 stops the other, because both use the same volumes. One Compose `up` starts the
 serving services; MCPO, web search and the terminal server start as Compose
-dependencies in the same pass. A running research controller keeps running.
+dependencies in the same pass. Research services set to `true` start with serving.
 
-`loaf run research` starts only the research controller, with Compose
-`--no-deps`, after it checks that a serving profile runs with the research
-dispatcher; the serving containers stay as they are. [Research](research.md)
+`loaf run research` starts the research services set to `true` or `manual`.
+It checks for a running dispatcher first and keeps the serving containers running.
+[Research](research.md)
 
 - `offline` puts Ollama on an internal network and gives WebUI its offline
   settings.
@@ -333,9 +333,9 @@ container, while `run` replaces only containers whose settings changed. The
 terminal server is recreated too, unless the other profile serves. Without a
 profile, restart restarts the profile that serves now and
 refuses when none or both have running containers; a dry run then cannot ask
-Docker and needs the profile. `restart PROFILE` also stops the
-research controller; `loaf restart research` recreates only the controller with
-its current settings.
+Docker and needs the profile. `restart PROFILE` stops the research services and
+brings back those set to `true`. `loaf restart research` recreates the research
+services set to `true` or `manual` with their current settings.
 
 Restart serves on CPU when the running Ollama serves on CPU, as after
 `loaf run offline --cpu`, so it keeps a CPU-only host serving. Use
@@ -397,9 +397,9 @@ Compose commands and the AMD details.
 
 Stop the selected deployment's services and remove their Compose containers.
 `loaf stop offline` or `loaf stop online` stops only that profile's Ollama and
-WebUI; the terminal server and the research controller stop with them unless the
-other profile still serves. `loaf stop research` stops only the research
-controller, which cancels its active runs at their next request. Without a profile, `stop` stops every service, the downloader and the
+WebUI. The terminal server and research services also stop if the other profile
+is idle. `loaf stop research` stops the research services and the controller
+cancels active runs at their next request. Without a profile, `stop` stops every service, the downloader and the
 terminal server included. Compose removes the containers and any project
 network that no kept service still uses; a network used by the other profile
 stays. Named volumes, bind-mounted files, images, container logs and files in a
@@ -431,9 +431,8 @@ controller with `docker compose exec`, so its API needs no host port. Each uses
 | `research runners` | Lists the model runners that Ollama loaded through the research hook, with their device. |
 | `research capabilities` | Shows the operations that the controller offers, the runner builds and devices where a conformance experiment qualified them, and each staged experiment's manifest digest. [Capabilities](research.md#capabilities-and-api-v2) |
 
-`run research`, `restart research` and `stop research` start, recreate and stop
-only the controller; the serving containers keep running. `run research` first
-checks that a serving profile runs with the research dispatcher.
+See [run](#run), [restart](#restart) and [stop](#stop) for the research service
+lifecycle. [Telemetry](research.md#telemetry-with-langfuse-and-openlit)
 
 ### docker
 
@@ -479,15 +478,18 @@ by stage, then reports the saved folder, its contents and the SHA-256 values
 to record apart from the transfer media.
 
 Name the types `source`, `config`, `installers`, `images`, `models`, `webui`,
-`terminal`, `mcpo`, `research` and `research-runs`, or the aliases `project` and
+`terminal`, `mcpo`, `research`, `research-runs`, `research-langfuse` and
+`research-openlit`, or the aliases `project` and
 `volumes`, or omit them to save every available type. `source` is available in a
 source checkout; `terminal` adds `webui`. Without type names, `terminal` is
 included when the terminal server is enabled and `[terminal_server]
 include_in_backup` is true, the default; `research`, the recipes, adapters and
 manifests, when research is enabled and `[research] include_in_backup` is true;
-and `research-runs` only with `[research] include_runs_in_backup = true`.
-`volumes` leaves out `research-runs`. Backing up `research-runs` stops the
-deployment's services like `webui`.
+and `research-runs` only with `[research.controller] include_runs_in_backup = true`.
+Each enabled telemetry destination is included according to its `include_in_backup`
+setting. `volumes` includes staged research artifacts when enabled. The research
+runs and destination types stop serving to capture consistent data.
+[Archive contents](transfer.md#select-archive-types)
 
 A source checkout builds the executable from its working files first. Other
 installations include the running standalone executable, or the one that the

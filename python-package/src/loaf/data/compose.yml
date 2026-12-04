@@ -83,6 +83,56 @@ x-webui: &webui
     start_period: 2m
   restart: unless-stopped
 
+# Langfuse's stores: internal only, secrets from [research.langfuse] secret_file.
+x-research-langfuse-store: &research-langfuse-store
+  scale: 1
+  profiles: [research]
+  pull_policy: never
+  env_file:
+    - path: "${LOAF_RESEARCH_LANGFUSE_SECRET_FILE:-/dev/null}"
+      required: false
+  networks: [research-langfuse]
+  restart: unless-stopped
+
+x-research-langfuse-app: &research-langfuse-app
+  scale: 1
+  profiles: [research]
+  pull_policy: never
+  env_file:
+    - path: "${LOAF_RESEARCH_LANGFUSE_SECRET_FILE:-/dev/null}"
+      required: false
+  depends_on:
+    research-langfuse-postgres: {condition: service_healthy}
+    research-langfuse-clickhouse: {condition: service_healthy}
+    research-langfuse-redis: {condition: service_healthy}
+    research-langfuse-minio: {condition: service_healthy}
+  restart: unless-stopped
+
+# Langfuse's settings besides its secrets, shared by its web service and worker.
+x-research-langfuse-environment: &research-langfuse-environment
+  TELEMETRY_ENABLED: "false"
+  DATABASE_HOST: research-langfuse-postgres
+  DATABASE_USERNAME: postgres
+  DATABASE_NAME: postgres
+  CLICKHOUSE_MIGRATION_URL: clickhouse://research-langfuse-clickhouse:9000
+  CLICKHOUSE_URL: http://research-langfuse-clickhouse:8123
+  CLICKHOUSE_USER: clickhouse
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  REDIS_HOST: research-langfuse-redis
+  REDIS_PORT: "6379"
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://research-langfuse-minio:9000
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+  LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+  LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://research-langfuse-minio:9000
+  LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+
 services:
   mcpo:
     scale: 1
@@ -282,9 +332,10 @@ services:
       start_period: 20s
     restart: unless-stopped
 
-  # loaf run research starts the controller, loaf stop research stops it, and it stops with the serving profile.
-  # Defined here, also without [research] enabled = true, so that a stop or restart can remove it after research
-  # was turned off. compose.research.yml connects the Ollama serving containers to it.
+  # --- Research services: [research.<service>] enabled = true starts one with the serving profile, manual with
+  # loaf run research; loaf stop research and a stop or restart of the serving profile stop them. They are defined
+  # here, also without [research] enabled = true, so that a stop or restart can remove them after research was
+  # turned off. compose.research.yml connects the Ollama serving containers to the controller.
   research-controller:
     scale: 1
     profiles: [research]
@@ -305,6 +356,7 @@ services:
     environment:
       LOAF_RESEARCH_NAMESPACE: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}"
       LOAF_RESEARCH_OTLP_ENDPOINT: "${LOAF_RESEARCH_OTLP_ENDPOINT:-}"
+      LOAF_RESEARCH_SCORES_ENDPOINT: "${LOAF_RESEARCH_SCORES_ENDPOINT:-}"
     secrets: [research-key]
     volumes:
       - type: volume
@@ -323,9 +375,207 @@ services:
     stop_grace_period: 30s
     restart: unless-stopped
 
+  # [research.telemetry]: forwards the controller's traces and Langfuse scores, the runners' metrics and Open WebUI's
+  # chat traces to the enabled Langfuse and OpenLIT. compose.research-telemetry.yml connects the senders to it.
+  research-telemetry:
+    scale: 1
+    profiles: [research]
+    image: loaf/research:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    entrypoint: [python3, /opt/loaf-research/collector.py]
+    init: true
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    # Root reads the owner-only secret files, then the collector and the score relay run as nobody.
+    cap_add: [DAC_OVERRIDE, SETUID, SETGID]
+    pids_limit: 64
+    mem_limit: 256m
+    environment:
+      LOAF_RESEARCH_TELEMETRY_LANGFUSE: "${LOAF_RESEARCH_TELEMETRY_LANGFUSE:-}"
+      LOAF_RESEARCH_TELEMETRY_OPENLIT: "${LOAF_RESEARCH_TELEMETRY_OPENLIT:-}"
+      LOAF_RESEARCH_TELEMETRY_RETRY_SECONDS: "${LOAF_RESEARCH_TELEMETRY_RETRY_SECONDS:-120}"
+    secrets: [research-key, research-langfuse-secrets]
+    # research-control reaches the dispatcher's runner metrics; telemetry the senders and the destinations.
+    networks: [research-control, telemetry]
+    healthcheck:
+      test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:13133/', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  # [research.langfuse]: Langfuse 4.92 with its stores. Its web UI answers on [research.langfuse] port; its
+  # secrets come from [research.langfuse] secret_file, which loaf setup research-key creates.
+  research-langfuse-postgres:
+    <<: *research-langfuse-store
+    image: loaf/research-postgres:${LOAF_NAMESPACE:-latest}
+    build:
+      dockerfile_inline: "FROM postgres:17.7@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_DB: postgres
+      TZ: UTC
+      PGTZ: UTC
+    volumes: [langfuse-postgres:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  research-langfuse-clickhouse:
+    <<: *research-langfuse-store
+    image: loaf/research-clickhouse:${LOAF_NAMESPACE:-latest}
+    build:
+      dockerfile_inline: "FROM clickhouse/clickhouse-server:26.3.62.3@sha256:de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a"
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: clickhouse
+    volumes: [langfuse-clickhouse:/var/lib/clickhouse]
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  research-langfuse-redis:
+    <<: *research-langfuse-store
+    image: loaf/research-redis:${LOAF_NAMESPACE:-latest}
+    build:
+      dockerfile_inline: "FROM redis:7.4.7@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738"
+    command: [sh, -c, 'exec docker-entrypoint.sh redis-server --requirepass "$$REDIS_AUTH" --maxmemory-policy noeviction']
+    volumes: [langfuse-redis:/data]
+    healthcheck:
+      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_AUTH" redis-cli ping | grep -qx PONG']
+      interval: 3s
+      timeout: 10s
+      retries: 20
+  research-langfuse-minio:
+    <<: *research-langfuse-store
+    image: loaf/research-minio:${LOAF_NAMESPACE:-latest}
+    build:
+      dockerfile_inline: "FROM cgr.dev/chainguard/minio:latest@sha256:0e37bf3b452dbea1f62d0782961a91304e051460f3b87cfd6bc65a5acdd66560"
+    entrypoint: sh
+    command: -c 'mkdir -p /data/langfuse && exec minio server --address ":9000" --console-address ":9001" /data'
+    environment:
+      MINIO_ROOT_USER: minio
+    volumes: [langfuse-minio:/data]
+    healthcheck:
+      test: [CMD, mc, ready, local]
+      interval: 2s
+      timeout: 5s
+      retries: 20
+  research-langfuse-worker:
+    <<: *research-langfuse-app
+    image: loaf/research-langfuse-worker:${LOAF_NAMESPACE:-latest}
+    build:
+      dockerfile_inline: "FROM docker.langfuse.com/langfuse/langfuse-worker:4.92.0@sha256:a21f33b6424f4253e9757652746ac55ca1aeb85cd2425e91ed192666ea10f5b7"
+    environment:
+      <<: *research-langfuse-environment
+      HOSTNAME: 127.0.0.1
+    networks: [research-langfuse]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3030/api/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+  research-langfuse:
+    <<: *research-langfuse-app
+    image: loaf/research-langfuse:${LOAF_NAMESPACE:-latest}
+    build:
+      dockerfile_inline: "FROM docker.langfuse.com/langfuse/langfuse:4.92.0@sha256:70d350ba8fca7e2d671ac567fbc54cfc1f650e1c271d875cfa8acfe28b9d2018"
+    environment:
+      <<: *research-langfuse-environment
+      HOSTNAME: 0.0.0.0
+      NEXTAUTH_URL: "${LOAF_RESEARCH_LANGFUSE_URL:-http://localhost:3200}"
+      LANGFUSE_INIT_ORG_ID: loaf
+      LANGFUSE_INIT_ORG_NAME: loaf
+      LANGFUSE_INIT_PROJECT_ID: research
+      LANGFUSE_INIT_PROJECT_NAME: research
+      LANGFUSE_INIT_USER_EMAIL: research@loaf.local
+      LANGFUSE_INIT_USER_NAME: Research
+    ports:
+      - target: 3000
+        published: "${LOAF_RESEARCH_LANGFUSE_PORT:-3200}"
+        host_ip: "${LOAF_RESEARCH_LANGFUSE_BIND_ADDRESS:-127.0.0.1}"
+    # research-ui carries the published port without masquerading; telemetry receives the collector's data.
+    networks: [research-langfuse, research-ui, telemetry]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/api/public/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 30s
+
+  # [research.openlit]: OpenLIT 2.2.0 with its ClickHouse. Its UI answers on [research.openlit] port.
+  research-openlit-clickhouse:
+    scale: 1
+    profiles: [research]
+    image: loaf/research-openlit-clickhouse:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    build:
+      context: ${LOAF_DOCKER_DIR:-./docker}/research-openlit
+    env_file:
+      - path: "${LOAF_RESEARCH_OPENLIT_SECRET_FILE:-/dev/null}"
+        required: false
+    environment:
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_DATABASE: openlit
+      CLICKHOUSE_ALWAYS_RUN_INITDB_SCRIPTS: "true"
+    volumes: [openlit-clickhouse:/var/lib/clickhouse]
+    networks: [research-openlit]
+    healthcheck:
+      test: [CMD-SHELL, 'clickhouse-client --host=research-openlit-clickhouse --user=default --password="$$CLICKHOUSE_PASSWORD" --query="SELECT 1"']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+  research-openlit:
+    scale: 1
+    profiles: [research]
+    image: loaf/research-openlit:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    build:
+      dockerfile_inline: "FROM ghcr.io/openlit/openlit:2.2.0@sha256:ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e"
+    env_file:
+      - path: "${LOAF_RESEARCH_OPENLIT_SECRET_FILE:-/dev/null}"
+        required: false
+    environment:
+      TELEMETRY_ENABLED: "false"
+      INIT_DB_HOST: research-openlit-clickhouse
+      INIT_DB_PORT: "8123"
+      INIT_DB_DATABASE: openlit
+      INIT_DB_USERNAME: default
+      SQLITE_DATABASE_URL: file:/app/client/data/data.db
+      # No realtime signals: they need a NATS server.
+      NATS_URL: ""
+      PORT: "3000"
+      DOCKER_PORT: "3000"
+    depends_on:
+      research-openlit-clickhouse: {condition: service_healthy}
+    volumes: [openlit-data:/app/client/data]
+    ports:
+      - target: 3000
+        published: "${LOAF_RESEARCH_OPENLIT_PORT:-3300}"
+        host_ip: "${LOAF_RESEARCH_OPENLIT_BIND_ADDRESS:-127.0.0.1}"
+    networks: [research-openlit, research-ui, telemetry]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 30s
+    restart: unless-stopped
+
 secrets:
   terminal-server-key:
     file: ${LOAF_TERMINAL_SECRET_FILE:-./config/terminal-server.key}
+  # The collector reads Langfuse's project key pair from it; /dev/null without Langfuse.
+  research-langfuse-secrets:
+    file: ${LOAF_RESEARCH_LANGFUSE_SECRET_FILE:-/dev/null}
   research-key:
     file: ${LOAF_RESEARCH_SECRET_FILE:-./config/research.key}
   # The text of apt_source_file for loaf build --with-apt-repos. Buildx reads no file outside the build context.
@@ -348,6 +598,18 @@ volumes:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research"
   research-runs:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-runs"
+  langfuse-postgres:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-langfuse-postgres"
+  langfuse-clickhouse:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-langfuse-clickhouse"
+  langfuse-redis:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-langfuse-redis"
+  langfuse-minio:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-langfuse-minio"
+  openlit-clickhouse:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-openlit-clickhouse"
+  openlit-data:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-openlit-data"
 
 # --- Routing: downloader access and browser publishing are separate from Ollama ---
 networks:
@@ -364,6 +626,18 @@ networks:
     internal: true
   research-control:
     internal: true
+  # The research controller, Open WebUI and the runners' metrics to the collector, and the collector to Langfuse
+  # and OpenLIT.
+  telemetry:
+    internal: true
+  research-langfuse:
+    internal: true
+  research-openlit:
+    internal: true
+  # The published research UIs, without IP masquerading: Langfuse and OpenLIT get no outbound connections.
+  research-ui:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
   inference:
     # Local container communication, with no external network route.
     internal: true

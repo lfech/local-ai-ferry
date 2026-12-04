@@ -23,7 +23,7 @@ from time import sleep
 import unittest
 from unittest.mock import patch
 
-from loaf import assets, cli, config, docs, setup, transfer
+from loaf import assets, cli, config, docs, research, setup, transfer
 from loaf.progress import Progress, wait_status
 from tests import DATA, ROOT, StockDefaultsTestCase, git_fixture_environment
 
@@ -374,6 +374,22 @@ class TransferTests(StockDefaultsTestCase):
             self.invoke("restore", "config", "--delete", "--archive", str(self.bundle), custom=False)
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.invoke("restore", "config", "--import", "--archive", str(self.bundle), custom=False)
+
+    def test_research_database_credentials_are_published_after_the_volume_restore(self):
+        path = self.destination / "config/research-openlit.env"
+        content = research.new_secrets("openlit").encode("ascii")
+        with self.assertRaises(RuntimeError), transfer.restore_research_secret(path, content, "openlit"):
+            self.assertFalse(path.exists())
+            raise RuntimeError("volume restore failed")
+        self.assertFalse(path.exists())
+        with transfer.restore_research_secret(path, content, "openlit"):
+            self.assertFalse(path.exists())
+        self.assertEqual(path.read_bytes(), content)
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        with self.assertRaisesRegex(transfer.TransferError, "differ"), transfer.restore_research_secret(
+                path, research.new_secrets("openlit").encode("ascii"), "openlit"):
+            self.fail("A restore with different credentials must fail before applying volumes")
+        self.assertEqual(path.read_bytes(), content)
 
     def test_terminal_round_trip_restores_the_user_volume_and_key(self):
         self.add_terminal_volume()

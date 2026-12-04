@@ -1,8 +1,8 @@
 """
 title: OpenTelemetry Chat Traces
 author: Local AI Ferry
-description: Sends one OpenTelemetry GenAI span per chat completion to an OTLP/HTTP endpoint, such as Langfuse or OpenLIT, so that ordinary chats appear next to loaf research runs. Message text is left out unless include_content is on.
-version: 0.1.0
+description: Sends one OpenTelemetry GenAI span per chat completion to loaf's research telemetry collector, which forwards it to the enabled Langfuse and OpenLIT, so that ordinary chats appear next to loaf research runs. Message text is left out unless include_content is on.
+version: 0.2.0
 license: MIT
 """
 
@@ -31,10 +31,10 @@ def _attribute(key, value):
 class Filter:
     class Valves(BaseModel):
         endpoint: str = Field(
-            default="http://langfuse-web:3000/api/public/otel/v1/traces",
-            description="OTLP/HTTP traces URL, for example Langfuse's /api/public/otel/v1/traces or a collector's /v1/traces.",
+            default="http://research-telemetry:4318/v1/traces",
+            description="OTLP/HTTP traces URL: loaf's research telemetry collector, or another collector's /v1/traces.",
         )
-        authorization: str = Field(default="", description="Authorization header value, for example Basic BASE64(public:secret).")
+        authorization: str = Field(default="", description="Authorization header value, only for another endpoint that needs one.")
         include_content: bool = Field(default=False, description="Also send the last prompt and the answer.")
         hash_user: bool = Field(default=True, description="Send a SHA-256 of the user ID instead of the ID.")
 

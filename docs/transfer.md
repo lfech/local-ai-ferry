@@ -155,16 +155,20 @@ available type and restore recovers everything in the archive.
 | `source` | Git history and working files of a source checkout, without settings, installer caches or the virtualenv | The project directory, replacing existing files with the archived ones |
 | `config` | Settings, saved Modelfiles and APT source files from `config/`, with links to other files there | The configuration directory |
 | `installers` | Cached Python wheels, NVIDIA and Docker Debian packages, the standalone Python runtime downloads and the optional APT test repository | `data/install-cache/` in a checkout or `dist/install-cache/` in another deployment. |
-| `images` | The three core images, plus the selected Open Terminal, MCPO and SearXNG images when available locally | The Docker image store |
+| `images` | The three core images, plus the selected Open Terminal, MCPO, SearXNG and research images when available locally | The Docker image store |
 | `models` | Ollama blobs, manifests and saved Modelfiles | The Ollama volume, merged |
 | `webui` | The Open WebUI volume with accounts, chats, settings, [saved functions](open-webui.md#move-installed-functions) and terminal connections | A new or empty volume |
 | `terminal` | The user volume with each account's `/home/user` folder, and the terminal bearer key | A new or empty user volume and the configured key file |
 | `mcpo` | The selected definition, prepared npm and Python tools, tool state and bearer key | A new or empty MCPO volume and `mcpo.json` in the selected configuration directory |
+| `research` | Staged recipes, adapters, experiment manifests and runner hooks | A new or empty research configuration volume |
+| `research-runs` | Research run records and raw runner responses | A new or empty runs volume |
+| `research-langfuse` | Langfuse's PostgreSQL, ClickHouse, Redis and MinIO data and the credentials used by those services | New or empty Langfuse volumes and the configured credentials file |
+| `research-openlit` | OpenLIT's ClickHouse data, accounts, dashboard layouts and credentials | New or empty OpenLIT volumes and the configured credentials file |
 
 | Alias | Types |
 | --- | --- |
 | `project` | `config`, `installers` |
-| `volumes` | `models`, `webui`, and the optional `terminal` and `mcpo` volumes when enabled. Restore selects the types the archive contains. |
+| `volumes` | `models`, `webui`, and the optional `terminal`, `mcpo` and staged `research` volumes when enabled. Restore selects the types the archive contains. |
 
 `source` exists only in a source checkout. Backups without names include
 `terminal` when the terminal server is enabled and `[terminal_server]
@@ -174,6 +178,12 @@ key. The archive then contains the key in plaintext. `terminal` always brings
 `webui`, which owns the accounts that the folders belong to. Chat containers,
 with their `/home/chat` folders and installed packages, stay on the source
 host.
+
+The research run and destination types stop the deployment before saving their volumes.
+Destination archives carry credentials in plaintext, like the terminal key. Restore
+keeps matching credentials or installs the archived file. For an older database-only
+research archive, place the source credentials at the configured path before restoring.
+[Research backups](research.md#backups)
 
 MCPO is included by default when both `[mcpo] enabled` and
 `include_in_backup` are true. Prepare the selected tools before backing

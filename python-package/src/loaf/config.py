@@ -32,6 +32,8 @@ WEB_SEARCH_IMAGE = "searxng/searxng:2026.12.1-6438ff578"
 TERMINAL_SECRET = Path("config/terminal-server.key")
 # The bearer key that the research controller and the dispatcher in the Ollama container share.
 RESEARCH_SECRET = Path("config/research.key")
+# A [research.<service>] enabled value: never, with the serving profile, or with loaf run research.
+SERVICE_MODES = ("false", "true", "manual")
 # Open WebUI's terminal proxy gives a request 300 seconds; the command wait leaves time for the rest.
 COMMAND_WAIT_MAX = 240
 # The longest readiness wait, one week. Compose rejects values beyond its own duration range.
@@ -54,7 +56,8 @@ class ConfigError(ValueError):
 
 
 # The Settings fields of these sections carry the section name: [mcpo] enabled is mcpo_enabled.
-PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "research", "package")
+PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "research", "research.controller",
+                     "research.telemetry", "research.langfuse", "research.openlit", "package")
 
 
 def setting(section: str, parse, default, *, key: str | None = None, env: str | None = None):
@@ -275,25 +278,21 @@ def research_recipes_value(value: str) -> tuple[str, ...]:
     return names
 
 
-def docker_network_value(value: str) -> str:
-    if value and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", value):
-        raise ValueError("expected a Docker network name, or blank")
-    return value
-
-
 def optional_port_value(value: str) -> int | None:
     return port_value(value) if value else None
 
 
-def otlp_endpoint_value(value: str) -> str:
-    if not value:
-        return ""
-    url = urlsplit(value)
-    if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None or url.query
-            or url.fragment or any(character.isspace() for character in value)):
-        raise ValueError("expected an http(s) OTLP endpoint URL without credentials, a query or a fragment, or blank")
-    url.port
-    return value.rstrip("/")
+def service_mode_value(value: str) -> str:
+    if value.lower() not in SERVICE_MODES:
+        raise ValueError("expected false, true or manual")
+    return value.lower()
+
+
+def retry_seconds_value(value: str) -> int:
+    seconds = positive_int(value)
+    if not 5 <= seconds <= 3600:
+        raise ValueError("expected from 5 to 3600 seconds")
+    return seconds
 
 
 def terminal_network_value(value: str) -> str:
@@ -414,22 +413,36 @@ class Settings:
     web_search_language: str = setting("web_search", web_search_language_value, "all", env="LOAF_WEB_SEARCH_LANGUAGE")
     web_search_result_count: int = setting("web_search", web_search_result_count_value, 5,
                                            env="LOAF_WEB_SEARCH_RESULT_COUNT")
-    # The research dispatcher in the Ollama serving containers and the research controller, off by default.
+    # [research] enabled is the master switch: false keeps Ollama's research hook passing runners through, and no
+    # research service runs. Each [research.<service>] section then decides its own service: false, true (it starts
+    # with the serving profile) or manual (it starts with loaf run research).
     research_enabled: bool = setting("research", boolean_value, False, env="LOAF_RESEARCH_ENABLE")
     research_secret_file: Path = setting("research", path_value, RESEARCH_SECRET)
     research_recipes: tuple[str, ...] = setting("research", research_recipes_value, ("stories15m-moe-shakespeare",))
-    # Blank keeps the controller's API inside its container; a port publishes it on api_bind_address.
-    research_api_port: int | None = setting("research", optional_port_value, None)
-    research_api_bind_address: str = setting("research", address_value, "127.0.0.1",
-                                             env="LOAF_RESEARCH_API_BIND_ADDRESS")
     research_include_in_backup: bool = setting("research", boolean_value, True)
-    research_include_runs_in_backup: bool = setting("research", boolean_value, False)
-    # Optional OTLP/HTTP base URL, such as Langfuse's /api/public/otel, for experiment traces.
-    research_otlp_endpoint: str = setting("research", otlp_endpoint_value, "", env="LOAF_RESEARCH_OTLP_ENDPOINT")
-    research_otlp_headers_file: Path | None = setting("research", optional_path_value, None)
-    # An existing Docker network through which the controller reaches the OTLP endpoint, such as a Langfuse
-    # or OpenLIT deployment's. Blank keeps the controller on its internal network only.
-    research_otlp_network: str = setting("research", docker_network_value, "", env="LOAF_RESEARCH_OTLP_NETWORK")
+    research_controller_enabled: str = setting("research.controller", service_mode_value, "manual")
+    # Blank keeps the controller's API inside its container; a port publishes it on api_bind_address.
+    research_controller_api_port: int | None = setting("research.controller", optional_port_value, None)
+    research_controller_api_bind_address: str = setting("research.controller", address_value, "127.0.0.1",
+                                                        env="LOAF_RESEARCH_API_BIND_ADDRESS")
+    research_controller_include_runs_in_backup: bool = setting("research.controller", boolean_value, False)
+    # The OpenTelemetry Collector that forwards the controller's traces, the runners' metrics and Open WebUI's chat
+    # traces to the enabled Langfuse and OpenLIT, with a bounded queue and bounded retries per destination.
+    research_telemetry_enabled: str = setting("research.telemetry", service_mode_value, "false")
+    research_telemetry_retry_seconds: int = setting("research.telemetry", retry_seconds_value, 120,
+                                                    env="LOAF_RESEARCH_TELEMETRY_RETRY_SECONDS")
+    research_langfuse_enabled: str = setting("research.langfuse", service_mode_value, "false")
+    research_langfuse_port: int = setting("research.langfuse", port_value, 3200, env="LOAF_RESEARCH_LANGFUSE_PORT")
+    research_langfuse_bind_address: str = setting("research.langfuse", address_value, "127.0.0.1",
+                                                  env="LOAF_RESEARCH_LANGFUSE_BIND_ADDRESS")
+    research_langfuse_secret_file: Path = setting("research.langfuse", path_value, Path("config/research-langfuse.env"))
+    research_langfuse_include_in_backup: bool = setting("research.langfuse", boolean_value, True)
+    research_openlit_enabled: str = setting("research.openlit", service_mode_value, "false")
+    research_openlit_port: int = setting("research.openlit", port_value, 3300, env="LOAF_RESEARCH_OPENLIT_PORT")
+    research_openlit_bind_address: str = setting("research.openlit", address_value, "127.0.0.1",
+                                                 env="LOAF_RESEARCH_OPENLIT_BIND_ADDRESS")
+    research_openlit_secret_file: Path = setting("research.openlit", path_value, Path("config/research-openlit.env"))
+    research_openlit_include_in_backup: bool = setting("research.openlit", boolean_value, True)
     run_docker_tests: bool = setting("tests", boolean_value, False)
     run_gpu_tests: bool = setting("tests", boolean_value, False)
     run_cpu_tests: bool = setting("tests", boolean_value, False)
@@ -456,8 +469,8 @@ class Settings:
             if variable := field.metadata.get("env"):
                 value = getattr(self, field.name)
                 values[variable] = str(value).lower() if isinstance(value, bool) else str(value)
-        if self.research_api_port is not None:
-            values["LOAF_RESEARCH_API_PORT"] = str(self.research_api_port)
+        if self.research_controller_api_port is not None:
+            values["LOAF_RESEARCH_API_PORT"] = str(self.research_controller_api_port)
         return {
             **values,
             "LOAF_ONLINE_NO_CLOUD": str(not self.ollama_cloud).lower(),
@@ -489,7 +502,7 @@ def setting_tables() -> tuple[dict[str, dict], dict[tuple[str, str], str]]:
     sections, fields = {}, {}
     for field in dataclasses.fields(Settings):
         section = field.metadata["section"]
-        prefix = f"{section}_" if section in PREFIXED_SECTIONS else ""
+        prefix = section.replace(".", "_") + "_" if section in PREFIXED_SECTIONS else ""
         if not field.name.startswith(prefix):
             raise AssertionError(f"Settings.{field.name} must start with {prefix}")
         key = field.metadata["key"] or field.name.removeprefix(prefix)

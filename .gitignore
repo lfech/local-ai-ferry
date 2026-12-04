@@ -21,6 +21,8 @@ __pycache__/
 terminal-server.key
 terminal-server.key.old
 /config/**/*.key
+research-langfuse.env
+research-openlit.env
 
 # Deployment backups and model exports
 /backup/

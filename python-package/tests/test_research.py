@@ -8,6 +8,7 @@ import io
 import json
 import os
 from pathlib import Path
+import dataclasses
 import struct
 import subprocess
 import sys
@@ -16,6 +17,8 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
+import urllib.error
+import urllib.request
 
 from loaf import cli, config, research
 from tests import DATA, ROOT, StockDefaultsTestCase
@@ -34,6 +37,7 @@ def load(name: str, path: Path):
 
 # The controller's modules import each other by name, as in their image; the names leave sys.modules again.
 gguf = load("gguf", RESEARCH / "gguf.py")
+collector = load("loaf_research_collector_test", RESEARCH / "collector.py")
 otlp = load("otlp", RESEARCH / "otlp.py")
 controller = load("controller", RESEARCH / "controller.py")
 client = load("client", RESEARCH / "client.py")
@@ -71,31 +75,93 @@ def gguf_file(path: Path, metadata: dict, tensors: dict[str, tuple[int, ...]], k
 
 
 class SettingsTests(StockDefaultsTestCase):
-    def test_research_settings_parse_and_reject_invalid_values(self):
+    def load(self, text: str) -> config.Settings:
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder)
-            (path / "config.ini").write_text(
-                "[research]\nenabled = true\nrecipes = a, b.c\napi_port = 3102\n"
-                "otlp_endpoint = http://langfuse-web:3000/api/public/otel/\notlp_network = rx-telemetry\n")
-            settings = config.load(path)
+            (Path(folder) / "config.ini").write_text(text)
+            return config.load(Path(folder))
+
+    def test_research_settings_parse_and_reject_invalid_values(self):
+        settings = self.load("[research]\nenabled = true\nrecipes = a, b.c\n"
+                             "[research.controller]\nenabled = true\napi_port = 3102\n"
+                             "[research.langfuse]\nenabled = manual\nport = 3201\n")
         self.assertTrue(settings.research_enabled)
         self.assertEqual(settings.research_recipes, ("a", "b.c"))
-        self.assertEqual(settings.research_api_port, 3102)
-        self.assertEqual(settings.research_otlp_endpoint, "http://langfuse-web:3000/api/public/otel")
+        self.assertEqual((settings.research_controller_enabled, settings.research_langfuse_enabled,
+                          settings.research_openlit_enabled, settings.research_telemetry_enabled),
+                         ("true", "manual", "false", "false"))
         variables = settings.compose_variables()
-        self.assertEqual(variables["LOAF_RESEARCH_ENABLE"], "true")
-        self.assertEqual(variables["LOAF_RESEARCH_API_PORT"], "3102")
-        for line in ("recipes = A", "recipes = a, a", "api_port = 0", "otlp_endpoint = ftp://x",
-                     "otlp_endpoint = http://user@x", "otlp_network = bad name"):
-            with self.subTest(line=line), tempfile.TemporaryDirectory() as folder:
-                (Path(folder) / "config.ini").write_text(f"[research]\n{line}\n")
-                with self.assertRaises(config.ConfigError):
-                    config.load(Path(folder))
+        self.assertEqual((variables["LOAF_RESEARCH_ENABLE"], variables["LOAF_RESEARCH_API_PORT"],
+                          variables["LOAF_RESEARCH_LANGFUSE_PORT"]), ("true", "3102", "3201"))
+        for text in ("[research]\nrecipes = A", "[research]\nrecipes = a, a", "[research.controller]\napi_port = 0",
+                     "[research.controller]\nenabled = sometimes", "[research.telemetry]\nretry_seconds = 2",
+                     "[research.openlit]\nport = 70000", "[research.unknown]\nenabled = true"):
+            with self.subTest(text=text), self.assertRaises(config.ConfigError):
+                self.load(text + "\n")
+
+    def test_the_master_switch_and_each_services_mode_select_the_services(self):
+        settings = self.load("[research]\nenabled = true\n[research.controller]\nenabled = true\n"
+                             "[research.telemetry]\nenabled = manual\n[research.langfuse]\nenabled = manual\n")
+        self.assertEqual(research.services(settings, "true"), (research.SERVICE,))
+        manual = research.services(settings, "manual")
+        self.assertEqual(manual[-1], research.COLLECTOR)
+        self.assertTrue(set(research.COMPONENT["langfuse"].services) <= set(manual))
+        self.assertNotIn("research-openlit", research.services(settings, "true", "manual"))
+        # The master switch turns every service off.
+        off = dataclasses.replace(settings, research_enabled=False)
+        self.assertEqual(research.services(off, "true", "manual"), ())
+        self.assertEqual((research.images(off, "loaf"), research.builders(off), research.compose_files(off)),
+                         ((), (), ()))
+        self.assertEqual(research.images(settings, "loaf-v2")[0], "loaf/research:v2")
+        self.assertIn("loaf/research-langfuse:v2", research.images(settings, "loaf-v2"))
+        self.assertNotIn("loaf/research-openlit:v2", research.images(settings, "loaf-v2"))
+        self.assertIn("research-langfuse", research.builders(settings))
+        with tempfile.TemporaryDirectory() as folder:
+            variables = research.compose_variables(settings, Path(folder))
+        self.assertEqual(variables["LOAF_RESEARCH_OTLP_ENDPOINT"], research.COLLECTOR_URL)
+        self.assertEqual(variables["LOAF_RESEARCH_SCORES_ENDPOINT"], research.SCORES_URL)
+        self.assertEqual(variables["LOAF_RESEARCH_TELEMETRY_LANGFUSE"], "http://research-langfuse:3000/api/public/otel")
+        self.assertEqual(variables["LOAF_RESEARCH_TELEMETRY_OPENLIT"], "")
+        self.assertEqual(Path(variables["LOAF_RESEARCH_LANGFUSE_SECRET_FILE"]).name, "research-langfuse.env")
+        self.assertEqual(variables["LOAF_RESEARCH_LANGFUSE_URL"], "http://localhost:3200")
+        self.assertEqual(research.backup_types(settings), ("research", "research-langfuse"))
+        self.assertIn("controller true, telemetry manual, langfuse manual, openlit false",
+                      research.describe_modes(settings))
+        self.assertIsNone(research.problem(settings))
+        lonely = dataclasses.replace(settings, research_langfuse_enabled="false")
+        self.assertIn("enable [research.langfuse], [research.openlit] or both", research.problem(lonely))
+        clash = dataclasses.replace(settings, research_openlit_enabled="true", research_openlit_port=3200)
+        self.assertIn("different ports", research.problem(clash))
+
+    def test_service_secrets_are_random_complete_and_checked(self):
+        langfuse = dict(line.split("=", 1) for line in research.new_secrets("langfuse").splitlines())
+        self.assertEqual(langfuse["POSTGRES_PASSWORD"], langfuse["DATABASE_PASSWORD"])
+        self.assertTrue(langfuse["LANGFUSE_INIT_PROJECT_PUBLIC_KEY"].startswith("pk-lf-"))
+        self.assertEqual(len(langfuse["ENCRYPTION_KEY"]), 64)
+        self.assertNotEqual(langfuse, dict(line.split("=", 1) for line in research.new_secrets("langfuse").splitlines()))
+        openlit = dict(line.split("=", 1) for line in research.new_secrets("openlit").splitlines())
+        self.assertEqual(openlit["CLICKHOUSE_PASSWORD"], openlit["INIT_DB_PASSWORD"])
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "research-openlit.env"
+            path.write_text("".join(f"{key}={value}\n" for key, value in openlit.items()))
+            self.assertEqual(research.read_secrets(path, "openlit"), openlit)
+            for text in ("CLICKHOUSE_PASSWORD=\n", "NEXTAUTH_SECRET=has space\n", "NODE_OPTIONS=unexpected\n"):
+                path.write_text(text)
+                with self.subTest(text=text), self.assertRaises(config.ConfigError):
+                    research.read_secrets(path, "openlit")
+            with self.assertRaises(FileNotFoundError):
+                research.read_secrets(Path(folder) / "missing", "openlit")
+            from loaf import setup
+            target = Path(folder) / "secrets/research-langfuse.env"
+            with redirect_stdout(io.StringIO()):
+                setup.ensure_research_secrets(target, "A=1\n", "Langfuse")
+                setup.ensure_research_secrets(target, "A=2\n", "Langfuse")
+            # Never replaced: Langfuse's databases keep their first passwords.
+            self.assertEqual((target.read_text(), target.stat().st_mode & 0o777), ("A=1\n", 0o600))
 
     def test_overlays_follow_the_settings(self):
         self.assertEqual(research.compose_files(config.Settings()), ())
         names = [path.name for path in research.compose_files(config.Settings(
-            research_enabled=True, research_api_port=3102, research_otlp_network="net"))]
+            research_enabled=True, research_controller_api_port=3102, research_telemetry_enabled="manual"))]
         self.assertEqual(names, ["compose.research.yml", "compose.research-publish.yml",
                                  "compose.research-telemetry.yml"])
         for name in names:
@@ -106,30 +172,44 @@ class PlanTests(unittest.TestCase):
     def arguments(self, *args, **options):
         return [argument for step in cli.plan(*args, **options) for argument in step.arguments]
 
-    def test_serving_never_starts_the_controller_but_stop_and_restart_stop_it(self):
+    def test_serving_starts_only_the_services_set_to_true_and_stops_every_research_service(self):
         started = [argument for step in cli.plan("offline", research_server=True) if "up" in step.arguments
                    for argument in step.arguments]
         self.assertNotIn(research.SERVICE, started)
+        automatic = cli.plan("offline", research_server=True, research_start=(research.SERVICE,))
+        up = next(step for step in automatic if step.arguments[:1] == ("up",))
+        self.assertEqual(up.arguments[-1], research.SERVICE)
+        self.assertIn(research.PROFILE, up.profiles)
         stop_step = next(step for step in cli.plan("offline", research_server=True)
                          if step.arguments[:1] == ("stop",))
         self.assertNotIn(research.SERVICE, stop_step.arguments)
-        self.assertIn(research.SERVICE, self.arguments("stop", serving="offline", research_server=True))
+        stopped = self.arguments("stop", serving="offline", research_server=True)
+        self.assertTrue(set(research.ALL_SERVICES) <= set(stopped))
         self.assertNotIn(research.SERVICE, self.arguments("stop", serving="offline", research_server=True,
                                                           stop_terminal=False))
-        restart = cli.plan("restart", serving="offline", research_server=True)
+        restart = cli.plan("restart", serving="offline", research_server=True, research_start=(research.SERVICE,))
         self.assertIn(research.SERVICE, next(step for step in restart if step.arguments[:1] == ("stop",)).arguments)
-        self.assertIn(research.SERVICE, self.arguments("build", research_server=True))
-        self.assertNotIn(research.SERVICE, self.arguments("build", research_server=False))
+        self.assertEqual(next(step for step in restart if step.arguments[:1] == ("up",)).arguments[-1],
+                         research.SERVICE)
+        self.assertIn("research-langfuse", self.arguments("build", research_server=True,
+                                                          research_build=(research.SERVICE, "research-langfuse")))
+        self.assertNotIn(research.SERVICE, self.arguments("build", research_server=False,
+                                                          research_build=(research.SERVICE,)))
 
-    def test_the_controller_lifecycle_never_touches_other_services(self):
-        start, = research.lifecycle_steps("run", wait_timeout=60)
+    def test_the_research_lifecycle_never_touches_other_services(self):
+        leftover, start = research.lifecycle_steps("run", wait_timeout=60)
+        self.assertEqual(leftover.arguments, ("down", *research.ALL_SERVICES[:-1]))
         self.assertEqual(start.profiles, (research.PROFILE,))
         self.assertIn("--no-deps", start.arguments)
         self.assertEqual(start.arguments[-1], research.SERVICE)
-        self.assertIn("--force-recreate", research.lifecycle_steps("restart", wait_timeout=0)[0].arguments)
-        self.assertEqual(research.lifecycle_steps("stop", wait_timeout=0)[0].arguments, ("down", research.SERVICE))
+        self.assertIn("--force-recreate", research.lifecycle_steps("restart", wait_timeout=0)[-1].arguments)
+        everything, = research.lifecycle_steps("run", wait_timeout=0, start=research.ALL_SERVICES)
+        self.assertEqual(everything.arguments[-len(research.ALL_SERVICES):], research.ALL_SERVICES)
+        # A stop removes every research service, also those whose section was turned off meanwhile.
+        self.assertEqual(research.lifecycle_steps("stop", wait_timeout=0)[0].arguments,
+                         ("down", *research.ALL_SERVICES))
         self.assertEqual(research.lifecycle_steps("stop", wait_timeout=0, remove_containers=False)[0].arguments,
-                         ("stop", research.SERVICE))
+                         ("stop", *research.ALL_SERVICES))
         check = research.dispatcher_check("online")
         self.assertEqual(check.profiles, ("online",))
         self.assertEqual(check.arguments[:3], ("exec", "-T", "ollama-connected"))
@@ -172,7 +252,29 @@ class CliTests(StockDefaultsTestCase):
         self.assertNotIn("ollama-offline open-webui", text)
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(self.invoke("stop", "research", "--dry-run", "-v"), 0)
-        self.assertIn(f"down {research.SERVICE}", output.getvalue())
+        down = next(line for line in output.getvalue().splitlines() if " down " in line)
+        self.assertTrue(down.endswith(" down " + " ".join(research.ALL_SERVICES)), down)
+
+    def test_run_research_starts_every_service_set_to_true_or_manual_with_its_secrets(self):
+        (self.project / "config/research.key").write_text("k" * 64)
+        (self.project / "config/config.ini").write_text(
+            "[research]\nenabled = true\n[research.telemetry]\nenabled = manual\n[research.openlit]\nenabled = true\n")
+        with redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(self.invoke("run", "research", "--dry-run"), 1)
+        self.assertIn("research-openlit.env", errors.getvalue())
+        self.assertIn("setup research-key", errors.getvalue())
+        (self.project / "config/research-openlit.env").write_text(research.new_secrets("openlit"))
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.invoke("run", "research", "--dry-run", "-v"), 0)
+        up = next(line for line in output.getvalue().splitlines() if " up " in line)
+        self.assertTrue(up.endswith("research-openlit-clickhouse research-openlit research-telemetry "
+                                    "research-controller"), up)
+        self.assertIn("compose.research-telemetry.yml", up)
+        (self.project / "config/config.ini").write_text("[research]\nenabled = true\n[research.telemetry]\n"
+                                                         "enabled = manual\n")
+        with redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(self.invoke("run", "research", "--dry-run"), 1)
+        self.assertIn("[research.telemetry] forwards to Langfuse and OpenLIT", errors.getvalue())
 
     def test_disabled_research_names_the_setting(self):
         (self.project / "config/config.ini").write_text("")
@@ -186,7 +288,8 @@ class CliTests(StockDefaultsTestCase):
     def test_a_missing_key_stops_the_controller_start(self):
         with redirect_stderr(io.StringIO()) as errors:
             self.assertEqual(self.invoke("run", "research", "--dry-run"), 1)
-        self.assertIn("loaf setup research-key", errors.getvalue())
+        self.assertIn("Research key file is missing", errors.getvalue())
+        self.assertIn("setup research-key", errors.getvalue())
 
 
 class RunnerHookTests(unittest.TestCase):
@@ -692,25 +795,136 @@ class StagingTests(unittest.TestCase):
 
 
 class TelemetryTests(unittest.TestCase):
+    def test_the_status_line_counts_spans_per_destination(self):
+        self.assertEqual(research.describe_counts({}), ("nothing sent yet", False))
+        line, dropped = research.describe_counts({"openlit": {"sent": 19, "send_failed": 19},
+                                                  "langfuse": {"sent": 38, "send_failed": 0}})
+        self.assertEqual(line, "langfuse sent 38, dropped 0; openlit sent 19, dropped 19")
+        self.assertTrue(dropped)
+
+    def test_the_collector_forwards_to_each_destination_with_bounded_retries(self):
+        environ = {"LOAF_RESEARCH_TELEMETRY_LANGFUSE": "http://research-langfuse:3000/api/public/otel",
+                   "LOAF_RESEARCH_TELEMETRY_OPENLIT": "http://research-openlit:4318",
+                   "LOAF_RESEARCH_TELEMETRY_RETRY_SECONDS": "45"}
+        built = collector.configuration(environ, langfuse_authorization=True)
+        langfuse, openlit = built["exporters"]["otlp_http/langfuse"], built["exporters"]["otlp_http/openlit"]
+        self.assertEqual(langfuse["traces_endpoint"], "http://research-langfuse:3000/api/public/otel/v1/traces")
+        # The secrets come from the collector's environment, never from the configuration text.
+        self.assertEqual(langfuse["headers"], {"Authorization": "${env:LANGFUSE_AUTHORIZATION}"})
+        self.assertNotIn("headers", openlit)
+        for exporter in (langfuse, openlit):
+            self.assertEqual(exporter["retry_on_failure"]["max_elapsed_time"], "45s")
+            self.assertEqual(exporter["sending_queue"]["queue_size"], 1000)
+        pipelines = built["service"]["pipelines"]
+        self.assertEqual(pipelines["traces"]["exporters"], ["otlp_http/langfuse", "otlp_http/openlit"])
+        self.assertEqual(pipelines["metrics"], {"receivers": ["otlp", "prometheus"],
+                                                "processors": ["memory_limiter", "batch"],
+                                                "exporters": ["otlp_http/openlit"]})
+        scrape, = built["receivers"]["prometheus"]["config"]["scrape_configs"]
+        self.assertEqual((scrape["metrics_path"], scrape["static_configs"], scrape["authorization"]),
+                         ("/v1/metrics", [{"targets": ["research-dispatcher:8085"]}],
+                          {"type": "Bearer", "credentials": "${env:RESEARCH_KEY}"}))
+        only_langfuse = collector.configuration({**environ, "LOAF_RESEARCH_TELEMETRY_OPENLIT": "",
+                                                 "LOAF_RESEARCH_TELEMETRY_RETRY_SECONDS": "5"},
+                                                langfuse_authorization=True)
+        self.assertEqual(list(only_langfuse["exporters"]), ["otlp_http/langfuse"])
+        self.assertNotIn("metrics", only_langfuse["service"]["pipelines"])
+        self.assertNotIn("prometheus", only_langfuse["receivers"])
+        # The collector refuses a longest pause beyond the whole retry time.
+        self.assertEqual(only_langfuse["exporters"]["otlp_http/langfuse"]["retry_on_failure"],
+                         {"enabled": True, "initial_interval": "2s", "max_interval": "5s", "max_elapsed_time": "5s"})
+        for environment, authorized in ((environ, False), ({}, True)):
+            with self.subTest(environment=environment), self.assertRaises(SystemExit):
+                collector.configuration(environment, langfuse_authorization=authorized)
+        with tempfile.TemporaryDirectory() as folder:
+            secrets = Path(folder) / "research-langfuse.env"
+            secrets.write_text("DATABASE_PASSWORD=x\nLANGFUSE_INIT_PROJECT_PUBLIC_KEY=pk-lf-1\n"
+                               "LANGFUSE_INIT_PROJECT_SECRET_KEY=sk-lf-2\n")
+            self.assertEqual(collector.authorization(secrets), "Basic cGstbGYtMTpzay1sZi0y")
+            secrets.write_text("")
+            self.assertIsNone(collector.authorization(secrets))
+            self.assertIsNone(collector.authorization(Path(folder) / "missing"))
+
+    def test_the_score_relay_forwards_scores_with_the_langfuse_key_only_for_the_research_key(self):
+        received = []
+
+        class Langfuse(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_POST(self):  # noqa: N802
+                received.append((self.path, self.headers["Authorization"],
+                                 json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                status = 503 if received[-1][2][0]["id"] == "busy" else 202
+                self.send_response(status)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+        langfuse = ThreadingHTTPServer(("127.0.0.1", 0), Langfuse)
+        threading.Thread(target=langfuse.serve_forever, daemon=True).start()
+        self.addCleanup(langfuse.server_close)
+        self.addCleanup(langfuse.shutdown)
+        settings = {"key": b"k" * 32, "header": "Basic abc", "attempts": 2, "counts": {"sent": 0, "send_failed": 0},
+                    "url": f"http://127.0.0.1:{langfuse.server_address[1]}/api/public/scores"}
+        with patch.multiple(collector.ScoreRelay, **settings), patch.object(collector.time, "sleep"):
+            relay = ThreadingHTTPServer(("127.0.0.1", 0), collector.ScoreRelay)
+            threading.Thread(target=relay.serve_forever, daemon=True).start()
+            self.addCleanup(relay.server_close)
+            self.addCleanup(relay.shutdown)
+            exporter = otlp.Exporter("http://unused", "loaf", f"http://127.0.0.1:{relay.server_address[1]}/v1/scores",
+                                     b"k" * 32)
+            spans = [{"spanId": "s1", "traceId": "t1", "name": "arm base", "margin": -4.0},
+                     {"spanId": "s2", "traceId": "t2", "name": "arm half", "margin": None}]
+            self.assertEqual(exporter.langfuse_scores("run", spans), {"sent": 1, "failed": 0})
+            path, header, (score,) = received[0]
+            self.assertEqual((path, header, score["name"], score["value"], score["observationId"]),
+                             ("/api/public/scores", "Basic abc", "logprob-margin", -4.0, "s1"))
+            self.assertEqual(exporter.post(exporter.scores_endpoint, {"scores": [{"id": "busy"}]},
+                                           {"Authorization": "Bearer " + "k" * 32}), {"sent": 0, "failed": 1})
+            self.assertEqual(len(received), 3)
+            wrong = otlp.Exporter("http://unused", "loaf", exporter.scores_endpoint, b"x" * 32)
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                wrong.langfuse_scores("run", spans)
+            self.assertEqual(refused.exception.code, 401)
+            counts = json.load(urllib.request.urlopen(f"http://127.0.0.1:{relay.server_address[1]}/v1/counts"))
+            self.assertEqual(counts, {"langfuse-scores": {"sent": 1, "send_failed": 1}})
+
     def test_runs_become_stable_genai_traces_with_experiment_items(self):
-        exporter = otlp.Exporter("http://collector:4318", {}, "loaf-rx")
+        exporter = otlp.Exporter("http://collector:4318", "loaf-rx")
         example = {"name": "glass", "prompt_ids": [1, 2], "candidates": [{"text": " in"}, {"text": " was"}]}
         observation = {"arm": "base", "repeat": 0, "sequence": 1, "route": "top-k", "margin": -4.0,
                        "logprobs": [-5.0, -1.0], "score_stage": "pre-sampling", "prompt_n": 2}
         span = otlp.arm_span("run", observation, example, 1, 2, {"temperature": 0, "seed": 1,
-                                                                 "adapters": {"a" * 64: 0.0}})
+                                                                 "adapters": {"a" * 64: 0.5}})
         spans = exporter.spans("run", EXPERIMENT, {"state": "completed"}, [span], {"model": "m"})
         self.assertEqual(len(spans), 2)
         attributes = {item["key"]: item["value"] for item in spans[0]["attributes"]}
         self.assertEqual(attributes["gen_ai.request.model"], {"stringValue": "m"})
         self.assertEqual(attributes["loaf.research.margin"], {"doubleValue": -4.0})
+        self.assertEqual(attributes["loaf.research.scale"], {"doubleValue": 0.5})
         self.assertEqual(attributes["langfuse.experiment.item.id"], {"stringValue": "glass/base/1"})
         self.assertEqual(attributes["gen_ai.usage.input_tokens"], {"intValue": "2"})
         again = exporter.spans("run", EXPERIMENT, {"state": "completed"}, [span], {"model": "m"})
         self.assertEqual(again[0]["traceId"], spans[0]["traceId"])
-        self.assertFalse(exporter.langfuse)
-        self.assertTrue(otlp.Exporter("http://x/api/public/otel", {}, "loaf").langfuse)
+        self.assertEqual(exporter.scores_endpoint, "")
 
+
+class RunnerMetricsTests(unittest.TestCase):
+    def test_the_dispatcher_labels_each_runners_metrics_once_per_family(self):
+        text = (b"# HELP llamacpp:prompt_tokens_total Prompt tokens\n# TYPE llamacpp:prompt_tokens_total counter\n"
+                b"llamacpp:prompt_tokens_total 2\n# HELP llamacpp:requests_processing Requests\n"
+                b"# TYPE llamacpp:requests_processing gauge\nllamacpp:requests_processing{slot=\"0\"} 1\n")
+        runners = [{"id": "1-2", "port": 1, "digest": "a" * 64}, {"id": "3-4", "port": 2, "digest": None}]
+        with patch.object(dispatcher, "runners", return_value=runners), \
+                patch.object(dispatcher, "http_json", return_value=(200, text)):
+            lines = dispatcher.runner_metrics().splitlines()
+        self.assertEqual(lines.count("# TYPE llamacpp:prompt_tokens_total counter"), 1)
+        self.assertEqual(lines[:4], [
+            "# HELP llamacpp:prompt_tokens_total Prompt tokens", "# TYPE llamacpp:prompt_tokens_total counter",
+            f'llamacpp:prompt_tokens_total{{runner="1-2",model_sha256="{"a" * 64}"}} 2',
+            'llamacpp:prompt_tokens_total{runner="3-4",model_sha256=""} 2'])
+        self.assertIn(f'llamacpp:requests_processing{{slot="0",runner="1-2",model_sha256="{"a" * 64}"}} 1', lines)
 
 if __name__ == "__main__":
     unittest.main()

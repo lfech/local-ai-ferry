@@ -130,7 +130,7 @@ class DocumentationTests(unittest.TestCase):
         guide = (ROOT / "docs/configuration.md").read_text(encoding="utf-8")
         section = guide.split("\n## Settings and shipped defaults\n", 1)[1].split("\n## ", 1)[0]
         rows = {(name, key): value.strip()
-                for name, key, value in re.findall(r"^\| `\[(\w+)\] (\w+)` \| ([^|]+) \|", section, re.M)}
+                for name, key, value in re.findall(r"^\| `\[([\w.]+)\] (\w+)` \| ([^|]+) \|", section, re.M)}
         expected = {(name, key) for name, keys in config.SECTIONS.items() for key in keys}
         self.assertEqual(set(rows), expected)
         for (name, key), documented in rows.items():

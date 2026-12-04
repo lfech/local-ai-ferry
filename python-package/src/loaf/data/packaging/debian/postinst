@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prepare the system deployment directories and its terminal server key.
+# Prepare the system deployment directories and local service credentials.
 set -e
 if [ "$1" = configure ]; then
     group=root
@@ -18,6 +18,9 @@ if [ "$1" = configure ]; then
         /usr/bin/loaf --system setup terminal-server-key >/dev/null
         chgrp "$group" @SYSTEM_CONFIG_DIR@/terminal-server.key
         chmod 0640 @SYSTEM_CONFIG_DIR@/terminal-server.key
+    fi
+    if [ -z "${2:-}" ]; then
+        /usr/bin/loaf --system setup research-key >/dev/null
     fi
     # Compile now so that root never leaves untracked bytecode in dist-packages.
     if command -v py3compile >/dev/null 2>&1; then

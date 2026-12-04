@@ -18,7 +18,7 @@ bundles it.
 | Training and promotion | Partly: idempotent v2 submissions, local adapter files in recipes, and rollback by restaging. Training ran in a throwaway worker. Jobs, catalog promotion and parent-digest preconditions are not built. |
 | Observation provenance | Done for `new-request`: generation, build, device, adapter vector, cache policy, sampler, slots, and missing-score reasons. |
 | Gate 1 serving regression | Done on CPU: `tests/test_docker_research.py` passed in 180 s. Restore into a second namespace stands in for the second host. |
-| Gate 2 observability | Not started (see [Not done](#not-done)). |
+| Gate 2 observability | Passed on CPU with both managed destinations, score delivery, runner metrics, ordinary chat traces, dashboard queries and the OpenLIT outage check. See [Managed telemetry](#managed-telemetry). |
 | Gate 3 training | The LoRA part ran in the experiment: train, convert, stage, evaluate, roll back. SEAL did not run. |
 | Gate 4 capability promotion | CPU only: latency, throughput and memory with the hook disabled, armed-idle and active. |
 
@@ -133,11 +133,77 @@ memory estimate. It needs a GPU check before research is enabled on a host with 
 - **"Open Terminal" name.** The preset connection is named Open Terminal. Each WebUI start renames a stored
   connection that still has the earlier preset name "Terminal"; a name an administrator chose stays.
 
-## Not done
+## Gate 2: telemetry collector (second session)
 
-- **Gate 2.** The collector fan-out to Langfuse and OpenLIT is not started. Each stack needs its upstream
-  Compose assets, and Langfuse needs about 3 GB next to the deployment on this 7.7 GB host. The earlier
-  iteration verified direct export to both. Results are committed locally before export already.
+After your commit `3cb1808`, the same day, 12:45–13:25 CET.
+
+**Experiment.** Langfuse 4.92 and OpenLIT 2.2.0 ran with their telemetry off, on a shared Docker network:
+
+- Langfuse used web, worker, Postgres, ClickHouse, Redis and MinIO, with init keys for a project.
+- OpenLIT used its ClickHouse, with NATS realtime signals off.
+- The OpenTelemetry Collector 0.166.0 core distribution forwarded to both, each exporter with a bounded queue and
+  bounded retries.
+
+Together they took about 1 GB of RAM next to the `rx` deployment, so 7.7 GB was enough.
+
+| Check | Result |
+| --- | --- |
+| Reference run through one collector | 19 spans (18 measurements and a run summary) in both. Langfuse: 18 generations, each with its `langfuse.experiment.item.id` and the margin in its output. OpenLIT: 18 spans in `otel_traces` with item ID and `loaf.research.margin`. Every margin equals the run's local value (difference 0). |
+| OpenLIT killed during a run | The run completed and its local records are complete. Langfuse got all 18 items. The collector retried OpenLIT for the configured 30 s, then dropped those 19 spans and counted them as failed. A later run reached both again. |
+| Langfuse web killed during a run | Same with the roles swapped; OpenLIT got all 18 items. |
+| Collector stopped | The run completed. Its `telemetry.json` records the controller's delivery error; nothing else is affected. |
+| Serving | Ordinary generation continued during each failure (about 80–250 tokens/s on the noisy host while sweeps ran). |
+| Privileges | The collector runs as `nobody` with no capabilities. The Langfuse key is in no container configuration and no file other than its secret. |
+
+**Implementation.**
+
+- **`[telemetry]` settings**: `enabled`, `network`, `langfuse_endpoint`, `langfuse_key_file` (one line
+  `PUBLIC:SECRET`), `openlit_endpoint`, `retry_seconds`. Inconsistent combinations are refused before Docker
+  runs, for example `[research] otlp_endpoint` set at the same time.
+- **Service `telemetry-collector`** in `compose.yml` (profile `research`). It starts and stops with the
+  controller, and the controller reaches it on the internal `telemetry` network.
+- **`compose.telemetry.yml`** joins the collector to the destinations' network and gives it the key. A collector
+  left over after `[telemetry]` was turned off is removed by `loaf run research`, `stop research` and a serving
+  stop or restart.
+- **The collector binary** is copied by digest into `loaf/research`, so build, backup and status need no new image.
+  The image grows from 120 to 305 MB.
+- **`collector.py`** builds the collector configuration from the settings. It reads the key as root, then starts
+  the collector as `nobody`. Traces go to both destinations, OTLP metrics to OpenLIT.
+- **`loaf status`** reports, per destination, the spans sent and dropped since the collector started, and warns
+  about drops. These are the delivery failures, recorded apart from the run.
+- **Gate test**: `tests/test_docker_research.py` adds the collector. A working Langfuse stand-in and an OpenLIT
+  stand-in that answers 503 sit on their own network. The test checks the Langfuse path and Basic header, all
+  18 items, bounded attempts on the stand-in that is down, and the status warning. It passed (1 test, 573 s).
+  The real Langfuse and OpenLIT are verified only by the experiment above.
+- **Fix**: `loaf setup editable` now also reinstalls when `LICENSE.txt` or `THIRD_PARTY_NOTICES.txt` change.
+  Before, the notice entry for the collector left stale package metadata, and `tests.test_package` failed.
+- The fast suite `loaf test` passed: 485 tests, 63 skipped.
+
+**Limits.**
+
+- With the collector, Langfuse gets no `logprob-margin` scores. Scores need Langfuse's REST API with the
+  credentials, which stay with the collector. Direct export from the controller still writes them.
+- Nothing produces OTLP metrics yet, so the OpenLIT metrics route is configured but empty.
+- The proposed OpenLIT dashboard panels (margin against adapter scale, held-out score per round) are not built.
+- Open WebUI does not join the telemetry network, so the chat-trace example function still needs its own route.
+
+## Managed telemetry
+
+The managed implementation replaces the external destination setup described above. `[research] enabled`
+controls the dispatcher and each `[research.<service>] enabled` controls service startup. The shipped
+controller mode remains `manual`. Langfuse, OpenLIT and the collector default to `false`.
+
+- The collector forwards experiment spans to both destinations, batches `logprob-margin` scores for Langfuse,
+  and sends scraped llama.cpp metrics to OpenLIT.
+- The optional Open WebUI filter sends chat spans through the same collector with message content omitted by default.
+- OpenLIT imports the shipped five-panel dashboard through **Dashboards → More dashboard actions → Import layout**.
+- The new archive types keep each destination's volumes and database credentials together. Restoring to a project
+  with different credentials fails before applying volumes.
+
+See the [operating guide](../../research.md#telemetry-with-langfuse-and-openlit) and the
+[verification record](../../records/verification.md) for the observed checks and their scope.
+
+## Not done
 - **Training as part of loaf.** Typed jobs, isolated workers, catalog promotion with a parent-digest precondition
   and a Compose profile for training are not built. Unsloth cannot train on CPU, so the experiment used PEFT.
 - **SEAL**, NNsight/vLLM replays, activation probes, MCPO interventions and circuit tracing.
@@ -145,16 +211,19 @@ memory estimate. It needs a GPU check before research is enabled on a host with 
 
 ## Decisions for the author
 
-1. **Specification.** Approve the following additions, or change them:
-   - In `testing.md`, a "Research gate" section for `tests/test_docker_research.py` and
-     `[tests] run_research_tests`, wired into `loaf test` like the other suites. Today only the environment
-     variable enables it.
+1. **Specification.** Proposed additions for approval:
+   - In `todo.md`, extend D2 to describe the master dispatcher switch and the three service modes. The shipped
+     controller mode is `manual`.
+   - In `testing.md`, document the CPU research gate, `RUN_DOCKER_TESTS=1 RUN_RESEARCH_TESTS=1`,
+     `[tests] run_research_tests`, the managed destination images, and the same-host namespace restore.
    - In `architecture.md`, the research section drafted in the
      [earlier report](done/llm-research-report.md#proposed-specification-changes), plus API v2, qualification,
      identity records, mirrored staging and the controller's place in `compose.yml`.
    - In `architecture.md`, the line "an account at its limit first gives up one of its own idle containers"
      now means a container without running work, without the `idle_seconds` wait.
-2. **Next iteration.** Choose the next slice: gate 2 with a collector profile, a training profile with jobs and
-   promotion, or GPU qualification.
-3. **Merge commit.** `main` is merged into the working tree, but the merge commit is pending because commits need
-   your GPG signature. Conclude it with `git commit` (no new conflicts).
+   - In `architecture.md`, the collector in the `research` profile, the internal telemetry and database
+     networks, the loopback-default browser ports, and the separate destination archives with credentials.
+2. **Next iteration.** Choose the next slice: a training profile with jobs and promotion, or GPU qualification.
+   The current slice follows the author's decision to manage Langfuse and OpenLIT in loaf. Confirm the
+   Redis 7.4 distribution terms before shipping a backup that includes that image.
+3. **Merge commit.** Done by you in `3cb1808`.

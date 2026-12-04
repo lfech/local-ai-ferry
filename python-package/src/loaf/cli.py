@@ -168,13 +168,16 @@ def plan(
     terminal_server: bool | None = None, remove_containers: bool = True, cpu: bool = False,
     serving: str | None = None, stop_terminal: bool = True, mcpo_server: bool | None = None,
     web_search: bool | None = None, recreate: bool = False, research_server: bool | None = None,
+    research_start: Sequence[str] = (), research_build: Sequence[str] = (), research_off: Sequence[str] = (),
 ) -> list[Step]:
     """Return a deterministic plan; all validation happens before Docker runs.
 
     stop takes the serving profile to stop, or None for every profile, and restart the profile to stop and start
     again. stop_terminal decides whether the terminal server stops with a selected profile; the caller keeps it
-    for the other running profile. The research controller stops with a stopped or restarted serving profile and
-    never starts with one: loaf run research starts it.
+    for the other running profile. research_server is [research] enabled. The research services stop with a stopped
+    or restarted serving profile; research_start names those that start with a serving profile, the ones whose
+    [research.<service>] enabled = true. research_build names the image builders and research_off the
+    services whose settings have turned them off.
     """
     if mode not in MODES:
         raise ValueError(f"Unknown mode: {mode}")
@@ -201,7 +204,7 @@ def plan(
         if web_search:
             builders += (websearch.SERVICE,)
         if research_server:
-            builders += (research.SERVICE,)
+            builders += tuple(research_build)
         description = "Refresh base images and rebuild the local images" if options else "Build the local images"
         return steps + [Step(profiles, ("build", *options, *builders), description)]
     if mode == "stop" and serving is None:
@@ -219,7 +222,7 @@ def plan(
         if web_search is False or (web_search and stop_terminal):
             services += (websearch.SERVICE,)
         if research_server is False or (research_server and stop_terminal):
-            services += (research.SERVICE,)
+            services += research.ALL_SERVICES
         # Compose down removes each container without the separate "Going to remove" list.
         if remove_containers:
             steps.append(Step(profiles, ("down", *services), f"Stop and remove the {serving} containers"))
@@ -232,7 +235,8 @@ def plan(
         # Compose recreates the running containers and starts dependencies in one pass.
         terminal = terminal_server if stop_terminal else None
         return plan(serving, wait_timeout=wait_timeout, terminal_server=terminal, cpu=cpu,
-                    mcpo_server=mcpo_server, web_search=web_search, recreate=True, research_server=research_server)
+                    mcpo_server=mcpo_server, web_search=web_search, recreate=True, research_server=research_server,
+                    research_start=research_start, research_off=research_off)
 
     profile = mode
     targets = ("ollama-offline",) if import_definitions else SERVICES[profile]
@@ -248,8 +252,10 @@ def plan(
         others += (websearch.SERVICE,)
     # A restart replaces the runners that the controller's runs use, so the controller stops with it; a plain run
     # keeps it, and Compose recreates Ollama only when its settings changed.
-    if research_server is not None and (recreate or profile not in SERVING or import_definitions):
-        others += (research.SERVICE,)
+    if research_server is False or (research_server and (recreate or profile not in SERVING or import_definitions)):
+        others += research.ALL_SERVICES
+    elif research_server:
+        others += tuple(research_off)
     # Stop other volume writers before handing the store to a different profile.
     # Expose only Ollama when a full restore requests Modelfile replay.
     stop = Step(profiles, ("stop",) if import_definitions else ("stop", *others),
@@ -280,6 +286,9 @@ def plan(
     if start_terminal:
         serving_profiles += (deployment.TERMINAL_PROFILE,)
         serving_targets.append(deployment.TERMINAL_SERVICE)
+    if research_server and research_start and profile in SERVING and not import_definitions:
+        serving_profiles += (research.PROFILE,)
+        serving_targets.extend(research_start)
     steps.append(Step(serving_profiles, startup + tuple(serving_targets), f"{description} and {wait}"))
     if profile in SERVING and not import_definitions:
         # Compose keeps an unchanged running WebUI, so its startup sync would not run; apply it to the live
@@ -385,9 +394,7 @@ class Compose:
             variables["LOAF_TERMINAL_SECRET_FILE"] = str(self.terminal_secret_file())
         if self.settings.research_enabled:
             variables["LOAF_RESEARCH_SECRET_FILE"] = str(self.research_secret_file())
-            if self.settings.research_otlp_headers_file is not None:
-                variables["LOAF_RESEARCH_OTLP_HEADERS_FILE"] = str(
-                    config.terminal_secret_path(self.project_dir, self.settings.research_otlp_headers_file))
+            variables.update(research.compose_variables(self.settings, self.project_dir))
         if step is not None and deployment.TERMINAL_SERVICE in step.arguments:
             variables.update(self.terminal_apt_variables(step))
         return variables
@@ -454,6 +461,7 @@ class Compose:
 
     def research_secret_file(self) -> Path:
         return config.terminal_secret_path(self.project_dir, self.settings.research_secret_file)
+
 
     def terminal_secret_file(self) -> Path:
         return config.terminal_secret_path(self.project_dir, self.settings.terminal_server_secret_file)
@@ -1375,6 +1383,8 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
             elif part == "research-key":
                 print(f"{'Replace' if force and research_key_path.exists() else 'Create'} the research key at "
                       f"{research_key_path}" + (" if missing." if not force else "."))
+                for name, path in research.secret_files(settings, project).items():
+                    print(f"Create the {research.COMPONENT[name].label} secrets at {path} if missing.")
             elif part == "terminal-server-key":
                 from_backup = archive is not None and "terminal" in archive.items
                 print(f"{'Replace' if force and key_path.exists() else 'Create'} the terminal server key at {key_path}"
@@ -1394,6 +1404,9 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
             raise setup.PartUnavailable("Research is disabled.")
         setup.ensure_terminal_key(research_key_path, group=setup.SYSTEM_GROUP if system else None, force=force,
                                   research=True)
+        for name, path in research.secret_files(settings, project).items():
+            setup.ensure_research_secrets(path, research.new_secrets(name), research.COMPONENT[name].label,
+                                          group=setup.SYSTEM_GROUP if system else None)
 
     def apt_repository():
         if not settings.terminal_server_enabled and "apt-repository" not in named:
@@ -1618,7 +1631,8 @@ def backup_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
                 skip_mcpo=skip_mcpo,
                 skip_web_search=skip_web_search,
                 include_mcpo_image=scope.settings.mcpo_enabled,
-                include_research_image=scope.settings.research_enabled,
+                research_images=research.images(scope.settings, scope.namespace),
+                research_settings=scope.settings,
                 mcpo_definition=mcpo_path,
                 mcpo_registry=scope.settings.mcpo_npm_registry,
                 system=scope.system_mode,
@@ -1771,6 +1785,20 @@ def require_research(scope: Scope) -> None:
             + ", then apply it to the serving profile with loaf run offline or loaf run online.")
 
 
+def check_research_files(compose: Compose, hint: str, *modes: str) -> None:
+    """Check the research key and the secret files of the enabled Langfuse and OpenLIT before Docker runs."""
+    if not compose.research_secret_file().exists():
+        raise FileNotFoundError(f"Research key file is missing: {compose.research_secret_file()}. Create it with: "
+                                + hint)
+    config.read_research_secret(compose.research_secret_file())
+    for name, path in research.secret_files(compose.settings, compose.project_dir).items():
+        if modes and research.mode(compose.settings, name) not in modes:
+            continue
+        if not path.exists():
+            raise FileNotFoundError(f"Research secret file is missing: {path}. Create it with: {hint}")
+        research.read_secrets(path, name)
+
+
 def controller_running(compose: Compose) -> bool:
     step = Step((research.PROFILE,), ("ps", "--status", "running", "--services", research.SERVICE))
     environment = compose.environment(compose.variables(step))
@@ -1779,17 +1807,24 @@ def controller_running(compose: Compose) -> bool:
 
 def research_lifecycle(args, scope: Scope, compose: Compose, action: str, *, timeout: int,
                        remove_containers: bool) -> int:
-    """Start, recreate or stop only the research controller; the serving containers stay as they are."""
-    require_research(scope)
+    """Start, recreate or stop only the research services; the serving containers stay as they are."""
+    if action != "stop":
+        require_research(scope)
     lock_path = scope.project_dir / PROJECT_LOCK
+    start = research.services(scope.settings, "true", "manual")
+    if action != "stop" and not start:
+        raise research.ResearchError("No research service is enabled. Set [research.controller] enabled = manual, "
+                                     "or true to start it with the serving profile.")
     steps = [Step(research_profiles(scope.settings), VALIDATE.arguments, VALIDATE.description),
-             *research.lifecycle_steps(action, wait_timeout=timeout, remove_containers=remove_containers)]
+             *research.lifecycle_steps(action, wait_timeout=timeout, remove_containers=remove_containers,
+                                       start=start)]
     if action == "stop":
         execute_plan(compose, steps, lock_path=lock_path, dry_run=args.dry_run)
         if not args.dry_run:
-            print("The research controller is stopped; its active runs were cancelled.", flush=True)
+            print("The research services are stopped; active runs were cancelled.", flush=True)
         return 0
-    config.read_research_secret(compose.research_secret_file())
+    check_research_files(compose, next_command(scope.project_dir, scope.override_dir, None, "setup", "research-key",
+                                               system=scope.system_mode))
     if args.dry_run:
         print("A real run first checks that a serving profile runs with the research dispatcher.")
         execute_plan(compose, steps, lock_path=lock_path, dry_run=True)
@@ -1811,11 +1846,14 @@ def research_lifecycle(args, scope: Scope, compose: Compose, action: str, *, tim
                 f"enabled = true, or from an image without the research hook: run loaf build, then loaf run "
                 f"{serving}.") from exc
         execute_plan(compose, steps, lock_path=None)
-    print("The research controller is ready. Submit an experiment, for example: "
-          + next_command(scope.project_dir, scope.override_dir, None, "research", "submit", "adapter-margin", "--wait",
-                         system=scope.system_mode), flush=True)
+    for line in research.ready_lines(scope.settings, "true", "manual"):
+        print(line, flush=True)
+    if research.SERVICE in start:
+        print("Submit an experiment, for example: "
+              + next_command(scope.project_dir, scope.override_dir, None, "research", "submit", "adapter-margin",
+                             "--wait", system=scope.system_mode), flush=True)
     if args.attach:
-        compose.execute(Step((research.PROFILE,), ("logs", "--follow", "--tail", "0", research.SERVICE)))
+        compose.execute(Step((research.PROFILE,), ("logs", "--follow", "--tail", "0", *start)))
     return 0
 
 
@@ -2198,8 +2236,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             defaults = (transfer.default_backup_types(
                 project_dir, terminal=terminal and settings.terminal_server_include_in_backup,
                 mcpo_enabled=mcpo_available and settings.mcpo_include_in_backup,
-                research_enabled=settings.research_enabled and settings.research_include_in_backup,
-                research_runs=settings.research_enabled and settings.research_include_runs_in_backup)
+                research=research.backup_types(settings))
                 if not components.operations or not components.operations[0][0] else ())
             selected = transfer.expand_types(components, terminal_available=terminal,
                                              mcpo_available=mcpo_available,
@@ -2411,7 +2448,9 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 terminal_server=terminal, remove_containers=remove_containers, cpu=cpu,
                 serving=serving if args.mode in ("stop", "restart") else None,
                 mcpo_server=settings.mcpo_enabled, web_search=settings.web_search_enabled,
-                research_server=settings.research_enabled,
+                research_server=settings.research_enabled, research_start=research.services(settings, "true"),
+                research_build=research.builders(settings),
+                research_off=research.services(settings, "false"),
             )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
@@ -2444,6 +2483,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             named = {name for add, name in setup_selection.operations if add and name != "all"}
             return setup_command(args, scope, setup_parts, named=named, archive=archive, adopted=adopted,
                                  standalone=standalone_setup)
+        if args.mode != "stop" and settings.research_enabled and (problem := research.problem(settings)):
+            raise config.ConfigError(problem)
         compose = Compose(project_dir, files=compose_files, namespace=namespace, settings=settings, verbose=args.verbose,
                           build_apt_sources=args.with_apt_repos)
         if serving == research.PROFILE:
@@ -2458,12 +2499,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                     + next_command(project_dir, override_dir, None, "setup", "terminal-server-key", system=system_mode))
             config.read_terminal_secret(compose.terminal_secret_file())
         if settings.research_enabled and args.mode in ("run", "restart"):
-            # Compose mounts the key into Ollama; name the setup part instead of Compose's missing-file error.
-            if not compose.research_secret_file().exists():
-                raise FileNotFoundError(
-                    f"Research key file is missing: {compose.research_secret_file()}. Create it with: "
-                    + next_command(project_dir, override_dir, None, "setup", "research-key", system=system_mode))
-            config.read_research_secret(compose.research_secret_file())
+            # Compose mounts the key into Ollama and the secrets into the research services; name the setup part
+            # instead of Compose's missing-file error.
+            check_research_files(compose, next_command(project_dir, override_dir, None, "setup", "research-key",
+                                                       system=system_mode), "true")
         if (settings.terminal_server_enabled and args.mode in ("run", "restart")) or args.with_apt_repos:
             # Refuse a missing or unusable APT setting before any service changes, also in dry runs.
             source, repository = compose.terminal_apt_inputs(serving=not args.with_apt_repos)
@@ -2511,7 +2550,9 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 steps = plan(args.mode, wait_timeout=timeout, terminal_server=terminal,
                              remove_containers=remove_containers, cpu=cpu, serving=serving,
                              stop_terminal=other not in state.profiles, mcpo_server=settings.mcpo_enabled,
-                             web_search=settings.web_search_enabled, research_server=settings.research_enabled)
+                             web_search=settings.web_search_enabled, research_server=settings.research_enabled,
+                             research_start=research.services(settings, "true"),
+                             research_off=research.services(settings, "false"))
                 if mcpo_definition is not None:
                     compose.mcpo_generation = mcpo.prepare(
                         project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry, online=False,
@@ -2559,6 +2600,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                         compose.environment(compose.variables())))
                 compute = " on CPU" if cpu else " on an AMD GPU" if acceleration.overlay(settings, cpu=cpu) else ""
                 print(f"{serving.capitalize()} Ollama{compute} and Open WebUI are ready at {settings.webui_url()}", flush=True)
+                for line in research.ready_lines(settings, "true"):
+                    print(line, flush=True)
             elif args.mode in ("build", "upgrade"):
                 print("Local images are ready.", flush=True)
             elif args.mode == "stop":

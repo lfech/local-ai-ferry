@@ -1,15 +1,20 @@
-"""Live model research: the research controller's lifecycle, its commands and the staging of recipes.
+"""Live model research: the research services' lifecycle, the controller's commands and the staging of recipes.
 
-With [research] enabled = true, the Ollama serving containers start every model runner through the research
-hook and run the research dispatcher. The controller is an optional service that loaf run research starts
-without touching the serving containers; it reaches Ollama's runners only through the dispatcher.
+[research] enabled = true makes the Ollama serving containers start every model runner through the research hook
+and run the research dispatcher. Each research service has its own [research.<service>] section, whose enabled
+value is false, true or manual: true starts the service with the serving profile, manual with loaf run research.
+The controller reaches Ollama's runners only through the dispatcher; the telemetry collector forwards its traces
+to the loaf-managed Langfuse and OpenLIT.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -22,9 +27,12 @@ from .deployment import SERVICES, Step
 
 IMAGE = "loaf/research"
 SERVICE = "research-controller"
+COLLECTOR = "research-telemetry"
 PROFILE = "research"
 CLIENT = ("python3", "/opt/loaf-research/client.py")
 DISPATCHER_PORT = 8085
+COLLECTOR_URL = f"http://{COLLECTOR}:4318"
+SCORES_URL = f"http://{COLLECTOR}:4319/v1/scores"
 # The research subcommands that the controller's client runs, with whether they take a run ID.
 COMMANDS = {"submit": "NAME|FILE", "list": "", "show": "RUN", "cancel": "RUN", "export": "RUN", "reproduce": "RUN",
             "runners": "", "capabilities": ""}
@@ -32,6 +40,41 @@ RECIPES_DIR = Path("research/recipes")
 EXPERIMENTS_DIR = Path("research/experiments")
 ADAPTERS_DIR = Path("research/adapters")
 DOWNLOAD_CHUNK = 1 << 20
+
+
+@dataclass(frozen=True)
+class Component:
+    """One [research.<name>] section: its Compose services, the ones that build an image, and their images."""
+
+    name: str
+    label: str
+    services: tuple[str, ...]
+    builds: tuple[str, ...]
+    images: tuple[str, ...]
+    # Volumes by Compose key, with the directory of each in a backup archive.
+    volumes: tuple[str, ...] = ()
+
+
+# In start order: the destinations first, then the collector, then the controller that sends to it.
+COMPONENTS = (
+    Component("langfuse", "Langfuse", (
+        "research-langfuse-postgres", "research-langfuse-clickhouse", "research-langfuse-redis",
+        "research-langfuse-minio", "research-langfuse-worker", "research-langfuse"),
+        ("research-langfuse-postgres", "research-langfuse-clickhouse", "research-langfuse-redis",
+         "research-langfuse-minio", "research-langfuse-worker", "research-langfuse"),
+        ("loaf/research-postgres", "loaf/research-clickhouse", "loaf/research-redis", "loaf/research-minio",
+         "loaf/research-langfuse-worker", "loaf/research-langfuse"),
+        ("langfuse-postgres", "langfuse-clickhouse", "langfuse-redis", "langfuse-minio")),
+    Component("openlit", "OpenLIT", ("research-openlit-clickhouse", "research-openlit"),
+              ("research-openlit-clickhouse", "research-openlit"),
+              ("loaf/research-openlit-clickhouse", "loaf/research-openlit"),
+              ("openlit-clickhouse", "openlit-data")),
+    Component("telemetry", "Telemetry collector", (COLLECTOR,), (), (IMAGE,)),
+    Component("controller", "Research controller", (SERVICE,), (SERVICE,), (IMAGE,)),
+)
+COMPONENT = {component.name: component for component in COMPONENTS}
+ALL_IMAGES = tuple(dict.fromkeys(image for component in COMPONENTS for image in component.images))
+ALL_SERVICES = tuple(service for component in COMPONENTS for service in component.services)
 
 
 class ResearchError(ValueError):
@@ -47,33 +90,235 @@ def volume_names(namespace: str) -> tuple[str, str]:
     return f"{namespace}-research", f"{namespace}-research-runs"
 
 
+def mode(settings: config.Settings, name: str) -> str:
+    """false, true or manual; every service is off while the [research] master switch is off."""
+    return getattr(settings, f"research_{name}_enabled") if settings.research_enabled else "false"
+
+
+def enabled(settings: config.Settings, name: str) -> bool:
+    return mode(settings, name) != "false"
+
+
+def services(settings: config.Settings, *modes: str) -> tuple[str, ...]:
+    """The Compose services of the components whose mode is one of modes, in start order."""
+    return tuple(service for component in COMPONENTS if mode(settings, component.name) in modes
+                 for service in component.services)
+
+
+def images(settings: config.Settings, namespace: str) -> tuple[str, ...]:
+    """The local images that the enabled research services need, the controller's image included."""
+    if not settings.research_enabled:
+        return ()
+    tag = config.namespace_name(namespace) or "latest"
+    names = [IMAGE] + [image for component in COMPONENTS if enabled(settings, component.name)
+                       for image in component.images]
+    return tuple(f"{name}:{tag}" for name in dict.fromkeys(names))
+
+
+def builders(settings: config.Settings) -> tuple[str, ...]:
+    """The services whose build produces the research images: the controller's always, the others when enabled."""
+    if not settings.research_enabled:
+        return ()
+    return (SERVICE, *(service for component in COMPONENTS if component.name != "controller"
+                       and enabled(settings, component.name) for service in component.builds))
+
+
+def problem(settings: config.Settings) -> str | None:
+    """Why the [research.<service>] settings cannot work together, or None."""
+    if mode(settings, "telemetry") != "false" and not (enabled(settings, "langfuse") or enabled(settings, "openlit")):
+        return ("[research.telemetry] forwards to Langfuse and OpenLIT: enable [research.langfuse], "
+                "[research.openlit] or both, or set [research.telemetry] enabled = false.")
+    if (enabled(settings, "langfuse") and enabled(settings, "openlit")
+            and settings.research_langfuse_port == settings.research_openlit_port
+            and settings.research_langfuse_bind_address == settings.research_openlit_bind_address):
+        return "[research.langfuse] and [research.openlit] need different ports."
+    return None
+
+
+def secret_file(settings: config.Settings, project: Path, name: str) -> Path:
+    return config.terminal_secret_path(project, getattr(settings, f"research_{name}_secret_file"))
+
+
+def secret_files(settings: config.Settings, project: Path) -> dict[str, Path]:
+    """The secret files of the enabled Langfuse and OpenLIT, by component."""
+    return {name: secret_file(settings, project, name)
+            for name in ("langfuse", "openlit") if enabled(settings, name)}
+
+
+def compose_variables(settings: config.Settings, project: Path) -> dict[str, str]:
+    """The Compose variables of the research services: their secret files and the collector's destinations."""
+    if not settings.research_enabled:
+        return {}
+    files = secret_files(settings, project)
+    telemetry = enabled(settings, "telemetry")
+    langfuse = telemetry and "langfuse" in files
+    return {
+        **{f"LOAF_RESEARCH_{name.upper()}_SECRET_FILE": str(path) for name, path in files.items()},
+        "LOAF_RESEARCH_LANGFUSE_URL": web_url(settings.research_langfuse_bind_address, settings.research_langfuse_port),
+        # The controller sends traces, and Langfuse scores, to the collector only while it is enabled.
+        "LOAF_RESEARCH_OTLP_ENDPOINT": COLLECTOR_URL if telemetry else "",
+        "LOAF_RESEARCH_SCORES_ENDPOINT": SCORES_URL if langfuse else "",
+        "LOAF_RESEARCH_TELEMETRY_LANGFUSE": "http://research-langfuse:3000/api/public/otel" if langfuse else "",
+        "LOAF_RESEARCH_TELEMETRY_OPENLIT": "http://research-openlit:4318" if telemetry and "openlit" in files else "",
+    }
+
+
+def web_url(address: str, port: int) -> str:
+    host = "localhost" if address in ("127.0.0.1", "0.0.0.0", "::", "::1") else (
+        f"[{address}]" if ":" in address else address)
+    return f"http://{host}:{port}"
+
+
+LANGFUSE_SECRETS = ("DATABASE_PASSWORD", "CLICKHOUSE_PASSWORD", "REDIS_AUTH", "MINIO_ROOT_PASSWORD", "SALT",
+                    "NEXTAUTH_SECRET", "LANGFUSE_INIT_USER_PASSWORD")
+SECRET_NAMES = {
+    "langfuse": {*LANGFUSE_SECRETS, "POSTGRES_PASSWORD", "LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY",
+                 "LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY", "ENCRYPTION_KEY", "LANGFUSE_INIT_PROJECT_PUBLIC_KEY",
+                 "LANGFUSE_INIT_PROJECT_SECRET_KEY"},
+    "openlit": {"CLICKHOUSE_PASSWORD", "INIT_DB_PASSWORD", "NEXTAUTH_SECRET"},
+}
+SECRET_FILE_LIMIT = 16 * 1024
+
+
+def new_secrets(name: str) -> str:
+    """The text of a new secret file for Langfuse or OpenLIT: random passwords and keys, one VARIABLE=value per line."""
+    token = lambda: secrets.token_hex(24)  # noqa: E731 - hexadecimal stays valid in URLs and env files
+    if name == "openlit":
+        password = token()
+        values = {"CLICKHOUSE_PASSWORD": password, "INIT_DB_PASSWORD": password, "NEXTAUTH_SECRET": token()}
+    else:
+        values = {key: token() for key in LANGFUSE_SECRETS}
+        values.update(
+            POSTGRES_PASSWORD=values["DATABASE_PASSWORD"],
+            LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY=values["MINIO_ROOT_PASSWORD"],
+            LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY=values["MINIO_ROOT_PASSWORD"],
+            ENCRYPTION_KEY=secrets.token_hex(32),
+            LANGFUSE_INIT_PROJECT_PUBLIC_KEY="pk-lf-" + secrets.token_hex(16),
+            LANGFUSE_INIT_PROJECT_SECRET_KEY="sk-lf-" + secrets.token_hex(16),
+        )
+    return "".join(f"{key}={value}\n" for key, value in values.items())
+
+
+def parse_secrets(data: bytes, name: str, label: str | Path) -> dict[str, str]:
+    """Validate the credential variables before giving the file to Compose."""
+    if len(data) > SECRET_FILE_LIMIT or not data.isascii():
+        raise config.ConfigError(f"{label}: expected an ASCII research secret file of at most 16 KiB.")
+    values = {}
+    for number, line in enumerate(data.decode("ascii").splitlines(), 1):
+        key, separator, value = line.partition("=")
+        if (not separator or key not in SECRET_NAMES[name] or key in values
+                or not re.fullmatch(r"[A-Za-z0-9._~-]+", value)):
+            raise config.ConfigError(f"{label}, line {number}: expected one supported VARIABLE=value entry.")
+        values[key] = value
+    if missing := SECRET_NAMES[name] - values.keys():
+        raise config.ConfigError(f"{label}: missing {', '.join(sorted(missing))}.")
+    return values
+
+
+def read_secrets(path: Path, name: str) -> dict[str, str]:
+    if not path.is_file():
+        raise FileNotFoundError(f"Research secret file is missing or is not a regular file: {path}.")
+    with path.open("rb") as source:
+        return parse_secrets(source.read(SECRET_FILE_LIMIT + 1), name, path)
+
+
+def describe_modes(settings: config.Settings) -> str:
+    """The [research] master switch and each service's mode, for loaf status."""
+    if not settings.research_enabled:
+        return "disabled"
+    return "enabled; " + ", ".join(f"{name} {mode(settings, name)}"
+                                   for name in ("controller", "telemetry", "langfuse", "openlit"))
+
+
+def ready_lines(settings: config.Settings, *modes: str) -> list[str]:
+    """Report the started research services and where their browser interfaces answer."""
+    lines = []
+    for component in COMPONENTS:
+        if mode(settings, component.name) not in modes:
+            continue
+        where = ""
+        if component.name in ("langfuse", "openlit"):
+            where = " at " + web_url(getattr(settings, f"research_{component.name}_bind_address"),
+                                     getattr(settings, f"research_{component.name}_port"))
+        lines.append(f"{component.label} is ready{where}.")
+    return lines
+
+
+def backup_types(settings: config.Settings) -> tuple[str, ...]:
+    """The research archive types that a backup without types saves, following the include_in_backup settings."""
+    if not settings.research_enabled:
+        return ()
+    chosen = {"research": settings.research_include_in_backup,
+              "research-runs": settings.research_controller_include_runs_in_backup,
+              "research-langfuse": enabled(settings, "langfuse") and settings.research_langfuse_include_in_backup,
+              "research-openlit": enabled(settings, "openlit") and settings.research_openlit_include_in_backup}
+    return tuple(kind for kind, chosen_kind in chosen.items() if chosen_kind)
+
+
 def compose_files(settings: config.Settings) -> tuple[Path, ...]:
     if not settings.research_enabled:
         return ()
     files = (assets.DATA_DIR / "compose.research.yml",)
-    if settings.research_api_port is not None:
+    if settings.research_controller_api_port is not None:
         files += (assets.DATA_DIR / "compose.research-publish.yml",)
-    if settings.research_otlp_network:
+    if enabled(settings, "telemetry"):
         files += (assets.DATA_DIR / "compose.research-telemetry.yml",)
     return files
 
 
-def lifecycle_steps(action: str, *, wait_timeout: int, remove_containers: bool = True) -> list[Step]:
-    """Start, restart or stop only the controller. --no-deps keeps Compose from recreating a changed Ollama."""
+def lifecycle_steps(action: str, *, wait_timeout: int, remove_containers: bool = True,
+                    start: Sequence[str] = (SERVICE,)) -> list[Step]:
+    """Start, restart or stop only the research services; the serving containers stay as they are.
+
+    run and restart start the given services, those whose mode is true or manual, and remove the others, which
+    may still run after their section was turned off. --no-deps keeps Compose from recreating a changed Ollama;
+    the started services name their own dependencies. A stop stops every research service.
+    """
     if action == "stop":
-        arguments = ("down", SERVICE) if remove_containers else ("stop", SERVICE)
-        return [Step((PROFILE,), arguments, "Stop the research controller")]
+        arguments = ("down", *ALL_SERVICES) if remove_containers else ("stop", *ALL_SERVICES)
+        return [Step((PROFILE,), arguments, "Stop the research services")]
     startup = ("up", "-d", "--no-build", "--pull", "never", "--no-deps",
                *(("--force-recreate",) if action == "restart" else ()), "--wait",
-               *(("--wait-timeout", str(wait_timeout)) if wait_timeout else ()), SERVICE)
+               *(("--wait-timeout", str(wait_timeout)) if wait_timeout else ()), *start)
     verb = "Recreate" if action == "restart" else "Start"
-    return [Step((PROFILE,), startup, f"{verb} the research controller")]
+    steps = [Step((PROFILE,), startup, f"{verb} the research services")]
+    if off := tuple(service for service in ALL_SERVICES if service not in start):
+        steps.insert(0, Step((PROFILE,), ("down", *off), "Remove the research services that are turned off"))
+    return steps
 
 
 def dispatcher_check(serving: str) -> Step:
     """Ask the serving profile's Ollama container whether research is on and its dispatcher listens."""
     script = (f'test "${{LOAF_RESEARCH_ENABLE:-false}}" = true && exec 3<>/dev/tcp/127.0.0.1/{DISPATCHER_PORT}')
     return Step((serving,), ("exec", "-T", SERVICES[serving][0], "bash", "-c", script), "Check the research dispatcher")
+
+
+# Reads the collector's own metrics inside its container and prints what each destination got and lost.
+COLLECTOR_COUNTS = """
+import json, re, urllib.request
+counts = {}
+for line in urllib.request.urlopen("http://127.0.0.1:8888/metrics", timeout=5).read().decode().splitlines():
+    match = re.match(r'otelcol_exporter_(sent|send_failed)_spans(?:_total)?{.*exporter="otlp_http/([a-z]+)".*} ([0-9.e+]+)', line)
+    if match:
+        counts.setdefault(match.group(2), {"sent": 0, "send_failed": 0})[match.group(1)] += int(float(match.group(3)))
+try:
+    counts.update(json.load(urllib.request.urlopen("http://127.0.0.1:4319/v1/counts", timeout=5)))
+except OSError:
+    pass
+print(json.dumps(counts))
+"""
+
+
+def collector_counts_step() -> Step:
+    return Step((PROFILE,), ("exec", "-T", COLLECTOR, "python3", "-c", COLLECTOR_COUNTS),
+                "Read the telemetry collector's delivery counts")
+
+
+def describe_counts(counts: dict) -> tuple[str, bool]:
+    """A status line of what each destination got and lost since the collector started, and whether any dropped."""
+    parts = [f"{name} sent {value['sent']}, dropped {value['send_failed']}" for name, value in sorted(counts.items())]
+    dropped = any(value["send_failed"] for value in counts.values())
+    return "; ".join(parts) or "nothing sent yet", dropped
 
 
 def client_step(command: str, *arguments: str) -> Step:
@@ -200,8 +445,9 @@ def stage(project: Path, namespace: str, settings: config.Settings, layer_dirs: 
 
 
 def describe(settings: config.Settings) -> str:
-    published = (f"published on {settings.research_api_bind_address}:{settings.research_api_port}"
-                 if settings.research_api_port is not None else "reachable through loaf research only")
+    published = (f"published on {settings.research_controller_api_bind_address}:"
+                 f"{settings.research_controller_api_port}"
+                 if settings.research_controller_api_port is not None else "reachable through loaf research only")
     return f"recipes {', '.join(settings.research_recipes)}; controller API {published}"
 
 

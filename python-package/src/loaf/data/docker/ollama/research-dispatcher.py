@@ -154,6 +154,38 @@ def reload(name: str, keep_alive: str, wait: float = 120.0) -> dict:
     return load(name, keep_alive)
 
 
+METRIC_LINE = re.compile(r"([A-Za-z_:][A-Za-z0-9_:]*)(\{[^}]*\})? (.+)")
+
+
+def runner_metrics() -> str:
+    """The Prometheus metrics of every hooked runner, each sample labelled with its runner and model.
+
+    Metric families keep one HELP and TYPE line each, as Prometheus requires, followed by every runner's samples.
+    """
+    families: dict[str, list[str]] = {}
+    for item in runners():
+        try:
+            _, raw = http_json("GET", f"http://127.0.0.1:{item['port']}/metrics", timeout=10)
+        except (urllib.error.URLError, OSError):
+            continue
+        labels = f'runner="{item["id"]}",model_sha256="{item["digest"] or ""}"'
+        for line in raw.decode("utf-8", "replace").splitlines():
+            if line.startswith("#"):
+                parts = line.split(" ", 3)
+                if len(parts) >= 3 and parts[1] in ("HELP", "TYPE"):
+                    lines = families.setdefault(parts[2], [])
+                    if line not in lines:
+                        lines.insert(len([entry for entry in lines if entry.startswith("#")]), line)
+                continue
+            match = METRIC_LINE.fullmatch(line.strip())
+            if not match:
+                continue
+            name, existing, value = match.groups()
+            inner = f"{existing[1:-1]},{labels}" if existing and existing != "{}" else labels
+            families.setdefault(name, []).append(f"{name}{{{inner}}} {value}")
+    return "".join(line + "\n" for lines in families.values() for line in lines)
+
+
 def scale(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and -8 <= value <= 8
 
@@ -235,6 +267,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(HTTPStatus.OK, {"runners": runners()})
             if method == "GET" and path == "/v1/models":
                 return self.reply(HTTPStatus.OK, {"models": models()})
+            if method == "GET" and path == "/v1/metrics":
+                # The telemetry collector scrapes every runner here; nothing about a runner changes.
+                return self.reply(HTTPStatus.OK, None, raw=runner_metrics().encode(),
+                                  content_type="text/plain; version=0.0.4")
             if method == "POST" and path in ("/v1/runners/load", "/v1/runners/reload"):
                 body = self.body()
                 action = reload if path.endswith("reload") else load

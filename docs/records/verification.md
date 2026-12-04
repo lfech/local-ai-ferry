@@ -7,6 +7,98 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-04 15:05:59 +0100 — Recheck managed research
+
+- Re-ran the fast suite with the model catalog enabled. It reported 428 passes and 62 skips in 32.802 s. All 37 core Docker cases passed in 46.897 s. Both runs used the current `llm-research` working tree.
+- Checked the earlier logs for the complete managed research gate, the Debian 12 and 13 install and purge checks, and the terminal restart retry. Those checks passed in the previous run. The standard Debian harness still expects committed settings. This recheck used the existing live-gate evidence and did not rebuild the managed images.
+- Confirmed the listed experiment containers, networks and volumes were absent, and the default image tags and pinned collector tag were present.
+- Found a status reporting gap. A temporary isolated container with a failing health check appeared in `docker compose ps --status running` as `running unhealthy`. The readiness query asks for service names only. Passing those names to the research reporter yielded `OK OpenLIT`. The disposable container was removed. [Open issue](../issues/issues.md#problems-to-resolve-do-not-remove-header)
+
+## 2026-12-04 15:01:23 +0100 — Verify managed research services on llm-research
+
+Scope covered the remote `main` tip `65062ea`, already incorporated by `3cb1808`, and the working tree on
+WSL2 Debian with four CPUs, 7.7 GiB of RAM, Docker Engine 26.1.5 and Compose 2.26.1. The managed-image
+build and live checks used disposable namespaces, Langfuse 4.92, OpenLIT 2.2.0 and Collector 0.166.0.
+
+- **Startup.** `loaf run research` started the manual selection beside existing CPU serving. An automatic
+  startup brought both destinations and the collector up with serving. Setting the master switch off and
+  running offline again stopped the research containers and removed the dispatcher listener. Langfuse's
+  worker needed an explicit loopback bind for its health check. Redis's probe now authenticates and expects `PONG`.
+- **Delivery.** The CPU fixture delivered 18 matching measurements to each destination and 18 matching
+  Langfuse scores linked to their observations. OpenLIT stored labelled `llamacpp:predicted_tokens_seconds`
+  samples. The pinned app exposes score subjects through the v3 read API.
+- **Ordinary chat and outage.** An authenticated WebUI chat produced one trace in each destination, with
+  message content omitted. With OpenLIT stopped, the next sweep completed locally, ordinary generation
+  matched its reference, Langfuse received all 18 measurements, and `loaf status` warned about OpenLIT drops.
+- **Managed research gate.** Passed in 399.895 s with the reference model and adapter cached after verifying
+  their SHA-256 digests. Normal download and staging commands used those caches. Six concurrent streams
+  matched their reference and serving container IDs held. The cold Langfuse restore reopened the original
+  observations with the archived credentials. Reproduction in the second namespace had drift at most `1e-4` nats.
+- **Dashboard.** Chromium imported the shipped JSON through OpenLIT's **Import layout** menu. All five
+  queries ran against the actual ClickHouse schema and returned rows with the reference experiment loaded.
+- **OpenLIT recovery.** The `research-openlit` archive verified and restored into an empty namespace. Both
+  restored volumes matched their saved files and links by content. The SQLite database passed `quick_check`,
+  and the restored credentials matched and had mode `0600`.
+- **Automated baseline and catalog.** `loaf test --badges` discovered 490 cases, with 428 passing and 62
+  opt-in skips. The targeted documentation, research and transfer run passed 102 cases.
+- **Other Docker suites.** The 37 core Docker cases, all six CPU model cases, MCPO's disconnected workflow,
+  and the model catalog passed. Open Terminal passed 36 of 37 cases on Engine 26 with the documented legacy
+  bridge option. The restart case inherited the shipped research setting without creating a key. The fixture
+  now explicitly disables research, and the isolated rerun passed in 76 s.
+- **Debian packaging.** The standard harness builds with committed defaults and stopped because the branch's
+  new settings are still in the working tree. A build with `--default-config-dir` using the working settings
+  exposed missing research-key initialization on fresh installs. The rebuilt package passed the repository's
+  install, installed-suite and purge checks on clean Debian 12 and 13 containers. The installed runs each
+  discovered 489 tests and skipped 85. The package contains the dashboard, collector and Apache license text.
+- **Cleanup.** The listed `rx` and `g2` experiment resources and the disposable verification deployments were
+  removed. The default image tags and the pinned Collector 0.166.0 image remained available.
+- **Limits.** The NVIDIA prerequisite failed on this CPU-only host. Native Docker Engine 28 workspace
+  isolation, CUDA and ROCm research qualification, and transfer onto a second physical host were outside
+  the verified environment.
+
+The audit revisited credential publication, archive validation, startup ordering and the test fixture's API use.
+It found that a failed restore must preserve existing credentials and that two restored services must use
+different credential paths. The implementation validates both cases before writing volumes. Source notices
+cover the pinned observability components and the OpenLIT ClickHouse image contains the Apache license text.
+
+| Requirement | Implementation | Check |
+| --- | --- | --- |
+| R-RES-7. The master switch disables the dispatcher and research services. | `cli.plan`, `research.mode`, `compose.research.yml` | Automatic startup and master-disable smoke check |
+| R-RES-8. Each measurement reaches both trace stores and has its matching Langfuse score. | `collector.py`, `otlp.py` | Managed Docker gate compares 18 per destination with local margins |
+| R-RES-9. Runner metrics and dashboard widgets use OpenLIT's actual schema. | Dispatcher metrics, collector Prometheus receiver and `openlit-research.json` | Live metric rows, browser import and widget queries |
+| R-RES-10. Restoring database state preserves matching credentials and refuses conflicting ones. | `transfer.restore`, `restore_research_secret`, `research.parse_secrets` | Credential failure regression and volume restore |
+| R-RES-11. Chat text is opt-in and one destination outage leaves the other destination and serving usable. | `otel_chat_traces.py`, collector’s separate exporter queues, controller result persistence | Authenticated WebUI chat and OpenLIT outage in the managed gate |
+
+## 2026-12-04 13:26:31 +0100 — Verify gate 2: the telemetry collector with Langfuse and OpenLIT (branch llm-research)
+
+Scope: the same host and the `rx` scratch deployment (CPU, the terminal server on, MCPO and web search off), with
+`loaf/research:rx` built from the checkout. Langfuse 4.92 and OpenLIT 2.2.0 ran as experiment-only Compose
+projects with their telemetry off on the shared network `g2-otel`, about 1 GB of RAM together.
+
+- **Delivery.** Through the loaf-managed collector, `adapter-margin` delivered 19 spans to each destination.
+  - Langfuse (`/api/public/v2/observations` by session): 18 generations with item IDs `glass/base/1` …
+    `time/adapter/3`.
+  - OpenLIT (`otel_traces`): 18 arm spans.
+  - Every margin equals the run's local `result.json` (difference 0).
+- **Destination failures.**
+  - `docker kill` of `openlit` during a run: the run completed, Langfuse got all 18 items, and the collector
+    dropped OpenLIT's 19 spans after its 30 s of retries.
+  - `docker kill` of `langfuse-web`: the same with the roles swapped.
+  - Collector stopped: the run completed, and `telemetry.json` recorded the name resolution error.
+  - Ordinary generation kept answering throughout.
+  - `loaf status` reported "WARN Telemetry collector — running; langfuse sent 38, dropped 0; openlit sent 19,
+    dropped 19".
+- **Privileges**: `otelcol` ran as uid 65534 with empty CapEff and CapPrm. The container environment held no
+  authorization.
+- **Toggle**: with `[telemetry] enabled = false`, `loaf run research` removed the running collector and recreated
+  the controller without the collector endpoint or the telemetry network.
+- **Gate test**: `RUN_DOCKER_TESTS=1 RUN_RESEARCH_TESTS=1 LOAF_TEST_RESEARCH_TAG=rx` ran
+  `tests/test_docker_research.py`: 1 test, passed in 573 s. Its first attempt found a real defect: the collector
+  refused `retry_seconds = 5`, which is shorter than its fixed 15 s longest pause. The pauses now fit the retry time.
+- **Fast suite**: `loaf test` ran 485 tests, all passed, 63 skipped.
+- **Skipped**: Langfuse scores through the collector (not offered), OTLP metrics (no producer yet), OpenLIT
+  dashboard panels, GPU.
+
 ## 2026-12-04 12:40:00 +0100 — Verify research contracts, gate 1 and the terminal fixes (branch llm-research)
 
 Scope: the WSL2 host (4 CPUs, 7.7 GB RAM, no GPU), Docker Engine 26.1.5, Compose 2.26.1. A scratch copy of the

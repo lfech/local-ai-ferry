@@ -313,6 +313,29 @@ def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group:
         print(f"Created {label} at {path}.")
 
 
+def ensure_research_secrets(path: Path, text: str, label: str, *, group: str | None = None) -> None:
+    """Create the secret file of a research service once. Its databases keep the first passwords, so it is never
+    replaced; delete the file together with the service's volumes to start over."""
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise SetupError(f"{path} must be a file.")
+    if path.exists():
+        print(f"Keep the existing {label} secrets at {path}.")
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, pending = mkstemp(dir=path.parent, prefix=".loaf-research-secrets-")
+    try:
+        with os.fdopen(descriptor, "w", encoding="ascii") as output:
+            output.write(text)
+        protect_terminal_key(pending, group)
+        try:
+            os.link(pending, path)
+        except FileExistsError:
+            return
+    finally:
+        Path(pending).unlink(missing_ok=True)
+    print(f"Created the {label} secrets at {path}.")
+
+
 def protect_terminal_key(path: str | Path, group: str | None) -> None:
     """Keep a new key owner-only, or let the system deployment's group read it; never others.
 
@@ -1090,6 +1113,10 @@ def install_venv(project: Path) -> None:
     cache_venv_packages(base, debs)
 
 
+# The files whose content an editable install copies into its package metadata.
+EDITABLE_METADATA = ("pyproject.toml", "LICENSE.txt", "THIRD_PARTY_NOTICES.txt")
+
+
 def install_editable(project: Path) -> None:
     """Install the checkout's launcher into its virtualenv in editable mode, from the cached wheels only."""
     environment = project / ".venv"
@@ -1101,8 +1128,10 @@ def install_editable(project: Path) -> None:
     wheels = data_path(project, PYTHON_WHEEL_DIR)
     marker = environment / ".loaf-editable"
     package = project / PYTHON_PACKAGE_DIR
-    metadata = file_digest(package / "pyproject.toml").encode("ascii")
-    # Editable installs track source changes. Package metadata still needs reinstalling when it changes.
+    # Editable installs track source changes. Package metadata, which includes copies of the license files,
+    # still needs reinstalling when it changes.
+    metadata = "\n".join(file_digest(package / name) for name in EDITABLE_METADATA if (package / name).exists())
+    metadata = metadata.encode("ascii")
     if (
         marker.is_file() and not marker.is_symlink() and marker.read_bytes() == metadata
         and os.access(entry, os.X_OK)
