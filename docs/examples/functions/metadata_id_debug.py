@@ -12,13 +12,16 @@ from typing import Any, Awaitable, Callable, Optional
 from pydantic import BaseModel, Field
 
 
+# OpenWebUI filter that echoes ID-related metadata to the browser console.
 class Filter:
+    # Valve controls the filter's position relative to others.
     class Valves(BaseModel):
         priority: int = Field(
             default=0,
             description="Filter priority. Set LOWER than the compression filter so this runs first and prints the raw metadata.",
         )
 
+    # Start with default valve values.
     def __init__(self):
         self.valves = self.Valves()
 
@@ -31,6 +34,7 @@ class Filter:
         label: str,
         payload: Any,
     ) -> None:
+        # No emitter means there is nowhere to send the debug output.
         if not __event_emitter__:
             return
         try:
@@ -45,6 +49,7 @@ class Filter:
             # Fall back silently — this is a debug filter, never break the chat.
             print(f"[metadata-id-debug] emit failed: {exc}")
 
+    # Summarize the metadata keys and the ID fields of interest.
     def _summarize_metadata(self, __metadata__: Any) -> dict:
         """Build a compact dict of the metadata fields we care about."""
         if not isinstance(__metadata__, dict):
@@ -68,11 +73,13 @@ class Filter:
 
         return {"all_keys": all_keys, "ids_of_interest": ids}
 
+    # Summarize the body without dumping the full messages array.
     def _summarize_body(self, body: dict) -> dict:
         """Compact body summary (avoid dumping the whole messages array)."""
         if not isinstance(body, dict):
             return {"_error": f"body is not a dict: {type(body).__name__}"}
 
+        # Inspect only the last message for its role and identifiers.
         messages = body.get("messages")
         last = None
         if isinstance(messages, list) and messages:
@@ -93,6 +100,7 @@ class Filter:
             "body_metadata_keys": body_meta_keys,
         }
 
+    # Emit the inlet metadata and a compact body summary.
     async def inlet(
         self,
         body: dict,
@@ -112,6 +120,7 @@ class Filter:
         )
         return body
 
+    # Emit the outlet metadata so it can be compared with the inlet.
     async def outlet(
         self,
         body: dict,

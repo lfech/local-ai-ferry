@@ -244,6 +244,7 @@ TRANSLATIONS = {
 
 
 
+# Toggle individual normalization rules; disabled rules are skipped.
 @dataclass
 class NormalizerConfig:
     """Configuration class for enabling/disabling specific normalization rules"""
@@ -276,6 +277,7 @@ class NormalizerConfig:
     custom_cleaners: List[Callable[[str], str]] = field(default_factory=list)
 
 
+# Apply the configured Markdown repairs while preserving code and math regions.
 class ContentNormalizer:
     """LLM Output Content Normalizer - Production Grade Implementation"""
 
@@ -366,13 +368,17 @@ class ContentNormalizer:
         ),
     }
 
+    # Store the rule configuration and start with no recorded fixes.
     def __init__(self, config: Optional[NormalizerConfig] = None):
         self.config = config or NormalizerConfig()
         self.applied_fixes = []
 
+    # Apply all enabled rules in a safe order, aborting to the input on error.
     def normalize(self, content: str) -> str:
         """Main entry point: apply all normalization rules in order"""
         self.applied_fixes = []
+
+        # Nothing to do for empty input.
         if not content:
             return content
 
@@ -485,6 +491,7 @@ class ContentNormalizer:
                 if content != original:
                     self.applied_fixes.append("Custom Cleaner")
 
+            # Log the applied fixes and the before/after content when changed.
             if self.applied_fixes:
                 logger.info(f"Markdown Normalizer Applied Fixes: {self.applied_fixes}")
                 logger.debug(
@@ -501,9 +508,11 @@ class ContentNormalizer:
             logger.error(f"Content normalization failed: {e}", exc_info=True)
             return original_content
 
+    # Collapse excessive backslash escapes without touching code or math.
     def _fix_escape_characters(self, content: str) -> str:
         """Fix excessive escape characters while protecting LaTeX, code blocks, and inline code."""
 
+        # Decode escaped newlines, then collapse remaining doubled backslashes.
         def clean_text(text: str) -> str:
             # First handle literal escaped newlines
             text = text.replace("\\r\\n", "\n")
@@ -521,6 +530,8 @@ class ContentNormalizer:
         parts = content.split("```")
         for i in range(0, len(parts)):
             is_code_block = (i % 2 != 0)
+
+            # Leave code blocks untouched unless the option allows it.
             if is_code_block and not self.config.enable_escape_fix_in_code_blocks:
                 continue
                 
@@ -533,6 +544,8 @@ class ContentNormalizer:
                     sub_parts = re.split(
                         r"(\$\$.*?\$\$|\$.*?\$)", inline_parts[k], flags=re.DOTALL
                     )
+
+                    # Clean only the non-math segments (even indices).
                     for j in range(0, len(sub_parts), 2):  # Even indices are non-math text
                         sub_parts[j] = clean_text(sub_parts[j])
                     inline_parts[k] = "".join(sub_parts)
@@ -543,6 +556,7 @@ class ContentNormalizer:
 
         return "```".join(parts)
 
+    # Unify thought tags and add blank lines after the closing tag.
     def _fix_thought_tags(self, content: str) -> str:
         """Normalize thought tags: unify naming and fix spacing"""
         # 1. Standardize start tag: <think>, <thinking> -> <thought>
@@ -550,6 +564,7 @@ class ContentNormalizer:
         # 2. Standardize end tag and ensure newlines: </think> -> </thought>\n\n
         return self._PATTERNS["thought_end"].sub("</thought>\n\n", content)
 
+    # Normalize <details> spacing outside fenced code blocks.
     def _fix_details_tags(self, content: str) -> str:
         """Normalize <details> tags: ensure proper spacing after closing tags
 
@@ -568,30 +583,38 @@ class ContentNormalizer:
 
         return "```".join(parts)
 
+    # Ensure fenced code blocks start and end on their own lines.
     def _fix_code_blocks(self, content: str) -> str:
         """Fix code block formatting (prefixes, suffixes, indentation)"""
         # Ensure newline before ```
         content = self._PATTERNS["code_block_prefix"].sub(r"\n\1", content)
         # Ensure newline after ```lang
         content = self._PATTERNS["code_block_suffix"].sub(r"\1\n\2", content)
+
         return content
 
+    # Convert LaTeX delimiters to Markdown-friendly math delimiters.
     def _fix_latex_formulas(self, content: str) -> str:
         r"""Normalize LaTeX formulas: \[ -> $$ (block), \( -> $ (inline)"""
         content = self._PATTERNS["latex_bracket_block"].sub(r"$$\1$$", content)
         content = self._PATTERNS["latex_paren_inline"].sub(r"$\1$", content)
+
         return content
 
+    # Insert a newline before list items that run on from preceding text.
     def _fix_list_formatting(self, content: str) -> str:
         """Fix missing newlines in lists (e.g., 'text1. item' -> 'text\\n1. item')"""
         return self._PATTERNS["list_item"].sub(r"\1\n\2", content)
 
+    # Append a closing fence when the block count is odd.
     def _fix_unclosed_code_blocks(self, content: str) -> str:
         """Auto-close unclosed code blocks"""
         if content.count("```") % 2 != 0:
             content += "\n```"
+
         return content
 
+    # Replace full-width punctuation only inside fenced code blocks.
     def _fix_fullwidth_symbols_in_code(self, content: str) -> str:
         """Convert full-width symbols to half-width inside code blocks"""
         FULLWIDTH_MAP = {
@@ -621,9 +644,11 @@ class ContentNormalizer:
 
         return "```".join(parts)
 
+    # Quote unquoted Mermaid labels and balance subgraph blocks.
     def _fix_mermaid_syntax(self, content: str) -> str:
         """Fix common Mermaid syntax errors while preserving node shapes"""
 
+        # Quote the label for the matched node shape while keeping the id.
         def replacer(match):
             # Group 1 is Quoted String (if matched)
             if match.group(1):
@@ -663,6 +688,7 @@ class ContentNormalizer:
                 # by temporarily replacing them with placeholders.
                 edge_labels = []
 
+                # Stash each edge label so the node regex cannot rewrite it.
                 def protect_edge_label(m):
                     start = m.group(1)  # Link start: --, -., or ==
                     label = m.group(2)  # Text content
@@ -698,29 +724,36 @@ class ContentNormalizer:
 
         return "```".join(parts)
 
+    # Insert the missing space after heading markers outside code blocks.
     def _fix_headings(self, content: str) -> str:
         """Fix missing space in headings: #Heading -> # Heading"""
         parts = content.split("```")
         for i in range(0, len(parts), 2):  # Even indices are markdown text
             parts[i] = self._PATTERNS["heading_space"].sub(r"\1 \2", parts[i])
+
         return "```".join(parts)
 
+    # Add a closing pipe to table rows that lack one.
     def _fix_tables(self, content: str) -> str:
         """Fix tables missing closing pipe"""
         parts = content.split("```")
         for i in range(0, len(parts), 2):
             parts[i] = self._PATTERNS["table_pipe"].sub(r"\1|", parts[i])
+
         return "```".join(parts)
 
+    # Strip leftover model-specific XML artifact tags.
     def _cleanup_xml_tags(self, content: str) -> str:
         """Remove leftover XML tags"""
         return self._PATTERNS["xml_artifacts"].sub("", content)
 
+    # Recursively remove spaces just inside emphasis markers.
     def _fix_emphasis_spacing(self, content: str) -> str:
         """Fix spaces inside **emphasis** or _emphasis_
         Example: ** text ** -> **text**, **text ** -> **text**, ** text** -> **text**
         """
 
+        # Normalize one emphasis span, recursing into nested spans first.
         def replacer(match):
             symbol = match.group(1)
             inner = match.group("inner")
@@ -759,8 +792,10 @@ class ContentNormalizer:
                 if new_part == parts[i]:
                     break
                 parts[i] = new_part
+
         return "```".join(parts)
 
+    # Pull an opening emphasis marker out to the start of the word.
     def _fix_intra_word_emphasis(self, content: str) -> str:
         """Move opening emphasis marker to the start of an intra-word group.
 
@@ -776,14 +811,17 @@ class ContentNormalizer:
         inline code are skipped via the standard `split("```")` partitioning.
         """
 
+        # Rewrite one word+punctuation group with the marker moved forward.
         def replacer(match):
             word = match.group("word")
             marker = match.group("marker")
             inner = match.group("content")
+
             # Skip if content somehow slipped through with whitespace or word
             # chars (defensive; the regex already restricts this).
             if any(c.isspace() or c.isalnum() for c in inner):
                 return match.group(0)
+
             return f"{marker}{word}{inner}{marker}"
 
         parts = content.split("```")
@@ -798,10 +836,13 @@ class ContentNormalizer:
                     replacer, inline_parts[k]
                 )
             parts[i] = "`".join(inline_parts)
+
         return "```".join(parts)
 
 
+# OpenWebUI filter that normalizes assistant Markdown and reports applied fixes.
 class Filter:
+    # Valve settings mirror NormalizerConfig and add status/debug controls.
     class Valves(BaseModel):
         priority: int = Field(
             default=50,
@@ -880,8 +921,10 @@ class Filter:
             description="Print debug logs to browser console (F12).",
         )
 
+    # Initialize default valves and the language alias map.
     def __init__(self):
         self.valves = self.Valves()
+
         self.fallback_map = {
             "zh": "zh-CN",
             "en": "en-US",
@@ -902,6 +945,7 @@ class Filter:
             "de-AT": "de-DE",
         }
 
+    # Resolve a requested locale to the closest supported translation.
     def _resolve_language(self, lang: str) -> str:
         """Resolve the best matching language code from the TRANSLATIONS dict."""
         target_lang = lang
@@ -926,6 +970,7 @@ class Filter:
         # 4. Final Fallback to en-US
         return "en-US"
 
+    # Look up a translated status string, falling back to en-US.
     def _get_translation(self, lang: str, key: str, **kwargs) -> str:
         """Get translated string for the given language and key."""
         target_lang = self._resolve_language(lang)
@@ -945,6 +990,7 @@ class Filter:
 
         return text
 
+    # Collect the user id, name and best-effort UI language.
     async def _get_user_context(
         self,
         __user__: Optional[dict],
@@ -955,6 +1001,7 @@ class Filter:
         Robust extraction of user context with multi-level fallback for language detection.
         Priority: localStorage (via JS) > HTTP headers > User profile > en-US
         """
+        # Start from the profile values, if the filter received any.
         user_data = __user__ if isinstance(__user__, dict) else {}
         user_id = user_data.get("id", "unknown_user")
         user_name = user_data.get("name", "User")
@@ -997,6 +1044,7 @@ class Filter:
             "user_language": user_language,
         }
 
+    # Gather chat and message ids from the body and metadata.
     def _get_chat_context(
         self, body: dict, __metadata__: Optional[dict] = None
     ) -> Dict[str, str]:
@@ -1027,11 +1075,13 @@ class Filter:
             "message_id": str(message_id).strip(),
         }
 
+    # Detect HTML so rendered responses can be left untouched.
     def _contains_html(self, content: str) -> bool:
         """Check if content contains HTML tags"""
         pattern = r"<\s*/?\s*(?:html|head|body|div|p|hr|ul|ol|li|table|thead|tbody|tfoot|tr|td|th|img|a|code|pre|blockquote|h[1-6]|script|style|form|input|button|label|select|option|iframe|link|meta|title)\b"
         return bool(re.search(pattern, content, re.IGNORECASE))
 
+    # Emit a translated status notification listing the applied fixes.
     async def _emit_status(
         self, __event_emitter__, applied_fixes: List[str], lang: str
     ):
@@ -1079,6 +1129,7 @@ class Filter:
         except Exception as e:
             logger.error(f"Error emitting status: {e}")
 
+    # Send the before/after content to the browser console when enabled.
     async def _emit_debug_log(
         self,
         __event_call__,
@@ -1112,6 +1163,7 @@ class Filter:
             # We don't want to fail the whole normalization if debug logging fails
             pass
 
+    # Normalize the final assistant message while leaving special content intact.
     async def outlet(
         self,
         body: dict,
@@ -1122,14 +1174,18 @@ class Filter:
         __request__: Optional[Request] = None,
     ) -> dict:
         """Process response body"""
+        # Only inspect bodies that actually carry messages.
         if "messages" in body and body["messages"]:
             last = body["messages"][-1]
             content = last.get("content", "") or ""
 
+            # Only rewrite plain assistant text.
             if last.get("role") == "assistant" and isinstance(content, str):
+                # Skip already-rendered HTML.
                 if self._contains_html(content):
                     return body
 
+                # Skip tool-call and escaped-quote payloads.
                 if (
                     '""&quot;' in content
                     or "tool_call_id" in content
@@ -1137,6 +1193,7 @@ class Filter:
                 ):
                     return body
 
+                # Build a config from the current valve values.
                 config = NormalizerConfig(
                     enable_escape_fix=self.valves.enable_escape_fix,
                     enable_escape_fix_in_code_blocks=self.valves.enable_escape_fix_in_code_blocks,
@@ -1155,12 +1212,14 @@ class Filter:
                     enable_intra_word_emphasis_fix=self.valves.enable_intra_word_emphasis_fix,
                 )
 
+                # Run the normalizer and update only when it changed anything.
                 normalizer = ContentNormalizer(config)
                 new_content = normalizer.normalize(content)
 
                 if new_content != content:
                     last["content"] = new_content
 
+                    # Report the applied fixes and optionally emit a debug log.
                     if __event_emitter__:
                         user_ctx = await self._get_user_context(
                             __user__, __event_call__, __request__

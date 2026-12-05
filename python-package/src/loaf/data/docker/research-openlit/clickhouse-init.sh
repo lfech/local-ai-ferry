@@ -4,12 +4,14 @@ set -e
 echo "==================== ClickHouse Initialization ===================="
 
 
+# Create the database that receives OpenLIT's telemetry tables.
 clickhouse-client --query "CREATE DATABASE IF NOT EXISTS ${CLICKHOUSE_DATABASE}"
 
 echo "✅ Database $CLICKHOUSE_DATABASE created successfully"
 echo ""
 echo "Creating OTEL tables required by OpenTelemetry Collector..."
 
+# OTEL trace spans.
 clickhouse-client --database="${CLICKHOUSE_DATABASE}" --query "
 CREATE TABLE IF NOT EXISTS otel_traces
 (
@@ -49,6 +51,7 @@ TTL toDateTime(Timestamp) + toIntervalHour(730)
 SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1
 "
 
+# OTEL log records.
 clickhouse-client --database="${CLICKHOUSE_DATABASE}" --query "
 CREATE TABLE IF NOT EXISTS otel_logs
 (
@@ -85,6 +88,7 @@ TTL TimestampTime + toIntervalHour(730)
 SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1
 "
 
+# OTEL gauge metrics.
 clickhouse-client --database="${CLICKHOUSE_DATABASE}" --query "
 CREATE TABLE IF NOT EXISTS otel_metrics_gauge
 (
@@ -123,6 +127,7 @@ TTL toDateTime(TimeUnix) + toIntervalHour(730)
 SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1
 "
 
+# OTEL sum metrics.
 clickhouse-client --database="${CLICKHOUSE_DATABASE}" --query "
 CREATE TABLE IF NOT EXISTS otel_metrics_sum
 (
@@ -163,6 +168,7 @@ TTL toDateTime(TimeUnix) + toIntervalHour(730)
 SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1
 "
 
+# OTEL histogram metrics.
 clickhouse-client --database="${CLICKHOUSE_DATABASE}" --query "
 CREATE TABLE IF NOT EXISTS otel_metrics_histogram
 (
@@ -207,6 +213,7 @@ TTL toDateTime(TimeUnix) + toIntervalHour(730)
 SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1
 "
 
+# OTEL summary metrics.
 clickhouse-client --database="${CLICKHOUSE_DATABASE}" --query "
 CREATE TABLE IF NOT EXISTS otel_metrics_summary
 (
@@ -243,6 +250,7 @@ TTL toDateTime(TimeUnix) + toIntervalHour(730)
 SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1
 "
 
+# OTEL exponential histogram metrics.
 clickhouse-client --database="${CLICKHOUSE_DATABASE}" --query "
 CREATE TABLE IF NOT EXISTS otel_metrics_exponential_histogram
 (
@@ -291,6 +299,7 @@ TTL toDateTime(TimeUnix) + toIntervalHour(730)
 SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1
 "
 
+# Trace-id index table fed by the materialized view below.
 clickhouse-client --database="${CLICKHOUSE_DATABASE}" --query "
 CREATE TABLE IF NOT EXISTS otel_traces_trace_id_ts
 (
@@ -306,6 +315,7 @@ TTL toDateTime(Start) + toIntervalHour(730)
 SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1
 "
 
+# Materialized view maps each trace ID to its start and end times.
 clickhouse-client --database="${CLICKHOUSE_DATABASE}" --query "
 CREATE MATERIALIZED VIEW IF NOT EXISTS otel_traces_trace_id_ts_mv TO otel_traces_trace_id_ts
 (
@@ -326,6 +336,7 @@ echo "✅ All 9 OTEL tables created successfully"
 echo ""
 echo "Creating OpenLIT Controller tables..."
 
+# Controller service registry.
 clickhouse-client --database="${CLICKHOUSE_DATABASE}" --query "
 CREATE TABLE IF NOT EXISTS openlit_controller_services (
     \`id\` UUID DEFAULT generateUUIDv4(),
@@ -353,6 +364,7 @@ ORDER BY (controller_instance_id, workload_key)
 TTL last_seen + INTERVAL 7 DAY
 "
 
+# Controller instance heartbeats.
 clickhouse-client --database="${CLICKHOUSE_DATABASE}" --query "
 CREATE TABLE IF NOT EXISTS openlit_controller_instances (
     \`id\` UUID DEFAULT generateUUIDv4(),
@@ -375,6 +387,7 @@ ORDER BY (instance_id)
 TTL last_heartbeat + INTERVAL 7 DAY
 "
 
+# Per-instance controller configuration.
 clickhouse-client --database="${CLICKHOUSE_DATABASE}" --query "
 CREATE TABLE IF NOT EXISTS openlit_controller_config (
     \`instance_id\` String,
@@ -384,6 +397,7 @@ CREATE TABLE IF NOT EXISTS openlit_controller_config (
 ORDER BY (instance_id)
 "
 
+# Controller action queue.
 clickhouse-client --database="${CLICKHOUSE_DATABASE}" --query "
 CREATE TABLE IF NOT EXISTS openlit_controller_actions (
     \`id\` UUID DEFAULT generateUUIDv4(),
@@ -400,6 +414,7 @@ ORDER BY (instance_id, id)
 TTL updated_at + INTERVAL 7 DAY
 "
 
+# Desired instrumentation state per workload.
 clickhouse-client --database="${CLICKHOUSE_DATABASE}" --query "
 CREATE TABLE IF NOT EXISTS openlit_controller_desired_states_v2 (
     \`workload_key\` String,
@@ -412,6 +427,7 @@ CREATE TABLE IF NOT EXISTS openlit_controller_desired_states_v2 (
 ORDER BY (workload_key, cluster_id, feature)
 "
 
+# Environment-scoped controller configuration.
 clickhouse-client --database="${CLICKHOUSE_DATABASE}" --query "
 CREATE TABLE IF NOT EXISTS openlit_controller_env_configs (
     \`environment\` String DEFAULT 'default',

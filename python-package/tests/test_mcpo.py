@@ -20,10 +20,12 @@ from tests import DATA, ROOT, StockDefaultsTestCase
 from tests.docker_support import DOCKER_COMPOSE, DOCKER_ENGINE_26, command, compose_command
 
 
+# The hardware example definition used across the tests.
 def example():
     return json.loads((ROOT / "docs/examples/mcpo/mcpo.hardware.json").read_text(encoding="utf-8"))
 
 
+# Load the Open WebUI connection module from the image sources.
 def webui_connections_module():
     path = DATA / "docker/open-webui/mcpo_connections.py"
     spec = importlib.util.spec_from_file_location("loaf_mcpo_connections_test", path)
@@ -32,7 +34,9 @@ def webui_connections_module():
     return connections
 
 
+# Definition validation and CLI/plan integration for MCPO.
 class McpoDefinitionTests(StockDefaultsTestCase):
+    # Checked-in examples are valid and named as documented.
     def test_example_definitions_validate(self):
         examples = sorted((ROOT / "docs/examples/mcpo").glob("*.json"))
         self.assertEqual([path.name for path in examples],
@@ -41,6 +45,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             with self.subTest(example=path.name):
                 self.assertIn("mcpServers", mcpo.parse(path.read_bytes()))
 
+    # Only pinned package specs through npx or uvx are accepted.
     def test_definition_only_accepts_pinned_package_stdio(self):
         self.assertEqual(mcpo.parse(mcpo.json_bytes(example())), example())
         for spec in ("foo", "foo@latest", "foo@^1.0.0", "git+https://example/foo", "./foo@1.0.0"):
@@ -65,6 +70,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "displayName"):
                 mcpo.parse(mcpo.json_bytes(definition))
 
+    # Downloads prepare only when selected; serving checks only when started.
     def test_cli_prepares_only_selected_downloads_and_serving_checks_only(self):
         with TemporaryDirectory() as folder:
             project = Path(folder)
@@ -93,6 +99,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                     else:
                         self.assertEqual(started, [])
 
+    # Preparation output is hidden unless verbose.
     def test_download_hides_mcpo_preparation_output_without_verbose(self):
         with TemporaryDirectory() as folder:
             project = Path(folder)
@@ -100,6 +107,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             (project / "config/config.ini").write_text("[mcpo]\nenabled = true\n", encoding="utf-8")
             (project / "config/mcpo.json").write_bytes(mcpo.json_bytes(example()))
 
+            # Simulate noisy npm output and report a generation.
             def prepare(*_args, **_kwargs):
                 print("npm download noise")
                 return "generation"
@@ -112,6 +120,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                     self.assertIn("Prepare MCPO tools", text)
                     self.assertEqual("npm download noise" in text, visible)
 
+    # MCPO starts before WebUI and stops even when the server is disabled.
     def test_plans_start_mcpo_before_webui_and_stop_disabled_service(self):
         for profile in cli.SERVING:
             with self.subTest(profile=profile):
@@ -125,6 +134,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
         self.assertIn("mcpo", cli.plan("build", mcpo_server=True)[-1].arguments)
         self.assertIn("mcpo", cli.plan("stop", mcpo_server=False)[-1].profiles)
 
+    # Offline preparation without a generation fails before any Docker write.
     def test_offline_missing_generation_blocks_without_docker_writes(self):
         with patch("loaf.mcpo.subprocess.check_output", side_effect=["1.45", "sha256:fixture", ""]), \
                 patch("loaf.mcpo.subprocess.run") as run:
@@ -132,7 +142,9 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 mcpo.prepare(ROOT, "loaf", example(), config.NPM_REGISTRY, online=False)
             run.assert_not_called()
 
+    # Failed tool downloads are logged, the remaining tools still install.
     def test_download_prints_only_failing_tool_logs_and_keeps_going(self):
+        # Load the runtime module from the image sources.
         path = DATA / "docker/mcpo/runtime.py"
         spec = importlib.util.spec_from_file_location("loaf_mcpo_runtime_test", path)
         runtime = importlib.util.module_from_spec(spec)
@@ -143,6 +155,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             "working": {"command": "npx", "args": ["-y", "working@2.0.0"]},
         }}
 
+        # Install tools in the order given; only the broken one fails.
         def install(project, alias, server, registry, lock, output):
             output.write(f"Installer log for {alias}\n")
             if alias == "broken":
@@ -160,6 +173,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             self.assertEqual([call.args[1] for call in npm.call_args_list], ["broken", "working"])
             self.assertTrue((target / "tools/working/entrypoint.json").is_file())
             self.assertFalse((target / "ready.json").exists())
+
         log = output.getvalue()
         for line in ("Downloading broken (broken@1.0.0)", "Downloading clock (clock==1.0.0)",
                      "Downloading working (working@2.0.0)", "Installer log for broken", "Download failed for clock",
@@ -167,6 +181,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             self.assertIn(line, log)
         self.assertNotIn("Installer log for working", log)
 
+    # A failed preparation or probe leaves no published generation.
     def test_failed_download_or_probe_does_not_publish(self):
         for phase in ("prepare", "probe"):
             with (self.subTest(phase=phase),
@@ -181,6 +196,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                                  ["prepare"] if phase == "prepare" else ["prepare", "probe"])
                 run.assert_not_called()
 
+    # A configured display name updates while saved settings survive.
     def test_configured_display_name_updates_without_losing_saved_settings(self):
         connections = webui_connections_module()
         with TemporaryDirectory() as folder:
@@ -204,6 +220,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 connections.sync_database([], path)
                 self.assertEqual(json.loads(db.execute("SELECT value FROM config").fetchone()[0]), [other])
 
+    # WebUI start applies API keys, tool IDs and model tool settings.
     def test_webui_start_applies_api_key_and_model_tool_settings(self):
         connections = webui_connections_module()
         desired = [{"info": {"id": "loaf-mcpo-" + alias}, "config": {"enable": True, "access_grants": []}}
@@ -233,9 +250,11 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 ))
                 db.commit()
 
+                # Read a stored configuration value back as JSON.
                 def value(key):
                     return json.loads(db.execute("SELECT value FROM config WHERE key = ?", (key,)).fetchone()[0])
 
+                # Read a stored model metadata row back as JSON.
                 def model(identity):
                     return json.loads(db.execute("SELECT meta FROM model WHERE id = ?", (identity,)).fetchone()[0])
 
@@ -255,6 +274,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 self.assertEqual(value(connections.MODEL_DEFAULTS_KEY)["toolIds"], ["server:other"])
                 self.assertEqual(model("custom")["toolIds"], ["custom-tool"])
 
+    # WebUI start makes loaf-terminal the default machine.
     def test_webui_start_makes_loaf_terminal_the_default_machine(self):
         connections = webui_connections_module()
         env = {"TERMINAL_SERVER_CONNECTIONS": json.dumps([{"id": "loaf-terminal", "enabled": True}])}
@@ -272,6 +292,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                            (connections.MODEL_DEFAULTS_KEY, json.dumps({"capabilities": {"web_search": True}})))
                 db.commit()
 
+                # Read the stored default model metadata back as JSON.
                 def metadata():
                     return json.loads(db.execute("SELECT value FROM config WHERE key = ?",
                                                  (connections.MODEL_DEFAULTS_KEY,)).fetchone()[0])
@@ -298,6 +319,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 connections.environment({}, path)
                 self.assertNotIn("terminalId", metadata())
 
+    # WebUI start syncs web search settings and the capability flag.
     def test_webui_start_syncs_web_search_settings_and_capability(self):
         connections = webui_connections_module()
         enabled = {"ENABLE_WEB_SEARCH": "true", "SEARXNG_LANGUAGE": "en-US", "WEB_SEARCH_RESULT_COUNT": "7"}
@@ -318,6 +340,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 db.commit()
                 connections.environment(enabled, path)
 
+                # Decode stored values whether they are JSON text or raw.
                 def value(key):
                     raw = db.execute("SELECT value FROM config WHERE key = ?", (key,)).fetchone()[0]
                     return json.loads(raw) if isinstance(raw, (str, bytes, bytearray)) else raw
@@ -329,6 +352,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 connections.environment({}, path)
                 self.assertIs(value("web.search.enable"), False)
 
+    # Startup sync replaces stored settings unless it is disabled.
     def test_webui_sync_replaces_stored_settings_unless_disabled(self):
         connections = webui_connections_module()
         loaf = {"ENABLE_SUBAGENTS": "false", "SUBAGENTS_MAX_CONCURRENT": "3", "SUBAGENTS_MAX_ASYNC": "",
@@ -366,6 +390,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 # A missing row is left to Open WebUI's own seeding from the environment.
                 self.assertNotIn("code_interpreter.engine", stored)
 
+    # Restore cleanup removes only loaf's entries for left-out services.
     def test_restore_cleanup_removes_only_what_loaf_saved_for_left_out_services(self):
         """Restore runs the module as a script in the WebUI image; other settings, such as web search, stay."""
         script = (DATA / "docker/open-webui/mcpo_connections.py").read_text(encoding="utf-8")
@@ -415,6 +440,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 else:
                     self.assertEqual(defaults["terminalId"], "loaf-terminal")
 
+    # WebUI start updates the saved terminal key from the preset.
     def test_webui_start_updates_the_saved_terminal_key(self):
         connections = webui_connections_module()
         with TemporaryDirectory() as folder:
@@ -434,6 +460,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 }])}
                 connections.environment(preset, path)
 
+                # Index the stored connections by their ID.
                 def stored():
                     row = db.execute("SELECT value FROM config WHERE key = ?",
                                      (connections.TERMINAL_CONNECTIONS_KEY,)).fetchone()[0]
@@ -447,6 +474,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 connections.environment({}, path)
                 self.assertEqual(stored()["loaf-terminal"]["key"], "new-key")
 
+    # Only the former preset terminal name is renamed on start.
     def test_webui_start_renames_only_the_former_preset_terminal_name(self):
         connections = webui_connections_module()
         preset = {"TERMINAL_SERVER_CONNECTIONS": json.dumps([{"id": "loaf-terminal", "name": "Open Terminal",
@@ -467,6 +495,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                     names = {entry["id"]: entry["name"] for entry in json.loads(row)}
                     self.assertEqual(names, {"loaf-terminal": expected, "other": "Terminal"})
 
+    # WebUI start replaces the confirmation with a banner.
     def test_webui_start_replaces_the_confirmation_with_a_banner(self):
         connections = webui_connections_module()
         with TemporaryDirectory() as folder:
@@ -478,6 +507,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                     {"id": "admin", "type": "info", "content": "keep"}])))
                 db.commit()
 
+                # Index the stored banners by their ID.
                 def banners():
                     row = db.execute("SELECT value FROM config WHERE key = ?",
                                      (connections.BANNERS_KEY,)).fetchone()[0]
@@ -492,11 +522,13 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 self.assertNotIn(connections.BANNER_ID, banners())
                 self.assertIn("admin", banners())
 
+    # MCPO backup type is opt-in and can be selected explicitly.
     def test_backup_type_is_opt_in_and_explicit_selection_is_supported(self):
         self.assertNotIn("mcpo", transfer.expand_types(["volumes"]))
         self.assertIn("mcpo", transfer.expand_types(["volumes"], mcpo_available=True))
         self.assertEqual(transfer.expand_types(["mcpo"]), ("mcpo",))
 
+    # A custom definition is archived while unrelated JSON is ignored.
     def test_custom_config_definition_is_included_and_other_json_is_ignored(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -510,6 +542,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             transfer.stage_files(archive, root / "restore", "config")
             self.assertEqual(mcpo.read(root / "restore/config/alternate.json"), example())
 
+    # Verification refuses a volume that lacks prepared tools.
     def test_verification_refuses_a_volume_without_prepared_tools(self):
         output = BytesIO()
         with tarfile.open(fileobj=output, mode="w") as archive:
@@ -520,6 +553,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
         with self.assertRaisesRegex(transfer.TransferError, "prepared generation"):
             transfer.check_member("mcpo.tar", output)
 
+    # An excluded archive disables MCPO but keeps its definition.
     def test_excluded_archive_disables_mcpo_and_keeps_its_definition(self):
         with TemporaryDirectory() as folder:
             project = Path(folder)
@@ -539,10 +573,12 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             self.assertEqual(mcpo.read(target / "config/mcpo.json"), example())
 
 
+# Network and Docker workflow, opt-in through RUN_MCPO_TESTS.
 @unittest.skipUnless(os.getenv("RUN_MCPO_TESTS") == "1", "Set RUN_MCPO_TESTS=1 for network and Docker MCPO checks.")
 class McpoWorkflowTests(unittest.TestCase):
     preconditions = (DOCKER_COMPOSE, DOCKER_ENGINE_26)
 
+    # Prepare, serve, back up and restore the tools without a registry.
     def test_prepare_serve_and_restore_without_a_registry(self):
         with TemporaryDirectory(prefix="loaf-mcpo-test-") as folder:
             project = Path(folder)
@@ -553,6 +589,7 @@ class McpoWorkflowTests(unittest.TestCase):
             settings = config.Settings(mcpo_enabled=True, port=0)
             compose = cli.Compose(project, namespace=namespace, settings=settings)
 
+            # Remove the named Docker objects, ignoring failures.
             def remove(*args):
                 subprocess.run(["docker", *args], capture_output=True, check=False)
 
@@ -567,6 +604,7 @@ class McpoWorkflowTests(unittest.TestCase):
             command(["docker", "build", "-t", helper, "-"], input=f"FROM {image}\nUSER 0\n")
             command(["docker", "tag", helper, backend])
             compose_command(compose, cli.Step(("offline",), ("build", "open-webui")), timeout=240)
+            # Select the example plus an extra uvx module definition.
             config_dir = project / "config"
             config_dir.mkdir()
             definition = example()
@@ -584,6 +622,7 @@ class McpoWorkflowTests(unittest.TestCase):
                                                        "--no-build", "--no-deps", "open-webui"))
             stop = cli.Step(("mcpo", "offline"), ("down",))
 
+            # Start the stack and exercise every tool through the dispatcher.
             def start_and_verify(restored=False):
                 compose_command(compose, start, timeout=65)
                 command(["docker", "exec", f"{namespace}-mcpo-1", "python3", "-c", """
@@ -677,6 +716,7 @@ with urlopen(Request(tool['url'] + '/' + tool['path'], headers={'Authorization':
 """])
                 compose_command(compose, stop)
 
+            # Offline preparation needs the generation created by the download.
             with self.assertRaisesRegex(config.ConfigError, "no prepared tools"):
                 mcpo.prepare(project, namespace, definition, config.NPM_REGISTRY, online=False)
             command([sys.executable, "-m", "loaf", "--project-dir", folder, "--namespace",

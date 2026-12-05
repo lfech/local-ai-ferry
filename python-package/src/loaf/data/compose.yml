@@ -3,6 +3,7 @@
 # loaf supplies settings from config.ini. Direct Compose calls use the fallbacks.
 name: loaf
 
+# Shared settings for the GPU-serving Ollama profiles.
 x-ollama-gpu: &ollama-gpu
   scale: 1
   image: loaf/ollama-offline:${LOAF_NAMESPACE:-latest}
@@ -32,6 +33,7 @@ x-ollama-gpu: &ollama-gpu
   stop_grace_period: 30s
   restart: unless-stopped
 
+# Shared Open WebUI settings; the online profile and login overlay adjust them.
 x-webui: &webui
   scale: 1
   image: loaf/open-webui:${LOAF_NAMESPACE:-latest}
@@ -97,6 +99,7 @@ x-research-langfuse-store: &research-langfuse-store
   networks: [research-langfuse]
   restart: unless-stopped
 
+# Shared scheduling for the Langfuse application services.
 x-research-langfuse-app: &research-langfuse-app
   scale: 1
   profiles: [research]
@@ -138,6 +141,7 @@ x-research-langfuse-environment: &research-langfuse-environment
   LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
   LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
 
+# Each service is gated by a profile that loaf selects from config.ini.
 services:
   mcpo:
     scale: 1
@@ -641,6 +645,7 @@ services:
       start_period: 20s
     restart: unless-stopped
 
+# Secret files are read by Compose; /dev/null keeps optional secrets unset.
 secrets:
   terminal-server-key:
     file: ${LOAF_TERMINAL_SECRET_FILE:-./config/terminal-server.key}

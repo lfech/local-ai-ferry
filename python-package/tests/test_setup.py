@@ -32,6 +32,7 @@ def host_actions(**effects):
         yield mocks
 
 
+# Host setup probes and setup-part selection with every host change mocked out.
 class SetupTests(StockDefaultsTestCase):
     def quick_setup_project(self, directory):
         """A source checkout: setup prepares its virtualenv instead of a standalone deployment."""
@@ -40,13 +41,16 @@ class SetupTests(StockDefaultsTestCase):
         (project / setup.PYTHON_PACKAGE_DIR / "pyproject.toml").touch()
         return project
 
+    # A full checkout setup prepares everything in dependency order under one lock.
     def test_setup_prepares_the_installation_under_one_lock(self):
         with tempfile.TemporaryDirectory() as directory:
             project = self.quick_setup_project(directory)
             (project / "config").mkdir()
             (project / "config/config.ini").write_text("[terminal_server]\nenabled = true\n", encoding="utf-8")
+
             order = []
 
+            # Record the run order and assert the lock is still held.
             def step(name):
                 def run(*args, **kwargs):
                     order.append(name)
@@ -61,6 +65,7 @@ class SetupTests(StockDefaultsTestCase):
                 redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()),
             ):
                 self.assertEqual(cli.main(["--project-dir", directory, "setup"]), 0)
+
             # Every part of a checkout runs in the order of the list; apt-repository comes last.
             self.assertEqual(order, list(HOST_ACTIONS))
             actions["prepare_docker"].assert_called_once_with(project, allow_downloads=True)
@@ -74,6 +79,7 @@ class SetupTests(StockDefaultsTestCase):
             run.assert_not_called()
             compose.assert_not_called()
 
+    # Default setup skips unavailable parts with a reason; naming one makes it fail.
     def test_default_setup_skips_parts_the_host_cannot_use_but_named_parts_fail(self):
         with tempfile.TemporaryDirectory() as directory:
             project = self.quick_setup_project(directory)
@@ -96,16 +102,20 @@ class SetupTests(StockDefaultsTestCase):
                               "that loaf --verbose setup shows.", output.getvalue())
                 actions["install_toolkit"].assert_called_once()
                 actions["create_test_repository"].assert_not_called()
+
                 self.assertEqual(cli.main(["--project-dir", directory, "setup", "docker", "toolkit"]), 1)
+
             self.assertIn("Error: The Docker packages need Debian 12", errors.getvalue())
             self.assertEqual(actions["install_toolkit"].call_count, 1)
 
+    # Renamed setup parts still name their replacement.
     def test_renamed_parts_name_their_replacement(self):
         for old, new in cli.RENAMED_PARTS.items():
             with (self.subTest(old=old), redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit)):
                 cli.main(["setup", old])
             self.assertIn(f"setup part {old} is now {new}.", errors.getvalue())
 
+    # The key part touches only the configured path and keeps an existing key.
     def test_key_only_uses_the_configured_path_and_preserves_existing_key(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
@@ -114,6 +124,7 @@ class SetupTests(StockDefaultsTestCase):
             (config_dir / "config.ini").write_text("[terminal_server]\nsecret_file=private/terminal.key\n")
             key = project / "private/terminal.key"
             command = ["--project-dir", directory, "setup", "--config-dir", str(config_dir), "terminal-server-key"]
+
             with (
                 host_actions() as actions,
                 patch.object(setup, "prepare_configuration") as configuration,
@@ -127,6 +138,7 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertEqual(key.read_bytes(), original)
                 self.assertIn("Create the terminal server key: [kept]\n", log.getvalue())
                 self.assertEqual(cli.main([*command, "--force"]), 0)
+
             self.assertNotEqual(key.read_bytes(), original)
             self.assertIn("Create the terminal server key: [ok]\n"
                           "  Note: The next Open WebUI start updates its terminal connection to the new key.\n",
@@ -135,10 +147,12 @@ class SetupTests(StockDefaultsTestCase):
             self.assertNotIn(original.decode(), log.getvalue())
             self.assertEqual(list(key.parent.iterdir()), [key])
             self.assertFalse((project / "config").exists())
+
             for action in actions.values():
                 action.assert_not_called()
             configuration.assert_not_called()
 
+    # A part owned by the other installation channel is refused.
     def test_parts_that_belong_to_the_other_installation_are_refused(self):
         with tempfile.TemporaryDirectory() as directory:
             self.quick_setup_project(directory)
@@ -154,12 +168,14 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertIn(message, errors.getvalue())
             self.assertFalse((Path(directory) / "docs").exists())
 
+    # A setup dry run neither runs host actions nor takes the lock.
     def test_setup_dry_run_does_not_execute_or_lock(self):
         with tempfile.TemporaryDirectory() as directory:
             project = self.quick_setup_project(directory)
             with host_actions() as actions, patch("loaf.cli.subprocess.run") as run:
                 with redirect_stdout(StringIO()) as output:
                     self.assertEqual(cli.main(["--project-dir", directory, "setup", "--dry-run"]), 0)
+
             for action in actions.values():
                 action.assert_not_called()
             run.assert_not_called()
@@ -168,6 +184,7 @@ class SetupTests(StockDefaultsTestCase):
             self.assertIn(f"into {setup.data_path(project, setup.TEST_REPOSITORY_DIR)} if missing.", output.getvalue())
             self.assertFalse((project / ".run.lock").exists())
 
+    # An installer failure keeps its exit status and points at the Debian guide.
     def test_setup_preserves_installer_failure_and_links_to_guidance(self):
         with tempfile.TemporaryDirectory() as directory:
             self.quick_setup_project(directory)
@@ -177,20 +194,25 @@ class SetupTests(StockDefaultsTestCase):
                 redirect_stderr(StringIO()) as errors,
             ):
                 self.assertEqual(cli.main(["--project-dir", directory, "setup"]), 7)
+
             compose.assert_not_called()
             actions["install_venv"].assert_not_called()
             self.assertIn("apt-get failed (exit 7)", errors.getvalue())
             self.assertIn("docs/debian.md", errors.getvalue())
 
+    # An install dry run creates no virtualenv, files or lock.
     def test_install_dry_run_creates_no_environment_or_lock(self):
         with tempfile.TemporaryDirectory() as directory:
             project = self.quick_setup_project(directory)
             with host_actions() as actions, redirect_stdout(StringIO()) as log:
                 self.assertEqual(cli.main(["--project-dir", directory, "install", "--dry-run"]), 0)
+
             self.assertIn(".venv", log.getvalue())
             self.assertEqual(set(project.iterdir()), {project / setup.PYTHON_PACKAGE_DIR})
+
         actions["install_venv"].assert_not_called()
 
+    # A pip-installed loaf outside a checkout prepares a deployment.
     def test_wheel_installed_setup_outside_a_checkout_prepares_a_deployment(self):
         # A pip-installed loaf has no bundled release; outside a checkout it sets up like the executable.
         with tempfile.TemporaryDirectory() as directory:
@@ -202,6 +224,7 @@ class SetupTests(StockDefaultsTestCase):
                 redirect_stderr(StringIO()),
             ):
                 self.assertEqual(cli.main(["--project-dir", directory, "setup"]), 0)
+
             for name in ("install_venv", "prepare_python_wheels", "install_editable"):
                 actions[name].assert_not_called()
             for name in ("prepare_docker", "install_toolkit", "install_test_packages"):
@@ -216,6 +239,7 @@ class SetupTests(StockDefaultsTestCase):
             self.assertFalse((project / cli.config.TERMINAL_SECRET).exists())
             self.assertFalse((project / "docker-project").exists())
 
+    # Root in another user's project needs --allow-root for state-changing commands.
     def test_root_needs_allow_root_in_another_users_project(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
@@ -227,6 +251,7 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertEqual(cli.foreign_owner(project / "new/project"), owner)
             if owner is None:
                 return
+
             for arguments, refused in ((("backup",), True), (("backup", "--allow-root"), False),
                                        (("backup", "--dry-run"), False), (("status",), False)):
                 with (self.subTest(arguments=arguments), patch.object(cli, "foreign_owner", return_value=owner),
@@ -239,20 +264,24 @@ class SetupTests(StockDefaultsTestCase):
                         pass
                 self.assertEqual(f"belongs to UID {owner}" in errors.getvalue(), refused)
 
+    # A virtualenv owned by another user is refused with the repair command.
     def test_a_virtualenv_owned_by_another_user_names_the_fix(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
             (project / ".venv").mkdir()
             (project / ".venv/pyvenv.cfg").touch()
             other = project.stat().st_uid + 1
+
             with patch.object(setup.os, "geteuid", return_value=other):
                 with self.assertRaisesRegex(setup.SetupError, "sudo rm -rf"):
                     setup.install_venv(project)
 
+    # Only the test-packages part installs, under the project lock.
     def test_setup_test_packages_installs_only_the_test_packages_under_the_lock(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory).resolve()
 
+            # Install only when the lock is held, and record the call.
             def install(path, *, system, allow_downloads):
                 self.assertEqual((path, system, allow_downloads), (project, False, True))
                 with self.assertRaises(cli.AlreadyRunningError), cli.project_lock(project / ".run.lock"):
@@ -266,20 +295,24 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertFalse((project / ".run.lock").exists())
                 actions["install_test_packages"].assert_not_called()
                 self.assertEqual(cli.main(["--project-dir", directory, "install", "test-packages"]), 0)
+
             actions["install_test_packages"].assert_called_once()
             for name in HOST_ACTIONS[:-2]:
                 actions[name].assert_not_called()
             self.assertIn(str(setup.data_path(project, setup.PYTHON_WHEEL_DIR)), output.getvalue())
             self.assertFalse((project / cli.config.TERMINAL_SECRET).exists())
 
+    # Test-package setup reports unusable environments instead of guessing a fix.
     def test_setup_test_packages_reports_unusable_environments(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
+
             with redirect_stderr(StringIO()) as errors:
                 self.assertEqual(cli.main(["--project-dir", directory, "setup", "test-packages"]), 1)
             self.assertIn("No test requirements", errors.getvalue())
             with self.assertRaises(setup.PartUnavailable):
                 setup.install_test_packages(project)
+
             requirements = project / setup.TEST_REQUIREMENTS
             requirements.parent.mkdir(parents=True)
             requirements.write_text("httpx==1\n", encoding="utf-8")
@@ -288,16 +321,19 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertRaisesRegex(setup.SetupError, "virtualenv that runs loaf test"),
             ):
                 setup.install_test_packages(project)
+
             (project / setup.PYTHON_PACKAGE_DIR / "pyproject.toml").touch()
             with (
                 patch.object(sys, "base_prefix", sys.prefix),
                 self.assertRaisesRegex(setup.SetupError, "Create it first with loaf setup venv"),
             ):
                 setup.install_test_packages(project)
+
             python = setup.venv_python(project / ".venv")
             python.parent.mkdir(parents=True)
             python.touch()
             identity = json.dumps(["3.10.14", "cpython", "linux-x86_64", "x", ["glibc", "2.36"], [3, 10]])
+
             with (
                 patch.object(sys, "base_prefix", sys.prefix),
                 patch.object(setup.subprocess, "check_output", return_value=identity),
@@ -306,6 +342,7 @@ class SetupTests(StockDefaultsTestCase):
                 setup.install_test_packages(project)
             run.assert_not_called()
 
+    # Test wheels are cached once and then installed offline from the cache.
     @unittest.skipIf(sys.version_info < (3, 11), "setup test-packages requires Python 3.11 or newer.")
     def test_setup_tests_caches_wheels_and_installs_only_from_the_cache(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -316,6 +353,7 @@ class SetupTests(StockDefaultsTestCase):
             wheels = setup.data_path(project, setup.PYTHON_WHEEL_DIR)
             calls = []
 
+            # Emulate pip: record the mode and materialize wheels into the staging dir.
             def pip(command, **kwargs):
                 action = "install" if "install" in command else "wheel"
                 offline = "--no-index" in command
@@ -347,34 +385,42 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertEqual(sorted(path.name for path in wheels.iterdir()), [
                     setup.TEST_WHEEL_RECORD, "aiohttp-1-py3-none-any.whl", "yarl-1-py3-none-any.whl",
                 ])
+
                 calls.clear()
                 setup.install_test_packages(project)
                 self.assertEqual(calls, [("install", True)])
                 self.assertIn("Reuse the cached test package wheels", status.getvalue())
+
                 calls.clear()
                 (wheels / "yarl-1-py3-none-any.whl").write_bytes(b"damaged")
                 setup.install_test_packages(project)
                 self.assertEqual(calls, [("wheel", True), ("install", True)])
+
                 self.assertTrue(setup.wheels_are_current(
                     wheels, json.loads((wheels / setup.TEST_WHEEL_RECORD).read_text())["inputs"],
                     setup.TEST_WHEEL_RECORD,
                 ))
                 self.assertFalse(setup.wheels_are_current(wheels, {}, setup.WHEEL_CACHE_RECORD))
+
             self.assertFalse([path for path in wheels.iterdir() if path.name.startswith(".loaf-wheels-")])
 
+    # APT source parsing handles one-line list files and deb822 stanzas.
     def test_apt_source_hosts_parses_list_and_deb822_sources(self):
         self.assertEqual(
             setup.apt_source_hosts(
                 "deb [arch=amd64] https://download.docker.com/linux/debian trixie stable\n"
                 "deb https://user:pass@mirror.invalid/debian trixie main\n", ".list"),
             {"download.docker.com", "mirror.invalid"})
+
         self.assertEqual(
             setup.apt_source_hosts(
                 "Types: deb\nURIs: https://download.docker.com/linux/debian https://cache.invalid/debian\n",
                 ".sources"),
             {"download.docker.com", "cache.invalid"})
+
         self.assertEqual(setup.apt_source_hosts("# deb https://download.docker.com/x\n", ".list"), set())
 
+    # A standalone deployment installs test packages into a private target.
     @unittest.skipIf(sys.version_info < (3, 11), "setup test-packages requires Python 3.11 or newer.")
     def test_standalone_setup_tests_install_into_a_private_target(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -387,6 +433,7 @@ class SetupTests(StockDefaultsTestCase):
             (target / "stale-package.py").write_text("", encoding="utf-8")
             calls = []
 
+            # Record the pip command; this fixture only needs the target.
             def pip(command, **kwargs):
                 calls.append(command)
                 return subprocess.CompletedProcess(command, 0, stdout="")
@@ -400,20 +447,24 @@ class SetupTests(StockDefaultsTestCase):
                 redirect_stdout(StringIO()), redirect_stderr(StringIO()),
             ):
                 setup.install_test_packages(project)
+
             install = next(command for command in calls if "install" in command)
             self.assertEqual(install[install.index("--target") + 1], str(target))
             self.assertIn("--no-index", install)
             self.assertTrue(target.is_dir())
             self.assertFalse((target / "stale-package.py").exists())
 
+    # Test requirements pin the Open Terminal version shipped in the image.
     def test_test_requirements_pin_the_bundled_open_terminal_version(self):
         pins = dict(
             line.split("==") for line in (ROOT / setup.TEST_REQUIREMENTS).read_text(encoding="utf-8").splitlines()
             if line and not line.startswith("#")
         )
+
         self.assertEqual(set(pins), {"aiohttp", "yarl", "httpx", "open-terminal"})
         self.assertEqual(pins["open-terminal"], cli.config.OPEN_TERMINAL_IMAGE.rsplit(":", 1)[1].removesuffix("-slim"))
 
+    # System test setup tries APT, then installs the pinned wheels offline.
     @unittest.skipIf(sys.version_info < (3, 11), "setup test-packages requires Python 3.11 or newer.")
     def test_system_setup_tests_attempts_apt_and_installs_the_pinned_wheels(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -423,11 +474,13 @@ class SetupTests(StockDefaultsTestCase):
             python.parent.mkdir(parents=True)
             python.touch()
             (environment / "pyvenv.cfg").touch()
+
             with (
                 patch.object(setup, "trusted_system_test_environment", return_value=environment),
                 patch.object(setup.subprocess, "run") as run, redirect_stdout(StringIO()) as output,
             ):
                 setup.prepare_system_test_environment(project)
+
             run.assert_not_called()
             self.assertIn(f"Keep the test virtualenv {environment}.", output.getvalue())
             apt_args = ("install", "--no-install-recommends", "python3-aiohttp", "python3-httpx", "python3-yarl")
@@ -442,6 +495,7 @@ class SetupTests(StockDefaultsTestCase):
                     patch.object(setup.subprocess, "check_output", return_value=json.dumps(["3.13.5", "cpython", "linux-x86_64", "cpython-313-x86_64-linux-gnu", ["glibc", "2.41"], [3, 13]])),
                     redirect_stdout(StringIO()) as status, redirect_stderr(StringIO()),
                 ):
+                    # Assert the APT fallback contract while standing in for pip.
                     def pip(command, **kwargs):
                         apt.assert_called_once_with(*apt_args)
                         self.assertEqual(command[0], str(python))
@@ -451,9 +505,11 @@ class SetupTests(StockDefaultsTestCase):
 
                     with patch.object(setup, "run_python_step", side_effect=pip) as install:
                         setup.install_test_packages(project, system=True)
+
                     install.assert_called_once()
                     self.assertEqual("APT install failed" in status.getvalue(), error is not None)
 
+    # Naming a setup part runs only that part and no others.
     def test_setup_runs_only_named_parts(self):
         with tempfile.TemporaryDirectory() as directory:
             project = self.quick_setup_project(directory)
@@ -462,18 +518,22 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertEqual(cli.main([*command, "--dry-run"]), 0)
                 actions["prepare_docker"].assert_not_called()
                 self.assertIn("Debian Docker", output.getvalue())
+
                 self.assertEqual(cli.main(command), 0)
+
             actions["prepare_docker"].assert_called_once_with(project, allow_downloads=True)
             for name in HOST_ACTIONS[1:]:
                 actions[name].assert_not_called()
             self.assertFalse((project / "config/config.ini").exists())
             self.assertFalse((project / cli.config.TERMINAL_SECRET).exists())
 
+    # Release setup creates a project once and keeps local changes.
     def test_release_setup_creates_a_project_and_reuses_it(self):
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as scratch:
             project = Path(directory)
             (project / "loaf").touch()
             command = ["--project-dir", str(project), "setup"]
+
             with (
                 patch.object(setup, "bundled_release", return_value=project / "runtime"),
                 host_actions() as actions,
@@ -484,7 +544,9 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertEqual(cli.main([*defaults, "--dry-run"]), 0)
                 self.assertIn(f"Create {project.resolve() / 'config/config.ini'}", log.getvalue())
                 self.assertEqual(list(project.iterdir()), [project / "loaf"])
+
                 self.assertEqual(cli.main(defaults), 0)
+
                 configuration = project / "config/config.ini"
                 # Every key is commented so that system settings and packaged defaults stay in effect.
                 self.assertEqual(cli.config.load(project / "config"), cli.config.Settings())
@@ -495,17 +557,21 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertFalse((project / cli.config.TERMINAL_SECRET).exists())
                 # The project uses this loaf's Docker project without a docker-project link.
                 self.assertFalse((project / "docker-project").exists())
+
                 with redirect_stdout(StringIO()) as plan:
                     self.assertEqual(cli.main(["--project-dir", str(project), "-vv", "run", "offline", "--dry-run"]), 0)
                 self.assertIn(f"--file {cli.assets.DATA_DIR / 'compose.yml'}", plan.getvalue())
                 self.assertEqual((project / "docs/.loaf-docs").read_text().strip(), cli.assets.release_version())
                 self.assertTrue((project / "docs/README.md").is_file())
+
                 configuration.write_text("# local changes\n", encoding="utf-8")
                 self.assertEqual(cli.main(defaults), 0)
                 self.assertEqual(configuration.read_text(encoding="utf-8"), "# local changes\n")
                 self.assertIn("Create the settings: [kept]\n", log.getvalue())
+
                 with patch("tempfile.tempdir", scratch):
                     self.assertEqual(cli.main([*command, "config", "--force"]), 0)
+
             self.assertIn("# ollama_image = ", configuration.read_text(encoding="utf-8"))
             previous, = Path(scratch).glob("loaf-config-*/config.ini.old")
             self.assertEqual(previous.read_text(encoding="utf-8"), "# local changes\n")
@@ -515,9 +581,11 @@ class SetupTests(StockDefaultsTestCase):
             self.assertFalse((project / ".venv").exists())
             self.assertFalse((project / ".git").exists())
             self.assertFalse((project / setup.PYTHON_PACKAGE_DIR).exists())
+
             for action in actions.values():
                 action.assert_not_called()
 
+    # --force replaces only named parts and preserves the replaced files.
     def test_force_replaces_only_named_parts_and_keeps_replaced_settings(self):
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as scratch:
             project = Path(directory)
@@ -541,17 +609,21 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertEqual((config_dir / "config.ini").read_text(encoding="utf-8"),
                                  "[launcher]\nnamespace = prod\n")
                 self.assertTrue((project / "docs/notes.txt").is_file())
+
                 with redirect_stdout(StringIO()) as log:
                     self.assertEqual(cli.main([*command, "config", "--force", "--dry-run"]), 0)
                     self.assertIn("saving NAME.old in a private temporary directory", log.getvalue())
                     self.assertFalse(list(Path(scratch).iterdir()))
                     self.assertFalse((config_dir / "config.ini.old").exists())
+
                     outside = project / "outside.ini"
                     outside.write_text("keep\n", encoding="utf-8")
                     legacy = config_dir / "config.ini.old"
                     legacy.symlink_to(outside)
+
                     with patch("tempfile.tempdir", scratch):
                         self.assertEqual(cli.main([*command, "config", "--force"]), 0)
+
             previous_config, = Path(scratch).glob("loaf-config-*/config.ini.old")
             previous_models, = Path(scratch).glob("loaf-config-*/models.ini.old")
             self.assertEqual(previous_config.read_text(encoding="utf-8"), "[launcher]\nnamespace = prod\n")
@@ -564,6 +636,7 @@ class SetupTests(StockDefaultsTestCase):
             self.assertFalse((config_dir / "models.ini.old").exists())
             self.assertIn("# ollama_image = ", (config_dir / "config.ini").read_text(encoding="utf-8"))
 
+    # Setup writes defaults into the chosen directory and keeps later local edits.
     def test_setup_writes_the_default_configuration_into_the_selected_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory) / "project"
@@ -584,17 +657,21 @@ class SetupTests(StockDefaultsTestCase):
             ):
                 self.assertEqual(cli.main([*command, "--dry-run"]), 0)
                 self.assertFalse(settings.exists())
+
                 self.assertEqual(cli.main(command), 0)
                 self.assertIn("Create the settings: [ok]\n", log.getvalue())
                 self.assertTrue((settings / "config.ini").is_file())
                 self.assertEqual((settings / "models.ini").read_text(), (system / "models.ini").read_text())
                 self.assertFalse((project / "config").exists())
+
                 (settings / "models.ini").write_text("# local selection\n")
                 (settings / "config.ini").write_text("# local settings\n")
                 self.assertEqual(cli.main(command), 0)
+
             self.assertEqual((settings / "models.ini").read_text(), "# local selection\n")
             self.assertEqual((settings / "config.ini").read_text(), "# local settings\n")
 
+    # The template comments every setting and marks packaged defaults.
     def test_template_comments_every_setting_and_marks_the_default_among_alternatives(self):
         with tempfile.TemporaryDirectory() as directory:
             defaults = Path(directory)
@@ -602,15 +679,19 @@ class SetupTests(StockDefaultsTestCase):
                 "# Top comment outside sections\n[images]\n# Small recipe.\n# ollama_image = loaf-ollama-cpu\n"
                 "# Default recipe.\nollama_image = loaf-ollama-cuda12\n[terminal_server]\nsecret_file = config/x.key\n"
                 "apt_repository_dir =\n", encoding="utf-8")
+
             with patch.object(setup.assets, "config_dir", return_value=defaults):
                 text = setup.config_template("# Header\n", {("terminal_server", "secret_file"): "/etc/loaf/x.key"})
+
         self.assertEqual(text, (
             "# Header\n[images]\n# Small recipe.\n# ollama_image = loaf-ollama-cpu\n# Default recipe.\n"
             "# Packaged default; the other ollama_image lines are alternatives:\n# ollama_image = loaf-ollama-cuda12\n"
             "[terminal_server]\n# secret_file = /etc/loaf/x.key\n# apt_repository_dir =\n"))
+
         # Every setting that loaf reads appears in the packaged defaults, so the template lists new ones too.
         shipped = (ROOT / "config/config.ini").read_text(encoding="utf-8")
         listed, section = set(), None
+
         for line in shipped.splitlines():
             if heading := cli.config.SECTION_LINE.fullmatch(line):
                 section = heading["name"].strip()
@@ -620,6 +701,7 @@ class SetupTests(StockDefaultsTestCase):
         # system_config belongs only in a project's config.ini, which its header explains.
         self.assertEqual(known - listed, {("launcher", "system_config")})
 
+    # Setup refuses to write configuration through a symlinked directory.
     def test_release_setup_does_not_write_through_a_config_link(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
@@ -628,11 +710,14 @@ class SetupTests(StockDefaultsTestCase):
             project.mkdir()
             outside.mkdir()
             (project / "config").symlink_to(outside, target_is_directory=True)
+
             with self.assertRaisesRegex(setup.SetupError, "local configuration directory"):
                 setup.prepare_configuration(project / "config", (cli.assets.DATA_DIR / "config",))
+
             self.assertEqual(list(outside.iterdir()), [])
             self.assertFalse((project / "docker-project").is_symlink())
 
+    # Cached Docker packages install from the local repository only.
     def test_prepared_docker_packages_install_with_only_the_local_source(self):
         for suite in ("trixie", "bookworm"):
             with self.subTest(suite=suite), tempfile.TemporaryDirectory(prefix="checkout with spaces ") as directory:
@@ -641,6 +726,7 @@ class SetupTests(StockDefaultsTestCase):
                 cache.mkdir(parents=True)
                 (cache / "Packages").touch()
 
+                # Check the local-only apt invocation without touching the host.
                 def apt(mode, *args):
                     source = next(arg.split("=", 1)[1] for arg in args if arg.startswith("Dir::Etc::sourcelist="))
                     self.assertEqual(Path(source).read_text(encoding="utf-8"), f"deb [trusted=yes] {cache.as_uri()} ./\n")
@@ -657,9 +743,11 @@ class SetupTests(StockDefaultsTestCase):
                     redirect_stdout(StringIO()), redirect_stderr(StringIO()),
                 ):
                     setup.prepare_docker(project)
+
                 download.assert_not_called()
                 self.assertEqual([call.args[0] for call in apt_calls.call_args_list], ["update", "install"])
 
+    # Docker downloads use private apt state and verify the pinned key.
     def test_docker_downloads_use_a_private_state_and_the_pinned_repository_key(self):
         key = b"-----BEGIN PGP PUBLIC KEY BLOCK-----\nfixture\n"
         for suite in ("trixie", "bookworm"):
@@ -667,6 +755,7 @@ class SetupTests(StockDefaultsTestCase):
                 cache = setup.data_path(Path(directory), setup.DOCKER_DEB_DIR) / f"{suite}-amd64"
                 calls = []
 
+                # Emulate apt-get and record the options it receives.
                 def run(command, **kwargs):
                     options = dict(arg.split("=", 1) for arg in command if "=" in arg and "::" in arg)
                     parts = Path(options["Dir::Etc::sourceparts"])
@@ -678,6 +767,7 @@ class SetupTests(StockDefaultsTestCase):
                             (Path(options["Dir::Cache::archives"]) / f"{name}_1_amd64.deb").write_bytes(b"deb")
                     return subprocess.CompletedProcess(command, 0)
 
+                # Report a package stanza for each downloaded deb.
                 def control(command, **kwargs):
                     return f"Package: {Path(command[-1]).name.split('_')[0]}\nVersion: 1\n"
 
@@ -689,6 +779,7 @@ class SetupTests(StockDefaultsTestCase):
                     patch.object(setup, "DOCKER_KEY_SHA256", sha256(key).hexdigest()),
                 ):
                     setup.download_docker_packages(cache, suite)
+
                 self.assertEqual([call[0] for call in calls], ["update", "install"])
                 for _, options, docker_list in calls:
                     self.assertEqual(options["Dir::Cache::pkgcache"], "")
@@ -698,9 +789,11 @@ class SetupTests(StockDefaultsTestCase):
                         self.assertIn(f"] {setup.DOCKER_REPOSITORY} bookworm stable", docker_list)
                     else:
                         self.assertFalse(docker_list)
+
                 index = (cache / "Packages").read_text(encoding="utf-8")
                 for name in setup.DOCKER_PACKAGES[suite]:
                     self.assertIn(f"Package: {name}\n", index)
+
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(setup.subprocess, "run") as run,
@@ -709,8 +802,10 @@ class SetupTests(StockDefaultsTestCase):
             self.assertRaisesRegex(setup.SetupError, "does not match the pinned SHA-256"),
         ):
             setup.download_docker_packages(Path(directory) / "bookworm-amd64", "bookworm")
+
         run.assert_not_called()
 
+    # Docker dependencies are supported on Debian 12 and 13 only.
     def test_docker_dependencies_support_debian_12_and_13_only(self):
         for release, supported in (({"ID": "debian", "VERSION_CODENAME": "bookworm"}, True),
                                    ({"ID": "debian", "VERSION_CODENAME": "trixie"}, True),
@@ -723,6 +818,7 @@ class SetupTests(StockDefaultsTestCase):
                     with self.assertRaisesRegex(setup.SetupError, "Debian 12 .bookworm. or 13 .trixie."):
                         setup.docker_release()
 
+    # A system Python installs its matching venv package when dpkg lacks it.
     def test_apt_python_installs_matching_venv_package(self):
         python = Path("/usr/bin/python3.13")
         with (
@@ -734,17 +830,21 @@ class SetupTests(StockDefaultsTestCase):
             patch.object(setup, "apt") as apt,
         ):
             setup.ensure_venv_support(python)
+
         apt.assert_called_once_with("install", "python3.13-venv")
 
+    # A pyenv Python with ensurepip never invokes APT.
     def test_pyenv_with_ensurepip_never_runs_apt(self):
         with (
             patch.object(setup.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run,
             patch.object(setup, "apt") as apt,
         ):
             setup.ensure_venv_support(Path("/home/test/.pyenv/versions/3.12.7/bin/python"))
+
         self.assertEqual(run.call_count, 1)
         apt.assert_not_called()
 
+    # A broken pyenv Python fails instead of installing an unrelated package.
     def test_broken_pyenv_does_not_install_an_unrelated_system_package(self):
         with (
             patch.object(setup.shutil, "which", return_value="/usr/bin/dpkg-query"),
@@ -753,13 +853,16 @@ class SetupTests(StockDefaultsTestCase):
         ):
             with self.assertRaisesRegex(setup.SetupError, "ensurepip"):
                 setup.ensure_venv_support(Path("/home/test/.pyenv/versions/3.12.7/bin/python"))
+
         apt.assert_not_called()
 
+    # Toolkit selection keeps only cached packages matching installed versions.
     def test_toolkit_backup_matches_installed_versions(self):
         packages = {name: ("1.20.1-1", "amd64") for name in setup.TOOLKIT_PACKAGES}
         expected = [(name, *metadata) for name, metadata in packages.items()]
         newer = [(name, "1.20.2-1", "amd64") for name in packages]
         candidates = [(key, Path("_".join(key) + ".deb")) for key in [*expected, *newer]]
+
         with (
             patch.object(setup.shutil, "which", return_value="/usr/bin/dpkg-deb"),
             patch.object(setup, "installed_toolkit", return_value=packages),
@@ -767,6 +870,7 @@ class SetupTests(StockDefaultsTestCase):
         ):
             self.assertEqual(setup.toolkit_files(Path("/project")), [path for _, path in candidates[:4]])
 
+    # Cached toolkit packages install with package sources disabled.
     def test_setup_installs_cached_debs_with_package_sources_disabled(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
@@ -776,6 +880,7 @@ class SetupTests(StockDefaultsTestCase):
             for package in packages:
                 package.write_bytes(b"fixture installer")
 
+            # Assert the local-only install invocation.
             def install(mode, recommends, source_option, source, parts_option, parts, *files):
                 self.assertEqual((mode, recommends), ("install", "--no-install-recommends"))
                 self.assertEqual((source_option, parts_option), ("-o", "-o"))
@@ -792,10 +897,12 @@ class SetupTests(StockDefaultsTestCase):
                 redirect_stdout(StringIO()), redirect_stderr(StringIO()),
             ):
                 setup.install_toolkit(project)
+
             self.assertEqual(staged.call_args.args[0][0], cache)
             apt.assert_called_once()
             self.assertEqual(sorted(cache.iterdir()), sorted(packages))
 
+    # Missing toolkit packages are downloaded once and reused on retry.
     def test_setup_downloads_missing_debs_and_reuses_them_on_retry(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
@@ -804,12 +911,14 @@ class SetupTests(StockDefaultsTestCase):
             installed = dict.fromkeys(setup.TOOLKIT_PACKAGES, (version, arch))
             names = {name: f"{name}_{version}_{arch}.deb" for name in installed}
 
+            # Yield only the debs that exist in the given directories.
             def deb_packages(directories):
                 for folder in directories:
                     for name, filename in names.items():
                         if (path := folder / filename).is_file():
                             yield (name, version, arch), path
 
+            # Emulate apt-get download into the requested directory.
             def download(command, *, cwd, check):
                 self.assertTrue(check)
                 self.assertEqual(command, ["apt-get", "download", *(f"{name}:{arch}={version}" for name in names)])
@@ -826,9 +935,11 @@ class SetupTests(StockDefaultsTestCase):
             ):
                 setup.install_toolkit(project)
                 setup.install_toolkit(project)
+
             run.assert_called_once()
             self.assertEqual({path.name for path in cache.iterdir()}, set(names.values()))
 
+    # The editable install uses only the wheel cache and skips a current install.
     def test_editable_install_uses_only_the_wheel_cache(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
@@ -841,6 +952,7 @@ class SetupTests(StockDefaultsTestCase):
             entry.parent.mkdir(parents=True)
             entry.touch(mode=0o755)
             (project / ".venv/pyvenv.cfg").touch()
+
             with (
                 patch.object(setup, "interpreter_works", return_value=True),
                 patch.object(setup, "command_works", return_value=True),
@@ -854,14 +966,17 @@ class SetupTests(StockDefaultsTestCase):
                 command = run.call_args.args[0]
                 setup.install_editable(project)
                 run.assert_called_once()
+
             self.assertEqual(command[-6:], ["install", "--no-index", "--find-links", str(wheels), "-e", str(package)])
             self.assertNotIn("--no-deps", command)
             self.assertIn("already installed", status.getvalue())
             self.assertNotIn("successful pip install log", output.getvalue() + status.getvalue())
+
             with patch.object(setup, "interpreter_works", return_value=False), \
                     self.assertRaisesRegex(setup.SetupError, "Create it first with loaf setup venv"):
                 setup.install_editable(project)
 
+    # A failed pip install shows the captured log and leaves no success marker.
     def test_failed_pip_install_displays_the_captured_log(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
@@ -878,9 +993,11 @@ class SetupTests(StockDefaultsTestCase):
             ):
                 with self.assertRaisesRegex(setup.SetupError, "Refresh the cache with loaf setup wheels"):
                     setup.install_editable(project)
+
             self.assertIn("specific pip failure", errors.getvalue())
             self.assertFalse((project / ".venv/.loaf-editable").exists())
 
+    # The venv part caches Debian venv packages for later offline repair.
     def test_venv_part_keeps_the_debian_venv_packages_for_offline_setup(self):
         with tempfile.TemporaryDirectory() as directory:
             cache = Path(directory) / "deb/python"
@@ -888,6 +1005,7 @@ class SetupTests(StockDefaultsTestCase):
             installed = "".join(f"{name}\t1.0\tamd64\tinstalled\n" for name in names)
             calls = []
 
+            # Emulate dpkg-query and apt-get download.
             def run(command, **kwargs):
                 calls.append(command)
                 if command[:2] == ["dpkg-query", "-W"]:
@@ -897,6 +1015,7 @@ class SetupTests(StockDefaultsTestCase):
                         (cache / f"{name}_1.0_amd64.deb").touch()
                 return subprocess.CompletedProcess(command, 0)
 
+            # Yield package metadata and paths from cached debs.
             def packages(directories, wanted):
                 for directory in directories:
                     for path in sorted(directory.glob("*.deb")):
@@ -912,12 +1031,14 @@ class SetupTests(StockDefaultsTestCase):
                 redirect_stdout(StringIO()) as output,
             ):
                 setup.cache_venv_packages(Path("/usr/bin/python3"), cache)
+
                 self.assertEqual(calls[-1][:2], ["apt-get", "download"])
                 self.assertEqual(calls[-1][2:], [f"{name}:amd64=1.0" for name in names])
                 calls.clear()
                 setup.cache_venv_packages(Path("/usr/bin/python3"), cache)
                 self.assertEqual(len(calls), 1)
             self.assertIn(f"Python venv packages ready in {cache}", output.getvalue())
+
             # A host without the packages installs them from the cache, with the package sources disabled.
             with (
                 patch.object(setup.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)),
@@ -928,9 +1049,11 @@ class SetupTests(StockDefaultsTestCase):
                 redirect_stderr(StringIO()),
             ):
                 setup.ensure_venv_support(Path("/usr/bin/python3"), cache)
+
             local.assert_called_once_with([cache / f"{name}_1.0_amd64.deb" for name in names])
             apt.assert_not_called()
 
+    # Only an install retries resolution with downloads.
     def test_only_install_retries_wheel_resolution_with_downloads(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
@@ -940,6 +1063,7 @@ class SetupTests(StockDefaultsTestCase):
             wheel_dir = setup.data_path(project, setup.PYTHON_WHEEL_DIR)
             wheel_dir.mkdir(parents=True)
 
+            # Build a backend wheel offline first, then the launcher wheel.
             def run_wheel(command, **kwargs):
                 stage = Path(command[command.index("--wheel-dir") + 1])
                 backend = stage / "backend-1-py3-none-any.whl"
@@ -959,19 +1083,24 @@ class SetupTests(StockDefaultsTestCase):
             ):
                 with self.assertRaisesRegex(setup.SetupError, "Missing build backend"):
                     setup.prepare_python_wheels(project, Path(sys.executable))
+
                 run.assert_called_once()
                 self.assertIn("--no-index", run.call_args.args[0])
                 self.assertFalse(list(wheel_dir.iterdir()))
+
                 run.reset_mock()
                 self.assertEqual(setup.prepare_python_wheels(project, Path(sys.executable), allow_downloads=True), wheel_dir)
+
             self.assertEqual(["--no-index" in call.args[0] for call in run.call_args_list], [True, False, True])
             self.assertIn("Fetch missing Python requirements", status.getvalue())
             self.assertNotIn("Missing build backend", status.getvalue())
             self.assertNotIn("successful pip build log", status.getvalue())
+
             self.assertEqual(sorted(path.name for path in wheel_dir.iterdir()), [
                 setup.WHEEL_CACHE_RECORD, "backend-1-py3-none-any.whl", "launcher-1-py3-none-any.whl",
             ])
 
+    # Current wheels are reused and rebuilt after source changes or damage.
     def test_reuses_current_wheels_and_refreshes_after_changes_or_damage(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
@@ -984,6 +1113,7 @@ class SetupTests(StockDefaultsTestCase):
             module.write_text("before", encoding="utf-8")
             wheel = wheels / "launcher-1-py3-none-any.whl"
 
+            # Build the wheel from the current module bytes.
             def build(command, **kwargs):
                 target = Path(command[command.index("--wheel-dir") + 1])
                 (target / wheel.name).write_bytes(module.read_bytes())
@@ -995,6 +1125,7 @@ class SetupTests(StockDefaultsTestCase):
                 redirect_stderr(StringIO()) as status,
             ):
                 setup.prepare_python_wheels(project, Path(sys.executable), allow_downloads=True)
+
                 tests = package / "tests"
                 tests.mkdir()
                 (tests / "test_launcher.py").touch()
@@ -1002,16 +1133,21 @@ class SetupTests(StockDefaultsTestCase):
                 deb_cache.mkdir(parents=True)
                 (deb_cache / "nvidia-container-toolkit_example.deb").touch()
                 setup.prepare_python_wheels(project, Path(sys.executable))
+
                 run.assert_called_once()
+
                 module.write_text("after!", encoding="utf-8")
                 setup.prepare_python_wheels(project, Path(sys.executable))
                 self.assertEqual(wheel.read_bytes(), b"after!")
+
                 wheel.write_bytes(b"broken")
                 setup.prepare_python_wheels(project, Path(sys.executable))
                 self.assertEqual(run.call_count, 3)
                 self.assertEqual(wheel.read_bytes(), b"after!")
+
             self.assertIn("Reuse the cached Python wheels", status.getvalue())
 
+    # A failed rebuild restores the previous virtualenv.
     def test_unsuccessful_rebuild_restores_previous_environment(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
@@ -1019,6 +1155,7 @@ class SetupTests(StockDefaultsTestCase):
             environment.mkdir()
             config = environment / "pyvenv.cfg"
             config.write_text("command = /usr/bin/python3 -m venv /previous/.venv\n", encoding="utf-8")
+
             with (
                 patch.object(setup, "interpreter_works", return_value=False),
                 patch.object(setup, "ensure_venv_support"),
@@ -1026,9 +1163,11 @@ class SetupTests(StockDefaultsTestCase):
             ):
                 with self.assertRaises(subprocess.CalledProcessError):
                     setup.install_venv(project)
+
             self.assertIn("/previous/.venv", config.read_text(encoding="utf-8"))
             self.assertEqual(list(project.iterdir()), [environment])
 
+    # A Python 3.10 activate script still reveals a relocated environment.
     def test_python_310_activation_script_detects_relocation_without_command_metadata(self):
         with tempfile.TemporaryDirectory(prefix="checkout with spaces ") as directory:
             environment = Path(directory).resolve() / ".venv"
@@ -1037,10 +1176,13 @@ class SetupTests(StockDefaultsTestCase):
             activate = environment / "bin/activate"
             previous = environment.parent / "previous checkout" / ".venv"
             activate.write_text(f'VIRTUAL_ENV="{previous.as_posix()}"\n', encoding="utf-8")
+
             self.assertTrue(setup.environment_relocated(environment))
+
             activate.write_text(f'VIRTUAL_ENV="{environment.as_posix()}"\n', encoding="utf-8")
             self.assertFalse(setup.environment_relocated(environment))
 
+    # A virtualenv whose recorded base home is missing needs repair.
     def test_venv_with_an_unavailable_base_home_needs_repair(self):
         with tempfile.TemporaryDirectory() as directory:
             environment = Path(directory).resolve() / ".venv"
@@ -1054,30 +1196,37 @@ class SetupTests(StockDefaultsTestCase):
             config.write_text("\n".join(
                 f"home = {missing}" if line.startswith("home = ") else line for line in lines
             ) + "\n", encoding="utf-8")
+
             self.assertFalse(setup.interpreter_works(python, environment))
 
 
+# One status line per setup part, with child output kept in a private log.
 class StatusLineTests(StockDefaultsTestCase):
     """Setup parts behind one status line each, with the output of loaf and its child processes in a log."""
 
+    # A StringIO that pretends to be an interactive terminal.
     class Terminal(StringIO):
         def isatty(self):
             return True
 
+    # Run a child process that writes to both streams, as setup parts do.
     def child(self, text):
         subprocess.run([sys.executable, "-c", f"import sys; print({text!r}); print('child error', file=sys.stderr)"],
                        check=True)
 
+    # Only notes follow a status line; all other output goes to the private log.
     def test_output_goes_to_the_log_and_only_notes_follow_the_status_line(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "logs/setup.log"
 
+            # A part that writes to both streams and returns a note.
             def work():
                 self.child("child output")
                 print("Progress for the log", file=sys.stderr)
                 print("Created the key.")
                 print("Note: Restart serving to use it.")
 
+            # A part that reports itself unavailable so the runner may skip it.
             def unavailable():
                 raise setup.PartUnavailable("The service is disabled.")
 
@@ -1087,19 +1236,23 @@ class StatusLineTests(StockDefaultsTestCase):
                 self.assertEqual(runner.run("Create the other key", unavailable,
                                             skip=lambda exc: isinstance(exc, setup.PartUnavailable)), "skip")
                 self.assertEqual(runner.run("Keep the third key", lambda: "kept"), "kept")
+
             self.assertEqual(output.getvalue(), "Create the key: [ok]\n  Note: Restart serving to use it.\n"
                                                 "Create the other key: [skip]\nKeep the third key: [kept]\n")
             self.assertEqual(errors.getvalue(), "")
+
             text = log.read_text()
             for line in ("== Create the key", "child output", "child error", "Progress for the log",
                          "Created the key.", "== Create the other key", "Skip: The service is disabled."):
                 self.assertIn(line, text)
             self.assertEqual(log.stat().st_mode & 0o777, 0o600)
 
+    # A failed step shows its output and the log path on stderr.
     def test_a_failed_step_shows_its_output_and_the_log(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "setup.log"
 
+            # A part that prints progress, then fails.
             def broken():
                 self.child("the reason")
                 print("Created a part.")
@@ -1112,45 +1265,81 @@ class StatusLineTests(StockDefaultsTestCase):
                     runner.run("Build it", broken, skip=lambda exc: isinstance(exc, setup.PartUnavailable))
                 with self.assertRaises(FileNotFoundError):
                     runner.run("Read it", lambda: Path(folder, "absent").read_text())
+
             self.assertEqual(output.getvalue(), "Build it: [working]\r\x1b[KBuild it: [fail]\n  Created a part.\n"
                                                 "Read it: [working]\r\x1b[KRead it: [error]\n")
             self.assertIn("  | the reason\n", errors.getvalue())
             self.assertIn(f"Full output: {log}\n", errors.getvalue())
 
+    # Paths under the working directory are shortened without touching lookalikes.
     def test_paths_below_the_working_directory_are_shown_relative_to_it(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder).resolve()
             with patch.object(statusline.os, "getcwd", return_value=str(base)):
                 self.assertEqual(statusline.shorten(f"Created {base}/config/login.env and {base}x/other."),
                                  f"Created config/login.env and {base}x/other.")
+
                 # Only whole paths change, never a path that merely contains the directory's name.
                 self.assertEqual(statusline.shorten(f"/mnt{base}/file {base}"), f"/mnt{base}/file {base}")
 
+    # Verbose mode streams output and writes no log.
     def test_verbose_shows_the_output_and_writes_no_log(self):
         with tempfile.TemporaryDirectory() as folder:
             log = Path(folder) / "setup.log"
             with redirect_stdout(self.Terminal()) as output, patch.dict(os.environ, {"NO_COLOR": "1"}), \
                     statusline.Steps(log, verbose=True) as runner:
                 runner.run("Create the key", lambda: print("Created the key."))
+
             self.assertEqual(output.getvalue(), "Create the key: [working]\nCreated the key.\nCreate the key: [ok]\n")
             self.assertFalse(log.exists())
             self.assertIsNone(runner.path)
 
+    # A long step shows a rough bar and ETA, then learns its duration for the next run.
+    def test_a_long_step_shows_an_estimate_and_learns_its_duration(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "setup.log"
+            statusline.save_timings(statusline.Steps(log).timings_path, {"Build it": 20.0})
+            steps = statusline.Steps(log)
+            self.assertEqual(steps.timings["Build it"], 20.0)
+
+            read_fd, write_fd = os.pipe()
+            stream = os.fdopen(write_fd, "w")
+            try:
+                timer = statusline._Timer("Build it", stream, 20.0)
+                timer.started = 100.0
+                with patch.object(statusline, "monotonic", return_value=110.0):
+                    timer.draw()
+                os.close(timer.descriptor)
+                text = os.read(read_fd, 4096).decode()
+            finally:
+                os.close(read_fd)
+                stream.close()
+            self.assertIn("[#####-----] 50% ETA 0:10", text)
+
+            with redirect_stdout(StringIO()), statusline.Steps(log) as runner:
+                self.assertEqual(runner.run("Build it", lambda: None), "ok")
+            self.assertGreater(statusline.Steps(log).timings["Build it"], 0)
+
+    # An unwritable log location falls back to a private temporary file.
     def test_an_unwritable_log_location_falls_back_to_a_private_temporary_file(self):
         with tempfile.TemporaryDirectory() as folder:
             blocked = Path(folder) / "file"
             blocked.write_text("")
             with redirect_stdout(StringIO()), statusline.Steps(blocked / "setup.log") as runner:
                 runner.run("Create the key", lambda: print("Created the key."))
+
             self.addCleanup(runner.path.unlink)
             self.assertNotEqual(runner.path.parent, blocked)
             self.assertIn("Created the key.", runner.path.read_text())
 
 
+# Building the test APT repository from the terminal image.
 class TestRepositoryTests(StockDefaultsTestCase):
+    # The repository holds the packages and replaces only its own directory.
     def test_create_file_repository_holds_the_packages_and_replaces_only_its_own_directory(self):
         calls = []
 
+        # Emulate docker: inspect images and fill the mounted repository.
         def docker(command, **kwargs):
             calls.append(command)
             if command[1:3] == ["image", "inspect"]:
@@ -1176,6 +1365,7 @@ class TestRepositoryTests(StockDefaultsTestCase):
             scratch.mkdir()
             command = ["setup", "apt-repository", "--project-dir", folder,
                        "--config-dir", str(settings.parent)]
+
             with (
                 patch.object(setup.subprocess, "run", side_effect=docker),
                 patch("tempfile.tempdir", str(scratch)),
@@ -1185,12 +1375,14 @@ class TestRepositoryTests(StockDefaultsTestCase):
                 self.assertFalse(list(scratch.iterdir()))
                 self.assertFalse(calls)
                 self.assertEqual(cli.main(command), 0)
+
                 # Each setup replaces the log of the previous one.
                 first_log = setup.data_path(project, cli.SETUP_LOG).read_text(encoding="utf-8")
                 repository = setup.data_path(project, setup.TEST_REPOSITORY_DIR)
                 selected = project / "with, comma" / "test repository"
                 self.assertEqual(cli.main([*command, "--repository-dir", str(selected)]), 0)
                 self.assertEqual(cli.main([*command, "--repository-dir", str(selected)]), 0)
+
             self.assertEqual(len(calls), 4)
             self.assertEqual(settings.read_bytes(), original)
             self.assertTrue((selected / "Packages.xz").is_file())
@@ -1218,6 +1410,7 @@ class TestRepositoryTests(StockDefaultsTestCase):
                 setup.PartUnavailable, "terminal image loaf/missing:latest is missing",
             ):
                 setup.create_test_repository("loaf/missing:latest", directory=repository, force=True)
+
             (repository / setup.TEST_REPOSITORY_LIST).unlink()
             calls.clear()
             with patch.object(setup.subprocess, "run", side_effect=docker), self.assertRaisesRegex(
@@ -1226,6 +1419,7 @@ class TestRepositoryTests(StockDefaultsTestCase):
                 setup.create_test_repository("loaf/open-terminal:latest", directory=repository)
             self.assertEqual(calls, [])
 
+    # The repository script downloads every requested package.
     def test_repository_script_downloads_every_requested_package(self):
         # --reinstall also downloads a requested package that the terminal image already has.
         self.assertIn('install -y --download-only --reinstall "$@"', setup.TEST_REPOSITORY_SCRIPT)

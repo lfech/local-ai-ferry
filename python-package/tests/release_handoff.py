@@ -23,6 +23,7 @@ CUDA_IMAGE = "loaf-ollama-cuda13"
 COLD_IMAGE = "loaf/cold-test:28.5.2"
 
 
+# Run a subprocess with the fixture's common defaults and optional capture.
 def run(*args, cwd=None, env=None, input=None, capture=False, timeout=180):
     return subprocess.run(
         args, cwd=cwd, env=env, input=input, text=True, check=True, timeout=timeout,
@@ -30,6 +31,7 @@ def run(*args, cwd=None, env=None, input=None, capture=False, timeout=180):
     ).stdout
 
 
+# Pack the bundle onto a Docker volume that the destination mounts read-only.
 def copy_to_media(bundle, media, deb=None):
     run("docker", "volume", "create", media, capture=True)
     run("docker", "run", "-d", "--name", media, "--pull", "never", "--network", "none",
@@ -43,6 +45,7 @@ def copy_to_media(bundle, media, deb=None):
         subprocess.run(["docker", "rm", "-f", media], check=False, capture_output=True, timeout=30)
 
 
+# Restore and run the bundle inside a disconnected, privileged destination container.
 def cold_handoff(bundle, name, namespace, port, fixture, deb=None):
     media = name + "-media"
     try:
@@ -52,6 +55,7 @@ def cold_handoff(bundle, name, namespace, port, fixture, deb=None):
             "--mount", "type=volume,destination=/var/lib/docker",
             COLD_IMAGE, capture=True)
 
+        # Convenience wrapper for commands executed inside the destination.
         def target(*args, **options):
             return run("docker", "exec", "-i", name, *args, **options)
 
@@ -68,6 +72,7 @@ def cold_handoff(bundle, name, namespace, port, fixture, deb=None):
         [mount] = [entry for entry in container["Mounts"] if entry["Destination"] == "/handoff"]
         if mount["RW"] or container["HostConfig"]["NetworkMode"] != "none":
             raise AssertionError("The destination requires read-only transfer media and a disconnected network.")
+        # The destination must start with no images, volumes or containers.
         for kind, flag in (("image", "-aq"), ("volume", "-q"), ("container", "-aq")):
             if target("docker", kind, "ls", flag, capture=True).strip():
                 raise AssertionError(f"The destination already has Docker {kind} data.")
@@ -87,6 +92,7 @@ def cold_handoff(bundle, name, namespace, port, fixture, deb=None):
         ).strip()
         ollama = ("docker", "exec", "-e", "OLLAMA_HOST=127.0.0.1:11434", backend, "ollama")
         target(*ollama, "stop", MODEL)
+        # Corrupt the largest blob so inference must reject the weights.
         target("docker", "exec", backend, "sh", "-ec", """
             set -- /ollama/models/blobs/sha256-*
             for blob do
@@ -123,6 +129,7 @@ def cold_handoff(bundle, name, namespace, port, fixture, deb=None):
         subprocess.run(["docker", "volume", "rm", media], check=False, capture_output=True, timeout=30)
 
 
+# Build, serve, back up and hand off one checkout in a temporary project.
 def rehearse(executable, root, compression, retain, *, chat_only, ollama_image, ollama_source, deb=None):
     source = root / "source"
     source.mkdir()
@@ -135,6 +142,7 @@ def rehearse(executable, root, compression, retain, *, chat_only, ollama_image, 
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
 
+    # Strip host Compose state so the fixture controls every image and setting.
     env = {name: value for name, value in os.environ.items()
            if not name.startswith("COMPOSE_") and name not in
            ("OLLAMA_IMAGE", "OLLAMA_SOURCE", "OPEN_WEBUI_IMAGE", "OLLAMA_CONTEXT_LENGTH", "OLLAMA_STARTUP_TIMEOUT")}
@@ -142,6 +150,7 @@ def rehearse(executable, root, compression, retain, *, chat_only, ollama_image, 
         env["OLLAMA_SOURCE"] = ollama_source
     env["XDG_DATA_HOME"] = str(root / "source-cache")
 
+    # Run the copied executable from the fixture project with its environment.
     def launch(*args, **options):
         return run(str(loaf), *args, cwd=source, env=env, **options)
 
@@ -234,6 +243,7 @@ def rehearse(executable, root, compression, retain, *, chat_only, ollama_image, 
                        capture_output=True, timeout=180)
 
 
+# Command-line entry point: parse options and run the handoff rehearsal.
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path, help="Standalone loaf executable to test")
@@ -268,5 +278,6 @@ def main():
     print(f"{check} passed in {monotonic() - started:.1f}s.")
 
 
+# Standalone entry point for the release handoff rehearsal.
 if __name__ == "__main__":
     main()

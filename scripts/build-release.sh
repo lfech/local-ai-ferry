@@ -14,6 +14,8 @@ for arg in "$@"; do
         *) positional+=("$arg") ;;
     esac
 done
+
+# Accept one or two positional arguments: mode and optional output directory.
 if (( ${#positional[@]} < 1 || ${#positional[@]} > 2 )); then
     echo "$usage" >&2
     exit 2
@@ -21,6 +23,7 @@ fi
 mode=${positional[0]}
 output=${positional[1]:-data/dist}
 host_python=${LOAF_BUILD_PYTHON:-python3}
+# Flag modes build from the working tree; any other mode is a release tag.
 working_files=0
 case "$mode" in
     --binary-only|--debian-only|--packages|--reset-version-counter) working_files=1 ;;
@@ -31,6 +34,7 @@ if [[ $mode == --reset-version-counter ]] && (( $# != 1 )); then
 fi
 
 counter_file=
+# Working-file builds share a version counter and a lock file.
 if (( working_files )); then
     counter_file=data/package-version-counter
     counter_lock="$counter_file.lock"
@@ -45,12 +49,15 @@ if (( working_files )); then
         exit 1
     fi
 fi
+
+# Reset drops the counter; the next local build starts at build number 1.
 if [[ $mode == --reset-version-counter ]]; then
     rm -f -- "$counter_file"
     echo 'Package version counter reset. The next local build will use build number 1.'
     exit 0
 fi
 
+# A tag build must match the package version so release assets cannot drift.
 if (( ! working_files )); then
     if [[ -n $default_config_dir ]]; then
         echo 'Use --default-config-dir with a working-file build.' >&2
@@ -69,11 +76,13 @@ if sys.argv[1] != expected:
 PY
 fi
 
+# The bundled Python runtime exists only for Linux amd64.
 if [[ $(uname -sm) != "Linux x86_64" ]]; then
     echo "Build the standalone executable on Linux amd64." >&2
     exit 1
 fi
 
+# Lock the shared runtime cache before staging anything.
 source scripts/release-runtime.sh
 lock_loaf_runtime
 mkdir -p -- "$loaf_data_home/loaf"
@@ -81,20 +90,26 @@ stage=$(mktemp -d "$loaf_data_home/loaf/.build-XXXXXXXX")
 pending=
 trap 'rm -rf -- "$stage"; if [[ -n $pending ]]; then rm -rf -- "$pending"; fi' EXIT
 
+# Run a build step quietly but replay its output on failure.
 run_logged() {
     local status
+
     if "$@" >"$stage/build.log" 2>&1; then
         return 0
     else
         status=$?
     fi
+
     cat "$stage/build.log" >&2
     return "$status"
 }
 
+# Stage the bundle and distribution directories.
 bundle="$stage/bundle"
 dist="$stage/dist"
 mkdir -p "$bundle/wheels" "$bundle/python-licenses" "$dist"
+
+# Stage checkout files or unpack the tagged source archive.
 if (( working_files )); then
     source="$stage/source"
     mkdir -p "$source/python-package" "$source/scripts"
@@ -104,6 +119,7 @@ if (( working_files )); then
         --exclude=src/loaf/data/config/mcpo.json \
         pyproject.toml README.md LICENSE.txt THIRD_PARTY_NOTICES.txt src |
         tar -xf - -C "$source/python-package"
+
     cp -- scripts/release-launcher.sh scripts/release-runtime.sh scripts/package-license-guide.txt "$source/scripts/"
     cp -R -- scripts/licenses "$source/scripts/"
 else
@@ -251,6 +267,8 @@ tar -xzf "$stage/licenses.tar.gz" -C "$bundle/python-licenses" --strip-component
     '*/LICENSE' '*/LICENSE.*.txt'
 
 python="$bundle/python/bin/python3"
+
+# Derive the version tag and increment the package counter in the bundled runtime.
 version_tag=$("$python" -I - "$source/python-package/pyproject.toml" "$stage/build-requirements.txt" "$counter_file" <<'PY'
 from pathlib import Path
 import re
@@ -297,15 +315,20 @@ if sys.argv[3]:
 print("v" + version)
 PY
 )
+
+# Isolate pip from the build host's configuration and environment.
 pip=("$python" -Im pip --disable-pip-version-check --no-cache-dir --no-input)
+# Run pip with a clean environment and the bundled interpreter.
 local_pip() (
     for option in "${!PIP_@}"; do
         unset "$option"
     done
+
     export PIP_CONFIG_FILE=/dev/null
     "${pip[@]}" "$@"
 )
 
+# Reuse cached build wheels when possible, otherwise fetch them.
 requirements=(download --only-binary=:all: --dest "$bundle/wheels" --requirement "$stage/build-requirements.txt")
 cache="$checkout_cache/wheels"
 if [[ -d $cache ]] && local_pip "${requirements[@]}" --no-index --find-links "$cache" >/dev/null 2>&1; then
@@ -315,6 +338,7 @@ else
     run_logged "${pip[@]}" "${requirements[@]}"
 fi
 
+# Build the stage-one wheel and install it into the standalone runtime.
 echo "Build the loaf $version_tag wheel…"
 run_logged local_pip wheel --no-index --no-deps --find-links "$bundle/wheels" --wheel-dir "$dist" "$source/python-package"
 
@@ -322,6 +346,8 @@ echo "Assemble the standalone executable…"
 run_logged local_pip install --no-index --no-deps --no-compile "$dist/"*.whl
 # The executable carries this wheel. The release wheel built below carries the executable instead.
 rm -- "$dist/"*.whl
+
+# Generate the bundled license report from the runtime and wheels.
 "$python" -I - "$source" "$bundle" "$stage/licenses.tar.gz" "$python_release" "$full_licenses" <<'PY'
 from hashlib import sha256
 from pathlib import Path, PurePosixPath
@@ -479,12 +505,15 @@ cp -- "$bundle/LICENSE.txt" "$dist/LICENSE.txt"
     cd "$bundle/python"
     # bin/python3.13 links libpython statically, so the shared library is a second copy.
     rm -rf -- lib/libpython3*.so* include share lib/pkgconfig bin/python3*-config bin/idle3*
+
     # Tcl/Tk, IDLE and turtle graphics need a desktop session.
     rm -rf -- lib/tcl[0-9]* lib/tk[0-9]* lib/itcl* lib/thread[0-9]* lib/libtcl* lib/libtk* \
         lib/python3.*/tkinter lib/python3.*/idlelib lib/python3.*/turtledemo lib/python3.*/turtle.py \
         lib/python3.*/lib-dynload/_tkinter.*
+
     # Only virtualenvs with pip need ensurepip; the launcher creates none with this runtime.
     rm -rf -- lib/python3.*/ensurepip
+
     # The symbol table serves debuggers only; extension modules and ctypes use the dynamic symbols that stay.
     if command -v strip >/dev/null; then
         strip --strip-all -- "$(readlink -f bin/python3)"
@@ -493,8 +522,14 @@ cp -- "$bundle/LICENSE.txt" "$dist/LICENSE.txt"
 # -B: the runtime writes the bytecode of what it imports into its own cache, so the payload carries none.
 run_logged "$python" -IB -c 'import loaf.cli, unittest, sqlite3, ssl, venv, urllib.request, pydoc, dbm.ndbm, ctypes'
 run_logged "$python" -IB -m pip --version
+
+# Drop bytecode so the runtime compiles on first use.
 find "$bundle/python" -name __pycache__ -prune -exec rm -rf -- {} +
+
+# Stamp the release version into the bundle.
 printf '%s\n' "$version_tag" > "$bundle/.loaf-release"
+
+# Inline the runtime lock helper into the launcher template.
 "$host_python" - "$source/scripts" > "$stage/launcher.in" <<'PY'
 from pathlib import Path
 import sys
@@ -506,8 +541,10 @@ if marker in launcher:
     launcher = launcher.replace(marker, (scripts / "release-runtime.sh").read_text(encoding="utf-8").rstrip())
 sys.stdout.write(launcher)
 PY
+# Record the launcher hash before signing the bundle.
 sha256sum "$stage/launcher.in" | cut -d ' ' -f 1 > "$bundle/.loaf-launcher.sha256"
 echo "Sign the standalone runtime…"
+# Use a caller-supplied signing key or generate a throwaway one for this build.
 signing_key=${LOAF_SIGNING_KEY_FILE:-"$stage/signing-key.pem"}
 if [[ -z ${LOAF_SIGNING_KEY_FILE:-} ]]; then
     (umask 077; openssl genpkey -algorithm ED25519 -out "$signing_key")
@@ -524,6 +561,8 @@ from loaf import signing
 paths = list(map(Path, (".loaf-release", ".loaf-launcher.sha256", "LICENSE.txt", "python", "python-licenses", "wheels")))
 signing.sign_installation(bundle, bundle / signing.SIGNATURE_DIR, paths, key)
 PY
+
+# Concatenate the launcher and compressed payload into the executable.
 tar -cf - -C "$bundle" .loaf-release .loaf-launcher.sha256 .loaf-signature LICENSE.txt python python-licenses wheels |
     gzip -9n > "$stage/payload.tar.gz"
 bundle_id=$(sha256sum "$stage/payload.tar.gz" | cut -d ' ' -f 1)
@@ -531,6 +570,7 @@ sed "s/@BUNDLE_ID@/$bundle_id/g" "$stage/launcher.in" > "$dist/loaf"
 cat "$stage/payload.tar.gz" >> "$dist/loaf"
 chmod 755 "$dist/loaf"
 
+# Exercise the standalone executable in a fresh project.
 echo "Check the standalone executable…"
 mkdir "$stage/project"
 run_logged bash -eu -c '
@@ -558,14 +598,19 @@ run_logged bash -eu -c '
     "$launcher" backup config --dry-run | grep -Fxq "  Include the standalone executable $launcher"
     "$launcher" --license | cmp - "$4"
 ' bash "$stage/project" "$stage/data" "$dist/loaf" "$dist/LICENSE.txt" "$version_tag"
+
+# Publish the executable and its license atomically.
 publish_standalone() {
     install -m 644 -- "$dist/LICENSE.txt" "$pending/LICENSE.txt"
     install -m 755 -- "$dist/loaf" "$pending/loaf"
+
     mv -fT -- "$pending/LICENSE.txt" "$output/LICENSE.txt"
     mv -fT -- "$pending/loaf" "$output/loaf"
+
     printf 'Standalone executable ready at %s\n' "$output/loaf"
 }
 
+# Binary-only builds stop after publishing the standalone executable.
 mkdir -p -- "$output"
 if [[ $mode == --binary-only ]]; then
     pending=$(mktemp -d "$output/.loaf-binary-XXXXXXXX")
@@ -579,6 +624,8 @@ echo "Build the release wheel with the standalone executable…"
 install -D -m 755 -- "$dist/loaf" "$source/python-package/src/loaf/data/standalone/loaf"
 run_logged local_pip wheel --no-index --no-deps --find-links "$bundle/wheels" --wheel-dir "$dist" "$source/python-package"
 echo "Build the Debian package…"
+
+# Use the commit timestamp for reproducible package metadata.
 if (( working_files )); then
     epoch=$(git log -1 --format=%ct HEAD 2>/dev/null || date +%s)
 else
@@ -589,6 +636,8 @@ deb_script=$source/scripts/build-deb.sh
 if (( working_files )); then
     deb_script=scripts/build-deb.sh
 fi
+
+# Build the Debian package with the same signing key and interpreter.
 run_logged env SOURCE_DATE_EPOCH="$epoch" LOAF_BUILD_PYTHON="$host_python" LOAF_SIGNING_KEY_FILE="$signing_key" \
     bash "$deb_script" "$dist/"*.whl "$dist"
 if (( working_files )); then
@@ -596,26 +645,36 @@ if (( working_files )); then
     pending=$(mktemp -d "$output/.loaf-binary-XXXXXXXX")
     install -m 644 -- "$dist/$package" "$pending/$package"
     mv -fT -- "$pending/$package" "$output/$package"
+
     printf 'Debian package ready at %s\n' "$output/$package"
+
     if [[ $mode == --packages ]]; then
         wheel=$(basename -- "$dist/"*.whl)
         install -m 644 -- "$dist/$wheel" "$pending/$wheel"
         mv -fT -- "$pending/$wheel" "$output/$wheel"
+
         printf 'Python wheel ready at %s\n' "$output/$wheel"
         publish_standalone
     fi
     exit 0
 fi
+
+# Publish the public key only when a lasting signing key was supplied.
 public_key=()
 if [[ -n ${LOAF_SIGNING_KEY_FILE:-} ]]; then
     # A lasting key: publish its public half, which loaf setup signature-key pins.
     openssl pkey -in "$signing_key" -pubout -out "$dist/loaf-signing-key.pem"
     public_key=("$dist/loaf-signing-key.pem")
 fi
+
+# Write checksums for every release asset.
 (
     cd "$dist"
+
     sha256sum -- loaf LICENSE.txt *.whl *.deb *.tar.gz ${public_key[@]+"${public_key[@]##*/}"} > SHA256SUMS
 )
+
+# Copy the complete asset set to the output directory.
 cp -- "$dist/loaf" "$dist/LICENSE.txt" "$dist/"*.whl "$dist/"*.deb "$source_archive" "$dist/SHA256SUMS" \
     ${public_key[@]+"${public_key[@]}"} "$output/"
 printf 'Release assets ready at %s\n' "$output"

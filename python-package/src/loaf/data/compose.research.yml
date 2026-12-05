@@ -12,6 +12,7 @@ x-research-ollama: &research-ollama
       target: /research/config
       read_only: true
 
+# Both serving profiles get the hook, key and staged research volume.
 services:
   ollama-offline:
     <<: *research-ollama

@@ -22,6 +22,7 @@ from loaf import transfer  # noqa: E402
 WHEELS = ("aiohttp-3.11.16", "httpx-0.28.1", "open_terminal-0.17.20")
 
 
+# Verify every restore destination and that its cached wheels resolve offline.
 def assert_restored(label, project, config_dir, install_cache):
     checks = {
         "settings": config_dir / "config.ini",
@@ -47,6 +48,7 @@ def assert_restored(label, project, config_dir, install_cache):
     print(f"   installers  -> {wheels} (+ tests/requirements.txt), offline-resolvable")
 
 
+# Build one backup, then restore it into each supported deployment layout.
 def main():
     with TemporaryDirectory(prefix="loaf-destinations-") as folder:
         root = Path(folder)
@@ -75,5 +77,6 @@ def main():
         assert_restored("system/Debian", system_project, system_config, system_project / "dist/install-cache")
 
 
+# Standalone entry point for the restore destination check.
 if __name__ == "__main__":
     main()

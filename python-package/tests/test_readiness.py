@@ -16,6 +16,7 @@ from tests import ROOT, StockDefaultsTestCase
 
 
 class ReadinessTests(StockDefaultsTestCase):
+    # Research health is reported from containers without creating the volume.
     def test_research_status_checks_health_without_creating_a_missing_volume(self):
         compose = cli.Compose(ROOT, settings=config.Settings(research_enabled="true", research_openlit_enabled="manual"))
         image = research.image_name(compose.namespace)
@@ -37,6 +38,7 @@ class ReadinessTests(StockDefaultsTestCase):
                 else:
                     self.assertIn(f"OpenLIT: [fail] research-openlit {health}", status.getvalue())
 
+    # Wildcard binds are probed on loopback; concrete addresses stay as given.
     def test_wildcard_port_probes_use_loopback(self):
         self.assertEqual(readiness.probe_address("0.0.0.0"), "127.0.0.1")
         self.assertEqual(readiness.probe_address(""), "127.0.0.1")
@@ -45,6 +47,7 @@ class ReadinessTests(StockDefaultsTestCase):
         self.assertEqual(readiness.probe_address("127.0.0.1"), "127.0.0.1")
         self.assertEqual(readiness.probe_address("192.0.2.5"), "192.0.2.5")
 
+    # A manifest link resolves to a present blob; deleting the blob fails the probe.
     def test_model_probe_follows_v2_manifest_links_to_existing_blobs(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -56,6 +59,7 @@ class ReadinessTests(StockDefaultsTestCase):
             tag.parent.mkdir(parents=True)
             tag.symlink_to("../../../../blobs/sha256-test")
 
+            # Run the probe's shell against the fixture root instead of /check.
             def output(_compose, command):
                 if command[1] == "run":
                     subprocess.run(
@@ -70,6 +74,7 @@ class ReadinessTests(StockDefaultsTestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     readiness.check_volume(None, "image", "ollama", models=True)
 
+    # Status inspects both profiles and recognizes the deployment's published port.
     def test_status_checks_both_profiles_and_recognizes_the_deployments_port(self):
         models = "loaf-v2-ollama"
         webui = "loaf-v2-open-webui"
@@ -95,6 +100,7 @@ class ReadinessTests(StockDefaultsTestCase):
         models_missing = False
         calls = []
 
+        # Minimal fake Docker daemon that answers each status probe by command.
         def output(compose, command):
             self.assertEqual(compose.project_name, "loaf-v2")
             calls.append(command)

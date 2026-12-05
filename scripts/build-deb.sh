@@ -1,17 +1,27 @@
 #!/usr/bin/env bash
 # Build the loaf Debian package from a built wheel: scripts/build-deb.sh WHEEL [OUTPUT_DIRECTORY]
 set -euo pipefail
+
+# Resolve the wheel and output directory before changing into the project root.
 wheel=$(readlink -f -- "${1:?Use scripts/build-deb.sh WHEEL [OUTPUT_DIRECTORY]}")
 output=$(mkdir -p -- "${2:-data/dist}" && readlink -f -- "${2:-data/dist}")
 cd "$(dirname "$0")/.."
+
+# Locate the packaging sources and pin the reproducible build inputs.
 debian=python-package/src/loaf/data/packaging/debian
 host_python=${LOAF_BUILD_PYTHON:-python3}
 maintainer=${LOAF_DEB_MAINTAINER:-Local AI Ferry maintainers <maintainers@local-ai-ferry.invalid>}
+
+# Derive a stable timestamp from the last commit unless the caller provides one.
 export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || date +%s)}
+
+# Build in a private staging tree that is removed on exit.
 stage=$(mktemp -d)
 trap 'rm -rf -- "$stage"' EXIT
 root="$stage/root"
 site="$root/usr/lib/python3/dist-packages"
+
+# Use a caller-supplied signing key or generate a throwaway one for this build.
 signing_key=${LOAF_SIGNING_KEY_FILE:-"$stage/signing-key.pem"}
 if [[ -z ${LOAF_SIGNING_KEY_FILE:-} ]]; then
     (umask 077; openssl genpkey -algorithm ED25519 -out "$signing_key")
@@ -107,10 +117,12 @@ homepage = next(entry.split(", ", 1)[1] for entry in metadata.splitlines()
 (root.parent / "data-dir").write_text(str(data_dir), encoding="utf-8")
 PY
 version=$(cat "$stage/version")
+
 # Debian packages ship sources; Python compiles them as needed.
 find "$site" -name __pycache__ -prune -exec rm -rf {} +
 homepage=$(cat "$stage/homepage")
 
+# The launcher forces the packaged module path under a clean Python.
 cat > "$root/usr/bin/loaf" <<'PY'
 #!/usr/bin/python3 -IS
 import sys
@@ -121,22 +133,31 @@ from loaf.cli import main
 
 raise SystemExit(main(verify_code="debian"))
 PY
+
+# Ship notices, lintian overrides and the Debian metadata files.
 install -m 644 THIRD_PARTY_NOTICES.txt "$root/usr/share/doc/loaf/THIRD_PARTY_NOTICES.txt"
 install -d "$root/usr/share/lintian/overrides"
 install -m 644 "$debian/lintian-overrides" "$root/usr/share/lintian/overrides/loaf"
+
+# Generate the machine-readable copyright from the project license.
 {
     printf 'Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/\n'
     printf 'Upstream-Name: Local AI Ferry\nSource: %s\n\nFiles: *\n' "$homepage"
     printf 'Copyright: %s\n' "$(sed -n '1s/^Copyright (c) //p' LICENSE.txt)"
     printf 'License: BSD-3-Clause\n'
+
     sed -n '3,$p' LICENSE.txt | sed -e 's/^$/./' -e 's/^/ /'
 } > "$root/usr/share/doc/loaf/copyright"
+
+# Generate a reproducible changelog and install the PRERM script.
 {
     printf 'loaf (%s) unstable; urgency=medium\n\n' "$version"
     printf '  * Release %s.\n  * Release notes: %s/releases\n\n' "$version" "$homepage"
+
     printf ' -- %s  %s\n' "$maintainer" "$(date -u -R -d "@$SOURCE_DATE_EPOCH")"
 } | gzip -9n > "$root/usr/share/doc/loaf/changelog.gz"
 
+# Normalize modes while keeping launchers and helpers executable.
 install -m 755 "$debian/prerm" "$root/DEBIAN/"
 find "$root" -path "$root/DEBIAN" -prune -o -type d -exec chmod 755 {} +
 find "$root" -path "$root/DEBIAN" -prune -o -type f -exec chmod 644 {} +
@@ -147,6 +168,8 @@ find "$site/loaf/data/docker" -name "*.sh" -exec chmod 755 {} +
 if [[ -f "$site/loaf/data/standalone/loaf" ]]; then
     chmod 755 "$site/loaf/data/standalone/loaf"
 fi
+
+# Sign the launcher and installed package files with the build key.
 "$host_python" -BI - "$site" "$root" "$signing_key" <<'PY'
 from pathlib import Path
 import sys
@@ -158,14 +181,22 @@ from loaf import assets, signing
 paths = [Path("usr/bin/loaf"), (site / "loaf").relative_to(root), assets.SYSTEM_TEST_SOURCE.relative_to("/")]
 signing.sign_installation(root, assets.DATA_DIR / signing.SIGNATURE_DIR, paths, key)
 PY
+
+# Record checksums excluding maintainer scripts and conffiles.
 (cd "$root" && find . -path ./DEBIAN -prune -o -path ".$(cat "$stage/config-dir")" -prune -o -type f -printf '%P\0' | sort -z |
     xargs -0 md5sum) > "$root/DEBIAN/md5sums"
+
+# Render the control file with the resolved size and deployment paths.
 installed_size=$(du -sk --exclude=DEBIAN "$root" | cut -f1)
 sed -e "s|@VERSION@|$version|" -e "s|@MAINTAINER@|$maintainer|" -e "s|@INSTALLED_SIZE@|$installed_size|" \
     -e "s|@SYSTEM_CONFIG_DIR@|$(cat "$stage/config-dir")|" -e "s|@SYSTEM_DATA_DIR@|$(cat "$stage/data-dir")|" \
     -e "s|@HOMEPAGE@|$homepage|" "$debian/control.in" > "$root/DEBIAN/control"
+
+# Pin every timestamp to SOURCE_DATE_EPOCH for reproducibility.
 find "$root" -exec touch --no-dereference -d "@$SOURCE_DATE_EPOCH" {} +
 package="$output/loaf_${version}_all.deb"
+
+# Build the package and run lintian when it is available.
 dpkg-deb --root-owner-group -Zxz --build "$root" "$package" >/dev/null
 if command -v lintian >/dev/null; then
     lintian --profile debian --fail-on error "$package"

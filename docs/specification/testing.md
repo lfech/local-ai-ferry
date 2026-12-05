@@ -23,8 +23,12 @@ loaf test -vv
 The default report shows one overall counter: the progress bar, the outcome
 counts and the ETA. `-v` adds each test suite with its own counter and ETA.
 `-vv` adds each test name and result, like the old `-v` report. The runner
-buffers test output, and Docker checks capture command output. Failures show
-tracebacks and captured diagnostics and return a nonzero exit status.
+buffers test output, and Docker checks capture command output. A failure
+prints the test line, then the traceback and captured streams indented with
+`    |`, and a shortened `Full output: PATH` in a non-verbose run; `-v` keeps
+the live traceback and writes no log. The exit status is nonzero.
+`Ctrl-C` stops the run, saves the timings of the tests that finished, prints
+`Interrupted.`, and exits with status 130 instead of a traceback.
 An empty suite exits with status 5.
 
 ## Runtime estimates

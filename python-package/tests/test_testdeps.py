@@ -10,6 +10,7 @@ from loaf import testdeps
 
 
 class TestDepsTests(unittest.TestCase):
+    # With every probe satisfied, all suites report ready in a stable order.
     @unittest.skipIf(sys.version_info < (3, 11), "The CLI baseline requires Python 3.11 or newer.")
     def test_every_suite_is_ready_with_all_dependencies(self):
         with (
@@ -25,6 +26,7 @@ class TestDepsTests(unittest.TestCase):
         self.assertEqual([status.suite.key for status in statuses],
                          ["cli", "docker", "cpu", "gpu", "open-terminal", "catalog", "mcpo"])
 
+    # Missing probes must surface the specific prerequisite names, not a generic gap.
     def test_missing_probes_name_the_suite_prerequisites(self):
         with (
             patch.object(testdeps.shutil, "which", return_value=None),
@@ -44,6 +46,7 @@ class TestDepsTests(unittest.TestCase):
         for status in statuses.values():
             self.assertFalse(status.ok)
 
+    # Optional suites report skips, while verbose mode lists the missing items.
     def test_status_lines_mark_optional_gaps_as_skips(self):
         ready = testdeps.SuiteStatus(testdeps.SUITES[0], (), True)
         missing = testdeps.SuiteStatus(
@@ -58,6 +61,7 @@ class TestDepsTests(unittest.TestCase):
             testdeps.print_suites([ready, missing], verbose=True)
         self.assertIn("Docker and Compose: [skip] missing: Docker Engine and Compose", output.getvalue())
 
+    # The always-required CLI baseline warns and fails the overall check.
     def test_baseline_gap_fails_the_dependency_check(self):
         broken = testdeps.SuiteStatus(testdeps.SUITES[0], ("git",), False)
         with redirect_stdout(io.StringIO()) as output:

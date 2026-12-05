@@ -77,6 +77,7 @@ DISPATCHER_CALL = dedent("""\
 """)
 
 
+# Precondition probe: baked research scripts equal the checkout sources.
 def check_scripts():
     """The images must carry the checkout's research scripts, or the case would test an older build."""
     for image, files in IMAGES.items():
@@ -92,6 +93,7 @@ SCRIPTS = Precondition("Research scripts in the local images", check_scripts,
                        tuple(local_image_precondition(f"{image}:{SOURCE_TAG}") for image in IMAGES))
 
 
+# Ask the OS for a currently unused loopback port.
 def free_port() -> int:
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -101,6 +103,7 @@ def free_port() -> int:
 class Deployment:
     """One disposable loaf project and namespace, driven through the loaf command."""
 
+    # Create the project settings and tag the shared images into the namespace.
     def __init__(self, root: Path, namespace: str, *, langfuse=False, openlit=False):
         self.root, self.namespace = root / namespace, namespace
         self.webui_port, self.langfuse_port, self.openlit_port = (free_port() for _ in range(3))
@@ -133,6 +136,7 @@ class Deployment:
         for image in IMAGES:
             command(["docker", "image", "tag", f"{image}:{SOURCE_TAG}", f"{image}:{namespace}"])
 
+    # Run a loaf command in the fixture project and include logs on failure.
     def loaf(self, *arguments, timeout=900, check=True) -> str:
         result = subprocess.run([sys.executable, "-m", "loaf", "--project-dir", str(self.root), *arguments],
                                 capture_output=True, text=True, timeout=timeout, cwd=self.root)
@@ -141,6 +145,7 @@ class Deployment:
                                  f"{result.stdout}\n{result.stderr}\n{self.logs()}")
         return result.stdout
 
+    # Return the recent container logs for failure diagnostics.
     def logs(self) -> str:
         """The last log lines of the deployment's containers, for a failure's diagnostics."""
         names = command(["docker", "ps", "--all", "--format", "{{.Names}}", "--filter",
@@ -149,26 +154,32 @@ class Deployment:
                                                             capture_output=True, text=True).stderr[-3000:]
                          for name in names)
 
+    # Return the container id of one Compose service in this namespace.
     def container(self, service: str) -> str:
         return command(["docker", "ps", "--quiet", "--filter", f"label=com.docker.compose.project=loaf-{self.namespace}",
                         "--filter", f"label=com.docker.compose.service={service}"]).strip()
 
+    # Execute a command inside one service container.
     def exec(self, service: str, *arguments, input=None, timeout=300) -> str:
         return command(["docker", "exec", "-i", self.container(service), *arguments], input=input, timeout=timeout)
 
+    # Call the dispatcher through its authenticated loopback API.
     def dispatcher(self, method: str, path: str, body=None) -> tuple[int, object]:
         answer = json.loads(self.exec("ollama-offline", "python3", "-c", DISPATCHER_CALL, method, path,
                                       input=None if body is None else json.dumps(body)))
         return answer["status"], answer["body"]
 
+    # Read one stored run record from the controller.
     def record(self, run_id: str) -> dict:
         return json.loads(self.exec("research-controller", "python3", "/opt/loaf-research/client.py", "show",
                                     run_id, "--json"))
 
+    # Submit a research run and return its id.
     def submit(self, *arguments) -> str:
         output = self.loaf("research", *arguments)
         return output.split("Submitted run ", 1)[1].split(".", 1)[0].split(",", 1)[0]
 
+    # Poll a run until it leaves the queued/running states.
     def wait(self, run_id: str, timeout=600) -> dict:
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
@@ -178,9 +189,11 @@ class Deployment:
             time.sleep(1)
         raise AssertionError(f"run {run_id} did not finish within {timeout} s")
 
+    # Stream one ordinary completion through Open WebUI's Ollama endpoint.
     def stream(self) -> str:
         return self.exec("open-webui", "python3", "-c", OLLAMA_STREAM, input=json.dumps(STREAM))
 
+    # Query the Langfuse public API with the run's project key.
     def langfuse(self, path: str, **params) -> list[dict]:
         env = research.read_secrets(self.root / "config/research-langfuse.env", "langfuse")
         key = f"{env['LANGFUSE_INIT_PROJECT_PUBLIC_KEY']}:{env['LANGFUSE_INIT_PROJECT_SECRET_KEY']}"
@@ -190,9 +203,11 @@ class Deployment:
         with build_opener(ProxyHandler({})).open(request, timeout=30) as response:
             return json.load(response)["data"]
 
+    # Return the Langfuse observations of one session.
     def observations(self, session_id: str) -> list[dict]:
         return self.langfuse("v2/observations", sessionId=session_id, limit=100, fields="core,basic,io,metadata")
 
+    # Run a query against OpenLIT's ClickHouse and parse JSONEachRow output.
     def clickhouse(self, query: str, **parameters) -> list[dict]:
         output = self.exec("research-openlit-clickhouse", "sh", "-c",
                            'exec clickhouse-client --password="$CLICKHOUSE_PASSWORD" --database=openlit "$@"',
@@ -200,6 +215,7 @@ class Deployment:
                            *(f"--param_{name}={value}" for name, value in parameters.items()))
         return [json.loads(line) for line in output.splitlines()]
 
+    # Enable the chat-trace function and send one traced chat.
     def webui_chat(self) -> str:
         webui = WebUIChat(f"http://127.0.0.1:{self.webui_port}")
         webui.sign_up({"email": "research@example.test", "password": secrets.token_urlsafe(24)})
@@ -222,6 +238,7 @@ class Deployment:
             raise AssertionError("Open WebUI did not complete the traced chat.")
         return chat_id
 
+    # Stop the deployment and remove its namespaced resources.
     def remove(self):
         self.loaf("stop", check=False, timeout=300)
         prefix = f"loaf-{self.namespace}-"
@@ -235,20 +252,24 @@ class Deployment:
         command(["docker", "image", "rm", *(f"{image}:{self.namespace}" for image in IMAGES)])
 
 
+# Research acceptance gate; opt in with RUN_DOCKER_TESTS=1 and RUN_RESEARCH_TESTS=1.
 @unittest.skipUnless(RESEARCH_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_RESEARCH_TESTS=1 for the research gate.")
 class ResearchGateTests(unittest.TestCase):
     preconditions = (DOCKER_COMPOSE, SCRIPTS)
 
+    # Give each test its own temporary root for deployments and archives.
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="loaf-research-")
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
 
+    # Create a deployment under the test root and register its cleanup.
     def deployment(self, **options) -> Deployment:
         deployment = Deployment(self.root, f"rt{uuid4().hex[:8]}", **options)
         self.addCleanup(deployment.remove)
         return deployment
 
+    # Poll a query until its result satisfies the readiness predicate.
     def wait_for(self, label, query, ready, timeout=120):
         deadline = time.monotonic() + timeout
         while True:
@@ -259,6 +280,7 @@ class ResearchGateTests(unittest.TestCase):
                 self.fail(f"Timed out waiting for {label}. Last result: {result!r}")
             time.sleep(2)
 
+    # Cross-check local margins against Langfuse scores and OpenLIT spans.
     def assert_telemetry(self, deployment, run_id, record):
         result = record["result"]
         local = {f"{result['examples'][item['example']]['name']}/{item['arm']}/{item['repeat'] + 1}": item["margin"]
@@ -303,6 +325,7 @@ class ResearchGateTests(unittest.TestCase):
                     self.assertEqual(int(rows[0]["measurements"]), len(local))
         return langfuse
 
+    # Assert the fixed CPU reference drift and adapter defaults.
     def assert_reference_margins(self, record: dict):
         result = record["result"]
         self.assertEqual(record["state"], "completed", record.get("error"))
@@ -314,6 +337,7 @@ class ResearchGateTests(unittest.TestCase):
         self.assertTrue(all(item["global_scale"] == 0 for item in result["environment"]["adapters"]))
         self.assertEqual({item["cache_n"] for item in result["observations"]}, {0})
 
+    # Full gate: reference run, dispatcher refusals, telemetry, outage and restore.
     def test_the_reference_fixture_runs_beside_ordinary_streams_and_reproduces_after_a_restore(self):
         first = self.deployment(langfuse=True, openlit=True)
         first.loaf("setup", "research-key")
@@ -402,5 +426,6 @@ class ResearchGateTests(unittest.TestCase):
         self.assertEqual(second.stream(), reference)
 
 
+# Standalone discovery entry point for the research gate.
 if __name__ == "__main__":
     unittest.main()

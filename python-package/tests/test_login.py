@@ -21,6 +21,7 @@ DATA = Path(__file__).resolve().parents[1] / "src/loaf/data"
 HAS_OPENSSL = shutil.which("openssl") is not None
 
 
+# Import one Open WebUI helper script from the packaged data directory.
 def load_script(name: str, label: str):
     spec = importlib.util.spec_from_file_location(label, DATA / "docker/open-webui" / name)
     module = importlib.util.module_from_spec(spec)
@@ -29,6 +30,7 @@ def load_script(name: str, label: str):
 
 
 class LoginSettingsTests(StockDefaultsTestCase):
+    # Isolate project config so each test controls the login section.
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="loaf login ")
         self.addCleanup(folder.cleanup)
@@ -37,10 +39,12 @@ class LoginSettingsTests(StockDefaultsTestCase):
         self.config_dir.mkdir()
         self.path = self.config_dir / "config.ini"
 
+    # Load settings from the given INI text.
     def load(self, text: str) -> config.Settings:
         self.path.write_text(text, encoding="utf-8")
         return config.load(self.config_dir)
 
+    # By default each application keeps its own sign-in, with no login assets.
     def test_defaults_keep_each_application_signing_in_on_its_own(self):
         settings = config.Settings()
         self.assertFalse(settings.login_enabled)
@@ -48,6 +52,7 @@ class LoginSettingsTests(StockDefaultsTestCase):
         self.assertEqual(login.compose_variables(settings, self.project, "loaf"),
                          {"LOAF_LANGFUSE_ADMIN_EMAIL": "research@loaf.local"})
 
+    # URLs and hosts are normalized; derived issuer and admin email follow.
     def test_valid_settings_are_normalised(self):
         settings = self.load("[login]\nenabled = true\nurl = HTTPS://Login.Example.Test/\nsubnet = 198.18.4.0/24\n"
                              "tls_host = Login.Example.Test\nwebui_url = https://chat.example.org/\n")
@@ -67,6 +72,7 @@ class LoginSettingsTests(StockDefaultsTestCase):
                           "LOAF_LOGIN_ORIGIN": "https://login.example.test:443",
                           "LOAF_LOGIN_COOKIE_MODE": "host"})
 
+    # The default localhost URL works without editing /etc/hosts.
     def test_default_url_needs_no_hosts_entry(self):
         settings = self.load("[login]\nenabled = true\nport = 3200\n")
         self.assertEqual(login.url(settings), "http://login.localhost:3200")
@@ -81,12 +87,14 @@ class LoginSettingsTests(StockDefaultsTestCase):
                           "LOAF_LOGIN_ORIGIN": "http://login.localhost:3200",
                           "LOAF_LOGIN_COOKIE_MODE": "danger-insecure"})
 
+    # A plain http URL must name the port that the service actually publishes.
     def test_plain_http_url_names_the_published_port(self):
         settings = self.load("[login]\nenabled = true\nurl = http://login.example.test:3100\n")
         self.assertEqual(login.issuer(settings), "http://login.example.test:3100/auth/v1")
         with self.assertRaisesRegex(config.ConfigError, "publishes"):
             self.load("[login]\nenabled = true\nurl = http://login.example.test:3200\n")
 
+    # HTTPS requires a matching tls_host for the certificate.
     def test_an_https_url_needs_the_matching_tls_host(self):
         with self.assertRaisesRegex(config.ConfigError, "tls_host must be login.example.test"):
             self.load("[login]\nenabled = true\nurl = https://login.example.test\n")
@@ -94,6 +102,7 @@ class LoginSettingsTests(StockDefaultsTestCase):
                              "tls_host = login.example.test\n")
         self.assertEqual(settings.login_tls_host, "login.example.test")
 
+    # Invalid values fail with a message naming the expected form.
     def test_invalid_settings_name_the_expected_value(self):
         for text, message in (
             ("url = http://localhost:3100", "DNS name that has a dot"),
@@ -113,10 +122,12 @@ class LoginSettingsTests(StockDefaultsTestCase):
             with self.subTest(text=text), self.assertRaisesRegex(config.ConfigError, message):
                 self.load(f"[login]\n{text}\n")
 
+    # The login service requires Open WebUI's own authentication.
     def test_login_requires_webui_sign_in(self):
         with self.assertRaisesRegex(config.ConfigError, "auth"):
             self.load("[webui]\nauth = false\n[login]\nenabled = true\n")
 
+    # Retired controller keys point users at their replacement names.
     def test_renamed_controller_keys_name_their_new_names(self):
         for old, new in (("api_port = 3102", "port"), ("api_bind_address = 127.0.0.1", "bind_address")):
             with self.subTest(old=old), self.assertRaisesRegex(
@@ -126,6 +137,7 @@ class LoginSettingsTests(StockDefaultsTestCase):
 
 
 class SecretsCommandTests(StockDefaultsTestCase):
+    # Prepare a project config plus the secret file paths it references.
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="loaf secrets ")
         self.addCleanup(folder.cleanup)
@@ -137,9 +149,11 @@ class SecretsCommandTests(StockDefaultsTestCase):
         self.terminal = self.config / "terminal-server.key"
         self.langfuse = self.config / "research-langfuse.env"
 
+    # Write the project config used by the secrets command.
     def write(self, text: str) -> None:
         self.path.write_text(text, encoding="utf-8")
 
+    # Run `loaf secrets` with captured streams and optional stdin.
     def run_secrets(self, *options: str, stdin=None):
         output, error = io.StringIO(), io.StringIO()
         with redirect_stdout(output), redirect_stderr(error), \
@@ -148,6 +162,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
                                "secrets", *options])
         return status, output.getvalue(), error.getvalue()
 
+    # The default listing names secret sources without printing values.
     def test_default_lists_where_the_login_secrets_are(self):
         self.write("[login]\nenabled = true\ntls_host = loaf.localhost\nsecret_file = config/login.env\n"
                    "[terminal_server]\nenabled = true\nsecret_file = config/terminal-server.key\n")
@@ -163,6 +178,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
         for value in ("admin-password", "webui-secret", "langfuse-secret", "openlit-secret", "terminal-key"):
             self.assertNotIn(value, output)
 
+    # Verbose output on a pipe refuses to reveal values without explicit permission.
     def test_verbose_refuses_without_permission_on_a_pipe(self):
         self.write("[login]\nenabled = true\nsecret_file = config/login.env\n")
         self.login.write_text("ADMIN_PASSWORD=admin-password\n", encoding="utf-8")
@@ -171,6 +187,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
         self.assertIn("Refusing to print secret values without --allow-secrets-printing.", error)
         self.assertNotIn("admin-password", output)
 
+    # With permission, values print but certificate material stays hidden.
     def test_verbose_with_permission_prints_values_but_not_certificates(self):
         self.write("[login]\nenabled = true\nsecret_file = config/login.env\n")
         self.login.write_text("ADMIN_PASSWORD=admin-password\nOPEN_WEBUI_SECRET=webui-secret\n"
@@ -182,6 +199,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
         for value in ("ca-certificate", "tls-certificate", "tls-key"):
             self.assertNotIn(value, output)
 
+    # The printing permission is only valid together with verbose mode.
     def test_permission_without_verbose_is_refused(self):
         self.write("[login]\nenabled = true\nsecret_file = config/login.env\n")
         self.login.write_text("ADMIN_PASSWORD=admin-password\n", encoding="utf-8")
@@ -194,6 +212,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
         self.assertIn("needs -v", error.getvalue())
         self.assertNotIn("admin-password", output.getvalue())
 
+    # With login disabled, the listing describes the first-sign-up defaults.
     def test_login_disabled_lists_the_service_defaults(self):
         self.write("[login]\nenabled = false\n[research]\nenabled = true\n"
                    "[research.langfuse]\nenabled = true\nsecret_file = config/research-langfuse.env\n"
@@ -208,6 +227,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
 
 
 class LoginPlanTests(StockDefaultsTestCase):
+    # The login service is started and built only when enabled, and stopped otherwise.
     def test_serving_starts_and_builds_the_login_service_only_when_enabled(self):
         enabled = cli.plan("offline", login_server=True)
         disabled = cli.plan("offline", login_server=False)
@@ -225,6 +245,7 @@ class LoginPlanTests(StockDefaultsTestCase):
 
 
 class LoginTransferTests(StockDefaultsTestCase):
+    # Login backups and images follow the login settings.
     def test_login_type_follows_its_settings(self):
         project = Path(tempfile.mkdtemp(prefix="loaf login transfer "))
         self.addCleanup(shutil.rmtree, project)
@@ -240,21 +261,25 @@ class LoginTransferTests(StockDefaultsTestCase):
 
 @unittest.skipUnless(HAS_OPENSSL, "needs the openssl command")
 class LoginSecretTests(StockDefaultsTestCase):
+    # Isolate the secret file used by each certificate test.
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="loaf login secrets ")
         self.addCleanup(folder.cleanup)
         self.project = Path(folder.name).resolve()
         self.path = self.project / "config/login.env"
 
+    # Ensure the secret file for a host and return the command's output.
     def ensure(self, host: str = "login.loaf.test", **options) -> str:
         with redirect_stdout(io.StringIO()) as output:
             login.ensure_secrets(self.path, host, **options)
         return output.getvalue()
 
+    # Run OpenSSL on PEM text and return its output.
     def openssl(self, *arguments: str, text: str) -> str:
         return subprocess.run(["openssl", *arguments], input=text, capture_output=True, text=True,
                               check=True).stdout
 
+    # Secrets and certificates are created once and readable only by the owner.
     def test_secrets_are_created_once_and_owner_only(self):
         self.assertIn("Created", self.ensure())
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o600)
@@ -265,6 +290,7 @@ class LoginSecretTests(StockDefaultsTestCase):
         self.assertEqual(login.read_secrets(self.path), values)
         self.assertTrue(login.certificate_end(values))
 
+    # The CA is constrained to the configured host and signs its leaf.
     def test_authority_signs_only_the_configured_host(self):
         self.ensure()
         values = login.read_secrets(self.path)
@@ -281,6 +307,7 @@ class LoginSecretTests(StockDefaultsTestCase):
             ca.write_text(login.decode(values["CA_CERT"]), encoding="ascii")
             self.assertIn("OK", self.openssl("verify", "-CAfile", str(ca), text=login.decode(values["TLS_CERT"])))
 
+    # Renewal keeps the CA; a host change replaces it but keeps the encryption key.
     def test_renewal_keeps_the_authority_and_a_new_host_replaces_it(self):
         self.ensure()
         first = login.read_secrets(self.path)
@@ -296,6 +323,7 @@ class LoginSecretTests(StockDefaultsTestCase):
         self.assertNotEqual(moved["CA_CERT"], first["CA_CERT"])
         self.assertEqual(moved["ENC_KEY"], first["ENC_KEY"])
 
+    # Unknown, missing or shell-like secret lines are rejected.
     def test_malformed_secret_files_are_refused(self):
         self.ensure()
         text = self.path.read_text(encoding="ascii")
@@ -309,6 +337,7 @@ class LoginSecretTests(StockDefaultsTestCase):
                 with self.assertRaisesRegex(config.ConfigError, message):
                     login.read_secrets(self.path)
 
+    # Runtime files carry only what each container needs, with tight modes.
     def test_runtime_files_hold_what_each_container_reads(self):
         self.ensure()
         settings = config.Settings(login_enabled=True, login_secret_file=Path("config/login.env"))
@@ -334,6 +363,7 @@ class LoginSecretTests(StockDefaultsTestCase):
         self.assertEqual(json.loads((directory / "service/bootstrap/roles.json").read_text()),
                          [{"name": login.ADMIN_ROLE}, {"name": login.USER_ROLE}])
 
+    # A certificate for another host is refused except for plain http URLs.
     def test_runtime_refuses_a_certificate_for_another_host(self):
         self.ensure()
         settings = config.Settings(login_enabled=True, login_url="https://sso.loaf.test",
@@ -347,6 +377,7 @@ class LoginSecretTests(StockDefaultsTestCase):
 
 
 class WebuiLoginSwitchTests(StockDefaultsTestCase):
+    # The Open WebUI sign-in form follows the login service and restores prior choices.
     def test_sign_in_form_follows_the_login_service(self):
         connections = load_script("mcpo_connections.py", "loaf_login_connections_test")
         with tempfile.TemporaryDirectory() as folder:
@@ -358,6 +389,7 @@ class WebuiLoginSwitchTests(StockDefaultsTestCase):
                     (connections.LOGIN_FORM_KEY, "true"), (connections.SIGNUP_KEY, "true")))
                 db.commit()
 
+                # Read one JSON-valued Open WebUI config key.
                 def value(key):
                     return json.loads(db.execute("SELECT value FROM config WHERE key = ?", (key,)).fetchone()[0])
 
@@ -377,6 +409,7 @@ class WebuiLoginSwitchTests(StockDefaultsTestCase):
                 self.assertTrue(value(connections.SIGNUP_KEY))
                 self.assertFalse(marker.exists())
 
+    # WebUI trusts the login CA in addition to its public bundles.
     def test_webui_trusts_the_login_authority_besides_the_public_ones(self):
         start = load_script("start-webui.py", "loaf_login_start_webui_test")
         with tempfile.TemporaryDirectory() as folder:
@@ -398,5 +431,6 @@ class WebuiLoginSwitchTests(StockDefaultsTestCase):
             self.assertTrue(text.endswith(authority.read_text()))
 
 
+# Standalone discovery entry point for the login tests.
 if __name__ == "__main__":
     unittest.main()

@@ -20,6 +20,7 @@ import unittest
 
 from .badges import BadgeResult, update_badges
 from .locks import AlreadyRunningError, lock_file, shared_directory
+from .statusline import shorten
 
 
 # Keep fixtures together while putting local checks before live workflows.
@@ -30,6 +31,7 @@ TEST_GROUPS = (
         "test_launcher.CliTests", "test_readiness", "test_integrations", "test_completion",
         "test_docker.CommandRunnerTests", "test_docker.ModelScratchTests",
     )),
+    ("Acceleration", ("test_acceleration",)),
     ("Setup and deployment", ("test_deployment", "test_setup", "test_cleanup")),
     ("Archives and resources", (
         "test_resources", "test_transfer.ArchiveValidationTests", "test_transfer.ProgressTests",
@@ -45,7 +47,7 @@ TEST_GROUPS = (
     ("Model catalog", ("test_catalog",)),
     ("Docker and Debian package workflows", (
         "test_docker.ComposeContractTests", "test_docker.BuiltImageTests", "test_docker.ShellHelperTests",
-        "test_docker.DockerTests", "test_debian",
+        "test_docker.DockerTests", "test_debian", "test_docker_research",
     )),
     ("Open Terminal and MCPO workflows", ("test_terminal_server.TerminalServerDockerTests", "test_mcpo.McpoWorkflowTests")),
     ("Model serving and transfer on CPU", ("test_docker_gpu.CpuModelWorkflowTests",)),
@@ -74,6 +76,7 @@ PRECONDITION_GROUP = "Test Precondition"
 CAPABILITY_SCORES = {
     PRECONDITION_GROUP: 0.02,
     "Configuration and CLI": 0.03,
+    "Acceleration": 0.03,
     "Setup and deployment": 0.05,
     "Archives and resources": 0.04,
     "Packaging and documentation": 0.05,
@@ -88,10 +91,12 @@ CAPABILITY_SCORES = {
 DEFAULT_CAPABILITY_SCORE = 0.05
 
 
+# Render an ETA compactly for progress lines and summaries.
 def format_duration(seconds):
     """A compact ETA: 42s, 3m20s or 1h05m."""
     if seconds < 60:
         return f"{seconds:.0f}s"
+
     minutes, seconds = divmod(round(seconds), 60)
     if minutes < 60:
         return f"{minutes}m{seconds:02d}s"
@@ -99,6 +104,7 @@ def format_duration(seconds):
     return f"{hours}h{minutes:02d}m"
 
 
+# A prerequisite is shared by name, so dependent checks can refer to it without repeating work.
 @dataclass(frozen=True)
 class Precondition:
     """An enabled suite's prerequisite, shared by name across tests."""
@@ -108,10 +114,13 @@ class Precondition:
     requires: tuple["Precondition", ...] = ()
 
 
+# Wrap one shared prerequisite as a test case that also records failure for its dependents.
 class PreconditionCase(unittest.FunctionTestCase):
     record_badge = False
 
+    # Wrap the check function and its shared success set as a FunctionTestCase.
     def __init__(self, condition, passed):
+        # Resolve required checks first and remember successes so each check runs only once.
         def check():
             for required in condition.requires:
                 if required.name not in passed:
@@ -121,10 +130,12 @@ class PreconditionCase(unittest.FunctionTestCase):
 
         super().__init__(check, description=condition.name)
 
+    # Use the prerequisite name itself as the stable test ID.
     def id(self):
         return self.shortDescription()
 
 
+# Flatten nested suites into their individual cases.
 def test_cases(suite):
     for item in suite:
         if isinstance(item, unittest.TestSuite):
@@ -133,11 +144,13 @@ def test_cases(suite):
             yield item
 
 
+# Sort discovered tests into the fixed display groups and preserve each group's internal order.
 def grouped_suites(suite):
     order = {selector: (group, priority) for group, (_, selectors) in enumerate(TEST_GROUPS)
              for priority, selector in enumerate(selectors)}
     fallback, = (group for group, (_, selectors) in enumerate(TEST_GROUPS) if not selectors)
 
+    # Resolve a test to its group, selector priority and optional named workflow order.
     def position(test):
         case = type(test)
         module = case.__module__.rsplit(".", 1)[-1]
@@ -149,34 +162,43 @@ def grouped_suites(suite):
     buckets = [[] for _ in TEST_GROUPS]
     for test in sorted(test_cases(suite), key=position):
         buckets[position(test)[0]].append(test)
+
     return [(title, unittest.TestSuite(tests)) for (title, _), tests in zip(TEST_GROUPS, buckets) if tests]
 
 
+# Read stored runtimes, rejecting an unsafe path and dropping unusable entries.
 def load_measurements(path):
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise OSError(f"Test measurements must be a regular file: {path}")
+
     try:
         stored = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
     if not isinstance(stored, dict):
         raise ValueError("Expected a JSON object with test IDs and runtimes.")
+
     return {name: seconds for name, seconds in stored.items()
             if seconds is None or (type(seconds) in (int, float) and 0 <= seconds and isfinite(seconds))}
 
 
+# Merge the current samples into stored timings and replace the file atomically under a lock.
 def save_measurements(path, discovered, samples):
     path.parent.mkdir(parents=True, exist_ok=True)
+
     with lock_file(path.with_suffix(".lock"), "Another test run is saving runtime measurements."):
         try:
             previous = load_measurements(path)
         except (UnicodeError, ValueError, OverflowError):
             previous = {}
+
         timings = {name: previous.get(name) for name in discovered}
         for name, seconds in samples.items():
             # Exponential moving mean with a quarter of the weight on the newest sample.
             mean_seconds = timings[name] if timings[name] is not None else seconds
             timings[name] = round(0.75 * mean_seconds + 0.25 * seconds, 6)
+
+        # Write beside the target first so readers never see a partially written file.
         with NamedTemporaryFile(mode="w", encoding="utf-8", prefix=".loaf-test-times-",
                                 dir=path.parent, delete=False) as handle:
             temporary = Path(handle.name)
@@ -191,15 +213,18 @@ def save_measurements(path, discovered, samples):
                 temporary.unlink(missing_ok=True)
 
 
+# A statically skipped test never runs, so it gets no estimate and no precondition checks.
 def statically_skipped(test):
     return (getattr(type(test), "__unittest_skip__", False)
             or getattr(getattr(test, test._testMethodName, None), "__unittest_skip__", False))
 
 
+# Collect the unique preconditions of runnable tests, adding dependencies recursively.
 def precondition_suite(suite):
     checks = {}
     passed = set()
 
+    # Add a required condition before the one that depends on it, then deduplicate by name.
     def add(condition):
         if condition.name not in checks:
             for required in condition.requires:
@@ -210,25 +235,33 @@ def precondition_suite(suite):
         if not statically_skipped(test):
             for condition in getattr(test, "preconditions", ()):
                 add(condition)
+
     return unittest.TestSuite(checks.values())
 
 
+# Draw a fixed-width bar so that line lengths stay stable while progress changes.
 def progress_bar(completed, total):
     filled = 10 * completed // total
     return f"[{'#' * filled}{'-' * (10 - filled)}]"
 
 
+# Track remaining work, measured and estimated time, and render a live two-line progress display.
 class TestProgress:
+    # Seed counters and derive per-test capability scores from the configured groups.
     def __init__(self, groups, measurements, *, show_groups=True):
         self.groups = {title: tuple(test.id() for test in group) for title, group in groups}
         self.remaining = {name for names in self.groups.values() for name in names}
         self.discovered = self.remaining.copy()
         self.show_groups = show_groups
+
+        # Static skips score zero; every other test inherits the work score of its group.
         self.capability = {}
         for title, group in groups:
             score = CAPABILITY_SCORES.get(title, DEFAULT_CAPABILITY_SCORE)
             for test in group:
                 self.capability[test.id()] = 0 if statically_skipped(test) else score
+
+        # Prefer a stored measurement; fall back to a host-scaled capability estimate.
         self.measurements = {name: seconds for name, seconds in measurements.items()
                              if seconds is not None and name in self.capability}
         self.predictions = {name: 0 if score == 0 else self.measurements.get(name)
@@ -236,8 +269,12 @@ class TestProgress:
         self.unmeasured = {name for name, seconds in self.predictions.items() if seconds is None}
         self.scored = {name for name, score in self.capability.items() if score > 0}
         self.samples = {}
+
+        # Progress is only animated on a real terminal; logs get periodic plain lines.
         self.stream = sys.stderr
         self.terminal = self.stream.isatty() and os.environ.get("TERM") != "dumb"
+
+        # Protected state is shared by the test runner and the redraw thread.
         self.lock = Lock()
         self.done = Event()
         self.section = ()
@@ -247,64 +284,81 @@ class TestProgress:
         self.last_update = float("-inf")
         self.display = None
 
+    # Warn once, then start the background redraw thread.
     def __enter__(self):
         if self.unmeasured:
             print(f"Note: real runtime measurements do not exist for {len(self.unmeasured)}/{len(self.scored)} "
                   "test cases. Estimates may be imprecise.", file=self.stream, flush=True)
+
         self.reporter = Thread(target=self.refresh, daemon=True)
         self.reporter.start()
         return self
 
+    # Stop the redraw thread and remove any partial display before leaving.
     def __exit__(self, *_):
         self.done.set()
         self.reporter.join()
+
         self._clear_display()
         self.stream.flush()
 
+    # Redraw faster on a terminal; logs only need occasional lines.
     def refresh(self):
         while not self.done.wait(1 if self.terminal else 5):
             self.render()
 
+    # Switch the summary to a new group and reset its per-group counters.
     def start_group(self, title):
         with self.lock:
             self.section = self.groups[title]
             self.counts.clear()
+
         self.render(force=True)
 
+    # Remember when the current test started so its runtime can be sampled later.
     def start_test(self, name):
         with self.lock:
             self.current = (name, monotonic())
 
+    # Record a non-skipped sample, clear the current test, and count the outcome.
     def finish_test(self, name, label):
         with self.lock:
             if label != "SKIP" and self.current is not None:
                 self.samples[name] = monotonic() - self.current[1]
             self.current = None
             self.count({name}, label)
+
         self.render()
 
+    # Classify a result as ok, skipped or failed and remove it from the remaining set.
     def count(self, names, label):
         completed = len(self.remaining.intersection(names))
         self.remaining.difference_update(names)
+
         outcome = "failed" if label in FAILURE_STATUSES else "skipped" if label == "SKIP" else "ok"
         self.counts[outcome] += completed
         self.total_counts[outcome] += completed
 
+    # A failed class or module fixture counts all of its cases at once.
     def fixture(self, name, label):
         phase, _, subject = name.removesuffix(")").partition(" (")
+
         if phase in ("setUpClass", "setUpModule"):
             with self.lock:
                 self.count({case for case in self.section if case.startswith(subject + ".")}, label)
 
+    # Force a final render and release the group section.
     def finish_group(self):
         self.render(force=True, final=True)
 
+    # Pause the display while diagnostics write directly to the terminal.
     @contextmanager
     def diagnostic_output(self):
         with self.lock:
             self._clear_display()
             yield
 
+    # Erase the previous display only when its width still matches; otherwise start a fresh line.
     def _clear_display(self, columns=None):
         if self.display is not None:
             rows, previous_columns = self.display
@@ -313,15 +367,19 @@ class TestProgress:
             else:
                 # A resize can reflow the previous output. Start below it.
                 self.stream.write("\n")
+
             self.display = None
 
+    # Prefer the stream's own width, falling back to the process terminal.
     def terminal_columns(self):
         try:
             columns = os.get_terminal_size(self.stream.fileno()).columns
         except OSError:
             columns = 0
+
         return columns or get_terminal_size().columns
 
+    # Fit one host-wide scale factor from all known capability score and runtime pairs.
     def host_factor(self):
         """Seconds per capability score on this host.
 
@@ -329,40 +387,57 @@ class TestProgress:
         squares, H = sum(c * t) / sum(c^2), over the stored and current measurements. It is 1.0 before the first
         measurement, so the capability scores themselves are the rough first estimate.
         """
+
         pairs = [(self.capability[name], seconds) for name, seconds in self.measurements.items()]
         pairs += [(self.capability[name], seconds) for name, seconds in self.samples.items()
                   if name in self.capability and self.capability[name] > 0]
+
         denominator = sum(score * score for score, _ in pairs)
         return sum(score * seconds for score, seconds in pairs) / denominator if denominator else 1.0
 
+    # Use the stored estimate if present, otherwise scale the capability score to this host.
     def estimate(self, name):
         """A real moving-average measurement, else the group's capability score scaled to this host."""
         measured = self.predictions[name]
         return measured if measured is not None else self.capability[name] * self.host_factor()
 
+    # Estimate the remaining wall time, discounting the part of the current test already spent.
     def eta(self, scope, remaining, now):
         seconds = sum(self.estimate(name) for name in remaining)
+
         if self.current and self.current[0] in remaining:
             seconds -= min(self.estimate(self.current[0]), now - self.current[1])
+
         return format_duration(max(0.0, seconds))
 
+    # Compose the section and overall lines, redrawing only when the interval or width allows.
     def render(self, *, force=False, final=False):
         with self.lock:
             now = monotonic()
             if not self.section or (not force and now - self.last_update < (0.2 if self.terminal else 5)):
                 return
+
             remaining = self.remaining.intersection(self.section)
             total = len(self.section)
             completed = total - len(remaining)
-            counts = "  ".join(f"{self.counts[label]} {label}" for label in ("ok", "skipped", "failed"))
-            section = (f"  {progress_bar(completed, total)} {completed}/{total} | {counts}"
-                       f"  ETA {self.eta(self.section, remaining, now)}")
+
             discovered = len(self.discovered)
+            width = len(str(discovered))
+
+            counts = "  ".join(f"{self.counts[label]:>{width}} {label}"
+                               for label in ("ok", "skipped", "failed"))
+            section = (f"  Suite {progress_bar(completed, total)} "
+                       f"{completed:>{width}}/{total:>{width}} | {counts} | "
+                       f"ETA {self.eta(self.section, remaining, now)}")
+
             finished = discovered - len(self.remaining)
-            overall_counts = "  ".join(f"{self.total_counts[label]} {label}"
+            overall_counts = "  ".join(f"{self.total_counts[label]:>{width}} {label}"
                                        for label in ("ok", "skipped", "failed"))
-            overall = (f"Total {progress_bar(finished, discovered)} {finished}/{discovered} | "
-                       f"{overall_counts}  ETA {self.eta(self.discovered, self.remaining, now)}")
+            overall = (f"Total {progress_bar(finished, discovered)} "
+                       f"{finished:>{width}}/{discovered:>{width}} | {overall_counts} | "
+                       f"ETA {self.eta(self.discovered, self.remaining, now)}")
+
+            # Fold the section into the overall line when there is not enough width for two lines.
             columns = self.terminal_columns() if self.terminal else 0
             if self.show_groups:
                 combined = f"{section} | {overall}"
@@ -370,6 +445,8 @@ class TestProgress:
                          else (combined,))
             else:
                 lines = (overall,)
+
+            # Remember the displayed line count so the next redraw can overwrite it.
             self._clear_display(columns)
             self.stream.write("\n".join(lines))
             if columns and not final and all(len(line) < columns for line in lines):
@@ -382,10 +459,12 @@ class TestProgress:
                 self.section = ()
 
 
+# Report a log write failure without disturbing the test run.
 def log_error(path, error):
     print(f"Could not write test log to {path}: {error}", file=sys.stderr, flush=True)
 
 
+# Open the detailed log under a lock, degrading to no log when it is unavailable.
 @contextmanager
 def open_test_log(path):
     with ExitStack() as lock:
@@ -408,21 +487,26 @@ def open_test_log(path):
                 log_error(path, exc)
 
 
+# Mirror terminal output into the log while keeping the terminal's own formatting.
 class TestOutput:
     """Share result summaries with the log while progress writes directly to the terminal."""
 
+    # Keep the two sinks and any pending log error.
     def __init__(self, terminal, log):
         self.terminal = terminal
         self.log = log
         self.error = None
 
+    # Write through to the terminal, then record the same text.
     def write(self, text):
         self.terminal.write(text)
         self.record(text)
 
+    # Flush only the terminal; the log is line-buffered.
     def flush(self):
         self.terminal.flush()
 
+    # Strip color escapes before logging and disable logging if a write fails.
     def record(self, text):
         if self.log is not None:
             try:
@@ -432,19 +516,24 @@ class TestOutput:
                 self.log = None
 
 
+# Report one result per case, attribute fixture failures to their cases, and feed the progress display.
 class GroupedResult(BadgeResult):
-    def __init__(self, stream, descriptions, verbosity, *, verbose, color, progress):
+    # Store reporting options and per-case scratch state.
+    def __init__(self, stream, descriptions, verbosity, *, verbose, color, progress, log_path=None):
         super().__init__(stream, descriptions, verbosity)
         self.verbose = verbose
         self.color = color
         self.progress = progress
+        self.log_path = log_path
         self.case = None
         self.fixtures = {}
         self.traced_output_lengths = (0, 0)
 
+    # Color a result label only when color output is enabled.
     def status(self, label):
         return f"\x1b[{COLORS[label]}m{label}\x1b[0m" if self.color else label
 
+    # Reset per-group counts and announce the group.
     def start_group(self, title):
         self.group = Counter()
         if self.verbose >= 1:
@@ -453,6 +542,7 @@ class GroupedResult(BadgeResult):
         if self.progress:
             self.progress.start_group(title)
 
+    # Flush deferred fixtures, finish the progress group, and print the group summary.
     def finish_group(self):
         self.show_fixtures()
         if self.progress:
@@ -465,6 +555,7 @@ class GroupedResult(BadgeResult):
             self.stream.writeln(f"  {self.status(label)} ({counts})")
             self.stream.flush()
 
+    # Remember the outcome counts before the test so stopTest can see what it added.
     def startTest(self, test):
         self.show_fixtures()
         self.case = test
@@ -476,9 +567,11 @@ class GroupedResult(BadgeResult):
             self.stream.write(f"  {test.id()} ... ")
             self.stream.flush()
 
+    # The outcome lists that startTest snapshots and stopTest diffs.
     def outcomes(self):
         return self.errors, self.failures, self.unexpectedSuccesses, self.expectedFailures, self.skipped
 
+    # Classify only the outcomes added during this test and report one final result.
     def stopTest(self, test):
         errors, failures, unexpected, expected, skipped = (
             items[start:] for items, start in zip(self.outcomes(), self.before)
@@ -503,16 +596,19 @@ class GroupedResult(BadgeResult):
         self.case = None
         super().stopTest(test)
 
+    # An error outside a running test belongs to a fixture and is reported at group end.
     def addError(self, test, err):
         super().addError(test, err)
         if self.case is None:
             self.fixtures.setdefault((test.id(), "ERROR"), []).append(self.errors[-1][1])
 
+    # Likewise, hold fixture skips until the group is finished.
     def addSkip(self, test, reason):
         super().addSkip(test, reason)
         if self.case is None:
             self.fixtures.setdefault((test.id(), "SKIP"), []).append(reason)
 
+    # Report and clear the fixture results collected for the current group.
     def show_fixtures(self):
         for (name, label), details in self.fixtures.items():
             if self.progress:
@@ -522,6 +618,7 @@ class GroupedResult(BadgeResult):
             self.show_result(name, label, note, diagnostics=diagnostics)
         self.fixtures.clear()
 
+    # Print a result on the terminal when notable, otherwise only record it in the log.
     def show_result(self, name, label, note="", *, diagnostics=()):
         self.group[label] += 1
         suffix = f" ({note})" if note else ""
@@ -530,18 +627,23 @@ class GroupedResult(BadgeResult):
                 if self.case is None or self.verbose < 2:
                     self.stream.write(f"  {name} ... ")
                 self.stream.writeln(self.status(label) + suffix)
-                for subject, trace in diagnostics:
+                details = list(diagnostics)
+                for subject, trace in details:
                     self.show_details(subject, trace)
+                if details and self.log_path:
+                    self.stream.writeln(f"  Full output: {shorten(str(self.log_path))}")
                 self.stream.flush()
         else:
             self.stream.record(f"  {name} ... {label}{suffix}\n")
 
+    # Indent traceback text under a pipe, like the status-line output tail, and keep blank lines empty.
     def show_details(self, name, details):
         if name:
             self.stream.writeln(f"    {name}")
         for line in details.splitlines():
-            self.stream.writeln(f"    {line}" if line else "")
+            self.stream.writeln(f"    | {line}" if line else "")
 
+    # Record the captured output lengths used by a failure trace, then restore standard behavior.
     def _restoreStdout(self):
         if self.buffer and self.stream.log is not None:
             # Failure traces include only the output captured at the time of the failure.
@@ -558,6 +660,7 @@ class GroupedResult(BadgeResult):
         self._mirrorOutput = False
         super()._restoreStdout()
 
+    # Keep precondition assertion messages short, but log their traceback separately.
     def _exc_info_to_string(self, err, test):
         if self.buffer and self.stream.log is not None:
             self.traced_output_lengths = (len(self._stdout_buffer.getvalue()), len(self._stderr_buffer.getvalue()))
@@ -567,18 +670,25 @@ class GroupedResult(BadgeResult):
             return str(err[1])
         return super()._exc_info_to_string(err, test)
 
+    # Suppress the default trailing error dump; each error was already shown with its case.
     def printErrors(self):
         # Errors are printed with their cases or group fixtures.
         pass
 
 
+# Run the suite with an optional detailed log and preserve unexpected exceptions in it.
 def run(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, log_file):
     path = Path(log_file)
+
     with nullcontext() if verbose else open_test_log(path) as log:
         output = TestOutput(sys.stderr, log)
         try:
             return run_suite(tests_dir, verbose=verbose, write_badges=write_badges,
-                             runtime_dir=runtime_dir, badges_dir=badges_dir, output=output)
+                             runtime_dir=runtime_dir, badges_dir=badges_dir, output=output,
+                             log_path=None if verbose else path)
+        except KeyboardInterrupt:
+            print("Interrupted.", file=output)
+            return 130
         except BaseException:
             output.record(format_exc())
             raise
@@ -587,30 +697,37 @@ def run(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, log_file):
                 log_error(path, output.error)
 
 
-def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, output):
+# Discover, group, and execute the suite, then persist timings and badges.
+def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, output, log_path=None):
     tests_dir = Path(tests_dir)
     # A standalone runtime installs its test packages into a private target.
     private = Path(runtime_dir) / "packages"
     if private.is_dir() and str(private) not in sys.path:
         sys.path.insert(0, str(private))
+
     suite = unittest.defaultTestLoader.discover(str(tests_dir), top_level_dir=str(tests_dir.parent))
     groups = grouped_suites(suite)
     if not groups:
         print(f"No tests discovered in {tests_dir}.", file=output)
         return 5
+
+    # Shared preconditions run as their own leading group so failures stop the run early.
     preconditions = precondition_suite(suite)
     if preconditions.countTestCases():
         groups.insert(0, (PRECONDITION_GROUP, preconditions))
 
+    # Run groups in order, starting each fresh and aborting after a failed precondition group.
     def run_groups(result):
         for title, group in groups:
             if result.shouldStop:
                 break
+
             result.start_group(title)
             group.run(result)
             # Each top-level suite tears down its last fixture. Start the next suite fresh.
             result._previousTestClass = None
             result.finish_group()
+
             if title == PRECONDITION_GROUP and not result.wasSuccessful():
                 result.stream.writeln("  Fix the failed preconditions and rerun loaf test.")
                 break
@@ -623,21 +740,37 @@ def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, outp
         except (OSError, UnicodeError, ValueError, OverflowError) as exc:
             print(f"Could not read test runtimes from {path}: {exc}", file=output)
             measurements = {}
+
         progress = TestProgress(groups, measurements, show_groups=verbose >= 1)
+
+    # Color only on a terminal that did not opt out.
     color = sys.stderr.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
     runner = unittest.TextTestRunner(
         stream=output, verbosity=0, warnings=None if sys.warnoptions else "default", buffer=True,
-        resultclass=partial(GroupedResult, verbose=verbose, color=color, progress=progress),
+        resultclass=partial(GroupedResult, verbose=verbose, color=color, progress=progress,
+                             log_path=log_path),
     )
-    if progress:
-        with progress:
+    try:
+        if progress:
+            with progress:
+                result = runner.run(run_groups)
+            try:
+                save_measurements(path, progress.discovered, progress.samples)
+            except (OSError, AlreadyRunningError) as exc:
+                print(f"Could not save test runtimes to {path}: {exc}", file=output)
+        else:
             result = runner.run(run_groups)
-        try:
-            save_measurements(path, progress.discovered, progress.samples)
-        except (OSError, AlreadyRunningError) as exc:
-            print(f"Could not save test runtimes to {path}: {exc}", file=output)
-    else:
-        result = runner.run(run_groups)
+    except KeyboardInterrupt:
+        # Keep the timings of the tests that finished, then leave without a traceback.
+        if progress:
+            try:
+                save_measurements(path, progress.discovered, progress.samples)
+            except (OSError, AlreadyRunningError) as exc:
+                print(f"Could not save test runtimes to {path}: {exc}", file=output)
+        print("Interrupted.", file=output)
+        return 130
+
+    # Badge updates are best effort: a failure is reported but does not hide the test result.
     if write_badges:
         try:
             project = Path(badges_dir)

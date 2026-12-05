@@ -4,11 +4,13 @@ on:
   push:
     tags: ["v*"]
 
+# Writing the release and recording build provenance need these scopes.
 permissions:
   contents: write
   id-token: write
   attestations: write
 
+# Serialise runs so two tag pushes cannot race on one release.
 concurrency:
   group: release-${{ github.ref }}
 
@@ -17,15 +19,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
+      # Full history keeps the pushed tag and its notes available.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+
+      # The release helper scripts require Python 3.11 or newer.
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+
       - name: Install the Debian package checker
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends lintian
+
       - name: Build and check release assets
         env:
           # Optional: a lasting Ed25519 private key in PEM, which lets users pin the release's public key.
@@ -37,10 +44,12 @@ jobs:
           fi
           bash scripts/build-release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/loaf-release" --full-licenses
           rm -f -- "$RUNNER_TEMP/loaf-signing-key.pem"
+
       - name: Rehearse an offline handoff with the release executable and Debian package
         run: |
           python3 python-package/tests/release_handoff.py "$RUNNER_TEMP/loaf-release/loaf" \
             --deb "$RUNNER_TEMP/loaf-release/"loaf_*_all.deb
+
       - name: Attest the release binaries
         id: provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -48,6 +57,8 @@ jobs:
           subject-path: |
             ${{ runner.temp }}/loaf-release/loaf
             ${{ runner.temp }}/loaf-release/loaf_*_all.deb
+
+      # Update an existing draft, skip a published release, or create a new draft.
       - name: Attach assets to a draft release
         env:
           GH_TOKEN: ${{ github.token }}

@@ -16,6 +16,7 @@ from tests import ROOT, TESTS_DIR
 from tests.docker_support import DOCKER_ENGINE, DOCKER_TESTS, command
 
 
+# Precondition probe: the standalone build needs Linux amd64 and its tools.
 def check_debian_build_host():
     if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
         raise AssertionError("The Debian package test builds the standalone executable on Linux amd64.")
@@ -24,6 +25,7 @@ def check_debian_build_host():
         raise AssertionError(f"Install the Debian package build tools: {', '.join(missing)}.")
 
 
+# Detect default files modified in the working tree but not committed.
 def uncommitted_default_config():
     """Name the default files that the package build leaves out because Git holds an older version."""
     if not (ROOT / ".git").exists() or not shutil.which("git"):
@@ -38,6 +40,7 @@ def uncommitted_default_config():
 class DebianPackageTests(unittest.TestCase):
     preconditions = (DOCKER_ENGINE, Precondition("Debian package build host", check_debian_build_host))
 
+    # Build one release package that every test can inspect and install.
     @classmethod
     def setUpClass(cls):
         folder = TemporaryDirectory(prefix="loaf-deb-")
@@ -57,6 +60,7 @@ class DebianPackageTests(unittest.TestCase):
         shutil.copyfile(package, cls.output / "loaf.deb")
         cls.package = package
 
+    # Metadata, file list and conffiles must match the packaging contract.
     def test_control_fields_conffiles_and_files(self):
         control = command(["dpkg-deb", "--field", str(self.package)])
         self.assertIn("Architecture: all\n", control)
@@ -81,6 +85,7 @@ class DebianPackageTests(unittest.TestCase):
             expected.append("/etc/loaf/mcpo.json")
         self.assertEqual(conffiles.splitlines(), expected)
 
+    # Install and purge the package in clean Debian 12 and 13 containers.
     def test_package_installs_runs_and_purges_on_debian_12_and_13(self):
         # The package embeds the committed defaults but the working tree's tests and docs, which then disagree.
         if changed := uncommitted_default_config():

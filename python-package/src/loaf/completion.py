@@ -22,17 +22,21 @@ TOP = "."
 SINGLE_ARGUMENT = ("docs", "run", "stop", "restart")
 
 
+# Where the per-user completion script lives.
 def user_path() -> Path:
     """The per-user directory that bash-completion searches before the system one."""
     configured = os.environ.get("BASH_COMPLETION_USER_DIR", "").split(":")[0]
     base = Path(configured) if configured else locks.data_home() / "bash-completion"
+
     return base / "completions/loaf"
 
 
+# Derive positional words and options for every command from the CLI tables.
 def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str | None]]:
     """Positional words and options per command, and each option value's kind: directory, file or none."""
     from . import cli
 
+    # Positional completions per top-level command or subcommand.
     arguments = {
         TOP: list(cli.COMMAND_HELP),
         **{command: ["all", *cli.SETUP_PARTS] for command in cli.INSTALL_MODES},
@@ -44,6 +48,7 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
         "docker rm": list(resources.SELECTABLE),
     }
     arguments["download mcpo"] = arguments["download"]
+
     parser = argparse.ArgumentParser(add_help=False)
     cli.add_options(parser)
     actions = [action for action in parser._actions if action.help != argparse.SUPPRESS]
@@ -57,6 +62,8 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
         return [flag for option in sorted(selected, key=order.index) for flag in flags[option]]
 
     options = {TOP: option_words((*cli.GLOBAL_OPTIONS, "--version"))}
+
+    # Build option lists per command and derive a key for every subcommand too.
     for command, details in cli.COMMAND_HELP.items():
         common = [flag for flag in cli.GLOBAL_OPTIONS
                   if flag != "--project-dir" or command not in cli.PROJECTLESS_COMMANDS]
@@ -72,6 +79,7 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
     options["download mcpo"] = [flag for flag in options["download"] if flag not in download_model_flags]
     options["backup --verify"] = option_words(cli.TRANSFER_OPTIONS) + option_words(cli.GLOBAL_OPTIONS)
 
+    # Classify option values so the script offers directories or files.
     values = {}
     for action in actions:
         if action.metavar:
@@ -80,10 +88,12 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
     return arguments, options, values
 
 
+# Render the Bash completion script from the derived tables.
 def script(*, system: bool = False) -> str:
     from . import cli
 
     arguments, options, values = words()
+
     if not system and assets.standalone_executable() is not None:
         options[TOP].append("--license")
 
@@ -206,20 +216,27 @@ complete -F _loaf loaf
 """
 
 
+# Whether loaf created this completion file, judged by its first line.
 def owned(path: Path) -> bool:
     if path.is_symlink() or not path.is_file():
         return False
+
     with path.open(encoding="utf-8", errors="replace") as source:
         return source.readline().startswith(MARKER)
 
 
+# Install the completion file for the current user.
 def install() -> str:
     if assets.debian_package():
         return f"The loaf Debian package provides Bash completion in {SYSTEM_PATH}. Nothing to install."
+
     target = user_path()
     if (target.exists() or target.is_symlink()) and not owned(target):
         raise OSError(f"{target} exists and was not created by loaf. Remove it first.")
+
     target.parent.mkdir(parents=True, exist_ok=True)
+
+    # Install atomically by writing beside the target, then renaming it into place.
     staging = target.with_name(f".{target.name}.tmp")
     staging.write_text(script(), encoding="utf-8")
     staging.replace(target)
@@ -230,6 +247,7 @@ def install() -> str:
     return message
 
 
+# Remove a loaf-owned completion file.
 def remove() -> str:
     target = user_path()
     if not (target.exists() or target.is_symlink()):
@@ -241,4 +259,5 @@ def remove() -> str:
         message = f"Removed {target}. Open a new shell to stop completing loaf."
     if assets.debian_package():
         message += f"\nThe Debian package keeps {SYSTEM_PATH} until the package is removed."
+
     return message

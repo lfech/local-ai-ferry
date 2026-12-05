@@ -1,3 +1,6 @@
+# compose.mcpo-webui.yml - loaf adds this file while MCPO is enabled.
+# Give WebUI read-only access to the generated MCPO tools.
+
 x-mcpo-webui: &mcpo-webui
   environment:
     LOAF_MCPO_GENERATION: "${LOAF_MCPO_GENERATION:-}"
@@ -5,6 +8,7 @@ x-mcpo-webui: &mcpo-webui
   volumes:
     - mcpo:/run/loaf-mcpo:ro
 
+# Both serving profiles share the connection.
 services:
   open-webui:
     <<: *mcpo-webui

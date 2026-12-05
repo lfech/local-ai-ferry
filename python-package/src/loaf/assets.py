@@ -25,6 +25,7 @@ SYSTEM_TEST_SOURCE = Path("/usr/share/loaf/verification")
 DISTRIBUTION = "local-ai-ferry"
 
 
+# Directory holding the packaged default configuration.
 def config_dir() -> Path:
     return DATA_DIR / "config"
 
@@ -33,10 +34,12 @@ def disk_temp_dir() -> Path:
     """Prefer disk-backed temporary storage for large staging files."""
     if configured := os.environ.get("TMPDIR"):
         return Path(configured).resolve()
+
     disk = Path("/var/tmp")
     return disk if os.access(disk, os.W_OK | os.X_OK) else Path(gettempdir())
 
 
+# True when running from the Debian package's deployment data.
 def debian_package() -> bool:
     return DEBIAN_PACKAGE_MARKER.is_file()
 
@@ -53,6 +56,7 @@ def system_directories() -> tuple[Path, Path]:
         if content.startswith("{"):
             paths = json.loads(content)
             return Path(paths["config"]), Path(paths["data"])
+
     # Earlier Debian packages used a text-only marker and the standard directories.
     return SYSTEM_CONFIG_DIR, SYSTEM_PROJECT_DIR
 
@@ -61,6 +65,7 @@ def data_path(project: Path, relative: Path, *, checkout: bool | None = None) ->
     """Locate generated data in a checkout or a portable or system deployment."""
     if checkout is None:
         checkout = (project / "python-package/pyproject.toml").is_file() and project != system_directories()[1]
+
     return project / CHECKOUT_STORAGE / relative.relative_to("dist") if checkout else project / relative
 
 
@@ -76,6 +81,7 @@ def source_checkout() -> Path | None:
 
 
 def standalone_executable() -> Path | None:
+    # Only trust the variable when the runtime carries the release marker.
     executable = os.environ.get("LOAF_RELEASE_EXECUTABLE")
     runtime = Path(sys.base_prefix).parent
     return Path(executable) if executable and (runtime / ".loaf-release").is_file() else None
@@ -88,6 +94,7 @@ def release_version() -> str:
     if metadata and metadata.is_file() and (
             match := re.search(r'(?m)^version = "([^"]+)"$', metadata.read_text(encoding="utf-8"))):
         return match[1]
+
     try:
         return importlib.metadata.version(DISTRIBUTION)
     except importlib.metadata.PackageNotFoundError:
@@ -95,12 +102,16 @@ def release_version() -> str:
 
 
 def installation() -> str:
+    # Name the channel that provides this launcher, most specific first.
     if debian_package():
         return "Debian package"
+
     if (executable := standalone_executable()) is not None:
         return f"standalone executable {executable}"
+
     if (checkout := source_checkout()) is not None:
         return f"source checkout {checkout}"
+
     return "Python package"
 
 

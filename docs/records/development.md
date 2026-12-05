@@ -7,6 +7,42 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-05 16:15 CET — Aligned test progress counters
+
+- The suite and total progress lines pad the completed/total fields and the outcome counts to the width of the
+  discovered total, so a suite with 11 cases and a total with 531 cases keep the same column positions. The ETA
+  now follows a `|` separator: `... | 0 failed | ETA 2s`.
+
+## 2026-12-05 16:05 CET — Unified failure output and advisory guides
+
+- Test failures now use the status-line shape: `test ... FAIL`, then the traceback and captured streams
+  indented with `    |`, then a shortened `Full output: PATH` in non-verbose runs. Verbose runs keep the live
+  traceback and print no log path.
+- The architecture's Command output section and the testing specification now carry short advisory guides for
+  that indentation, the `  |` output tails and `Full output` path, and the Ctrl-C behavior: clear the progress,
+  print `Interrupted.`, save the timings of finished tests and exit 130 without a traceback.
+
+## 2026-12-05 15:55 CET — Step ETAs, test grouping and interrupt handling
+
+- Long status-line steps now record their successful duration in `<command>.timings.json` next to the command
+  log. After a step has taken at least 15 s once, its line shows a rough bar and ETA; the first run keeps the
+  elapsed-time display. Transfer commands keep their byte-based progress and ETA.
+- `loaf test -v` prefixes the suite progress line with `Suite` and indents it two spaces, so it sits like the
+  wrapped `Total` line. The default report still shows only the total counter.
+- The standardly skipped tests left `Other checkout tests`: `test_acceleration` has its own `Acceleration`
+  group, and `test_docker_research` joined `Docker and Debian package workflows`.
+- `loaf test` catches `KeyboardInterrupt`, saves the timings of the tests that finished, prints `Interrupted.`
+  and exits 130 instead of a traceback. The help-order test now checks the last option rather than the last
+  wrapped line, so it passes at any terminal width.
+
+## 2026-12-05 15:20 CET — Readability comments across the codebase
+
+- Added full-line comments and blank lines across the application modules, container scripts, tests, release
+  scripts, examples, compose and workflow configuration and Debian maintainer scripts. Comments explain intent,
+  invariants and non-obvious trickery; blank lines separate guard, setup, phase and return boundaries.
+- No code was changed. Code token streams for Python and comment-stripped lines for the other languages match
+  the snapshot taken before the pass. Data-only model examples and test fixture INIs were left unchanged.
+
 ## 2026-12-05 14:45 CET — SLOC counter
 
 - `scripts/slocs.sh` counts tracked source files by language. It reports code, comment and blank lines, SLOC

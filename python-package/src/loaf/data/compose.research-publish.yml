@@ -11,6 +11,7 @@ services:
         host_ip: "${LOAF_RESEARCH_API_BIND_ADDRESS:-127.0.0.1}"
     networks: [research-control, research-api]
 
+# This bridge publishes the API without granting the controller outbound access.
 networks:
   research-api:
     driver_opts:

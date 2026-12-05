@@ -12,6 +12,7 @@ server:
   limiter: false
   image_proxy: false
 
+# JSON is required for Open WebUI's search integration; HTML serves direct browsing.
 search:
   safe_search: 0
   formats:

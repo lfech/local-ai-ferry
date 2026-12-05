@@ -36,6 +36,7 @@ import urllib.request
 
 import otlp
 
+# Container paths and endpoints: staged config, run records, key and dispatcher.
 CONFIG = Path(os.environ.get("LOAF_RESEARCH_CONFIG", "/research/config"))
 RUNS = Path(os.environ.get("LOAF_RESEARCH_RUNS", "/research/runs"))
 KEY_FILE = Path(os.environ.get("LOAF_RESEARCH_KEY_FILE", "/run/secrets/research-key"))
@@ -52,6 +53,8 @@ OPERATIONS = {
     "serve.lora.scale/1": "Request-scoped scales of the staged LoRA adapters on the runner that serves chats.",
 }
 SWEEP_OPERATIONS = ("score.logprob/1", "serve.lora.scale/1")
+
+# Whole-request limits are enforced during validation, before a run starts.
 LIMITS = {"examples": 256, "arms": 16, "repeats": 100, "adapters_per_recipe": 8, "top_k": 1000,
           "prompt_characters": 8192, "request_bytes": 1024 * 1024, "concurrent_runs": 1}
 IDEMPOTENCY_KEY = re.compile(r"[A-Za-z0-9._:-]{1,128}")
@@ -66,22 +69,27 @@ FULL_VOCABULARY = 1 << 30
 KEEP_ALIVE = "15m"
 
 
+# A manifest, recipe or runner state that an experiment must not run with.
 class ResearchError(Exception):
     """A manifest, recipe or runner state that an experiment must not run with."""
 
 
+# A request that contradicts an earlier one or the current runner generation.
 class Conflict(ResearchError):
     """A request that contradicts an earlier one or the current runner generation (HTTP 409)."""
 
 
+# A request for an operation or artifact that this controller does not offer.
 class Unsupported(ResearchError):
     """A request for an operation or artifact that this controller does not offer (HTTP 422)."""
 
 
+# UTC timestamps with seconds precision keep run ordering readable.
 def now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+# Reject duplicate JSON keys, which could otherwise hide a conflicting value.
 def unique_object(pairs):
     result = {}
     for key, value in pairs:
@@ -91,23 +99,29 @@ def unique_object(pairs):
     return result
 
 
+# Parse a bounded JSON object, rejecting arrays, duplicates and oversize input.
 def parse_json(data: bytes, label: str) -> dict:
     if len(data) > LIMIT:
         raise ResearchError(f"{label} exceeds 1 MiB")
+
     try:
         value = json.loads(data, object_pairs_hook=unique_object)
     except ValueError as exc:
         raise ResearchError(f"{label}: {exc}") from exc
+
     if not isinstance(value, dict):
         raise ResearchError(f"{label}: expected a JSON object")
+
     return value
 
 
+# Raise a ResearchError with a message suitable for the client.
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise ResearchError(message)
 
 
+# Enforce exact object keys: required present and only known optional keys.
 def fields(value: dict, label: str, required: set[str], optional: set[str] = frozenset()) -> None:
     require(isinstance(value, dict), f"{label}: expected an object")
     missing, unknown = required - value.keys(), value.keys() - required - optional
@@ -115,12 +129,15 @@ def fields(value: dict, label: str, required: set[str], optional: set[str] = fro
     require(not unknown, f"{label}: unknown {', '.join(sorted(unknown))}")
 
 
+# Accept a real number in range and return it as float.
 def number(value, label: str, low: float, high: float) -> float:
     require(isinstance(value, (int, float)) and not isinstance(value, bool) and low <= value <= high,
             f"{label}: expected a number from {low} to {high}")
+
     return float(value)
 
 
+# Validate a staged recipe's schema, digests, adapters and optional runner pin.
 def validate_recipe(recipe: dict) -> dict:
     fields(recipe, "recipe", {"schema", "name", "version", "model", "adapters"},
            {"description", "runner", "tolerance"})
@@ -131,9 +148,11 @@ def validate_recipe(recipe: dict) -> dict:
     fields(model, "recipe model", {"sha256", "license"}, {"ollama", "source"})
     require(isinstance(model["sha256"], str) and DIGEST.fullmatch(model["sha256"]) is not None,
             "recipe model: sha256 must be 64 lowercase hexadecimal digits")
+
     adapters = recipe["adapters"]
     require(isinstance(adapters, list) and 1 <= len(adapters) <= LIMITS["adapters_per_recipe"],
             "recipe: one to eight adapters")
+
     names = set()
     for index, adapter in enumerate(adapters):
         label = f"recipe adapter {index + 1}"
@@ -154,9 +173,11 @@ def validate_recipe(recipe: dict) -> dict:
         fields(recipe["runner"], "recipe runner", set(), {"build_info"})
     if "tolerance" in recipe:
         number(recipe["tolerance"], "recipe tolerance", 0, 1)
+
     return recipe
 
 
+# Validate an experiment manifest and its examples, arms and limits.
 def validate_experiment(manifest: dict) -> dict:
     fields(manifest, "experiment", {"schema", "name", "kind", "recipe", "examples", "arms"},
            {"description", "add_special", "repeats", "temperature", "seed", "top_k", "tolerance", "expected"})
@@ -166,6 +187,7 @@ def validate_experiment(manifest: dict) -> dict:
     require(manifest["kind"] == "adapter-sweep", "experiment: kind must be adapter-sweep")
     require(isinstance(manifest["recipe"], str) and NAME.fullmatch(manifest["recipe"]) is not None,
             "experiment: invalid recipe name")
+
     examples = manifest["examples"]
     require(isinstance(examples, list) and 1 <= len(examples) <= 256, "experiment: 1 to 256 examples")
     example_names = set()
@@ -182,6 +204,7 @@ def validate_experiment(manifest: dict) -> dict:
         require(isinstance(candidates, list) and len(candidates) == 2
                 and all(isinstance(item, str) and item for item in candidates) and candidates[0] != candidates[1],
                 f"{label}: candidates must be two different nonempty texts")
+
     arms = manifest["arms"]
     require(isinstance(arms, list) and 2 <= len(arms) <= 16, "experiment: 2 to 16 arms; the first is the baseline")
     arm_names = set()
@@ -194,6 +217,7 @@ def validate_experiment(manifest: dict) -> dict:
         require(isinstance(arm["adapters"], dict), f"{label}: adapters must map adapter names to scales")
         for name, scale in arm["adapters"].items():
             number(scale, f"{label} adapter {name}", -8, 8)
+
     require(type(manifest.get("repeats", 1)) is int and 1 <= manifest.get("repeats", 1) <= 100,
             "experiment: repeats from 1 to 100")
     require(type(manifest.get("top_k", 20)) is int and 1 <= manifest.get("top_k", 20) <= 1000,
@@ -214,9 +238,11 @@ def validate_experiment(manifest: dict) -> dict:
                     f"experiment expected {name}: name every arm")
             for arm, value in margins.items():
                 number(value, f"experiment expected {name} {arm}", -1000, 1000)
+
     return manifest
 
 
+# Load and validate a staged recipe, with a recovery hint when it is missing.
 def load_recipe(name: str) -> dict:
     path = CONFIG / "recipes" / f"{name}.json"
     try:
@@ -225,16 +251,20 @@ def load_recipe(name: str) -> dict:
         raise ResearchError(f"recipe {name} is not staged. Run loaf download research.") from exc
 
 
+# All runner traffic goes through this narrow, authenticated adapter.
 class Dispatcher:
     """The research dispatcher's API, which forwards an allowlist of runner endpoints."""
 
+    # Normalize URL and key once; timeouts are per call.
     def __init__(self, url: str, key: bytes, timeout: float = 600):
         self.url, self.key, self.timeout = url.rstrip("/"), key, timeout
 
+    # Call the dispatcher and turn its errors into research errors.
     def call(self, method: str, path: str, body=None):
         request = urllib.request.Request(
             self.url + path, data=None if body is None else json.dumps(body).encode(), method=method,
             headers={"Content-Type": "application/json", "Authorization": "Bearer " + self.key.decode()})
+
         try:
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 raw = response.read()
@@ -245,48 +275,61 @@ class Dispatcher:
             raise ResearchError(f"dispatcher {method} {path}: HTTP {exc.code} {detail}") from exc
         except (urllib.error.URLError, OSError) as exc:
             raise ResearchError(f"the research dispatcher does not answer at {self.url}: {exc}") from exc
+
         return json.loads(raw) if raw[:1] in (b"{", b"[") else raw.decode("utf-8", "replace")
 
+    # Address one runner generation's endpoint.
     def runner(self, runner_id: str, method: str, endpoint: str, body=None):
         return self.call(method, f"/v1/runners/{runner_id}/{endpoint}", body)
 
 
+# Return the single token by which text continues prompt, or refuse.
 def single_token(dispatcher: Dispatcher, runner_id: str, prompt: str, ids: list[int], text: str,
                  add_special: bool) -> int:
     full = dispatcher.runner(runner_id, "POST", "tokenize", {"content": prompt + text, "add_special": add_special})["tokens"]
+
     require(full[: len(ids)] == ids and len(full) == len(ids) + 1,
             f"candidate {text!r} does not continue the prompt {prompt!r} with exactly one token")
+
     return full[-1]
 
 
+# Extract the staged adapter digest from the path a runner reports.
 def adapter_digest(path: str) -> str | None:
     match = re.fullmatch(r"/research/config/adapters/([0-9a-f]{64})\.gguf", path)
     return match.group(1) if match else None
 
 
+# Return staging's identity record without its bulk tensor map.
 def adapter_record(digest: str) -> dict | None:
     """The identity that staging recorded for an adapter: model, rank, alpha, tensors and the finiteness check."""
     path = CONFIG / "adapters" / f"{digest}.json"
+
     try:
         return {key: value for key, value in parse_json(path.read_bytes(), path.name).items() if key != "tensors"}
     except (OSError, ResearchError):
         return None
 
 
+# Summarize the runner's loaded compute backends for comparison.
 def device_name(runner: dict) -> str:
     """The compute backends that the runner loaded, such as cpu-haswell or cuda: results are compared per device."""
     return "+".join(runner.get("backends") or ["unknown"])
 
 
+# Keep only the candidate tokens' log-probabilities from a response.
 def candidate_scores(response: dict, candidates: list[int]) -> dict[int, float]:
     probabilities = response["completion_probabilities"][0]["top_logprobs"]
     found = {item["id"]: item["logprob"] for item in probabilities}
+
     return {token: found[token] for token in candidates if token in found}
 
 
+# Holds one run's recipe, dispatcher traffic, cancellation and telemetry spans.
 class Experiment:
     """One adapter sweep: every example under every arm, repeated, with explicit adapter scales on each request."""
 
+    # Load the recipe up front; run state stays in this object.
     def __init__(self, run_id: str, manifest: dict, dispatcher: Dispatcher, cancel: threading.Event,
                  directory: Path, log=print, requires: tuple[str, ...] = (), qualified=lambda *_: None,
                  runner_id: str | None = None):
@@ -300,6 +343,7 @@ class Experiment:
         # What the telemetry export needs to describe the run.
         self.context: dict = {}
 
+    # Find or start the runner for the recipe's model and reload it when hooks changed.
     def resolve_runner(self) -> tuple[str, dict, bool]:
         digest = self.recipe["model"]["sha256"]
         models = [item for item in self.dispatcher.call("GET", "/v1/models")["models"] if item["digest"] == digest]
@@ -308,6 +352,7 @@ class Experiment:
                               "download models first.")
         preferred = self.recipe["model"].get("ollama")
         name = next((item["name"] for item in models if item["name"].split(":")[0] == preferred), models[0]["name"])
+
         if self.runner_id is None:
             runner = self.dispatcher.call("POST", "/v1/runners/load", {"model": name, "keep_alive": KEEP_ALIVE})
         else:
@@ -315,12 +360,14 @@ class Experiment:
                            if item["id"] == self.runner_id), None)
             require(runner is not None, f"runner generation {self.runner_id} ended before the experiment started")
             require(runner["digest"] == digest, f"runner generation {self.runner_id} has different model weights")
+
         needed = {f"/research/config/adapters/{adapter['sha256']}.gguf" for adapter in self.recipe["adapters"]}
         # The runner hook of the model lists every staged adapter of every recipe for these weights.
         hook = CONFIG / "runner" / digest
         staged = {f"/research/config/adapters/{line}" for line in
                   (hook.read_text().split() if hook.is_file() else ()) if not line.startswith("#")} | needed
         reloaded = False
+
         if set(runner["research_adapters"]) != staged:
             require(self.runner_id is None, "the pinned runner needs a reload to use the staged adapters; "
                     "submit without a runner or select the new generation after reload")
@@ -331,8 +378,10 @@ class Experiment:
             reloaded = True
             require(set(runner["research_adapters"]) == staged,
                     "the loaded adapters do not match the staged adapters after a reload. Run loaf download research.")
+
         return name, runner, reloaded
 
+    # Resolve the runner, measure every example and arm, then write the result.
     def run(self) -> dict:
         manifest, recipe = self.manifest, self.recipe
         started = time.time()
@@ -340,6 +389,8 @@ class Experiment:
         runner_id = runner["id"]
         props = self.dispatcher.runner(runner_id, "GET", "props")
         loaded = self.dispatcher.runner(runner_id, "GET", "lora-adapters")
+
+        # Ordinary chats must stay on the base model; no global adapter scale may leak.
         require(all(item["scale"] == 0 for item in loaded),
                 "a global adapter scale is not 0, so ordinary chats are not on the base model. Restart the serving "
                 "profile.")
@@ -349,11 +400,14 @@ class Experiment:
         for arm in manifest["arms"]:
             unknown = set(arm["adapters"]) - names
             require(not unknown, f"arm {arm['name']}: the recipe has no adapter {', '.join(sorted(unknown))}")
+
+        # Qualification is per runner build and device, not per model alone.
         build, device = props.get("build_info"), device_name(runner)
         for operation in self.requires:
             require(self.qualified(operation, build, device) is not None,
                     f"{operation} is not qualified on runner build {build} and device {device}. Run a conformance "
                     "experiment, such as adapter-margin, on this runner first.")
+
         environment = {
             "observation": "new-request", "namespace": NAMESPACE, "model": model, "runner": runner,
             "reloaded": reloaded, "build_info": build, "device": device,
@@ -371,9 +425,13 @@ class Experiment:
             "requires": list(self.requires),
         }
         self.write("environment.json", environment)
+
+        # Keep only what the telemetry export needs, not the whole environment.
         self.context = {"model": model, "build_info": props.get("build_info"), "runner": runner_id}
         add_special = manifest.get("add_special", True)
         examples = []
+
+        # Resolve every candidate to exactly one token before measuring.
         for index, example in enumerate(manifest["examples"]):
             ids = self.dispatcher.runner(runner_id, "POST", "tokenize",
                                          {"content": example["prompt"], "add_special": add_special})["tokens"]
@@ -382,10 +440,13 @@ class Experiment:
             examples.append({"name": example.get("name", f"example-{index + 1}"), "prompt_ids": ids,
                              "candidates": [{"text": text, "token": token}
                                             for text, token in zip(example["candidates"], tokens)]})
+
         observations = []
         raw_dir = self.directory / "raw"
         raw_dir.mkdir(exist_ok=True)
         sequence = 0
+
+        # Repeats are outermost so each pass sees the same runner state.
         for repeat in range(manifest.get("repeats", 1)):
             for example_index, example in enumerate(examples):
                 for arm in manifest["arms"]:
@@ -395,11 +456,14 @@ class Experiment:
                     observation = self.measure(runner_id, example, arm, digests, repeat, sequence, raw_dir)
                     observation["example"] = example_index
                     observations.append(observation)
+
         result = self.summarize(examples, observations, environment, started)
         self.write("result.json", result)
         self.context["repeatable"] = result["repeatable"]
+
         return result
 
+    # Issue one completion with a full adapter vector and record its log-probabilities.
     def measure(self, runner_id: str, example: dict, arm: dict, loaded: list[str], repeat: int, sequence: int,
                 raw_dir: Path) -> dict:
         manifest = self.manifest
@@ -412,9 +476,12 @@ class Experiment:
             # Every loaded adapter by its SHA-256 with an explicit scale: the complete vector of this request.
             "adapters": {digest: scales.get(digest, 0.0) for digest in loaded},
         }
+
         tokens = [candidate["token"] for candidate in example["candidates"]]
         started = time.time_ns()
         response = self.dispatcher.runner(runner_id, "POST", "completion", body)
+
+        # Search top-k first; fall back to the whole vocabulary when a candidate is missing.
         route = "top-k"
         scores = candidate_scores(response, tokens)
         if len(scores) < len(tokens):
@@ -424,6 +491,7 @@ class Experiment:
         ended = time.time_ns()
         timings = response.get("timings", {})
         require(timings.get("cache_n", 0) == 0, "the runner reused a cached prompt despite cache_prompt false")
+
         raw = response
         if route == "full-vocabulary":
             # The whole vocabulary is megabytes per request: keep the top-k entries and the candidates.
@@ -431,8 +499,10 @@ class Experiment:
             kept = entries[: body["n_probs"]] + [item for item in entries[body["n_probs"]:] if item["id"] in tokens]
             raw = {**response, "completion_probabilities": [{**response["completion_probabilities"][0],
                                                              "top_logprobs": kept, "vocabulary_size": len(entries)}]}
+
         with gzip.open(raw_dir / f"arm-{sequence:05d}.json.gz", "wt") as output:
             json.dump({"request": {**body, "prompt": "<prompt_ids>"}, "route": route, "response": raw}, output)
+
         margin = scores[tokens[0]] - scores[tokens[1]] if len(scores) == len(tokens) else None
         observation = {
             "sequence": sequence, "repeat": repeat, "arm": arm["name"], "route": route, "runner": runner_id,
@@ -447,13 +517,16 @@ class Experiment:
             "prompt_n": timings.get("prompt_n"), "cache_n": timings.get("cache_n"),
         }
         self.spans.append(otlp.arm_span(self.run_id, observation, example, started, ended, body))
+
         return observation
 
+    # Aggregate per example and arm, compare effects to the baseline and check repeatability.
     def summarize(self, examples: list[dict], observations: list[dict], environment: dict, started: float) -> dict:
         manifest = self.manifest
         tolerance = manifest.get("tolerance", self.recipe.get("tolerance", 1e-4))
         baseline = manifest["arms"][0]["name"]
         per_example = []
+
         for index, example in enumerate(examples):
             arms = {}
             for arm in manifest["arms"]:
@@ -471,10 +544,12 @@ class Experiment:
                                      if summary["mean"] is not None and base is not None and name != baseline else None)
             per_example.append({"name": example["name"], "prompt_ids": example["prompt_ids"],
                                 "candidates": example["candidates"], "arms": arms})
+
         summaries = [summary for example in per_example for summary in example["arms"].values()]
         spreads = [summary["spread"] for summary in summaries if summary["spread"] is not None]
         first_ms = next((item["prompt_ms"] for item in observations if item["prompt_ms"] is not None), None)
         later = [item["prompt_ms"] for item in observations[1:] if item["prompt_ms"] is not None]
+
         return {
             "run": self.run_id, "experiment": manifest["name"], "recipe": manifest["recipe"],
             "recipe_version": self.recipe["version"], "observation": "new-request", "baseline": baseline,
@@ -490,32 +565,39 @@ class Experiment:
             "environment": environment, "duration_s": round(time.time() - started, 3),
         }
 
+    # Write JSON with the manifest's arm order preserved.
     def write(self, name: str, value) -> None:
         # Keep the manifest's arm order: the first arm is the baseline.
         (self.directory / name).write_text(json.dumps(value, indent=1))
 
 
+# Compare measured arm means with a fixture's expected margins.
 def conformance(manifest: dict, examples: list[dict]) -> dict | None:
     """Compare a fixture's arm means with its expected margins; a missing mean fails it."""
     expected = manifest.get("expected")
     if expected is None:
         return None
+
     deviations = []
     for example in examples:
         for arm, value in expected["margins"][example["name"]].items():
             summary = example["arms"][arm]
             mean = summary["mean"]
             deviations.append(float("inf") if mean is None or summary["unavailable"] else abs(mean - value))
+
     worst = max(deviations)
+
     return {"operations": list(SWEEP_OPERATIONS), "tolerance": expected["tolerance"],
             "max_deviation": worst if worst != float("inf") else None, "passed": worst <= expected["tolerance"]}
 
 
+# Compare a reproduction's arm means with its original within tolerance.
 def compare(original: dict, repeated: dict) -> dict:
     """Compare the per-example arm means of a reproduction with the original run within its tolerance."""
     tolerance = original["tolerance"]
     drifts = []
     complete = len(original["examples"]) == len(repeated["examples"])
+
     for first, second in zip(original["examples"], repeated["examples"]):
         if first["name"] != second["name"] or first["candidates"] != second["candidates"] or first["arms"].keys() != second["arms"].keys():
             complete = False
@@ -527,14 +609,18 @@ def compare(original: dict, repeated: dict) -> dict:
                 complete = False
             else:
                 drifts.append(abs(a - b))
+
     same_runner = (original["environment"]["build_info"] == repeated["environment"]["build_info"])
+
     return {"original": original["run"], "tolerance": tolerance, "max_drift": max(drifts) if drifts else None,
             "reproduced": complete and bool(drifts) and max(drifts) <= tolerance, "same_build": same_runner}
 
 
+# All run state lives in SQLite beside the run directories.
 class Store:
     """Run states in SQLite next to the run directories, keyed by namespace and run ID."""
 
+    # Create the tables once; one connection is shared under a lock.
     def __init__(self, root: Path):
         self.root = root
         self.lock = threading.Lock()
@@ -547,10 +633,12 @@ class Store:
         self.db.execute("CREATE TABLE IF NOT EXISTS qualifications (operation TEXT, build TEXT, device TEXT, "
                         "run TEXT, PRIMARY KEY (operation, build, device))")
 
+    # Serialize all queries; SQLite connections are not thread-safe by default.
     def execute(self, sql: str, *values):
         with self.lock:
             return self.db.execute(sql, values).fetchall()
 
+    # Insert a queued run and, for v2, its idempotency record atomically.
     def add(self, run_id: str, experiment: str, reproduces: str | None,
             idempotency: tuple[str, str] | None = None) -> None:
         with self.lock:
@@ -565,58 +653,80 @@ class Store:
                 self.db.rollback()
                 raise
 
+    # Record a terminal state and its error.
     def finish(self, run_id: str, state: str, error: str | None = None) -> None:
         self.execute("UPDATE runs SET state = ?, finished = ?, error = ? WHERE id = ?", state, now(), error, run_id)
 
+    # Move a run to running without touching terminal fields.
     def set_state(self, run_id: str, state: str) -> None:
         self.execute("UPDATE runs SET state = ? WHERE id = ?", state, run_id)
 
+    # Startup reconciliation: no run survives a controller restart.
     def interrupted(self) -> int:
         """A controller that stopped while runs were active leaves them incomplete."""
         rows = self.execute("SELECT id FROM runs WHERE state IN ('queued', 'running')")
+
         for (run_id,) in rows:
             self.finish(run_id, "incomplete", "the controller stopped during the run")
+
         return len(rows)
 
+    # Return every run record in creation order.
     def runs(self) -> list[dict]:
         names = ("id", "namespace", "experiment", "state", "created", "finished", "error", "reproduces")
+
         return [dict(zip(names, row)) for row in self.execute("SELECT * FROM runs ORDER BY id")]
 
+    # Return one run record or None.
     def run(self, run_id: str) -> dict | None:
         return next((item for item in self.runs() if item["id"] == run_id), None)
 
+    # Record that a conformance run qualified operations on a build and device.
     def qualify(self, operations, build: str, device: str, run_id: str) -> None:
         for operation in operations:
             self.execute("INSERT OR REPLACE INTO qualifications VALUES (?, ?, ?, ?)", operation, build, device, run_id)
 
+    # Find a qualifying run for one operation, build and device.
     def qualified(self, operation: str, build: str | None, device: str) -> str | None:
         rows = self.execute("SELECT run FROM qualifications WHERE operation = ? AND build = ? AND device = ?",
                             operation, build, device)
+
         return rows[0][0] if rows else None
 
+    # List all qualification records for the capabilities document.
     def qualifications(self) -> list[dict]:
         names = ("operation", "build", "device", "run")
+
         return [dict(zip(names, row)) for row in self.execute("SELECT * FROM qualifications ORDER BY operation")]
 
+    # Look up an idempotency key's previous request and run.
     def submission(self, key: str) -> tuple[str, str] | None:
         rows = self.execute("SELECT request, run FROM submissions WHERE key = ?", key)
+
         return rows[0] if rows else None
 
 
+# Start one worker thread per run and keep their cancellation events.
 class Jobs:
+
+    # Share the store, dispatcher and optional exporter across workers.
     def __init__(self, store: Store, dispatcher: Dispatcher, exporter: otlp.Exporter | None):
         self.store, self.dispatcher, self.exporter = store, dispatcher, exporter
         self.cancels: dict[str, threading.Event] = {}
         self.threads: dict[str, threading.Thread] = {}
         self.lock = threading.Lock()
 
+    # Validate and enqueue a v1 manifest.
     def submit(self, manifest: dict, reproduces: str | None = None, requires: tuple[str, ...] = ()) -> str:
         validate_experiment(manifest)
+
         with self.lock:
             return self.enqueue(manifest, reproduces, requires)
 
+    # Resolve a v2 request, honoring idempotency under the submission lock.
     def submit_staged(self, body: dict, key: str | None) -> tuple[str, bool]:
         fingerprint = sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
         with self.lock:
             if key is not None:
                 previous = self.store.submission(key)
@@ -628,26 +738,32 @@ class Jobs:
             idempotency = (key, fingerprint) if key is not None else None
             return self.enqueue(manifest, None, requires, body.get("runner"), idempotency), False
 
+    # Persist manifest and run row, then start the worker; caller holds the lock.
     def enqueue(self, manifest: dict, reproduces: str | None, requires: tuple[str, ...],
                 runner_id: str | None = None, idempotency: tuple[str, str] | None = None) -> str:
         """Persist and start a run while the caller holds the submission lock."""
+
         load_recipe(manifest["recipe"])
         run_id = f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
         directory = RUNS / run_id
         directory.mkdir()
         (directory / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True))
+
         self.store.add(run_id, manifest["name"], reproduces, idempotency)
         cancel = threading.Event()
         thread = threading.Thread(target=self.work, args=(run_id, manifest, cancel, reproduces, requires, runner_id),
                                   daemon=True)
         self.cancels[run_id], self.threads[run_id] = cancel, thread
         thread.start()
+
         return run_id
 
+    # Run one experiment under the global runner lock, then export telemetry.
     def work(self, run_id: str, manifest: dict, cancel: threading.Event, reproduces: str | None,
              requires: tuple[str, ...] = (), runner_id: str | None = None) -> None:
         directory = RUNS / run_id
         experiment = None
+
         try:
             # Runs share the runner with ordinary chats; one at a time keeps their measurements apart.
             with RUN_LOCK:
@@ -661,10 +777,13 @@ class Jobs:
                     environment = result["environment"]
                     self.store.qualify(result["conformance"]["operations"], environment["build_info"],
                                        environment["device"], run_id)
+
+            # A reproduction compares against the original after measurement.
             if reproduces:
                 original = json.loads((RUNS / reproduces / "result.json").read_text())
                 comparison = compare(original, result)
                 (directory / "reproduction.json").write_text(json.dumps(comparison, indent=1))
+
             self.store.finish(run_id, "completed")
             log(f"{run_id}: completed")
         except ResearchError as exc:
@@ -674,26 +793,35 @@ class Jobs:
         except Exception as exc:  # noqa: BLE001 - a failed run must be recorded, not lost with its thread
             self.store.finish(run_id, "failed", f"{type(exc).__name__}: {exc}")
             log(f"{run_id}: failed: {type(exc).__name__}: {exc}")
+
+        # Always export what was measured and release the thread's bookkeeping.
         finally:
             if self.exporter is not None and experiment is not None:
                 self.exporter.export_run(run_id, manifest, self.store.run(run_id), experiment.spans, directory,
                                          experiment.context)
+
             with self.lock:
                 self.cancels.pop(run_id, None)
                 self.threads.pop(run_id, None)
 
+    # Signal cancellation at the next request boundary.
     def cancel(self, run_id: str) -> bool:
         with self.lock:
             event = self.cancels.get(run_id)
+
         if event is not None:
             event.set()
+
         return event is not None
 
+    # Cancel and join workers for a bounded shutdown.
     def stop(self, timeout: float = 20) -> None:
         with self.lock:
             events, threads = list(self.cancels.values()), list(self.threads.values())
+
         for event in events:
             event.set()
+
         deadline = time.monotonic() + timeout
         for thread in threads:
             thread.join(max(0.0, deadline - time.monotonic()))
@@ -702,22 +830,27 @@ class Jobs:
 RUN_LOCK = threading.Lock()
 
 
+# Prefix controller log lines on stderr, which Compose collects.
 def log(message: str) -> None:
     print(f"research-controller: {message}", file=sys.stderr, flush=True)
 
 
+# Return staged manifests by name with the digests v2 clients pin.
 def staged_experiments() -> dict[str, tuple[dict, str]]:
     """The staged experiment manifests by name, with the SHA-256 of each staged file, which v2 clients pin."""
     found = {}
+
     for path in sorted((CONFIG / "experiments").glob("*.json")):
         data = path.read_bytes()
         try:
             found[path.stem] = (validate_experiment(parse_json(data, path.name)), sha256(data).hexdigest())
         except ResearchError as exc:
             log(f"ignoring staged experiment {path.name}: {exc}")
+
     return found
 
 
+# Build capabilities from live runners and stored qualifications.
 def capabilities(dispatcher: Dispatcher, store: Store) -> dict:
     """What this controller offers: operations, formats, limits, runners, staged experiments and qualifications.
 
@@ -726,6 +859,7 @@ def capabilities(dispatcher: Dispatcher, store: Store) -> dict:
     """
     qualifications = store.qualifications()
     runners = []
+
     for runner in dispatcher.call("GET", "/v1/runners")["runners"]:
         build, device = dispatcher.runner(runner["id"], "GET", "props").get("build_info"), device_name(runner)
         runners.append({
@@ -735,6 +869,7 @@ def capabilities(dispatcher: Dispatcher, store: Store) -> dict:
             "qualified": sorted(item["operation"] for item in qualifications
                                 if (item["build"], item["device"]) == (build, device)),
         })
+
     return {
         "schema": CAPABILITIES_SCHEMA, "api": ["v1", "v2"], "manifest_schemas": [RECIPE_SCHEMA, EXPERIMENT_SCHEMA],
         "providers": [{
@@ -755,6 +890,7 @@ def capabilities(dispatcher: Dispatcher, store: Store) -> dict:
     }
 
 
+# Turn a v2 body into a manifest and required operations, checking the generation.
 def submission(body: dict, dispatcher: Dispatcher) -> tuple[dict, tuple[str, ...]]:
     """Resolve a v2 run request to a staged manifest and the operations its client requires."""
     fields(body, "request", {"manifest_digest"}, {"requires", "runner"})
@@ -764,62 +900,77 @@ def submission(body: dict, dispatcher: Dispatcher) -> tuple[dict, tuple[str, ...
     requires = body.get("requires", [])
     require(isinstance(requires, list) and all(isinstance(item, str) for item in requires) and len(requires) <= 16,
             "requires: expected a list of operation names")
+
     unknown = sorted(set(requires) - set(OPERATIONS))
     if unknown:
         raise Unsupported(f"this controller does not offer {', '.join(unknown)}; see GET /v2/capabilities")
+
     manifest = next((manifest for manifest, staged in staged_experiments().values() if f"sha256:{staged}" == digest),
                     None)
     if manifest is None:
         raise Unsupported(f"no staged experiment has the manifest digest {digest}")
+
     if "runner" in body:
         # A precondition on the runner generation that the client inspected.
         require(isinstance(body["runner"], str), "runner: expected a generation string")
         current = {item["id"] for item in dispatcher.call("GET", "/v1/runners")["runners"]}
         if body["runner"] not in current:
             raise Conflict(f"runner generation {body['runner']} ended; read GET /v2/capabilities again")
+
     return manifest, tuple(dict.fromkeys(requires))
 
 
+# Archive a run directory in memory; raw responses are opt-in.
 def export_tar(run_id: str, raw: bool) -> bytes:
     directory = RUNS / run_id
     buffer = io.BytesIO()
+
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         for path in sorted(directory.rglob("*")):
             relative = path.relative_to(directory)
             if path.is_file() and (raw or relative.parts[0] != "raw"):
                 archive.add(path, arcname=f"{run_id}/{relative}")
+
     return buffer.getvalue()
 
 
+# Authenticated HTTP API shared by the v1 client and v2 clients.
 class Handler(BaseHTTPRequestHandler):
     server_version = "loaf-research-controller/1"
     key = b""
     jobs: Jobs
     store: Store
 
+    # Route BaseHTTPRequestHandler logs through the controller logger.
     def log_message(self, format, *args):  # noqa: A002
         log(format % args)
 
+    # Send JSON or raw bytes with an explicit length and content type.
     def reply(self, status: HTTPStatus, payload=None, *, raw: bytes | None = None,
               content_type: str = "application/json") -> None:
         data = raw if raw is not None else json.dumps(payload).encode()
+
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
+    # Constant-time bearer check against the key read at startup.
     def authorized(self) -> bool:
         return bool(self.key) and hmac.compare_digest(self.headers.get("Authorization", "").encode(),
                                                       b"Bearer " + self.key)
 
+    # Route one request and map research errors to HTTP status codes.
     def handle_method(self, method: str) -> None:
         path, _, query = self.path.partition("?")
         path = path.rstrip("/")
+
         if path == "/health":
             return self.reply(HTTPStatus.OK, {"status": "ok"})
         if not self.authorized():
             return self.reply(HTTPStatus.UNAUTHORIZED, {"error": "missing or wrong research key"})
+
         try:
             parts = path.split("/")
             if method == "GET" and path == "/v1/runs":
@@ -872,28 +1023,37 @@ class Handler(BaseHTTPRequestHandler):
         except ResearchError as exc:
             self.reply(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
+    # Handle reads: runs, runners, capabilities, results and exports.
     def do_GET(self):  # noqa: N802
         self.handle_method("GET")
 
+    # Handle run submission and cancellation.
     def do_POST(self):  # noqa: N802
         self.handle_method("POST")
 
 
+# Read the key, reconcile interrupted runs, and serve until SIGTERM.
 def main() -> int:
     key = KEY_FILE.read_bytes().strip()
     if len(key) < 16:
         log("the research key is missing or shorter than 16 bytes")
         return 2
+
     RUNS.mkdir(parents=True, exist_ok=True)
     store = Store(RUNS)
+
+    # A restarted controller cannot resume work, so active runs become incomplete.
     if count := store.interrupted():
         log(f"marked {count} interrupted runs incomplete")
+
+    # Telemetry is optional; the run record stays the source of truth.
     exporter = otlp.Exporter.from_environment(NAMESPACE)
     Handler.key, Handler.store = key, store
     Handler.jobs = Jobs(store, Dispatcher(DISPATCHER, key), exporter)
     server = ThreadingHTTPServer((API_HOST, API_PORT), Handler)
     server.daemon_threads = True
 
+    # Cancel at the next request boundary and record runs before shutdown.
     def stop(*_):
         # Cancel at the next request boundary and record the runs, then end the server.
         log("stopping: cancelling active runs")
@@ -903,9 +1063,12 @@ def main() -> int:
     signal.signal(signal.SIGTERM, stop)
     log(f"listening on {API_HOST}:{API_PORT}; dispatcher {DISPATCHER}"
         + (f"; OTLP export to {exporter.endpoint}" if exporter else ""))
+
     server.serve_forever()
+
     return 0
 
 
+# Exit with the server status.
 if __name__ == "__main__":
     sys.exit(main())

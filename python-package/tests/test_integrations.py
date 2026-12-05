@@ -15,6 +15,7 @@ from tests import ROOT, StockDefaultsTestCase
 
 
 class IntegrationTests(StockDefaultsTestCase):
+    # Isolate a project whose paths contain characters that need quoting.
     def setUp(self):
         folder = TemporaryDirectory(prefix="loaf % $ project ")
         self.addCleanup(folder.cleanup)
@@ -25,6 +26,7 @@ class IntegrationTests(StockDefaultsTestCase):
             "[launcher]\nnamespace = demo\n[webui]\nbind_address = ::\nport = 3100\n", encoding="utf-8",
         )
 
+    # Render one integration and assert it never invokes Docker.
     def generate(self, mode, *options):
         with (
             redirect_stdout(StringIO()) as output,
@@ -39,12 +41,14 @@ class IntegrationTests(StockDefaultsTestCase):
         self.assertFalse((self.project / ".run.lock").exists())
         return output.getvalue()
 
+    # Tether instructions are printed locally, with the release download link.
     def test_tether_prints_installation_and_release_link_without_compose(self):
         instructions = self.generate("tether")
         self.assertIn("https://github.com/open-webui/tether/releases\n", instructions)
         self.assertIn("sudo apt install ./tether_amd64.deb", instructions)
         self.assertIn("Connect to Open WebUI", instructions)
 
+    # Both proxy templates point at the configured bind address and port.
     def test_reverse_proxies_fill_in_the_selected_backend(self):
         for proxy, target, upgrade in (
             ("nginx", "proxy_pass http://[::1]:3100;", "proxy_set_header Upgrade $http_upgrade;"),
@@ -62,6 +66,7 @@ class IntegrationTests(StockDefaultsTestCase):
         self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", self.generate("nginx"))
         self.assertIn("RequestHeader unset X-Forwarded-For", self.generate("apache2"))
 
+    # An HTTPS login URL gets its own proxy site, including a custom port.
     def test_reverse_proxies_add_the_login_site_for_an_https_login_url(self):
         (self.config / "config.ini").write_text(
             "[webui]\nauth = true\n[login]\nenabled = true\nport = 3200\nurl = https://login.example.org\n"
@@ -87,6 +92,7 @@ class IntegrationTests(StockDefaultsTestCase):
         (self.config / "config.ini").write_text("[webui]\nauth = true\n[login]\nenabled = true\n", encoding="utf-8")
         self.assertNotIn("login", self.generate("nginx").split("map $http_upgrade")[1])
 
+    # Unknown or missing integration names exit with usage guidance.
     def test_integration_requires_a_supported_name(self):
         for arguments, message in (
             (["integration"], "integration requires a name"),
@@ -99,6 +105,7 @@ class IntegrationTests(StockDefaultsTestCase):
                 self.assertEqual(failure.exception.code, 2)
                 self.assertIn(message, errors.getvalue())
 
+    # The unit pins project, config and namespace for start and stop.
     @unittest.skipUnless(sys.platform == "linux", "systemd integration requires Linux")
     def test_systemd_uses_project_and_pins_the_namespace_for_start_and_stop(self):
         (self.project / "config").mkdir(exist_ok=True)
@@ -125,6 +132,7 @@ class IntegrationTests(StockDefaultsTestCase):
         start, = [line for line in self.generate("systemd", "--cpu").splitlines() if line.startswith("ExecStart=")]
         self.assertTrue(start.endswith(" offline --cpu --attach"), start)
 
+    # Continue points at the WebUI URL and only the selected model IDs.
     def test_continue_uses_the_webui_url_and_selected_ollama_ids(self):
         (self.config / "models.ini").write_text(
             "[models.chat]\nmodel = hf.co/owner/chat:Q4\nname = Chat\n"
@@ -148,6 +156,7 @@ class IntegrationTests(StockDefaultsTestCase):
         self.assertIn('model: "hf.co/owner/override:latest"', yaml)
         self.assertNotIn('model: "Chat:latest"', yaml)
 
+    # Kilo config keeps the API key in the environment, never in JSON.
     def test_kilo_uses_selected_models_and_keeps_the_api_key_out_of_jsonc(self):
         (self.config / "models.ini").write_text(
             "[models.chat]\nmodel = hf.co/owner/chat:Q4\nname = Chat\n"

@@ -24,6 +24,7 @@ x-rocdxg-mounts: &rocdxg-mounts
     read_only: true
     bind: {create_host_path: false}
 
+# Drop NVIDIA requests and mount the ROCDXG runtime files read-only.
 services:
   ollama-offline:
     gpus: !reset []

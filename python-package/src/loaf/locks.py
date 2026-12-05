@@ -17,8 +17,10 @@ class AlreadyRunningError(RuntimeError):
     """Another process holds a lock needed by the command."""
 
 
+# Resolve XDG_DATA_HOME, falling back to the user's standard data directory.
 def data_home() -> Path:
     configured = Path(os.environ.get("XDG_DATA_HOME") or ".")
+
     return configured if configured.is_absolute() else Path.home() / ".local/share"
 
 
@@ -27,13 +29,16 @@ def shared_directory(path: Path) -> bool:
     return os.name != "nt" and path.is_dir() and bool(path.stat().st_mode & stat.S_ISGID)
 
 
+# Open and exclusively lock a regular file; refuse symlinks and special files.
 @contextmanager
 def lock_file(path: Path, message: str) -> Iterator[int]:
     # Do not follow symlinks or open special files when taking a lock.
     if path.is_symlink():
         raise OSError(f"Lock file must be a regular file: {path}")
+
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     shared = shared_directory(path.parent)
+
     try:
         descriptor = os.open(path, flags | getattr(os, "O_BINARY", 0), 0o660 if shared else 0o600)
     except PermissionError as exc:
@@ -43,10 +48,14 @@ def lock_file(path: Path, message: str) -> Iterator[int]:
                               f"as that user, or give the file to your user: sudo chown {os.getuid()} {path}") from exc
     try:
         info = os.fstat(descriptor)
+
+        # Reject anything but a regular file with a single link, to avoid shared or special files.
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise OSError(f"Lock file must be a regular file: {path}")
         if info.st_uid == os.geteuid():
             share_with_group(descriptor, info, shared)
+
+        # Windows locks one byte through msvcrt; POSIX systems use flock.
         if os.name == "nt":
             import msvcrt
 
@@ -59,9 +68,11 @@ def lock_file(path: Path, message: str) -> Iterator[int]:
                 raise AlreadyRunningError(message) from exc
         else:
             exclusive_lock(descriptor, message)
+
         yield descriptor
     finally:
         os.close(descriptor)
+
     # Closing releases ownership. Keep the file so waiters share its inode.
 
 
@@ -72,12 +83,14 @@ def share_with_group(descriptor: int, info: os.stat_result, shared: bool) -> Non
     """
     if os.name == "nt":
         return
+
     import grp
 
     try:
         group = grp.getgrnam(SHARED_GROUP).gr_gid
     except KeyError:
         group = None
+
     if group is not None and info.st_gid != group and not shared:
         try:
             os.fchown(descriptor, -1, group)
@@ -85,14 +98,17 @@ def share_with_group(descriptor: int, info: os.stat_result, shared: bool) -> Non
             return
     elif group is None and not shared:
         return
+
     if stat.S_IMODE(info.st_mode) != 0o660:
         os.fchmod(descriptor, 0o660)
 
 
+# Lock a project's run file so only one launcher edits the deployment at a time.
 def project_lock(path: Path):
     return lock_file(path, "Another launcher is running for this project. Wait for it to finish.")
 
 
+# Take a non-blocking exclusive flock, mapping contention to AlreadyRunningError.
 def exclusive_lock(descriptor: int, message: str) -> None:
     import fcntl
 
@@ -102,13 +118,16 @@ def exclusive_lock(descriptor: int, message: str) -> None:
         raise AlreadyRunningError(message) from exc
 
 
+# Serialize runtime cleanup, reusing an inherited lock descriptor when possible.
 @contextmanager
 def runtime_cleanup_lock(home: Path) -> Iterator[None]:
     path = home / RUNTIME_LOCK
     message = "Another loaf command is using the runtime. Wait for it to finish."
     inherited = os.environ.get("LOAF_RUNTIME_LOCK_FD", "")
+
     if inherited.isdecimal():
         descriptor = int(inherited)
+
         try:
             info = path.lstat()
             same_file = (
@@ -122,5 +141,6 @@ def runtime_cleanup_lock(home: Path) -> Iterator[None]:
             exclusive_lock(descriptor, message)
             yield
             return
+
     with lock_file(path, message):
         yield

@@ -20,6 +20,7 @@ fi
 
 # --- Interrupted/failed exports must leave the previous complete file intact ---
 temporary_file=
+# Drop a half-written temporary export when the script exits.
 cleanup() {
     if [[ -n "$temporary_file" ]]; then
         rm -f -- "$temporary_file"
@@ -37,6 +38,7 @@ for model in "${models[@]}"; do
         printf 'Invalid model name: %s\n' "$model" >&2
         exit 1
     fi
+
     # The character whitelist permits namespaces, but path components must not
     # escape /ollama/config or collapse into a different destination.
     case "$model" in
@@ -53,15 +55,18 @@ for model in "${models[@]}"; do
     # named volume, where they are valid even when Docker runs on Windows.
     destination="/ollama/config/${model}.model"
     mkdir -p -- "$(dirname -- "$destination")"
+
     # Same-directory rename stays on the same filesystem. A failed `show` cannot
     # replace a good export with a partial file; EXIT removes its temporary file.
     temporary_file=$(mktemp "${destination}.tmp.XXXXXX")
     ollama show --modelfile "$model" > "$temporary_file"
     mv -fT -- "$temporary_file" "$destination"
     temporary_file=
+
     printf 'Exported %s -> %s\n' "$model" "$destination"
 done
 
+# Warn when the online container has no models to export.
 if (( ${#models[@]} == 0 )); then
     printf 'No local models found. Run ollama pull first.\n'
 fi

@@ -1,7 +1,9 @@
 #!/bin/sh
 # Prepare the system deployment directories and local service credentials.
 set -e
+
 if [ "$1" = configure ]; then
+    # Prefer the docker group when present so operators can manage the deployment.
     group=root
     if getent group docker >/dev/null; then
         group=docker
@@ -14,11 +16,13 @@ if [ "$1" = configure ]; then
         @SYSTEM_DATA_DIR@/dist @SYSTEM_DATA_DIR@/dist/install-cache
     # Let every member refresh the installer caches, also those that an earlier setup created private.
     find @SYSTEM_DATA_DIR@/dist/install-cache -type d -exec chgrp "$group" {} + -exec chmod 2770 {} +
+    # Create the bearer key only when missing, so upgrades keep it.
     if [ ! -e @SYSTEM_CONFIG_DIR@/terminal-server.key ]; then
         /usr/bin/loaf --system setup terminal-server-key >/dev/null
         chgrp "$group" @SYSTEM_CONFIG_DIR@/terminal-server.key
         chmod 0640 @SYSTEM_CONFIG_DIR@/terminal-server.key
     fi
+    # Only first installs create the research key; upgrades keep the existing one.
     if [ -z "${2:-}" ]; then
         /usr/bin/loaf --system setup research-key >/dev/null
     fi
@@ -26,6 +30,7 @@ if [ "$1" = configure ]; then
     if command -v py3compile >/dev/null 2>&1; then
         py3compile -p loaf
     fi
+    # Pick up the freshly installed unit files.
     if [ -d /run/systemd/system ]; then
         systemctl --system daemon-reload >/dev/null || true
     fi

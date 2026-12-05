@@ -26,10 +26,12 @@ STAGED_MEMBERS = {Path(name).name for name in transfer.MEMBER_NAMES}
 ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar")
 
 
+# A directory that is its own real path, not a symlink through it.
 def local_directory(path: Path) -> bool:
     return path.is_dir() and path.resolve() == path
 
 
+# Collect the regenerable paths of a project, honoring --full.
 def project_targets(project: Path, full: bool, *, system: bool = False) -> set[Path]:
     package = project / setup.PYTHON_PACKAGE_DIR
     source = local_directory(package) and (package / "src/loaf/__init__.py").is_file()
@@ -38,6 +40,8 @@ def project_targets(project: Path, full: bool, *, system: bool = False) -> set[P
         return set()
 
     targets = {project / ".test-artifacts", project / "__pycache__"}
+
+    # Also remove staging directories left in each known location.
     checkout_cache = setup.data_path(project, setup.INSTALL_CACHE)
     release = project / setup.RELEASE_DIR if checkout_cache != project / setup.INSTALL_CACHE else project / "dist"
     for directory in (
@@ -50,6 +54,7 @@ def project_targets(project: Path, full: bool, *, system: bool = False) -> set[P
         if local_directory(directory):
             targets.update(path for path in directory.iterdir() if path.name.startswith(STAGING_PREFIXES))
 
+    # Walk source trees for bytecode caches, pruning protected directories.
     for directory in (project / "python-package", project / "scripts", project / ".venv"):
         if not local_directory(directory):
             continue
@@ -63,14 +68,19 @@ def project_targets(project: Path, full: bool, *, system: bool = False) -> set[P
                 targets.add(parent / "__pycache__")
             targets.update(parent / name for name in files if name.endswith((".pyc", ".pyo")))
 
+    # Remove abandoned model download temp files.
     if local_directory(project / "config"):
         for path in (project / "config").rglob("*.model.tmp.*"):
             if path.is_file() and local_directory(path.parent):
                 targets.add(path)
+
+    # --full also adds build outputs and the runtime cache.
     if full:
         targets.update(project / name for name in FULL_PATHS)
         targets.update((release, checkout_cache))
         dist, cache = project / "dist", project / setup.INSTALL_CACHE
+
+        # Clean each child of dist while keeping the install cache that lives there.
         if local_directory(dist) and (cache.exists() or cache.is_symlink()):
             targets.discard(dist)
             children = list(dist.iterdir())
@@ -81,10 +91,13 @@ def project_targets(project: Path, full: bool, *, system: bool = False) -> set[P
             targets.update(package.glob("*.egg-info"))
             if local_directory(package / "src"):
                 targets.update((package / "src").glob("*.egg-info"))
+
     return {path for path in targets if local_directory(path.parent) and (path.exists() or path.is_symlink())}
 
 
+# List the files a Git checkout tracks or would keep, used to protect them from cleanup.
 def checkout_files(project: Path) -> set[Path]:
+    # Walk up to the Git root; a mount or a missing root means nothing to protect.
     for folder in (project, *project.parents):
         marker = folder / ".git"
         if marker.is_file() or (marker / "HEAD").is_file() or (folder == project and marker.exists()):
@@ -93,6 +106,7 @@ def checkout_files(project: Path) -> set[Path]:
             return set()
     else:
         return set()
+
     git = ["git", "-c", "core.fsmonitor=false"]
     listing = [*git, "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
     entries = subprocess.check_output(listing, cwd=project)
@@ -100,9 +114,11 @@ def checkout_files(project: Path) -> set[Path]:
     entries += subprocess.check_output([
         *git, "diff", "--cached", "--relative", "--no-ext-diff", "--name-only", "--diff-filter=D", "-z",
     ], cwd=project)
+
     return {project / os.fsdecode(entry) for entry in entries.split(b"\0") if entry}
 
 
+# All paths cleanup must keep: checked-out files and the deployment's secret key.
 def protected_files(project: Path, system_config: Path | None = None) -> set[Path]:
     paths = checkout_files(project)
     # An unreadable configuration can hide a key inside a cleanup target.
@@ -110,12 +126,15 @@ def protected_files(project: Path, system_config: Path | None = None) -> set[Pat
     layers = (defaults, system_config) if system_config is not None else config.layers(defaults, project / "config")
     settings = config.load(*layers, system=system_config is not None)
     paths.add(config.terminal_secret_path(project, settings.terminal_server_secret_file))
+
     return paths
 
 
+# Return the first member of a gzip tar without reading the whole archive.
 def first_gzipped_tar_member(path: Path) -> tarfile.TarInfo | None:
     if path.is_symlink():
         return None
+
     try:
         with tarfile.open(path, "r|gz") as archive:
             return archive.next()
@@ -123,21 +142,27 @@ def first_gzipped_tar_member(path: Path) -> tarfile.TarInfo | None:
         return None
 
 
+# Recognize a loaf source archive by its name and single top-level directory.
 def release_source_archive(path: Path) -> bool:
     if not (path.name.startswith("loaf-v") and path.name.endswith("-source.tar.gz")):
         return False
+
     first = first_gzipped_tar_member(path)
     return first is not None and first.isdir() and first.name == path.name.removesuffix("-source.tar.gz")
 
 
+# Whether a path is a tar archive, by suffix or by sniffing the gzip magic.
 def possible_archive(path: Path) -> bool:
     if path.name.endswith(ARCHIVE_SUFFIXES):
         return True
+
     if path.is_symlink() or not path.is_file():
         return False
+
     # An explicit --archive path can have any extension. Both backup types use gzip.
     with path.open("rb") as payload:
         gzip_magic = payload.read(2) == b"\x1f\x8b"
+
     return gzip_magic and first_gzipped_tar_member(path) is not None
 
 
@@ -172,9 +197,11 @@ def contains_saved_data(path: Path, runtime: Path, downloads: Path | None = None
                 continue
             if possible_archive(current / name) and not release_source_archive(current / name):
                 return True
+
     return False
 
 
+# Remove regenerable state after confirming the target is a real project.
 def clean(project: Path, *, full: bool, dry_run: bool, confirm: Callable[[Path], bool] = lambda path: False,
           system_config: Path | None = None) -> None:
     """Remove regenerable state. confirm decides about paths an offline host cannot download again."""
@@ -182,27 +209,36 @@ def clean(project: Path, *, full: bool, dry_run: bool, confirm: Callable[[Path],
     runtime = home / "loaf"
     if project.is_relative_to(runtime) or runtime.is_symlink():
         raise OSError(f"Choose a local loaf runtime cache outside the selected project: {runtime}")
+
     if runtime.exists() and (
         not runtime.is_dir() or (hasattr(os, "geteuid") and runtime.stat().st_uid != os.geteuid())
     ):
         raise OSError(f"The loaf runtime cache must be a directory owned by this user: {runtime}")
+
     if not project.is_dir():
         raise FileNotFoundError(f"Project directory does not exist: {project}")
 
     home_exists = home.is_dir()
+
+    # Take the locks before planning so the target set cannot change underneath.
     with ExitStack() as stack:
         if not dry_run and home_exists:
             stack.enter_context(locks.runtime_cleanup_lock(home))
+
         targets = project_targets(project, full, system=system_config is not None)
         if targets and not dry_run:
             stack.enter_context(locks.project_lock(project / locks.PROJECT_LOCK))
             targets = project_targets(project, full, system=system_config is not None)
+
         if home_exists and runtime.exists():
             targets.add(runtime)
+
         protected = protected_files(project, system_config) if targets else set()
         planned = []
         caches = {project / name for name in OFFLINE_ONLY_PATHS} | {setup.data_path(project, setup.INSTALL_CACHE)}
         runtime_downloads = setup.PYTHON_RUNTIME_DIR.relative_to(setup.INSTALL_CACHE)
+
+        # Plan parents before children, skipping nested targets and anything protected.
         for path in sorted(targets, key=lambda path: (path == runtime, len(path.parts), path)):
             if not (path.exists() or path.is_symlink()) or any(path.is_relative_to(item) for item in planned):
                 continue
@@ -219,12 +255,14 @@ def clean(project: Path, *, full: bool, dry_run: bool, confirm: Callable[[Path],
             planned.append(path)
 
         for path in planned:
+            # Only report on a dry run; otherwise unlink files and symlinks, remove directories.
             if dry_run:
                 print(f"Would remove {path}")
             elif path.is_symlink() or not path.is_dir():
                 path.unlink()
             else:
                 shutil.rmtree(path)
+
         if not planned:
             print("Nothing to clean.")
         elif not dry_run:

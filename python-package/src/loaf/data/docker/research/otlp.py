@@ -21,11 +21,17 @@ import time
 import urllib.error
 import urllib.request
 
+# The controller's research key also authenticates score forwarding.
 KEY_FILE = Path(os.environ.get("LOAF_RESEARCH_KEY_FILE", "/run/secrets/research-key"))
+
+# One instrumentation scope identifies every span loaf exports.
 SCOPE = {"name": "loaf.research", "version": "1"}
+
+# Bound OTLP request size by batching spans and scores.
 BATCH = 64
 
 
+# Encode a Python value as an OTLP AnyValue in JSON.
 def attribute(key: str, value) -> dict:
     if isinstance(value, bool):
         encoded = {"boolValue": value}
@@ -35,18 +41,22 @@ def attribute(key: str, value) -> dict:
         encoded = {"doubleValue": value}
     else:
         encoded = {"stringValue": value if isinstance(value, str) else json.dumps(value)}
+
     return {"key": key, "value": encoded}
 
 
+# Drop unset values instead of sending null attributes.
 def attributes(values: dict) -> list[dict]:
     return [attribute(key, value) for key, value in values.items() if value is not None]
 
 
+# Derive stable trace and span IDs so a repeated export updates rather than duplicates.
 def identifier(*parts: str, length: int = 32) -> str:
     """A stable hexadecimal ID, so that a repeated export of the same run updates instead of duplicating."""
     return sha256("/".join(parts).encode()).hexdigest()[:length]
 
 
+# Describe one measured request as a span, before run-level context is merged.
 def arm_span(run_id: str, observation: dict, example: dict, start_ns: int, end_ns: int, body: dict) -> dict:
     """The attributes of one measured request; the exporter adds the run's context and the IDs."""
     candidates = [item["text"] for item in example["candidates"]]
@@ -74,30 +84,40 @@ def arm_span(run_id: str, observation: dict, example: dict, start_ns: int, end_n
     }
 
 
+# Writes OTLP spans and Langfuse scores; failures are recorded, never raised.
 class Exporter:
     """Sends a run's traces to the telemetry collector, and its scores to the collector's Langfuse score relay."""
 
+    # Normalize the endpoint so joining paths is predictable.
     def __init__(self, endpoint: str, namespace: str, scores_endpoint: str = "", key: bytes = b""):
         self.endpoint, self.namespace = endpoint.rstrip("/"), namespace
         self.scores_endpoint, self.key = scores_endpoint, key
 
+    # Return None when telemetry is not configured; scores need the research key.
     @classmethod
     def from_environment(cls, namespace: str) -> "Exporter | None":
         endpoint = os.environ.get("LOAF_RESEARCH_OTLP_ENDPOINT", "")
         if not endpoint:
             return None
+
         scores = os.environ.get("LOAF_RESEARCH_SCORES_ENDPOINT", "")
+
         return cls(endpoint, namespace, scores, KEY_FILE.read_bytes().strip() if scores else b"")
 
+    # POST JSON and return the decoded body, or the status when there is no JSON.
     def post(self, url: str, payload: dict, headers: dict | None = None):
         request = urllib.request.Request(url, data=json.dumps(payload).encode(), method="POST",
                                          headers={"Content-Type": "application/json", **(headers or {})})
+
         with urllib.request.urlopen(request, timeout=120) as response:
             data = response.read()
             return json.loads(data) if data[:1] == b"{" else response.status
 
+    # Build one root span per measurement plus one summary span for the run.
     def spans(self, run_id: str, manifest: dict, record: dict, measured: list[dict], context: dict) -> list[dict]:
         """One root span per measurement, and one for the run's summary."""
+
+        # Repeat run-level attributes on each span, as these traces have no parent span.
         experiment = {
             "loaf.research.run": run_id, "loaf.research.experiment": manifest["name"],
             "loaf.research.recipe": manifest["recipe"], "loaf.research.namespace": self.namespace,
@@ -110,6 +130,7 @@ class Exporter:
                                              "runner": context.get("runner"), "reproduces": record.get("reproduces")},
         }
         spans = []
+
         for span in measured:
             trace_id = identifier(self.namespace, run_id, span["item"])
             span_id = identifier(self.namespace, run_id, span["item"], "span", length=16)
@@ -125,9 +146,12 @@ class Exporter:
                 }),
                 "status": {"code": 1}, "margin": span["margin"],
             })
+
+        # Start the summary at the earliest measurement so it sorts before its children.
         start = min((int(span["startTimeUnixNano"]) for span in spans), default=time.time_ns())
         failed = record.get("state") != "completed"
         summary_id = identifier(self.namespace, run_id, "summary", length=16)
+
         spans.append({
             "traceId": identifier(self.namespace, run_id, "summary"), "spanId": summary_id,
             "name": f"research {manifest['name']}", "kind": 1, "startTimeUnixNano": str(start),
@@ -142,14 +166,19 @@ class Exporter:
             }),
             "status": {"code": 2, "message": record.get("error") or ""} if failed else {"code": 1},
         })
+
         return spans
 
+    # Export in batches and record the outcome; telemetry failures never fail a run.
     def export_run(self, run_id: str, manifest: dict, record: dict | None, measured: list[dict], directory: Path,
                    context: dict | None = None) -> None:
         spans = self.spans(run_id, manifest, record or {}, measured, context or {})
         status = {"endpoint": self.endpoint, "spans": len(spans), "traces": []}
         resource = {"attributes": attributes({"service.name": "loaf-research", "service.namespace": self.namespace})}
+
         try:
+
+            # Strip the internal margin field before encoding OTLP spans.
             for index in range(0, len(spans), BATCH):
                 batch = [{key: value for key, value in span.items() if key != "margin"}
                          for span in spans[index:index + BATCH]]
@@ -159,22 +188,27 @@ class Exporter:
                 status["scores"] = self.langfuse_scores(run_id, spans)
         except (urllib.error.URLError, OSError, ValueError) as exc:
             status["error"] = f"{type(exc).__name__}: {exc}"
+
         (directory / "telemetry.json").write_text(json.dumps(status, indent=1))
 
+    # Turn each margin into a numeric score with an ID stable across exports.
     def langfuse_scores(self, run_id: str, spans: list[dict]) -> dict:
         """Record each measured margin as a numeric Langfuse score on its observation, through the score relay.
 
         Stable IDs make a repeated export update the same scores. The relay answers how many Langfuse accepted.
         """
+
         scores = [{
             "id": identifier(run_id, span["spanId"], "score"), "traceId": span["traceId"],
             "observationId": span["spanId"], "name": "logprob-margin", "value": span["margin"],
             "dataType": "NUMERIC", "comment": span["name"],
         } for span in spans if span.get("margin") is not None]
         status = {"sent": 0, "failed": 0}
+
         for index in range(0, len(scores), BATCH):
             batch = self.post(self.scores_endpoint, {"scores": scores[index:index + BATCH]},
                               {"Authorization": "Bearer " + self.key.decode()})
             for key in status:
                 status[key] += batch[key]
+
         return status

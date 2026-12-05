@@ -86,25 +86,33 @@ def reverse_proxy_config(server: str, webui_backend: str, *, webui_name: str | N
     sites = [(webui_name or WEBUI_PLACEHOLDER, webui_backend, webui_port)]
     if login_backend is not None:
         sites.append((login_name, login_backend, login_port))
+
     replace = ("Replace webui.example.invalid with the public hostname and the TLS paths with your PEM files."
                if webui_name is None else "Replace the TLS paths with the PEM files of each hostname.")
+
     blocks = [site.replace("{name}", name).replace("{backend}", backend).replace("{port}", str(port))
               for name, backend, port in sites]
+
     return header.replace("{replace}", replace) + "".join(blocks)
 
 
+# Render a systemd unit that keeps the offline deployment running attached.
 def systemd_unit(project: Path, launcher: Sequence[str], uid: int, *, cpu: bool = False) -> str:
     directory = str(project).replace("%", "%%")
+
     if "\n" in directory or "\r" in directory:
         raise ValueError("systemd cannot use a working directory containing a line break.")
+
     # WorkingDirectory reads a raw value. End with a path component if the
     # directory name would otherwise be trimmed or parsed as a continuation.
     if directory.endswith("\\") or directory.rstrip() != directory:
         directory += "/."
+
     # The colon disables systemd's dollar expansion in the argument list.
     args = (":" + launcher[0], *launcher[1:])
     command = " ".join(json.dumps(arg.replace("%", "%%"), ensure_ascii=False) for arg in args)
     serve = "run offline --cpu" if cpu else "run offline"
+
     return f"""\
 [Unit]
 Description=Local AI Ferry offline deployment
@@ -131,9 +139,11 @@ WantedBy=multi-user.target
 """
 
 
+# Normalize each alias and source into a model id and a display name.
 def editor_models(models: Iterable[tuple[str, str]]) -> Iterable[tuple[str, str]]:
     for alias, source in models:
         model_id = alias or (source if ":" in source else source + ":latest")
+
         yield model_id, (alias or source).removesuffix(":latest")
 
 
@@ -155,6 +165,7 @@ def continue_config(webui_url: str, models: Iterable[tuple[str, str]]) -> str:
         "",
         "models:",
     ]
+
     api_base = json.dumps(webui_url + "/api")
     for model_id, name in editor_models(models):
         lines.extend([
@@ -168,6 +179,7 @@ def continue_config(webui_url: str, models: Iterable[tuple[str, str]]) -> str:
             "    roles: [chat, edit, apply, summarize]",
             "    # capabilities: [tool_use, image_input]",
         ])
+
     lines.extend(["", "context:"])
     for provider in (
         "code", "codebase", "repo-map", "folder", "tree", "file", "currentFile",
@@ -175,6 +187,7 @@ def continue_config(webui_url: str, models: Iterable[tuple[str, str]]) -> str:
         "http"
     ):
         lines.append(f"  - provider: {provider}")
+
     return "\n".join(lines) + "\n"
 
 
@@ -183,6 +196,7 @@ def kilo_config(webui_url: str, models: Iterable[tuple[str, str]], context_lengt
     limit = {"context": context_length, "output": max(1, min(4096, context_length // 4))}
     entries = {model_id: {"name": name, "limit": limit} for model_id, name in editor_models(models)}
     default_model = "loaf/" + next(iter(entries))
+
     settings = {
         "$schema": "https://app.kilo.ai/config.json",
         "enabled_providers": ["loaf"],
@@ -218,6 +232,7 @@ def kilo_config(webui_url: str, models: Iterable[tuple[str, str]], context_lengt
             "openTelemetry": False
         }
     }
+
     return (
         "// Create an Open WebUI API key under Settings > Account.\n"
         "// Set OPEN_WEBUI_API_KEY in VS Code's environment.\n"

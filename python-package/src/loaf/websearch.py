@@ -8,5 +8,6 @@ SERVICE = "searxng"
 PROFILE = "web-search"
 
 
+# Namespace the shared image by deployment, defaulting to "latest".
 def image_name(namespace: str) -> str:
     return f"{IMAGE}:{config.namespace_name(namespace) or 'latest'}"

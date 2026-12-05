@@ -12,10 +12,12 @@ from zipfile import ZipFile
 from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, FormData
 
 
+# Endpoints of the Open WebUI terminal API exercised below.
 CONNECTION = "/api/v1/configs/terminal_servers"
 TERMINALS = "/api/v1/terminals/"
 WORKSPACE = TERMINALS + "workspace"
 
+# Seed script: build a tiny project whose test initially fails.
 BUILD_SOFTWARE = """set -eu
 cat > CMakeLists.txt <<'EOF'
 cmake_minimum_required(VERSION 3.16)
@@ -38,6 +40,7 @@ cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++
 cmake --build build
 """
 
+# Seed script: fix the seeded bug, rebuild and add a pytest check.
 FIX_SOFTWARE = """set -eu
 python3 - <<'PY'
 from pathlib import Path
@@ -53,11 +56,13 @@ def test_arithmetic_binary():
 EOF
 """
 
+# Seed script: run both the CTest and pytest suites.
 TEST_SOFTWARE = """set -eu
 ctest --test-dir build --output-on-failure
 pytest -q test_cli.py
 """
 
+# Seed script: create the minimal Sphinx source tree.
 CONFIGURE_DOCS = """set -eu
 mkdir -p docs
 printf "project = 'Arithmetic'\n" > docs/conf.py
@@ -65,15 +70,19 @@ printf "project = 'Arithmetic'\n" > docs/conf.py
 BUILD_DOCS = "sphinx-build -W -q -b html docs html"
 
 
+# Disposable credentials shared by the seeded accounts.
 def credentials(name):
     return {"email": f"{name}@example.com", "password": "Disposable-workspace-test-42!"}
 
 
+# Thin async client for the Open WebUI and terminal endpoints.
 class WebUI:
+    # Keep the shared session and base URL for all requests.
     def __init__(self, session, url):
         self.session = session
         self.url = url
 
+    # Issue a request, add the bearer token, and enforce the expected status.
     async def request(self, method, path, account=None, *, status=200, raw=False, headers=None, **kwargs):
         headers = dict(headers or {})
         if account:
@@ -86,6 +95,7 @@ class WebUI:
                 return None
             return await (response.read() if raw else response.json())
 
+    # Execute a workspace command and check its terminal status and exit code.
     async def run(self, account, command, *, exit_code=0, wait=55, chat=None):
         # The account's commands and the model's tool calls reach the same container of the chat.
         result = await self.request(
@@ -98,6 +108,7 @@ class WebUI:
         else:
             assert result["exit_code"] == exit_code, result
 
+    # Upload an Sphinx source file and verify the reported size.
     async def upload_docs(self, account, content):
         form = FormData()
         form.add_field("file", content.encode(), filename="index.rst", content_type="text/plain")
@@ -106,6 +117,7 @@ class WebUI:
         )
         assert uploaded["size"] == len(content.encode()), uploaded
 
+    # Download the built HTML archive and assert its rendered text.
     async def check_docs(self, account, expected):
         data = await self.request(
             "POST", WORKSPACE + "/files/archive", account, json={"paths": ["html/index.html"]}, raw=True,
@@ -114,6 +126,7 @@ class WebUI:
             assert expected.encode() in archive.read("index.html"), expected
 
 
+# Create an admin, grant two users access, and save the terminal connection.
 async def configure(webui, key):
     admin = await webui.request("POST", "/api/v1/auths/signup", json={"name": "admin", **credentials("admin")})
     assert admin["role"] == "admin"
@@ -139,6 +152,7 @@ async def configure(webui, key):
     return accounts
 
 
+# Check per-user access, advertised tools and inline command output.
 async def check_access(webui, accounts, *, palette="standard"):
     alice, bob, denied = accounts
     for account in (alice, bob):
@@ -168,6 +182,7 @@ async def check_access(webui, accounts, *, palette="standard"):
     assert "inline" in "".join(entry.get("data", "") for entry in result.get("output", [])), result
 
 
+# A draft starts in an empty private directory beneath /home/chat.
 async def check_draft_directories(webui, account):
     cwd = await webui.request("GET", WORKSPACE + "/files/cwd", account)
     assert cwd["cwd"] == cwd["home"] == "/home/user", cwd
@@ -181,15 +196,18 @@ async def check_draft_directories(webui, account):
     assert draft["dir"] == "/home/chat" and draft["writable"] and not draft["entries"], draft
 
 
+# Project a directory listing into a simple name-to-type map.
 async def entries(webui, terminal, account, directory="."):
     listing = await webui.request("GET", terminal + "/files/list", account, params={"directory": directory})
     return {entry["name"]: entry["type"] for entry in listing["entries"]}
 
 
+# Where Open WebUI stores each account's recent-folder records.
 def folder_history(account):
     return f"/home/user/.open-webui/users/{account['id']}/folders"
 
 
+# Reproduce the folder picker's view of the newest path-hashed records.
 async def picker_choices(webui, account, chat=None):
     directory = folder_history(account)
     headers = {"X-Session-Id": chat} if chat else None
@@ -209,6 +227,7 @@ async def picker_choices(webui, account, chat=None):
     return [json.loads(file["content"])["path"] for file in files]
 
 
+# The picker exposes defaults plus six recent folders, isolated per account.
 async def check_picker_choices(webui, account, other_account):
     defaults = ["/home/user", "/home/chat"]
     assert await picker_choices(webui, account) == defaults
@@ -229,6 +248,7 @@ async def check_picker_choices(webui, account, other_account):
     assert await picker_choices(webui, other_account) == defaults
 
 
+# Chat workspaces scope file operations and commands to each saved chat.
 async def check_chat_directories(webui, account, other_account):
     # Open WebUI sends the picker's selection as the working directory of the new chat.
     chats = []
@@ -303,6 +323,7 @@ async def check_chat_directories(webui, account, other_account):
     return ids[1]
 
 
+# Output must stream to the terminal pane before the command completes.
 async def check_live_command_output(webui, account):
     """The Terminal pane follows a model's command while it runs: its output arrives before the command ends."""
     url = webui.url.replace("http://", "ws://", 1) + WORKSPACE
@@ -337,6 +358,7 @@ echo live-finished
     assert "live-finished" in "".join(entry.get("data", "") for entry in result["output"]), result
 
 
+# Seed Alice's build workspace with code, tests and documentation.
 async def seed_build_workspace(webui, alice):
     await webui.run(alice, "printf 'alice' > identity")
     await webui.run(alice, BUILD_SOFTWARE)
@@ -349,11 +371,13 @@ async def seed_build_workspace(webui, alice):
     await webui.check_docs(alice, "Original offline example.")
 
 
+# Seed Bob's workspace with an identity file and a timed-out command.
 async def seed_timeout_workspace(webui, bob):
     await webui.run(bob, "test ! -e identity && printf 'bob' > identity")
     await webui.run(bob, "sleep 120", exit_code=None)
 
 
+# After restart, each account must see only its own persisted workspace state.
 async def reopen_workspaces(webui, alice, bob):
     await asyncio.gather(
         webui.run(alice, 'test "$(cat identity)" = alice'),
@@ -370,6 +394,7 @@ async def reopen_workspaces(webui, alice, bob):
     await webui.check_docs(alice, "Revised offline example.")
 
 
+# Seed or verify the disposable Open WebUI instance for one deployment phase.
 async def main(service, phase, saved_chat=None, palette="standard"):
     async with ClientSession(timeout=ClientTimeout(total=90), cookie_jar=DummyCookieJar()) as session:
         webui = WebUI(session, f"http://{service}:8080")
@@ -400,5 +425,6 @@ async def main(service, phase, saved_chat=None, palette="standard"):
             assert (await entries(webui, WORKSPACE, alice))["shared-check"] == "directory"
 
 
+# Standalone entry point: seed or verify against a running fixture.
 if __name__ == "__main__":
     asyncio.run(main(*sys.argv[1:]))

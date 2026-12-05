@@ -15,6 +15,7 @@ readme = "README.md"
 requires-python = ">=3.10"
 license = "BSD-3-Clause"
 license-files = ["LICENSE.txt", "THIRD_PARTY_NOTICES.txt"]
+# Keep the wheel dependency-free; host prerequisites are checked by loaf setup.
 dependencies = []
 
 [project.urls]
@@ -78,5 +79,6 @@ loaf = [
     "data/docs/examples/models/*.ini",
 ]
 
+# Development records stay out of the installed package.
 [tool.setuptools.exclude-package-data]
 loaf = ["data/docs/records/*.md"]

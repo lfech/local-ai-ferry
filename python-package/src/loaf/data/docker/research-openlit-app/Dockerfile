@@ -8,6 +8,10 @@
 # OpenLIT has no plugin or setting for either. patch.js changes exact upstream text and fails the build when that
 # text is missing, so a new OpenLIT release needs a reviewed patch.
 FROM ghcr.io/openlit/openlit:2.2.0@sha256:ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e
+
+# Ship the seed override next to the upstream seed script it modifies.
 COPY loaf-seed.js /app/client/prisma/loaf-seed.js
 COPY patch.js /tmp/loaf-patch.js
+
+# Patch the exact upstream text and remove the patcher so it stays out of the image.
 RUN node /tmp/loaf-patch.js && rm /tmp/loaf-patch.js

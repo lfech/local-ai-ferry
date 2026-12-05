@@ -15,6 +15,7 @@ import sqlite3
 import sys
 import time
 
+# Container-local paths: the prepared MCPO tree and Open WebUI's SQLite database.
 ROOT = Path("/run/loaf-mcpo")
 DATABASE = Path("/app/backend/data/webui.db")
 CONFIG_KEY = "tool_server.connections"
@@ -49,9 +50,11 @@ FEATURE_SETTINGS = {
 }
 
 
+# Convert only the feature variables Compose sets, using Open WebUI's parsing.
 def feature_values(environ):
     """Convert the feature variables that Compose set, as Open WebUI parses them; an empty limit is unlimited."""
     values = {}
+
     for key, (name, kind) in FEATURE_SETTINGS.items():
         if name not in environ:
             continue
@@ -65,27 +68,33 @@ def feature_values(environ):
                 continue
         else:
             values[key] = raw
+
     return values
 
 
+# Startup sync can be disabled, but connection and key upkeep always continue.
 def config_sync_enabled(environ):
     return environ.get("LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC", "false").lower() != "true"
 
 
+# Read the connection id that Open WebUI stores under info.
 def connection_id(item):
     if isinstance(item, dict) and isinstance(info := item.get("info"), dict):
         return info.get("id", "")
     return ""
 
 
+# Loaf manages only connections whose id starts with its prefix.
 def managed(item):
     identity = connection_id(item)
     return isinstance(identity, str) and identity.startswith(PREFIX)
 
 
+# Merge loaf's connections into the stored list, preserving administrator-owned fields.
 def merge(current, desired):
     if not isinstance(current, list):
         raise ValueError("Open WebUI tool server configuration must be a list")
+
     pending = {connection_id(item): item for item in desired}
     result = []
     for item in current:
@@ -95,82 +104,106 @@ def merge(current, desired):
             # Access grants and enabled state are managed in WebUI. A configured name overrides the saved label.
             result.append({**item, **replacement, "config": item.get("config", replacement["config"]),
                            "info": {**item["info"], **replacement["info"]}})
+
+    # Connections that loaf wants but the stored list lacks get a default label.
     for identity, item in pending.items():
         default_name = identity.removeprefix(PREFIX).replace("-", " ")
         result.append({**item, "info": {"name": default_name, **item["info"]}})
+
     return result
 
 
+# Read, update and conditionally persist one JSON setting row.
 def update_setting(db, key, default, update):
     row = db.execute("SELECT value FROM config WHERE key = ?", (key,)).fetchone() if db is not None else None
+
     if row:
         raw = row[0]
         value = json.loads(raw) if isinstance(raw, (str, bytes, bytearray)) else raw
     else:
         value = default
+
     updated = update(value)
     if row and updated != value:
         db.execute("UPDATE config SET value = ? WHERE key = ?", (json.dumps(updated), key))
+
     return updated, row is None
 
 
+# Replace only loaf's tool ids, keeping administrator-selected tools.
 def select_tools(metadata, tool_ids):
     current = metadata.get("toolIds")
     if not isinstance(current, list):
         if not tool_ids:
             return metadata
         current = []
+
     kept = [item for item in current
             if not (isinstance(item, str) and item.startswith((TOOL_PREFIX, "server:openapi:" + PREFIX)))]
+
     return {**metadata, "toolIds": kept + tool_ids}
 
 
+# Make loaf's terminal the default machine and enable the terminal capability.
 def select_terminal(metadata, enabled):
     """Make loaf's terminal the default machine and enable the terminal capability for every model."""
+
     if enabled:
         current = metadata.get("capabilities")
         capabilities = dict(current) if isinstance(current, dict) else {}
         capabilities["terminal"] = True
         return {**metadata, "capabilities": capabilities, "terminalId": TERMINAL_CONNECTION_ID}
+
     if metadata.get("terminalId") == TERMINAL_CONNECTION_ID:
         return {key: value for key, value in metadata.items() if key != "terminalId"}
+
     return metadata
 
 
+# Enable web search for every model while the SearXNG backend is enabled.
 def select_web_search(metadata, enabled):
     """Enable Open WebUI's web search capability for every model while the SearXNG backend is enabled.
 
     When disabled the stored capability is left as it is; without a running engine
     there is nothing to call, and an administrator may still turn it off per model.
     """
+
     if not enabled:
         return metadata
+
     current = metadata.get("capabilities")
     capabilities = dict(current) if isinstance(current, dict) else {}
     capabilities["web_search"] = True
+
     return {**metadata, "capabilities": capabilities}
 
 
+# A terminal connection counts only when it is the loaf id, enabled and of that type.
 def terminal_enabled(connections):
     return any(isinstance(item, dict) and item.get("id") == TERMINAL_CONNECTION_ID
                and item.get("enabled", True) is not False
                and item.get("server_type", "terminal") == "terminal" for item in connections)
 
 
+# Return the connection list Open WebUI saved, or None when it has none yet.
 def stored_connections(db):
     """Return the connection list Open WebUI saved, or None when it has none yet."""
     if db is None:
         return None
+
     try:
         row = db.execute("SELECT value FROM config WHERE key = ?", (TERMINAL_CONNECTIONS_KEY,)).fetchone()
     except sqlite3.OperationalError:
         return None
+
     if not row:
         return None
+
     try:
         value = json.loads(row[0])
     except json.JSONDecodeError:
         return None
+
     return value if isinstance(value, list) else None
 
 
@@ -178,6 +211,7 @@ def stored_connections(db):
 FORMER_TERMINAL_NAMES = ("Terminal",)
 
 
+# Keep the saved loaf terminal connection aligned with the current bearer key.
 def sync_terminal_connection(environ, db):
     """Keep the saved loaf terminal connection aligned with the current bearer key on every start.
 
@@ -186,17 +220,20 @@ def sync_terminal_connection(environ, db):
     """
     if db is None:
         return
+
     preset = next((item for item in environment_json(environ, "TERMINAL_SERVER_CONNECTIONS", [])
                    if isinstance(item, dict) and item.get("id") == TERMINAL_CONNECTION_ID
                    and isinstance(item.get("key"), str)), None)
     if preset is None:
         return
+
     try:
         row = db.execute("SELECT value FROM config WHERE key = ?", (TERMINAL_CONNECTIONS_KEY,)).fetchone()
     except sqlite3.OperationalError:
         return
     if not row:
         return
+
     raw = row[0]
     try:
         stored = json.loads(raw) if isinstance(raw, (str, bytes, bytearray)) else raw
@@ -204,6 +241,7 @@ def sync_terminal_connection(environ, db):
         return
     if not isinstance(stored, list):
         return
+
     changed = False
     for entry in stored:
         if not (isinstance(entry, dict) and entry.get("id") == TERMINAL_CONNECTION_ID):
@@ -214,26 +252,32 @@ def sync_terminal_connection(environ, db):
         if entry.get("name") in FORMER_TERMINAL_NAMES and isinstance(preset.get("name"), str):
             entry["name"] = preset["name"]
             changed = True
+
     if changed:
         db.execute("UPDATE config SET value = ? WHERE key = ?", (json.dumps(stored), TERMINAL_CONNECTIONS_KEY))
 
 
+# Keep every administrator banner and replace only loaf's web search notice.
 def select_banner(current, banner):
     """Keep every administrator banner and replace only loaf's web search notice."""
     if not isinstance(current, list):
         current = []
+
     kept = [item for item in current if not (isinstance(item, dict) and item.get("id") == BANNER_ID)]
     if banner is not None:
         kept.append(banner)
+
     return kept
 
 
+# Always align the login form with the login service, remembering loaf's own changes.
 def sync_login(environ, db, marker):
     """Always applied, because a stored login form or sign-up would bypass the login service.
 
     The marker file in the data volume records that loaf turned them off, so that only then turning [login] off
     brings the login form and sign-up back; an administrator's own choice stays.
     """
+
     if environ.get("LOAF_LOGIN_CA_FILE"):
         update_setting(db, LOGIN_FORM_KEY, False, lambda _: False)
         update_setting(db, SIGNUP_KEY, False, lambda _: False)
@@ -244,23 +288,31 @@ def sync_login(environ, db, marker):
         marker.unlink()
 
 
+# Open WebUI treats absent or malformed environment JSON as unset.
 def environment_json(environ, key, default):
     # Open WebUI treats absent or malformed environment JSON as unset.
     try:
         value = json.loads(environ.get(key, "null"))
     except json.JSONDecodeError:
         return default
+
     return value if isinstance(value, type(default)) else default
 
 
+# Apply all startup settings, reconciling stored rows with Compose values.
 def apply_settings(environ, desired, db=None, marker=None):
     initial_servers = environment_json(environ, "TOOL_SERVER_CONNECTIONS", [])
     servers, seed_servers = update_setting(db, CONFIG_KEY, initial_servers, lambda current: merge(current, desired))
+
+    # Open WebUI seeds the terminal connection once; keep its key current.
     if db is not None:
         # Open WebUI seeds the terminal connection once; keep its key and loaf's name current on every start.
         sync_terminal_connection(environ, db)
+
     if db is not None and marker is not None:
         sync_login(environ, db, marker)
+
+    # Only sync catalogue values when startup sync is enabled.
     sync = config_sync_enabled(environ)
     tool_ids = []
     if environ.get("LOAF_MCPO_TOOLS", "all") == "all":
@@ -268,6 +320,8 @@ def apply_settings(environ, desired, db=None, marker=None):
                     if managed(item) and (item.get("config") or {}).get("enable")]
     terminal = terminal_enabled(environment_json(environ, "TERMINAL_SERVER_CONNECTIONS", []))
     stored = stored_connections(db)
+
+    # Open WebUI keeps its stored connections; an administrator may disable loaf's entry.
     if stored is not None:
         # Open WebUI keeps its stored connections; an administrator can disable or remove loaf's entry.
         terminal = terminal_enabled(stored)
@@ -276,6 +330,8 @@ def apply_settings(environ, desired, db=None, marker=None):
     metadata, seed_metadata = update_setting(
         db if sync else None, MODEL_DEFAULTS_KEY, initial_metadata,
         lambda current: select_web_search(select_terminal(select_tools(current or {}, tool_ids), terminal), web_search))
+
+    # Mirror feature switches and web search settings that Open WebUI would otherwise seed once.
     if db is not None and sync:
         for key, value in feature_values(environ).items():
             update_setting(db, key, value, lambda _: value)
@@ -309,12 +365,15 @@ def apply_settings(environ, desired, db=None, marker=None):
         updated_environ["TOOL_SERVER_CONNECTIONS"] = json.dumps(servers)
     if seed_metadata and metadata != initial_metadata:
         updated_environ["DEFAULT_MODEL_METADATA"] = json.dumps(metadata)
+
     return updated_environ
 
 
+# Rewrite explicit model tool lists, because they override the global default.
 def select_model_tools(db, tool_ids):
     """Any model with an explicit tool list overrides the global default in Open WebUI."""
     fields = {column[1] for column in db.execute("PRAGMA table_info(model)")}
+
     if {"id", "meta"} <= fields:
         for identity, data in db.execute("SELECT id, meta FROM model WHERE meta IS NOT NULL").fetchall():
             current = json.loads(data)
@@ -324,18 +383,23 @@ def select_model_tools(db, tool_ids):
                     db.execute("UPDATE model SET meta = ? WHERE id = ?", (json.dumps(updated), identity))
 
 
+# Open the database in one immediate transaction, or None before WebUI initialized it.
 def open_settings(database):
     """Open WebUI's database in one transaction, or None before Open WebUI created its config table."""
     if not database.is_file():
         return None
+
     db = sqlite3.connect(f"{database.as_uri()}?mode=rw", uri=True)
     if not {"key", "value"} <= {column[1] for column in db.execute("PRAGMA table_info(config)")}:
         db.close()
         return None
+
     db.execute("BEGIN IMMEDIATE")
+
     return db
 
 
+# Remove only loaf's records for services that a restored backup left out.
 def drop_restored(kinds, database=DATABASE):
     """Remove what loaf saved for the services that a backup left out ("terminal", "mcpo"), and nothing else.
 
@@ -345,11 +409,14 @@ def drop_restored(kinds, database=DATABASE):
     db = open_settings(database)
     if db is None:
         return
+
+    # This context manager commits on success and closes the connection.
     with closing(db), db:
         if "mcpo" in kinds:
             update_setting(db, CONFIG_KEY, [], lambda current: merge(current, []) if isinstance(current, list)
                            else current)
             select_model_tools(db, [])
+
         stored = stored_connections(db) if "terminal" in kinds else None
         if stored is not None:
             kept = [item for item in stored
@@ -361,6 +428,7 @@ def drop_restored(kinds, database=DATABASE):
                     db.execute("DELETE FROM config WHERE key = ?", (TERMINAL_CONNECTIONS_KEY,))
                 print("Removed loaf's saved terminal connection from the restored Open WebUI data.")
 
+        # Strip loaf's defaults from model metadata, leaving other model settings alone.
         def without_loaf(metadata):
             if not isinstance(metadata, dict):
                 return metadata
@@ -374,6 +442,7 @@ def drop_restored(kinds, database=DATABASE):
         update_setting(db, MODEL_DEFAULTS_KEY, {}, without_loaf)
 
 
+# Apply settings in one transaction, falling back to environment-only seeding.
 def sync_database(desired, database=DATABASE, *, environ=None):
     """Apply existing settings in one transaction and return the startup environment."""
     environ = {} if environ is None else environ
@@ -384,9 +453,11 @@ def sync_database(desired, database=DATABASE, *, environ=None):
         return apply_settings(environ, desired, db, database.parent / LOGIN_MARKER)
 
 
+# Describe each prepared MCPO server as an Open WebUI OpenAPI connection.
 def connections(generation, root=ROOT):
     definition = json.loads((root / "prepared" / generation / "definition.json").read_bytes())
     key = (root / "key").read_text(encoding="ascii").strip()
+
     return [{
         "url": f"http://mcpo:8000/{alias}", "type": "openapi", "path": "openapi.json", "spec_type": "url",
         "auth_type": "bearer", "key": key, "config": {"enable": True, "access_grants": []},
@@ -394,11 +465,15 @@ def connections(generation, root=ROOT):
     } for alias, server in definition["mcpServers"].items()]
 
 
+# Entry point used by start-webui.py; empty when no generation is configured.
 def environment(environ, database=DATABASE):
     generation = environ.get("LOAF_MCPO_GENERATION")
+
     desired = connections(generation) if generation else []
+
     return sync_database(desired, database, environ=environ)
 
 
+# Restore hook: argv lists services whose saved records must be removed.
 if __name__ == "__main__":
     drop_restored(set(sys.argv[1:]))

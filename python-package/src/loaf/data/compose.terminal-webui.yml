@@ -1,5 +1,6 @@
 # compose.terminal-webui.yml - loaf adds this file while the terminal server is enabled.
 # Open WebUI's start script presets its terminal connection from the bearer key secret.
+# Both serving profiles receive the terminal key and access preset.
 services:
   open-webui:
     secrets: [terminal-server-key]

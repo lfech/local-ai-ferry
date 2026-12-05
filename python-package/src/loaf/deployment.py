@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass, field
 
+
+# Compose services started by each profile.
 SERVICES = {
     "download": ("ollama-download",),
     "online": ("ollama-connected", "open-webui-online"),
@@ -18,6 +20,7 @@ SERVING_OLLAMA = ("ollama-offline", "ollama-connected")
 
 @dataclass(frozen=True)
 class Step:
+    # One Compose invocation for the given profiles; description is display-only.
     profiles: tuple[str, ...]
     arguments: tuple[str, ...]
     description: str = field(default="", compare=False)

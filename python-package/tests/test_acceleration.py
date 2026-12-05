@@ -25,11 +25,13 @@ ROCM_LOG = ('time=2026-12-02T13:48:42.575Z level=INFO source=types.go:50 msg="in
             'driver=60342.13 pci_id=0000:03:00.0 type=discrete total="24.0 GiB" available="23.5 GiB"\n')
 
 
+# Build settings that select the bundled ROCm recipe and the ROCm backend.
 def rocm_settings(**values):
     return config.Settings(gpu_backend="rocm", ollama_image=acceleration.ROCM_RECIPE, **values)
 
 
 class AccelerationTests(StockDefaultsTestCase):
+    # WSL2 is detected from the kernel release; an explicit setting wins.
     def test_platform_comes_from_the_kernel_release_unless_configured(self):
         with tempfile.TemporaryDirectory() as folder:
             release = Path(folder) / "osrelease"
@@ -39,6 +41,7 @@ class AccelerationTests(StockDefaultsTestCase):
             self.assertEqual(acceleration.host_platform(Path(folder) / "missing"), "native")
         self.assertEqual(acceleration.platform(rocm_settings(gpu_platform="native")), "native")
 
+    # A bundled image of the wrong backend is rejected; external images are trusted.
     def test_the_backend_and_the_bundled_recipe_must_match(self):
         for backend, image in (("rocm", "loaf-ollama-cuda12"), ("rocm", "loaf-ollama-cpu"), ("cuda", "loaf-ollama-rocm")):
             with self.subTest(backend=backend, image=image), tempfile.TemporaryDirectory() as folder:
@@ -53,6 +56,7 @@ class AccelerationTests(StockDefaultsTestCase):
             with self.assertRaisesRegex(config.ConfigError, "expected auto, native or wsl2"):
                 config.load(Path(folder))
 
+    # CPU disables the overlay; ROCm picks the native or WSL2 overlay.
     def test_serving_selects_one_overlay_and_passes_visibility_only_when_set(self):
         self.assertIsNone(acceleration.overlay(config.Settings(), cpu=False))
         self.assertIsNone(acceleration.overlay(rocm_settings(), cpu=True))
@@ -74,6 +78,7 @@ class AccelerationTests(StockDefaultsTestCase):
                 self.assertEqual(compose.variables()["ROCR_VISIBLE_DEVICES"], "1")
         self.assertNotIn("ROCR_VISIBLE_DEVICES", cli.Compose(Path("/"), settings=rocm_settings()).variables())
 
+    # The Compose overlay and the status probe must agree on devices and libraries.
     def test_overlays_and_the_status_probe_map_the_same_devices_and_libraries(self):
         with tempfile.TemporaryDirectory() as folder:
             for selected in ("native", "wsl2"):
@@ -89,6 +94,7 @@ class AccelerationTests(StockDefaultsTestCase):
                     self.assertEqual(any(target in option for option in options), selected == "wsl2")
                 self.assertEqual("HSA_ENABLE_DXG_DETECTION" in overlay, selected == "wsl2")
 
+    # Missing WSL host libraries are named precisely, then clear once supplied.
     def test_host_check_names_missing_devices_and_wsl_libraries(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -104,6 +110,7 @@ class AccelerationTests(StockDefaultsTestCase):
                     (root / "rocm" / path).touch()
                 self.assertEqual(acceleration.missing_host_files(settings), [])
 
+    # CPU-only discovery must fail and point the user at --cpu.
     def test_only_a_discovered_rocm_gpu_counts(self):
         acceleration.require_rocm(CPU_LOG + ROCM_LOG)
         self.assertEqual(acceleration.rocm_devices(ROCM_LOG), ["Radeon RX 7900 XTX gfx1100 24.0 GiB"])
@@ -112,6 +119,7 @@ class AccelerationTests(StockDefaultsTestCase):
                 acceleration.require_rocm(log)
             self.assertIn("--cpu", str(raised.exception))
 
+    # Status hides runtime details unless verbose, and never starts without devices.
     def test_status_shows_the_essentials_and_everything_with_verbose(self):
         image = "loaf/ollama-offline:latest"
         runtime = f"{acceleration.RUNTIME_PREFIX} rocm_v7_2\n"
@@ -158,6 +166,7 @@ class AccelerationTests(StockDefaultsTestCase):
         self.assertNotIn("loaf-rocm-runtime", "\n".join(acceleration.discovery_log(
             f"{acceleration.RUNTIME_PREFIX} rocm_v7_2\n" + CPU_LOG)))
 
+    # The optional GPU suite follows the configured backend, not a fixed vendor.
     def test_gpu_test_suite_follows_the_configured_backend(self):
         from loaf import testdeps
 
@@ -194,6 +203,7 @@ class AccelerationTests(StockDefaultsTestCase):
         self.assertEqual(acceleration.overlay(settings, cpu=False), DATA / "compose.rocm-wsl.yml")
         self.assertEqual(settings.rocdxg_dir, Path("/srv/rocm"))
 
+    # Missing host devices stop before Docker; a CPU-only log fails the launch.
     def test_run_stops_before_docker_without_devices_and_fails_when_ollama_finds_no_gpu(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config").mkdir()
@@ -219,6 +229,7 @@ class AccelerationTests(StockDefaultsTestCase):
                 else:
                     self.assertIn("Offline Ollama on an AMD GPU and Open WebUI are ready", output.getvalue())
 
+    # The ROCm overlays replace NVIDIA reservations with AMD device mappings.
     @unittest.skipUnless(os.environ.get("RUN_DOCKER_TESTS") == "1" and shutil.which("docker"),
                          "Set RUN_DOCKER_TESTS=1 to render the overlays with Docker Compose.")
     def test_compose_replaces_the_nvidia_request_with_the_amd_devices(self):
@@ -238,6 +249,7 @@ class AccelerationTests(StockDefaultsTestCase):
                     self.assertEqual(service["environment"]["OLLAMA_VULKAN"], "0")
                     self.assertIn("OLLAMA_CONTEXT_LENGTH", service["environment"])
 
+    # The recipe trims upstream and reports CPU fallback without AMD hardware.
     @unittest.skipUnless(os.environ.get("RUN_DOCKER_TESTS") == "1" and shutil.which("docker"),
                          "Set RUN_DOCKER_TESTS=1 to build the ROCm recipe from the local upstream image.")
     def test_rocm_recipe_carries_the_runtime_and_reports_its_cpu_fallback(self):

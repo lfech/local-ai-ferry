@@ -16,6 +16,7 @@ from tests import ROOT, StockDefaultsTestCase
 
 
 class ConfigTests(StockDefaultsTestCase):
+    # Start from an empty project config so each test controls the INI content.
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="loaf INI ")
         self.addCleanup(folder.cleanup)
@@ -25,6 +26,7 @@ class ConfigTests(StockDefaultsTestCase):
         self.path = self.config_dir / "config.ini"
         self.path.touch()
 
+    # An empty project falls back to the documented built-in defaults.
     def test_missing_file_uses_built_in_defaults(self):
         settings = config.load(self.config_dir)
         self.assertEqual(settings, config.Settings())
@@ -32,6 +34,7 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertTrue(settings.api_keys_enable)
         self.assertEqual(settings.mcpo_tools, "all")
 
+    # Configured relative paths must stay inside the project directory.
     def test_configured_paths_resolve_inside_the_project(self):
         source = Path("data/install-cache/deb/test-repository/apt-test-repository.list")
         portable = self.project / "portable"
@@ -39,6 +42,7 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertEqual(config.terminal_secret_path(self.project, Path("config/terminal-server.key")),
                          (self.project / "config/terminal-server.key").resolve())
 
+    # Checkout packages must ship the same defaults as the working config.
     def test_checkout_config_supplies_the_packaged_defaults(self):
         for filename in ("config.ini", "models.ini", "mcpo.json"):
             with self.subTest(filename=filename):
@@ -49,6 +53,7 @@ class ConfigTests(StockDefaultsTestCase):
                 else:
                     self.assertEqual(bundled.read_bytes(), source.read_bytes())
 
+    # Compose and Dockerfile fallbacks must equal the built-in image defaults.
     def test_compose_and_dockerfile_fallbacks_match_built_in_defaults(self):
         defaults = config.Settings()
         self.assertEqual(config.load(assets.config_dir()), defaults)
@@ -81,6 +86,7 @@ class ConfigTests(StockDefaultsTestCase):
             with self.subTest(path=path.name, pattern=pattern):
                 self.assertEqual(re.findall(pattern, path.read_text(encoding="utf-8")), [expected])
 
+    # Paths, booleans and integers are read literally, without shell expansion.
     def test_ini_reads_literal_paths_and_typed_values(self):
         self.path.write_text(
             "[launcher]\nmodels_file = lists/%demo $new.ini\nwait_timeout = 450\ndocker_env_enable = yes\n"
@@ -100,6 +106,7 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertEqual(settings.compression_level, 0)
         self.assertEqual(settings.webui_url(), "http://[::1]:3100")
 
+    # A sparse local file overrides only its own keys; package defaults fill the rest.
     def test_local_settings_keep_unset_package_defaults(self):
         defaults = self.project / "defaults"
         defaults.mkdir()
@@ -110,6 +117,7 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertFalse(settings.auth)
 
 
+    # The base image belongs to [images]; a project override wins over packaged defaults.
     def test_terminal_base_image_uses_the_images_section(self):
         defaults = self.project / "defaults"
         defaults.mkdir()
@@ -123,6 +131,7 @@ class ConfigTests(StockDefaultsTestCase):
         settings = config.load(defaults, self.config_dir)
         self.assertEqual(settings.compose_variables()["LOAF_TERMINAL_BASE_IMAGE"], "upstream:current")
 
+    # Web search settings map to Compose variables and control the banner.
     def test_web_search_settings_and_environment(self):
         self.path.write_text("[images]\nweb_search_image = searxng/searxng:test\n\n"
                              "[web_search]\nenabled = true\nconfirmation = false\n"
@@ -143,6 +152,7 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertTrue(settings.web_search_confirmation)
         self.assertEqual(settings.compose_variables()["LOAF_WEBUI_BANNERS"], "[]")
 
+    # Language tokens and result counts outside the allowed range fail loudly.
     def test_web_search_settings_are_validated(self):
         for source, message in (
             ("[web_search]\nlanguage = has space\n", "language"),
@@ -153,6 +163,7 @@ class ConfigTests(StockDefaultsTestCase):
                 self.path.write_text(source)
                 config.load(self.config_dir)
 
+    # Legacy terminal tool-server names are rejected, not silently ignored.
     def test_retired_terminal_settings_are_rejected(self):
         for source, message in (
             ("[tool_server]\nenabled=true\n", r"unknown section \[tool_server\]"),
@@ -164,6 +175,7 @@ class ConfigTests(StockDefaultsTestCase):
                 self.path.write_text(source)
                 config.load(self.config_dir)
 
+    # The network defaults to local and accepts only documented modes.
     def test_terminal_network_defaults_and_validates(self):
         self.assertEqual(config.load(self.config_dir).terminal_server_network, "local")
         for value in ("isolated", "host", "local"):
@@ -176,6 +188,7 @@ class ConfigTests(StockDefaultsTestCase):
                 with self.assertRaisesRegex(config.ConfigError, "expected isolated, host or local"):
                     config.load(self.config_dir)
 
+    # APT settings affect builds only when the build is told to include repositories.
     def test_builds_use_the_apt_settings_only_with_apt_repos(self):
         step = cli.Step(("terminal",), ("build", "terminal-server"))
         self.path.write_text("[terminal_server]\nenabled = true\napt_source_file=config/local mirror.sources\n"
@@ -210,6 +223,7 @@ class ConfigTests(StockDefaultsTestCase):
         with self.assertRaisesRegex(config.ConfigError, "expected a Debian APT file"):
             config.load(self.config_dir)
 
+    # Every start must apply current APT settings, but stop and build must not.
     def test_every_terminal_start_applies_the_current_apt_settings(self):
         self.path.write_text("[terminal_server]\nenabled = true\napt_source_file = config/offline.sources\n"
                              "apt_repository_dir = mirror\n")
@@ -279,6 +293,7 @@ class ConfigTests(StockDefaultsTestCase):
                 self.assertNotIn(repository_overlay, plain.command(start))
                 self.assertNotIn("LOAF_TERMINAL_APT_REPOSITORY_FILE", plain.variables(start))
 
+    # Flat and suite-style repositories generate the expected APT sources.
     def test_repository_sources_cover_flat_and_suite_repositories(self):
         compose = cli.Compose(self.project, settings=config.Settings())
         repository = self.project / "mirror"
@@ -305,6 +320,7 @@ class ConfigTests(StockDefaultsTestCase):
         with self.assertRaisesRegex(FileNotFoundError, "no APT index"):
             compose.repository_source(repository)
 
+    # Only an enabled deb line pointing at the repository suppresses the generated source.
     def test_only_an_active_repository_uri_overrides_the_generated_source(self):
         repository = self.project / "mirror"
         repository.mkdir()
@@ -331,7 +347,9 @@ class ConfigTests(StockDefaultsTestCase):
                 self.assertEqual(compose.repository_source(repository),
                                  "# apt_source_file names this repository.\n" if uses_repository else generated)
 
+    # Validate the configured source by its extension and required fields.
     def test_an_apt_source_must_match_its_format(self):
+        # Parse one named source through the CLI's APT helper.
         def parsed(name):
             settings = config.Settings(terminal_server_apt_source_file=Path("config") / name)
             return cli.Compose(self.project, settings=settings).terminal_apt_source()
@@ -359,6 +377,7 @@ class ConfigTests(StockDefaultsTestCase):
         with self.assertRaisesRegex(config.ConfigError, "bad.list must be UTF-8"):
             parsed("bad.list")
 
+    # Serving rejects sources that the chosen terminal network cannot reach.
     def test_runtime_apt_sources_follow_the_network_mode(self):
         path = self.config_dir / "mirror.list"
         repo = self.project / "repo"
@@ -385,6 +404,7 @@ class ConfigTests(StockDefaultsTestCase):
                         compose.terminal_apt_inputs(serving=True)
                 self.assertEqual(compose.terminal_apt_inputs(serving=False)[0].path, path)
 
+    # Packaged models and defaults fill gaps; local files override them.
     def test_local_model_selection_uses_packaged_files_only_when_missing_locally(self):
         # The running loaf's packaged files: its defaults and model lists.
         data = self.project / "packaged-data"
@@ -416,6 +436,7 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertIn("hf.co/example/local", output.getvalue())
         self.assertNotIn("hf.co/example/example", output.getvalue())
 
+    # edit_text updates keys in place and preserves unrelated comments and order.
     def test_edit_text_changes_single_lines_and_keeps_comments(self):
         text = "# Header\n[launcher]\n# Blank selects loaf.\nnamespace = v1\n\n[terminal_server]\n# enabled = false\n"
         edited = config.edit_text(text, {("launcher", "namespace"): "v2", ("terminal_server", "enabled"): "false",
@@ -426,6 +447,7 @@ class ConfigTests(StockDefaultsTestCase):
         with self.assertRaises(ValueError):
             config.edit_text("", {("launcher", "namespace"): "a\nb"})
 
+    # Invalid INI values must stop the command before any Docker call.
     def test_bad_ini_stops_before_docker(self):
         for ini, error in (
             ("[webui]\nport = 65536\n", "port from 1 to 65535"),
@@ -456,6 +478,7 @@ class ConfigTests(StockDefaultsTestCase):
                 self.assertIn("config.ini", diagnostics.getvalue())
                 self.assertIn(error, diagnostics.getvalue())
 
+    # Configured model file and timeout apply, but command-line flags override them.
     def test_configured_deployment_model_file_and_timeout_can_be_overridden(self):
         self.path.write_text(
             "[launcher]\nnamespace = v2\nmodels_file = model list.ini\nwait_timeout = 420\n",
@@ -484,6 +507,7 @@ class ConfigTests(StockDefaultsTestCase):
         run.assert_not_called()
         override_run.assert_not_called()
 
+    # Serving forwards every WebUI setting under its LOAF_WEBUI_ prefix.
     def test_serving_applies_webui_settings(self):
         self.path.write_text(
             "[webui]\nbind_address = ::1\nport = 3100\nauth = false\n"
@@ -511,6 +535,7 @@ class ConfigTests(StockDefaultsTestCase):
             with self.subTest(key=key):
                 self.assertEqual(env[f"LOAF_WEBUI_{key}"], value)
 
+    # Out-of-range booleans, counts and durations fail configuration loading.
     def test_invalid_webui_limits_and_media_settings_are_rejected(self):
         for line in (
             "api_keys_enable = sometimes", "mcpo_tools = some",
@@ -522,6 +547,7 @@ class ConfigTests(StockDefaultsTestCase):
                 with self.assertRaisesRegex(config.ConfigError, line.split()[0]):
                     config.load(self.path.parent)
 
+    # Environment flags win over INI test opt-ins; falsey GPU wins over docker.
     def test_verification_environment_overrides_ini_opt_ins(self):
         self.path.write_text(
             "[launcher]\nnamespace = v2\n[tests]\nrun_docker_tests = true\nrun_gpu_tests = true\n"
@@ -547,6 +573,7 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertEqual(child_env["ALLOW_LEGACY_TERMINAL_BRIDGE"], "1")
         self.assertEqual(child_env["USE_MEMORY_TMP"], "1")
 
+    # --cpu forces the CPU workflow and disables GPU tests.
     def test_verification_cpu_overrides_gpu_settings(self):
         (self.project / "python-package/tests").mkdir(parents=True)
         with (

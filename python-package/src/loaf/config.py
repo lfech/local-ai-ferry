@@ -51,6 +51,7 @@ TEST_FLAGS = (
 NPM_REGISTRY = "https://registry.npmjs.org/"
 
 
+# Configuration failures are ValueErrors so the CLI can report them as user input errors.
 class ConfigError(ValueError):
     """The project configuration could not be read or validated."""
 
@@ -60,84 +61,105 @@ PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "research", "resea
                      "research.telemetry", "research.langfuse", "research.openlit", "login", "package")
 
 
+# Attach the section, parser, key and Compose variable to a dataclass field.
 def setting(section: str, parse, default, *, key: str | None = None, env: str | None = None):
     """Declare a config.ini setting: its section, the parser that validates its text, its built-in default, its key
     when the field name does not give it, and the Compose variable that passes it on unchanged, if any."""
     return dataclasses.field(default=default, metadata={"section": section, "key": key, "parse": parse, "env": env})
 
 
+# Turn a deployment name into its Compose project, validating it before it reaches Docker.
 def namespace(name: str) -> str:
     """The deployment's Compose project, loaf-NAME, which starts the names of its containers, networks and volumes."""
     if not name:
         return DEPLOYMENT
+
     full = f"{DEPLOYMENT}-{name}"
     # The name tags the images, so latest would share the default deployment's images.
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) or name == "latest" or len(full) > 128:
         raise ValueError("expected a lowercase Compose name other than latest within Docker's tag length limit "
                          "(e.g. v1-2-3)")
+
     return full
 
 
+# Recover the NAME from a namespace, or empty for the default deployment.
 def namespace_name(namespace: str) -> str:
     """The NAME in a namespace loaf-NAME; empty for the default deployment."""
     return "" if namespace == DEPLOYMENT else namespace.removeprefix(f"{DEPLOYMENT}-")
 
 
+# Validate a configured namespace while returning the text unchanged for config.ini editing.
 def namespace_value(value: str) -> str:
     namespace(value)
     return value
 
 
+# Reject zero and negatives where a count or size must be positive.
 def positive_int(value: str) -> int:
     number = int(value)
     if number < 1:
         raise ValueError("expected a positive integer")
+
     return number
 
 
+# Reject NaN and infinity so downstream arithmetic stays meaningful.
 def positive_float(value: str) -> float:
     number = float(value)
     if not isfinite(number) or number <= 0:
         raise ValueError("expected a finite positive number")
+
     return number
 
 
+# Allow 0 to mean no limit, but cap the wait at Compose's duration range.
 def wait_timeout_value(value: str) -> int:
     number = int(value)
     if not 0 <= number <= WAIT_TIMEOUT_MAX:
         raise ValueError(f"expected 0 to wait without a limit or at most {WAIT_TIMEOUT_MAX} seconds (one week)")
+
     return number
 
 
+# Cap a command wait below the terminal proxy's own request timeout.
 def command_wait_value(value: str) -> int:
     number = int(value)
     if not 0 <= number <= COMMAND_WAIT_MAX:
         raise ValueError(f"expected 0 to return at once or at most {COMMAND_WAIT_MAX} seconds")
+
     return number
 
 
+# Restrict ports to the range that Docker and browsers accept.
 def port_value(value: str) -> int:
     number = int(value)
     if not 1 <= number <= 65535:
         raise ValueError("expected a port from 1 to 65535")
+
     return number
 
 
+# Restrict compression to the levels that xz supports.
 def compression_value(value: str) -> int:
     number = int(value)
     if not 0 <= number <= 9:
         raise ValueError("expected a compression level from 0 to 9")
+
     return number
 
 
+# This release reads only the archive format it writes.
 def archive_version_value(value: str) -> int:
     number = int(value)
     # Format 3 changed the terminal type; this release reads nothing older or newer than it writes.
     if number != ARCHIVE_VERSION:
         raise ValueError(f"expected archive format {ARCHIVE_VERSION}")
+
     return number
 
 
+# Use configparser's own boolean spellings so config.ini and Compose agree.
 def boolean_value(value: str) -> bool:
     try:
         return ConfigParser.BOOLEAN_STATES[value.lower()]
@@ -145,153 +167,201 @@ def boolean_value(value: str) -> bool:
         raise ValueError("expected true or false") from exc
 
 
+# Reject a blank path where the caller needs a real one.
 def path_value(value: str) -> Path:
     if not value:
         raise ValueError("expected a path")
+
     return Path(value)
 
 
+# Normalize the registry URL and reject credentials or queries that npm would misuse.
 def npm_registry_value(value: str) -> str:
     url = urlsplit(value)
     if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
             or url.query or url.fragment or any(character.isspace() for character in value)):
         raise ValueError("expected an HTTP(S) npm registry URL without credentials, a query or a fragment")
+
     url.port
+
     return value.rstrip("/") + "/"
 
 
+# Require a JSON definition, since MCPO cannot load anything else.
 def mcpo_path_value(value: str) -> Path:
     path = path_value(value)
     if path.suffix != ".json":
         raise ValueError("expected a path to a .json definition")
+
     return path
 
 
+# Treat a blank value as "not configured" rather than as the current directory.
 def optional_path_value(value: str) -> Path | None:
     return Path(value) if value else None
 
 
+# A relative system directory would silently resolve against the current directory.
 def system_config_value(value: str) -> Path | None:
     if value and not Path(value).is_absolute():
         raise ValueError("expected an absolute directory, or blank to skip the system configuration")
+
     return Path(value) if value else None
 
 
+# Reject empty references and whitespace that would split the image name.
 def image_value(value: str) -> str:
     if not value or any(character.isspace() for character in value):
         raise ValueError("expected a nonempty image reference without spaces")
+
     return value
 
 
+# Accept only a literal address, not a host name, so Compose binds predictably.
 def address_value(value: str) -> str:
     try:
         address = ip_address(value)
     except ValueError as exc:
         raise ValueError("expected an IPv4 or IPv6 address") from exc
+
     if getattr(address, "scope_id", None):
         raise ValueError("expected an IP address without an interface scope")
+
     return str(address)
 
 
+# Keep volume options a JSON object of strings for Compose's driver_opts.
 def volume_options_value(value: str) -> str:
     options = json.loads(value)
     if not isinstance(options, dict) or any(not isinstance(item, str) for item in options.values()):
         raise ValueError("expected a JSON object with string values")
+
     return json.dumps(options)
 
 
+# Allow only the two signature checks the launcher implements.
 def code_signature_value(value: str) -> str:
     if value not in CODE_SIGNATURE_MODES:
         raise ValueError("expected integrity or authentication")
+
     return value
 
 
+# Allow blank to skip pinning, otherwise require a lowercase SHA-256.
 def key_sha256_value(value: str) -> str:
     if value and not re.fullmatch(r"[0-9a-f]{64}", value):
         raise ValueError("expected a lowercase hexadecimal SHA-256, or blank")
+
     return value
 
 
+# Allow only local files or HTTPS, since a key must not arrive over plain HTTP.
 def key_url_value(value: str) -> str:
     url = urlsplit(value)
     if url.scheme not in ("https", "file") or any(character.isspace() for character in value):
         raise ValueError("expected an https:// or file:// URL")
+
     return value
 
 
+# Restrict the terminal preset to the access levels Open WebUI supports.
 def terminal_webui_access_value(value: str) -> str:
     if value not in ("admins", "users"):
         raise ValueError("expected admins or users")
+
     return value
 
 
+# Restrict the backend to the GPU vendors the images support.
 def gpu_backend_value(value: str) -> str:
     if value not in ("cuda", "rocm"):
         raise ValueError("expected cuda or rocm")
+
     return value
 
 
+# Restrict the platform to the detection modes the launcher understands.
 def gpu_platform_value(value: str) -> str:
     if value not in ("auto", "native", "wsl2"):
         raise ValueError("expected auto, native or wsl2")
+
     return value
 
 
+# A relative path would depend on the working directory at runtime.
 def absolute_path_value(value: str) -> Path:
     if not Path(value).is_absolute():
         raise ValueError("expected an absolute path")
+
     return Path(value)
 
 
+# Restrict MCPO tool exposure to the two supported modes.
 def mcpo_tools_value(value: str) -> str:
     if value not in ("all", "none"):
         raise ValueError("expected all or none")
+
     return value
 
 
+# Restrict the terminal tool palette to the two shipped sets.
 def terminal_tool_palette_value(value: str) -> str:
     if value not in ("standard", "reduced"):
         raise ValueError("expected standard or reduced")
+
     return value
 
 
+# Accept only language tags that SearXNG can pass through safely.
 def web_search_language_value(value: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_,-]{1,32}", value):
         raise ValueError("expected a language code such as all, en or en-US")
+
     return value
 
 
+# Keep the result count within the provider's practical limit.
 def web_search_result_count_value(value: str) -> int:
     count = positive_int(value)
     if not 1 <= count <= 20:
         raise ValueError("expected from 1 to 20 results")
+
     return count
 
 
+# Parse a comma-separated recipe list, rejecting unsafe names and duplicates.
 def research_recipes_value(value: str) -> tuple[str, ...]:
     names = tuple(name.strip() for name in value.split(",") if name.strip())
+
     for name in names:
         if not RESEARCH_NAME.fullmatch(name):
             raise ValueError(f"invalid recipe name {name!r}: use lowercase letters, digits, dots and hyphens")
+
     if len(set(names)) != len(names):
         raise ValueError("a recipe is named twice")
+
     return names
 
 
+# Allow blank to mean the service is not published.
 def optional_port_value(value: str) -> int | None:
     return port_value(value) if value else None
 
 
+# Normalize the tri-state service switch so comparisons stay case-insensitive.
 def service_mode_value(value: str) -> str:
     if value.lower() not in SERVICE_MODES:
         raise ValueError("expected false, true or manual")
+
     return value.lower()
 
 
+# Keep retries fast enough to recover and slow enough not to hammer a destination.
 def retry_seconds_value(value: str) -> int:
     seconds = positive_int(value)
     if not 5 <= seconds <= 3600:
         raise ValueError("expected from 5 to 3600 seconds")
+
     return seconds
 
 
@@ -302,92 +372,117 @@ LOGIN_REFUSED_NETWORKS = tuple(map(ip_network, ("0.0.0.0/8", "10.0.0.0/8", "100.
 LOGIN_HOST = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?")
 
 
+# Validate the browser-facing login address and drop any path or default port.
 def login_url_value(value: str) -> str | None:
     """The address that browsers use for the login service, as scheme://host[:port] without a path."""
     if not value.strip():
         return None
+
     parts = urlsplit(value.strip())
     try:
         parts.port
     except ValueError as exc:
         raise ValueError("expected an http or https URL with a valid port") from exc
+
+    # The certificate and OpenID issuer need a dotted DNS name, never an IP or local alias.
     host = (parts.hostname or "").lower()
     if (parts.scheme not in ("http", "https") or not LOGIN_HOST.fullmatch(host) or parts.username or parts.password
             or parts.path not in ("", "/") or parts.query or parts.fragment):
         raise ValueError("expected http://NAME:PORT or https://NAME with a DNS name that has a dot and no path, "
                          "such as http://login.localhost:3100 or https://login.example.org")
+
     return f"{parts.scheme}://{host}" + (f":{parts.port}" if parts.port else "")
 
 
+# Keep the login network outside ranges that OpenLIT refuses as issuer addresses.
 def login_subnet_value(value: str) -> str:
     try:
         network = ip_network(value.strip())
     except ValueError as exc:
         raise ValueError("expected an IPv4 network in CIDR notation, such as 198.18.0.0/24") from exc
+
     if network.version != 4 or network.prefixlen > 28:
         raise ValueError("expected an IPv4 network with at least 16 addresses, such as 198.18.0.0/24")
     if any(network.overlaps(refused) for refused in LOGIN_REFUSED_NETWORKS):
         raise ValueError("expected a network outside the private, loopback, link-local, shared and multicast "
                          "ranges, which OpenLIT refuses for its sign-in; 198.18.0.0/15 is reserved for such uses")
+
     return str(network)
 
 
+# Require a real DNS name or localhost so the login certificate can be verified.
 def login_tls_host_value(value: str) -> str:
     """The certificate host and the administrator's email domain, admin@TLS_HOST."""
     host = value.strip().lower()
+
     if host != "localhost" and (not LOGIN_HOST.fullmatch(host) or
                                 host.endswith((".local", ".internal", ".localdomain"))):
         raise ValueError("expected <namespace>.localhost, localhost or a real DNS name with a dot, such as "
                          "loaf.localhost")
+
     return host
 
 
+# Normalize an optional HTTP(S) URL, dropping a trailing slash for stable comparisons.
 def optional_url_value(value: str) -> str | None:
     if not value:
         return None
+
     parts = urlsplit(value)
     try:
         parts.port
     except ValueError as exc:
         raise ValueError("expected an http or https URL with a valid port") from exc
+
     if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password
             or parts.query or parts.fragment or any(character.isspace() for character in value)):
         raise ValueError("expected an http or https URL without credentials, query or fragment")
+
     return value.rstrip("/")
 
 
+# Restrict the terminal network to the modes the Compose file defines.
 def terminal_network_value(value: str) -> str:
     if value not in ("isolated", "host", "local"):
         raise ValueError("expected isolated, host or local")
+
     return value
 
 
+# Allow only the APT source suffixes that the private source parser reads.
 def apt_source_file_value(value: str) -> Path | None:
     path = optional_path_value(value)
     if path is not None and path.suffix not in (".list", ".sources"):
         raise ValueError("expected a Debian APT file ending in .list or .sources")
+
     return path
 
 
+# Require a dedicated absolute package directory without spaces or traversal segments.
 def package_directory(value: str) -> Path:
     path = Path(value)
     if (not re.fullmatch(r"/[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)+", value)
             or ".." in path.parts or str(path) != value):
         raise ValueError("expected a dedicated absolute directory with no spaces or dot segments")
+
     return path
 
 
+# Keep the package config and data directories from overlapping each other or system paths.
 def package_directories(settings: "Settings") -> tuple[Path, Path]:
     config_dir, data_dir = settings.package_system_config_dir, settings.package_system_data_dir
     reserved = tuple(map(Path, ("/bin", "/dev", "/proc", "/sys", "/run", "/usr/bin", "/usr/lib",
                                 "/usr/share/bash-completion", "/usr/share/doc", "/usr/share/loaf",
                                 "/usr/share/man", "/var/lib/dpkg", "/var/lib/docker")))
+
     for directory, other in ((config_dir, data_dir), (data_dir, config_dir)):
         if any(directory.is_relative_to(path) or path.is_relative_to(directory) for path in (*reserved, other)):
             raise ConfigError(f"[package] system directory {directory} overlaps a system or loaf package directory.")
+
     return config_dir, data_dir
 
 
+# Every deployment setting, declared once with its section, parser, default and Compose variable.
 @dataclass(frozen=True)
 class Settings:
     """Every deployment setting, with its config.ini section, parser, default and Compose variable."""
@@ -397,10 +492,12 @@ class Settings:
     wait_timeout: int = setting("launcher", wait_timeout_value, DEFAULT_WAIT_TIMEOUT)
     # Whether Compose reads a .env file in the project directory, whose variables override settings.
     docker_env_enable: bool = setting("launcher", boolean_value, False)
+
     ollama_image: str = setting("images", image_value, "loaf-ollama-cuda13", env="LOAF_INI_OLLAMA_IMAGE")
     webui_image: str = setting("images", image_value, "ghcr.io/open-webui/open-webui:v0.13.4-slim",
                                env="LOAF_INI_WEBUI_IMAGE")
     terminal_server_image: str = setting("images", image_value, OPEN_TERMINAL_IMAGE, env="LOAF_TERMINAL_BASE_IMAGE")
+
     context_length: int = setting("ollama", positive_int, 16384, env="LOAF_INI_CONTEXT_LENGTH")
     startup_timeout: int = setting("ollama", positive_int, 60, env="LOAF_INI_STARTUP_TIMEOUT")
     cuda_visible_devices: str = setting("ollama", str, "")
@@ -408,6 +505,7 @@ class Settings:
     gpu_platform: str = setting("ollama", gpu_platform_value, "auto")
     rocr_visible_devices: str = setting("ollama", str, "")
     rocdxg_dir: Path = setting("ollama", absolute_path_value, Path("/opt/rocm"), env="LOAF_ROCDXG_DIR")
+
     bind_address: str = setting("webui", address_value, "127.0.0.1", env="LOAF_WEBUI_BIND_ADDRESS")
     port: int = setting("webui", port_value, 3000, env="LOAF_WEBUI_PORT")
     auth: bool = setting("webui", boolean_value, True, env="LOAF_WEBUI_AUTH")
@@ -425,13 +523,16 @@ class Settings:
     video_poll_interval: float = setting("webui", positive_float, 5.0, env="LOAF_WEBUI_VIDEO_POLL_INTERVAL")
     disable_startup_config_sync: bool = setting("webui", boolean_value, False,
                                                 env="LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC")
+
     ollama_cloud: bool = setting("online", boolean_value, True)
     webui_downloads: bool = setting("online", boolean_value, True)
+
     backup_dir: Path = setting("transfer", path_value, Path("backup"))
     export_models: bool = setting("transfer", boolean_value, False)
     import_models: bool = setting("transfer", boolean_value, False)
     compression_level: int = setting("transfer", compression_value, DEFAULT_COMPRESSION_LEVEL)
     backup_version_min: int = setting("transfer", archive_version_value, ARCHIVE_VERSION)
+
     terminal_server_enabled: bool = setting("terminal_server", boolean_value, False)
     terminal_server_include_in_backup: bool = setting("terminal_server", boolean_value, True)
     terminal_server_secret_file: Path = setting("terminal_server", path_value, TERMINAL_SECRET)
@@ -463,10 +564,12 @@ class Settings:
                                                  env="LOAF_TERMINAL_VOLUME_DRIVER")
     terminal_server_volume_options: str = setting("terminal_server", volume_options_value, "{}",
                                                   env="LOAF_TERMINAL_VOLUME_OPTIONS")
+
     mcpo_enabled: bool = setting("mcpo", boolean_value, False)
     mcpo_config_file: Path = setting("mcpo", mcpo_path_value, Path("mcpo.json"))
     mcpo_include_in_backup: bool = setting("mcpo", boolean_value, True)
     mcpo_npm_registry: str = setting("mcpo", npm_registry_value, NPM_REGISTRY)
+
     web_search_enabled: bool = setting("web_search", boolean_value, False, env="LOAF_WEB_SEARCH_ENABLE")
     web_search_include_in_backup: bool = setting("web_search", boolean_value, True)
     web_search_confirmation: bool = setting("web_search", boolean_value, True, env="LOAF_WEB_SEARCH_CONFIRMATION")
@@ -474,6 +577,7 @@ class Settings:
     web_search_language: str = setting("web_search", web_search_language_value, "all", env="LOAF_WEB_SEARCH_LANGUAGE")
     web_search_result_count: int = setting("web_search", web_search_result_count_value, 5,
                                            env="LOAF_WEB_SEARCH_RESULT_COUNT")
+
     # [research] enabled is the master switch: false keeps Ollama's research hook passing runners through, and no
     # research service runs. true starts the services whose section is true with the serving profile; manual starts
     # every enabled service only with loaf run research. Each [research.<service>] section then decides its own
@@ -482,29 +586,34 @@ class Settings:
     research_secret_file: Path = setting("research", path_value, RESEARCH_SECRET)
     research_recipes: tuple[str, ...] = setting("research", research_recipes_value, ("stories15m-moe-shakespeare",))
     research_include_in_backup: bool = setting("research", boolean_value, True)
+
     research_controller_enabled: str = setting("research.controller", service_mode_value, "manual")
     # Blank keeps the controller's API inside its container; a port publishes it on bind_address.
     research_controller_port: int | None = setting("research.controller", optional_port_value, None)
     research_controller_bind_address: str = setting("research.controller", address_value, "127.0.0.1",
                                                         env="LOAF_RESEARCH_API_BIND_ADDRESS")
     research_controller_include_runs_in_backup: bool = setting("research.controller", boolean_value, False)
+
     # The OpenTelemetry Collector that forwards the controller's traces, the runners' metrics and Open WebUI's chat
     # traces to the enabled Langfuse and OpenLIT, with a bounded queue and bounded retries per destination.
     research_telemetry_enabled: str = setting("research.telemetry", service_mode_value, "false")
     research_telemetry_retry_seconds: int = setting("research.telemetry", retry_seconds_value, 120,
                                                     env="LOAF_RESEARCH_TELEMETRY_RETRY_SECONDS")
+
     research_langfuse_enabled: str = setting("research.langfuse", service_mode_value, "false")
     research_langfuse_port: int = setting("research.langfuse", port_value, 3200, env="LOAF_RESEARCH_LANGFUSE_PORT")
     research_langfuse_bind_address: str = setting("research.langfuse", address_value, "127.0.0.1",
                                                   env="LOAF_RESEARCH_LANGFUSE_BIND_ADDRESS")
     research_langfuse_secret_file: Path = setting("research.langfuse", path_value, Path("config/research-langfuse.env"))
     research_langfuse_include_in_backup: bool = setting("research.langfuse", boolean_value, True)
+
     research_openlit_enabled: str = setting("research.openlit", service_mode_value, "false")
     research_openlit_port: int = setting("research.openlit", port_value, 3300, env="LOAF_RESEARCH_OPENLIT_PORT")
     research_openlit_bind_address: str = setting("research.openlit", address_value, "127.0.0.1",
                                                  env="LOAF_RESEARCH_OPENLIT_BIND_ADDRESS")
     research_openlit_secret_file: Path = setting("research.openlit", path_value, Path("config/research-openlit.env"))
     research_openlit_include_in_backup: bool = setting("research.openlit", boolean_value, True)
+
     # The login service, Rauthy: one sign-in for Open WebUI, Langfuse and OpenLIT through OpenID Connect.
     login_enabled: bool = setting("login", boolean_value, False)
     login_port: int = setting("login", port_value, 3100, env="LOAF_LOGIN_PORT")
@@ -519,6 +628,7 @@ class Settings:
     login_webui_url: str | None = setting("login", optional_url_value, None)
     login_secret_file: Path = setting("login", path_value, Path("config/login.env"))
     login_include_in_backup: bool = setting("login", boolean_value, True)
+
     run_docker_tests: bool = setting("tests", boolean_value, False)
     run_gpu_tests: bool = setting("tests", boolean_value, False)
     run_cpu_tests: bool = setting("tests", boolean_value, False)
@@ -529,6 +639,7 @@ class Settings:
     allow_legacy_terminal_bridge: bool = setting("tests", boolean_value, False)
     use_memory_tmp: bool = setting("tests", boolean_value, False)
     log_file: Path | None = setting("tests", optional_path_value, None)
+
     package_system_config_dir: Path = setting("package", package_directory, assets.SYSTEM_CONFIG_DIR)
     package_system_data_dir: Path = setting("package", package_directory, assets.SYSTEM_PROJECT_DIR)
     package_system_create_test_repository: bool = setting("package", boolean_value, False)
@@ -539,16 +650,20 @@ class Settings:
     package_code_signature_key_sha256: str = setting("package", key_sha256_value, "")
     package_code_signature_key_url: str = setting("package", key_url_value, SIGNING_KEY_URL)
 
+    # Export the Compose variables, including derived online and banner values.
     def compose_variables(self) -> dict[str, str]:
         values = {}
         for field in dataclasses.fields(self):
             if variable := field.metadata.get("env"):
                 value = getattr(self, field.name)
                 values[variable] = str(value).lower() if isinstance(value, bool) else str(value)
+
         # The Ollama hook and dispatcher run for both true and manual; only false turns them off.
         values["LOAF_RESEARCH_ENABLE"] = "false" if self.research_enabled == "false" else "true"
         if self.research_controller_port is not None:
             values["LOAF_RESEARCH_API_PORT"] = str(self.research_controller_port)
+
+        # The banner timestamp makes Open WebUI refresh the notice on each start.
         return {
             **values,
             "LOAF_ONLINE_NO_CLOUD": str(not self.ollama_cloud).lower(),
@@ -564,22 +679,27 @@ class Settings:
             }] if self.web_search_enabled and not self.web_search_confirmation else []),
         }
 
+    # The address a local client uses to reach Open WebUI.
     def webui_url(self, *, numeric_loopback: bool = False) -> str:
         return local_url(self.bind_address, self.port, numeric_loopback=numeric_loopback)
 
 
+# Turn a published address and port into a URL that works on this host.
 def local_url(bind_address: str, port: int, *, numeric_loopback: bool = False) -> str:
     """The http address on this host of a port that loaf publishes on bind_address."""
     address = ip_address(bind_address)
+
     if bind_address in ("127.0.0.1", "0.0.0.0"):
         host = "127.0.0.1" if numeric_loopback else "localhost"
     elif address.version == 6:
         host = "[::1]" if address.is_unspecified else f"[{address}]"
     else:
         host = str(address)
+
     return f"http://{host}:{port}"
 
 
+# Build the parser table from the Settings fields and check the field names match their sections.
 def setting_tables() -> tuple[dict[str, dict], dict[tuple[str, str], str]]:
     """The parser of each config.ini key by section, and the Settings field of each (section, key)."""
     sections, fields = {}, {}
@@ -591,8 +711,10 @@ def setting_tables() -> tuple[dict[str, dict], dict[tuple[str, str], str]]:
         key = field.metadata["key"] or field.name.removeprefix(prefix)
         sections.setdefault(section, {})[key] = field.metadata["parse"]
         fields[section, key] = field.name
+
     # system_config selects the system layer of files and is not a deployment setting.
     sections["launcher"]["system_config"] = system_config_value
+
     return sections, fields
 
 
@@ -605,6 +727,7 @@ SECTION_LINE = re.compile(r"\s*\[(?P<name>[^]]+)\]\s*")
 KEY_LINE = re.compile(r"(?P<comment>[#;]\s*)?(?P<key>[A-Za-z0-9_.-]+)\s*[=:]")
 
 
+# Edit settings in place so comments and unrelated lines survive.
 def edit_text(text: str, values: dict[tuple[str, str], str | None]) -> str:
     """Set settings in config.ini text by changing single lines; comments and all other lines stay.
 
@@ -615,6 +738,7 @@ def edit_text(text: str, values: dict[tuple[str, str], str | None]) -> str:
     if lines and not lines[-1].endswith("\n"):
         lines[-1] += "\n"
 
+    # Yield the section, key and comment state of every key line in order.
     def entries():
         section = None
         for index, line in enumerate(lines):
@@ -630,13 +754,18 @@ def edit_text(text: str, values: dict[tuple[str, str], str | None]) -> str:
                 if not commented:
                     del lines[index]
             continue
+
         if "\n" in value or "\r" in value:
             raise ValueError(f"[{section}] {key} must be a single line.")
+
+        # Prefer an active line, then a commented default, preserving its line ending.
         target = next((index for index, commented in sorted(matches, key=lambda match: match[1])), None)
         if target is not None:
             ending = lines[target][len(lines[target].rstrip("\r\n")):]
             lines[target] = f"{key} = {value}{ending}"
             continue
+
+        # No line yet: insert after the section header or append a new section.
         header = next((index for index, line in enumerate(lines)
                        if (match := SECTION_LINE.fullmatch(line.rstrip("\r\n"))) and match["name"].strip() == section),
                       None)
@@ -644,18 +773,22 @@ def edit_text(text: str, values: dict[tuple[str, str], str | None]) -> str:
             lines += [*(["\n"] if lines and lines[-1].strip() else []), f"[{section}]\n", f"{key} = {value}\n"]
         else:
             lines.insert(header + 1, f"{key} = {value}\n")
+
     return "".join(lines)
 
 
+# Pick the file from the highest layer, including a broken link so the error names it.
 def select_file(directories: Sequence[Path], name: str | Path) -> Path:
     """Find the file in the highest configuration layer, including a broken link for diagnostics."""
     for directory in reversed(directories):
         candidate = directory / name
         if candidate.exists() or candidate.is_symlink():
             return candidate
+
     return directories[-1] / name
 
 
+# Merge layers in order and run the cross-setting checks that need the final values.
 def load(*directories: Path, system: bool = False) -> Settings:
     """Apply settings from each directory in order, starting with the built-ins."""
     values = {}
@@ -664,6 +797,7 @@ def load(*directories: Path, system: bool = False) -> Settings:
                 and values.get("terminal_server_secret_file", TERMINAL_SECRET) == TERMINAL_SECRET):
             values["terminal_server_secret_file"] = directory / TERMINAL_SECRET.name
         values.update(_read_values(directory / CONFIG_NAME))
+
     # system_config selects a layer and is not a deployment setting.
     values.pop("system_config", None)
     settings = Settings(**values)
@@ -671,6 +805,8 @@ def load(*directories: Path, system: bool = False) -> Settings:
         acceleration.check_image(settings.gpu_backend, settings.ollama_image)
     except acceleration.AccelerationError as exc:
         raise ConfigError(str(exc)) from exc
+
+    # Login needs WebUI authentication, and its URL must agree with the published port and TLS host.
     if settings.login_enabled and not settings.auth:
         raise ConfigError("[login] enabled = true signs in to Open WebUI through the login service, which needs "
                           "[webui] auth = true.")
@@ -684,17 +820,21 @@ def load(*directories: Path, system: bool = False) -> Settings:
         if settings.login_tls_host != url_host:
             raise ConfigError(f"[login] tls_host must be {url_host}, the host of the https [login] url, so that "
                               "the applications can verify the login certificate.")
+
     return settings
 
 
+# Resolve the default system configuration, with an environment override for tests.
 def system_directory() -> Path | None:
     """The default system configuration. Tests use LOAF_SYSTEM_CONFIG_DIR to replace it."""
     configured = os.environ.get("LOAF_SYSTEM_CONFIG_DIR")
     if configured is None:
         return assets.system_directories()[0]
+
     return Path(configured) if configured else None
 
 
+# Assemble the layer order and let only the project layer move or skip the system layer.
 def layers(defaults: Path, local: Path) -> tuple[Path, ...]:
     """Return the packaged defaults, the system configuration and the project's configuration.
 
@@ -702,13 +842,16 @@ def layers(defaults: Path, local: Path) -> tuple[Path, ...]:
     """
     system = system_directory()
     values = _read_values(local / CONFIG_NAME)
+
     if "system_config" in values:
         system = values["system_config"]
     if system is not None and "system_config" in _read_values(system / CONFIG_NAME):
         raise ConfigError(f"{system / CONFIG_NAME}: set [launcher] system_config only in a project's config.ini.")
+
     return tuple(dict.fromkeys(directory for directory in (defaults, system, local) if directory is not None))
 
 
+# Read and validate the terminal key without exposing its contents in errors.
 def read_terminal_secret(path: Path) -> bytes:
     if not path.is_file():
         raise FileNotFoundError(f"Terminal server key file is missing: {path}. Create it with 'loaf setup "
@@ -716,25 +859,32 @@ def read_terminal_secret(path: Path) -> bytes:
     # Read only enough to detect an overlong key file, without exposing its contents.
     with path.open("rb") as source:
         key = source.read(515)
+
     if not TERMINAL_KEY_PATTERN.fullmatch(key):
         raise ConfigError(f"Invalid terminal server key in {path}: expected 32–512 printable ASCII characters without spaces.")
+
     return key
 
 
+# Resolve a configured secret path inside the deployment directory.
 def terminal_secret_path(project: Path, configured: Path) -> Path:
     return assets.deployment_path(project, configured)
 
 
+# Read and validate the research key with the same rules as the terminal key.
 def read_research_secret(path: Path) -> bytes:
     if not path.is_file():
         raise FileNotFoundError(f"Research key file is missing: {path}. Create it with 'loaf setup research-key'.")
     with path.open("rb") as source:
         key = source.read(515)
+
     if not TERMINAL_KEY_PATTERN.fullmatch(key):
         raise ConfigError(f"Invalid research key in {path}: expected 32–512 printable ASCII characters without spaces.")
+
     return key
 
 
+# Read one layer's INI values and convert each key with its declared parser.
 def _read_values(path: Path) -> dict:
     parser = ConfigParser(interpolation=None)
     try:
@@ -744,9 +894,13 @@ def _read_values(path: Path) -> dict:
         return {}
     except (OSError, UnicodeError, INIError) as exc:
         raise ConfigError(f"{path}: {exc}") from exc
+
+    # [DEFAULT] would leak values into every section, so reject it.
     if parser.defaults():
         raise ConfigError(f"{path}: use the named sections instead of [DEFAULT].")
+
     values = {}
+
     for section in parser.sections():
         if section not in SECTIONS:
             raise ConfigError(f"{path}: unknown section [{section}].")
@@ -757,10 +911,13 @@ def _read_values(path: Path) -> dict:
                 if renamed := RENAMED_SETTINGS.get((section, key)):
                     raise ConfigError(f"{path}: [{section}] {key} is now [{section}] {renamed}.") from exc
                 raise ConfigError(f"{path}: unknown setting [{section}] {key}.") from exc
+
+            # Values must stay single-line because the Compose files and banners embed them.
             try:
                 if any(character in value for character in ("\n", "\x00")):
                     raise ValueError("expected a single line of text")
                 values[FIELD_NAMES.get((section, key), key)] = convert(value)
             except ValueError as exc:
                 raise ConfigError(f"{path}: [{section}] {key}: {exc}.") from exc
+
     return values

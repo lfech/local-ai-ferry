@@ -2,4 +2,5 @@
 ARG SEARXNG_IMAGE=searxng/searxng:2026.12.1-6438ff578
 FROM ${SEARXNG_IMAGE}
 
+# Ship the loaf settings that enable the JSON search API.
 COPY --chmod=0644 settings.yml /etc/searxng/settings.yml

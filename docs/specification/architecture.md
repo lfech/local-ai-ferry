@@ -218,6 +218,18 @@ the end of that output and the log path. `Note:` and `Warning:` lines always
 follow the status line, and a summary lists the results. The default output
 stays one line per step and never interleaves child-process output.
 
+Failures follow one shape: the step line ends with `[fail]`, `[error]` or
+`[abort]`; the end of the step's output follows, indented as `  | text`; and
+a shortened `Full output: PATH` names the log. Test failures use the same
+shape: the test line ends with `FAIL`, the traceback and captured streams are
+indented under `    |`, and a non-verbose run prints `Full output: PATH`.
+`Ctrl-C`
+stops a long command or a test run without a traceback: the progress display
+is cleared, `Interrupted.` is printed, completed test timings are saved, and
+`loaf test` exits with status 130. Keep these details indented and in this
+order so failures stay readable and the normal one-line-per-step output stays
+unchanged.
+
 `-v` or `--verbose` shows the live output of the steps instead of logging it,
 so `loaf run`, `loaf stop` and `loaf restart` (including its
 `--force-recreate` pass) stream Docker Compose's output as it arrives. The

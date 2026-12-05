@@ -45,6 +45,7 @@ language() {
 # Shell, YAML, TOML, INI, Dockerfile, systemd and Debian; slash/star covers JS, TS and CSS; HTML uses its own
 # marker. Everything else on a non-blank line is code.
 count_file() {
+
     awk -v lang="$2" '
         /^[[:space:]]*$/ { blank++; next }
         {
@@ -87,6 +88,7 @@ while IFS= read -r -d '' file; do
     [[ -f $file && ! -L $file ]] || continue
     lang=$(language "$file") || continue
     read -r c m b < <(count_file "$file" "$lang")
+
     code[$lang]=$(( ${code[$lang]:-0} + c ))
     comment[$lang]=$(( ${comment[$lang]:-0} + m ))
     blank[$lang]=$(( ${blank[$lang]:-0} + b ))
@@ -97,9 +99,12 @@ done <"$files"
 # The two SLOC columns answer both questions: code only, and code plus comment lines.
 printf '%-12s %6s %8s %8s %8s %8s %8s\n' Language Files Code Comment Blank SLOC With-comments
 printf '%-12s %6s %8s %8s %8s %8s %8s\n' ------------ ------ -------- -------- -------- -------- -------------
+
+# Seed the totals, then print one row per language in sorted order.
 total_code=0 total_comment=0 total_blank=0 total_files=0
 while read -r lang; do
     c=${code[$lang]:-0} m=${comment[$lang]:-0} b=${blank[$lang]:-0} n=${count[$lang]:-0}
+
     printf '%-12s %6d %8d %8d %8d %8d %8d\n' "$lang" "$n" "$c" "$m" "$b" "$c" "$(( c + m ))"
     total_code=$(( total_code + c ))
     total_comment=$(( total_comment + m ))

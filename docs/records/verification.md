@@ -7,6 +7,36 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-05 16:15 +0100 — Aligned test progress counters
+
+- `loaf test -v` shows the suite and total counts in the same columns for 11-case and 531-case totals, with the
+  `| ETA` separator. The progress-format tests pass, and the full suite ran 531 tests with the usual 3
+  environment-only package errors.
+
+## 2026-12-05 16:05 +0100 — Unified failure output and advisory guides
+
+- The failure-output test checks the `    |` indentation and the `Full output: dist/tests/test.log` line, and
+  the KeyboardInterrupt test checks the 130 exit and `Interrupted.` message.
+- The full suite ran 531 tests with 84 opt-in skips. Three package tests error only because the local install
+  has no editable-install metadata and no installed license files.
+
+## 2026-12-05 15:55 +0100 — Step ETAs, test grouping and interrupt handling
+
+- New tests cover the statusline bar/ETA and the learned moving-average duration, and that `loaf test`
+  returns 130 with `Interrupted.` on `KeyboardInterrupt`.
+- The regrouped suite reports `Other checkout tests` with 68 tests and no static skips; the `Acceleration`
+  group holds the two AMD-only skips, and the Docker research gate sits with the Docker workflows.
+- The full suite ran 531 tests with 84 opt-in skips. Three package tests error only because the local install
+  has no editable-install metadata and no installed license files. An interrupted `loaf test` printed
+  `Interrupted.` without a traceback.
+
+## 2026-12-05 15:20 +0100 — Readability comments across the codebase
+
+- A snapshot of 128 code files was compared after the pass: all Python token streams and all comment-stripped
+  non-Python lines are identical, so no code or string changed.
+- The fast suite ran 529 tests with 84 opt-in skips. Three package tests error only because the local install
+  has no editable-install metadata and no installed license files.
+
 ## 2026-12-05 14:45 +0100 — SLOC counter
 
 - `bash -n scripts/slocs.sh` passes. Running it on the checkout counted 137 source files, 31,276 SLOC without

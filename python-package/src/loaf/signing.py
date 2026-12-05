@@ -27,27 +27,35 @@ class SignatureError(ValueError):
     """The installation does not match its signed manifest."""
 
 
+# Stream a file through SHA-256 in fixed-size blocks.
 def digest(stream) -> str:
     result = sha256()
     for block in iter(lambda: stream.read(1024 * 1024), b""):
         result.update(block)
+
     return result.hexdigest()
 
 
+# Describe a regular file or symlink as a manifest entry.
 def entry(path: Path) -> list[str]:
     mode = path.lstat().st_mode
+
     if stat.S_ISLNK(mode):
         return ["link", os.readlink(path)]
     if not stat.S_ISREG(mode):
         raise SignatureError(f"Expected an installed file or link at {path}.")
+
     with path.open("rb") as source:
         return ["file", digest(source)]
 
 
+# Locate openssl on the system path, failing when it is unavailable.
 def openssl() -> str:
     executable = shutil.which("openssl", path=os.defpath)
+
     if executable is None:
         raise SignatureError("OpenSSL is required to check the installation signature.")
+
     return executable
 
 
@@ -55,6 +63,7 @@ def sign_installation(root: Path, metadata: Path, paths: list[Path], private_key
     """Write an Ed25519 signature over the distributed files' names, hashes and link targets."""
     metadata.mkdir()
     files = {}
+
     for path in paths:
         source = root / path
         members = (sorted(source.rglob("*")) if source.is_dir() and not source.is_symlink() else (source,))
@@ -62,10 +71,13 @@ def sign_installation(root: Path, metadata: Path, paths: list[Path], private_key
             if member.is_relative_to(metadata) or (member.is_dir() and not member.is_symlink()):
                 continue
             files[member.relative_to(root).as_posix()] = entry(member)
+
     if not files:
         raise SignatureError("The installation has no files to sign.")
+
     manifest = metadata / MANIFEST
     manifest.write_text(json.dumps(files, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
     command = openssl()
     subprocess.run([command, "pkey", "-in", str(private_key), "-pubout", "-out", str(metadata / PUBLIC_KEY)],
                    check=True)
@@ -73,22 +85,28 @@ def sign_installation(root: Path, metadata: Path, paths: list[Path], private_key
                     "-out", str(metadata / SIGNATURE)], check=True)
 
 
+# Verify the manifest signature and every listed file's hash and link target.
 def verify_installation(root: Path, metadata: Path, key_sha256: str | None = None) -> None:
     manifest = metadata / MANIFEST
     if not all((metadata / name).is_file() for name in (MANIFEST, SIGNATURE, PUBLIC_KEY)):
         raise SignatureError("The installed code signature files are missing.")
+
     if key_sha256 is not None and (found := key_digest(metadata / PUBLIC_KEY)) != key_sha256:
         raise SignatureError(f"The installation is signed with the key {found}, not with the pinned key "
                              f"{key_sha256 or '(none: run loaf setup signature-key)'}.")
+
     if subprocess.run(
         [openssl(), "pkeyutl", "-verify", "-rawin", "-pubin", "-inkey", str(metadata / PUBLIC_KEY),
          "-in", str(manifest), "-sigfile", str(metadata / SIGNATURE)],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env={"OPENSSL_CONF": os.devnull}, check=False,
     ).returncode:
         raise SignatureError("The installed code manifest signature is invalid.")
+
     files = json.loads(manifest.read_text(encoding="utf-8"))
     if not isinstance(files, dict) or not files:
         raise SignatureError("The signed file list is empty or invalid.")
+
+    # Refuse absolute or escaping paths before reading any listed file.
     for name, expected in files.items():
         relative = Path(name)
         path = root / relative
@@ -101,8 +119,10 @@ def verify_installation(root: Path, metadata: Path, key_sha256: str | None = Non
 def verify_executable(executable: Path, root: Path) -> None:
     """Check the executable even when it uses an extracted runtime cache."""
     expected = os.environ.get("LOAF_RELEASE_PAYLOAD_SHA256", "")
+
     if len(expected) != 64:
         raise SignatureError("The standalone launcher is missing its payload hash.")
+
     with executable.open("rb") as source:
         header = bytearray()
         while line := source.readline(65536):
@@ -117,9 +137,11 @@ def verify_executable(executable: Path, root: Path) -> None:
                 if digest(source) != expected:
                     raise SignatureError("The standalone executable's payload hash is invalid.")
                 return
+
     raise SignatureError("The standalone executable's payload marker is missing.")
 
 
+# SHA-256 of the public key, used to pin the expected signer.
 def key_digest(path: Path) -> str:
     with path.open("rb") as source:
         return digest(source)
@@ -135,6 +157,7 @@ def installation(channel: str) -> tuple[Path, Path]:
     if channel == "standalone":
         root = Path(sys.base_prefix).parent.resolve()
         return root, root / SIGNATURE_DIR
+
     return assets.DATA_DIR.parents[len(DEBIAN_DATA.parts) - 1], assets.DATA_DIR / SIGNATURE_DIR
 
 
@@ -145,29 +168,37 @@ def deployment_settings(*, project: Path, config_dir: Path | None, system: bool)
             layers = (config.system_directory() or assets.system_directories()[0],)
         else:
             layers = config.layers(assets.config_dir(), config_dir or project / "config")[1:]
+
         return config.load(*layers, system=system)
     except (OSError, ValueError):
         # The launcher reports invalid settings itself.
         return None
 
 
+# Run the integrity or authentication check, honoring the fail-open setting.
 def check(channel: str, *, project: Path, config_dir: Path | None, system: bool) -> bool:
     settings = deployment_settings(project=project, config_dir=config_dir, system=system)
     authentication = settings is not None and settings.package_code_signature == "authentication"
     root, metadata = installation(channel)
+
     try:
         verify_installation(root, metadata, settings.package_code_signature_key_sha256 if authentication else None)
+
         if channel == "standalone":
             executable = os.environ.get("LOAF_RELEASE_EXECUTABLE")
             if not executable:
                 raise SignatureError("Cannot locate the standalone executable.")
             verify_executable(Path(executable), root)
+
         return True
     except (OSError, ValueError) as exc:
         print(f"Warning: Loaf code {'authentication' if authentication else 'integrity'} check failed. {exc}",
               file=sys.stderr)
+
     if settings is not None and settings.package_code_signature_fail_allow:
         return True
+
     print("Verify or reinstall the release. To continue anyway, set [package] "
           "code_signature_fail_allow = true in the deployment's config.ini.", file=sys.stderr)
+
     return False

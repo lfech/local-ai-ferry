@@ -27,6 +27,7 @@ RESEARCH = DATA / "docker/research"
 OLLAMA = DATA / "docker/ollama"
 
 
+# Load a module from an explicit file path under a chosen name.
 def load(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
@@ -45,22 +46,29 @@ for _name in ("gguf", "otlp", "controller", "client"):
     sys.modules.pop(_name)
 dispatcher = load("loaf_research_dispatcher_test", OLLAMA / "research-dispatcher.py")
 
+# Shared fixtures from the repository's research configuration.
 RECIPE = json.loads((ROOT / "config/research/recipes/stories15m-moe-shakespeare.json").read_text())
 EXPERIMENT = json.loads((ROOT / "config/research/experiments/adapter-margin.json").read_text())
 
 
+# Construct a minimal GGUF file for the reader and validator tests.
 def gguf_file(path: Path, metadata: dict, tensors: dict[str, tuple[int, ...]], kind: int = 0,
               data: dict[str, bytes] | None = None) -> Path:
     """Write a GGUF file with string and uint32 metadata and tensors of one type, zeros unless data names them."""
+    # Length-prefix a string the way the GGUF format stores it.
     def text(value: str) -> bytes:
         encoded = value.encode()
         return struct.pack("<Q", len(encoded)) + encoded
 
+    # One tensor type fixes the block layout used below.
     block_bytes, block_values = gguf.FLOAT_TYPES[kind][1:3]
     out = b"GGUF" + struct.pack("<IQQ", 3, len(tensors), len(metadata))
+    # Metadata values are either length-prefixed strings or plain uint32 integers.
     for key, value in metadata.items():
         out += text(key) + (struct.pack("<I", 8) + text(value) if isinstance(value, str)
                             else struct.pack("<II", 4, value))
+
+    # Tensor descriptors come first; their aligned payload follows.
     payload = b""
     for name, shape in tensors.items():
         count = 1
@@ -74,16 +82,20 @@ def gguf_file(path: Path, metadata: dict, tensors: dict[str, tuple[int, ...]], k
     return path
 
 
+# Configuration parsing, service selection and secret generation.
 class SettingsTests(StockDefaultsTestCase):
+    # Write a config.ini into a temporary project and load it.
     def load(self, text: str) -> config.Settings:
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config.ini").write_text(text)
             return config.load(Path(folder))
 
+    # Valid settings normalize; malformed recipes, modes, ports and sections raise.
     def test_research_settings_parse_and_reject_invalid_values(self):
         settings = self.load("[research]\nenabled = true\nrecipes = a, b.c\n"
                              "[research.controller]\nenabled = true\nport = 3102\n"
                              "[research.langfuse]\nenabled = manual\nport = 3201\n")
+
         self.assertEqual(settings.research_enabled, "true")
         self.assertEqual(settings.research_recipes, ("a", "b.c"))
         self.assertEqual((settings.research_controller_enabled, settings.research_langfuse_enabled,
@@ -92,12 +104,14 @@ class SettingsTests(StockDefaultsTestCase):
         variables = settings.compose_variables()
         self.assertEqual((variables["LOAF_RESEARCH_ENABLE"], variables["LOAF_RESEARCH_API_PORT"],
                           variables["LOAF_RESEARCH_LANGFUSE_PORT"]), ("true", "3102", "3201"))
+
         for text in ("[research]\nrecipes = A", "[research]\nrecipes = a, a", "[research.controller]\nport = 0",
                      "[research.controller]\nenabled = sometimes", "[research.telemetry]\nretry_seconds = 2",
                      "[research.openlit]\nport = 70000", "[research.unknown]\nenabled = true"):
             with self.subTest(text=text), self.assertRaises(config.ConfigError):
                 self.load(text + "\n")
 
+    # The master switch gates every service; per-section modes select components.
     def test_the_master_switch_and_each_services_mode_select_the_services(self):
         settings = self.load("[research]\nenabled = true\n[research.controller]\nenabled = true\n"
                              "[research.telemetry]\nenabled = manual\n[research.langfuse]\nenabled = manual\n")
@@ -106,6 +120,7 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertEqual(manual[-1], research.COLLECTOR)
         self.assertTrue(set(research.COMPONENT["langfuse"].services) <= set(manual))
         self.assertNotIn("research-openlit", research.services(settings, "true", "manual"))
+
         # The master switch turns every service off.
         off = dataclasses.replace(settings, research_enabled="false")
         self.assertEqual(research.services(off, "true", "manual"), ())
@@ -127,11 +142,14 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertIn("controller true, telemetry manual, langfuse manual, openlit false",
                       research.describe_modes(settings))
         self.assertIsNone(research.problem(settings))
+
         lonely = dataclasses.replace(settings, research_langfuse_enabled="false")
         self.assertIn("enable [research.langfuse], [research.openlit] or both", research.problem(lonely))
+
         clash = dataclasses.replace(settings, research_openlit_enabled="true", research_openlit_port=3200)
         self.assertIn("different ports", research.problem(clash))
 
+    # With the master set to manual, enabled services wait but the hooks stay available.
     def test_the_master_manual_mode_holds_every_enabled_service_back(self):
         settings = self.load("[research]\nenabled = manual\n[research.controller]\nenabled = true\n"
                              "[research.langfuse]\nenabled = true\n[research.openlit]\nenabled = false\n")
@@ -145,10 +163,12 @@ class SettingsTests(StockDefaultsTestCase):
                          set(research.COMPONENT["controller"].services) | set(research.COMPONENT["langfuse"].services))
         self.assertIn("manual; controller manual, telemetry false, langfuse manual, openlit false",
                       research.describe_modes(settings))
+
         # The Ollama hook and dispatcher stay on, so loaf run research can reach them.
         self.assertEqual(settings.compose_variables()["LOAF_RESEARCH_ENABLE"], "true")
         self.assertTrue(research.compose_files(settings))
 
+    # Generated secrets are complete, random and validated on read; existing files win.
     def test_service_secrets_are_random_complete_and_checked(self):
         langfuse = dict(line.split("=", 1) for line in research.new_secrets("langfuse").splitlines())
         self.assertEqual(langfuse["POSTGRES_PASSWORD"], langfuse["DATABASE_PASSWORD"])
@@ -157,6 +177,7 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertNotEqual(langfuse, dict(line.split("=", 1) for line in research.new_secrets("langfuse").splitlines()))
         openlit = dict(line.split("=", 1) for line in research.new_secrets("openlit").splitlines())
         self.assertEqual(openlit["CLICKHOUSE_PASSWORD"], openlit["INIT_DB_PASSWORD"])
+
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "research-openlit.env"
             path.write_text("".join(f"{key}={value}\n" for key, value in openlit.items()))
@@ -175,6 +196,7 @@ class SettingsTests(StockDefaultsTestCase):
             # Never replaced: Langfuse's databases keep their first passwords.
             self.assertEqual((target.read_text(), target.stat().st_mode & 0o777), ("A=1\n", 0o600))
 
+    # Overlay files follow the enabled sections and exist in the data directory.
     def test_overlays_follow_the_settings(self):
         self.assertEqual(research.compose_files(config.Settings(research_enabled="false")), ())
         names = [path.name for path in research.compose_files(config.Settings(
@@ -185,14 +207,19 @@ class SettingsTests(StockDefaultsTestCase):
             self.assertTrue((DATA / name).is_file())
 
 
+# CLI plan composition for research start, stop, restart and build.
 class PlanTests(unittest.TestCase):
+    # Flatten every planned step's arguments.
     def arguments(self, *args, **options):
         return [argument for step in cli.plan(*args, **options) for argument in step.arguments]
 
+    # Serving starts only explicit research services and stops all of them.
     def test_serving_starts_only_the_services_set_to_true_and_stops_every_research_service(self):
         started = [argument for step in cli.plan("offline", research_server=True) if "up" in step.arguments
                    for argument in step.arguments]
+
         self.assertNotIn(research.SERVICE, started)
+
         automatic = cli.plan("offline", research_server=True, research_start=(research.SERVICE,))
         up = next(step for step in automatic if step.arguments[:1] == ("up",))
         self.assertEqual(up.arguments[-1], research.SERVICE)
@@ -204,15 +231,18 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(set(research.ALL_SERVICES) <= set(stopped))
         self.assertNotIn(research.SERVICE, self.arguments("stop", serving="offline", research_server=True,
                                                           stop_terminal=False))
+
         restart = cli.plan("restart", serving="offline", research_server=True, research_start=(research.SERVICE,))
         self.assertIn(research.SERVICE, next(step for step in restart if step.arguments[:1] == ("stop",)).arguments)
         self.assertEqual(next(step for step in restart if step.arguments[:1] == ("up",)).arguments[-1],
                          research.SERVICE)
+
         self.assertIn("research-langfuse", self.arguments("build", research_server=True,
                                                           research_build=(research.SERVICE, "research-langfuse")))
         self.assertNotIn(research.SERVICE, self.arguments("build", research_server=False,
                                                           research_build=(research.SERVICE,)))
 
+    # The research lifecycle never touches unrelated serving containers.
     def test_the_research_lifecycle_never_touches_other_services(self):
         leftover, start = research.lifecycle_steps("run", wait_timeout=60)
         self.assertEqual(leftover.arguments, ("down", *research.ALL_SERVICES[:-1]))
@@ -227,12 +257,15 @@ class PlanTests(unittest.TestCase):
                          ("down", *research.ALL_SERVICES))
         self.assertEqual(research.lifecycle_steps("stop", wait_timeout=0, remove_containers=False)[0].arguments,
                          ("stop", *research.ALL_SERVICES))
+
         check = research.dispatcher_check("online")
         self.assertEqual(check.profiles, ("online",))
         self.assertEqual(check.arguments[:3], ("exec", "-T", "ollama-connected"))
 
 
+# CLI validation and dry-run output for the research commands.
 class CliTests(StockDefaultsTestCase):
+    # Each test gets a disposable project with research enabled.
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="loaf-research-test-")
         self.addCleanup(folder.cleanup)
@@ -240,9 +273,11 @@ class CliTests(StockDefaultsTestCase):
         (self.project / "config").mkdir()
         (self.project / "config/config.ini").write_text("[research]\nenabled = true\n")
 
+    # Invoke the CLI against the test project.
     def invoke(self, *arguments):
         return cli.main(["--project-dir", str(self.project), *arguments])
 
+    # Argument errors are reported before any Docker command runs.
     def test_commands_and_options_are_checked_before_docker(self):
         for arguments, message in (
             (("research",), "research requires a command"),
@@ -259,6 +294,7 @@ class CliTests(StockDefaultsTestCase):
                 self.invoke(*arguments)
             self.assertIn(message, errors.getvalue())
 
+    # Dry runs preview only the controller and the full stop set.
     def test_run_research_previews_only_the_controller(self):
         (self.project / "config/research.key").write_text("k" * 64)
         with redirect_stdout(io.StringIO()) as output:
@@ -272,7 +308,9 @@ class CliTests(StockDefaultsTestCase):
         down = next(line for line in output.getvalue().splitlines() if " down " in line)
         self.assertTrue(down.endswith(" down " + " ".join(research.ALL_SERVICES)), down)
 
+    # Staging output is hidden unless verbose; the stage step itself stays visible.
     def test_download_hides_research_staging_output_without_verbose(self):
+        # Simulate noisy staging output.
         def stage(*_args, **_kwargs):
             print("adapter download noise")
 
@@ -284,6 +322,7 @@ class CliTests(StockDefaultsTestCase):
                 self.assertIn("Stage research recipes", text)
                 self.assertEqual("adapter download noise" in text, visible)
 
+    # Run research starts every true or manual service and demands its secrets.
     def test_run_research_starts_every_service_set_to_true_or_manual_with_its_secrets(self):
         (self.project / "config/research.key").write_text("k" * 64)
         (self.project / "config/config.ini").write_text(
@@ -305,6 +344,7 @@ class CliTests(StockDefaultsTestCase):
             self.assertEqual(self.invoke("run", "research", "--dry-run"), 1)
         self.assertIn("[research.telemetry] forwards to Langfuse and OpenLIT", errors.getvalue())
 
+    # A disabled master switch names the exact setting to enable.
     def test_disabled_research_names_the_setting(self):
         (self.project / "config/config.ini").write_text("")
         with redirect_stderr(io.StringIO()) as errors:
@@ -314,6 +354,7 @@ class CliTests(StockDefaultsTestCase):
             self.invoke("download", "research", "--dry-run")
         self.assertIn("requires [research] enabled = true", errors.getvalue())
 
+    # A missing research key stops the controller start with setup guidance.
     def test_a_missing_key_stops_the_controller_start(self):
         with redirect_stderr(io.StringIO()) as errors:
             self.assertEqual(self.invoke("run", "research", "--dry-run"), 1)
@@ -321,9 +362,11 @@ class CliTests(StockDefaultsTestCase):
         self.assertIn("setup research-key", errors.getvalue())
 
 
+# The runner hook wrapper with fixed paths redirected into a temporary directory.
 class RunnerHookTests(unittest.TestCase):
     """The hook script, with its fixed paths pointed into a temporary directory."""
 
+    # Run the hook with a fake llama-server and a temporary config tree.
     def run_hook(self, enabled: bool, *arguments: str, hooks: str | None = None) -> list[str]:
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
@@ -343,11 +386,13 @@ class RunnerHookTests(unittest.TestCase):
                                     check=True)
             return [line.replace(str(base), "BASE") for line in result.stdout.splitlines()]
 
+    # Disabled research and discovery calls pass the original arguments through.
     def test_disabled_research_and_discovery_pass_through_unchanged(self):
         model = ("--model", "/ollama/models/blobs/sha256-" + "1" * 64, "--port", "1")
         self.assertEqual(self.run_hook(False, *model, hooks="ADAPTER\n"), list(model))
         self.assertEqual(self.run_hook(True, "--list-devices"), ["--list-devices"])
 
+    # Enabled research preloads staged adapters at scale zero and adds metrics.
     def test_enabled_research_preloads_staged_adapters_at_scale_zero(self):
         model = ("--model", "/ollama/models/blobs/sha256-" + "1" * 64, "--port", "1")
         output = self.run_hook(True, *model, hooks="# comment\nADAPTER\n../escape.gguf\n")
@@ -356,22 +401,27 @@ class RunnerHookTests(unittest.TestCase):
         self.assertEqual(self.run_hook(True, *model)[4:], ["--metrics"])
 
 
+# A stub llama-server that records completions and serves adapter props.
 class FakeRunner(BaseHTTPRequestHandler):
     adapters = [{"id": 0, "path": f"/research/config/adapters/{'a' * 64}.gguf", "scale": 0.0}]
     received = []
     cache_n = 0
 
+    # Keep the test output free of HTTP server logs.
     def log_message(self, *args):
         pass
 
+    # Serve either the adapter list or build information.
     def do_GET(self):  # noqa: N802
         self.answer(self.adapters if self.path == "/lora-adapters" else {"build_info": "b1-test"})
 
+    # Record a completion request and echo it back with the scripted timing.
     def do_POST(self):  # noqa: N802
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         FakeRunner.received.append((self.path, body))
         self.answer({"content": "", "echo": body, "timings": {"cache_n": self.cache_n}})
 
+    # Send one JSON response with a matching Content-Length.
     def answer(self, payload):
         data = json.dumps(payload).encode()
         self.send_response(200)
@@ -380,7 +430,9 @@ class FakeRunner(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
+# The dispatcher's authentication, allowlisting and adapter mapping.
 class DispatcherTests(unittest.TestCase):
+    # Start a fake runner and the dispatcher, patching runner discovery.
     def setUp(self):
         self.runner = ThreadingHTTPServer(("127.0.0.1", 0), FakeRunner)
         threading.Thread(target=self.runner.serve_forever, daemon=True).start()
@@ -397,6 +449,7 @@ class DispatcherTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    # Issue an authenticated dispatcher request and decode the JSON response.
     def call(self, method, path, body=None, key=b"k" * 32):
         import urllib.request
         request = urllib.request.Request(
@@ -409,6 +462,7 @@ class DispatcherTests(unittest.TestCase):
         except urllib.error.HTTPError as exc:
             return exc.code, json.loads(exc.read())
 
+    # Only the real runner process with the expected arguments is discovered.
     def test_runners_are_read_from_proc(self):
         with tempfile.TemporaryDirectory() as folder:
             proc = Path(folder)
@@ -429,6 +483,7 @@ class DispatcherTests(unittest.TestCase):
                          (4321, "2" * 64, 2, 512))
         self.assertEqual(found["research_adapters"], ["/research/config/adapters/a.gguf"])
 
+    # Health is public; other endpoints require the research key and an allowlist.
     def test_only_allowlisted_runner_endpoints_are_forwarded(self):
         self.assertEqual(self.call("GET", "/health", key=None)[0], 200)
         self.assertEqual(self.call("GET", "/v1/runners", key=None)[0], 401)
@@ -438,17 +493,20 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(self.call("POST", "/v1/runners/10-20/props", {})[0], 403)
         self.assertEqual(self.call("GET", "/v1/runners/99-1/props")[0], 410)
 
+    # Every loaded adapter must appear in a selection exactly once with a valid scale.
     def test_adapter_selections_must_name_every_loaded_adapter(self):
         path = "/v1/runners/10-20/completion"
         for lora in ([], [{"id": 7, "scale": 1.0}], [{"id": 0, "scale": 1}, {"id": 0, "scale": 0}],
                      [{"id": 0, "scale": "1"}]):
             with self.subTest(lora=lora):
                 self.assertEqual(self.call("POST", path, {"prompt": [1], "lora": lora})[0], 400)
+
         status, body = self.call("POST", path, {"prompt": [1], "stream": True, "lora": [{"id": 0, "scale": 1.0}]})
         self.assertEqual(status, 200)
         self.assertFalse(body["echo"]["stream"])
         self.assertFalse(body["echo"]["cache_prompt"])
 
+    # Sha256 adapter names resolve to the runner's loaded adapter IDs.
     def test_adapters_named_by_sha256_resolve_to_the_runners_ids(self):
         path = "/v1/runners/10-20/completion"
         status, body = self.call("POST", path, {"prompt": [1], "adapters": {"a" * 64: 0.5}})
@@ -461,6 +519,7 @@ class DispatcherTests(unittest.TestCase):
         both = {"prompt": [1], "adapters": {"a" * 64: 1.0}, "lora": [{"id": 0, "scale": 1.0}]}
         self.assertEqual(self.call("POST", path, both)[0], 400)
 
+    # A nonzero global scale or a reused prompt cache refuses the measurement.
     def test_a_nonzero_global_scale_or_a_reused_cache_refuses_the_measurement(self):
         path = "/v1/runners/10-20/completion"
         with patch.object(FakeRunner, "adapters", [{**FakeRunner.adapters[0], "scale": 1.0}]):
@@ -470,6 +529,7 @@ class DispatcherTests(unittest.TestCase):
         self.assertEqual(status, 502)
         self.assertIn("reused 4 cached prompt tokens", body["error"])
 
+    # Backends are read from the runner's memory maps.
     def test_the_runners_backends_name_its_device(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "7").mkdir()
@@ -482,15 +542,18 @@ class DispatcherTests(unittest.TestCase):
                 self.assertEqual(dispatcher.backends(8), [])
 
 
+# Derive a stable token ID so fake scores can address words.
 def token(word: str) -> int:
     """A deterministic token ID per word for the fake tokenizer."""
     from hashlib import sha256
     return int(sha256(word.encode()).hexdigest()[:6], 16) + 10
 
 
+# Scripted dispatcher used by the controller tests with controllable scores.
 class FakeDispatcher:
     """The dispatcher's API as the controller sees it, with a scripted runner."""
 
+    # Keep the whole score table and the failure switches.
     def __init__(self, scores, *, cache_n=0, scale=0.0, missing_from_top=False):
         self.scores, self.cache_n, self.scale, self.missing = scores, cache_n, scale, missing_from_top
         self.requests = []
@@ -499,6 +562,7 @@ class FakeDispatcher:
                             "digest": RECIPE["model"]["sha256"], "context": 256}
         self.adapters = [{"id": 0, "path": path, "scale": scale}]
 
+    # Answer the controller's discovery and runner listing endpoints.
     def call(self, method, path, body=None):
         if path == "/v1/models":
             return {"models": [{"name": "stories15m-moe:latest", "digest": RECIPE["model"]["sha256"]}]}
@@ -506,6 +570,7 @@ class FakeDispatcher:
             return {"runners": [self.runner_info]}
         return self.runner_info
 
+    # Script completions, tokenization and props from the configured scores.
     def runner(self, runner_id, method, endpoint, body=None):
         if endpoint == "props":
             return {"build_info": "b1-f5e6915c2", "chat_template": "t", "model_ftype": "F16"}
@@ -523,7 +588,9 @@ class FakeDispatcher:
                 "timings": {"cache_n": self.cache_n, "prompt_ms": 1.0, "prompt_n": 3}}
 
 
+# Manifest, experiment, qualification and staging behaviour of the controller.
 class ControllerTests(unittest.TestCase):
+    # Give each test a private config and runs directory with patched constants.
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -538,15 +605,18 @@ class ControllerTests(unittest.TestCase):
         self.manifest = {key: value for key, value in EXPERIMENT.items() if key != "expected"}
         self.manifest.update(examples=EXPERIMENT["examples"][:1], repeats=2)
 
+    # Compute the fake token IDs for the experiment's candidate texts.
     def candidate_ids(self):
         prompt = self.manifest["examples"][0]["prompt"]
         return [token(f"{prompt}{text}".split(" ")[-1]) for text in self.manifest["examples"][0]["candidates"]]
 
+    # Build an Experiment bound to a private run directory.
     def experiment(self, fake):
         directory = self.root / "runs/run"
         directory.mkdir(exist_ok=True)
         return controller.Experiment("run", self.manifest, fake, threading.Event(), directory, log=lambda _: None)
 
+    # Valid fixtures pass; malformed or contradictory manifests and recipes fail.
     def test_manifests_and_recipes_are_validated(self):
         controller.validate_recipe(RECIPE)
         controller.validate_experiment(EXPERIMENT)
@@ -560,6 +630,7 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaises(controller.ResearchError):
             controller.parse_json(b'{"a": 1, "a": 2}', "x")
 
+    # An adapter sweep measures every arm with explicit scales and is repeatable.
     def test_an_adapter_sweep_measures_every_arm_with_explicit_scales(self):
         first, second = self.candidate_ids()
         scores = {0.0: {first: -5.0, second: -1.0}, 0.5: {first: -2.0, second: -2.5}, 1.0: {first: -1.0, second: -7.0}}
@@ -585,6 +656,7 @@ class ControllerTests(unittest.TestCase):
         reproduced = controller.compare(result, result)
         self.assertTrue(reproduced["reproduced"])
 
+    # Missing candidates fall back to the full vocabulary and never count as zero.
     def test_missing_candidates_take_the_full_vocabulary_route_and_never_count_as_zero(self):
         first, second = self.candidate_ids()
         scores = {scale: {first: -1.0, second: -2.0} for scale in (0.0, 0.5, 1.0)}
@@ -599,6 +671,7 @@ class ControllerTests(unittest.TestCase):
         self.assertIn("full-vocabulary", result["observations"][0]["missing_reason"])
         self.assertFalse(result["repeatable"])
 
+    # Partial measurements fail the same-device reproduction check.
     def test_partial_measurements_do_not_verify_same_device_reproduction(self):
         first = self.experiment(FakeDispatcher(self.scores())).run()
         second = json.loads(json.dumps(first))
@@ -610,6 +683,7 @@ class ControllerTests(unittest.TestCase):
             "glass": {name: summary["mean"] for name, summary in first["examples"][0]["arms"].items()}}}
         self.assertFalse(controller.conformance({"expected": expected}, second["examples"])["passed"])
 
+    # Reused prompt caches and global adapter scales stop the run.
     def test_reused_cache_and_global_scales_stop_the_run(self):
         first, second = self.candidate_ids()
         scores = {scale: {first: -1.0, second: -2.0} for scale in (0.0, 0.5, 1.0)}
@@ -618,15 +692,18 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaisesRegex(controller.ResearchError, "global adapter scale"):
             self.experiment(FakeDispatcher(scores, scale=1.0)).run()
 
+    # Fixed scores that make the base, half and adapter arms differ.
     def scores(self):
         first, second = self.candidate_ids()
         return {0.0: {first: -5.0, second: -1.0}, 0.5: {first: -2.0, second: -2.5}, 1.0: {first: -1.0, second: -7.0}}
 
+    # Build a Jobs queue over a fresh store in the private runs directory.
     def jobs(self, fake):
         store = controller.Store(self.root / "runs")
         self.addCleanup(store.db.close)
         return controller.Jobs(store, fake, None)
 
+    # Wait for a submitted run's thread and return its stored record.
     def finish(self, jobs, run_id):
         with jobs.lock:
             thread = jobs.threads.get(run_id)
@@ -634,6 +711,7 @@ class ControllerTests(unittest.TestCase):
             thread.join(10)
         return jobs.store.run(run_id)
 
+    # A passing fixture qualifies every sweep operation on the runner's build and device.
     def test_a_conformance_fixture_qualifies_its_operations_on_the_runners_build_and_device(self):
         expected = {"tolerance": 0.01, "margins": {"glass": {"base": -4.0, "half": 0.5, "adapter": 6.0}}}
         jobs = self.jobs(FakeDispatcher(self.scores()))
@@ -653,6 +731,7 @@ class ControllerTests(unittest.TestCase):
         with self.assertRaises(controller.ResearchError):
             controller.validate_experiment({**self.manifest, "expected": {"tolerance": 0.01, "margins": {}}})
 
+    # A required operation must already be qualified on the runner.
     def test_a_required_operation_must_be_qualified_on_the_runner(self):
         jobs = self.jobs(FakeDispatcher(self.scores()))
         run_id = jobs.submit(self.manifest, requires=("serve.lora.scale/1",))
@@ -664,6 +743,7 @@ class ControllerTests(unittest.TestCase):
         run_id = jobs.submit(self.manifest, requires=("serve.lora.scale/1",))
         self.assertEqual(self.finish(jobs, run_id)["state"], "completed")
 
+    # Versioned submissions pin the staged manifest and replay a retry without a second run.
     def test_v2_submissions_pin_a_staged_manifest_and_retry_without_a_second_run(self):
         (self.root / "config/experiments").mkdir()
         staged = (json.dumps(self.manifest, indent=1, sort_keys=True) + "\n").encode()
@@ -707,6 +787,7 @@ class ControllerTests(unittest.TestCase):
             restarted.submit_staged({**body, "runner": "5-7"}, "seal-017")
         self.assertEqual(len(restarted.store.runs()), 1)
 
+    # A pinned runner is checked again after waiting in the queue.
     def test_pinned_runner_is_checked_again_after_waiting_in_the_queue(self):
         folder = self.root / "config/experiments"
         folder.mkdir()
@@ -723,12 +804,14 @@ class ControllerTests(unittest.TestCase):
         self.assertIn("runner generation 5-6 ended", record["error"])
         self.assertEqual(fake.requests, [])
 
+    # The runner reloads when its loaded adapters differ from the staged hook.
     def test_a_runner_reloads_when_its_adapters_differ_from_the_staged_hook(self):
         fake = FakeDispatcher(self.scores())
         calls = []
         original = fake.call
         digest = RECIPE["adapters"][0]["sha256"]
 
+        # Wrap the fake to record paths and reflect a reload.
         def call(method, path, body=None):
             calls.append(path)
             if path == "/v1/runners/reload":
@@ -746,6 +829,7 @@ class ControllerTests(unittest.TestCase):
         self.assertTrue(self.experiment(fake).resolve_runner()[2])
         self.assertEqual(calls.count("/v1/runners/reload"), 1)
 
+    # Runs left active after a restart become incomplete.
     def test_runs_left_active_become_incomplete(self):
         store = controller.Store(self.root / "runs")
         self.addCleanup(store.db.close)
@@ -754,7 +838,9 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(store.run("20260101-000000-abcdef")["state"], "incomplete")
 
 
+# Staging recipes, experiments and adapters into the controller's volume.
 class StagingTests(unittest.TestCase):
+    # Put one recipe, experiment and adapter into a staging source folder.
     def stage_source(self, base: Path, name: str, adapter: Path, model: str) -> dict:
         """Put one recipe with one adapter and one experiment into a staging source folder."""
         from hashlib import sha256
@@ -770,12 +856,14 @@ class StagingTests(unittest.TestCase):
             json.dumps({**EXPERIMENT, "name": f"check-{name}", "recipe": name}))
         return recipe
 
+    # Run the client's stage command and capture its combined output.
     def stage(self, base: Path) -> tuple[int, str]:
         with patch.object(controller, "CONFIG", base / "volume"), redirect_stdout(io.StringIO()) as output, \
                 redirect_stderr(output):
             code = client.main(["stage", "--source", str(base / "stage"), "--ollama", str(base / "ollama")])
         return code, output.getvalue()
 
+    # Staging verifies adapters, records identity, mirrors the selection and refuses bad data.
     def test_staging_checks_adapters_records_their_identity_and_mirrors_the_selection(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder)
@@ -791,14 +879,17 @@ class StagingTests(unittest.TestCase):
             first = self.stage_source(base, "tiny", gguf_file(base / "a", lora, pair, kind=1), model)
             code, output = self.stage(base)
             self.assertEqual(code, 0, output)
+
             digest = first["adapters"][0]["sha256"]
             self.assertEqual((base / f"volume/runner/{model}").read_text(), f"{digest}.gguf\n")
+
             identity = json.loads((base / f"volume/adapters/{digest}.json").read_text())
             self.assertEqual({key: identity[key] for key in ("sha256", "model_sha256", "ranks", "pairs", "finite",
                                                              "tensor_types")},
                              {"sha256": digest, "model_sha256": model, "ranks": [2], "pairs": 1, "finite": True,
                               "tensor_types": ["F16"]})
             self.assertEqual(identity["tensors"]["blk.0.attn_q.weight.lora_a"], [4, 2])
+
             cached = base / f"volume/adapters/{digest}.gguf"
             content = cached.read_bytes()
             cached.write_bytes(content[:-1] + bytes([content[-1] ^ 1]))
@@ -806,12 +897,14 @@ class StagingTests(unittest.TestCase):
                 self.assertEqual(client.main(["staged", "--verify"]), 0)
             self.assertEqual(json.loads(staged.getvalue()), {"adapters": []})
             code, output = self.stage(base)
+
             self.assertEqual(code, 0, output)
             self.assertEqual(cached.read_bytes(), content)
             # A second selection replaces the first: its recipe, experiment, adapter and hook go (a rollback).
             for kind in ("recipes", "experiments", "adapters"):
                 for path in (base / "stage" / kind).iterdir():
                     path.unlink()
+
             second = self.stage_source(base, "other", gguf_file(base / "b", lora, pair, kind=0), model)
             code, output = self.stage(base)
             self.assertEqual(code, 0, output)
@@ -837,6 +930,7 @@ class StagingTests(unittest.TestCase):
                 gguf.check_adapter(gguf.Header(3, {"general.architecture": "llama"},
                                                {"blk.0.attn_q.weight": (8, 4)}), wrong)
 
+    # The finiteness check reads every float encoding the reader supports.
     def test_the_finiteness_check_reads_each_float_encoding(self):
         shape = {"t": (64,)}
         cases = {
@@ -861,6 +955,7 @@ class StagingTests(unittest.TestCase):
                         with self.assertRaisesRegex(gguf.GGUFError, "infinite or NaN"):
                             gguf.check_finite(path, gguf.read_header(path))
 
+    # Recipes accept either an HTTPS URL or a local adapter file.
     def test_recipes_take_an_https_url_or_a_local_adapter_file(self):
         local = {**RECIPE["adapters"][0], "file": "trained.gguf"}
         del local["url"]
@@ -875,7 +970,9 @@ class StagingTests(unittest.TestCase):
                     research.adapters({"adapters": [adapter]}, Path("x.json"))
 
 
+# Telemetry status, collector configuration and OTLP spans.
 class TelemetryTests(unittest.TestCase):
+    # The status line counts sent and dropped spans per destination.
     def test_the_status_line_counts_spans_per_destination(self):
         self.assertEqual(research.describe_counts({}), ("nothing sent yet", False))
         line, dropped = research.describe_counts({"openlit": {"sent": 19, "send_failed": 19},
@@ -883,10 +980,12 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(line, "langfuse sent 38, dropped 0; openlit sent 19, dropped 19")
         self.assertTrue(dropped)
 
+    # The collector forwards to each destination with bounded retries.
     def test_the_collector_forwards_to_each_destination_with_bounded_retries(self):
         environ = {"LOAF_RESEARCH_TELEMETRY_LANGFUSE": "http://research-langfuse:3000/api/public/otel",
                    "LOAF_RESEARCH_TELEMETRY_OPENLIT": "http://research-openlit:4318",
                    "LOAF_RESEARCH_TELEMETRY_RETRY_SECONDS": "45"}
+
         built = collector.configuration(environ, langfuse_authorization=True)
         langfuse, openlit = built["exporters"]["otlp_http/langfuse"], built["exporters"]["otlp_http/openlit"]
         self.assertEqual(langfuse["traces_endpoint"], "http://research-langfuse:3000/api/public/otel/v1/traces")
@@ -926,13 +1025,17 @@ class TelemetryTests(unittest.TestCase):
             self.assertIsNone(collector.authorization(secrets))
             self.assertIsNone(collector.authorization(Path(folder) / "missing"))
 
+    # The score relay requires the research key and adds Langfuse's key downstream.
     def test_the_score_relay_forwards_scores_with_the_langfuse_key_only_for_the_research_key(self):
         received = []
 
+        # Minimal Langfuse score endpoint that records each request.
         class Langfuse(BaseHTTPRequestHandler):
+            # Keep the test output free of server logs.
             def log_message(self, *args):
                 pass
 
+            # Record the request and answer busy or accepted as scripted.
             def do_POST(self):  # noqa: N802
                 received.append((self.path, self.headers["Authorization"],
                                  json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
@@ -946,6 +1049,7 @@ class TelemetryTests(unittest.TestCase):
         threading.Thread(target=langfuse.serve_forever, daemon=True).start()
         self.addCleanup(langfuse.server_close)
         self.addCleanup(langfuse.shutdown)
+
         settings = {"key": b"k" * 32, "header": "Basic abc", "attempts": 2, "counts": {"sent": 0, "send_failed": 0},
                     "url": f"http://127.0.0.1:{langfuse.server_address[1]}/api/public/scores"}
         with patch.multiple(collector.ScoreRelay, **settings), patch.object(collector.time, "sleep"):
@@ -971,6 +1075,7 @@ class TelemetryTests(unittest.TestCase):
             counts = json.load(urllib.request.urlopen(f"http://127.0.0.1:{relay.server_address[1]}/v1/counts"))
             self.assertEqual(counts, {"langfuse-scores": {"sent": 1, "send_failed": 1}})
 
+    # Runs become stable GenAI traces with experiment items and stable trace IDs.
     def test_runs_become_stable_genai_traces_with_experiment_items(self):
         exporter = otlp.Exporter("http://collector:4318", "loaf-rx")
         example = {"name": "glass", "prompt_ids": [1, 2], "candidates": [{"text": " in"}, {"text": " was"}]}
@@ -991,7 +1096,9 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(exporter.scores_endpoint, "")
 
 
+# Prometheus labels for each runner's metrics.
 class RunnerMetricsTests(unittest.TestCase):
+    # Each metric family is labelled once per runner, with an empty digest when unknown.
     def test_the_dispatcher_labels_each_runners_metrics_once_per_family(self):
         text = (b"# HELP llamacpp:prompt_tokens_total Prompt tokens\n# TYPE llamacpp:prompt_tokens_total counter\n"
                 b"llamacpp:prompt_tokens_total 2\n# HELP llamacpp:requests_processing Requests\n"
@@ -1007,11 +1114,14 @@ class RunnerMetricsTests(unittest.TestCase):
             'llamacpp:prompt_tokens_total{runner="3-4",model_sha256=""} 2'])
         self.assertIn(f'llamacpp:requests_processing{{slot="0",runner="1-2",model_sha256="{"a" * 64}"}} 1', lines)
 
+# Allow running this module directly with unittest.
 if __name__ == "__main__":
     unittest.main()
 
 
+# Notes about disabled dashboards in the research output.
 class DashboardNoteTests(unittest.TestCase):
+    # The note names the turned-off dashboards and how to start them.
     def test_run_research_names_the_turned_off_dashboards_and_how_to_start_them(self):
         settings = config.Settings(research_enabled="true")
         (note, sections), = research.dashboards_notes(settings)

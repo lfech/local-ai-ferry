@@ -28,6 +28,7 @@ from loaf.progress import Progress, wait_status
 from tests import DATA, ROOT, StockDefaultsTestCase, git_fixture_environment
 
 
+# Build a tar archive in memory; a None value adds a directory entry.
 def tar_payload(name, content, **files):
     payload = io.BytesIO()
     with tarfile.open(fileobj=payload, mode="w") as archive:
@@ -42,16 +43,19 @@ def tar_payload(name, content, **files):
     return payload.getvalue()
 
 
+# Fake the output of `docker image save` for the given image tags.
 def image_payload(tags):
     manifest = json.dumps([{"RepoTags": tags, "Config": "platform.json"}]).encode()
     return tar_payload("manifest.json", manifest, **{"platform.json": b'{"os":"linux","architecture":"amd64"}'})
 
 
+# Read every member of a gzip archive into a name-to-bytes mapping.
 def read_members(path):
     with tarfile.open(path, "r:gz") as archive:
         return {member.name: archive.extractfile(member).read() for member in archive}
 
 
+# Write a gzip-compressed tar from (name, bytes) pairs in order.
 def write_archive(path, members):
     """Write a gzip-compressed tar from (name, bytes) pairs in order."""
     with tarfile.open(path, "w:gz") as archive:
@@ -61,13 +65,16 @@ def write_archive(path, members):
             archive.addfile(entry, io.BytesIO(data))
 
 
+# Shared terminal credential and account folder fixtures for the archive tests.
 KEY = b"archived-terminal-credential-0123456789\n"
 OWNER = "a" * 64
 ACCOUNT = transfer.workspace_prefix("") + OWNER
 
 
+# End-to-end backup and restore against a real Git checkout and fake Docker.
 @unittest.skipUnless(shutil.which("git"), "Git is required for checkout backup.")
 class TransferTests(StockDefaultsTestCase):
+    # Build a source project and a backup destination in a temporary folder.
     def setUp(self):
         environment = patch.dict(os.environ, git_fixture_environment(), clear=True)
         environment.start()
@@ -77,6 +84,8 @@ class TransferTests(StockDefaultsTestCase):
             host = patch.object(setup, name)
             host.start()
             self.addCleanup(host.stop)
+
+        # A temporary source checkout and the separate destination for restores.
         temporary = TemporaryDirectory(prefix="loaf transfer ")
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
@@ -91,6 +100,8 @@ class TransferTests(StockDefaultsTestCase):
         self.git("init", "--quiet")
         self.git("add", ".")
         self.git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "Initial commit")
+
+        # Leave tracked and untracked changes behind so backup reads the working tree.
         (self.project / "compose.yml").write_text("name: edited\nservices: {}\n", encoding="utf-8")
         (self.project / ".env").write_text("PRIVATE=value\n", encoding="utf-8")
         (self.project / "config").mkdir()
@@ -100,6 +111,8 @@ class TransferTests(StockDefaultsTestCase):
         (self.project / "config/models/blue.model").write_text("FROM model\n", encoding="utf-8")
         self.key = self.project / config.TERMINAL_SECRET
         self.key.write_bytes(KEY)
+
+        # Fake package metadata, wheel cache and installer folders that backup archives.
         package = self.project / setup.PYTHON_PACKAGE_DIR
         package.mkdir()
         (package / "pyproject.toml").write_bytes(b"# Exact Python package fixture\n")
@@ -132,6 +145,8 @@ class TransferTests(StockDefaultsTestCase):
         self.clock.now.return_value = datetime(2026, 11, 20, 15, 0)
         self.bundle = self.backup_dir / f"20261120-1500_{transfer.BUNDLE_NAME}"
         self.archive = self.bundle / f"{self.bundle.name}.tar.gz"
+
+        # Keep real process helpers and record fake Docker traffic for assertions.
         self.run = subprocess.run
         self.popen = subprocess.Popen
         self.docker_calls = []
@@ -146,15 +161,18 @@ class TransferTests(StockDefaultsTestCase):
         # Volumes whose emptiness check finds data.
         self.populated = set()
 
+    # Run Git inside the temporary source checkout.
     def git(self, *arguments):
         return subprocess.check_output(["git", *arguments], cwd=self.project)
 
+    # Enable the terminal server and register its user volume in the fake Docker state.
     def add_terminal_volume(self):
         self.settings.write_text("[terminal_server]\nenabled = true\n", encoding="utf-8")
         name = transfer.terminal_volume(config.DEPLOYMENT)
         self.volumes[name] = {"Name": name, "Labels": transfer.terminal_volume_labels(config.DEPLOYMENT), "Driver": "local",
                               "Options": None}
 
+    # Answer Docker inspection commands from in-memory state; other commands stay real.
     def docker(self, command, **kwargs):
         if command[0] != "docker":
             return self.run(command, **kwargs)
@@ -162,6 +180,8 @@ class TransferTests(StockDefaultsTestCase):
         if any(failure in command for failure in self.failing if not failure.startswith(("save ", "restore "))):
             raise subprocess.CalledProcessError(23, command)
         output = b""
+
+        # Dispatch the subset of Docker commands that the transfer workflow uses.
         if command[1:3] == ["image", "ls"]:
             if self.terminal_image and command[-1] == f"reference={self.terminal_image}":
                 output = b"terminal-image-id\n"
@@ -186,12 +206,15 @@ class TransferTests(StockDefaultsTestCase):
             self.volumes.setdefault(command[-1], {"Name": command[-1], "Labels": labels, "Driver": driver, "Options": None})
         return subprocess.CompletedProcess(command, 0, stdout=output)
 
+    # Stream fake archive payloads over the pipes used by docker save and load.
     def docker_stream(self, command, **kwargs):
         if command[0] != "docker":
             return self.popen(command, **kwargs)
         self.docker_calls.append(command)
         targets = [part.split("target=/transfer/", 1)[1].split(",")[0] for part in command if "target=/transfer/" in part]
         payload = b""
+
+        # Label the call and choose the payload that the real command would stream.
         if command[1:3] == ["image", "save"]:
             label, payload = "save images", self.images
         elif command[1:3] == ["image", "load"]:
@@ -208,9 +231,13 @@ class TransferTests(StockDefaultsTestCase):
             label = "save " + ",".join(targets)
             payload = self.webui if targets == ["webui"] else tar_payload(
                 targets[0], None, **{name: None for name in targets[1:]}, **{f"{targets[0]}/notes.txt": b"files"})
+
+        # A failing label behaves like a Docker command that rejects its payload.
         if label in self.failing:
             code = 'import sys; print("Docker refused the payload.", file=sys.stderr); sys.exit(23)'
             return self.popen([sys.executable, "-c", code], **kwargs)
+
+        # Reads receive the payload on stdin; saves write it to stdout.
         if command[1:3] == ["image", "load"] or "-i" in command:
             received = self.root / f"received-{len(self.received)}"
             self.received.append((label, received))
@@ -221,9 +248,11 @@ class TransferTests(StockDefaultsTestCase):
         code = "import sys; sys.stdout.buffer.write(open(sys.argv[1], 'rb').read())"
         return self.popen([sys.executable, "-c", code, str(source)], **kwargs)
 
+    # Collect the payloads that restore streamed into fake Docker.
     def received_payloads(self):
         return [(label, path.read_bytes()) for label, path in self.received]
 
+    # Run the CLI with Docker, installer and output capture replaced by fixtures.
     def invoke(self, mode, *arguments, custom=True, project="source"):
         options = ["--backup-dir", str(self.backup_dir)] if custom else []
         project = self.project if project == "source" else project
@@ -240,6 +269,7 @@ class TransferTests(StockDefaultsTestCase):
         ):
             return cli.main([*location, *([mode] if mode else []), *options, *arguments])
 
+    # Stand in for the real wheel export and optionally fail like a broken cache.
     def export_wheels(self, project):
         self.assertEqual(project, self.project.resolve())
         if self.fail_wheel_export:
@@ -248,21 +278,26 @@ class TransferTests(StockDefaultsTestCase):
         (self.wheels / setup.WHEEL_CACHE_RECORD).write_text("{}", encoding="utf-8")
         return self.wheels
 
+    # Read loaf.json, which must be the first archive member.
     def manifest(self, archive=None):
         with tarfile.open(archive or self.archive, "r:gz") as members:
             first = members.next()
             self.assertEqual(first.name, transfer.MANIFEST)
             return json.load(members.extractfile(first))
 
+    # Map a cache path to its member name inside installers.tar.
     def archived_installer(self, path):
         return (transfer.INSTALLER_ARCHIVE_ROOT / path.relative_to(self.cache)).as_posix()
 
+    # A full backup writes every type and restore applies each one to a new project.
     def test_backup_writes_a_typed_archive_and_restore_applies_every_type(self):
+        # A scratch TMPDIR proves that staging is cleaned up after the backup.
         scratch = self.project.parent / "scratch"
         scratch.mkdir()
         retired = self.project / ".test-artifacts"
         retired.mkdir()
         (retired / "orphan").touch()
+
         with (patch.dict(os.environ, TMPDIR=str(scratch)),
               patch.object(transfer, "archive_source", wraps=transfer.archive_source) as archive_source):
             self.assertEqual(self.invoke("backup"), 0, self.progress.getvalue())
@@ -276,6 +311,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(self.manifest()["launcher"], {
             "size": self.executable.stat().st_size, "sha256": setup.file_digest(self.executable)})
 
+        # The archive layout and every manifest hash must match the written members.
         members = read_members(self.archive)
         self.assertEqual(list(members), [transfer.MANIFEST, "source.tar", "config.tar", "installers.tar",
                                          "images.tar", "models.tar", "webui.tar"])
@@ -291,6 +327,8 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(manifest["items"][3]["images"], list(transfer.image_names(config.DEPLOYMENT)))
         self.assertEqual((members["images.tar"], members["models.tar"], members["webui.tar"]),
                          (self.images, self.models, self.webui))
+
+        # The source member follows Git, keeps links and excludes private or generated data.
         with tarfile.open(fileobj=io.BytesIO(members["source.tar"])) as source:
             names = source.getnames()
             self.assertIn(".git/HEAD", names)
@@ -300,6 +338,8 @@ class TransferTests(StockDefaultsTestCase):
             self.assertNotIn(".test-artifacts/orphan", names)
         with tarfile.open(fileobj=io.BytesIO(members["config.tar"])) as settings:
             self.assertEqual(sorted(settings.getnames()), ["config/config.ini", "config/models/blue.model"])
+
+        # Installers carry the prepared wheels, toolkit and Docker packages but no scratch files.
         with tarfile.open(fileobj=io.BytesIO(members["installers.tar"])) as installers:
             names = installers.getnames()
             self.assertIn(self.archived_installer(self.wheels / setup.WHEEL_CACHE_RECORD), names)
@@ -312,6 +352,8 @@ class TransferTests(StockDefaultsTestCase):
         stop = cli.Compose(self.project).command(cli.STOP_DEPLOYMENT)
         self.assertLess(self.docker_calls.index(stop), next(
             index for index, call in enumerate(self.docker_calls) if transfer.SNAPSHOT_MODELS in call))
+
+        # Progress lines appear in the order of the backup phases.
         progress = self.progress.getvalue()
         phases = ("\nCollect project files\n", "\n  Archive source.tar:", "\nSave Docker images\n",
                   "\n  Save images.tar:", "\nSave Docker volumes\n", "\n  Save models.tar:",
@@ -320,6 +362,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(positions, sorted(positions), progress)
         self.assertNotIn("  Hash config.tar:   0%", progress)
 
+        # Restore streams images and volume data back and recreates the project.
         self.docker_calls.clear()
         self.assertEqual(self.invoke("restore", "--archive", str(self.bundle), custom=False, project=self.destination),
                          0, self.progress.getvalue())
@@ -346,6 +389,7 @@ class TransferTests(StockDefaultsTestCase):
         positions = [progress.index(phase) for phase in phases]
         self.assertEqual(positions, sorted(positions), progress)
 
+    # Type aliases select archive members, and terminal always brings the WebUI data.
     def test_types_and_aliases_select_members_and_terminal_adds_webui(self):
         for arguments, members, docker in (
             (("project",), ["config.tar", "installers.tar"], False),
@@ -360,14 +404,19 @@ class TransferTests(StockDefaultsTestCase):
                 self.assertEqual(self.invoke("backup", *arguments), 0, self.progress.getvalue())
                 self.assertEqual(list(read_members(self.archive)), [transfer.MANIFEST, *members])
                 self.assertEqual(any(call[:2] != ["docker", "compose"] for call in self.docker_calls), docker)
+
+        # Once a user volume exists, the terminal type also saves its data.
         self.add_terminal_volume()
         shutil.rmtree(self.backup_dir)
         self.assertEqual(self.invoke("backup", "volumes"), 0, self.progress.getvalue())
         self.assertEqual([item["type"] for item in self.manifest()["items"]], ["models", "webui", "terminal"])
 
+        # Unknown, repeated and verify-only members are usage errors.
         for arguments in (("unknown",), ("config", "config"), ("--verify", "config")):
             with self.subTest(arguments=arguments), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 self.invoke("backup", *arguments)
+
+        # Restoring a type the archive lacks fails before Docker is touched.
         self.docker_calls.clear()
         self.assertEqual(self.invoke("restore", "images", "--archive", str(self.bundle), custom=False,
                                      project=self.destination), 1)
@@ -378,22 +427,30 @@ class TransferTests(StockDefaultsTestCase):
         with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             self.invoke("restore", "config", "--import", "--archive", str(self.bundle), custom=False)
 
+    # Credentials are only published after the volume restore, and only once they match.
     def test_research_database_credentials_are_published_after_the_volume_restore(self):
         path = self.destination / "config/research-openlit.env"
         content = research.new_secrets("openlit").encode("ascii")
+
+        # A failed volume restore must leave no credentials behind.
         with self.assertRaises(RuntimeError), transfer.restore_managed_secret(path, content, "openlit"):
             self.assertFalse(path.exists())
             raise RuntimeError("volume restore failed")
         self.assertFalse(path.exists())
+
+        # A successful restore publishes the credentials owner-only.
         with transfer.restore_managed_secret(path, content, "openlit"):
             self.assertFalse(path.exists())
         self.assertEqual(path.read_bytes(), content)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+        # Different credentials are rejected before the volumes are applied.
         with self.assertRaisesRegex(transfer.TransferError, "differ"), transfer.restore_managed_secret(
                 path, research.new_secrets("openlit").encode("ascii"), "openlit"):
             self.fail("A restore with different credentials must fail before applying volumes")
         self.assertEqual(path.read_bytes(), content)
 
+    # A terminal backup restores both the user volume and the secret key.
     def test_terminal_round_trip_restores_the_user_volume_and_key(self):
         self.add_terminal_volume()
         self.assertEqual(self.invoke("backup", "terminal"), 0, self.progress.getvalue())
@@ -408,6 +465,7 @@ class TransferTests(StockDefaultsTestCase):
         saved = [call for call in self.docker_calls if "tar" in call and transfer.RESTORE_VOLUMES not in call]
         self.assertIn(f"type=volume,source={users},target=/transfer/users,volume-nocopy,readonly", saved[-1])
 
+        # A clean destination receives the volume, its labels and the key.
         self.volumes.clear()
         self.docker_calls.clear()
         self.assertEqual(self.invoke("restore", "--archive", str(self.bundle), custom=False, project=self.destination),
@@ -449,6 +507,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(key.read_bytes(), previous)
         self.assertEqual(old_key.read_bytes(), KEY)
 
+    # Without a user volume, terminal saves only the key and restore creates no user volume.
     def test_terminal_backup_without_a_user_volume_saves_only_the_key(self):
         self.settings.write_text("[terminal_server]\nenabled = true\n", encoding="utf-8")
         self.assertEqual(self.invoke("backup", "terminal"), 0, self.progress.getvalue())
@@ -459,6 +518,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(list(self.volumes), ["loaf-open-webui"])
         self.assertEqual((self.destination / config.TERMINAL_SECRET).read_bytes(), KEY)
 
+    # A versioned backup is found only when the requested namespace matches.
     def test_versioned_backups_restore_only_with_the_matching_version(self):
         namespace = "loaf-v2"
         self.images = image_payload(transfer.image_names(namespace))
@@ -466,6 +526,8 @@ class TransferTests(StockDefaultsTestCase):
         bundle, = self.backup_dir.iterdir()
         self.assertEqual(bundle.name, f"20261120-1500_v2_{transfer.BUNDLE_NAME}")
         self.assertEqual(self.manifest(next(bundle.glob("*.tar.gz")))["deployment"], "v2")
+
+        # Another namespace names the archive explicitly or reports the mismatch.
         self.assertEqual(self.invoke("restore", "--namespace", "v3", project=self.destination), 1)
         self.assertIn(f"No backup found in {self.backup_dir}. It holds backups of other namespaces. "
                       f"Select one with --archive, for example --archive {shlex.quote(str(bundle))}.",
@@ -476,6 +538,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(self.invoke("restore", "--namespace", "v2", project=self.destination), 0, self.progress.getvalue())
         self.assertEqual(config.load(self.destination / "config").namespace_name, "v2")
 
+    # Config symlinks survive a backup, and verify reuses restore's checks without staging.
     def test_config_links_stay_links_and_verify_runs_the_restore_checks(self):
         examples = self.project / "config/model-examples"
         examples.mkdir()
@@ -490,6 +553,8 @@ class TransferTests(StockDefaultsTestCase):
             self.assertEqual(self.invoke("backup", "--verify", "--archive", str(self.bundle), custom=False), 0,
                              self.progress.getvalue())
         self.assertIn("Archive verified\n", self.output.getvalue())
+
+        # Restore replaces an existing link with the archived one.
         (self.destination / "config").mkdir(parents=True)
         (self.destination / "config/models.ini").symlink_to("previous.ini")
         self.assertEqual(self.invoke("restore", "--archive", str(self.bundle), custom=False, project=self.destination),
@@ -501,6 +566,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertFalse((self.destination / "docker-project").exists())
         self.assertTrue((self.destination / "config/config.ini").is_file())
 
+    # Backup and restore refuse links that resolve outside the archived scope.
     def test_links_that_leave_their_backup_scope_are_refused(self):
         outside = self.root / "outside.ini"
         outside.write_text("[webui]\n", encoding="utf-8")
@@ -514,6 +580,8 @@ class TransferTests(StockDefaultsTestCase):
                 self.assertIn(f"{link} links to {target}", self.progress.getvalue())
                 link.unlink()
         self.assertFalse(self.backup_dir.exists() and list(self.backup_dir.iterdir()))
+
+        # A tracked source link that leaves the checkout is refused as well.
         (self.project / "docs/escape.md").symlink_to("../../outside.ini")
         self.git("add", "docs/escape.md")
         self.assertEqual(self.invoke("backup", "source"), 1)
@@ -529,10 +597,13 @@ class TransferTests(StockDefaultsTestCase):
                 with self.assertRaisesRegex(transfer.TransferError, "Invalid link in config.tar"):
                     transfer.check_files(io.BytesIO(payload.getvalue()), "config", "config.tar")
 
+    # Restore rejects populated or mislabeled target volumes before changing anything.
     def test_restore_checks_target_volumes_before_the_first_change(self):
         self.add_terminal_volume()
         self.assertEqual(self.invoke("backup", "config", "terminal"), 0, self.progress.getvalue())
         self.received.clear()
+
+        # A populated WebUI volume is refused before the project changes.
         self.volumes = {"loaf-open-webui": {"Name": "loaf-open-webui", "Labels": {}, "Driver": "local", "Options": None}}
         self.populated = {"loaf-open-webui"}
         self.assertEqual(self.invoke("restore", "--archive", str(self.bundle), custom=False, project=self.destination), 1)
@@ -548,6 +619,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertFalse((self.destination / "config/config.ini").exists())
         self.assertEqual(self.received, [])
 
+    # A failed restore removes only volumes it created, never pre-existing ones.
     def test_failed_research_restore_removes_only_the_volumes_it_created(self):
         self.settings.write_text("[research]\nenabled = true\n", encoding="utf-8")
         for name in ("loaf-research", "loaf-research-runs"):
@@ -571,6 +643,7 @@ class TransferTests(StockDefaultsTestCase):
                          0, self.progress.getvalue())
         self.assertIn("loaf-research-runs", self.volumes)
 
+    # A backup that skips the terminal restores with the terminal disabled and its connection removed.
     def test_no_terminal_server_backup_restores_without_the_terminal(self):
         self.add_terminal_volume()
         self.settings.write_text("# Local settings\n[terminal_server]\n# The terminal is on here.\nenabled = true\n",
@@ -579,6 +652,8 @@ class TransferTests(StockDefaultsTestCase):
         # By default the terminal type, with the key, follows an enabled terminal server.
         self.assertEqual(self.invoke("backup", "config", "volumes"), 0, self.progress.getvalue())
         self.assertIn("terminal", [item["type"] for item in self.manifest()["items"]])
+
+        # The opt-out drops the terminal type, its key and its image.
         shutil.rmtree(self.backup_dir)
         self.assertEqual(self.invoke("backup", "--no-terminal-server"), 0, self.progress.getvalue())
         manifest = self.manifest()
@@ -607,6 +682,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn("\nNext step\n  ", self.output.getvalue())
         self.assertTrue(self.output.getvalue().rstrip().endswith("offline"))
 
+    # The cleanup script removes only loaf's default terminal connection and metadata.
     def test_terminal_cleanup_script_removes_the_default_machine(self):
         with TemporaryDirectory() as folder:
             database = Path(folder) / "webui.db"
@@ -625,12 +701,14 @@ class TransferTests(StockDefaultsTestCase):
             self.assertEqual(json.loads(rows["terminal_server.connections"]), [{"id": "other"}])
             self.assertNotIn("terminalId", json.loads(rows["models.default_metadata"]))
 
+    # Verify and restore accept a piped archive, require the expected SHA-256 and read a pipe once.
     def test_verify_and_restore_stream_a_piped_archive_and_check_its_sha256(self):
         self.settings.write_text("[webui]\nport = 8818\n", encoding="utf-8")
         self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
         data = self.archive.read_bytes()
         digest = sha256(data).hexdigest()
 
+        # Feed the same bytes as the CLI's standard input for each invocation.
         def stdin():
             return patch.object(transfer.sys, "stdin", io.TextIOWrapper(io.BytesIO(data)))
 
@@ -664,14 +742,17 @@ class TransferTests(StockDefaultsTestCase):
         with self.assertRaisesRegex(SystemExit, "2"), redirect_stderr(io.StringIO()):
             cli.main(["--project-dir", str(self.project), "restore", "--sha256", "abc"])
 
+    # Restore edits only the single settings line it needs and keeps comments and other lines.
     def test_restore_edits_single_settings_lines(self):
         self.settings.write_text("# Keep this comment.\n[webui]\n# Port comment\nport = 8818\n", encoding="utf-8")
         self.images = image_payload(transfer.image_names("loaf-v2"))
         self.assertEqual(self.invoke("backup", "config", "--namespace", "v2"), 0, self.progress.getvalue())
+
         self.assertEqual(self.invoke("restore", "--namespace", "v2", project=self.destination), 0, self.progress.getvalue())
         self.assertEqual((self.destination / "config/config.ini").read_text(encoding="utf-8"),
                          "# Keep this comment.\n[webui]\n# Port comment\nport = 8818\n\n[launcher]\nnamespace = v2\n")
 
+    # Preflight chooses the terminal key path from the archived system layer selection.
     def test_restore_preflight_uses_the_archived_system_layer_selection(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -688,6 +769,7 @@ class TransferTests(StockDefaultsTestCase):
             self.assertEqual(settings.terminal_server_secret_file, key)
             self.assertNotIn("system_config", (recovered / "config.ini").read_text())
 
+    # The web-search image is optional, and restore disables it in the recovered settings.
     def test_web_search_image_is_optional_and_restore_disables_it(self):
         self.assertIn(f"{transfer.websearch.IMAGE}:latest",
                       transfer.image_names("loaf", include_web_search=True))
@@ -699,6 +781,7 @@ class TransferTests(StockDefaultsTestCase):
             self.assertFalse(settings.web_search_enabled)
             self.assertIn("enabled = false", (recovered / "config.ini").read_text(encoding="utf-8"))
 
+    # The installers type carries the test wheel cache for both checkout and release layouts.
     def test_installers_type_carries_the_test_wheel_cache(self):
         names = ("aiohttp-3.11.16-py3-none-any.whl", "httpx-0.28.1-py3-none-any.whl",
                  "open_terminal-0.17.20-py3-none-any.whl")
@@ -716,6 +799,7 @@ class TransferTests(StockDefaultsTestCase):
                 wheels.mkdir(parents=True)
                 for name in (*names, ".loaf-test-wheel-cache.json"):
                     (wheels / name).write_bytes(b"cached")
+
                 archive = project / "installers.tar"
                 with patch("loaf.transfer.toolkit_files", return_value=[]):
                     transfer.archive_installers(project, archive, exclude_file=None, prepare_wheels=False)
@@ -725,17 +809,22 @@ class TransferTests(StockDefaultsTestCase):
                     self.assertIn(f"install-cache/wheels/{name}", members)
                 self.assertIn("install-cache/wheels/.loaf-test-wheel-cache.json", members)
                 self.assertIn("install-cache/tests/requirements.txt", members)
+
+                # Staging recovers the same wheels and requirements from the archive.
                 staged = project / "staged"
                 transfer.stage_files(archive, staged, "install-cache")
                 for name in names:
                     self.assertTrue((staged / "install-cache/wheels" / name).is_file())
                 self.assertTrue((staged / "install-cache/tests/requirements.txt").is_file())
 
+    # Dry runs surface the same missing-type, checkout and project errors without changing anything.
     def test_dry_runs_report_the_errors_of_a_real_run(self):
         self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
         self.assertEqual(self.invoke("restore", "terminal", "--dry-run", "--archive", str(self.bundle), custom=False,
                                      project=self.destination), 1)
         self.assertIn("does not contain webui, terminal", self.progress.getvalue())
+
+        # A source backup requires a Git checkout; a missing project is reported.
         self.destination.mkdir()
         self.assertEqual(self.invoke("backup", "source", "--dry-run", project=self.destination), 1)
         self.assertIn("The source type needs a Git checkout", self.progress.getvalue())
@@ -751,6 +840,7 @@ class TransferTests(StockDefaultsTestCase):
                                      project=new_project), 0, self.progress.getvalue())
         self.assertTrue((new_project / "config/config.ini").is_file())
 
+    # A restore without a terminal key ends by suggesting the key setup command.
     def test_restore_without_the_terminal_key_suggests_setup(self):
         self.settings.write_text("[terminal_server]\nenabled = true\n", encoding="utf-8")
         self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
@@ -759,6 +849,7 @@ class TransferTests(StockDefaultsTestCase):
         next_line = self.output.getvalue().split("\nNext step\n", 1)[1].splitlines()[0]
         self.assertTrue(next_line.endswith(" setup terminal-server-key"), next_line)
 
+    # A release download folder with checksummed files is not mistaken for a backup bundle.
     def test_a_release_download_folder_is_no_backup_folder(self):
         # A release download holds loaf and the release's SHA256SUMS, but no archive that begins with loaf.json.
         download = self.root / "release download"
@@ -773,6 +864,8 @@ class TransferTests(StockDefaultsTestCase):
         (download / transfer.CHECKSUMS).write_text("".join(
             f"{'0' * 64}  {name}\n" for name in ("loaf", "LICENSE.txt", "loaf_0.5.0_all.deb", source.name)))
         self.assertFalse(transfer.is_bundle(download))
+
+        # Setup in such a folder proceeds normally and never offers a restore.
         with patch.dict(os.environ, LOAF_RELEASE_EXECUTABLE=str(download / "loaf")):
             self.assertIsNone(transfer.find_bundle(project, None))
             with (patch.object(setup, "bundled_release", return_value=download / "runtime"),
@@ -781,6 +874,7 @@ class TransferTests(StockDefaultsTestCase):
         prepared.assert_called_once()
         self.assertNotIn("restore", self.output.getvalue())
 
+    # An old backup folder with SHA256SUMS is adopted and moves its checksums with it.
     def test_a_backup_folder_from_before_0_5_0_moves_with_its_checksums(self):
         self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
         folder, before = self.copied_bundle("older backup")
@@ -791,6 +885,7 @@ class TransferTests(StockDefaultsTestCase):
                          sorted([transfer.LAUNCHER, transfer.CHECKSUMS, self.archive.name]))
         self.assertEqual((folder / "loaf").read_bytes(), before["loaf"])
 
+    # Restore aliases map to archive types, and plus or minus prefixes adjust the selection.
     def test_restore_aliases_select_the_types_that_the_archive_contains(self):
         self.assertEqual(self.invoke("backup", "config", "webui"), 0, self.progress.getvalue())
         archive = transfer.open_archive(self.bundle)
@@ -798,6 +893,8 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(transfer.requested_types(archive, ("project",)), ("config",))
         self.assertEqual(transfer.requested_types(archive, ("-volumes",)), ("config",))
         self.assertEqual(transfer.requested_types(archive, ("-webui", "+volumes")), ("config", "webui"))
+
+        # Types absent from the archive are refused with a precise message.
         for types, message in ((("terminal",), "does not contain terminal"), (("models",), "does not contain models"),
                                (("installers",), "does not contain installers")):
             with self.subTest(types=types), self.assertRaisesRegex(transfer.TransferError, message):
@@ -806,11 +903,14 @@ class TransferTests(StockDefaultsTestCase):
                                      project=self.destination), 0, self.progress.getvalue())
         self.assertIn("  Contents    webui\n", self.output.getvalue())
 
+    # Restore rejects populated target volumes before it even reads the archive.
     def test_restore_checks_docker_before_it_reads_the_archive(self):
         self.assertEqual(self.invoke("backup", "config", "webui"), 0, self.progress.getvalue())
         webui = next(name for name, role in transfer.volume_names(config.DEPLOYMENT).items() if role == "webui")
         self.volumes[webui] = {"Name": webui, "Labels": {}, "Driver": "local", "Options": None}
         self.populated.add(webui)
+
+        # Reading the archive here would prove the order wrong.
         with patch.object(transfer, "unpack", side_effect=AssertionError("read the archive")) as unpack:
             self.assertEqual(self.invoke("restore", "--archive", str(self.bundle), custom=False,
                                          project=self.destination), 1)
@@ -819,12 +919,14 @@ class TransferTests(StockDefaultsTestCase):
         self.assertNotIn("--namespace", self.progress.getvalue())
         self.assertFalse((self.destination / "config").exists())
 
+    # Missing toolkit packages only warn and leave the rest of the backup intact.
     def test_missing_toolkit_packages_only_warn(self):
         with patch("loaf.transfer.toolkit_files", side_effect=setup.SetupError("packages are missing")):
             options = ["--project-dir", str(self.project), "backup", "installers", "--backup-dir", str(self.backup_dir)]
             with (patch("loaf.transfer.prepare_python_wheels", side_effect=self.export_wheels),
                   redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as progress):
                 self.assertEqual(cli.main(options), 0, progress.getvalue())
+
         warning = progress.getvalue()
         self.assertIn("holds no NVIDIA Container Toolkit packages: packages are missing", warning)
         for command in ("loaf setup\n", "loaf setup toolkit\n", "apt-get download nvidia-container-toolkit"):
@@ -832,6 +934,7 @@ class TransferTests(StockDefaultsTestCase):
         with tarfile.open(fileobj=io.BytesIO(read_members(self.archive)["installers.tar"])) as installers:
             self.assertFalse([name for name in installers.getnames() if "/deb/nvidia/" in name])
 
+    # A backup that stopped services names the command that resumes serving.
     def test_backup_names_the_command_that_resumes_serving(self):
         self.assertEqual(self.invoke("backup", "config", "webui"), 0, self.progress.getvalue())
         output = self.output.getvalue()
@@ -839,26 +942,32 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn("Handle the backup folder securely", output)
         self.assertLess(output.index("Handle the backup folder securely"), output.index("Resume serving"))
         self.assertTrue(output.rstrip().endswith(" offline"))
+
+        # A backup that touched no service omits the resume hint.
         self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
         self.assertNotIn("Resume serving", self.output.getvalue())
         self.assertIn("Handle the backup folder securely", self.output.getvalue())
 
+    # The installers type carries the cached Python runtime but not partial downloads.
     def test_installers_carry_the_cached_python_runtime(self):
         runtime = setup.data_path(self.project, setup.PYTHON_RUNTIME_DIR) / "cpython-runtime.tar.gz"
         runtime.parent.mkdir(parents=True)
         runtime.write_bytes(b"checked runtime download")
         (runtime.parent / ".loaf-download-partial").write_bytes(b"partial")
+
         self.assertEqual(self.invoke("backup", "installers"), 0, self.progress.getvalue())
         with tarfile.open(fileobj=io.BytesIO(read_members(self.archive)["installers.tar"])) as installers:
             names = installers.getnames()
         self.assertIn(self.archived_installer(runtime), names)
         self.assertFalse([name for name in names if ".loaf-download-" in name])
 
+    # Changed, old or newer archives fail before Docker or the project is touched.
     def test_changed_old_or_newer_archives_fail_before_any_change(self):
         self.assertEqual(self.invoke("backup", "project", "images"), 0, self.progress.getvalue())
         members = read_members(self.archive)
         original = self.archive.read_bytes()
 
+        # Restore must fail with the message and leave the destination untouched.
         def attempt(message):
             self.docker_calls.clear()
             self.assertEqual(self.invoke("restore", "--archive", str(self.bundle), custom=False,
@@ -867,6 +976,7 @@ class TransferTests(StockDefaultsTestCase):
             self.assertEqual([call for call in self.docker_calls if call[:2] != ["docker", "compose"]], [])
             self.assertFalse((self.destination / "config").exists())
 
+        # Extra bytes and the same size with wrong contents both fail verification.
         write_archive(self.archive, [(name, data + b"x" if name == "images.tar" else data)
                                      for name, data in members.items()])
         attempt("Size mismatch for images.tar")
@@ -878,9 +988,12 @@ class TransferTests(StockDefaultsTestCase):
         write_archive(self.archive, members.items())
         self.assertEqual(self.invoke("backup", "--verify", "--archive", str(self.bundle), custom=False), 0,
                          self.progress.getvalue())
+
+        # A truncated archive is detected before it is read.
         self.archive.write_bytes(original[:len(original) // 2])
         attempt(f"{self.archive.name} is truncated or damaged")
         self.archive.write_bytes(original)
+
         # Another launcher only gets a warning: the running loaf restores the archive.
         (self.bundle / "loaf").write_bytes(self.executable.read_bytes() + b"changed")
         self.assertEqual(self.invoke("backup", "--verify", "--archive", str(self.bundle), custom=False), 0)
@@ -890,6 +1003,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(self.invoke("backup", "--verify", "--archive", str(self.bundle), custom=False), 0)
         self.assertIn(f"  Status  Hash matches {transfer.MANIFEST}", self.output.getvalue())
 
+        # Malformed standalone archives are rejected by their manifest.
         loose = self.root / "loose.tar.gz"
         for name, data, message in (
             ("old format", [("project.tar", b""), ("sha256.json", b"{}")], "does not begin with loaf.json"),
@@ -907,21 +1021,27 @@ class TransferTests(StockDefaultsTestCase):
                 self.assertEqual(self.invoke("restore", "--archive", str(loose), custom=False,
                                              project=self.destination), 1)
                 self.assertIn(message, self.progress.getvalue())
+
+        # The settings can require a newer archive format than this loaf supports.
         self.settings.write_text("[transfer]\nbackup_version_min = 4\n", encoding="utf-8")
         with self.assertRaises(SystemExit):
             self.invoke("restore", "--archive", str(self.bundle), custom=False)
         self.assertIn("expected archive format 3", self.progress.getvalue())
 
+    # Copy the backup folder under another name, as transfer media often renames it.
     def copied_bundle(self, name):
         """Copy the backup folder under another name, as transfer media often renames it."""
         folder = (self.root / name).resolve()
         shutil.copytree(self.bundle, folder)
         return folder, {path.name: path.read_bytes() for path in folder.iterdir()}
 
+    # Setup in a copied backup folder moves the bundle aside and makes the folder the project.
     def test_setup_and_restore_inside_a_backup_folder_make_it_the_project(self):
         self.assertEqual(self.invoke("backup", "project"), 0, self.progress.getvalue())
         folder, before = self.copied_bundle("copied backup")
         moved = folder / "backup" / self.bundle.name
+
+        # Run as if the copied folder were both the cwd and the release root.
         with (
             patch.object(Path, "cwd", return_value=folder),
             patch.object(setup, "bundled_release", return_value=folder / "runtime"),
@@ -939,10 +1059,13 @@ class TransferTests(StockDefaultsTestCase):
                         self.assertIn(step, hints)
                     self.assertIn(f"cd ~/loaf && {shlex.quote(str(folder / 'loaf'))} setup", hints)
                     self.assertNotIn("--system", hints)
+
+            # The dry run describes the move without performing it.
             self.assertEqual(self.invoke("setup", "--dry-run", custom=False, project=None), 0, self.progress.getvalue())
             self.assertIn(f"Move the backup to {folder / 'backup'} and make {folder} the project.", self.output.getvalue())
             self.assertEqual({path.name: path.read_bytes() for path in folder.iterdir()}, before)
 
+            # The real setup adopts the folder and restores config without an explicit archive.
             self.assertEqual(self.invoke("setup", custom=False, project=None), 0, self.progress.getvalue())
             self.assertIn(f"{folder} is the project now", self.progress.getvalue())
             # The project finds the moved backup as its newest one, so the hint needs no --archive.
@@ -967,6 +1090,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertFalse(list(folder.glob(".loaf-*")))
         self.assertEqual([call for call in self.docker_calls if call[:2] != ["docker", "compose"]], [])
 
+    # A Debian restore targets the system state unless --with-project selects the cwd.
     def test_debian_restore_with_project_targets_the_current_directory(self):
         self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
         self.destination.mkdir()
@@ -980,6 +1104,8 @@ class TransferTests(StockDefaultsTestCase):
             arguments = ("restore", "config", "--archive", str(self.bundle))
             self.assertEqual(self.invoke(*arguments, "--dry-run", custom=False, project=None), 0)
             self.assertIn(f"Project     {state}", self.output.getvalue())
+
+            # The project option moves the target to the current directory.
             self.assertEqual(self.invoke(*arguments, "--with-project", "--dry-run", custom=False, project=None), 0)
             self.assertIn(f"Project     {self.destination}", self.output.getvalue())
             self.assertFalse((self.destination / "config").exists())
@@ -988,6 +1114,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(config.load(self.destination / "config").port, 8818)
         self.assertEqual(list(state.iterdir()), [])
 
+    # A Debian restore with --with-project can adopt a copied backup folder as the project.
     def test_debian_restore_with_project_can_adopt_the_current_backup_folder(self):
         self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
         folder, original = self.copied_bundle("copied backup")
@@ -1002,6 +1129,7 @@ class TransferTests(StockDefaultsTestCase):
         moved = folder / "backup" / self.bundle.name
         self.assertEqual({path.name: path.read_bytes() for path in moved.iterdir()}, original)
 
+    # A system restore group-shares files and keeps an existing terminal key as .old.
     def test_system_restore_shares_files_with_the_group_and_keeps_the_terminal_key(self):
         self.add_terminal_volume()
         self.settings.write_text("[webui]\nport = 8818\n[terminal_server]\nenabled = true\n", encoding="utf-8")
@@ -1014,6 +1142,7 @@ class TransferTests(StockDefaultsTestCase):
         key.write_bytes(previous)
         (system / "config.ini").write_text(f"[terminal_server]\nsecret_file = {key}\n", encoding="utf-8")
         self.volumes.clear()
+
         with (
             patch.dict(os.environ, LOAF_SYSTEM_CONFIG_DIR=str(system)),
             patch.object(assets, "system_directories", return_value=(system, state)),
@@ -1022,6 +1151,7 @@ class TransferTests(StockDefaultsTestCase):
             self.assertEqual(self.invoke("restore", "--system", "--archive", str(self.bundle), custom=False,
                                          project=None), 0, self.progress.getvalue())
 
+        # Report the mode and group that a path received.
         def access(path):
             return stat.S_IMODE(path.stat().st_mode), path.stat().st_gid
 
@@ -1043,6 +1173,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn("\nNext step\n  ", self.output.getvalue())
         self.assertIn("--system run offline", self.output.getvalue())
 
+    # Restored settings may not point the terminal key at another configuration file.
     def test_a_restored_settings_file_never_replaces_the_terminal_key(self):
         self.settings.unlink()
         self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
@@ -1056,11 +1187,13 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn("The backup uses the terminal key path for a configuration file.", self.progress.getvalue())
         self.assertEqual(key.read_bytes(), KEY)
 
+    # Setup in a versioned backup folder points restore at the specific archive.
     def test_setup_in_a_versioned_backup_folder_names_the_archive_to_restore(self):
         self.assertEqual(self.invoke("backup", "config", "--namespace", "v2"), 0, self.progress.getvalue())
         self.bundle, = self.backup_dir.iterdir()
         folder, _ = self.copied_bundle("versioned backup")
         moved = folder / "backup" / self.bundle.name
+
         with (
             patch.object(Path, "cwd", return_value=folder),
             patch.object(setup, "bundled_release", return_value=folder / "runtime"),
@@ -1075,6 +1208,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn("\nNext step\n  ./loaf run offline\n", self.output.getvalue())
         self.assertEqual(config.load(folder / "config").namespace_name, "v2")
 
+    # Restoring inside a backup folder either adopts it or refuses without changing it.
     def test_restore_inside_a_backup_folder_restores_into_it_or_changes_nothing(self):
         self.assertEqual(self.invoke("backup", "project"), 0, self.progress.getvalue())
         blocked, before = self.copied_bundle("blocked backup")
@@ -1118,6 +1252,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn(f"  Archive     {moved / self.archive.name}\n", output)
         self.assertIn("  Contents    config, installers\n", output)
 
+    # Source restore replaces archived files and links but keeps unrelated local files.
     def test_source_restore_replaces_archived_files_and_keeps_other_files(self):
         self.assertEqual(self.invoke("backup", "source"), 0, self.progress.getvalue())
         self.destination.mkdir()
@@ -1127,6 +1262,7 @@ class TransferTests(StockDefaultsTestCase):
         (self.destination / "docs/guide.md").write_text("old guide\n", encoding="utf-8")
         (self.destination / "docs/guide-link.md").symlink_to("notes.txt")
         restore = ("restore", "--archive", str(self.bundle))
+
         self.assertEqual(self.invoke(*restore, custom=False, project=self.destination), 0, self.progress.getvalue())
         self.assertEqual((self.destination / "compose.yml").read_bytes(), b"name: edited\nservices: {}\n")
         self.assertEqual((self.destination / "docs/guide.md").read_bytes(), b"Source documentation\n")
@@ -1152,6 +1288,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn("over a file or link", self.progress.getvalue())
         self.assertEqual((self.destination / "compose.yml").read_text(encoding="utf-8"), "old\n")
 
+    # A failed publish restores files that were already moved or replaced.
     def test_failed_source_publish_puts_back_moved_and_replaced_files(self):
         checkout, project = self.root / "checkout", self.root / "checkout project"
         (checkout / "docs").mkdir(parents=True)
@@ -1161,6 +1298,8 @@ class TransferTests(StockDefaultsTestCase):
         (project / "compose.yml").write_text("old\n", encoding="utf-8")
         entries = transfer.checkout_targets(checkout, project)
         self.assertEqual(sorted(target for _, target in entries), [project / "compose.yml", project / "docs/guide.md"])
+
+        # A missing source file aborts the publish and rolls the earlier moves back.
         with self.assertRaises(FileNotFoundError):
             transfer.publish_checkout([*entries, (checkout / "missing", project / "missing")], self.root / "replaced")
         self.assertEqual((project / "compose.yml").read_text(encoding="utf-8"), "old\n")
@@ -1168,6 +1307,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual((checkout / "compose.yml").read_text(encoding="utf-8"), "new\n")
         self.assertEqual((checkout / "docs/guide.md").read_text(encoding="utf-8"), "new guide\n")
 
+    # Setup terminal-server-key reuses the key stored in a terminal backup.
     def test_setup_reuses_the_archived_terminal_key(self):
         self.add_terminal_volume()
         self.assertEqual(self.invoke("backup", "terminal"), 0, self.progress.getvalue())
@@ -1176,6 +1316,7 @@ class TransferTests(StockDefaultsTestCase):
                              0, self.progress.getvalue())
         self.assertEqual((self.destination / config.TERMINAL_SECRET).read_bytes(), KEY)
 
+    # Verify lists archive types and dry runs print previews without creating anything.
     def test_verify_lists_types_and_dry_runs_change_nothing(self):
         self.assertEqual(self.invoke("backup", "--dry-run"), 0)
         self.assertTrue(self.output.getvalue().startswith("Backup preview\n"))
@@ -1183,6 +1324,8 @@ class TransferTests(StockDefaultsTestCase):
         self.assertFalse(self.backup_dir.exists())
         self.assertEqual(self.invoke("backup", "project", "images"), 0, self.progress.getvalue())
         created = self.output.getvalue()
+
+        # Verify reports the same checksums as the backup output.
         self.docker_calls.clear()
         self.assertEqual(self.invoke("backup", "--verify", "--archive", str(self.bundle), custom=False), 0)
         output = self.output.getvalue()
@@ -1196,6 +1339,8 @@ class TransferTests(StockDefaultsTestCase):
             self.assertIn(f"\n{line}\n", output)
         self.assertIn("Record them apart from the transfer media", created)
         self.assertIn("Compare them with the values recorded when the backup was made", output)
+
+        # Restore previews are read-only as well.
         self.assertEqual(self.invoke("restore", "--dry-run", "--archive", str(self.bundle), custom=False,
                                      project=self.destination), 0)
         self.assertTrue(self.output.getvalue().startswith("Restore preview\n"))
@@ -1204,6 +1349,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(self.docker_calls, [])
         self.assertFalse(self.destination.exists())
 
+    # Models restore can merge or mirror and can replay the archived modelfiles.
     def test_models_restore_merges_or_mirrors_and_can_replay_modelfiles(self):
         self.assertEqual(self.invoke("backup", "models"), 0, self.progress.getvalue())
         # The first step also loads every profile, so Compose checks the configuration before it stops anything.
@@ -1211,6 +1357,8 @@ class TransferTests(StockDefaultsTestCase):
         snapshot = next(index for index, call in enumerate(self.docker_calls) if transfer.SNAPSHOT_MODELS in call)
         self.assertLess(self.docker_calls.index(stop), snapshot)
         self.assertFalse(any("stop" in call and "ollama-offline" in call for call in self.docker_calls))
+
+        # A delete restore replays modelfiles and restarts offline serving afterwards.
         self.docker_calls.clear()
         self.assertEqual(self.invoke("restore", "--delete", "--import", project=self.destination), 0,
                          self.progress.getvalue())
@@ -1220,14 +1368,17 @@ class TransferTests(StockDefaultsTestCase):
         self.assertTrue(any("up" in call and call[-1] == "ollama-offline" for call in started))
         self.assertIn("Open WebUI is stopped.", self.output.getvalue())
         self.assertTrue(self.output.getvalue().rstrip().endswith(" offline"), self.output.getvalue())
+
         # A CPU replay suggests CPU serving next.
         self.assertEqual(self.invoke("restore", "models", "--import", "--cpu", project=self.destination), 0,
                          self.progress.getvalue())
         self.assertTrue(self.output.getvalue().rstrip().endswith(" offline --cpu"), self.output.getvalue())
 
+    # Attach follows the logs of the serving or download step that each transfer runs.
     def test_attach_follows_the_logs_of_what_each_transfer_runs(self):
         followed = []
 
+        # Record which mode attach would follow instead of starting a process.
         def follow(compose, mode, *, dry_run, import_definitions=False):
             followed.append((mode, dry_run, import_definitions))
 
@@ -1242,9 +1393,11 @@ class TransferTests(StockDefaultsTestCase):
                              self.progress.getvalue())
             self.assertEqual(self.invoke("restore", "models", "--no-import", "--attach", project=self.destination),
                              0, self.progress.getvalue())
+
         self.assertEqual(followed, [("backup", True, False), ("download", False, False), ("offline", True, True),
                                     ("restore", True, False), ("offline", False, True), ("restore", False, False)])
 
+    # Backup warns about changed or missing modelfiles while keeping the original snapshot.
     def test_backup_warns_about_modelfiles_and_keeps_the_snapshot(self):
         blob = "models/blobs/sha256-fixture"
         recipe = b"FROM /ollama/" + blob.encode() + b"\nPARAMETER temperature 0.2\n"
@@ -1255,6 +1408,7 @@ class TransferTests(StockDefaultsTestCase):
         self.definitions = tar_payload("current:latest.model", b"# Generated\n" + recipe,
                                        **{"stale:latest.model": recipe.replace(b"0.2", b"0.8"),
                                           "missing:latest.model": recipe.replace(b"fixture", b"missing")})
+
         self.assertEqual(self.invoke("backup", "models"), 0, self.progress.getvalue())
         warnings = [line for line in self.progress.getvalue().splitlines() if line.startswith("Warning:")]
         self.assertCountEqual(warnings, [
@@ -1263,11 +1417,16 @@ class TransferTests(StockDefaultsTestCase):
         ])
         self.assertEqual(read_members(self.archive)["models.tar"], self.models)
 
+    # Failed backups keep the previous bundle and leave no staging behind.
     def test_failed_backups_keep_the_previous_backup_and_clean_staging(self):
         self.assertEqual(self.invoke("backup", "project", "webui"), 0, self.progress.getvalue())
         previous = self.archive.read_bytes()
+
+        # A Docker save failure aborts without replacing the previous archive.
         self.failing = {"save webui"}
         self.assertEqual(self.invoke("backup", "project", "webui"), 23)
+
+        # A wheel export failure aborts before Docker is called.
         self.fail_wheel_export, self.failing = True, set()
         self.docker_calls.clear()
         self.assertEqual(self.invoke("backup"), 1)
@@ -1276,7 +1435,9 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual(list(self.backup_dir.iterdir()), [self.bundle])
         self.assertEqual(self.archive.read_bytes(), previous)
 
+    # Backups are owner-only unless their directory is group-shared.
     def test_backups_are_private_unless_the_directory_shares_them_with_its_group(self):
+        # Read the permission bits independently of the file type.
         def mode(path):
             return stat.S_IMODE(path.stat().st_mode) & 0o777
 
@@ -1285,21 +1446,26 @@ class TransferTests(StockDefaultsTestCase):
                 shutil.rmtree(self.backup_dir, ignore_errors=True)
                 self.backup_dir.mkdir()
                 self.backup_dir.chmod(0o2770 if shared else 0o700)
+
                 self.assertEqual(self.invoke("backup", "project"), 0, self.progress.getvalue())
                 private, runnable = (0o640, 0o750) if shared else (0o600, 0o700)
                 self.assertEqual((mode(self.bundle), mode(self.bundle / "loaf")), (runnable, runnable))
                 self.assertEqual(mode(self.archive), private)
 
+    # A backup inside the checkout excludes earlier backup folders from the source.
     def test_backup_excludes_backup_folders_inside_the_checkout(self):
         self.backup_dir = self.project / "transfer disk"
         self.bundle = self.backup_dir / self.bundle.name
         self.archive = self.bundle / self.archive.name
+
+        # The second backup would otherwise include the first one's bundle.
         self.assertEqual(self.invoke("backup", "source"), 0, self.progress.getvalue())
         self.assertEqual(self.invoke("backup", "source"), 0, self.progress.getvalue())
         with tarfile.open(fileobj=io.BytesIO(read_members(self.bundle.with_name(self.bundle.name + "-2") /
                                                           f"{self.bundle.name}-2.tar.gz")["source.tar"])) as source:
             self.assertFalse([name for name in source.getnames() if name.startswith("transfer disk")])
 
+    # A checkout owned by another user is still listed through the safe Git option.
     def test_backup_lists_the_selected_checkout_with_different_ownership(self):
         environment = {
             "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1",
@@ -1307,6 +1473,8 @@ class TransferTests(StockDefaultsTestCase):
             "GIT_CONFIG_GLOBAL": os.devnull,
             "LC_ALL": "C",
         }
+
+        # Confirm this Git version rejects the checkout before the backup uses it.
         with patch.dict(os.environ, environment):
             command = ["git", "ls-files"]
             rejected = self.run(command, cwd=self.project, capture_output=True)
@@ -1319,7 +1487,9 @@ class TransferTests(StockDefaultsTestCase):
         self.assertTrue(self.archive.is_file())
 
 
+# Model transfer accepts the selected live backend and refuses other writers.
 class ModelTransferTests(unittest.TestCase):
+    # A model export may use the live backend, but no other container may write.
     def test_transfer_accepts_selected_live_backend_and_rejects_other_writers(self):
         with TemporaryDirectory() as folder:
             project = Path(folder)
@@ -1329,6 +1499,8 @@ class ModelTransferTests(unittest.TestCase):
                 command = transfer.model_volume_command(project, "loaf-v2")
             self.assertIn("type=volume,source=loaf-v2-ollama,target=/ollama,volume-nocopy,readonly", command)
             self.assertIn(transfer.SNAPSHOT_MODELS, command)
+
+            # Another writer on the volume makes the transfer fail.
             for consumer in (b"loaf-v2/ollama-download", b"foreign/ollama-connected", b"/"):
                 with self.subTest(consumer=consumer), patch.object(
                     transfer.subprocess, "check_output", side_effect=[b"[]", consumer],
@@ -1339,6 +1511,7 @@ class ModelTransferTests(unittest.TestCase):
                 command = transfer.model_volume_command(project, "", restore=True, delete=True)
             self.assertEqual(command[-2:], ["loaf-model-import", "--delete-delay"])
 
+    # A v2 model archive must contain a relative manifest link and every referenced blob.
     def test_v2_archive_validates_manifest_links_and_child_blobs(self):
         tag = "models/manifests-v2/ollama.com/library/Example/latest"
         layer = b"weights"
@@ -1355,9 +1528,11 @@ class ModelTransferTests(unittest.TestCase):
         link = posixpath.relpath(blob, posixpath.dirname(tag))
         files = {blob: manifest, f"models/blobs/sha256-{child_digest}": child,
                  f"models/blobs/sha256-{layer_digest}": layer}
+
         with TemporaryDirectory() as folder:
             path = Path(folder) / "models.tar"
 
+            # Write a model archive with a manifest link and optional extra member.
             def write_archive(target, contents, extra_member=None):
                 with tarfile.open(path, "w:") as archive:
                     root = tarfile.TarInfo("models")
@@ -1376,6 +1551,8 @@ class ModelTransferTests(unittest.TestCase):
 
             write_archive(link, files)
             transfer.validate_model_archive(path)
+
+            # Absolute, escaping and missing targets or blobs are all rejected.
             wrong_link = "/" + blob
             missing_target = {name: data for name, data in files.items() if name != blob}
             missing_layer = {name: data for name, data in files.items() if data != layer}
@@ -1391,10 +1568,13 @@ class ModelTransferTests(unittest.TestCase):
                     write_archive(target, contents)
                     with self.assertRaisesRegex(transfer.TransferError, error):
                         transfer.validate_model_archive(path)
+
+            # A blob below a non-directory parent is refused.
             write_archive(link, files, tarfile.TarInfo(f"{tag}/child"))
             with self.assertRaisesRegex(transfer.TransferError, "non-directory parent"):
                 transfer.validate_model_archive(path)
 
+    # Import keeps destination data whose blob name and size already match.
     @unittest.skipUnless(shutil.which("rsync") and shutil.which("sh"), "rsync and sh are required.")
     def test_matching_blob_name_and_size_can_hide_corrupt_destination_data(self):
         healthy = b"GGUF fixture"
@@ -1416,6 +1596,7 @@ class ModelTransferTests(unittest.TestCase):
                     payload.add(source / "models", arcname="models")
                 transfer.validate_model_archive(archive)
 
+            # Both source variants validate, yet the imported blob keeps the corrupt bytes.
             target = root / "destination"
             (target / blob).parent.mkdir(parents=True)
             (target / blob).write_bytes(corrupt)
@@ -1425,6 +1606,7 @@ class ModelTransferTests(unittest.TestCase):
             self.assertEqual((target / blob).read_bytes(), corrupt)
             self.assertEqual((target / tag).read_bytes(), manifest)
 
+    # Snapshot skips partial files; import merges by default and deletes on request.
     @unittest.skipUnless(shutil.which("rsync") and shutil.which("sh"), "rsync and sh are required.")
     def test_snapshot_and_import_scripts_merge_by_default_and_delete_on_request(self):
         with TemporaryDirectory() as folder:
@@ -1448,6 +1630,7 @@ class ModelTransferTests(unittest.TestCase):
             (source / "config").mkdir()
             (source / "config/example.model").write_text("FROM local\n")
 
+            # Snapshot writes a valid archive without the partial blob.
             archive = project / "models.tar"
             snapshot = transfer.SNAPSHOT_MODELS.replace("/ollama", str(source))
             with archive.open("wb") as payload:
@@ -1456,6 +1639,7 @@ class ModelTransferTests(unittest.TestCase):
             with tarfile.open(archive) as snapshot_archive:
                 self.assertNotIn(str(blob) + "-partial", snapshot_archive.getnames())
 
+            # A target store with obsolete entries and one file outside the store.
             (target / manifest).parent.mkdir(parents=True)
             (target / manifest).write_text("x" * len(definition))
             (target / manifest.with_name("obsolete")).touch()
@@ -1480,6 +1664,7 @@ class ModelTransferTests(unittest.TestCase):
             self.assertTrue((target / "models/blobs/obsolete").is_file())
             self.assertTrue((target / "config/obsolete.model").is_file())
 
+            # The delete option removes the obsolete entries but keeps files outside the store.
             with archive.open("rb") as payload:
                 subprocess.run(["sh", "-c", import_script, "loaf-model-import", "--delete-delay"],
                                stdin=payload, check=True)
@@ -1488,6 +1673,7 @@ class ModelTransferTests(unittest.TestCase):
             self.assertFalse((target / "models/blobs/obsolete").exists())
             self.assertFalse((target / "config/obsolete.model").exists())
             self.assertTrue((target / "outside-model-store").is_file())
+
             # The import unpacks inside the store and moves blobs into place, without a second copy elsewhere.
             self.assertEqual(list(target.glob(".loaf-transfer.*")), [])
             self.assertNotIn("/staging", transfer.IMPORT_MODELS + transfer.SNAPSHOT_MODELS)
@@ -1501,6 +1687,7 @@ class ModelTransferTests(unittest.TestCase):
             transfer.validate_model_archive(archive)
 
 
+# Write (name, kind, value) entries: kind is dir, file, symlink, hardlink or device.
 def write_members(path, *members):
     """Write (name, kind, value) entries: kind is dir, file, symlink, hardlink or device."""
     with tarfile.open(path, "w") as archive:
@@ -1521,15 +1708,18 @@ def write_members(path, *members):
             archive.addfile(member, data)
 
 
+# Restore refuses unsafe archive contents before Docker or the project changes.
 class ArchiveValidationTests(unittest.TestCase):
     """Restore refuses unsafe archive contents before Docker or the project changes."""
 
+    # Give each test an empty folder for the archive under inspection.
     def setUp(self):
         folder = TemporaryDirectory(prefix="loaf-archive-")
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name)
         self.path = self.root / "payload.tar"
 
+    # Links are fine as long as they stay inside the same volume.
     def test_volume_payload_accepts_links_inside_one_volume(self):
         write_members(
             self.path, ("webui", "dir", None), ("webui/models", "file", b"data"),
@@ -1538,6 +1728,7 @@ class ArchiveValidationTests(unittest.TestCase):
             (ACCOUNT, "dir", None),
         )
         transfer.validate_volume_payload(self.path, {"webui", ACCOUNT})
+
         # In a home, absolute links point into the chat container, as a virtualenv's python does.
         write_members(
             self.path, ("users", "dir", None), (f"users/{'a' * 64}", "dir", None),
@@ -1545,15 +1736,18 @@ class ArchiveValidationTests(unittest.TestCase):
             (f"users/{'a' * 64}/notes", "symlink", "python"),
         )
         transfer.validate_volume_payload(self.path, {"users"})
+
         # An account folder that links to another one would give its owner the other account's home.
         write_members(self.path, ("users", "dir", None), (f"users/{'b' * 64}", "dir", None),
                       (f"users/{'a' * 64}", "symlink", "b" * 64))
         with self.assertRaisesRegex(transfer.TransferError, "Invalid symbolic link"):
             transfer.validate_volume_payload(self.path, {"users"})
 
+    # Unknown paths, bad file types and escaping links are rejected.
     def test_volume_payload_rejects_paths_types_and_links_outside_the_volumes(self):
         base = (("webui", "dir", None), (ACCOUNT, "dir", None))
         volumes = {"webui", ACCOUNT}
+
         for label, members, message in (
             ("unknown volume", [("other", "dir", None)], "Unexpected path"),
             ("parent segment", [("webui/../x", "file", b"")], "Unexpected path"),
@@ -1570,6 +1764,8 @@ class ArchiveValidationTests(unittest.TestCase):
                 write_members(self.path, *base, *members)
                 with self.assertRaisesRegex(transfer.TransferError, message):
                     transfer.validate_volume_payload(self.path, volumes)
+
+        # A volume member that is a file, or a missing volume, is refused.
         write_members(self.path, ("webui", "file", b""), (ACCOUNT, "dir", None))
         with self.assertRaisesRegex(transfer.TransferError, "Unexpected file type"):
             transfer.validate_volume_payload(self.path, volumes)
@@ -1577,6 +1773,7 @@ class ArchiveValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(transfer.TransferError, "missing data"):
             transfer.validate_volume_payload(self.path, volumes)
 
+    # The outer archive members and hashes must match loaf.json exactly.
     def test_archive_members_must_match_the_manifest(self):
         settings = io.BytesIO()
         with tarfile.open(fileobj=settings, mode="w") as config_tar:
@@ -1589,6 +1786,8 @@ class ArchiveValidationTests(unittest.TestCase):
                     "items": [{"type": "config", "members": [member]}]}
         encoded = json.dumps(manifest).encode()
         archive = self.root / "archive.tar.gz"
+
+        # Member-level layout and hash errors fail while unpacking.
         for label, members, message in (
             ("unknown member", [(transfer.MANIFEST, encoded), ("config.tar", payload), ("notes.tar", b"")],
              "Unexpected member"),
@@ -1602,6 +1801,8 @@ class ArchiveValidationTests(unittest.TestCase):
                 opened = transfer.open_archive(archive)
                 with self.assertRaisesRegex(transfer.TransferError, message), redirect_stderr(io.StringIO()):
                     transfer.unpack(opened, self.root, set())
+
+        # Manifest-level format and item errors fail when the archive is opened.
         for label, change, message in (
             ("not loaf", {"format": "other"}, "not a loaf archive"),
             ("older format", {"version": 1}, "uses archive format 1"),
@@ -1615,27 +1816,32 @@ class ArchiveValidationTests(unittest.TestCase):
                 with self.assertRaisesRegex(transfer.TransferError, message):
                     transfer.open_archive(archive)
 
+    # Terminal volume names and ownership labels derive from the deployment namespace.
     def test_terminal_volume_name_and_labels_follow_the_deployment(self):
         self.assertEqual(transfer.terminal_volume("loaf-v2"), "loaf-v2-terminal-users")
         self.assertEqual(transfer.terminal_volume_labels("loaf"),
                          {"loaf.terminal.project": "loaf", "loaf.terminal.users": "true"})
 
+    # Build a plain model store with one manifest and one referenced blob.
     def model_members(self, manifest_value, blob=b"weights", *, size=None, digest=None):
         digest = digest or f"sha256:{sha256(blob).hexdigest()}"
         manifest = manifest_value if isinstance(manifest_value, bytes) else json.dumps(manifest_value or {
             "config": {"digest": digest, "size": len(blob) if size is None else size}, "layers": [],
         }).encode()
+
         return [
             ("models", "dir", None), ("models/blobs", "dir", None),
             (f"models/blobs/{digest.replace(':', '-')}", "file", blob),
             ("models/manifests/registry.ollama.ai/library/example/latest", "file", manifest),
         ]
 
+    # A plain model manifest must reference complete, correctly sized blobs.
     def test_plain_model_manifest_requires_complete_blobs(self):
         write_members(self.path, *self.model_members(None), ("config", "dir", None),
                       ("config/example.model", "file", b"FROM /ollama/models/blobs/x\n"))
         transfer.validate_model_archive(self.path)
 
+        # Broken manifests, blobs and member types are all rejected.
         missing = self.model_members(None)
         del missing[2]
         for label, members, message in (
@@ -1656,6 +1862,7 @@ class ArchiveValidationTests(unittest.TestCase):
                 with self.assertRaisesRegex(transfer.TransferError, message):
                     transfer.validate_model_archive(self.path)
 
+    # Checkout staging refuses absolute, reserved and duplicate paths.
     def test_checkout_refuses_reserved_absolute_and_duplicate_paths(self):
         for name in ("/etc/passwd", "docs/../../outside", "dist/loaf", "data/dist/loaf", "data/install-cache/pkg",
                      "data/tests/runtime_measurements.json", "backup/x", ".loaf-restore-x/y",
@@ -1668,6 +1875,7 @@ class ArchiveValidationTests(unittest.TestCase):
                 with self.assertRaisesRegex(transfer.TransferError, "Invalid checkout path"):
                     transfer.stage_checkout(self.path, checkout)
 
+    # A chain of symlinks that finally leaves the checkout is refused at staging.
     def test_checkout_refuses_a_chained_symlink_that_resolves_outside(self):
         write_members(self.path, ("docs/deep", "dir", None), ("docs/deep/alias", "symlink", ".."),
                       ("docs/escape", "symlink", "deep/alias/../../outside"),
@@ -1676,19 +1884,26 @@ class ArchiveValidationTests(unittest.TestCase):
             transfer.stage_checkout(self.path, self.root / "checkout")
 
 
+# Restore requires an MCPO image that built the backup's tools for the target platform.
 class McpoImageCheckTests(unittest.TestCase):
     """Restore requires an MCPO image that built the backup's tools for the target Docker platform."""
 
+    # Run the image check with a fixed Docker platform and optional local image.
     def check(self, saved, local=None, platform="linux/amd64"):
+        # Answer the platform probe and the local image lookup separately.
         def output(command, **_):
             return platform + "\n" if command[:2] == ["docker", "version"] else local
 
+        # Both the checksum and the platform must match the archived tools.
         with patch.object(transfer.subprocess, "check_output", side_effect=output), \
                 patch.object(transfer, "local_image", return_value=local is not None):
             transfer.check_mcpo_image(Path("."), "loaf", {"sha256:tools"}, saved)
 
+    # The archived or local MCPO image must match the tools and platform.
     def test_archived_or_local_image_must_match_the_tools_and_platform(self):
         image = transfer.mcpo.image_name("loaf")
+
+        # Archived images for a different platform or local images for other tools fail.
         self.check({image: {"sha256:tools": "linux/amd64"}})
         self.check({image: {"sha256:tools": "linux/amd64/v3"}})
         with self.assertRaisesRegex(transfer.TransferError, "no MCPO image for the target Docker platform linux/arm64"):
@@ -1700,7 +1915,9 @@ class McpoImageCheckTests(unittest.TestCase):
             self.check(None)
 
 
+# Progress output varies between an interactive terminal and a redirected stream.
 class ProgressTests(unittest.TestCase):
+    # Elapsed readiness time is printed only when not drawing for a terminal.
     def test_readiness_wait_reports_elapsed_time_only_outside_a_terminal(self):
         for terminal, expected in ((False, True), (True, False)):
             with self.subTest(terminal=terminal), redirect_stderr(io.StringIO()) as errors, \
@@ -1710,6 +1927,7 @@ class ProgressTests(unittest.TestCase):
             # Compose redraws its terminal display; an extra line there would duplicate it.
             self.assertEqual("Waiting for services (0s elapsed)." in errors.getvalue(), expected, errors.getvalue())
 
+    # Export reports waiting and throughput before the producer closes its pipe.
     def test_image_export_reports_wait_and_throughput_before_the_pipe_closes(self):
         # The child waits for a status refresh, then for a small write to be
         # measured before it closes stdout. A full-buffer read would deadlock.
@@ -1735,6 +1953,7 @@ wait_for("measured")
             waiting = root / "waiting"
             measured = root / "measured"
 
+            # Signal the child once the expected status and throughput lines appear.
             class Output(io.StringIO):
                 waits = 0
 
@@ -1747,11 +1966,13 @@ wait_for("measured")
                         measured.touch()
                     return super().write(line)
 
+            # Keep the test fast by shortening the status refresh interval.
             def fast_progress(*args, **kwargs):
                 progress = Progress(*args, **kwargs)
                 progress.interval = 0.01
                 return progress
 
+            # The archive must contain exactly the bytes the child wrote.
             archive = root / "images.tar"
             with redirect_stderr(Output()) as output, patch("loaf.transfer.Progress", side_effect=fast_progress):
                 transfer.docker_archive(root, [sys.executable, "-c", script], archive, "Save images.tar")
@@ -1759,7 +1980,9 @@ wait_for("measured")
             self.assertTrue(measured.exists())
             self.assertTrue(output.getvalue().rstrip().endswith("done"))
 
+    # A terminal gets in-place bar redraws and a final newline.
     def test_terminal_redraws_bar_and_finishes_with_a_newline(self):
+        # Pretend that the captured stream is an interactive terminal.
         class Terminal(io.StringIO):
             def isatty(self):
                 return True
@@ -1779,8 +2002,10 @@ wait_for("measured")
         self.assertTrue(output.endswith("\n"))
 
 
+# Volume restore refuses populated target volumes and cleans partial extractions.
 @unittest.skipUnless(os.name == "posix" and shutil.which("tar"), "Requires a POSIX shell and tar.")
 class VolumeRestoreTests(unittest.TestCase):
+    # A populated volume stays untouched, and a truncated tar leaves no partial files.
     def test_populated_volume_is_preserved_and_partial_extract_is_cleaned(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -1790,6 +2015,8 @@ class VolumeRestoreTests(unittest.TestCase):
             workspace.mkdir()
             existing = webui / "account"
             existing.write_bytes(b"existing")
+
+            # Run the real restore script against the temporary transfer root.
             script = transfer.RESTORE_VOLUMES.replace("/transfer", '"$TRANSFER_ROOT"')
             options = dict(env={**os.environ, "TRANSFER_ROOT": str(root)}, capture_output=True)
             arguments = ["sh", "-c", script, "restore", str(webui), str(workspace)]

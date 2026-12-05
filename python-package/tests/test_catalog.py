@@ -13,6 +13,7 @@ from loaf import cli
 from tests import DATA, ROOT
 
 
+# Fetch the OCI manifest for one registry specifier without pulling layers.
 def fetch_manifest(model):
     repository, separator, tag = model.removeprefix('hf.co/').partition(':')
     # HF's /v2 endpoint resolves quantization/filename tags; untagged models resolve as latest.
@@ -28,6 +29,7 @@ def fetch_manifest(model):
 # --- Public Ollama-compatible registry manifests, without fetching layer blobs ---
 @unittest.skipUnless(os.environ.get('RUN_CATALOG_TESTS') == '1', 'Set RUN_CATALOG_TESTS=1 for public Hugging Face manifest checks.')
 class CatalogTests(unittest.TestCase):
+    # Every documented example must point at a real, well-formed Ollama manifest.
     def test_every_example_resolves_to_an_ollama_model_manifest(self):
         paths = [
             *sorted((DATA / 'config').glob('model*.ini')),

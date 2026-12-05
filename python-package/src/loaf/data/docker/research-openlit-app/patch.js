@@ -2,12 +2,15 @@
 const fs = require("fs");
 const path = require("path");
 
+// Replace exactly one occurrence; a mismatch means the pinned upstream text changed.
 function replaceOnce(file, before, after) {
 	const text = fs.readFileSync(file, "utf8");
 	const count = text.split(before).length - 1;
+
 	if (count !== 1) {
 		throw new Error(`${file}: expected the upstream text once, found it ${count} times: ${before}`);
 	}
+
 	fs.writeFileSync(file, text.replace(before, after));
 }
 
@@ -18,15 +21,19 @@ replaceOnce(seed, 'const { PrismaClient } = require("@prisma/client");',
 replaceOnce(seed, 'where: { email: "user@openlit.io" },', "where: { email: await seedEmail(prisma) },");
 replaceOnce(seed, 'email: "user@openlit.io",', "email: await seedEmail(prisma),");
 
+// Server chunks are located by their exact upstream text rather than a fixed file name.
 const chunks = "/app/client/.next/server/chunks";
 
+// Return the single server chunk that contains the given upstream text.
 function chunk(text, label) {
 	const files = fs.readdirSync(chunks).filter((name) => name.endsWith(".js"))
 		.map((name) => path.join(chunks, name))
 		.filter((file) => fs.readFileSync(file, "utf8").includes(text));
+
 	if (files.length !== 1) {
 		throw new Error(`expected ${label} in one server chunk, found ${files.length}`);
 	}
+
 	return files[0];
 }
 

@@ -25,6 +25,7 @@ DOCKER_DIR = DATA / "docker"
 
 
 class ModelScratchTests(unittest.TestCase):
+    # The scratch location and remount hint follow USE_MEMORY_TMP and free space.
     def test_space_warning_and_remount_size_follow_the_selected_directory(self):
         mib = 1024 ** 2
         for memory, free, expected_path in (
@@ -53,6 +54,7 @@ class ModelScratchTests(unittest.TestCase):
 
 
 class CommandRunnerTests(unittest.TestCase):
+    # Decoding is always UTF-8, regardless of the host's locale.
     def test_utf8_output_is_decoded_independently_of_windows_locale(self):
         output = command([
             sys.executable, "-c",
@@ -60,6 +62,7 @@ class CommandRunnerTests(unittest.TestCase):
         ])
         self.assertEqual(output, "Gr\u00fc\u00dfe \U0001f680")
 
+    # A failing command reports its status and both captured streams.
     def test_failure_includes_the_command_exit_status_and_both_streams(self):
         args = [
             sys.executable, "-c",
@@ -72,6 +75,7 @@ class CommandRunnerTests(unittest.TestCase):
         self.assertIn("stdout\npartial", str(failure.exception))
         self.assertIn("stderr\ncafé", str(failure.exception))
 
+    # A timeout keeps whatever output the child produced before it was killed.
     def test_timeout_includes_partial_output(self):
         args = ["docker", "compose", "up"]
         timeout = subprocess.TimeoutExpired(args, 10, output=b"starting\n", stderr=b"waiting\xc4\n")
@@ -79,12 +83,14 @@ class CommandRunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, "(?s)timed out after 10s.*starting.*waiting\ufffd"):
                 command(args, timeout=10)
 
+    # Diagnostic mode replaces undecodable bytes instead of failing.
     def test_raw_diagnostic_bytes_can_be_replaced(self):
         output = command([
             sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'log: \\xc4')",
         ], decode_errors="replace")
         self.assertEqual(output, "log: \ufffd")
 
+    # Structured consumers get a decode error for invalid UTF-8.
     def test_structured_output_rejects_invalid_utf8(self):
         with self.assertRaises(UnicodeDecodeError):
             command([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'log: \\xc4')"])
@@ -94,11 +100,13 @@ class CommandRunnerTests(unittest.TestCase):
 class ComposeContractTests(unittest.TestCase):
     preconditions = (DOCKER_COMPOSE,)
 
+    # Render the default deployment once for all contract checks.
     @classmethod
     def setUpClass(cls):
         cls.rendered = compose_config()
         cls.services = cls.rendered["services"]
 
+    # Every service belongs to one profile, uses local images and is not scaled.
     def test_profiles_use_local_singletons(self):
         self.assertEqual(set(self.services), {service for group in cli.SERVICES.values() for service in group})
         for profile, names in cli.SERVICES.items():
@@ -109,6 +117,7 @@ class ComposeContractTests(unittest.TestCase):
                     self.assertEqual(service["scale"], 1)
                     self.assertEqual(service["pull_policy"], "never")
 
+    # Serving restarts with Docker; the prepared downloader must stay idle.
     def test_serving_services_and_the_terminal_server_restart_with_docker(self):
         rendered = compose_config(profiles=(*cli.PROFILES, "terminal"))["services"]
         for name, service in rendered.items():
@@ -116,6 +125,7 @@ class ComposeContractTests(unittest.TestCase):
                 # A prepared downloader must not start by itself on an offline host.
                 self.assertEqual(service["restart"], "no" if name == "ollama-download" else "unless-stopped")
 
+    # Only core services build locally; optional images come from the package.
     def test_only_core_images_have_local_build_contexts(self):
         builders = {name for name, service in self.services.items() if "build" in service}
         self.assertEqual(builders, {"ollama-download", "ollama-offline", "open-webui"})
@@ -125,6 +135,7 @@ class ComposeContractTests(unittest.TestCase):
                 self.assertEqual(Path(build["context"]).resolve(), (DOCKER_DIR / "ollama").resolve())
                 self.assertEqual(build["target"], name)
 
+    # Dockerfiles and secret files must live inside the Buildx contexts.
     def test_build_inputs_stay_inside_their_contexts(self):
         # Compose before 5.7.0 grants Buildx read access only to build contexts.
         # A Dockerfile or file secret elsewhere fails with Buildx 0.37.2 and newer.
@@ -148,6 +159,7 @@ class ComposeContractTests(unittest.TestCase):
                 for name, extra in build.get("additional_contexts", {}).items():
                     self.assertTrue(Path(extra).resolve().is_relative_to(DOCKER_DIR.resolve()), (name, extra))
 
+    # All Ollama profiles mount the same named model volume without published ports.
     def test_ollama_profiles_share_model_storage(self):
         self.assertEqual(self.rendered["volumes"]["ollama"]["name"], "loaf-ollama")
         for name in ("ollama-download", "ollama-offline", "ollama-connected"):
@@ -159,6 +171,7 @@ class ComposeContractTests(unittest.TestCase):
                 ))
                 self.assertFalse(service.get("ports"))
 
+    # Both serving backends use one image, request all GPUs and the default context.
     def test_serving_backends_share_image_and_request_nvidia_devices(self):
         offline = self.services["ollama-offline"]
         connected = self.services["ollama-connected"]
@@ -170,6 +183,7 @@ class ComposeContractTests(unittest.TestCase):
                 self.assertEqual(service["environment"]["OLLAMA_CONTEXT_LENGTH"], "16384")
                 self.assertIn("ollama-imports-complete", service["healthcheck"]["test"][1])
 
+    # The CPU overlay removes all GPU requests but keeps storage and health checks.
     def test_cpu_override_removes_device_requests_from_both_backends(self):
         rendered = compose_config(cpu=True)
         self.assertEqual(rendered["volumes"], self.rendered["volumes"])
@@ -185,6 +199,7 @@ class ComposeContractTests(unittest.TestCase):
                 self.assertEqual(service["image"], self.services[name]["image"])
                 self.assertEqual(service["healthcheck"], self.services[name]["healthcheck"])
 
+    # Offline WebUI reaches only the healthy backend over the internal network.
     def test_offline_serving_routes_webui_to_the_healthy_internal_backend(self):
         self.assertEqual(set(self.services["ollama-offline"]["networks"]), {"inference"})
         self.assertTrue(self.rendered["networks"]["inference"]["internal"])
@@ -195,6 +210,7 @@ class ComposeContractTests(unittest.TestCase):
         self.assertEqual(webui["environment"]["WEBUI_AUTH"], "true")
         self.assertEqual(webui["depends_on"]["ollama-offline"]["condition"], "service_healthy")
 
+    # Web search adds an internal SearXNG with no published ports.
     def test_web_search_profile_adds_internal_searxng_without_published_ports(self):
         settings = config.Settings(web_search_enabled=True)
         rendered = compose_config(profiles=(*cli.PROFILES, "web-search"), settings=settings)
@@ -213,6 +229,7 @@ class ComposeContractTests(unittest.TestCase):
         self.assertEqual(webui["environment"]["WEB_SEARCH_ENGINE"], "searxng")
         self.assertEqual(webui["environment"]["SEARXNG_QUERY_URL"], "http://searxng:8080/search")
 
+    # Connected serving keeps the offline alias and enables cloud downloads.
     def test_connected_serving_retains_backend_alias_and_allows_downloads(self):
         connected = self.services["ollama-connected"]
         self.assertIn("ollama-offline", connected["networks"]["connected"]["aliases"])
@@ -225,6 +242,7 @@ class ComposeContractTests(unittest.TestCase):
         self.assertEqual(webui["environment"]["WEBUI_AUTH"], "true")
         self.assertEqual(webui["depends_on"]["ollama-connected"]["condition"], "service_healthy")
 
+    # The terminal server stays on its private control network with the key secret.
     def test_optional_terminal_uses_the_internal_control_network_and_private_key(self):
         namespace = config.namespace("terminal-contract")
         rendered = compose_config(namespace, profiles=(*cli.PROFILES, "terminal"))
@@ -247,6 +265,7 @@ class ComposeContractTests(unittest.TestCase):
         for webui in ("open-webui", "open-webui-online"):
             self.assertIn("terminal-control", services[webui]["networks"])
 
+    # Both WebUI services get the key and access mode when the terminal is enabled.
     def test_enabled_terminal_gives_both_webui_services_the_key_for_their_connection(self):
         with tempfile.TemporaryDirectory() as folder:
             key = Path(folder) / "terminal-server.key"
@@ -260,6 +279,7 @@ class ComposeContractTests(unittest.TestCase):
                 self.assertEqual(services[name]["environment"]["LOAF_TERMINAL_WEBUI_ACCESS"], "users")
         self.assertFalse(services["ollama-offline"].get("secrets"))
 
+    # A named deployment gets distinct images, volumes and networks.
     def test_versioned_compose_uses_separate_images_and_volumes(self):
         namespace = config.namespace("v1-2")
         rendered = compose_config(namespace)
@@ -277,6 +297,7 @@ class ComposeContractTests(unittest.TestCase):
             {key: f"{namespace}_{key}" for key in rendered["networks"]},
         )
 
+    # INI settings reach Compose; exported variables still beat .env values.
     def test_ini_settings_reach_compose_and_environment_overrides_still_win(self):
         with tempfile.TemporaryDirectory() as folder:
             project = Path(folder)
@@ -347,6 +368,7 @@ class ComposeContractTests(unittest.TestCase):
         self.assertEqual(services["open-webui-online"]["environment"]["HF_HUB_OFFLINE"], "1")
         self.assertTrue(resolved["networks"]["inference"]["internal"])
 
+    # Retired namespace variables must not retarget the deployment.
     def test_retired_compose_variables_do_not_change_the_deployment(self):
         # loaf sets LOAF_NAMESPACE itself; LOAF_VERSION is the name it had before.
         with patch.dict(os.environ, LOAF_NAMESPACE="other-deployment", LOAF_VERSION="other-deployment"):
@@ -363,6 +385,7 @@ class ComposeContractTests(unittest.TestCase):
 class BuiltImageTests(unittest.TestCase):
     preconditions = PROJECT_IMAGES
 
+    # Check selected environment defaults and the entrypoint of an image.
     def assert_image_config(self, image, environment, *, entrypoint=None):
         [details] = json.loads(command(["docker", "image", "inspect", image]))
         image_config = details["Config"]
@@ -371,17 +394,20 @@ class BuiltImageTests(unittest.TestCase):
         if entrypoint is not None:
             self.assertEqual(image_config["Entrypoint"], entrypoint)
 
+    # The downloader image shares the model store with serving.
     def test_downloader_image_uses_shared_model_storage(self):
         self.assert_image_config(DEFAULT_IMAGES[0], {
             "OLLAMA_MODELS": "/ollama/models", "OLLAMA_NOPRUNE": "true",
         })
 
+    # The serving image defaults to offline mode and the documented context.
     def test_gpu_image_uses_offline_wrapper_and_default_context(self):
         self.assert_image_config(DEFAULT_IMAGES[1], {
             "OLLAMA_MODELS": "/ollama/models", "OLLAMA_NOPRUNE": "true",
             "OLLAMA_NO_CLOUD": "1", "OLLAMA_CONTEXT_LENGTH": "16384",
         }, entrypoint=["/usr/local/bin/start-ollama-offline"])
 
+    # The WebUI image starts offline against the local Ollama backend.
     def test_webui_image_defaults_to_local_offline_inference(self):
         self.assert_image_config(DEFAULT_IMAGES[2], {
             "OLLAMA_BASE_URL": "http://ollama-offline:11434", "OFFLINE_MODE": "true",
@@ -393,6 +419,7 @@ class BuiltImageTests(unittest.TestCase):
 class ShellHelperTests(unittest.TestCase):
     preconditions = PROJECT_IMAGES[:1]
 
+    # Run one named case from the shared shell-check script in the image.
     def check_script(self, case):
         command([
             "docker", "run", "--rm", "--pull", "never", "--network", "none", "-i",
@@ -402,45 +429,59 @@ class ShellHelperTests(unittest.TestCase):
             "--entrypoint", "bash", DEFAULT_IMAGES[0], "-s", "--", case,
         ], input=(TESTS_DIR / "script_checks.sh").read_text(encoding="utf-8"), timeout=90)
 
+    # Exports the namespaced definitions plus both multimodal blob kinds.
     def test_exports_namespaced_models_and_both_multimodal_blobs(self):
         self.check_script("export-all")
 
+    # A failed export leaves the previous definition intact.
     def test_failed_export_preserves_previous_definition(self):
         self.check_script("export-atomic")
 
+    # Directory destinations are rejected.
     def test_export_rejects_directory_destinations(self):
         self.check_script("export-directory")
 
+    # Names are validated before any file is written.
     def test_export_validates_all_names_before_writing(self):
         self.check_script("export-invalid-input")
 
+    # An unreachable Ollama API fails the export.
     def test_export_fails_when_ollama_api_is_unavailable(self):
         self.check_script("export-unavailable-api")
 
+    # An empty catalog exports successfully.
     def test_export_accepts_an_empty_catalog(self):
         self.check_script("export-empty")
 
+    # Startup imports nested definitions and reaps its server on exit.
     def test_startup_recursively_imports_models_and_reaps_server(self):
         self.check_script("startup-import")
 
+    # With no exports, a signal is forwarded to the server.
     def test_startup_with_no_exports_propagates_sigterm(self):
         self.check_script("startup-signal")
 
+    # A failed import clears readiness and stops the server.
     def test_failed_import_clears_readiness_and_stops_server(self):
         self.check_script("startup-import-failure")
 
+    # An early server exit is detected before the readiness deadline.
     def test_startup_detects_early_server_death(self):
         self.check_script("startup-server-death")
 
+    # A server that never becomes ready hits the startup timeout.
     def test_startup_times_out_when_ollama_is_unready(self):
         self.check_script("startup-timeout")
 
+    # The startup deadline also bounds a hung API request.
     def test_startup_deadline_bounds_a_hung_api_request(self):
         self.check_script("startup-hung-api")
 
+    # An invalid timeout prevents starting a server at all.
     def test_invalid_startup_timeout_prevents_server_creation(self):
         self.check_script("startup-invalid-timeout")
 
+    # A server that fails after readiness propagates its exit status.
     def test_server_failure_after_readiness_propagates_exit_status(self):
         self.check_script("startup-server-error")
 
@@ -449,10 +490,12 @@ class ShellHelperTests(unittest.TestCase):
 class DockerTests(unittest.TestCase):
     preconditions = (DOCKER_COMPOSE, *PROJECT_IMAGES)
 
+    # A volume archive round trip preserves model names and WebUI data.
     def test_archive_round_trip_preserves_model_names_and_webui_data(self):
         prefix = f"loaf-archive-test-{uuid4().hex}"
         fixture = (TESTS_DIR / "archive_checks.sh").read_text(encoding="utf-8")
 
+        # Create one role's volumes and register their removal.
         def create_volumes(role):
             volumes = {f"{prefix}-{role}-{target}": target for target in transfer.VOLUMES.values()}
             for name in volumes:
@@ -460,6 +503,7 @@ class DockerTests(unittest.TestCase):
                 self.addCleanup(command, ["docker", "volume", "rm", name])
             return volumes
 
+        # Run one scripted phase with the role's volumes mounted.
         def check_fixture(phase, volumes, *, readonly=False):
             mounts = []
             for name, target in volumes.items():
@@ -485,9 +529,11 @@ class DockerTests(unittest.TestCase):
             )
         check_fixture("verify", target, readonly=True)
 
+    # Models merge and mirror into another deployment version.
     def test_models_merge_and_mirror_into_another_deployment_version(self):
         prefix = f"loaf-model-transfer-{uuid4().hex}"
 
+        # Create a namespaced model store and register its cleanup.
         def create_store(role):
             version = f"{prefix}-{role}"
             namespace = config.namespace(version)
@@ -499,6 +545,7 @@ class DockerTests(unittest.TestCase):
             self.addCleanup(command, ["docker", "image", "rm", image])
             return version, volume
 
+        # Run a shell snippet against one model store volume.
         def store_shell(volume, script):
             return command([
                 "docker", "run", "--rm", "--pull", "never", "--network", "none",
@@ -528,6 +575,7 @@ class DockerTests(unittest.TestCase):
             command([*restore, "--delete"], cwd=project)
             self.assertEqual(store_shell(target_volume, "ls /ollama/config").split(), ["source.model"])
 
+    # Stand up the downloader service so stop behavior can be tested.
     def start_stop_fixture(self):
         """Start the packaged downloader service with a lightweight process in a disposable namespace."""
         folder = tempfile.TemporaryDirectory(prefix="loaf-stop-")
@@ -547,6 +595,7 @@ class DockerTests(unittest.TestCase):
         }}}))
         compose = cli.Compose(project, namespace=namespace, files=[DATA / "compose.yml", override])
 
+        # Run a download-profile Compose step for the fixture.
         def invoke(*args):
             return compose_command(compose, cli.Step(("download",), args))
 
@@ -555,6 +604,7 @@ class DockerTests(unittest.TestCase):
         stop = [sys.executable, "-m", "loaf", "--namespace", version, "stop"]
         return invoke, stop, project, volume, f"{namespace}-ollama-download-1"
 
+    # `docker rm` removes exactly this deployment's resources.
     def test_docker_rm_removes_exactly_the_deployments_resources(self):
         version = f"resource-test-{uuid4().hex}"
         namespace = config.namespace(version)
@@ -564,6 +614,7 @@ class DockerTests(unittest.TestCase):
         image = transfer.image_names(namespace)[0]
         network, workspace, volume = f"{namespace}_inference", f"{namespace}-terminal-{key}", f"{namespace}-ollama"
 
+        # Flatten a label map into alternating --label arguments.
         def labels(values):
             return [part for name, value in values.items() for part in ("--label", f"{name}={value}")]
 
@@ -598,6 +649,7 @@ class DockerTests(unittest.TestCase):
             self.assertEqual(subprocess.run(["docker", kind, "inspect", name], capture_output=True).returncode, 1, name)
         command(["docker", "image", "inspect", DEFAULT_IMAGES[0]])
 
+    # Stopping without removal disables the container but keeps its identity.
     def test_stop_keeps_container_when_removal_is_disabled(self):
         _, stop, project, _, container = self.start_stop_fixture()
         before = command(["docker", "inspect", "--format", "{{.Id}}", container])
@@ -605,6 +657,7 @@ class DockerTests(unittest.TestCase):
         after = command(["docker", "inspect", "--format", "{{.Id}} {{.State.Running}}", container])
         self.assertEqual(after.split(), [before.strip(), "false"])
 
+    # Stopping removes the container but keeps its named volume and a peer deployment.
     def test_stop_removes_container_and_preserves_its_named_volume(self):
         with ThreadPoolExecutor(max_workers=2) as executor:
             first, second = (executor.submit(self.start_stop_fixture) for _ in range(2))

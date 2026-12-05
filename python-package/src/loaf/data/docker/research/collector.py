@@ -30,6 +30,7 @@ import time
 import urllib.error
 import urllib.request
 
+# Fixed paths and ports inside the telemetry container.
 COLLECTOR = "/usr/local/bin/otelcol"
 RESEARCH_KEY = Path("/run/secrets/research-key")
 LANGFUSE_SECRETS = Path("/run/secrets/research-langfuse-secrets")
@@ -43,6 +44,7 @@ SCRAPE_SECONDS = 15
 SCORE_LIMIT = 1024 * 1024
 
 
+# Build an OTLP/HTTP exporter with a bounded queue and retry time.
 def exporter(endpoint: str, retry_seconds: int, headers: dict | None = None, *, traces_path: str | None = None):
     """An OTLP/HTTP exporter with a bounded queue and retries that give up after retry_seconds."""
     target = {"traces_endpoint": endpoint + traces_path} if traces_path else {"endpoint": endpoint}
@@ -56,12 +58,17 @@ def exporter(endpoint: str, retry_seconds: int, headers: dict | None = None, *, 
     }
 
 
+# Build one collector config: traces to enabled backends, metrics only to OpenLIT.
 def configuration(environ: dict[str, str], *, langfuse_authorization: bool) -> dict:
     """The collector configuration as JSON, which the collector reads as YAML."""
     retry = int(environ.get("LOAF_RESEARCH_TELEMETRY_RETRY_SECONDS", "120"))
     langfuse = environ.get("LOAF_RESEARCH_TELEMETRY_LANGFUSE", "").rstrip("/")
     openlit = environ.get("LOAF_RESEARCH_TELEMETRY_OPENLIT", "").rstrip("/")
+
+    # A destination that is not configured is left out entirely, not disabled.
     exporters = {}
+
+    # Langfuse receives traces at /v1/traces with the project's Basic auth.
     if langfuse:
         if not langfuse_authorization:
             raise SystemExit("research-telemetry: Langfuse needs its project keys in the Langfuse secret file")
@@ -72,9 +79,13 @@ def configuration(environ: dict[str, str], *, langfuse_authorization: bool) -> d
         exporters["otlp_http/openlit"] = exporter(openlit, retry)
     if not exporters:
         raise SystemExit("research-telemetry: enable [research.langfuse], [research.openlit] or both")
+
+    # Shared processors keep batching and memory limits identical per signal.
     processors = ["memory_limiter", "batch"]
     receivers = {"otlp": {"protocols": {"http": {"endpoint": f"0.0.0.0:{RECEIVER_PORT}"}}}}
     pipelines = {"traces": {"receivers": ["otlp"], "processors": processors, "exporters": sorted(exporters)}}
+
+    # OpenLIT also receives scraped llama.cpp metrics from the dispatcher.
     if openlit:
         # The runners' llama.cpp metrics, which the dispatcher labels with runner and model.
         receivers["prometheus"] = {"config": {"scrape_configs": [{
@@ -84,6 +95,7 @@ def configuration(environ: dict[str, str], *, langfuse_authorization: bool) -> d
         }]}}
         pipelines["metrics"] = {"receivers": ["otlp", "prometheus"], "processors": processors,
                                 "exporters": ["otlp_http/openlit"]}
+
     return {
         "extensions": {"health_check": {"endpoint": f"0.0.0.0:{HEALTH_PORT}"}},
         "receivers": receivers,
@@ -98,23 +110,29 @@ def configuration(environ: dict[str, str], *, langfuse_authorization: bool) -> d
     }
 
 
+# Read a KEY=VALUE secret file, ignoring lines without a separator.
 def read_env_file(path: Path) -> dict[str, str]:
     try:
         lines = path.read_text(encoding="ascii").splitlines()
     except OSError:
         return {}
+
     return dict(line.split("=", 1) for line in lines if "=" in line)
 
 
+# Return the Basic Authorization header for the Langfuse project key pair.
 def authorization(path: Path = LANGFUSE_SECRETS) -> str | None:
     """The Basic Authorization header of the Langfuse project's key pair, or None without it."""
     values = read_env_file(path)
     public, secret = values.get("LANGFUSE_INIT_PROJECT_PUBLIC_KEY"), values.get("LANGFUSE_INIT_PROJECT_SECRET_KEY")
+
     if not public or not secret:
         return None
+
     return "Basic " + base64.b64encode(f"{public}:{secret}".encode()).decode()
 
 
+# Bridge the controller's score batches to Langfuse's own scores API.
 class ScoreRelay(BaseHTTPRequestHandler):
     """POST /v1/scores with the research key: forward a batch to Langfuse, retrying briefly."""
 
@@ -125,28 +143,35 @@ class ScoreRelay(BaseHTTPRequestHandler):
     counts = {"sent": 0, "send_failed": 0}
     lock = threading.Lock()
 
+    # Silence BaseHTTPRequestHandler's stderr access log.
     def log_message(self, *args):
         pass
 
+    # Send a small JSON reply with an explicit length.
     def reply(self, status: HTTPStatus, payload: dict) -> None:
         data = json.dumps(payload).encode()
+
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
 
+    # Expose the relay's delivery counters for the controller's status checks.
     def do_GET(self):  # noqa: N802 - http.server naming
         if self.path == "/v1/counts":
             with self.lock:
                 return self.reply(HTTPStatus.OK, {"langfuse-scores": dict(self.counts)})
         self.reply(HTTPStatus.NOT_FOUND, {"error": "no route"})
 
+    # Authenticate, validate a score batch, forward it and update counters.
     def do_POST(self):  # noqa: N802
         if self.path != "/v1/scores":
             return self.reply(HTTPStatus.NOT_FOUND, {"error": "no route"})
+
         if not hmac.compare_digest(self.headers.get("Authorization", "").encode(), b"Bearer " + self.key):
             return self.reply(HTTPStatus.UNAUTHORIZED, {"error": "missing or wrong research key"})
+
         try:
             length = int(self.headers.get("Content-Length") or 0)
             if not 0 < length <= SCORE_LIMIT:
@@ -156,15 +181,20 @@ class ScoreRelay(BaseHTTPRequestHandler):
                 raise ValueError("expected a list of score objects")
         except (ValueError, KeyError, TypeError) as exc:
             return self.reply(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
         sent = self.forward(scores) if scores else 0
         with self.lock:
             self.counts["sent"] += sent
             self.counts["send_failed"] += len(scores) - sent
+
         self.reply(HTTPStatus.OK, {"sent": sent, "failed": len(scores) - sent})
 
+    # Forward scores, retrying only failures that may succeed later.
     def forward(self, scores: list[dict]) -> int:
         request = urllib.request.Request(self.url, data=json.dumps(scores).encode(), method="POST",
                                          headers={"Content-Type": "application/json", "Authorization": self.header})
+
+        # Retry with linear backoff; a rejected batch is not retried forever.
         for attempt in range(self.attempts):
             try:
                 with urllib.request.urlopen(request, timeout=10) as response:
@@ -178,24 +208,33 @@ class ScoreRelay(BaseHTTPRequestHandler):
                 pass
             except (ValueError, KeyError):
                 break
+
             if attempt + 1 < self.attempts:
                 time.sleep(2 * (attempt + 1))
+
         return 0
 
 
+# Load secrets while root, then run the collector and relay unprivileged.
 def main() -> int:
     header = authorization()
     research_key = RESEARCH_KEY.read_bytes().strip()
     environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp", "RESEARCH_KEY": research_key.decode(),
                    "LOAF_COLLECTOR_CONFIG": json.dumps(configuration(os.environ, langfuse_authorization=bool(header)))}
+
     if header:
         environment["LANGFUSE_AUTHORIZATION"] = header
+
     if os.getuid() == 0:
         # The secrets are read; the collector and the relay run without privileges or capabilities.
         os.setgroups([])
         os.setgid(NOBODY)
         os.setuid(NOBODY)
+
+    # Pass the collector config through the environment, so no secret file is written.
     collector = subprocess.Popen([COLLECTOR, "--config", "env:LOAF_COLLECTOR_CONFIG"], env=environment)
+
+    # Start the score relay only when both Langfuse and its project keys exist.
     langfuse = os.environ.get("LOAF_RESEARCH_TELEMETRY_LANGFUSE", "").rstrip("/")
     if langfuse and header:
         ScoreRelay.key, ScoreRelay.header = research_key, header
@@ -203,9 +242,13 @@ def main() -> int:
         relay = ThreadingHTTPServer(("0.0.0.0", RELAY_PORT), ScoreRelay)
         relay.daemon_threads = True
         threading.Thread(target=relay.serve_forever, daemon=True).start()
+
+    # Forward SIGTERM to the collector and return its exit code.
     signal.signal(signal.SIGTERM, lambda *_: collector.terminate())
+
     return collector.wait()
 
 
+# Run as the container's main process.
 if __name__ == "__main__":
     sys.exit(main())

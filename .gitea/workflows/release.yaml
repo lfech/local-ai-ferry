@@ -12,16 +12,21 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
+      # Full history is needed to read the pushed tag for the release.
       - uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           fetch-depth: 0
+
       - name: Build and check release assets
         run: bash scripts/build-release.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/loaf-release-$GITHUB_RUN_ID" --full-licenses
+
       - name: Rehearse an offline handoff with the release executable
         run: |
           python3 python-package/tests/release_handoff.py "$RUNNER_TEMP/loaf-release-$GITHUB_RUN_ID/loaf" \
             --deb "$RUNNER_TEMP/loaf-release-$GITHUB_RUN_ID/"loaf_*_all.deb
+
+      # Create or reuse the draft release and upload the built assets.
       - name: Attach assets to a draft release
         env:
           GITEA_TOKEN: ${{ secrets.GITEA_TOKEN }}

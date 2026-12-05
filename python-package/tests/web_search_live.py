@@ -20,11 +20,13 @@ IMAGE = "loaf/searxng:live-test"
 BASE = os.environ.get("LOAF_WEB_SEARCH_IMAGE", "searxng/searxng:2026.12.1-6438ff578")
 
 
+# Small wrapper that shells out to the Docker CLI for the live check.
 def docker(*arguments, check=True, capture=True):
     return subprocess.run(["docker", *arguments], check=check, text=True,
                           capture_output=capture)
 
 
+# Poll /healthz until the container is ready or the deadline expires.
 def wait_for_health(base_url, seconds=90):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -38,6 +40,7 @@ def wait_for_health(base_url, seconds=90):
     raise SystemExit(f"SearXNG did not become healthy within {seconds}s")
 
 
+# Build, start and query the SearXNG image, then clean up in all cases.
 def main():
     docker("build", "-t", IMAGE, "--build-arg", f"SEARXNG_IMAGE={BASE}", str(CONTEXT))
     container = docker(
@@ -64,5 +67,6 @@ def main():
         docker("image", "rm", IMAGE, check=False)
 
 
+# Standalone entry point for the connected live check.
 if __name__ == "__main__":
     main()

@@ -4,6 +4,7 @@ set -e
 if command -v py3clean >/dev/null 2>&1; then
     py3clean -p loaf
 else
+    # Fall back when py3clean is unavailable.
     find /usr/lib/python3/dist-packages/loaf -type d -name __pycache__ -prune -exec rm -rf {} +
 fi
 exit 0

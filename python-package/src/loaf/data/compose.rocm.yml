@@ -6,6 +6,7 @@ x-rocm-environment: &rocm-environment
   # The ROCm build carries no Vulkan runtime; keep Ollama from looking for one.
   OLLAMA_VULKAN: "0"
 
+# Drop NVIDIA requests and expose the AMD device nodes instead.
 services:
   ollama-offline:
     gpus: !reset []

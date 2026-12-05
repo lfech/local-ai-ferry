@@ -37,9 +37,11 @@ x-login-webui: &login-webui
 x-login-node: &login-node
   NODE_EXTRA_CA_CERTS: /run/loaf-login/ca.crt
 
+# Apply the shared sign-in settings to each application.
 services:
   open-webui: *login-webui
   open-webui-online: *login-webui
+
   research-langfuse:
     env_file:
       - path: "${LOAF_RESEARCH_LANGFUSE_SECRET_FILE:-/dev/null}"
@@ -68,6 +70,7 @@ services:
     networks: [login]
     depends_on:
       login: {condition: service_healthy, required: false}
+
   research-openlit:
     env_file:
       - path: "${LOAF_RESEARCH_OPENLIT_SECRET_FILE:-/dev/null}"

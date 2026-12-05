@@ -17,6 +17,7 @@ ENV OLLAMA_BASE_URL=http://ollama-offline:11434 \
     ANONYMIZED_TELEMETRY=false
 
 # --- Preserve upstream initialization, database migrations and startup ---
+# Open WebUI's standard HTTP port.
 EXPOSE 8080
 # The start script presets the terminal connection when Compose supplies the bearer key,
 # then runs Open WebUI's official startup command with its persistent data layout.

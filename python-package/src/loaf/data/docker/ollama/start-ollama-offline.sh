@@ -23,12 +23,16 @@ mkdir -p /ollama/models /ollama/config
 ollama serve &
 server_pid=$!
 
+# Track the optional dispatcher so cleanup can stop it too.
 dispatcher_pid=""
+# Stop the optional dispatcher and reap the Ollama child.
 cleanup() {
     rm -f -- "$ready_file" || true
+
     if [[ -n "$dispatcher_pid" ]]; then
         kill -TERM "$dispatcher_pid" 2>/dev/null || true
     fi
+
     # The child may already have exited. Reap it either way without masking the
     # wrapper's original error or signal status with a cleanup failure.
     kill -TERM "$server_pid" 2>/dev/null || true
@@ -54,8 +58,10 @@ while (( (remaining = deadline - SECONDS) > 0 )); do
         printf 'Ollama exited before becoming ready.\n' >&2
         exit 1
     fi
+
     # Bound an individual request as well as the retry loop.
     probe_timeout=$((remaining < 2 ? remaining : 2))
+
     if OLLAMA_HOST=127.0.0.1:11434 timeout --kill-after=1s "${probe_timeout}s" ollama list >/dev/null 2>&1; then
         ready=true
         break
@@ -74,11 +80,13 @@ shopt -s globstar nullglob
 modelfiles=(/ollama/config/**/*.model)
 for modelfile in "${modelfiles[@]}"; do
     [[ -f "$modelfile" ]] || continue
+
     # Strip only the fixed prefix and final suffix. Namespace directories and
     # quantization tags remain part of the registered model's original name.
     model=${modelfile#/ollama/config/}
     model=${model%.model}
     printf 'Importing %s from %s\n' "$model" "$modelfile"
+
     # Exported FROM/ADAPTER paths still point to /ollama/models/blobs/...
     if ! ollama_local create --file "$modelfile" -- "$model"; then
         printf 'Import failed for %s. Check the Modelfile and model blobs.\n' "$model" >&2
@@ -86,6 +94,7 @@ for modelfile in "${modelfiles[@]}"; do
     fi
 done
 
+# An empty export set is valid; serve whatever manifests already exist.
 if (( ${#modelfiles[@]} == 0 )); then
     printf 'No .model files found; serving any existing model manifests.\n'
 fi
@@ -96,6 +105,7 @@ if [[ "${LOAF_RESEARCH_ENABLE:-false}" == true ]]; then
         printf 'Research is enabled, but this Ollama image has no research hook. Rebuild it with loaf build.\n' >&2
         exit 1
     fi
+
     python3 /usr/local/lib/loaf/research-dispatcher.py &
     dispatcher_pid=$!
 fi

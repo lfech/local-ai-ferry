@@ -28,12 +28,15 @@ def sources() -> dict[PurePosixPath, Path]:
     files = {PurePosixPath("README.md"): README}
     specification = [DOCS / "specification" / name for name in ("architecture.md", "testing.md")]
     examples = sorted(DOCS.glob("examples/**/*"))
+
     for path in sorted(DOCS.glob("*.md")) + specification + examples:
         if path.is_file():
             files[PurePosixPath("docs") / path.relative_to(DOCS).as_posix()] = path
+
     return files
 
 
+# Map each guide's short name to its bundled path.
 def guides() -> dict[str, PurePosixPath]:
     return {
         ("readme" if path.name == "README.md" else path.stem): path
@@ -41,20 +44,24 @@ def guides() -> dict[str, PurePosixPath]:
     }
 
 
+# Export the README into docs/ and keep every other path as it is.
 def export_path(path: PurePosixPath) -> PurePosixPath:
     return EXPORT_DIR / path.name if path == PurePosixPath("README.md") else path
 
 
+# Build the version-pinned repository URL from the package metadata, if present.
 def release_url() -> str | None:
     try:
         metadata = importlib.metadata.metadata(assets.DISTRIBUTION)
     except importlib.metadata.PackageNotFoundError:
         return None
+
     for entry in metadata.get_all("Project-URL") or ():
         label, _, url = entry.partition(",")
         if label.strip() == "Repository":
             version, _, _ = assets.release_version().partition("+")
             return f"{url.strip()}/blob/v{version}"
+
     return None
 
 
@@ -66,22 +73,28 @@ def render(path: PurePosixPath, files: dict[PurePosixPath, Path], base_url: str 
         link, _, anchor = match[2].partition("#")
         if not link or SCHEME.match(link):
             return match[0]
+
         # A link starting with / is relative to the repository root, as on GitHub.
         base = "" if link.startswith("/") else path.parent.as_posix()
         resolved = PurePosixPath(posixpath.normpath(posixpath.join(base, link.lstrip("/"))))
+
         if resolved in files:
             link = posixpath.relpath(export_path(resolved), target.parent)
         elif base_url is not None:
             link = f"{base_url}/{resolved}"
+
         return f"{match[1]}{link}{'#' + anchor if anchor else ''}{match[3]}"
 
     return LINK.sub(replace, files[path].read_text(encoding="utf-8"))
 
 
+# Print the guide index, a single guide, or the manual page to the terminal.
 def show(name: str | None) -> None:
     names = guides()
     if name == "verification":
         name = "testing"
+
+    # Without a name, list every guide with its Markdown title.
     if name is None:
         width = max(map(len, (*names, MANUAL)))
         for guide, path in names.items():
@@ -93,11 +106,14 @@ def show(name: str | None) -> None:
         print(  "View a markdown file:  loaf docs <page> | glow -p -")
         print(  "View the manual page:  loaf docs loaf.1 | man -l -")
         return
+
     if name == MANUAL:
         print(manual_page(), end="")
         return
+
     if name not in names:
         raise ValueError(f"No guide named {name!r}. Run 'loaf docs' for the list.")
+
     text = render(names[name], sources(), release_url())
     if sys.stdout.isatty():
         pydoc.pager(text)
@@ -113,6 +129,7 @@ def export(project: Path, *, force: bool = False) -> None:
     target = project / EXPORT_DIR
     version = assets.release_version()
     stamp = target / STAMP
+
     if target.exists() or target.is_symlink():
         current = not target.is_symlink() and stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == version
         if current and not force:
@@ -123,9 +140,11 @@ def export(project: Path, *, force: bool = False) -> None:
             return "kept"
         if target.is_symlink() or not target.is_dir():
             target.unlink()
+
     files = sources()
     base_url = release_url()
     staging = project / f".loaf-docs-{os.getpid()}"
+
     try:
         for path in files:
             destination = staging / export_path(path).relative_to(EXPORT_DIR)
@@ -136,6 +155,7 @@ def export(project: Path, *, force: bool = False) -> None:
                 shutil.copyfile(files[path], destination)
         (staging / MANUAL).write_text(manual_page(), encoding="utf-8")
         (staging / STAMP).write_text(version + "\n", encoding="utf-8")
+
         if target.exists():
             previous = project / f".loaf-docs-{os.getpid()}-previous"
             target.rename(previous)
@@ -145,15 +165,19 @@ def export(project: Path, *, force: bool = False) -> None:
             staging.rename(target)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
+
     print(f"Guides for loaf {version} are in {target}.")
+
     return None
 
 
+# Escape roff specials and protect lines that start a roff comment or request.
 def roff(text: str) -> str:
     text = text.replace("\\", "\\e").replace("-", "\\-")
     return "\n".join("\\&" + line if line.startswith((".", "'")) else line for line in text.splitlines())
 
 
+# Render the whole manual page from the CLI command and option tables.
 def manual_page() -> str:
     """Render the manual page: each command with the names of its options, then every option once."""
     from . import cli
@@ -168,14 +192,17 @@ def manual_page() -> str:
         for action in selected:
             metavar = f" {action.metavar}" if action.metavar else ""
             items += [".TP", f"\\fB{roff(', '.join(action.option_strings))}\\fR{roff(metavar)}", roff(action.help or "")]
+
         return items
 
     def command_items(command, subcommand, details) -> list[str]:
         name = " ".join(part for part in (command, subcommand) if part)
         items = [".TP", f"\\fB{roff(name)}\\fR {roff(cli.command_arguments(command, subcommand))}", roff(details.summary)]
+
         if details.options:
             names = ", ".join(f"\\fB{roff(flag)}\\fR" for flag in details.options)
             items += [".br", f"Options: {names}."]
+
         return items
 
     lines = [
@@ -191,10 +218,12 @@ def manual_page() -> str:
         ),
         ".SH COMMANDS",
     ]
+
     for name, details in cli.COMMAND_HELP.items():
         lines += command_items(name, None, details)
         for subcommand, sub in cli.SUBCOMMAND_HELP.get(name, {}).items():
             lines += [".RS", *command_items(name, subcommand, sub), ".RE"]
+
     global_options = [options[flag] for flag in cli.GLOBAL_OPTIONS]
     lines += [".SH OPTIONS", roff("The commands above name the options they accept."),
               *option_items(action for action in actions if action.option_strings and action not in global_options)]
@@ -208,4 +237,5 @@ def manual_page() -> str:
         ".SH SEE ALSO",
         roff("Run 'loaf docs' for the bundled guides, including installation, configuration and transfer."),
     ]
+
     return "\n".join(lines) + "\n"
