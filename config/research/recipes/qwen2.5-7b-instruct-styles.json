@@ -1,0 +1,28 @@
+{
+ "schema": "loaf.research.recipe/1",
+ "name": "qwen2.5-7b-instruct-styles",
+ "version": 1,
+ "description": "GPU example: Qwen2.5-7B-Instruct Q4_K_M (4.7 GB) with two style adapters that llama.cpp's maintainers converted to GGUF: human-like replies (rank 64) and Qwerus (rank 32). Both also adapt the token embedding and the output layer. No experiment or expected margins ship with it.",
+ "model": {
+  "ollama": "hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF",
+  "source": "hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M",
+  "sha256": "65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423",
+  "license": "Apache-2.0"
+ },
+ "adapters": [
+  {
+   "name": "human-like",
+   "url": "https://huggingface.co/ggml-org/LoRA-Human-Like-Qwen2.5-7B-Instruct-F16-GGUF/resolve/5a2349657e9e7e785a1eefddcf2639394ee0d059/LoRA-Human-Like-Qwen2.5-7B-Instruct-f16.gguf",
+   "sha256": "669e6cd5549466e88959dd647f6f1008c8d2477c9d39d9005056959dc6c3fcc8",
+   "size": 726462720,
+   "license": "Apache-2.0, from the fine-tune HumanLLMs/Human-Like-Qwen2.5-7B-Instruct; the adapter repositories state none"
+  },
+  {
+   "name": "qwerus",
+   "url": "https://huggingface.co/ggml-org/LoRA-Qwerus-Qwen2.5-7B-Instruct-F16-GGUF/resolve/7209d3e0390b366f29f1969f3f149bd32e1fbf22/LoRA-Qwerus-7B-f16.gguf",
+   "sha256": "75a38779b33dd7abe84424f77a2c78eabf6d87aad888f43b84079b97e3ceb742",
+   "size": 363655296,
+   "license": "MIT, from the fine-tune mlabonne/Qwerus-7B; the adapter repositories state none"
+  }
+ ]
+}

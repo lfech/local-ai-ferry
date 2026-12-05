@@ -75,25 +75,20 @@ server {
 WEBUI_PLACEHOLDER = "webui.example.invalid"
 
 
-def reverse_proxy_config(server: str, webui_backend: str, *, webui_name: str | None = None, webui_port: int = 443,
-                         login_backend: str | None = None, login_name: str | None = None,
-                         login_port: int = 443) -> str:
-    """One TLS site for Open WebUI, and one for the login service when it runs behind the proxy.
+def reverse_proxy_config(server: str, sites: Sequence[tuple[str | None, str, int]], notes: Sequence[str] = ()) -> str:
+    """One TLS site per (public host name, published backend, listening port), and a comment line per note.
 
-    webui_name is the host name of [login] webui_url; without it, the site keeps a placeholder to replace.
+    A site without a host name, Open WebUI without an https [login] webui_url, keeps a placeholder to replace.
     """
     header, site = REVERSE_PROXIES[server]
-    sites = [(webui_name or WEBUI_PLACEHOLDER, webui_backend, webui_port)]
-    if login_backend is not None:
-        sites.append((login_name, login_backend, login_port))
-
     replace = ("Replace webui.example.invalid with the public hostname and the TLS paths with your PEM files."
-               if webui_name is None else "Replace the TLS paths with the PEM files of each hostname.")
+               if any(name is None for name, _, _ in sites) else
+               "Replace the TLS paths with the PEM files of each hostname.")
 
-    blocks = [site.replace("{name}", name).replace("{backend}", backend).replace("{port}", str(port))
-              for name, backend, port in sites]
+    blocks = [site.replace("{name}", name or WEBUI_PLACEHOLDER).replace("{backend}", backend)
+              .replace("{port}", str(port)) for name, backend, port in sites]
 
-    return header.replace("{replace}", replace) + "".join(blocks)
+    return header.replace("{replace}", "\n# ".join((replace, *notes))) + "".join(blocks)
 
 
 # Render a systemd unit that keeps the offline deployment running attached.

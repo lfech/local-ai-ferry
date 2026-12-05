@@ -210,25 +210,59 @@ networks.
 
 ## Command output
 
-Work that changes the deployment shows one short status line per step, such as
-`Start the research services: [working]`, which ends as `[ok]`, `[kept]`,
-`[skip]`, `[fail]`, `[error]` or `[abort]`. The step's own output goes to
-`dist/logs/COMPOSE.log` or the workflow's matching log; a failed step prints
-the end of that output and the log path. `Note:` and `Warning:` lines always
-follow the status line, and a summary lists the results. The default output
-stays one line per step and never interleaves child-process output.
+Work that changes the deployment reads as a short list of actions. Each step prints one line: a short
+description of what it does, in plain words and in the imperative, followed by its state in brackets.
 
-Failures follow one shape: the step line ends with `[fail]`, `[error]` or
-`[abort]`; the end of the step's output follows, indented as `  | text`; and
-a shortened `Full output: PATH` names the log. Test failures use the same
-shape: the test line ends with `FAIL`, the traceback and captured streams are
-indented under `    |`, and a non-verbose run prints `Full output: PATH`.
-`Ctrl-C`
-stops a long command or a test run without a traceback: the progress display
-is cleared, `Interrupted.` is printed, completed test timings are saved, and
-`loaf test` exits with status 130. Keep these details indented and in this
-order so failures stay readable and the normal one-line-per-step output stays
-unchanged.
+```text
+Build the local images: [ok]
+Stop services from other profiles: [ok]
+Start Ollama and Open WebUI with internet access: [working 0:42]
+```
+
+While a step runs, its state is `[working]`. After five seconds it shows the elapsed time, `[working 0:42]`;
+when an earlier successful run of the same step took at least 15 seconds, it shows a rough bar and the time
+left instead, `[#####-----] 52% ETA 0:40`. A step that reports progress adds it behind the state on a
+terminal, kept short and cut to the terminal's width so that the line can be redrawn in place:
+
+- a model download shows the latest line of its download, without the layer id and with units attached to
+  their numbers, such as `45% 2.1GB/4.7GB 50MB/s 52s`;
+- an image build shows how many build steps have finished out of those it knows so far, such as
+  `12/30 steps done`.
+
+When the step ends, the line ends with one of these states:
+
+| State | Meaning |
+| --- | --- |
+| `[ok]` | The step did its work. |
+| `[kept]` | The result was already in place, so nothing changed. |
+| `[skip]` | The step did not apply this time; `--verbose` names the reason. |
+| `[warn]` | The step finished, but something needs attention; a `Warning:` line says what. |
+| `[fail]` | The work itself failed, as a command or a check reported. |
+| `[error]` | loaf could not carry out the step. |
+| `[abort]` | `Ctrl-C` interrupted the step. |
+
+Everything that a step and its child processes write goes to its log, `dist/logs/COMPOSE.log` or the
+workflow's matching log, never between the status lines. Only lines that need the user's attention, those
+starting with `Note:` or `Warning:`, follow the status line of their step, and a summary such as the list of
+ready services closes the command.
+
+A failure always has the same shape, so that it stays readable: the step's line ends with `[fail]`,
+`[error]` or `[abort]`; the last lines of the step's output follow, each indented as `  | text`; then
+`Full output: PATH` names the shortened path of the complete log, and a last line names what failed.
+
+```text
+Start Ollama and Open WebUI with internet access: [fail]
+  | Container loaf-open-webui-online-1  Started
+  | dependency failed to start: container loaf-insight-langfuse-clickhouse-1 is unhealthy
+Full output: data/logs/run.log
+docker failed (exit 1).
+```
+
+Test failures follow the same shape: the test's line ends with `FAIL`, its traceback and captured streams
+are indented under `    |`, and a run without `--verbose` prints `Full output: PATH`. `Ctrl-C` stops a long
+command or a test run without a traceback: the progress display is cleared, `Interrupted.` is printed,
+completed test timings are saved, and `loaf test` exits with status 130. Keep these details indented and in
+this order so that failures stay readable and the normal output stays one line per step.
 
 `-v` or `--verbose` shows the live output of the steps instead of logging it,
 so `loaf run`, `loaf stop` and `loaf restart` (including its

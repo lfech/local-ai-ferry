@@ -11,32 +11,32 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from loaf import cli, config, readiness, research, transfer
+from loaf import cli, config, insight, readiness, research, transfer
 from tests import ROOT, StockDefaultsTestCase
 
 
 class ReadinessTests(StockDefaultsTestCase):
     # Research health is reported from containers without creating the volume.
     def test_research_status_checks_health_without_creating_a_missing_volume(self):
-        compose = cli.Compose(ROOT, settings=config.Settings(research_enabled="true", research_openlit_enabled="manual"))
+        compose = cli.Compose(ROOT, settings=config.Settings(research_enabled="true", insight_openlit_enabled="manual"))
         image = research.image_name(compose.namespace)
         volume, _ = research.volume_names(compose.namespace)
         inspect = ["docker", "volume", "inspect", volume]
         for health in ("unhealthy", "starting", "healthy"):
-            containers = [{"Service": "research-openlit-clickhouse", "State": "running", "Health": "healthy"},
-                          {"Service": "research-openlit", "State": "running", "Health": health}]
+            containers = [{"Service": "insight-openlit-clickhouse", "State": "running", "Health": "healthy"},
+                          {"Service": "insight-openlit", "State": "running", "Health": health}]
             missing = subprocess.CalledProcessError(1, inspect, stderr="Error: no such volume")
             with (self.subTest(health=health),
                   patch.object(readiness, "docker_output", side_effect=missing) as docker,
-                  patch.object(readiness, "compose_containers", return_value=containers),
                   redirect_stdout(io.StringIO()) as status):
-                readiness._research_report(compose, readiness._Reporter(), {image})
+                readiness._insight_report(compose, readiness._Reporter(),
+                                          lambda: readiness.staged_adapters(compose, {image}), lambda: containers)
                 docker.assert_called_once_with(compose, inspect)
                 self.assertIn(f"volume {volume} does not exist", status.getvalue())
                 if health == "healthy":
                     self.assertIn("  OpenLIT: [ok]\n", status.getvalue())
                 else:
-                    self.assertIn(f"OpenLIT: [fail] research-openlit {health}", status.getvalue())
+                    self.assertIn(f"OpenLIT: [fail] insight-openlit {health}", status.getvalue())
 
     # Wildcard binds are probed on loopback; concrete addresses stay as given.
     def test_wildcard_port_probes_use_loopback(self):
@@ -89,7 +89,7 @@ class ReadinessTests(StockDefaultsTestCase):
             "open-webui": {"image": frontend, "ports": [port]},
             "open-webui-online": {"image": frontend, "ports": [port]},
         }
-        running = {"State": "running", "Publishers": [
+        running = {"Service": "open-webui", "State": "running", "Publishers": [
             {"URL": "127.0.0.1", "PublishedPort": 3100, "Protocol": "tcp"},
         ]}
         compose_version = "2.30.3"
@@ -178,7 +178,7 @@ class ReadinessTests(StockDefaultsTestCase):
             self.assertEqual({call[-1] for call in calls if call[1:3] == ["image", "inspect"]},
                              {downloader, backend, frontend, terminal, "loaf/mcpo:v2", "loaf/searxng:v2",
                               "loaf/login:v2",
-                              *(f"{image}:v2" for image in research.ALL_IMAGES)})
+                              *(f"{image}:v2" for image in insight.ALL_IMAGES)})
             for compose_version, expected, exit_code in (
                 ("2.26.0", "FAIL", 1),
                 ("2.26.1-4", "WARN", 0),

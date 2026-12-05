@@ -29,7 +29,7 @@ import subprocess
 from tempfile import TemporaryDirectory, mkstemp
 from urllib.parse import urlsplit
 
-from . import assets, config, research
+from . import assets, config, insight
 
 SERVICE = "login"
 PROFILE = "login"
@@ -75,17 +75,11 @@ def host(settings: config.Settings) -> str:
     return urlsplit(url(settings)).hostname
 
 
-# Build the bootstrap administrator address on the certificate's host.
+# Build the administrator address on the certificate's host.
 def admin_email(settings: config.Settings) -> str:
-    """Rauthy's bootstrap administrator, also of Langfuse and OpenLIT: admin@[login] tls_host."""
+    """loaf's administrator of Rauthy, Langfuse and OpenLIT: admin@[login] tls_host, by default
+    admin@<namespace>.localhost."""
     return f"admin@{settings.login_tls_host}"
-
-
-# Avoid Langfuse's rejection of dotless email domains by appending localdomain.
-def langfuse_admin_email(settings: config.Settings) -> str:
-    """Langfuse rejects an email domain without a dot, so localhost becomes localhost.localdomain."""
-    host = settings.login_tls_host
-    return f"admin@{host}" if "." in host else f"admin@{host}.localdomain"
 
 
 # An https public URL means a reverse proxy terminates TLS in front of Rauthy.
@@ -126,20 +120,17 @@ def webui_url(settings: config.Settings) -> str:
 
 
 # Describe the public and backend sites that an external reverse proxy must route.
-def proxy_sites(settings: config.Settings) -> dict[str, str | int | None]:
-    """The reverse proxy's view: the public WebUI name and port of an https [login] webui_url, and with an
-    https [login] url the login service's public name, port and published plain http backend."""
+def proxy_sites(settings: config.Settings) -> list[tuple[str | None, str, int]]:
+    """The reverse proxy's sites as (public name, published plain http backend, listening port): Open WebUI, named
+    by an https [login] webui_url or else left for a placeholder, and the login service with an https [login] url."""
     webui = urlsplit(settings.login_webui_url or "")
     webui_https = webui.scheme == "https"
 
-    sites: dict[str, str | int | None] = {
-        "webui_name": webui.hostname if webui_https else None,
-        "webui_port": (webui.port or 443) if webui_https else 443,
-        "login_name": None, "login_backend": None, "login_port": 443}
+    sites = [(webui.hostname if webui_https else None, settings.webui_url(numeric_loopback=True),
+              (webui.port or 443) if webui_https else 443)]
     if settings.login_enabled and behind_proxy(settings):
-        sites.update(login_name=host(settings), login_port=urlsplit(url(settings)).port or 443,
-                     login_backend=config.local_url(settings.login_bind_address, settings.login_port,
-                                                    numeric_loopback=True))
+        sites.append((host(settings), config.local_url(settings.login_bind_address, settings.login_port,
+                                                       numeric_loopback=True), urlsplit(url(settings)).port or 443))
 
     return sites
 
@@ -160,11 +151,12 @@ def compose_files(settings: config.Settings) -> tuple[Path, ...]:
     return (assets.DATA_DIR / "compose.login.yml",) if settings.login_enabled else ()
 
 
-# Provide either the login runtime settings or fallback research admin identity.
+# Provide the administrator address, and the login runtime settings when the login service is enabled.
 def compose_variables(settings: config.Settings, project: Path, namespace: str) -> dict[str, str]:
-    """Without the login service, Langfuse and OpenLIT keep their own administrator accounts."""
+    """Without the login service, Langfuse and OpenLIT keep their own administrator accounts under the same
+    address."""
     if not settings.login_enabled:
-        return {"LOAF_LANGFUSE_ADMIN_EMAIL": "research@loaf.local"}
+        return {"LOAF_ADMIN_EMAIL": admin_email(settings)}
 
     directory = runtime_dir(project, namespace)
     return {
@@ -174,8 +166,7 @@ def compose_variables(settings: config.Settings, project: Path, namespace: str) 
         "LOAF_LOGIN_HOST": host(settings),
         **listener(settings),
         "LOAF_LOGIN_WEBUI_URL": webui_url(settings),
-        "LOAF_LOGIN_ADMIN_EMAIL": admin_email(settings),
-        "LOAF_LANGFUSE_ADMIN_EMAIL": langfuse_admin_email(settings),
+        "LOAF_ADMIN_EMAIL": admin_email(settings),
     }
 
 
@@ -196,8 +187,8 @@ def clients(settings: config.Settings, values: dict[str, str]) -> list[dict]:
         }
 
     webui = webui_url(settings)
-    langfuse = research.web_url(settings.research_langfuse_bind_address, settings.research_langfuse_port)
-    openlit = research.web_url(settings.research_openlit_bind_address, settings.research_openlit_port)
+    langfuse = insight.dashboard_url(settings, "langfuse")
+    openlit = insight.dashboard_url(settings, "openlit")
 
     # Each application redirects back to its own callback and logout path.
     return [client("open-webui", "Open WebUI", f"{webui}/oauth/oidc/callback", [f"{webui}/auth"]),
@@ -457,6 +448,6 @@ def write_runtime(settings: config.Settings, project: Path, namespace: str) -> P
 
 
 # Describe the account page and administrator for the ready-services list.
-def ready_entry(settings: config.Settings) -> tuple[str, str]:
-    """The login service's account page and its administrator, for the list of ready services."""
-    return ("Login", f"{url(settings)}/auth/v1/account ({admin_email(settings)})")
+def ready_entries(settings: config.Settings) -> list[tuple[str, str]]:
+    """The login service's account page, and below it, indented, its administrator, for the ready services."""
+    return [("Login", f"{url(settings)}/auth/v1/account"), ("  Account", "  " + admin_email(settings))]

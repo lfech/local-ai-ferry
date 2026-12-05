@@ -22,9 +22,9 @@ if [ "$1" = configure ]; then
         chgrp "$group" @SYSTEM_CONFIG_DIR@/terminal-server.key
         chmod 0640 @SYSTEM_CONFIG_DIR@/terminal-server.key
     fi
-    # Only first installs create the research key; upgrades keep the existing one.
+    # Only first installs create the research key and the enabled dashboards' secrets; upgrades keep them.
     if [ -z "${2:-}" ]; then
-        /usr/bin/loaf --system setup research-key >/dev/null
+        /usr/bin/loaf --system setup research-key insight-key >/dev/null
     fi
     # Compile now so that root never leaves untracked bytecode in dist-packages.
     if command -v py3compile >/dev/null 2>&1; then

@@ -155,15 +155,15 @@ available type and restore recovers everything in the archive.
 | `source` | Git history and working files of a source checkout, without settings, installer caches or the virtualenv | The project directory, replacing existing files with the archived ones |
 | `config` | Settings, saved Modelfiles and APT source files from `config/`, with links to other files there | The configuration directory |
 | `installers` | Cached Python wheels, NVIDIA and Docker Debian packages, the standalone Python runtime downloads and the optional APT test repository | `data/install-cache/` in a checkout or `dist/install-cache/` in another deployment. |
-| `images` | The three core images, plus the selected Open Terminal, MCPO, SearXNG, research and login images when available locally | The Docker image store |
+| `images` | The three core images, plus the selected Open Terminal, MCPO, SearXNG, research, insight and login images when available locally | The Docker image store |
 | `models` | Ollama blobs, manifests and saved Modelfiles | The Ollama volume, merged |
 | `webui` | The Open WebUI volume with accounts, chats, settings, [saved functions](open-webui.md#move-installed-functions) and terminal connections | A new or empty volume |
 | `terminal` | The user volume with each account's `/home/user` folder, and the terminal bearer key | A new or empty user volume and the configured key file |
 | `mcpo` | The selected definition, prepared npm and Python tools, tool state and bearer key | A new or empty MCPO volume and `mcpo.json` in the selected configuration directory |
 | `research` | Staged recipes, adapters, experiment manifests and runner hooks | A new or empty research configuration volume |
 | `research-runs` | Research run records and raw runner responses | A new or empty runs volume |
-| `research-langfuse` | Langfuse's PostgreSQL, ClickHouse, Redis and MinIO data and the credentials used by those services | New or empty Langfuse volumes and the configured credentials file |
-| `research-openlit` | OpenLIT's ClickHouse data, accounts, dashboard layouts and credentials | New or empty OpenLIT volumes and the configured credentials file |
+| `insight-langfuse` | Langfuse's PostgreSQL, ClickHouse, Redis and MinIO data and the credentials used by those services | New or empty Langfuse volumes and the configured credentials file |
+| `insight-openlit` | OpenLIT's ClickHouse data, accounts, dashboard layouts and credentials | New or empty OpenLIT volumes and the configured credentials file |
 | `login` | The login service's accounts, roles and passkeys, and its secrets and certificates | A new or empty login volume and `[login] secret_file` |
 
 | Alias | Types |
@@ -184,14 +184,13 @@ When restoring `config` into a project, the archived `[launcher] system_config`
 selects the system settings layer used for preflight as well as for subsequent
 commands. A system deployment keeps its configured terminal key path.
 
-The research run and destination types stop the deployment before saving their volumes.
-Destination archives carry credentials in plaintext, like the terminal key. Restore
-keeps matching credentials or installs the archived file. For an older database-only
-research archive, place the source credentials at the configured path before restoring.
-When a research volume fails to restore, restore removes the research volumes it created in that run, so
-a retry finds them new again. A volume that existed before the restore stays; restore names it, because it
-can hold part of the archive and needs `docker volume rm` before the next attempt.
-[Research backups](research.md#backups)
+The `research-runs` and insight types stop the deployment before saving their volumes.
+Insight archives carry credentials in plaintext, like the terminal key. Restore
+keeps matching credentials or installs the archived file.
+When a research or insight volume fails to restore, restore removes the volumes of those types it created in
+that run, so a retry finds them new again. A volume that existed before the restore stays; restore names it,
+because it can hold part of the archive and needs `docker volume rm` before the next attempt.
+[Research backups](research.md#backups) · [Insight backups](insight.md#backups)
 
 Backups without names include `login` when `[login] enabled` and `[login] include_in_backup`
 are true. The login type stops the deployment while it saves its volume and carries the

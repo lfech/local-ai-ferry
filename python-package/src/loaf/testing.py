@@ -23,33 +23,41 @@ from .locks import AlreadyRunningError, lock_file, shared_directory
 from .statusline import shorten
 
 
-# Keep fixtures together while putting local checks before live workflows.
+# Each group holds one subject. The standard groups run first, ordered by their runtime, shortest first, so a
+# broken basic check fails early. The opt-in groups, which are skipped without their [tests] switch, follow strictly
+# after them, again shortest first. A class with opt-in tests must hold only opt-in tests, so that the standard
+# groups never show an opt-in skip. Keep fixtures together within each group.
 TEST_GROUPS = (
+    # Standard groups.
+    ("Acceleration", ("test_acceleration.AccelerationTests",)),
+    ("Login service", ("test_login",)),
+    ("Setup and deployment", ("test_deployment", "test_setup", "test_cleanup", "test_testdeps")),
+    ("WebUI, Open Terminal and MCPO unit tests", (
+        "test_open_webui_filter", "test_terminal_server.TerminalServerSettingsTests",
+        "test_terminal_server.ProvisionerTests", "test_terminal_server.RunnerTests",
+        "test_mcpo.McpoDefinitionTests",
+    )),
     ("Configuration and CLI", (
         "test_config", "test_launcher.ModelListTests", "test_launcher.CommandDisplayTests",
         "test_launcher.LockTests", "test_launcher.PlanTests", "test_launcher.HelpTests",
         "test_launcher.CliTests", "test_readiness", "test_integrations", "test_completion",
         "test_docker.CommandRunnerTests", "test_docker.ModelScratchTests",
     )),
-    ("Acceleration", ("test_acceleration",)),
-    ("Setup and deployment", ("test_deployment", "test_setup", "test_cleanup")),
     ("Archives and resources", (
         "test_resources", "test_transfer.ArchiveValidationTests", "test_transfer.ProgressTests",
         "test_transfer.ModelTransferTests", "test_transfer.VolumeRestoreTests", "test_transfer",
     )),
     ("Packaging and documentation", ("test_documentation", "test_release", "test_signing", "test_package")),
-    ("WebUI, Open Terminal and MCPO unit tests", (
-        "test_open_webui_filter", "test_terminal_server.TerminalServerSettingsTests",
-        "test_terminal_server.ProvisionerTests", "test_terminal_server.RunnerTests",
-        "test_mcpo.McpoDefinitionTests",
-    )),
+    ("Research", ("test_research",)),
     ("Other checkout tests", ()),
+    # Opt-in groups.
     ("Model catalog", ("test_catalog",)),
     ("Docker and Debian package workflows", (
-        "test_docker.ComposeContractTests", "test_docker.BuiltImageTests", "test_docker.ShellHelperTests",
-        "test_docker.DockerTests", "test_debian", "test_docker_research",
+        "test_acceleration.AccelerationDockerTests", "test_docker.ComposeContractTests",
+        "test_docker.BuiltImageTests", "test_docker.ShellHelperTests", "test_docker.DockerTests", "test_debian",
     )),
     ("Open Terminal and MCPO workflows", ("test_terminal_server.TerminalServerDockerTests", "test_mcpo.McpoWorkflowTests")),
+    ("Research workflow", ("test_docker_research",)),
     ("Model serving and transfer on CPU", ("test_docker_gpu.CpuModelWorkflowTests",)),
     ("Model serving and transfer on GPU", ("test_docker_gpu.GpuModelWorkflowTests",)),
 )
@@ -75,20 +83,25 @@ PRECONDITION_GROUP = "Test Precondition"
 # score for the test, not an AI model benchmark.
 CAPABILITY_SCORES = {
     PRECONDITION_GROUP: 0.02,
-    "Configuration and CLI": 0.03,
     "Acceleration": 0.03,
+    "Login service": 0.03,
     "Setup and deployment": 0.05,
+    "WebUI, Open Terminal and MCPO unit tests": 0.03,
+    "Configuration and CLI": 0.03,
     "Archives and resources": 0.04,
     "Packaging and documentation": 0.05,
-    "WebUI, Open Terminal and MCPO unit tests": 0.03,
+    "Research": 0.05,
     "Other checkout tests": 0.03,
     "Model catalog": 0.05,
     "Docker and Debian package workflows": 15.0,
     "Open Terminal and MCPO workflows": 30.0,
+    "Research workflow": 180.0,
     "Model serving and transfer on CPU": 60.0,
     "Model serving and transfer on GPU": 120.0,
 }
 DEFAULT_CAPABILITY_SCORE = 0.05
+# Seconds past its estimate before the progress line names a running test or fixture.
+OVERRUN_SECONDS = 5
 
 
 # Render an ETA compactly for progress lines and summaries.
@@ -281,8 +294,11 @@ class TestProgress:
         self.counts = Counter()
         self.total_counts = Counter()
         self.current = None
+        # When the last test or group ended: a class or module fixture may run until the next test starts.
+        self.between = None
         self.last_update = float("-inf")
         self.display = None
+        self.display_width = 0
 
     # Warn once, then start the background redraw thread.
     def __enter__(self):
@@ -310,15 +326,19 @@ class TestProgress:
     # Switch the summary to a new group and reset its per-group counters.
     def start_group(self, title):
         with self.lock:
+            first = not self.section
             self.section = self.groups[title]
             self.counts.clear()
+            self.between = monotonic()
 
-        self.render(force=True)
+        if self.show_groups or first:
+            self.render(force=True)
 
     # Remember when the current test started so its runtime can be sampled later.
     def start_test(self, name):
         with self.lock:
             self.current = (name, monotonic())
+            self.between = None
 
     # Record a non-skipped sample, clear the current test, and count the outcome.
     def finish_test(self, name, label):
@@ -326,6 +346,7 @@ class TestProgress:
             if label != "SKIP" and self.current is not None:
                 self.samples[name] = monotonic() - self.current[1]
             self.current = None
+            self.between = monotonic()
             self.count({name}, label)
 
         self.render()
@@ -349,7 +370,8 @@ class TestProgress:
 
     # Force a final render and release the group section.
     def finish_group(self):
-        self.render(force=True, final=True)
+        if self.show_groups or not self.remaining:
+            self.render(force=True, final=True)
 
     # Pause the display while diagnostics write directly to the terminal.
     @contextmanager
@@ -362,11 +384,14 @@ class TestProgress:
     def _clear_display(self, columns=None):
         if self.display is not None:
             rows, previous_columns = self.display
-            if (columns or self.terminal_columns()) == previous_columns:
-                self.stream.write("\r\x1b[2K" + "\x1b[1A\r\x1b[2K" * (rows - 1))
+            if self.terminal:
+                if (columns or self.terminal_columns()) == previous_columns:
+                    self.stream.write("\r\x1b[2K" + "\x1b[1A\r\x1b[2K" * (rows - 1))
+                else:
+                    # A resize can reflow the previous output. Start below it.
+                    self.stream.write("\n")
             else:
-                # A resize can reflow the previous output. Start below it.
-                self.stream.write("\n")
+                self.stream.write("\r" + " " * self.display_width + "\r")
 
             self.display = None
 
@@ -410,6 +435,16 @@ class TestProgress:
 
         return format_duration(max(0.0, seconds))
 
+    # The ETA stands still while a test runs past its estimate or a fixture runs, so show that time instead.
+    def overrun(self, now):
+        if self.current:
+            name, started = self.current
+            if now - started - self.estimate(name) >= OVERRUN_SECONDS:
+                return f" | test running {format_duration(now - started)}"
+        elif self.between is not None and now - self.between >= OVERRUN_SECONDS:
+            return f" | fixture running {format_duration(now - self.between)}"
+        return ""
+
     # Compose the section and overall lines, redrawing only when the interval or width allows.
     def render(self, *, force=False, final=False):
         with self.lock:
@@ -435,7 +470,8 @@ class TestProgress:
                                        for label in ("ok", "skipped", "failed"))
             overall = (f"Total {progress_bar(finished, discovered)} "
                        f"{finished:>{width}}/{discovered:>{width}} | {overall_counts} | "
-                       f"ETA {self.eta(self.discovered, self.remaining, now)}")
+                       f"ETA {self.eta(self.discovered, self.remaining, now)}"
+                       f"{'' if final else self.overrun(now)}")
 
             # Fold the section into the overall line when there is not enough width for two lines.
             columns = self.terminal_columns() if self.terminal else 0
@@ -444,15 +480,25 @@ class TestProgress:
                 lines = ((section, f"  {overall}") if columns and len(combined) >= columns
                          else (combined,))
             else:
-                lines = (overall,)
+                lines = (f"  {overall}",)
 
             # Remember the displayed line count so the next redraw can overwrite it.
             self._clear_display(columns)
-            self.stream.write("\n".join(lines))
-            if columns and not final and all(len(line) < columns for line in lines):
-                self.display = (len(lines), columns)
-            else:
+            if self.terminal:
+                self.stream.write("\n".join(lines))
+                if columns and not final and all(len(line) < columns for line in lines):
+                    self.display = (len(lines), columns)
+                else:
+                    self.stream.write("\n")
+            elif self.show_groups:
+                self.stream.write("\n".join(lines))
                 self.stream.write("\n")
+            else:
+                self.stream.write("\r" + lines[0])
+                self.display_width = len(lines[0])
+                self.display = (1, 0) if not final else None
+                if final:
+                    self.stream.write("\n")
             self.stream.flush()
             self.last_update = now
             if final:

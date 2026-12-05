@@ -1529,6 +1529,7 @@ with urlopen(request, timeout=45) as response:
                     f"[webui]\nport = {port}\n[terminal_server]\nenabled = true\nnetwork = {network}\n"
                     f"apt_source_file = {source}\napt_repository_dir = {repository}\napt_keep_default_sources = false\n"
                     "[mcpo]\nenabled = false\n[web_search]\nenabled = false\n[research]\nenabled = false\n"
+                    "[login]\nenabled = false\n"
                 )
 
             # Inspect a new workspace's read-only mounts and generated APT source.

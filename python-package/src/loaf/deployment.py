@@ -13,6 +13,8 @@ PROFILES = tuple(SERVICES)
 # The serving profiles that loaf run starts and loaf stop and loaf restart can select.
 SERVING = ("offline", "online")
 TERMINAL_PROFILE = "terminal"
+# The research controller and the insight services: Langfuse, OpenLIT and the telemetry collector.
+INSIGHT_PROFILE = "insight"
 TERMINAL_SERVICE = "terminal-server"
 SERVING_WEBUI = ("open-webui", "open-webui-online")
 SERVING_OLLAMA = ("ollama-offline", "ollama-connected")

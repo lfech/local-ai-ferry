@@ -1,4 +1,4 @@
-// Apply loaf's three OpenLIT changes to exact upstream text; any mismatch fails the image build.
+// Apply loaf's four OpenLIT changes to exact upstream text; any mismatch fails the image build.
 const fs = require("fs");
 const path = require("path");
 
@@ -47,3 +47,10 @@ replaceOnce(chunk(providers, "NextAuth's provider list"), providers,
 const issuer = 'let n=e.trim();if(!n||n.length>256)return null;try{t=new URL(n)}catch{return null}if("https:"!==t.protocol';
 replaceOnce(chunk(issuer, "the Okta issuer check"), issuer,
 	'let n=e.trim();if(n&&n===process.env.LOAF_OPENLIT_ISSUER)return n.replace(/\\/+$/,"");' + issuer.slice("let n=e.trim();".length));
+
+// 4. The default ClickHouse connection is loaf's own service, so every start applies its current INIT_DB_* settings,
+// such as a renamed host, where upstream keeps the first stored connection on upgrades.
+replaceOnce("/app/client/prisma/seed-lib.js", "\t\t// Preserve existing host/user/password/database on upgrades.\n\t\tupdate: {},",
+	"\t\t// Local AI Ferry: loaf's own ClickHouse; its connection follows the deployment.\n" +
+	"\t\tupdate: { username: initDb.username, password: initDb.password, host: initDb.host, port: initDb.port, " +
+	"database: initDb.database },");

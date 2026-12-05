@@ -1,13 +1,14 @@
-"""loaf research telemetry: the OpenTelemetry Collector and the Langfuse score relay of [research.telemetry].
+"""loaf insight telemetry: the OpenTelemetry Collector and the Langfuse score relay of [insight.telemetry].
 
-The collector receives OTLP traces from the research controller and from Open WebUI's chat-trace function, and
-scrapes the hooked model runners' Prometheus metrics through the research dispatcher. It forwards traces to the
-loaf-managed Langfuse and OpenLIT that are enabled, and metrics to OpenLIT. Each destination has its own bounded
+The collector receives OTLP traces from Open WebUI's chat-trace function and, with research on, from the research
+controller, and then also scrapes the hooked model runners' Prometheus metrics through the research dispatcher.
+It forwards traces to the loaf-managed Langfuse and OpenLIT that are enabled, and metrics to OpenLIT. Each destination has its own bounded
 queue and bounded retries, so a destination that is down holds up neither the senders nor the other destination.
 The collector counts what it sent and dropped per destination on its metrics port.
 
 Langfuse takes scores through its own API. The relay on RELAY_PORT accepts the controller's scores with the
-research key and forwards them with the Langfuse project's key pair.
+research key and forwards them with the Langfuse project's key pair. Without research, compose.research.yml is
+left out, so the research key is not mounted, and neither the runner metrics nor the relay run.
 
 This wrapper reads the secret files as root, then runs the collector and the relay as nobody. The secrets exist
 only in the collector's environment and this process; they are in no file and no container configuration.
@@ -33,7 +34,7 @@ import urllib.request
 # Fixed paths and ports inside the telemetry container.
 COLLECTOR = "/usr/local/bin/otelcol"
 RESEARCH_KEY = Path("/run/secrets/research-key")
-LANGFUSE_SECRETS = Path("/run/secrets/research-langfuse-secrets")
+LANGFUSE_SECRETS = Path("/run/secrets/insight-langfuse-secrets")
 DISPATCHER = "research-dispatcher:8085"
 NOBODY = 65534
 RECEIVER_PORT = 4318
@@ -59,11 +60,11 @@ def exporter(endpoint: str, retry_seconds: int, headers: dict | None = None, *, 
 
 
 # Build one collector config: traces to enabled backends, metrics only to OpenLIT.
-def configuration(environ: dict[str, str], *, langfuse_authorization: bool) -> dict:
-    """The collector configuration as JSON, which the collector reads as YAML."""
-    retry = int(environ.get("LOAF_RESEARCH_TELEMETRY_RETRY_SECONDS", "120"))
-    langfuse = environ.get("LOAF_RESEARCH_TELEMETRY_LANGFUSE", "").rstrip("/")
-    openlit = environ.get("LOAF_RESEARCH_TELEMETRY_OPENLIT", "").rstrip("/")
+def configuration(environ: dict[str, str], *, langfuse_authorization: bool, runners: bool) -> dict:
+    """The collector configuration as JSON, which the collector reads as YAML; runners adds the runner metrics."""
+    retry = int(environ.get("LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS", "120"))
+    langfuse = environ.get("LOAF_INSIGHT_TELEMETRY_LANGFUSE", "").rstrip("/")
+    openlit = environ.get("LOAF_INSIGHT_TELEMETRY_OPENLIT", "").rstrip("/")
 
     # A destination that is not configured is left out entirely, not disabled.
     exporters = {}
@@ -71,22 +72,22 @@ def configuration(environ: dict[str, str], *, langfuse_authorization: bool) -> d
     # Langfuse receives traces at /v1/traces with the project's Basic auth.
     if langfuse:
         if not langfuse_authorization:
-            raise SystemExit("research-telemetry: Langfuse needs its project keys in the Langfuse secret file")
+            raise SystemExit("insight-telemetry: Langfuse needs its project keys in the Langfuse secret file")
         # Langfuse takes traces only, at its own path below the OTLP base URL.
         exporters["otlp_http/langfuse"] = exporter(langfuse, retry, {"Authorization": "${env:LANGFUSE_AUTHORIZATION}"},
                                                    traces_path="/v1/traces")
     if openlit:
         exporters["otlp_http/openlit"] = exporter(openlit, retry)
     if not exporters:
-        raise SystemExit("research-telemetry: enable [research.langfuse], [research.openlit] or both")
+        raise SystemExit("insight-telemetry: enable [insight.langfuse], [insight.openlit] or both")
 
     # Shared processors keep batching and memory limits identical per signal.
     processors = ["memory_limiter", "batch"]
     receivers = {"otlp": {"protocols": {"http": {"endpoint": f"0.0.0.0:{RECEIVER_PORT}"}}}}
     pipelines = {"traces": {"receivers": ["otlp"], "processors": processors, "exporters": sorted(exporters)}}
 
-    # OpenLIT also receives scraped llama.cpp metrics from the dispatcher.
-    if openlit:
+    # With research on, OpenLIT also receives scraped llama.cpp metrics from the dispatcher.
+    if openlit and runners:
         # The runners' llama.cpp metrics, which the dispatcher labels with runner and model.
         receivers["prometheus"] = {"config": {"scrape_configs": [{
             "job_name": "research-runners", "scrape_interval": f"{SCRAPE_SECONDS}s",
@@ -218,10 +219,13 @@ class ScoreRelay(BaseHTTPRequestHandler):
 # Load secrets while root, then run the collector and relay unprivileged.
 def main() -> int:
     header = authorization()
-    research_key = RESEARCH_KEY.read_bytes().strip()
-    environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp", "RESEARCH_KEY": research_key.decode(),
-                   "LOAF_COLLECTOR_CONFIG": json.dumps(configuration(os.environ, langfuse_authorization=bool(header)))}
+    # The research key is mounted only with research on.
+    research_key = RESEARCH_KEY.read_bytes().strip() if RESEARCH_KEY.is_file() else b""
+    config = configuration(os.environ, langfuse_authorization=bool(header), runners=bool(research_key))
+    environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp", "LOAF_COLLECTOR_CONFIG": json.dumps(config)}
 
+    if research_key:
+        environment["RESEARCH_KEY"] = research_key.decode()
     if header:
         environment["LANGFUSE_AUTHORIZATION"] = header
 
@@ -234,9 +238,9 @@ def main() -> int:
     # Pass the collector config through the environment, so no secret file is written.
     collector = subprocess.Popen([COLLECTOR, "--config", "env:LOAF_COLLECTOR_CONFIG"], env=environment)
 
-    # Start the score relay only when both Langfuse and its project keys exist.
-    langfuse = os.environ.get("LOAF_RESEARCH_TELEMETRY_LANGFUSE", "").rstrip("/")
-    if langfuse and header:
+    # Start the score relay only for research, and when both Langfuse and its project keys exist.
+    langfuse = os.environ.get("LOAF_INSIGHT_TELEMETRY_LANGFUSE", "").rstrip("/")
+    if langfuse and header and research_key:
         ScoreRelay.key, ScoreRelay.header = research_key, header
         ScoreRelay.url = langfuse.removesuffix("/otel") + "/scores"
         relay = ThreadingHTTPServer(("0.0.0.0", RELAY_PORT), ScoreRelay)

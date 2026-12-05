@@ -7,6 +7,85 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-05 18:40 +0100 — Chat trace filter installed with telemetry
+
+- Before: OpenLIT's `otel_traces` had 0 rows, `otel_metrics_gauge` 2410 and `otel_metrics_sum` 1000 (scrapes),
+  and Open WebUI had no functions.
+- After `loaf build` and `loaf run online`: Open WebUI holds `loaf_chat_traces` (filter, active, global, owned by
+  the administrator). The filter's `outlet`, called in the Open WebUI container with a test chat, produced a span
+  `chat loaf-check` of service `open-webui-chats` in OpenLIT's `otel_traces` within seconds; the test row was
+  deleted from OpenLIT again. Its copy in Langfuse stays.
+- A first build failed because the Open WebUI `.dockerignore` admits only listed files; it now lists the filter.
+- A unit test covers install, owner, code update, the kept administrator switch and removal. The standard suite
+  ran 539 tests, OK with 63 opt-in skips. Not verified: a chat through the browser.
+
+## 2026-12-05 18:32 +0100 — One administrator address per namespace, OpenLIT's ClickHouse host
+
+- After `loaf build` and `loaf run online` on this host: OpenLIT's `DatabaseConfig` and its ClickHouse connector
+  name `insight-openlit-clickhouse` instead of `research-openlit-clickhouse`; OpenLIT's and Langfuse's only
+  accounts and the login account are `admin@loaf.localhost`; the restored Rauthy-only login image is healthy.
+- A new unit test covers the namespace-derived `tls_host`, also with `--namespace`. The standard suite (538, 63
+  opt-in skips) and the Compose contract Docker tests pass.
+- The Caddy redirect was verified before its removal (302 from `localhost:3100` to `login.localhost:3100`) and is
+  no longer in the image.
+
+## 2026-12-05 17:57 +0100 — Insight rename, build step count, Langfuse on dotless domains, orphan removal
+
+- Standard suite after the rename and the later changes: 537 tests, OK with 63 opt-in skips.
+- `docker compose config` with and without the research overlay: the collector gets `insight-langfuse-secrets` and
+  the `telemetry` network, and with research also `research-key` and `research-control`.
+- A real `loaf run online` after the rename failed: `loaf-insight-langfuse-clickhouse-1` and the OpenLIT ClickHouse
+  restarted with exit 76 while the orphaned `loaf-research-*` containers held the same volumes; PostgreSQL shut down
+  once on its invalid lock file and restarted cleanly, and its `users` table still answers. The orphaned containers
+  were stopped (not removed), after which every insight store became healthy. A throwaway Compose project
+  confirmed that `up --remove-orphans` removes only the container of a removed service, keeping another profile's
+  service and a one-off container.
+- The build step count gives 64/64 on the finished `data/logs/build.log`; without crediting exports it gave 59/64,
+  as BuildKit showed five shared steps only once.
+- The Langfuse patch replaced 39 patterns in the server bundle, 4 in the browser bundle and 2 in zod's package.
+  With `LANGFUSE_INIT_USER_EMAIL=admin@localhost`, the upstream image stops with `Invalid environment variables:
+  LANGFUSE_INIT_USER_EMAIL`, the patched one starts.
+- Not verified: an OIDC sign-in to Langfuse as `<user>@localhost` through the login service; the research gate; a
+  new `loaf run` that removes the stopped orphans; the step count during a live build.
+
+## 2026-12-05 17:19 +0100 — Faster lifecycle and status, dashboard proxy sites, step progress, example adapters
+
+- Lifecycle times on this host (WSL2, warm images), before → after: `loaf run online` 18.6 s → about 15.9 s,
+  `loaf restart` about 34 s → 26 s, `loaf stop` about 16 s → 9–11 s. A first start with an empty OpenLIT volume
+  took 88 s; OpenLIT's ClickHouse alone went 64.6 s → 5.2 s on its first start and 33 s → 1.4 s to stop.
+- `loaf status` went 3.9 s → 1.7–1.9 s with the deployment stopped and 3.2 s → 2.3 s with it running. Apart from
+  the times, its output was the same.
+- The real headers of the example recipe's base model and both adapters (first 24 MB and 4 MB, fetched by HTTP
+  range) pass `gguf.adapter_identity`: 198 pairs each, ranks 64 and 32, alpha equal to the rank, F32 tensors.
+  Before the fix they failed on `token_embd.weight`. The recipe passes `validate_recipe`. Not run: staging and a
+  run with the 4.7 GB model on a GPU.
+- New unit tests cover the flipped embedding pair, the dashboard proxy sites and url validation, and the progress
+  text with its width limit. The standard suite ran 535 tests, OK with 63 opt-in skips.
+- Not verified: the research gate after the controller pin (the run was interrupted); Langfuse and OpenLIT
+  sign-in behind a real proxy; whether an existing login service database takes over changed client redirects;
+  the progress text during a real build or download.
+
+## 2026-12-05 16:18 +0100 — Progress line during long tests and fixtures
+
+- A new unit test checks both running labels and their 5 s threshold. The progress tests pass.
+
+## 2026-12-05 16:11 +0100 — Test groups by subject and runtime
+
+- `loaf test -v` on this host listed the groups in the new order. The precondition and the eight standard groups
+  passed 469 tests without a skip; all 63 skips fell into the six opt-in groups after them (catalog 1, Docker and Debian 41, Open
+  Terminal and MCPO 8, research workflow 1, CPU 6, GPU 6).
+- The default report showed only the indented `Total` line, then `Ran 532 tests` and `OK (skipped=63)`.
+- With `RUN_DOCKER_TESTS=1`, `ComposeContractTests` passed 15/15 after the stage fix.
+- Not run: the other opt-in groups. `AccelerationDockerTests` needs no Docker fixture and runs before the
+  fixture classes of its group.
+
+## 2026-12-05 16:25 +0100 — Compact default test progress
+
+- The default progress tests pass. Captured output now updates one total line with a trailing status instead
+  of printing a line at each group; the terminal layout keeps the separate `OK [in progress]` second line.
+- The full suite ran 531 tests with 84 opt-in skips. Three package tests error only because the local install
+  has no editable-install metadata and no installed license files.
+
 ## 2026-12-05 16:15 +0100 — Aligned test progress counters
 
 - `loaf test -v` shows the suite and total counts in the same columns for 11-case and 531-case totals, with the

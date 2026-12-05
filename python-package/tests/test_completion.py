@@ -58,7 +58,7 @@ class CompletionScriptTests(unittest.TestCase):
     def test_candidates_follow_the_help_order(self):
         _, options, _ = completion.words()
         # Subcommands or positional words first, then the command's options, then the global options.
-        self.assertEqual(self.complete("run", ""), ["offline", "online", "research", *options["run"]])
+        self.assertEqual(self.complete("run", ""), ["offline", "online", "insight", *options["run"]])
         self.assertLess(options["run"].index("--cpu"), options["run"].index("--project-dir"))
         self.assertEqual(self.complete("docker", ""), ["ps", "rm", *options["docker"]])
         self.assertEqual(self.complete(""), [*cli.COMMAND_HELP, *options["."]])
@@ -96,7 +96,7 @@ class CompletionScriptTests(unittest.TestCase):
             (("package", ""), ["binary", "debian"]),
             (("download", ""), ["models", "mcpo", "research"]),
             (("download", "mcpo", ""), ["models", "research"]),
-            (("run", ""), ["offline", "online", "research"]),
+            (("run", ""), ["offline", "online", "insight"]),
             (("research", ""), list(cli.RESEARCH_HELP)),
             (("setup", ""), ["all", *cli.SETUP_PARTS]),
             (("install", ""), ["all", *cli.SETUP_PARTS]),
@@ -123,9 +123,9 @@ class CompletionScriptTests(unittest.TestCase):
         self.assertIn("--no-remove-containers", self.complete("stop", "-"))
         self.assertNotIn("-n", self.complete("stop", "-"))
         self.assertIn("--wait-timeout", self.complete("download", "--"))
-        self.assertEqual(self.positionals("run", ""), ["offline", "online", "research"])
+        self.assertEqual(self.positionals("run", ""), ["offline", "online", "insight"])
         self.assertEqual(self.complete("stop", "on"), ["online"])
-        self.assertEqual(self.positionals("restart", ""), ["offline", "online", "research"])
+        self.assertEqual(self.positionals("restart", ""), ["offline", "online", "insight"])
         self.assertIn("--cpu", self.complete("run", "offline", "--c"))
         self.assertEqual(self.complete("--project-dir", "/tmp", "restore", "mo"), ["models"])
         self.assertEqual(self.complete("backup", "--namespace", "=", "v1", "vol"), ["volumes"])

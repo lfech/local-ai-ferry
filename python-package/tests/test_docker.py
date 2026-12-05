@@ -129,11 +129,12 @@ class ComposeContractTests(unittest.TestCase):
     def test_only_core_images_have_local_build_contexts(self):
         builders = {name for name, service in self.services.items() if "build" in service}
         self.assertEqual(builders, {"ollama-download", "ollama-offline", "open-webui"})
-        for name in ("ollama-download", "ollama-offline"):
+        # The downloader service keeps the stage and image name ollama-online from before its rename.
+        for name, stage in (("ollama-download", "ollama-online"), ("ollama-offline", "ollama-offline")):
             with self.subTest(service=name):
                 build = self.services[name]["build"]
                 self.assertEqual(Path(build["context"]).resolve(), (DOCKER_DIR / "ollama").resolve())
-                self.assertEqual(build["target"], name)
+                self.assertEqual(build["target"], stage)
 
     # Dockerfiles and secret files must live inside the Buildx contexts.
     def test_build_inputs_stay_inside_their_contexts(self):

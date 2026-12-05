@@ -92,13 +92,13 @@ class SetupTests(StockDefaultsTestCase):
                 # Without --verbose, each part is one bare status line; the log keeps the skip reasons.
                 self.assertIn("Cache and install Docker: [skip]\n", output.getvalue())
                 self.assertIn("Create the terminal server key: [skip]\n", output.getvalue())
-                self.assertIn("Create the research keys: [skip]\n", output.getvalue())
+                self.assertIn("Create the research key: [skip]\nCreate the insight secrets: [skip]\n", output.getvalue())
                 self.assertIn("Cache and install the NVIDIA toolkit: [ok]\n", output.getvalue())
                 self.assertNotIn("Debian 12", output.getvalue())
                 self.assertIn("Skip: The Docker packages need Debian 12",
                               setup.data_path(project, cli.SETUP_LOG).read_text())
-                self.assertIn("Skipped docker, terminal-server-key, research-key, login-key. Run loaf setup "
-                              "docker terminal-server-key research-key login-key after resolving the reasons "
+                self.assertIn("Skipped docker, terminal-server-key, research-key, insight-key, login-key. Run loaf setup "
+                              "docker terminal-server-key research-key insight-key login-key after resolving the reasons "
                               "that loaf --verbose setup shows.", output.getvalue())
                 actions["install_toolkit"].assert_called_once()
                 actions["create_test_repository"].assert_not_called()
@@ -160,7 +160,7 @@ class SetupTests(StockDefaultsTestCase):
                 (("setup", "docs"), None, "setup docs does not apply to a source checkout. It carries its own guides"),
                 (("setup", "venv"), Path(directory) / "runtime",
                  "setup venv does not apply to a standalone or wheel deployment. Its parts are docker, toolkit, "
-                 "test-packages, config, terminal-server-key, research-key, login-key, apt-repository, signature-key."),
+                 "test-packages, config, terminal-server-key, research-key, insight-key, login-key, apt-repository, signature-key."),
             ):
                 with (self.subTest(arguments=arguments), patch.object(setup, "bundled_release", return_value=bundled),
                       redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit)):
@@ -231,7 +231,7 @@ class SetupTests(StockDefaultsTestCase):
                 actions[name].assert_called_once()
             # The fixture defaults disable the terminal server, so its key and repository wait until it is enabled.
             actions["create_test_repository"].assert_not_called()
-            self.assertIn("Skipped terminal-server-key, research-key, login-key, apt-repository.", log.getvalue())
+            self.assertIn("Skipped terminal-server-key, research-key, insight-key, login-key, apt-repository.", log.getvalue())
             self.assertIn("Deployment ready", log.getvalue())
             self.assertTrue((project / "config/config.ini").is_file())
             self.assertTrue((project / "config/models.ini").is_file())
@@ -1319,6 +1319,66 @@ class StatusLineTests(StockDefaultsTestCase):
             with redirect_stdout(StringIO()), statusline.Steps(log) as runner:
                 self.assertEqual(runner.run("Build it", lambda: None), "ok")
             self.assertGreater(statusline.Steps(log).timings["Build it"], 0)
+
+    # A download or build shows its latest progress behind [working], cleaned of terminal control and bars.
+    def test_a_step_with_progress_shows_its_latest_output_line(self):
+        redraw = ("\x1b[?2026h\x1b[?25l\x1b[1Gpulling manifest \x1b[K\npulling 65b8fcd92af6:  45% "
+                  "▕████      ▏ 2.1 GB/4.7 GB  50 MB/s  52s\x1b[K\x1b[?25h\x1b[?2026l\x1b[?2")
+        self.assertEqual(statusline.progress(redraw), "45% 2.1GB/4.7GB 50MB/s 52s")
+        # BuildKit's output shows how many build steps finished, not the output lines of a command within a step.
+        build = statusline.BuildSteps()
+        for line in ("#5 [open-webui 1/4] FROM ghcr.io/open-webui/open-webui", "#5 CACHED", "#6 [mcpo stage-2 2/6] COPY",
+                     "#7 [open-webui 2/4] COPY start-webui.py /usr/local/lib/loaf/", "#7 DONE 0.1s", "#9 DONE 0.2s",
+                     "#8 [open-webui 3/4] RUN apt-get update", "#8 1.25 Get:1 http://deb", "#6 ERROR: failed"):
+            build.feed(line)
+        self.assertEqual(statusline.progress("#8 1.25 Get:1 http://deb\n", build), "2/10 steps done")
+        self.assertIsNone(statusline.progress("#8 1.25 Get:1 http://deb\n"))
+        self.assertIsNone(statusline.progress("#1 [internal] load build definition\n", statusline.BuildSteps()))
+        # A step that two images share appears once; the other image's steps finish with its export.
+        for line in ("#10 [web-copy 1/4] FROM ghcr.io/open-webui/open-webui", "#10 CACHED",
+                     "#11 [web-copy] exporting to image", "#11 DONE 0.3s"):
+            build.feed(line)
+        self.assertEqual(build.describe(), "6/14 steps done")
+        self.assertEqual(statusline.progress("done\x07\x1b]0;title\x07\n"), "done")
+
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "download.log"
+            log.write_bytes(b"== earlier step\nold output\n== Download\n" + redraw.encode())
+            read_fd, write_fd = os.pipe()
+            stream = os.fdopen(write_fd, "w")
+            try:
+                timer = statusline._Timer("Download it", stream, None, (log, len(b"== earlier step\nold output\n")))
+                timer.started = 100.0
+                with patch.object(statusline, "monotonic", return_value=112.0), \
+                        patch.object(statusline.os, "get_terminal_size", return_value=os.terminal_size((50, 24))):
+                    timer.draw()
+                # Nothing new since the step started keeps the previous progress.
+                log.write_bytes(b"")
+                timer.source = (log, 0)
+                with patch.object(statusline, "monotonic", return_value=113.0):
+                    timer.draw()
+                os.close(timer.descriptor)
+                text = os.read(read_fd, 4096).decode()
+            finally:
+                os.close(read_fd)
+                stream.close()
+            first, second = text.split("\r\x1b[K")[1:]
+            self.assertEqual(first, "Download it: [working 0:12] 45% 2.1GB/4.7GB 50MB…")
+            self.assertTrue(second.startswith("Download it: [working 0:13] 45% 2.1GB"))
+
+    # The build step count reads only the log's new output each second, also a line that was still being written.
+    def test_the_build_step_count_follows_the_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "build.log"
+            log.write_bytes(b"== earlier step\n#1 [old 1/1] RUN true\n#1 DONE 0.1s\n")
+            start = log.stat().st_size
+            timer = statusline._Timer("Build it", StringIO(), None, (log, start))
+            with log.open("ab") as output:
+                output.write(b"#1 [web 1/2] FROM base\n#1 CACHED\n#2 [web 2/2] RUN make\n#2 DO")
+            self.assertEqual(timer.latest(), "1/2 steps done")
+            with log.open("ab") as output:
+                output.write(b"NE 3.0s\n#3 [web] exporting to image\n")
+            self.assertEqual(timer.latest(), "2/2 steps done")
 
     # An unwritable log location falls back to a private temporary file.
     def test_an_unwritable_log_location_falls_back_to_a_private_temporary_file(self):

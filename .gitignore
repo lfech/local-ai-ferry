@@ -21,8 +21,8 @@ __pycache__/
 terminal-server.key
 terminal-server.key.old
 /config/**/*.key
-research-langfuse.env
-research-openlit.env
+insight-langfuse.env
+insight-openlit.env
 login.env
 
 # Deployment backups and model exports

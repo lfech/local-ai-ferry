@@ -32,7 +32,7 @@ WEB_SEARCH_IMAGE = "searxng/searxng:2026.12.1-6438ff578"
 TERMINAL_SECRET = Path("config/terminal-server.key")
 # The bearer key that the research controller and the dispatcher in the Ollama container share.
 RESEARCH_SECRET = Path("config/research.key")
-# A [research.<service>] enabled value: never, with the serving profile, or with loaf run research.
+# A service's enabled value: never, with the serving profile, or with loaf run insight.
 SERVICE_MODES = ("false", "true", "manual")
 # Open WebUI's terminal proxy gives a request 300 seconds; the command wait leaves time for the rest.
 COMMAND_WAIT_MAX = 240
@@ -58,7 +58,7 @@ class ConfigError(ValueError):
 
 # The Settings fields of these sections carry the section name: [mcpo] enabled is mcpo_enabled.
 PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "research", "research.controller",
-                     "research.telemetry", "research.langfuse", "research.openlit", "login", "package")
+                     "insight.telemetry", "insight.langfuse", "insight.openlit", "login", "package")
 
 
 # Attach the section, parser, key and Compose variable to a dataclass field.
@@ -394,6 +394,20 @@ def login_url_value(value: str) -> str | None:
     return f"{parts.scheme}://{host}" + (f":{parts.port}" if parts.port else "")
 
 
+# Validate a dashboard's public address behind a TLS reverse proxy.
+def public_url_value(value: str) -> str | None:
+    """The https address that browsers use for a dashboard behind a reverse proxy, as https://host[:port]."""
+    try:
+        url = login_url_value(value)
+    except ValueError:
+        url = ""
+    if url is not None and not url.startswith("https://"):
+        raise ValueError("expected https://NAME with a DNS name that has a dot and no path, such as "
+                         "https://langfuse.example.org")
+
+    return url
+
+
 # Keep the login network outside ranges that OpenLIT refuses as issuer addresses.
 def login_subnet_value(value: str) -> str:
     try:
@@ -412,10 +426,11 @@ def login_subnet_value(value: str) -> str:
 
 # Require a real DNS name or localhost so the login certificate can be verified.
 def login_tls_host_value(value: str) -> str:
-    """The certificate host and the administrator's email domain, admin@TLS_HOST."""
+    """The certificate host and the administrator's email domain, admin@TLS_HOST; blank for the deployment
+    namespace below localhost, which loading fills in."""
     host = value.strip().lower()
 
-    if host != "localhost" and (not LOGIN_HOST.fullmatch(host) or
+    if host and host != "localhost" and (not LOGIN_HOST.fullmatch(host) or
                                 host.endswith((".local", ".internal", ".localdomain"))):
         raise ValueError("expected <namespace>.localhost, localhost or a real DNS name with a dot, such as "
                          "loaf.localhost")
@@ -578,10 +593,10 @@ class Settings:
     web_search_result_count: int = setting("web_search", web_search_result_count_value, 5,
                                            env="LOAF_WEB_SEARCH_RESULT_COUNT")
 
-    # [research] enabled is the master switch: false keeps Ollama's research hook passing runners through, and no
-    # research service runs. true starts the services whose section is true with the serving profile; manual starts
-    # every enabled service only with loaf run research. Each [research.<service>] section then decides its own
-    # service: false, true (it starts with the serving profile) or manual (it starts with loaf run research).
+    # [research] enabled is the master switch of research: false keeps Ollama's research hook passing runners
+    # through, and the controller does not run. true starts the controller with the serving profile when
+    # [research.controller] is true; manual starts it only with loaf run insight. Each [insight.<service>] section
+    # decides its own service alone: false, true (it starts with the serving profile) or manual (loaf run insight).
     research_enabled: str = setting("research", service_mode_value, "false", env="LOAF_RESEARCH_ENABLE")
     research_secret_file: Path = setting("research", path_value, RESEARCH_SECRET)
     research_recipes: tuple[str, ...] = setting("research", research_recipes_value, ("stories15m-moe-shakespeare",))
@@ -596,23 +611,25 @@ class Settings:
 
     # The OpenTelemetry Collector that forwards the controller's traces, the runners' metrics and Open WebUI's chat
     # traces to the enabled Langfuse and OpenLIT, with a bounded queue and bounded retries per destination.
-    research_telemetry_enabled: str = setting("research.telemetry", service_mode_value, "false")
-    research_telemetry_retry_seconds: int = setting("research.telemetry", retry_seconds_value, 120,
-                                                    env="LOAF_RESEARCH_TELEMETRY_RETRY_SECONDS")
+    insight_telemetry_enabled: str = setting("insight.telemetry", service_mode_value, "false")
+    insight_telemetry_retry_seconds: int = setting("insight.telemetry", retry_seconds_value, 120,
+                                                    env="LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS")
 
-    research_langfuse_enabled: str = setting("research.langfuse", service_mode_value, "false")
-    research_langfuse_port: int = setting("research.langfuse", port_value, 3200, env="LOAF_RESEARCH_LANGFUSE_PORT")
-    research_langfuse_bind_address: str = setting("research.langfuse", address_value, "127.0.0.1",
-                                                  env="LOAF_RESEARCH_LANGFUSE_BIND_ADDRESS")
-    research_langfuse_secret_file: Path = setting("research.langfuse", path_value, Path("config/research-langfuse.env"))
-    research_langfuse_include_in_backup: bool = setting("research.langfuse", boolean_value, True)
+    insight_langfuse_enabled: str = setting("insight.langfuse", service_mode_value, "false")
+    insight_langfuse_port: int = setting("insight.langfuse", port_value, 3200, env="LOAF_INSIGHT_LANGFUSE_PORT")
+    insight_langfuse_bind_address: str = setting("insight.langfuse", address_value, "127.0.0.1",
+                                                  env="LOAF_INSIGHT_LANGFUSE_BIND_ADDRESS")
+    insight_langfuse_url: str | None = setting("insight.langfuse", public_url_value, None)
+    insight_langfuse_secret_file: Path = setting("insight.langfuse", path_value, Path("config/insight-langfuse.env"))
+    insight_langfuse_include_in_backup: bool = setting("insight.langfuse", boolean_value, True)
 
-    research_openlit_enabled: str = setting("research.openlit", service_mode_value, "false")
-    research_openlit_port: int = setting("research.openlit", port_value, 3300, env="LOAF_RESEARCH_OPENLIT_PORT")
-    research_openlit_bind_address: str = setting("research.openlit", address_value, "127.0.0.1",
-                                                 env="LOAF_RESEARCH_OPENLIT_BIND_ADDRESS")
-    research_openlit_secret_file: Path = setting("research.openlit", path_value, Path("config/research-openlit.env"))
-    research_openlit_include_in_backup: bool = setting("research.openlit", boolean_value, True)
+    insight_openlit_enabled: str = setting("insight.openlit", service_mode_value, "false")
+    insight_openlit_port: int = setting("insight.openlit", port_value, 3300, env="LOAF_INSIGHT_OPENLIT_PORT")
+    insight_openlit_bind_address: str = setting("insight.openlit", address_value, "127.0.0.1",
+                                                 env="LOAF_INSIGHT_OPENLIT_BIND_ADDRESS")
+    insight_openlit_url: str | None = setting("insight.openlit", public_url_value, None)
+    insight_openlit_secret_file: Path = setting("insight.openlit", path_value, Path("config/insight-openlit.env"))
+    insight_openlit_include_in_backup: bool = setting("insight.openlit", boolean_value, True)
 
     # The login service, Rauthy: one sign-in for Open WebUI, Langfuse and OpenLIT through OpenID Connect.
     login_enabled: bool = setting("login", boolean_value, False)
@@ -620,9 +637,9 @@ class Settings:
     login_url: str | None = setting("login", login_url_value, None)
     login_bind_address: str = setting("login", address_value, "127.0.0.1", env="LOAF_LOGIN_BIND_ADDRESS")
     login_subnet: str = setting("login", login_subnet_value, "198.18.0.0/24", env="LOAF_LOGIN_SUBNET")
-    # The certificate host and the domain of the administrator's email, admin@TLS_HOST. The standard is the
-    # deployment namespace plus .localhost, so the default deployment uses loaf.localhost; a real domain belongs
-    # behind a TLS reverse proxy.
+    # The certificate host and the domain of the administrator's email, admin@TLS_HOST. Blank in config.ini means
+    # the deployment namespace plus .localhost, such as loaf.localhost or loaf-NAME.localhost; a real domain
+    # belongs behind a TLS reverse proxy.
     login_tls_host: str = setting("login", login_tls_host_value, "loaf.localhost")
     # The address that browsers use for Open WebUI when it is not [webui] bind_address and port.
     login_webui_url: str | None = setting("login", optional_url_value, None)
@@ -789,8 +806,9 @@ def select_file(directories: Sequence[Path], name: str | Path) -> Path:
 
 
 # Merge layers in order and run the cross-setting checks that need the final values.
-def load(*directories: Path, system: bool = False) -> Settings:
-    """Apply settings from each directory in order, starting with the built-ins."""
+def load(*directories: Path, system: bool = False, namespace_name: str | None = None) -> Settings:
+    """Apply settings from each directory in order, starting with the built-ins. namespace_name is a deployment
+    selected on the command line instead of [launcher] namespace, for the default [login] tls_host."""
     values = {}
     for directory in dict.fromkeys(directories):
         if (system and directory == directories[-1]
@@ -800,6 +818,10 @@ def load(*directories: Path, system: bool = False) -> Settings:
 
     # system_config selects a layer and is not a deployment setting.
     values.pop("system_config", None)
+    # A blank [login] tls_host is the deployment namespace below localhost.
+    if not values.get("login_tls_host"):
+        selected = values.get("namespace_name", "") if namespace_name is None else namespace_name
+        values["login_tls_host"] = f"{namespace(selected)}.localhost"
     settings = Settings(**values)
     try:
         acceleration.check_image(settings.gpu_backend, settings.ollama_image)

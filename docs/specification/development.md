@@ -16,7 +16,8 @@ See the [development rules](#development-rules). Skip empty steps.
 6. Run the additional [audit](#audit)
 7. Update record entries as necessary in the folder [Records](../records/)
 
-Passive rules are found in [passive rules](#passive-rules)
+Passive rules are found in [passive rules](#passive-rules).
+Backward compatibility is prohibited before version v1.0.0. Reasoning: keeping the API / CLI slim.
 
 ### Passive Rules
 Always clean up after you unless explicitly exempted therefrom:

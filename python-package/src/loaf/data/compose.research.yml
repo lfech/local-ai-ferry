@@ -27,3 +27,8 @@ services:
         aliases: [ollama-offline]
       research-control:
         aliases: [research-dispatcher]
+  # The collector scrapes the runners' metrics from the dispatcher and relays the controller's scores, both with
+  # the research key.
+  insight-telemetry:
+    secrets: [research-key]
+    networks: [research-control]

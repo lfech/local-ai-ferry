@@ -70,9 +70,10 @@ The login service runs Rauthy as the one source of accounts for Open WebUI,
 Langfuse and OpenLIT. With it, none of the three offers a password sign-in of
 its own, and each sends its users to the login service instead.
 
-1. Set `[login] enabled = true` and `[login] tls_host = loaf.localhost`
-   (`<namespace>.localhost`, or a real domain) in `config.ini`. `[webui] auth`
-   must stay `true`.
+1. Set `[login] enabled = true` in `config.ini`. A blank `[login] tls_host`
+   is the deployment namespace below `localhost`, `loaf.localhost` or
+   `loaf-NAME.localhost`; set a real domain only behind a TLS reverse proxy.
+   `[webui] auth` must stay `true`.
 2. Run `loaf setup login-key` and `loaf build`. The setup step writes the
    service's secrets, its certificate authority and a certificate for
    `[login] tls_host` to `[login] secret_file`.
@@ -108,19 +109,17 @@ application:
 | none | Pending, until an Open WebUI administrator activates it | Viewer of the project | Member of its own organisation |
 
 The administrator `admin@[login] tls_host` owns the Langfuse organisation and
-is OpenLIT's instance administrator. The default `loaf.localhost` has a dot,
-so Langfuse accepts it. An explicit `tls_host = localhost` makes Langfuse's
-init owner `admin@localhost.localdomain`; use `<namespace>.localhost` or a
-real domain to share the login administrator. Langfuse and OpenLIT owners
-grant other roles in their own settings.
+is OpenLIT's instance administrator. loaf's Langfuse image also accepts an
+address on a domain without a dot, such as `admin@localhost` or
+`<user>@localhost`, which upstream Langfuse rejects. Langfuse and OpenLIT
+owners grant other roles in their own settings.
 
 Existing Open WebUI accounts with the same email address merge with the
 login service's account at their first sign-in. Setting `enabled = false`
 again stops the login service at the next `loaf run` and restores Open WebUI's
-password sign-in and sign-up; the accounts keep their passwords. Langfuse
-keeps its generated `research@loaf.local` administrator and OpenLIT its
-`user@openlit.io` default, and both offer their password sign-in and sign-up
-again.
+password sign-in and sign-up; the accounts keep their passwords. Langfuse and
+OpenLIT keep the administrator `admin@[login] tls_host` with their own
+passwords, and both offer their password sign-in and sign-up again.
 
 With the default `[login] url`, an SSH forward also needs
 `-L 3100:127.0.0.1:3100`, and the browser opens `http://login.localhost:3100`.
@@ -237,7 +236,9 @@ optional and can be prepared on a connected host for offline use.
 These filters ship with the local guides, including the guides exported by
 `loaf setup docs`. You can copy the Python source into the editor on a
 disconnected deployment. Functions run Python on the Open WebUI server.
-Review the entire source before installing one.
+Review the entire source before installing one. loaf installs one of them
+itself: the [chat trace filter](insight.md#chat-traces) while
+`[insight.telemetry]` is enabled.
 
 ### Add a function from a local Python file
 
@@ -333,7 +334,9 @@ loaf integration apache2 > loaf-apache2.conf
 
 Choose one template. Replace `webui.example.invalid` with the hostname users
 will visit, and replace both TLS paths with the certificate chain and private
-key for that hostname. Keep WebUI sign-in enabled when serving other users.
+key for that hostname. The configuration also has a site for the login service
+with an https `[login] url`, and for each enabled insight dashboard with an
+https `url` ([Langfuse and OpenLIT behind a reverse proxy](insight.md#dashboards-behind-a-reverse-proxy)). Keep WebUI sign-in enabled when serving other users.
 Both configurations forward WebSocket upgrades and allow long-running
 responses. The nginx template sets a 100 MiB upload limit.
 

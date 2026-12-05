@@ -15,8 +15,7 @@ transfer.
 | Research hook | `loaf/ollama-offline`, `loaf/ollama-online` | Ollama starts its llama.cpp runner, llama-server, through the hook. Without `[research] enabled = true` or `manual` the hook runs it unchanged. With it, a runner also loads the adapters that are staged for its model's weights, each at scale 0, so ordinary chats keep the base model. |
 | Research dispatcher | The serving Ollama container | Finds the hooked runners and forwards an allowlist of their endpoints to the controller on the internal `research-control` network. It never forwards a request that changes a runner's global state. Each completion must carry a scale for every loaded adapter, named by the SHA-256 of its file or by the runner's adapter ID; the dispatcher refuses it while a global scale is not 0, and refuses its answer if the runner reused cached prompt tokens. |
 | Research controller | `loaf/research`, service `research-controller` | Runs experiments, one at a time, and records them in the runs volume. It has no Docker access. |
-| Telemetry collector | `loaf/research`, service `research-telemetry` | Forwards research and chat traces, Langfuse scores, and runner metrics. [Telemetry](#telemetry-with-langfuse-and-openlit) |
-| Langfuse and OpenLIT | Managed research services | Provide browser views over traces, experiments, scores, and metrics. |
+| Telemetry collector, Langfuse and OpenLIT | The insight services | Forward and show research and chat traces, Langfuse scores and runner metrics. [Insight](insight.md) |
 | Research volume | `NAMESPACE-research` | Recipes, adapters with their identity records, experiment manifests and runner hooks. Ollama mounts it read-only. |
 | Runs volume | `NAMESPACE-research-runs` | Each run's manifest, recipe, environment, raw responses and result. |
 
@@ -31,33 +30,32 @@ generation fails, so a reload or restart always ends the run that used it.
 
 `[research] enabled = true`, the shipped setting, starts the dispatcher with Ollama and lets the research hook
 load staged adapters. With the master switch off, the hook passes the runner through and loaf stops the
-research services on the next serving start.
+controller on the next serving start.
 
-The master switch and each of `[research.controller]`, `[research.telemetry]`, `[research.langfuse]` and
-`[research.openlit]` accept the same three startup modes.
+The master switch and `[research.controller]` accept three startup modes, like the
+[insight services](insight.md#enable-insight), which follow only their own sections.
 
 | `enabled` | Startup |
 | --- | --- |
 | `false` | Off. |
 | `true` | Starts with `loaf run offline` or `loaf run online`. |
-| `manual` | Starts with `loaf run research` after a serving profile is running. |
+| `manual` | Starts with `loaf run insight` after a serving profile is running. |
 
-The master switch decides how the services start. `true` follows each section: a service set to `true` starts
-with the serving profile, one set to `manual` with `loaf run research`. `manual` keeps the hook and dispatcher
-on but holds every enabled service back until `loaf run research`. `false` turns all of it off.
-
-The controller defaults to `manual`. Telemetry and its destinations default to `false`.
+The master switch decides how the controller starts. `true` follows `[research.controller]`: `true` starts it
+with the serving profile, `manual` with `loaf run insight`. `manual` keeps the hook and dispatcher on but holds the
+controller back until `loaf run insight`. `false` turns all of it off. The controller defaults to `manual`.
 
 1. Run `loaf setup research-key`, then `loaf build` on the connected preparation host. The setup part creates
-   the dispatcher key and the credentials for each enabled destination.
+   the key of the dispatcher, the controller and the collector's score relay.
 2. Download the recipe's model with the other models, for example
    `loaf download models --models-file model-examples/models.research.ini`.
 3. Stage the recipes with `loaf download research`.
 4. Start serving with `loaf run offline`. Use `--cpu` on a CPU-only host.
-5. Start the enabled research services with `loaf run research`. `loaf stop research` stops them while
-   serving continues. A serving restart stops them first and starts the services set to `true` again.
+5. Start the controller, and the enabled insight services set to `manual`, with `loaf run insight`.
+   `loaf stop insight` stops them while serving continues. A serving restart stops them first and starts the
+   services set to `true` again.
 
-`loaf status` reports the staged adapters, dispatcher, research service states and dashboard URLs.
+`loaf status` reports the staged adapters, the dispatcher and the controller with the insight services.
 
 ## Prepare a recipe
 
@@ -83,6 +81,27 @@ The volume then holds exactly the selected recipes: staging removes recipes, exp
 
 The shipped CPU reference recipe `stories15m-moe-shakespeare` uses llama.cpp's test model
 `ggml-org/stories15M_MOE` (MIT) with its Shakespeare adapter. It is for verification, not for chat.
+
+The example recipe `qwen2.5-7b-instruct-styles` needs a GPU with about 6 GB of memory. It pairs
+Qwen2.5-7B-Instruct Q4_K_M (Apache-2.0, 4.7 GB) with two style adapters that llama.cpp's maintainers
+converted to GGUF: `human-like` (rank 64, 726 MB) and `qwerus` (rank 32, 364 MB). The adapter repositories
+state no license; the recipe names the licenses of the fine-tunes they come from (Apache-2.0 and MIT). No
+experiment ships for it. To use it, add the model and select the recipe:
+
+```ini
+# models.ini
+[models.qwen-styles]
+name = Qwen2.5-7B-Instruct
+model = hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M
+
+# config.ini
+[research]
+recipes = stories15m-moe-shakespeare, qwen2.5-7b-instruct-styles
+```
+
+Then run `loaf download models` and `loaf download research`. Both adapters also change the token embedding
+and the output layer; staging checks the embedding pair in llama.cpp's order, A as [rank, vocabulary] and B as
+[rank, embedding].
 
 A model runner loads the adapters staged for it when Ollama loads the model next. A run reloads a runner whose
 adapters differ from the staged ones through Ollama when the model is idle; under continuous chat traffic the
@@ -164,72 +183,17 @@ The controller's API listens inside its container; `loaf research` reaches it wi
 as a bearer token. The published network has IP masquerading off, so the controller still gets no outbound
 connections.
 
-## Telemetry with Langfuse and OpenLIT
-
-Enable `[research.telemetry]` and at least one of `[research.langfuse]` and `[research.openlit]`. Set them all
-to `manual` to start them together with `loaf run research`, or set them all to `true` to start with serving.
-Run `loaf setup research-key` and `loaf build` on the preparation host after enabling a destination.
-
-| Destination | Data | First sign-in |
-| --- | --- | --- |
-| Langfuse | Each run is an experiment, each measurement is an item, and its margin is a `logprob-margin` score. | Open `http://localhost:3200`. Sign in as `research@loaf.local` with `LANGFUSE_INIT_USER_PASSWORD` from `[research.langfuse] secret_file`. With the [login service](open-webui.md#one-sign-in-through-the-login-service), choose **Local AI Ferry** instead. |
-| OpenLIT | Research and chat traces and llama.cpp runner metrics. | Open `http://localhost:3300`. Sign in as `user@openlit.io` with `openlituser`, then change the default password. With the [login service](open-webui.md#one-sign-in-through-the-login-service), choose the round button above the password form. OpenLIT keeps showing that form but refuses every password. |
-
-With the login service, Langfuse and OpenLIT accept no password sign-in, and `admin@[login] tls_host` takes
-the place of `research@loaf.local` and `user@openlit.io` as their administrator. Every other account starts as a
-Langfuse viewer and gets its own OpenLIT organisation; OpenLIT has no setting for a default organisation. loaf
-adapts OpenLIT's image for this at build time, and the build fails when a new OpenLIT release no longer matches.
-With `[login] enabled = false`, each service keeps its own administrator and generated password and offers
-password sign-in and sign-up again.
-
-The browser ports and bind addresses are configurable in the destination sections. Set the bind addresses to
-loopback for local access. The collector, stores, and OTLP receiver use internal Docker networks and have no
-published ports. Langfuse and OpenLIT each disable upstream telemetry. Their browser services also join a Docker
-bridge with IP masquerading disabled. [Settings](configuration.md#settings-and-shipped-defaults)
-
-The controller writes local results before exporting. The collector forwards traces to each enabled destination,
-reports Langfuse score delivery, and scrapes runner metrics for OpenLIT. Each OTLP exporter queues up to 1000
-requests and retries failed requests for `[research.telemetry] retry_seconds`. Langfuse score batches have
-separate bounded retries. An unavailable destination can lose its copy while serving and local runs continue.
-`loaf status` reports trace and score delivery counts since the collector started. A run's `telemetry.json`
-records the collector handoff and any score failures.
-
-### OpenLIT dashboard
-
-Open **Dashboards** in OpenLIT, open **More dashboard actions**, and choose **Import layout**. Select the
-[Local AI Ferry research dashboard](examples/dashboards/openlit-research.json), then open the imported board.
-Choose a time range that includes a research run. The board counts measurements and completed runs, and shows
-mean margin by example and scale for single-adapter sweeps, research request latency, and runner token throughput.
-Runner throughput appears after OpenLIT receives a scrape from a loaded runner that has generated tokens.
-
-### Ordinary chats
-
-Install [OpenTelemetry Chat Traces](examples/functions/otel_chat_traces.py) as a filter in Open WebUI. Enable it
-for the models you want to observe, or set it global. The default endpoint sends one GenAI span per chat completion
-to the managed collector. Message text stays local unless `include_content` is enabled. User IDs are hashed by
-default. [Open WebUI functions](open-webui.md#open-webui-example-functions)
-
-### Upgrade the earlier research settings
-
-Move `include_runs_in_backup` from `[research]` to `[research.controller]`, and set its `api_port` and
-`api_bind_address` there as `port` and `bind_address`.
-Remove the old `[research] otlp_*` keys and the `[telemetry]` section. Set the startup modes and use
-`[research.telemetry] retry_seconds` for the collector's retry window. Enable the managed destinations that should
-receive new traces.
-Run `loaf setup research-key` after updating those settings on an existing deployment.
-
 ## Backups
 
 Transfer settings and images with the research data for disconnected use. The `research` and `research-runs`
-types carry staged artifacts and run records. `research-langfuse` and `research-openlit` carry the selected
-service's database volumes and credentials. If the destination already has credentials, they must match those
-in the archive. Keep the backup private and run `loaf setup research-key` before starting the restored deployment.
+types carry staged artifacts and run records; the dashboards' types are described in
+[Insight](insight.md#backups). Run `loaf setup research-key` before starting the restored deployment.
 [Archive types](transfer.md#select-archive-types)
 
 ## Acceptance check
 
 The research gate runs the reference fixture with the locally built images in two disposable namespaces. It
-downloads the 73 MB reference model, so it needs Hugging Face access once. Enable both managed destinations
+downloads the 73 MB reference model, so it needs Hugging Face access once. Enable both insight dashboards
 before building the images. [Enable research](#enable-research)
 
 ```bash

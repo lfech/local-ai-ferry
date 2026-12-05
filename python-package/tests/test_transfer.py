@@ -23,7 +23,7 @@ from time import sleep
 import unittest
 from unittest.mock import patch
 
-from loaf import assets, cli, config, docs, research, setup, transfer
+from loaf import assets, cli, config, docs, insight, setup, transfer
 from loaf.progress import Progress, wait_status
 from tests import DATA, ROOT, StockDefaultsTestCase, git_fixture_environment
 
@@ -429,8 +429,8 @@ class TransferTests(StockDefaultsTestCase):
 
     # Credentials are only published after the volume restore, and only once they match.
     def test_research_database_credentials_are_published_after_the_volume_restore(self):
-        path = self.destination / "config/research-openlit.env"
-        content = research.new_secrets("openlit").encode("ascii")
+        path = self.destination / "config/insight-openlit.env"
+        content = insight.new_secrets("openlit").encode("ascii")
 
         # A failed volume restore must leave no credentials behind.
         with self.assertRaises(RuntimeError), transfer.restore_managed_secret(path, content, "openlit"):
@@ -446,7 +446,7 @@ class TransferTests(StockDefaultsTestCase):
 
         # Different credentials are rejected before the volumes are applied.
         with self.assertRaisesRegex(transfer.TransferError, "differ"), transfer.restore_managed_secret(
-                path, research.new_secrets("openlit").encode("ascii"), "openlit"):
+                path, insight.new_secrets("openlit").encode("ascii"), "openlit"):
             self.fail("A restore with different credentials must fail before applying volumes")
         self.assertEqual(path.read_bytes(), content)
 

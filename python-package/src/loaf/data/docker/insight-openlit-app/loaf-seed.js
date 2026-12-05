@@ -1,4 +1,4 @@
-// Local AI Ferry: the seeded first account of OpenLIT carries the login service's administrator address.
+// Local AI Ferry: the seeded first account of OpenLIT carries loaf's administrator address, admin@[login] tls_host.
 // OpenLIT treats its oldest account as instance administrator, and its seed makes it the default organisation's
 // owner. Signing in through the login service with that verified address uses this account.
 const SEED_EMAIL = "user@openlit.io";

@@ -358,9 +358,9 @@ def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group:
     return None if existed is not None else "kept"
 
 
-# Create a research service's secret file once; its databases keep the first passwords.
-def ensure_research_secrets(path: Path, text: str, label: str, *, group: str | None = None) -> str | None:
-    """Create the secret file of a research service once. Its databases keep the first passwords, so it is never
+# Create an insight service's secret file once; its databases keep the first passwords.
+def ensure_insight_secrets(path: Path, text: str, label: str, *, group: str | None = None) -> str | None:
+    """Create the secret file of an insight service once. Its databases keep the first passwords, so it is never
     replaced; delete the file together with the service's volumes to start over."""
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise SetupError(f"{path} must be a file.")
@@ -370,7 +370,7 @@ def ensure_research_secrets(path: Path, text: str, label: str, *, group: str | N
         return "kept"
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, pending = mkstemp(dir=path.parent, prefix=".loaf-research-secrets-")
+    descriptor, pending = mkstemp(dir=path.parent, prefix=".loaf-insight-secrets-")
     try:
         with os.fdopen(descriptor, "w", encoding="ascii") as output:
             output.write(text)

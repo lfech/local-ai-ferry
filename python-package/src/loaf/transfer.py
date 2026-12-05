@@ -22,7 +22,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
 from typing import Callable, Iterable, Sequence
 import zlib
 
-from . import assets, config, docs, locks, login, mcpo, research, websearch
+from . import assets, config, docs, insight, locks, login, mcpo, research, websearch
 from .progress import Progress, TrackedStream
 from .selection import Selection
 from .setup import (
@@ -50,29 +50,30 @@ EXECUTABLE_HEADER = b"#!/bin/bash\n# loaf standalone backup launcher v1\n"
 PAYLOAD_MARKER = b"\n__LOAF_PAYLOAD__\n\x1f\x8b"
 # Archive types in backup and restore order. Each type has one destination.
 TYPES = ("source", "config", "installers", "images", "models", "webui", "terminal", "mcpo", "research",
-         "research-runs", "research-langfuse", "research-openlit", "login")
+         "research-runs", "insight-langfuse", "insight-openlit", "login")
 ALIASES = {"project": ("config", "installers"),
            "volumes": ("models", "webui", "terminal", "mcpo", "research", "login")}
 REQUIRED_TYPES = {"terminal": ("webui",)}
 # Types without namespaced Docker resources or settings can restore into another namespace.
 PORTABLE_TYPES = ("source", "installers", "models", "research")
 # Types whose capture requires stopped services. Models use a consistent snapshot instead.
-SERVICE_TYPES = ("webui", "terminal", "mcpo", "research-runs", "research-langfuse", "research-openlit", "login")
-# Each volume of the research services and the login service, by archive type, with its directory in the archive.
+SERVICE_TYPES = ("webui", "terminal", "mcpo", "research-runs", "insight-langfuse", "insight-openlit", "login")
+# Each volume of the research, insight and login services, by archive type, with its directory in the archive.
 MANAGED_VOLUMES = {
     "research": {"research": "research"},
     "research-runs": {"research-runs": "runs"},
-    "research-langfuse": {"langfuse-postgres": "postgres", "langfuse-clickhouse": "clickhouse",
+    "insight-langfuse": {"langfuse-postgres": "postgres", "langfuse-clickhouse": "clickhouse",
                           "langfuse-redis": "redis", "langfuse-minio": "minio"},
-    "research-openlit": {"openlit-clickhouse": "clickhouse", "openlit-data": "data"},
+    "insight-openlit": {"openlit-clickhouse": "clickhouse", "openlit-data": "data"},
     "login": {"login": "data"},
 }
-RESEARCH_TYPES = ("research", "research-runs", "research-langfuse", "research-openlit")
+RESEARCH_TYPES = ("research", "research-runs")
+INSIGHT_TYPES = ("insight-langfuse", "insight-openlit")
 TERMINAL_VOLUME = "terminal/users.tar"
 TERMINAL_KEY = "terminal/terminal-server.key"
 MCPO_DEFINITION = "mcpo/definition.json"
 # The secret file that each managed type carries, by archive member, with the service that reads it.
-MANAGED_SECRETS = {**{f"research-{name}/secrets.env": name for name in research.SECRET_NAMES},
+MANAGED_SECRETS = {**{f"insight-{name}/secrets.env": name for name in insight.SECRET_NAMES},
                    "login/secrets.env": "login"}
 MEMBER_NAMES = frozenset({*(f"{kind}.tar" for kind in TYPES), TERMINAL_VOLUME, TERMINAL_KEY, MCPO_DEFINITION,
                           *MANAGED_SECRETS})
@@ -152,29 +153,29 @@ class TransferError(ValueError):
 
 # Compose the image tags for a namespace, including the optional service images.
 def image_names(namespace: str, *, include_terminal: bool = False, include_mcpo: bool = False,
-                include_web_search: bool = False, include_research: bool = False,
+                include_web_search: bool = False, include_insight: bool = False,
                 include_login: bool = False) -> tuple[str, ...]:
     tag = config.namespace_name(namespace) or "latest"
     return tuple(f"{image}:{tag}" for image in (
         *IMAGES, *((TERMINAL_IMAGE,) if include_terminal else ()), *((mcpo.IMAGE,) if include_mcpo else ()),
-        *((websearch.IMAGE,) if include_web_search else ()), *(research.ALL_IMAGES if include_research else ()),
+        *((websearch.IMAGE,) if include_web_search else ()), *(insight.ALL_IMAGES if include_insight else ()),
         *((login.IMAGE,) if include_login else ()),
     ))
 
 
 # Locate the secret file that a managed service reads for its credentials.
 def managed_secret_path(settings: config.Settings, project: Path, name: str) -> Path:
-    return login.secret_file(settings, project) if name == "login" else research.secret_file(settings, project, name)
+    return login.secret_file(settings, project) if name == "login" else insight.secret_file(settings, project, name)
 
 
 # Parse an archived secret file with the owning service's rules.
 def parse_managed_secret(data: bytes, name: str, label: str | Path) -> dict[str, str]:
-    return login.parse_secrets(data, label) if name == "login" else research.parse_secrets(data, name, label)
+    return login.parse_secrets(data, label) if name == "login" else insight.parse_secrets(data, name, label)
 
 
 # Read and validate the active secret file of a managed service.
 def read_managed_secret(path: Path, name: str) -> dict[str, str]:
-    return login.read_secrets(path) if name == "login" else research.read_secrets(path, name)
+    return login.read_secrets(path) if name == "login" else insight.read_secrets(path, name)
 
 
 # Map Compose volume names to the archive types that own them.
@@ -207,7 +208,8 @@ def type_selection(names) -> Selection:
 
 # Drop alias members for disabled services while keeping explicitly named types.
 def expand_types(names, *, terminal_available: bool = True, mcpo_available: bool = False,
-                 research_available: bool = False, login_available: bool = False, defaults=()) -> tuple[str, ...]:
+                 research_available: bool = False, insight_available: bool = False, login_available: bool = False,
+                 defaults=()) -> tuple[str, ...]:
     """Resolve archive types and aliases. The terminal type needs the WebUI data that owns its accounts.
 
     An alias leaves out the types of disabled services; a named type stays.
@@ -215,19 +217,20 @@ def expand_types(names, *, terminal_available: bool = True, mcpo_available: bool
     unavailable = {kind for kind, available in (("terminal", terminal_available), ("mcpo", mcpo_available),
                                                 ("login", login_available)) if not available}
     unavailable |= set() if research_available else set(RESEARCH_TYPES)
+    unavailable |= set() if insight_available else set(INSIGHT_TYPES)
     selection = names if isinstance(names, Selection) else type_selection(names)
     return selection.resolve(defaults, aliases=ALIASES, available=set(TYPES) - unavailable, requires=REQUIRED_TYPES)
 
 
 # Include only the types this deployment and checkout can actually provide.
 def default_backup_types(project: Path, *, terminal: bool, mcpo_enabled: bool = False,
-                         research: Sequence[str] = (), login_enabled: bool = False) -> tuple[str, ...]:
+                         managed: Sequence[str] = (), login_enabled: bool = False) -> tuple[str, ...]:
     """Back up every available type. The source exists only in a checkout; the settings decide the terminal, MCPO,
-    login and research types, which research names."""
+    login, research and insight types, of which managed names the research and insight ones."""
     checkout = checkout_paths(project) is not None
     absent = {kind for kind, available in (("source", checkout), ("terminal", terminal), ("mcpo", mcpo_enabled),
                                            ("login", login_enabled)) if not available}
-    absent |= set(RESEARCH_TYPES) - set(research)
+    absent |= set(RESEARCH_TYPES + INSIGHT_TYPES) - set(managed)
     return tuple(kind for kind in TYPES if kind not in absent)
 
 
@@ -669,7 +672,7 @@ def check_member(name: str, stream):
             validate_volume_payload(stream, set(MANAGED_VOLUMES[name.removesuffix(".tar")].values()), name)
         elif name in MANAGED_SECRETS:
             try:
-                parse_managed_secret(stream.read(max(research.SECRET_FILE_LIMIT, login.SECRET_FILE_LIMIT) + 1),
+                parse_managed_secret(stream.read(max(insight.SECRET_FILE_LIMIT, login.SECRET_FILE_LIMIT) + 1),
                                      MANAGED_SECRETS[name], name)
             except config.ConfigError as exc:
                 raise TransferError(str(exc)) from exc
@@ -1638,7 +1641,7 @@ def check_image_tags(platforms: dict[str, set[str]], namespace: str, *, skip_mcp
                      skip_web_search: bool = False) -> dict[str, set[str]]:
     core = set(image_names(namespace))
     allowed = set(image_names(namespace, include_terminal=True, include_mcpo=not skip_mcpo,
-                            include_web_search=not skip_web_search, include_research=True, include_login=True))
+                            include_web_search=not skip_web_search, include_insight=True, include_login=True))
     if not core <= platforms.keys() <= allowed:
         raise TransferError(
             f"Backup image tags {', '.join(sorted(platforms))} do not match namespace {namespace}. Select the "
@@ -2114,7 +2117,7 @@ def restore_managed_secret(path: Path, content: bytes, name: str, *, group: str 
         return
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=path.parent, prefix=".loaf-research-secrets-") as pending:
+    with NamedTemporaryFile(dir=path.parent, prefix=".loaf-managed-secrets-") as pending:
         pending.write(content)
         pending.flush()
         protect_terminal_key(pending.name, group)
@@ -2183,7 +2186,7 @@ def backup(
     skip_web_search: bool = False,
     include_mcpo_image: bool = False,
     managed_images: Sequence[str] = (),
-    research_settings: config.Settings | None = None,
+    secret_settings: config.Settings | None = None,
     mcpo_definition: Path | None = None,
     mcpo_registry: str = config.NPM_REGISTRY,
     config_dir: Path | None = None,
@@ -2205,12 +2208,12 @@ def backup(
     key = config.read_terminal_secret(terminal_key) if "terminal" in types else None
 
     # Managed credentials must be readable before any archive is written.
-    research_credentials = {}
+    managed_credentials = {}
     for member, name in MANAGED_SECRETS.items():
         if member.split("/")[0] in types:
-            path = managed_secret_path(research_settings or config.Settings(), project, name)
+            path = managed_secret_path(secret_settings or config.Settings(), project, name)
             values = read_managed_secret(path, name)
-            research_credentials[member] = "".join(f"{key}={value}\n" for key, value in values.items())
+            managed_credentials[member] = "".join(f"{key}={value}\n" for key, value in values.items())
 
     # Prepare MCPO before the image and volume sections use its definition.
     definition = None
@@ -2334,9 +2337,9 @@ def backup(
                            staging / f"{kind}.tar", f"Save {kind}.tar")
             members = [f"{kind}.tar"]
             secret = f"{kind}/secrets.env"
-            if secret in research_credentials:
+            if secret in managed_credentials:
                 (staging / secret).parent.mkdir()
-                (staging / secret).write_text(research_credentials[secret], encoding="ascii")
+                (staging / secret).write_text(managed_credentials[secret], encoding="ascii")
                 members.append(secret)
             add(kind, *members)
 
@@ -2558,12 +2561,12 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
     restores_users = "terminal" in requested and TERMINAL_VOLUME in {
         member["path"] for member in items["terminal"]["members"]}
     existing_users = require_empty_volume(project, namespace, users) if restores_users else None
-    research_targets = {kind: {f"{namespace}-{key}": directory for key, directory in MANAGED_VOLUMES[kind].items()}
+    managed_targets = {kind: {f"{namespace}-{key}": directory for key, directory in MANAGED_VOLUMES[kind].items()}
                         for kind in MANAGED_VOLUMES if kind in requested}
-    if research_targets and "images" not in requested:
+    if managed_targets and "images" not in requested:
         require_helper_image(project, namespace)
-    # A failed restore removes the research volumes it created, so a retry finds them new again.
-    created_research = [volume for volumes in research_targets.values() for volume in volumes
+    # A failed restore removes the research and insight volumes it created, so a retry finds them new again.
+    created_managed = [volume for volumes in managed_targets.values() for volume in volumes
                         if require_empty_volume(project, namespace, volume) is None]
     mcpo_volume = mcpo.volume_name(namespace)
     restores_mcpo = "mcpo" in requested
@@ -2662,13 +2665,13 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
                                                      previous_path=previous_key))
 
         # Credential paths must be distinct and must not collide with published files.
-        research_credentials = {member: managed_secret_path(settings, project, name)
+        managed_credentials = {member: managed_secret_path(settings, project, name)
                                 for member, name in MANAGED_SECRETS.items() if member.split("/")[0] in requested}
-        if len(set(research_credentials.values())) != len(research_credentials):
+        if len(set(managed_credentials.values())) != len(managed_credentials):
             raise TransferError("Langfuse, OpenLIT and the login service need separate credential files for restore.")
         other_files = {terminal_key, previous_key, config.terminal_secret_path(project, settings.research_secret_file),
                        *(target for _, target in config_targets + installer_targets + checkout_entries)}
-        for member, path in research_credentials.items():
+        for member, path in managed_credentials.items():
             name = MANAGED_SECRETS[member]
             if path in other_files:
                 raise TransferError(f"The backup uses the credential path {path} for another file.")
@@ -2723,9 +2726,9 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
                            staging / "mcpo.tar", "Restore mcpo.tar", send=True)
 
         # Research volumes are removed again if a later step fails.
-        with remove_volumes_on_failure(project, created_research,
-                                       [volume for volumes in research_targets.values() for volume in volumes]):
-            for kind, volumes in research_targets.items():
+        with remove_volumes_on_failure(project, created_managed,
+                                       [volume for volumes in managed_targets.values() for volume in volumes]):
+            for kind, volumes in managed_targets.items():
                 for key in MANAGED_VOLUMES[kind]:
                     ensure_compose_volume(project, namespace, key)
                 docker_archive(project, volume_command(restore=True, namespace=namespace, volumes=volumes),

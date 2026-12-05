@@ -27,7 +27,7 @@ import time
 import unittest
 from uuid import uuid4
 
-from loaf import research, transfer
+from loaf import insight, research, transfer
 from loaf.testing import Precondition
 from tests import DATA, ROOT
 from tests.docker_support import DOCKER_COMPOSE, DOCKER_TESTS, command, local_image_precondition
@@ -44,7 +44,7 @@ IMAGES = {"loaf/ollama-offline": {"/usr/local/lib/loaf/research-dispatcher.py": 
                             for name in ("controller.py", "client.py", "collector.py", "gguf.py", "otlp.py")},
           # The downloader, and the WebUI that streams the ordinary requests.
           "loaf/ollama-online": {}, "loaf/open-webui": {},
-          **{name: {} for name in research.ALL_IMAGES if name != research.IMAGE}}
+          **{name: {} for name in insight.ALL_IMAGES if name != research.IMAGE}}
 # Drift from the fixed CPU reference and drift between runs on the same backend are independent checks.
 PINNED_BUILD = "b1-f5e6915c2"
 CPU_REFERENCE_DRIFT = 1e-3
@@ -119,16 +119,20 @@ class Deployment:
             enabled = false
             [web_search]
             enabled = false
+            [login]
+            enabled = false
             [research]
             enabled = true
             recipes = stories15m-moe-shakespeare
-            [research.langfuse]
+            [research.controller]
+            enabled = manual
+            [insight.langfuse]
             enabled = {"manual" if langfuse else "false"}
             port = {self.langfuse_port}
-            [research.openlit]
+            [insight.openlit]
             enabled = {"manual" if openlit else "false"}
             port = {self.openlit_port}
-            [research.telemetry]
+            [insight.telemetry]
             enabled = {"manual" if openlit else "false"}
             retry_seconds = 5
             """))
@@ -195,7 +199,7 @@ class Deployment:
 
     # Query the Langfuse public API with the run's project key.
     def langfuse(self, path: str, **params) -> list[dict]:
-        env = research.read_secrets(self.root / "config/research-langfuse.env", "langfuse")
+        env = insight.read_secrets(self.root / "config/insight-langfuse.env", "langfuse")
         key = f"{env['LANGFUSE_INIT_PROJECT_PUBLIC_KEY']}:{env['LANGFUSE_INIT_PROJECT_SECRET_KEY']}"
         authorization = "Basic " + base64.b64encode(key.encode()).decode()
         url = f"http://127.0.0.1:{self.langfuse_port}/api/public/{path}?{urlencode(params)}"
@@ -209,7 +213,7 @@ class Deployment:
 
     # Run a query against OpenLIT's ClickHouse and parse JSONEachRow output.
     def clickhouse(self, query: str, **parameters) -> list[dict]:
-        output = self.exec("research-openlit-clickhouse", "sh", "-c",
+        output = self.exec("insight-openlit-clickhouse", "sh", "-c",
                            'exec clickhouse-client --password="$CLICKHOUSE_PASSWORD" --database=openlit "$@"',
                            "clickhouse-client", "--format", "JSONEachRow", "--query", query,
                            *(f"--param_{name}={value}" for name, value in parameters.items()))
@@ -349,7 +353,7 @@ class ResearchGateTests(unittest.TestCase):
         self.assertTrue(reference.strip())
 
         # Starting the controller leaves the serving containers alone.
-        self.assertFalse(any(first.container(service) for service in research.ALL_SERVICES))
+        self.assertFalse(any(first.container(service) for service in insight.ALL_SERVICES))
         first.loaf("run", "research")
         self.assertEqual({service: first.container(service) for service in serving}, serving)
 
@@ -396,7 +400,7 @@ class ResearchGateTests(unittest.TestCase):
         self.assertNotIn("langfuse.observation.output", chat_spans[0]["attributes"])
 
         # OpenLIT is unavailable during the next sweep. Durability, ordinary streams and Langfuse are independent.
-        command(["docker", "stop", first.container("research-openlit")])
+        command(["docker", "stop", first.container("insight-openlit")])
         outage = first.submit("submit", "adapter-margin")
         self.assertEqual(first.stream(), reference)
         self.assert_reference_margins(first.wait(outage))
@@ -407,7 +411,7 @@ class ResearchGateTests(unittest.TestCase):
 
         first.loaf("stop")
         archive = self.root / "research.tar.gz"
-        types = ("models", "research", "research-runs", "research-langfuse")
+        types = ("models", "research", "research-runs", "insight-langfuse")
         transfer.backup(first.root, archive, lambda: None, types=types, namespace=f"loaf-{first.namespace}",
                         namespace_name=first.namespace, compression_level=1)
         second = self.deployment(langfuse=True)

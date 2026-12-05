@@ -1,6 +1,7 @@
 """Short, color-coded status lines: "DESCRIPTION: [ok]".
 
-A step's line reads "DESCRIPTION: [working]" while it runs and ends as [ok], [kept] when it found its result
+A step's line reads "DESCRIPTION: [working]" while it runs, followed on a terminal by the latest progress of a
+step that reports it, such as a model download or an image build, and ends as [ok], [kept] when it found its result
 already in place, [skip], [fail] when its work failed, [error] when loaf could not run it, or [abort] on an
 interrupt. Everything that the step and its child processes write goes to a log, whose path a failed step shows
 with the end of its output. Lines that loaf prints during a step starting with "Note:" or "Warning:" need the
@@ -54,6 +55,80 @@ def save_timings(path: Path, timings: dict[str, float]) -> None:
         os.replace(temporary, path)
     except OSError:
         pass
+
+# How much of the end of a step's log the progress text is taken from, once per second.
+PROGRESS_TAIL = 4096
+# Terminal control sequences, also one that the tail cuts off; a cursor movement separates two redraws of a line.
+CONTROL = re.compile(r"\x1b(\[[0-9;?]*[ -/]*([@-~]|$)|\][^\x07\x1b]*(\x07|\x1b\\|$))?")
+# BuildKit's plain output: "#12 [service stage 3/5] RUN ..." starts step 3 of a stage's 5, "#12 DONE 0.4s" or
+# "#12 CACHED" finishes it, and each of its lines starts with the "#12 " of the operation that it belongs to.
+# "#20 [service] exporting to image" ends a service's image.
+BUILD_STEP = re.compile(r"#(\d+) \[(.*?) ?(\d+)/(\d+)\] ")
+BUILD_EXPORT = re.compile(r"#(\d+) \[([^\] ]+)\] exporting to image")
+BUILD_FINISHED = re.compile(r"#(\d+) (DONE|CACHED)\b")
+BUILD_LINE = re.compile(r"#\d+ ")
+# The longest unfinished output line kept between two reads; a longer one is not counted as a build step.
+LINE_LIMIT = 65536
+# Ollama names the layer it downloads, "pulling 65b8fcd92af6: 45% ...", which only lengthens the line.
+OLLAMA_LAYER = re.compile(r"pulling [0-9a-f]{12,}: ")
+# The space between a number and its byte unit, as in "2.1 GB" or "50 MB/s", which the progress text drops.
+UNIT_SPACE = re.compile(r"(?<=\d) (?=[kKMGTP]?i?B\b)")
+
+
+# Keep the printable text of one output line, without progress bars, spinners or repeated spaces.
+def _printable(segment: str) -> str:
+    kept = "".join(character for character in segment if character.isprintable()
+                   and not ("\u2580" <= character <= "\u259f" or "\u2800" <= character <= "\u28ff"))
+    return " ".join(kept.split())
+
+
+# Count BuildKit's finished build steps in a step's output, line by line.
+class BuildSteps:
+    """The build steps that BuildKit finished, of all steps in the stages that it has started so far.
+
+    BuildKit shows a step that two images share only once, under one of them; the other image's step counts as
+    finished when that image's export finishes."""
+
+    def __init__(self):
+        self.operations: dict[str, tuple[str, int]] = {}
+        self.exports: dict[str, str] = {}
+        self.totals: dict[str, int] = {}
+        self.finished: set[tuple[str, int]] = set()
+
+    # Note a step's start with its stage's size, an image's export, or the finish of either.
+    def feed(self, line: str) -> None:
+        if step := BUILD_STEP.match(line):
+            operation, stage, number, total = step.groups()
+            self.operations[operation] = (stage, int(number))
+            self.exports.pop(operation, None)
+            self.totals[stage] = int(total)
+        elif export := BUILD_EXPORT.match(line):
+            self.exports[export[1]] = export[2]
+            self.operations.pop(export[1], None)
+        elif finished := BUILD_FINISHED.match(line):
+            if finished[1] in self.operations:
+                self.finished.add(self.operations[finished[1]])
+            elif image := self.exports.get(finished[1]):
+                self.finished.update((stage, number) for stage, total in self.totals.items()
+                                     if stage == image or stage.startswith(f"{image} ")
+                                     for number in range(1, total + 1))
+
+    def describe(self) -> str | None:
+        return f"{len(self.finished)}/{sum(self.totals.values())} steps done" if self.totals else None
+
+
+# Find the latest progress in the end of a step's output.
+def progress(tail: str, build: BuildSteps | None = None) -> str | None:
+    """The last line that the step's tools printed or redrew, or for BuildKit's output the count of its finished
+    build steps; None when there is no news, such as BuildKit output before its first build step."""
+    lines = [text for text in map(_printable, re.split(r"[\r\n]", CONTROL.sub("\n", tail))) if text]
+    if not lines:
+        return None
+    if not BUILD_LINE.match(lines[-1]):
+        return UNIT_SPACE.sub("", OLLAMA_LAYER.sub("", lines[-1], count=1))
+
+    return build.describe() if build else None
+
 
 # Results that a step reports by returning one of these instead of None.
 RESULT_STATES = ("ok", "kept", "skip", "warn")
@@ -219,10 +294,11 @@ class Steps:
 
     # Run a step, returning its state and converting accepted errors into a skip.
     def run(self, description: str, action: Callable[[], object], *,
-            skip: Callable[[Exception], bool] = lambda _: False) -> str:
+            skip: Callable[[Exception], bool] = lambda _: False, show_progress: bool = False) -> str:
         """Return the step's state: ok, the result state that action returns, or skip when skip accepts its error.
 
-        Any other error ends the line as fail, error or abort and propagates.
+        Any other error ends the line as fail, error or abort and propagates. show_progress adds the latest line of
+        the step's output, such as a download's percentage, behind [working] on a terminal.
         """
         out = sys.stdout
         tty = not self.verbose and _isatty(out)
@@ -241,7 +317,7 @@ class Steps:
         start = log.tell()
         results = _Results(log)
         estimate = self.timings.get(description)
-        timer = _Timer(description, out, estimate) if tty else None
+        timer = _Timer(description, out, estimate, (self.path, start) if show_progress else None) if tty else None
         try:
             with timer or _nothing(), self._captured(log, results):
                 state = action()
@@ -362,9 +438,15 @@ class _Timer:
     """The elapsed time behind [working] on a terminal, redrawn every second on the terminal's own descriptor."""
 
     # Duplicate the descriptor so timer output does not disturb buffered streams.
-    def __init__(self, description: str, stream, estimate: float | None = None):
+    def __init__(self, description: str, stream, estimate: float | None = None,
+                 source: tuple[Path, int] | None = None):
+        """source is the step's log and where its output starts, to show its latest progress."""
         self.description = description
         self.estimate = estimate
+        self.source = source
+        self.detail = ""
+        # The build steps counted in the log up to offset, and the start of a line that was still being written.
+        self.build, self.offset, self.rest = BuildSteps(), source[1] if source else 0, b""
 
         try:
             self.descriptor = os.dup(stream.fileno())
@@ -392,14 +474,42 @@ class _Timer:
             percent = min(99, 100 * seconds // int(self.estimate))
             filled = min(10, percent // 10)
             remaining = max(0, int(self.estimate) - seconds)
-            text = (f"\r\x1b[K{self.description}: [{'#' * filled}{'-' * (10 - filled)}] "
+            text = (f"{self.description}: [{'#' * filled}{'-' * (10 - filled)}] "
                     f"{percent}% ETA {remaining // 60}:{remaining % 60:02d}")
         else:
             elapsed = f" {seconds // 60}:{seconds % 60:02d}" if seconds >= 5 else ""
-            text = f"\r\x1b[K{self.description}: [working{elapsed}]"
+            text = f"{self.description}: [working{elapsed}]"
+
+        # The progress fills the rest of the terminal's width: a wrapped line could not be redrawn.
+        self.detail = self.latest() or self.detail
+        try:
+            columns = os.get_terminal_size(self.descriptor).columns
+        except OSError:
+            columns = 80
+        room = columns - 1 - len(text) - 1
+        if self.detail and room >= 10:
+            text += " " + (self.detail if len(self.detail) <= room else self.detail[:room - 1].rstrip() + "…")
 
         with suppress(OSError):
-            os.write(self.descriptor, text.encode())
+            os.write(self.descriptor, f"\r\x1b[K{text}".encode())
+
+    # Count the build steps in the log's new lines, then read the latest progress from the end of the log.
+    def latest(self) -> str | None:
+        if self.source is None:
+            return None
+
+        path, start = self.source
+        try:
+            with path.open("rb") as log:
+                log.seek(self.offset)
+                lines, _, rest = (self.rest + log.read()).rpartition(b"\n")
+                self.offset, self.rest = log.tell(), rest[-LINE_LIMIT:]
+                for line in lines.decode("utf-8", "replace").splitlines():
+                    self.build.feed(line)
+                log.seek(max(start, self.offset - PROGRESS_TAIL))
+                return progress(log.read(PROGRESS_TAIL).decode("utf-8", "replace"), self.build)
+        except OSError:
+            return None
 
     # Redraw once per second until the context exits.
     def redraw(self) -> None:

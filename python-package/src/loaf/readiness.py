@@ -10,7 +10,7 @@ import socket
 import subprocess
 from typing import TYPE_CHECKING
 
-from . import acceleration, assets, config, login, mcpo, research, statusline, testdeps, transfer, websearch
+from . import acceleration, assets, config, insight, login, mcpo, research, statusline, testdeps, transfer, websearch
 from .deployment import PROFILES, SERVING_OLLAMA, SERVING_WEBUI, TERMINAL_PROFILE, Step
 
 if TYPE_CHECKING:
@@ -53,8 +53,8 @@ def compose_output(compose: Compose, *arguments: str) -> str:
         profiles += (mcpo.PROFILE,)
     if compose.settings.web_search_enabled:
         profiles += (websearch.PROFILE,)
-    if research.active(compose.settings):
-        profiles += (research.PROFILE,)
+    if insight.active(compose.settings):
+        profiles += (insight.PROFILE,)
     if compose.settings.login_enabled:
         profiles += (login.PROFILE,)
 
@@ -167,17 +167,17 @@ def probe_address(address: str) -> str:
 
 
 # Ensure the WebUI host ports are either already owned by this deployment or free to bind.
-def check_ports(compose: Compose, services: dict) -> str:
+def check_ports(compose: Compose, services: dict, containers: list[dict]) -> str:
     host = os.environ.get("DOCKER_HOST") if not os.environ.get("DOCKER_CONTEXT") else None
     if not host:
         host = docker_output(compose, ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"])
     if not host.startswith("unix://"):
         raise ValueError("Cannot test host ports from this Docker endpoint. Run status on the Docker host.")
 
-    # Published ports of already running containers, which are allowed to keep their bindings.
-    containers = compose_containers(compose, *SERVING_WEBUI)
+    # Published ports of the running WebUI containers, which are allowed to keep their bindings.
     published = [
-        port for container in containers if container["State"] == "running" for port in (container["Publishers"] or ())
+        port for container in containers if container.get("Service") in SERVING_WEBUI and container["State"] == "running"
+        for port in (container["Publishers"] or ())
     ]
 
     # Configured host ports from the resolved Compose services.
@@ -247,14 +247,6 @@ class _Reporter:
         self.failed = True
         print_result("FAIL", label, detail)
 
-    # Run independent checks concurrently, but report their results in the declared order.
-    def report_many(self, checks, *, status="OK"):
-        """Run independent read-only checks at the same time and report them in their order."""
-        with ThreadPoolExecutor(max_workers=max(1, min(8, len(checks)))) as pool:
-            futures = [pool.submit(check_item) for _, check_item in checks]
-
-        return [self.report(label, future.result, status=status) for (label, _), future in zip(checks, futures)]
-
     # Convert check exceptions into a failure line and return the check's value.
     def report(self, label, check_item, *, status="OK"):
         try:
@@ -288,14 +280,14 @@ def _engine_version(compose: Compose):
 
 
 # Report Docker and Compose versions, with warnings for older-but-usable combinations.
-def _docker_report(compose: Compose, report, cpu: bool):
-    # Compose version checks are deferred so the report can turn errors into a status line.
+def _docker_report(compose: Compose, report, cpu: bool, early: dict):
+    # Parse the version that _check fetched, so the report can turn errors into a status line.
     def compose_version():
-        version = docker_output(compose, ["docker", "compose", "version", "--short"])
+        version = early["compose"].result()
         return parse_compose_release(version), version
 
     print("\nDocker and Compose", flush=True)
-    engine = report("Docker Engine version check", lambda: _engine_version(compose), status=None)
+    engine = report("Docker Engine version check", early["engine"].result, status=None)
     if engine is not None:
         major, version = engine
         # Only an enabled terminal server uses the bridge isolation.
@@ -315,16 +307,13 @@ def _docker_report(compose: Compose, report, cpu: bool):
 
 
 # Resolve Compose configuration, validate enabled secrets, and list optional services.
-def _configuration(compose: Compose, report, cpu: bool):
+def _configuration(compose: Compose, report, cpu: bool, early: dict):
     print("\nConfiguration", flush=True)
     print_result("OK", "Launcher configuration")
     if cpu:
         print_result("OK", "Inference mode", "CPU")
 
-    services = report(
-        "Compose configuration",
-        lambda: json.loads(compose_output(compose, "config", "--format", "json"))["services"],
-    )
+    services = report("Compose configuration", lambda: json.loads(early["config"].result())["services"])
 
     # Validate the key file without exposing its contents.
     if compose.settings.terminal_server_enabled:
@@ -376,15 +365,15 @@ def _configuration(compose: Compose, report, cpu: bool):
         (compose.settings.web_search_enabled, websearch.image_name(compose.namespace), "web search"),
         (compose.settings.login_enabled, login.image_name(compose.namespace), "login"),
     )
-    # Every research image, enabled when its [research.<service>] section is.
-    needed = research.images(compose.settings, compose.namespace)
+    # Every image of the insight profile, enabled when research or its service needs it.
+    needed = insight.images(compose.settings, compose.namespace)
     tag = config.namespace_name(compose.namespace) or "latest"
-    optional += tuple((f"{image}:{tag}" in needed, f"{image}:{tag}", "research") for image in research.ALL_IMAGES)
+    optional += tuple((f"{image}:{tag}" in needed, f"{image}:{tag}", "insight") for image in insight.ALL_IMAGES)
 
     for enabled, _, label in optional[:4]:
         print_result("OK" if enabled else "SKIP", f"Optional service {label}", "enabled" if enabled else "disabled")
-    print_result("OK" if research.active(compose.settings) else "SKIP", "Optional service research",
-                 research.describe_modes(compose.settings))
+    print_result("OK" if insight.active(compose.settings) else "SKIP", "Optional services research and insight",
+                 insight.describe_modes(compose.settings))
 
     return services, optional
 
@@ -399,8 +388,7 @@ def _local_image(compose: Compose, image: str) -> str:
 
 
 # Check all required images, mention stale optional ones, then run backend-specific GPU checks.
-def _images_report(compose: Compose, reporter: _Reporter, cpu: bool, services: dict, optional):
-    report = reporter.report
+def _images_report(compose: Compose, reporter: _Reporter, cpu: bool, services: dict, optional, pool):
     # Required images are the serving backend, WebUI, download helper and every enabled optional service.
     try:
         backend_images = {services[service]["image"] for service in SERVING_OLLAMA}
@@ -416,29 +404,22 @@ def _images_report(compose: Compose, reporter: _Reporter, cpu: bool, services: d
     rocm = not cpu and compose.settings.gpu_backend == "rocm"
     print("\nLocal images" if cpu or rocm else "\nLocal images and GPU", flush=True)
     names = sorted(images)
-    found = reporter.report_many([(f"Local image {image}", lambda image=image: _local_image(compose, image))
-                                  for image in names])
+    stale = [(image, label, pool.submit(_local_image, compose, image))
+             for enabled, image, label in optional if not enabled and image not in images]
+    found = [reporter.report(f"Local image {image}", future.result)
+             for image, future in [(image, pool.submit(_local_image, compose, image)) for image in names]]
     available = {image for image, platform in zip(names, found) if platform is not None}
 
     # Disabled services may still have stale images; report them without failing readiness.
-    for enabled, image, label in optional:
-        if enabled or image in images:
-            continue
+    for image, label, future in stale:
         try:
-            platform = _local_image(compose, image)
+            platform = future.result()
         except ValueError:
-            # The images of research services that are off are listed only when present.
-            if label != "research":
+            # The images of insight services that are off are listed only when present.
+            if label != "insight":
                 print_result("SKIP", f"Local image {image}", f"{label} is disabled")
         else:
             print_result("OK", f"Optional local image {image}", platform)
-
-    # GPU validation only makes sense for a present backend image and the matching host stack.
-    if rocm:
-        _amd_report(compose, reporter, sorted(backend_images & available))
-    elif not cpu:
-        for image in sorted(backend_images & available):
-            report(f"NVIDIA GPU access for {image}", lambda: check_gpu(compose, image))
 
     return backend_images, available
 
@@ -497,106 +478,121 @@ def _amd_report(compose: Compose, reporter: _Reporter, images: list[str]) -> Non
 
 
 # Check volume mounts with any available Ollama image, then test the WebUI ports.
-def _storage_report(compose: Compose, reporter: _Reporter, services: dict, backend_images: set,
-                    available: set) -> None:
+def _storage_report(reporter: _Reporter, late: dict) -> None:
     print("\nStorage and networking", flush=True)
-    helper = next(iter(sorted(backend_images & available)), None)
-
-    if helper is not None:
-        reporter.report_many([
-            (f"Volume {volume}",
-             lambda volume=volume, role=role: check_volume(compose, helper, volume, models=role == "ollama"))
-            for volume, role in transfer.volume_names(compose.namespace).items()])
+    if late["volumes"]:
+        for volume, future in late["volumes"].items():
+            reporter.report(f"Volume {volume}", future.result)
     else:
         print_result("SKIP", "Volume mount checks", "Requires a local Ollama serving image")
 
-    reporter.report("WebUI host ports", lambda: check_ports(compose, services))
+    reporter.report("WebUI host ports", late["ports"].result)
 
 
-# Validate staged adapters, the serving dispatcher, and each enabled research component.
-def _research_report(compose: Compose, reporter: _Reporter, available: set) -> None:
-    """Research readiness: the staged adapters, the dispatcher in the serving Ollama and the controller."""
-    print("\nResearch", flush=True)
+# The staged research adapters, for status.
+def staged_adapters(compose: Compose, available: set) -> str:
+    """Ask the research image's client to list the staged adapters from the read-only config volume."""
     image = research.image_name(compose.namespace)
     config_volume, _ = research.volume_names(compose.namespace)
+    if image not in available:
+        raise ValueError(f"needs the local image {image}. Run loaf build.")
+    if not volume_exists(compose, config_volume):
+        raise ValueError(f"volume {config_volume} does not exist. Run loaf download research or loaf restore research.")
 
-    # Ask the image's client to list staged adapters from the read-only config volume.
-    def staged():
-        if image not in available:
-            raise ValueError(f"needs the local image {image}. Run loaf build.")
-        if not volume_exists(compose, config_volume):
-            raise ValueError(f"volume {config_volume} does not exist. Run loaf download research or loaf restore research.")
+    mount = f"type=volume,source={config_volume},target=/research/config,volume-nocopy,readonly"
+    listed = json.loads(docker_output(compose, [
+        *probe_container("--mount", mount, "--entrypoint", "python3"),
+        image, research.CLIENT[1], "staged"]))["adapters"]
+    if not listed:
+        raise ValueError(f"no adapters in {config_volume}. Run loaf download research.")
 
-        mount = f"type=volume,source={config_volume},target=/research/config,volume-nocopy,readonly"
-        listed = json.loads(docker_output(compose, [
-            *probe_container("--mount", mount, "--entrypoint", "python3"),
-            image, research.CLIENT[1], "staged"]))["adapters"]
-        if not listed:
-            raise ValueError(f"no adapters in {config_volume}. Run loaf download research.")
+    return f"{len(listed)} in {config_volume}; {research.describe(compose.settings)}"
 
-        return f"{len(listed)} in {config_volume}; {research.describe(compose.settings)}"
 
-    reporter.report("Staged research adapters", staged)
-    containers = reporter.report("Research containers", lambda: compose_containers(compose), status=None)
+# Validate the staged adapters and the serving dispatcher with research on, and each enabled component.
+def _insight_report(compose: Compose, reporter: _Reporter, staged, containers) -> None:
+    """Readiness of the insight profile: with research on, the staged adapters and the dispatcher in the serving
+    Ollama; then the dashboards, the collector and the controller.
+
+    staged and containers return the staged adapters and the running containers, which status fetched earlier.
+    """
+    with_research = research.active(compose.settings)
+    print("\nResearch and insight", flush=True)
+    if with_research:
+        reporter.report("Staged research adapters", staged)
+    containers = reporter.report("Insight containers", containers, status=None)
     if containers is None:
         return
 
     running = {item["Service"]: item.get("Health") for item in containers if item["State"] == "running"}
     serving = [service for service in SERVING_OLLAMA if service in running]
-    if not serving:
-        print_result("SKIP", "Research dispatcher", "no serving profile runs")
-    else:
-        # Verify the dispatcher from inside the running serving container.
-        def dispatcher():
-            profile = "offline" if serving[0] == "ollama-offline" else "online"
-            try:
-                docker_output(compose, compose.command(research.dispatcher_check(profile)))
-            except subprocess.CalledProcessError as exc:
-                raise ValueError(f"{serving[0]} has no research dispatcher. It started before [research] enabled = "
-                                 "true or from an image without the research hook: run loaf build, then loaf run "
-                                 "with its profile.") from exc
-            return f"{serving[0]} port {research.DISPATCHER_PORT}"
 
-        reporter.report("Research dispatcher", dispatcher)
+    # Verify the dispatcher from inside the running serving container.
+    def dispatcher():
+        profile = "offline" if serving[0] == "ollama-offline" else "online"
+        try:
+            docker_output(compose, compose.command(research.dispatcher_check(profile)))
+        except subprocess.CalledProcessError as exc:
+            raise ValueError(f"{serving[0]} has no research dispatcher. It started before [research] enabled = "
+                             "true or from an image without the research hook: run loaf build, then loaf run "
+                             "with its profile.") from exc
+        return f"{serving[0]} port {research.DISPATCHER_PORT}"
 
-    for component in research.COMPONENTS:
-        selected = research.mode(compose.settings, component.name)
-        if selected == "false":
-            continue
+    # Read the collector's delivery counters from inside its container.
+    def collector():
+        counts = json.loads(docker_output(compose, compose.command(insight.collector_counts_step())))
+        return insight.describe_counts(counts)
 
-        up = [service for service in component.services if service in running]
-        if not up:
-            starts = "the serving profile" if selected == "true" else "loaf run research"
-            print_result("SKIP", component.label, f"stopped; it starts with {starts}")
-            continue
-        if len(up) < len(component.services):
-            missing = ", ".join(service for service in component.services if service not in up)
-            reporter.fail(component.label, f"{missing} not running; run loaf run research")
-            continue
-        if health := [f"{service} {running[service]}" for service in up if running[service] not in (None, "", "healthy")]:
-            reporter.fail(component.label, ", ".join(health))
-            continue
-        if component.name == "telemetry":
-            # Read the collector's delivery counters from inside its container.
-            def collector():
-                counts = json.loads(docker_output(compose, compose.command(research.collector_counts_step())))
-                return research.describe_counts(counts)
+    # With -v, include the controller's runner list in the status detail.
+    def runners():
+        output = docker_output(compose, compose.command(research.client_step("runners")))
+        return "running\n" + output if compose.verbose else "running"
 
-            line, dropped = reporter.report(component.label, collector, status=None) or ("", False)
-            if line:
-                # Dropped data is lost for that destination only; the run records stay complete.
-                print_result("WARN" if dropped else "OK", component.label, f"running; {line}")
-        elif component.name == "controller":
-            # With -v, include the controller's runner list in the status detail.
-            def runners():
-                output = docker_output(compose, compose.command(research.client_step("runners")))
-                return "running\n" + output if compose.verbose else "running"
+    # A component is ready when all its services run and none reports a health other than healthy.
+    def ready(component):
+        return all(running.get(service, "missing") in (None, "", "healthy") for service in component.services)
 
-            reporter.report(component.label, runners)
-        else:
-            address = research.web_url(getattr(compose.settings, f"research_{component.name}_bind_address"),
-                                       getattr(compose.settings, f"research_{component.name}_port"))
-            print_result("OK", component.label, f"running at {address}")
+    # The probes inside running containers are independent, so they run at the same time.
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        probes = {"dispatcher": pool.submit(dispatcher) if serving and with_research else None}
+        for component in insight.COMPONENTS:
+            if insight.mode(compose.settings, component.name) != "false" and ready(component):
+                probe = {"telemetry": collector, "controller": runners}.get(component.name)
+                probes[component.name] = probe and pool.submit(probe)
+
+        if with_research and not serving:
+            print_result("SKIP", "Research dispatcher", "no serving profile runs")
+        elif with_research:
+            reporter.report("Research dispatcher", probes["dispatcher"].result)
+
+        for component in insight.COMPONENTS:
+            selected = insight.mode(compose.settings, component.name)
+            if selected == "false":
+                continue
+
+            up = [service for service in component.services if service in running]
+            if not up:
+                starts = "the serving profile" if selected == "true" else "loaf run insight"
+                print_result("SKIP", component.label, f"stopped; it starts with {starts}")
+                continue
+            if len(up) < len(component.services):
+                missing = ", ".join(service for service in component.services if service not in up)
+                reporter.fail(component.label, f"{missing} not running; run loaf run insight")
+                continue
+            if health := [f"{service} {running[service]}" for service in up
+                          if running[service] not in (None, "", "healthy")]:
+                reporter.fail(component.label, ", ".join(health))
+                continue
+            if component.name == "telemetry":
+                line, dropped = reporter.report(component.label, probes["telemetry"].result, status=None) or ("", False)
+                if line:
+                    # Dropped data is lost for that destination only; the run records stay complete.
+                    print_result("WARN" if dropped else "OK", component.label, f"running; {line}")
+            elif component.name == "controller":
+                reporter.report(component.label, probes["controller"].result)
+            else:
+                address = insight.dashboard_url(compose.settings, component.name)
+                print_result("OK", component.label, f"running at {address}")
 
 
 # Run readiness with detail verbosity scoped to this call.
@@ -611,22 +607,55 @@ def check(compose: Compose, *, cpu: bool = False) -> bool:
 
 # Run every readiness phase in order, stopping when configuration cannot be resolved.
 def _check(compose: Compose, *, cpu: bool) -> bool:
+    """Status asks Docker only read-only questions, so it asks each as soon as its inputs are known and prints
+    the answers in the report's order: it waits for the slowest question of each stage instead of their sum."""
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        return _report(compose, cpu, pool)
+
+
+# Print the readiness sections in order while their Docker queries run in the pool.
+def _report(compose: Compose, cpu: bool, pool: ThreadPoolExecutor) -> bool:
     reporter = _Reporter()
     report = reporter.report
+    early = {
+        "engine": pool.submit(_engine_version, compose),
+        "compose": pool.submit(docker_output, compose, ["docker", "compose", "version", "--short"]),
+        "config": pool.submit(compose_output, compose, "config", "--format", "json"),
+        "containers": pool.submit(compose_containers, compose),
+    }
 
     # Versions and configuration gate the later filesystem, network and image checks.
-    docker_major = _docker_report(compose, report, cpu)
-    services, optional = _configuration(compose, report, cpu)
+    docker_major = _docker_report(compose, report, cpu, early)
+    services, optional = _configuration(compose, report, cpu, early)
     if services is None:
         return False
 
-    images = _images_report(compose, reporter, cpu, services, optional)
+    images = _images_report(compose, reporter, cpu, services, optional, pool)
     if images is None:
         return False
+    backend_images, available = images
 
-    _storage_report(compose, reporter, services, *images)
-    if research.active(compose.settings):
-        _research_report(compose, reporter, images[1])
+    # The probes that need the local images start together; the GPU lines end the images section.
+    present = sorted(backend_images & available)
+    rocm = not cpu and compose.settings.gpu_backend == "rocm"
+    helper = next(iter(present), None)
+    late = {
+        "gpu": {} if cpu or rocm else {image: pool.submit(check_gpu, compose, image) for image in present},
+        "volumes": {} if helper is None else {
+            volume: pool.submit(check_volume, compose, helper, volume, models=role == "ollama")
+            for volume, role in transfer.volume_names(compose.namespace).items()},
+        "ports": pool.submit(lambda: check_ports(compose, services, early["containers"].result())),
+        "staged": pool.submit(staged_adapters, compose, available) if research.active(compose.settings) else None,
+    }
+    # GPU validation only makes sense for a present backend image and the matching host stack.
+    if rocm:
+        _amd_report(compose, reporter, present)
+    for image, future in late["gpu"].items():
+        report(f"NVIDIA GPU access for {image}", future.result)
+
+    _storage_report(reporter, late)
+    if insight.active(compose.settings):
+        _insight_report(compose, reporter, late["staged"].result, early["containers"].result)
 
     # The test-suite table reuses the results already gathered above where possible.
     testdeps.print_suites(verbose=compose.verbose, statuses=testdeps.check(

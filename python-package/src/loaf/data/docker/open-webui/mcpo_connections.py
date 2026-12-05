@@ -1,11 +1,13 @@
-"""Apply loaf's settings, managed MCPO connections, terminal defaults and the current terminal key to Open WebUI.
+"""Apply loaf's settings, managed MCPO connections, terminal defaults, the current terminal key and the chat trace
+filter to Open WebUI.
 
 Restore runs this file as a script in the restored WebUI image: python3 -c SCRIPT [terminal] [mcpo] removes only
 loaf's connections for the services that the backup left out.
 
 Open WebUI stores most settings in its database and reads them on each request, so writing the rows takes effect
 in a running WebUI. It seeds a missing row from the environment; this sync also replaces stored rows with loaf's
-settings unless LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC is true. Connections and their keys are always kept current.
+settings unless LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC is true. Connections, their keys and the chat trace filter
+are always kept current.
 """
 
 from contextlib import closing
@@ -33,6 +35,9 @@ PREFIX = "loaf-mcpo-"
 TOOL_PREFIX = "server:" + PREFIX
 # start-webui.py presets this connection id from the terminal bearer key.
 TERMINAL_CONNECTION_ID = "loaf-terminal"
+# The chat trace filter that loaf installs while LOAF_CHAT_TRACES is true, as the image ships it.
+CHAT_TRACES_ID = "loaf_chat_traces"
+CHAT_TRACES_SOURCE = Path("/usr/local/lib/loaf/otel_chat_traces.py")
 # Open WebUI's stored setting for each feature variable that loaf sets in Compose, with the value type.
 FEATURE_SETTINGS = {
     "subagents.enable": ("ENABLE_SUBAGENTS", "bool"),
@@ -288,6 +293,41 @@ def sync_login(environ, db, marker):
         marker.unlink()
 
 
+# Read the "key: value" lines of a function's leading docstring, as Open WebUI shows them.
+def frontmatter(content):
+    lines = content.split('"""', 2)[1].splitlines() if content.startswith('"""') else []
+    return {key.strip(): value.strip() for key, value in (line.split(":", 1) for line in lines if ":" in line)}
+
+
+# Install, update or remove loaf's chat trace filter according to LOAF_CHAT_TRACES.
+def sync_chat_traces(environ, db):
+    """While LOAF_CHAT_TRACES is true, the filter exists with the shipped code; a new filter is active and global,
+    and an administrator's later choice stays. Otherwise loaf's filter is removed."""
+    fields = {column[1] for column in db.execute("PRAGMA table_info(function)")}
+    if not {"id", "user_id", "name", "type", "content", "meta", "is_active", "is_global"} <= fields:
+        return
+
+    if environ.get("LOAF_CHAT_TRACES", "false").lower() != "true":
+        db.execute("DELETE FROM function WHERE id = ?", (CHAT_TRACES_ID,))
+        return
+
+    content = CHAT_TRACES_SOURCE.read_text(encoding="utf-8")
+    manifest = frontmatter(content)
+    meta = json.dumps({"description": manifest.get("description", ""), "manifest": manifest})
+    now = int(time.time())
+    row = db.execute("SELECT content FROM function WHERE id = ?", (CHAT_TRACES_ID,)).fetchone()
+    if row is None:
+        # Open WebUI records a creator; the first administrator owns the filter, or nobody before one exists.
+        owner = db.execute('SELECT id FROM "user" WHERE role = ? ORDER BY created_at LIMIT 1', ("admin",)).fetchone()
+        db.execute("INSERT INTO function (id, user_id, name, type, content, meta, is_active, is_global, created_at, "
+                   "updated_at) VALUES (?, ?, ?, 'filter', ?, ?, 1, 1, ?, ?)",
+                   (CHAT_TRACES_ID, owner[0] if owner else "", manifest.get("title", CHAT_TRACES_ID), content, meta,
+                    now, now))
+    elif row[0] != content:
+        db.execute("UPDATE function SET content = ?, meta = ?, updated_at = ? WHERE id = ?",
+                   (content, meta, now, CHAT_TRACES_ID))
+
+
 # Open WebUI treats absent or malformed environment JSON as unset.
 def environment_json(environ, key, default):
     # Open WebUI treats absent or malformed environment JSON as unset.
@@ -311,6 +351,9 @@ def apply_settings(environ, desired, db=None, marker=None):
 
     if db is not None and marker is not None:
         sync_login(environ, db, marker)
+
+    if db is not None:
+        sync_chat_traces(environ, db)
 
     # Only sync catalogue values when startup sync is enabled.
     sync = config_sync_enabled(environ)

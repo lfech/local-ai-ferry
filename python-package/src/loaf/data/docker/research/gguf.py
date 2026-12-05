@@ -162,6 +162,14 @@ def check_finite(path: Path, header: Header) -> None:
                 raise GGUFError(f"{path.name}: tensor {name} holds an infinite or NaN value")
 
 
+# The token embedding is a lookup table, so llama.cpp stores its LoRA pair flipped: A as [rank, vocabulary] and
+# B as [rank, embedding]. Return each pair in the usual order, A as [in, rank] and B as [rank, out].
+def pair_shapes(target: str, a_shape: tuple[int, ...], b_shape: tuple[int, ...]) -> tuple[tuple, tuple]:
+    if target == "token_embd.weight" and len(a_shape) == 2 and len(b_shape) == 2:
+        return (b_shape[1], b_shape[0]), a_shape
+    return a_shape, b_shape
+
+
 # Verify adapter metadata and tensor shapes against the base model.
 def check_adapter(base: Header, adapter: Header) -> int:
     """Return the number of LoRA tensor pairs, or raise GGUFError naming the first mismatch."""
@@ -178,18 +186,19 @@ def check_adapter(base: Header, adapter: Header) -> int:
     # Every lora_a needs a matching lora_b and a corresponding base weight.
     pairs = 0
 
-    for name, a_shape in adapter.tensors.items():
+    for name, stored_a in adapter.tensors.items():
         if not name.endswith(".lora_a"):
             continue
         target = name[: -len(".lora_a")]
-        b_shape = adapter.tensors.get(target + ".lora_b")
+        stored_b = adapter.tensors.get(target + ".lora_b")
         weight = base.tensors.get(target)
-        if b_shape is None or weight is None:
+        if stored_b is None or weight is None:
             raise GGUFError(f"the adapter changes {target}, which the model lacks or the adapter leaves incomplete")
+        a_shape, b_shape = pair_shapes(target, stored_a, stored_b)
         # ggml lists the input dimension first: W is [in, out], A is [in, rank], B is [rank, out].
         if len(a_shape) < 2 or len(b_shape) < 2 or a_shape[0] != weight[0] or b_shape[1] != weight[1] \
                 or a_shape[1] != b_shape[0] or a_shape[2:] != weight[2:] or b_shape[2:] != weight[2:]:
-            raise GGUFError(f"the adapter's {target} has shapes {a_shape} and {b_shape}; the model's is {weight}")
+            raise GGUFError(f"the adapter's {target} has shapes {stored_a} and {stored_b}; the model's is {weight}")
         pairs += 1
 
     if not pairs:
@@ -211,10 +220,14 @@ def adapter_identity(base: Header, adapter: Header) -> dict:
 
     # Record the scaling convention, because it changes the scale's meaning.
     alpha = adapter.metadata.get("adapter.lora.alpha")
-    ranks = sorted({shape[1] for name, shape in adapter.tensors.items() if name.endswith(".lora_a")})
+    ranks = set()
+    for name, shape in adapter.tensors.items():
+        if name.endswith(".lora_a"):
+            target = name[: -len(".lora_a")]
+            ranks.add(pair_shapes(target, shape, adapter.tensors[target + ".lora_b"])[0][1])
 
     return {
-        "type": "lora", "architecture": adapter.architecture, "pairs": pairs, "ranks": ranks, "alpha": alpha,
+        "type": "lora", "architecture": adapter.architecture, "pairs": pairs, "ranks": sorted(ranks), "alpha": alpha,
         "scaling": "alpha/rank" if alpha else "1",
         "tensor_types": sorted({FLOAT_TYPES.get(kind, (str(kind),))[0] for kind in adapter.types.values()}),
         "tensors": {name: list(shape) for name, shape in sorted(adapter.tensors.items())},

@@ -42,9 +42,9 @@ services:
   open-webui: *login-webui
   open-webui-online: *login-webui
 
-  research-langfuse:
+  insight-langfuse:
     env_file:
-      - path: "${LOAF_RESEARCH_LANGFUSE_SECRET_FILE:-/dev/null}"
+      - path: "${LOAF_INSIGHT_LANGFUSE_SECRET_FILE:-/dev/null}"
         required: false
       - path: "${LOAF_LOGIN_DIR:-/dev/null}/langfuse.env"
         required: false
@@ -71,9 +71,9 @@ services:
     depends_on:
       login: {condition: service_healthy, required: false}
 
-  research-openlit:
+  insight-openlit:
     env_file:
-      - path: "${LOAF_RESEARCH_OPENLIT_SECRET_FILE:-/dev/null}"
+      - path: "${LOAF_INSIGHT_OPENLIT_SECRET_FILE:-/dev/null}"
         required: false
       - path: "${LOAF_LOGIN_DIR:-/dev/null}/openlit.env"
         required: false
@@ -85,8 +85,6 @@ services:
       OKTA_ISSUER: "${LOAF_LOGIN_ISSUER:-http://login.localhost:3100/auth/v1}"
       LOAF_OPENLIT_ISSUER: "${LOAF_LOGIN_ISSUER:-http://login.localhost:3100/auth/v1}"
       OKTA_CLIENT_ID: openlit
-      NEXTAUTH_URL: "${LOAF_RESEARCH_OPENLIT_URL:-http://localhost:3300}"
-      LOAF_OPENLIT_ADMIN_EMAIL: "${LOAF_LOGIN_ADMIN_EMAIL:-admin@localhost}"
       LOAF_OPENLIT_PASSWORD_LOGIN: "false"
     volumes:
       - "${LOAF_LOGIN_DIR:-/dev/null}/ca.crt:/run/loaf-login/ca.crt:ro"

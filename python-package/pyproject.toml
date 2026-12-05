@@ -45,7 +45,7 @@ loaf = [
     "data/compose.mcpo-webui.yml",
     "data/compose.research.yml",
     "data/compose.research-publish.yml",
-    "data/compose.research-telemetry.yml",
+    "data/compose.insight-telemetry.yml",
     "data/compose.login.yml",
     "data/config/*.ini",
     "data/config/mcpo.json",
@@ -61,9 +61,10 @@ loaf = [
     "data/docker/ollama/research-runner",
     "data/docker/ollama/research-dispatcher.py",
     "data/docker/research/*.py",
-    "data/docker/research-openlit/*.xml",
-    "data/docker/research-openlit/LICENSE-APACHE-2.0.txt",
-    "data/docker/research-openlit-app/*.js",
+    "data/docker/insight-openlit/*.xml",
+    "data/docker/insight-openlit/LICENSE-APACHE-2.0.txt",
+    "data/docker/insight-openlit-app/*.js",
+    "data/docker/insight-langfuse/*.js",
     # Only release builds add the standalone executable, which backups carry.
     "data/standalone/loaf",
     # Links to the repository's README.md and docs/ in a checkout; the built package

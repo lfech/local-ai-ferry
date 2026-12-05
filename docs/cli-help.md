@@ -111,7 +111,8 @@ its password on a line of its own.
 | `config` | Creates the project's settings: a `config.ini` with every key commented out and a copy of the model list in effect. [Settings files](configuration.md#project-configuration) | Yes | Yes | Named |
 | `docs` | Writes the guides of the release to `docs/`. A source checkout carries its own guides. | No | Yes | Named |
 | `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with a backup folder, it takes the backup's key, which the backup's Open WebUI data uses. Without the part name, setup skips it while the terminal server is disabled. [Terminal server key](terminal-server.md#enable-and-connect) | Yes | Yes | Yes |
-| `research-key` | Creates the shared research key and credentials for the enabled Langfuse and OpenLIT services. Setup preserves existing database credentials and skips this part by default while research is disabled. [Research](research.md) | Yes | Yes | Yes |
+| `research-key` | Creates the research key of the dispatcher, the controller and the collector's score relay. Without the part name, setup skips it while research is disabled. [Research](research.md) | Yes | Yes | Yes |
+| `insight-key` | Creates the passwords and keys of the enabled Langfuse and OpenLIT once and never replaces them, because their databases keep the first ones. With both disabled there is nothing to create. [Insight](insight.md#enable-insight) | Yes | Yes | Yes |
 | `login-key` | Creates the login service's secrets, certificate authority and a certificate for `[login] tls_host` in `[login] secret_file`. It keeps an existing file and issues a new certificate when `[login] tls_host` changed; `--force` renews the certificate. Without the part name, setup skips it while the login service is disabled. [Login service](open-webui.md#one-sign-in-through-the-login-service) | Yes | Yes | Yes |
 | `apt-repository` | Builds the local APT test repository from the built terminal image in the installer cache's `deb/test-repository/`, which backups carry, and names the guide that explains its settings. It needs network access. Without the part name, setup skips it while the terminal server is disabled or its image is missing. [APT file repository test](terminal-server.md#apt-file-repository-test) | Yes | Yes | Yes |
 | `signature-key` | Downloads the release's public signing key from `[package] code_signature_key_url`, prints its SHA-256, and pins it with `code_signature = authentication` in the deployment's `config.ini`. It refuses a key that did not sign the running installation, and replaces a different pinned key only with `--force`. A wheel deployment has no signature. [Code signature checks](configuration.md#code-signature-checks) | No | Named | Named |
@@ -266,7 +267,7 @@ Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, and `-a` or
   image build. [Package mirror](terminal-server.md#package-mirror-for-image-builds)
 
 [Image recipes](configuration.md#select-an-ollama-build-recipe)
-· [Managed research service settings](research.md#enable-research)
+· [Insight service settings](insight.md#enable-insight)
 
 ### upgrade
 
@@ -305,11 +306,11 @@ The command prints how to start offline serving after the downloads.
 saved model store, and the terminal server when enabled. Starting one profile
 stops the other, because both use the same volumes. One Compose `up` starts the
 serving services; MCPO, web search and the terminal server start as Compose
-dependencies in the same pass. Research services set to `true` start with serving.
+dependencies in the same pass. Insight services and the research controller set to `true` start with serving.
 
-`loaf run research` starts the research services set to `true` or `manual`.
-It checks for a running dispatcher first and keeps the serving containers running.
-[Research](research.md)
+`loaf run insight` starts the insight services and the research controller set to `true` or `manual`, and keeps
+the serving containers running. With research on, it checks for a running dispatcher first.
+[Insight](insight.md) · [Research](research.md)
 
 - `offline` puts Ollama on an internal network and gives WebUI its offline
   settings.
@@ -349,9 +350,9 @@ container, while `run` replaces only containers whose settings changed. The
 terminal server is recreated too, unless the other profile serves. Without a
 profile, restart restarts the profile that serves now and
 refuses when none or both have running containers; a dry run then cannot ask
-Docker and needs the profile. `restart PROFILE` stops the research services and
-brings back those set to `true`. `loaf restart research` recreates the research
-services set to `true` or `manual` with their current settings.
+Docker and needs the profile. `restart PROFILE` stops the insight services and
+brings back those set to `true`. `loaf restart insight` recreates the insight
+services and the research controller set to `true` or `manual` with their current settings.
 
 Restart serves on CPU when the running Ollama serves on CPU, as after
 `loaf run offline --cpu`, so it keeps a CPU-only host serving. Use
@@ -413,8 +414,8 @@ Compose commands and the AMD details.
 
 Stop the selected deployment's services and remove their Compose containers.
 `loaf stop offline` or `loaf stop online` stops only that profile's Ollama and
-WebUI. The terminal server and research services also stop if the other profile
-is idle. `loaf stop research` stops the research services and the controller
+WebUI. The terminal server and insight services also stop if the other profile
+is idle. `loaf stop insight` stops the insight services and the research controller, which
 cancels active runs at their next request. Without a profile, `stop` stops every service, the downloader and the
 terminal server included. Compose removes the containers and any project
 network that no kept service still uses; a network used by the other profile
@@ -432,7 +433,7 @@ how a real run decides.
 
 Submit, inspect and export experiments on the models that Ollama serves.
 `[research] enabled = true` or `manual` lets Ollama start each model runner through
-the research hook; `loaf run research` starts the controller. The commands reach the
+the research hook; `loaf run insight` starts the controller. The commands reach the
 controller with `docker compose exec`, so its API needs no host port. Each uses
 `--config-dir PATH` and `--namespace NAME`. [Research](research.md)
 
@@ -447,8 +448,8 @@ controller with `docker compose exec`, so its API needs no host port. Each uses
 | `research runners` | Lists the model runners that Ollama loaded through the research hook, with their device. |
 | `research capabilities` | Shows the operations that the controller offers, the runner builds and devices where a conformance experiment qualified them, and each staged experiment's manifest digest. [Capabilities](research.md#capabilities-and-api-v2) |
 
-See [run](#run), [restart](#restart) and [stop](#stop) for the research service
-lifecycle. [Telemetry](research.md#telemetry-with-langfuse-and-openlit)
+See [run](#run), [restart](#restart) and [stop](#stop) for the controller's
+lifecycle. [Insight](insight.md)
 
 ### docker
 
@@ -494,8 +495,8 @@ by stage, then reports the saved folder, its contents and the SHA-256 values
 to record apart from the transfer media.
 
 Name the types `source`, `config`, `installers`, `images`, `models`, `webui`,
-`terminal`, `mcpo`, `research`, `research-runs`, `research-langfuse`,
-`research-openlit` and `login`, or the aliases `project` and
+`terminal`, `mcpo`, `research`, `research-runs`, `insight-langfuse`,
+`insight-openlit` and `login`, or the aliases `project` and
 `volumes`, or omit them to save every available type. `source` is available in a
 source checkout; `terminal` adds `webui`. Without type names, `terminal` is
 included when the terminal server is enabled and `[terminal_server]
@@ -632,14 +633,16 @@ Print Open WebUI Tether installation instructions. Takes the global options.
 #### integration nginx
 
 Print an nginx HTTPS reverse proxy configuration for the selected Open WebUI
-address. Uses `--config-dir PATH`.
+address, with a site for the login service and each enabled insight dashboard
+that has an https `url`. Uses `--config-dir PATH`.
 
 [Reverse proxy setup](open-webui.md#reverse-proxy-for-open-webui)
 
 #### integration apache2
 
 Print an Apache HTTPS reverse proxy configuration for the selected Open WebUI
-address. Uses `--config-dir PATH`.
+address, with a site for the login service and each enabled insight dashboard
+that has an https `url`. Uses `--config-dir PATH`.
 
 [Reverse proxy setup](open-webui.md#reverse-proxy-for-open-webui)
 

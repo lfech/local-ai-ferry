@@ -229,6 +229,9 @@ class AccelerationTests(StockDefaultsTestCase):
                 else:
                     self.assertIn("Offline Ollama on an AMD GPU and Open WebUI are ready", output.getvalue())
 
+
+# The Docker checks are opt-in, so they run in a Docker group after the standard suite.
+class AccelerationDockerTests(StockDefaultsTestCase):
     # The ROCm overlays replace NVIDIA reservations with AMD device mappings.
     @unittest.skipUnless(os.environ.get("RUN_DOCKER_TESTS") == "1" and shutil.which("docker"),
                          "Set RUN_DOCKER_TESTS=1 to render the overlays with Docker Compose.")

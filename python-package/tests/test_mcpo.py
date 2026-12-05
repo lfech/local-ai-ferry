@@ -319,6 +319,49 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                 connections.environment({}, path)
                 self.assertNotIn("terminalId", metadata())
 
+    # While telemetry is on, the chat trace filter is installed global and active, kept current, then removed.
+    def test_webui_start_installs_the_chat_trace_filter_while_telemetry_runs(self):
+        connections = webui_connections_module()
+        connections.CHAT_TRACES_SOURCE = DATA / "docker/open-webui/otel_chat_traces.py"
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "webui.db"
+            with closing(sqlite3.connect(path)) as db:
+                db.execute("CREATE TABLE config (key TEXT PRIMARY KEY, value JSON)")
+                db.execute("CREATE TABLE model (id TEXT PRIMARY KEY, meta JSON)")
+                db.execute('CREATE TABLE "user" (id TEXT PRIMARY KEY, role TEXT, created_at INTEGER)')
+                db.executemany('INSERT INTO "user" VALUES (?, ?, ?)', [("u2", "admin", 2), ("u1", "user", 1)])
+                db.execute("CREATE TABLE function (id TEXT PRIMARY KEY, version_id TEXT, user_id TEXT, name TEXT, "
+                           "type TEXT, content TEXT, meta JSON, valves JSON, is_active BOOLEAN, is_global BOOLEAN, "
+                           "updated_at INTEGER, created_at INTEGER)")
+                db.commit()
+
+                # Read loaf's filter row, or None.
+                def row():
+                    return db.execute("SELECT user_id, name, type, content, meta, is_active, is_global FROM function "
+                                      "WHERE id = ?", (connections.CHAT_TRACES_ID,)).fetchone()
+
+                connections.environment({"LOAF_CHAT_TRACES": "true"}, path)
+                owner, name, kind, content, meta, active, globally = row()
+                self.assertEqual((owner, name, kind, active, globally),
+                                 ("u2", "OpenTelemetry Chat Traces", "filter", 1, 1))
+                self.assertEqual(content, connections.CHAT_TRACES_SOURCE.read_text(encoding="utf-8"))
+                self.assertEqual(json.loads(meta)["manifest"]["author"], "Local AI Ferry")
+
+                # An administrator's switch stays; changed code is replaced.
+                db.execute("UPDATE function SET is_global = 0, content = 'old' WHERE id = ?",
+                           (connections.CHAT_TRACES_ID,))
+                db.commit()
+                connections.environment({"LOAF_CHAT_TRACES": "true"}, path)
+                self.assertEqual(row()[3], connections.CHAT_TRACES_SOURCE.read_text(encoding="utf-8"))
+                self.assertEqual(row()[6], 0)
+
+                # Without telemetry the filter goes; other functions stay.
+                db.execute("INSERT INTO function (id, name, type, content) VALUES ('own', 'Own', 'filter', '')")
+                db.commit()
+                connections.environment({}, path)
+                self.assertIsNone(row())
+                self.assertEqual(db.execute("SELECT id FROM function").fetchall(), [("own",)])
+
     # WebUI start syncs web search settings and the capability flag.
     def test_webui_start_syncs_web_search_settings_and_capability(self):
         connections = webui_connections_module()

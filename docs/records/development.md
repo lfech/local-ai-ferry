@@ -7,6 +7,119 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-05 18:40 CET — Chat trace filter installed with telemetry
+
+- OpenLIT stayed empty: its ClickHouse held no traces, only scrape metrics, because the chat trace filter was an
+  example to install by hand and no research run had been recorded. While `[insight.telemetry]` is enabled, the
+  Open WebUI startup sync and the sync after `loaf run` now install it as the function `loaf_chat_traces`,
+  active and global, owned by the first administrator; `LOAF_CHAT_TRACES` carries the switch. Later runs only
+  replace changed code, so an administrator's switch stays; with telemetry off the filter is removed. The filter
+  moved into the Open WebUI image (`docker/open-webui/otel_chat_traces.py`); the guides' example is a link to it.
+
+## 2026-12-05 18:32 CET — One administrator address per namespace, OpenLIT's ClickHouse host
+
+- A blank `[login] tls_host`, now the shipped value, is the deployment namespace below `localhost`:
+  `loaf.localhost`, or `loaf-NAME.localhost`, also for a namespace chosen with `--namespace`. Rauthy, Langfuse and
+  OpenLIT share the administrator `admin@[login] tls_host` with or without the login service, through the one
+  Compose variable `LOAF_ADMIN_EMAIL`; `insight@loaf.local`, OpenLIT's `user@openlit.io` and the `admin@localhost`
+  fallbacks are gone. Without the login service, OpenLIT's seed renames its first account to that address.
+- OpenLIT kept the ClickHouse host of its first start, so after the insight rename it looked for
+  `research-openlit-clickhouse`. loaf's OpenLIT image now applies `INIT_DB_*` to the default connection on every
+  start, and the connector follows.
+- Tried and reverted at the author's request: Caddy in the login image, which redirected `localhost:3100` to
+  `login.localhost:3100`. Rauthy accepts one browser address only, so the login service stays at `[login] url`.
+- The ready list indents the account value along with its label.
+
+## 2026-12-05 17:57 CET — Insight rename, build step count, Langfuse on dotless domains, orphan removal
+
+- Langfuse, OpenLIT and the telemetry collector are now "insight", apart from research: `[insight.langfuse]`,
+  `[insight.openlit]` and `[insight.telemetry]` decide alone whether each runs, and `[research] enabled` governs
+  only the research hook, dispatcher and controller. `loaf run|restart|stop insight` replaces `research`; the
+  Compose profile, services, images, build folders, overlay `compose.insight-telemetry.yml`, secret files
+  `config/insight-langfuse.env` and `insight-openlit.env`, and archive types `insight-langfuse` and
+  `insight-openlit` follow. Volume names stay. New setup part `insight-key` creates the dashboards' secrets;
+  `research-key` creates only the research key. New module `insight.py`; `research.py` keeps the research parts.
+  No compatibility names, as the specification prohibits them before v1.0.0; `docs/upgrade.md` lists the renames.
+- The collector runs without research: it then mounts no research key, scrapes no dispatcher and relays no scores.
+  `compose.research.yml` adds the research key and network to it when research is on.
+- `loaf run` and `loaf run insight` pass `--remove-orphans` to `docker compose up`. After the rename, the old
+  `research-*` containers kept running on the same volumes, and the new ClickHouse servers could not lock their
+  data. Every service is defined in `compose.yml`, so only containers of services that no longer exist are removed;
+  services of inactive profiles and one-off containers stay.
+- An image build shows `N/M steps done` behind `[working]` instead of its latest step: BuildKit's `#N [stage x/y]`
+  lines give each stage's size and `#N DONE|CACHED` its finished steps. The log is read incrementally each second.
+  A step that BuildKit shares between images appears under one of them only; the other image's steps count as done
+  when its export finishes.
+- Download progress drops Ollama's `pulling LAYER:` prefix and the space between numbers and byte units.
+- The ready list puts the login account on its own indented line below the login URL.
+- Langfuse is built from `docker/insight-langfuse`: `patch.js` lets zod's email pattern accept a domain without a dot
+  in the server and browser bundles and in zod's package, and fails the build if the pinned upstream pattern is
+  missing. `login.langfuse_admin_email` and its `admin@localhost.localdomain` mapping are gone.
+- Specification: `architecture.md` "Command output" now describes the step line format, its states, the progress
+  text and the failure shape, at the author's request.
+
+## 2026-12-05 17:19 CET — Faster lifecycle and status, dashboard proxy sites, step progress, example adapters
+
+- Lifecycle commands: every healthcheck with a `start_period` also sets `start_interval: 1s` (Engine 25+, within
+  the required 26+), so Compose sees readiness up to a few seconds sooner; Langfuse's databases got a 30 s start
+  period. OpenLIT's ClickHouse drops `system.metric_log` (`insight-openlit/system-logs.xml`): its 60 s collector
+  blocked the first start's temporary server and every stop until Docker killed it. Langfuse's web server waits a
+  hardcoded 110 s on SIGTERM and its worker idles about 30 s after shutting down, so their `stop_grace_period`
+  is 3 s and 5 s. The Open WebUI image compiles its Python bytecode at build time (about 110 MB).
+- `loaf status` runs its read-only Docker queries in a thread pool and prints the results in the old order. One
+  `compose ps` serves both the port check and the research section, and the research container probes run
+  concurrently.
+- The research gate's fixture pins `[research.controller] enabled = manual`, as it now inherits `true` from the
+  checkout's settings.
+- `[insight.langfuse] url` and `[insight.openlit] url` take an https address behind a TLS reverse proxy.
+  Langfuse's and OpenLIT's `NEXTAUTH_URL`, the login service's client redirects, the ready message and `loaf
+  status` use it. OpenLIT gets its `NEXTAUTH_URL` without the login service too. `loaf integration nginx` and
+  `apache2` add a site per enabled dashboard with an https url, and a comment for one without.
+- Image builds and model downloads show their latest output line behind `[working]` on a terminal: Ollama's
+  redrawn pull line without its bar, or BuildKit's latest build step. Control sequences and non-printable
+  characters are removed, and the text is cut to the terminal's width.
+- Staging rejected every llama.cpp adapter that adapts the token embedding: llama.cpp stores that pair flipped,
+  A as [rank, vocabulary] and B as [rank, embedding]. `gguf.check_adapter` now checks it in that order, and the
+  recorded rank follows.
+- New example recipe `qwen2.5-7b-instruct-styles`: Qwen2.5-7B-Instruct Q4_K_M with the `human-like` and `qwerus`
+  adapters from ggml-org, pinned by commit, size and SHA-256. The adapter repositories state no license; the recipe
+  names the licenses of the fine-tunes they come from.
+
+## 2026-12-05 16:18 CET — Progress line during long tests and fixtures
+
+- The ETA stood still while a test ran past its estimate, because the elapsed part of the current test is
+  capped at its estimate, and while a class or module fixture ran, because no test was current. The total
+  line now appends `| test running 1m35s` once a test runs 5 s past its estimate, and `| fixture running 1m35s`
+  once more than 5 s pass between two tests or before a group's first test.
+- The research gate and the terminal server's APT workflow wrote project settings without `[login]`, so they
+  inherited the checkout's `[login] enabled = true` through the packaged defaults link and failed for a missing
+  `login.env`. Both fixtures now set `[login] enabled = false`.
+
+## 2026-12-05 16:11 CET — Test groups by subject and runtime
+
+- `loaf test` runs the standard groups first, each holding one subject and ordered by its runtime on the
+  reference host, shortest first: Acceleration, Login service, Setup and deployment, WebUI/Open Terminal/MCPO
+  unit tests, Configuration and CLI, Archives and resources, Packaging and documentation, Research, then the
+  fallback `Other checkout tests`. The opt-in groups follow strictly after them, shortest first: Model catalog,
+  Docker and Debian package workflows, Open Terminal and MCPO workflows, the new `Research workflow`
+  (`test_docker_research`, capability score 180), then the CPU and GPU model workflows.
+- `test_login` and `test_research` got their own groups instead of the fallback, and `test_testdeps` joined
+  Setup and deployment.
+- The two Docker-only ROCm checks moved from `AccelerationTests` into `AccelerationDockerTests`, which runs in
+  the Docker group, so the standard groups show no opt-in skips.
+- `test_only_core_images_have_local_build_contexts` expected each Ollama service to build the stage of its own
+  name. The downloader service `ollama-download` builds the stage `ollama-online`, as documented, so the test
+  now names the stage of each service.
+- The default report indents the `Total` line two spaces like the `-v` suite lines and drops the
+  `OK [in progress]` line; the runner's closing `Ran … / OK` summary gives the result.
+
+## 2026-12-05 16:25 CET — Compact default test progress
+
+- The default `loaf test` report no longer forces a new total line at every group boundary. It updates one line
+  in place and, on a terminal, adds a second line that stays `OK [in progress]` until the run finishes, then
+  becomes `OK` or `FAILED`. Captured output uses one carriage-return-updated line with the status appended.
+  `-v` keeps the per-suite lines unchanged.
+
 ## 2026-12-05 16:15 CET — Aligned test progress counters
 
 - The suite and total progress lines pad the completed/total fields and the outcome counts to the width of the
@@ -256,7 +369,7 @@ Gate 2 of the [research to-do](../proposals/done/llm-research/llm-research-speci
 - `loaf status` reports the spans sent and dropped per destination, and warns on drops.
 - The gate test also covers the collector, with stand-in destinations, one of them down.
 - `loaf setup editable` reinstalls when the license files change, not only `pyproject.toml`.
-- Docs: [Research telemetry](../research.md#telemetry-with-langfuse-and-openlit),
+- Docs: [Research telemetry](../insight.md#langfuse-and-openlit),
   [Configuration](../configuration.md), [CLI reference](../cli-help.md#research), and the third-party notice.
 
 ## 2026-12-04 12:40 CET — Research contracts, gate 1, and two terminal fixes (branch llm-research)

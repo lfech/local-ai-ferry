@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from loaf import cli
+from loaf import cli, config
 from tests import ROOT, StockDefaultsTestCase
 
 
@@ -91,6 +91,36 @@ class IntegrationTests(StockDefaultsTestCase):
         # The default http://login.localhost URL needs no proxy site.
         (self.config / "config.ini").write_text("[webui]\nauth = true\n[login]\nenabled = true\n", encoding="utf-8")
         self.assertNotIn("login", self.generate("nginx").split("map $http_upgrade")[1])
+
+    # Enabled dashboards with an https url get their own site; without one, a comment names the setting.
+    def test_reverse_proxies_add_the_enabled_research_dashboards(self):
+        (self.config / "config.ini").write_text(
+            "[research]\nenabled = manual\n[insight.langfuse]\nenabled = manual\nurl = https://traces.example.org\n"
+            "[insight.openlit]\nenabled = manual\nport = 3400\n", encoding="utf-8")
+        site = self.generate("nginx")
+        self.assertIn("server_name traces.example.org;\n", site)
+        self.assertIn("proxy_pass http://127.0.0.1:3200;", site)
+        self.assertIn("# OpenLIT is not included: set [insight.openlit] url = https://NAME", site)
+        self.assertNotIn("3400", site)
+        (self.config / "config.ini").write_text(
+            "[research]\nenabled = manual\n[insight.langfuse]\nenabled = false\nurl = https://traces.example.org\n"
+            "[insight.openlit]\nenabled = true\nbind_address = ::\nport = 3400\n"
+            "url = https://dashboards.example.org:8443\n", encoding="utf-8")
+        site = self.generate("apache2")
+        self.assertIn("<VirtualHost *:8443>\n    ServerName dashboards.example.org\n", site)
+        self.assertIn('ProxyPass "/" "http://[::1]:3400/"', site)
+        self.assertNotIn("traces.example.org", site)
+        self.assertNotIn("is not included", site)
+        # The dashboards follow their own sections, also with research off.
+        (self.config / "config.ini").write_text(
+            "[research]\nenabled = false\n[insight.openlit]\nenabled = true\nurl = https://dashboards.example.org\n",
+            encoding="utf-8")
+        self.assertIn("server_name dashboards.example.org;", self.generate("nginx"))
+        # The url names the proxy's https address, never a plain http one or a path.
+        for value in ("http://dashboards.example.org", "https://dashboards.example.org/openlit", "https://localhost"):
+            with self.subTest(url=value), self.assertRaises(ValueError):
+                config.public_url_value(value)
+        self.assertIsNone(config.public_url_value(" "))
 
     # Unknown or missing integration names exit with usage guidance.
     def test_integration_requires_a_supported_name(self):

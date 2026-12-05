@@ -1,4 +1,4 @@
-# compose.research-telemetry.yml - loaf adds this file when [research.telemetry] is enabled.
+# compose.insight-telemetry.yml - loaf adds this file when [insight.telemetry] is enabled.
 # The research controller and Open WebUI send to the telemetry collector on the internal telemetry network:
 # the controller its experiment traces and Langfuse scores, Open WebUI's chat-trace function its chat traces.
 # Attach the trace senders to the collector's internal network.

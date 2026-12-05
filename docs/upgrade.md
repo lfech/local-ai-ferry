@@ -38,9 +38,15 @@ replaces a changed `/etc/loaf/config.ini`, and the package keeps an existing
 terminal server key. Build the images while connected with
 `/usr/bin/loaf --system build`, or load newer images from a backup.
 
-If the deployment uses research, update the research settings for the managed services and run
-`loaf --system setup research-key` before starting the upgraded deployment.
-[Research settings migration](research.md#upgrade-the-earlier-research-settings)
+Langfuse, OpenLIT and the telemetry collector are the insight services now: rename their sections from
+`[research.langfuse]`, `[research.openlit]` and `[research.telemetry]` to `[insight.langfuse]`,
+`[insight.openlit]` and `[insight.telemetry]`, and their secret files from `research-langfuse.env` and
+`research-openlit.env` to `insight-langfuse.env` and `insight-openlit.env`, so that their databases keep their
+passwords. Their sections no longer follow `[research] enabled`. `loaf run insight` replaces `loaf run research`,
+and the archive types `insight-langfuse` and `insight-openlit` replace `research-langfuse` and `research-openlit`.
+Run `loaf --system setup research-key insight-key` and `loaf --system build` before starting the upgraded
+deployment; the next `loaf run` removes the containers that still carry the old service names, so that they
+release the kept volumes. [Insight](insight.md)
 
 ## Upgrade an existing terminal deployment
 

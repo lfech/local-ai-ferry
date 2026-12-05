@@ -318,8 +318,9 @@ inference badges, so one `--badges` run refreshes every badge. `loaf test --cpu`
 runs only the CPU workflow.
 
 ```bash
-RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 RUN_GPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1 \
-    RUN_MCPO_TESTS=1 loaf test -v
+RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 RUN_GPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1\
+RUN_CATALOG_TESTS=1 RUN_RESEARCH_TESTS=1 RUN_MCPO_TESTS=1\
+    loaf test -v
 ```
 
 `loaf test --check-deps` prints each suite's prerequisites without running

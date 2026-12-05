@@ -245,9 +245,9 @@ Plan for deployment loaf-v2
 loaf-v2-research-runs, loaf-v2-langfuse-postgres, loaf-v2-langfuse-clickhouse, loaf-v2-langfuse-redis, \
 loaf-v2-langfuse-minio, loaf-v2-openlit-clickhouse, loaf-v2-openlit-data, loaf-v2-login
   Remove the images loaf/ollama-online:v2, loaf/ollama-offline:v2, loaf/open-webui:v2, loaf/open-terminal:v2, \
-loaf/mcpo:v2, loaf/searxng:v2, loaf/research-postgres:v2, loaf/research-clickhouse:v2, loaf/research-redis:v2, \
-loaf/research-minio:v2, loaf/research-langfuse-worker:v2, loaf/research-langfuse:v2, \
-loaf/research-openlit-clickhouse:v2, loaf/research-openlit:v2, loaf/research:v2, loaf/login:v2
+loaf/mcpo:v2, loaf/searxng:v2, loaf/insight-postgres:v2, loaf/insight-clickhouse:v2, loaf/insight-redis:v2, \
+loaf/insight-minio:v2, loaf/insight-langfuse-worker:v2, loaf/insight-langfuse:v2, \
+loaf/insight-openlit-clickhouse:v2, loaf/insight-openlit:v2, loaf/research:v2, loaf/login:v2
 """)
 
     # Bad command shapes fail before any Docker call or prompt.

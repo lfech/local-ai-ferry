@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import shlex
 
-from . import assets, docs, locks, research, resources, transfer
+from . import assets, docs, insight, locks, resources, transfer
 
 
 MARKER = "# loaf Bash completion"
@@ -44,7 +44,7 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
         "download": list(cli.DOWNLOAD_PARTS),
         "backup": [*transfer.TYPES, *transfer.ALIASES], "restore": [*transfer.TYPES, *transfer.ALIASES],
         "docs": [*docs.guides(), docs.MANUAL],
-        **{command: [*cli.SERVING, research.PROFILE] for command in ("run", "stop", "restart")},
+        **{command: [*cli.SERVING, insight.PROFILE] for command in ("run", "stop", "restart")},
         "docker rm": list(resources.SELECTABLE),
     }
     arguments["download mcpo"] = arguments["download"]

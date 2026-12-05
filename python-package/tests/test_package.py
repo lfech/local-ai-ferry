@@ -396,6 +396,20 @@ class PackageTests(unittest.TestCase):
             self.assertRegex(output.getvalue(),
                              r"1 failed \| ETA \d+s\n  Total \[#{5}-{5}\] 1/2 \| 0 ok  0 skipped  1 failed \| ETA \d+s\n")
 
+    # A test past its estimate or a fixture between tests shows its running time, since the ETA stands still.
+    def test_progress_names_a_test_or_fixture_that_runs_past_its_estimate(self):
+        case = unittest.FunctionTestCase(lambda: None)
+        with redirect_stderr(StringIO()):
+            progress = testing.TestProgress([("first", [case])], {case.id(): 2.0})
+            progress.start_group("first")
+            start = progress.between
+            self.assertEqual(progress.overrun(start + 1), "")
+            self.assertEqual(progress.overrun(start + 65), " | fixture running 1m05s")
+            progress.start_test(case.id())
+            started = progress.current[1]
+            self.assertEqual(progress.overrun(started + 6), "")
+            self.assertEqual(progress.overrun(started + 7), " | test running 7s")
+
     # Ctrl-C stops the run without a traceback and keeps the timings of finished tests.
     def test_keyboard_interrupt_stops_the_run_without_a_traceback(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -450,7 +464,7 @@ class PackageTests(unittest.TestCase):
                         self.assertEqual(log.count("fixture stderr"), 1)
                         self.assertIn("FAILED (failures=1, skipped=1)", log)
                         diagnostics = result.stderr.split(b'test_example ... FAIL\n', 1)[1]
-                        trace, _, progress = diagnostics.partition(b'\nTotal [')
+                        trace, _, progress = diagnostics.partition(b'Total [')
                         self.assertIn(b'Stderr:\n    | fixture stderr', trace)
                         self.assertIn(b'Full output: dist/tests/test.log', trace)
                         self.assertTrue(progress)

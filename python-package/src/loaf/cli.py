@@ -21,10 +21,10 @@ import subprocess
 import sys
 import tarfile
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import Iterator, Sequence
+from typing import Callable, Iterator, Sequence
 import zlib
 
-from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, integrations, login, mcpo, readiness, research, resources, setup, statusline, testdeps, transfer, websearch
+from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, insight, integrations, login, mcpo, readiness, research, resources, setup, statusline, testdeps, transfer, websearch
 from .locks import AlreadyRunningError, PROJECT_LOCK, project_lock
 from .progress import wait_status
 from .selection import Selection
@@ -168,7 +168,7 @@ Step = deployment.Step
 
 STOP_ALL = Step(PROFILES, ("stop",), "Stop all deployment services")
 STOP_WITH_TERMINAL = Step((*PROFILES, deployment.TERMINAL_PROFILE), STOP_ALL.arguments, STOP_ALL.description)
-STOP_DEPLOYMENT = Step((*STOP_WITH_TERMINAL.profiles, mcpo.PROFILE, research.PROFILE), STOP_ALL.arguments,
+STOP_DEPLOYMENT = Step((*STOP_WITH_TERMINAL.profiles, mcpo.PROFILE, insight.PROFILE), STOP_ALL.arguments,
                        STOP_ALL.description)
 STOP_DOWNLOADER = Step(("download",), ("stop", *SERVICES["download"]), "Stop the model downloader")
 
@@ -179,19 +179,19 @@ def plan(
     export_definitions: bool = False, import_definitions: bool = False,
     terminal_server: bool | None = None, remove_containers: bool = True, cpu: bool = False,
     serving: str | None = None, stop_terminal: bool = True, mcpo_server: bool | None = None,
-    web_search: bool | None = None, recreate: bool = False, research_server: bool | None = None,
-    research_start: Sequence[str] = (), research_build: Sequence[str] = (), research_off: Sequence[str] = (),
+    web_search: bool | None = None, recreate: bool = False, insight_server: bool | None = None,
+    insight_start: Sequence[str] = (), insight_build: Sequence[str] = (), insight_off: Sequence[str] = (),
     login_server: bool | None = None,
 ) -> list[Step]:
     """Return a deterministic plan; all validation happens before Docker runs.
 
     stop takes the serving profile to stop, or None for every profile, and restart the profile to stop and start
     again. stop_terminal decides whether the terminal server stops with a selected profile; the caller keeps it
-    for the other running profile. research_server is [research] enabled. The research services stop with a stopped
-    or restarted serving profile; research_start names those that start with a serving profile, the ones whose
-    [research.<service>] enabled = true. research_build names the image builders and research_off the
-    services whose settings have turned them off. login_server is [login] enabled: the login service starts and stops
-    with the serving profiles, like the terminal server.
+    for the other running profile. insight_server tells whether loaf manages the insight profile: research is on or
+    an insight service is enabled. Its services stop with a stopped or restarted serving profile; insight_start
+    names those that start with a serving profile, the ones whose mode is true. insight_build names the image
+    builders and insight_off the services whose settings have turned them off. login_server is [login] enabled: the
+    login service starts and stops with the serving profiles, like the terminal server.
     """
     if mode not in MODES:
         raise ValueError(f"Unknown mode: {mode}")
@@ -205,8 +205,8 @@ def plan(
         profiles += (mcpo.PROFILE,)
     if web_search is not None:
         profiles += (websearch.PROFILE,)
-    if research_server is not None:
-        profiles += (research.PROFILE,)
+    if insight_server is not None:
+        profiles += (insight.PROFILE,)
     if login_server is not None:
         profiles += (login.PROFILE,)
 
@@ -222,8 +222,8 @@ def plan(
             builders += (mcpo.SERVICE,)
         if web_search:
             builders += (websearch.SERVICE,)
-        if research_server:
-            builders += tuple(research_build)
+        if insight_server:
+            builders += tuple(insight_build)
         if login_server:
             builders += (login.SERVICE,)
         description = "Refresh base images and rebuild the local images" if options else "Build the local images"
@@ -244,8 +244,8 @@ def plan(
             services += (mcpo.SERVICE,)
         if web_search is False or (web_search and stop_terminal):
             services += (websearch.SERVICE,)
-        if research_server is False or (research_server and stop_terminal):
-            services += research.ALL_SERVICES
+        if insight_server is False or (insight_server and stop_terminal):
+            services += insight.ALL_SERVICES
         if login_server is False or (login_server and stop_terminal):
             services += (login.SERVICE,)
         # Compose down removes each container without the separate "Going to remove" list.
@@ -262,8 +262,8 @@ def plan(
         # Compose recreates the running containers and starts dependencies in one pass.
         terminal = terminal_server if stop_terminal else None
         return plan(serving, wait_timeout=wait_timeout, terminal_server=terminal, cpu=cpu,
-                    mcpo_server=mcpo_server, web_search=web_search, recreate=True, research_server=research_server,
-                    research_start=research_start, research_off=research_off, login_server=login_server)
+                    mcpo_server=mcpo_server, web_search=web_search, recreate=True, insight_server=insight_server,
+                    insight_start=insight_start, insight_off=insight_off, login_server=login_server)
 
     profile = mode
     targets = ("ollama-offline",) if import_definitions else SERVICES[profile]
@@ -282,16 +282,17 @@ def plan(
         others += (login.SERVICE,)
     # A restart replaces the runners that the controller's runs use, so the controller stops with it; a plain run
     # keeps it, and Compose recreates Ollama only when its settings changed.
-    if research_server is False or (research_server and (recreate or profile not in SERVING or import_definitions)):
-        others += research.ALL_SERVICES
-    elif research_server:
-        others += tuple(research_off)
+    if insight_server is False or (insight_server and (recreate or profile not in SERVING or import_definitions)):
+        others += insight.ALL_SERVICES
+    elif insight_server:
+        others += tuple(insight_off)
     # Stop other volume writers before handing the store to a different profile.
     # Expose only Ollama when a full restore requests Modelfile replay.
     stop = Step(profiles, ("stop",) if import_definitions else ("stop", *others),
                 STOP_ALL.description if import_definitions else "Stop services from other profiles")
-    # Without --wait-timeout, Compose waits for readiness without a limit.
-    startup = ("up", "-d", "--no-build", "--pull", "never",
+    # Without --wait-timeout, Compose waits for readiness without a limit. --remove-orphans removes the containers
+    # of services that an earlier loaf version named differently, which would otherwise keep using their volumes.
+    startup = ("up", "-d", "--no-build", "--pull", "never", "--remove-orphans",
                *(("--force-recreate",) if recreate else ()), "--wait",
                *(("--wait-timeout", str(wait_timeout)) if wait_timeout else ()))
     wait = f"wait up to {wait_timeout}s for readiness" if wait_timeout else "wait for readiness"
@@ -320,9 +321,9 @@ def plan(
     if start_terminal:
         serving_profiles += (deployment.TERMINAL_PROFILE,)
         serving_targets.append(deployment.TERMINAL_SERVICE)
-    if research_server and research_start and profile in SERVING and not import_definitions:
-        serving_profiles += (research.PROFILE,)
-        serving_targets.extend(research_start)
+    if insight_server and insight_start and profile in SERVING and not import_definitions:
+        serving_profiles += (insight.PROFILE,)
+        serving_targets.extend(insight_start)
     steps.append(Step(serving_profiles, startup + tuple(serving_targets), f"{description} and {wait}"))
 
     if profile in SERVING and not import_definitions:
@@ -414,6 +415,7 @@ class Compose:
         if self.settings.mcpo_enabled:
             files += (assets.DATA_DIR / "compose.mcpo-webui.yml",)
         files += research.compose_files(self.settings)
+        files += insight.compose_files(self.settings)
         files += login.compose_files(self.settings)
         if self.starts_terminal(step):
             if self.settings.terminal_server_apt_source_file is not None:
@@ -449,7 +451,7 @@ class Compose:
             variables["LOAF_TERMINAL_SECRET_FILE"] = str(self.terminal_secret_file())
         if research.active(self.settings):
             variables["LOAF_RESEARCH_SECRET_FILE"] = str(self.research_secret_file())
-            variables.update(research.compose_variables(self.settings, self.project_dir))
+        variables.update(insight.compose_variables(self.settings, self.project_dir))
         variables.update(login.compose_variables(self.settings, self.project_dir, self.namespace))
         if step is not None and deployment.TERMINAL_SERVICE in step.arguments:
             variables.update(self.terminal_apt_variables(step))
@@ -671,9 +673,11 @@ class Compose:
             with (wait_status("Waiting for services to become healthy") if wait else nullcontext()):
                 subprocess.run(self.command(step), cwd=self.project_dir, check=True, shell=False, env=env)
 
+        # Image builds and model downloads report their progress behind [working].
+        progress = action == "build" or step.arguments[-3:-1] == ("ollama", "pull")
         try:
             if step.description and action not in OUTPUT_ACTIONS:
-                self.status.run(f"{indent}{step.description}", work)
+                self.status.run(f"{indent}{step.description}", work, show_progress=progress)
             else:
                 work()
         except subprocess.CalledProcessError:
@@ -890,16 +894,15 @@ TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--backup-dir", "--archive")
 SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--force", "--repository-dir")
 # Setup parts in the order they run.
 SETUP_PARTS = ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "docs",
-               "terminal-server-key", "research-key", "login-key", "apt-repository", "signature-key")
+               "terminal-server-key", "research-key", "insight-key", "login-key", "apt-repository", "signature-key")
 # The parts that apply to each installation. all, the default, selects every one of them.
 INSTALLATION_PARTS = {
     "checkout": ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "terminal-server-key",
-                 "research-key", "login-key", "apt-repository"),
+                 "research-key", "insight-key", "login-key", "apt-repository"),
     "standalone": ("docker", "toolkit", "test-packages", "config", "docs", "terminal-server-key", "research-key",
-                   "login-key",
-                   "apt-repository"),
-    "system": ("docker", "toolkit", "venv", "test-packages", "terminal-server-key", "research-key", "login-key",
-               "apt-repository"),
+                   "insight-key", "login-key", "apt-repository"),
+    "system": ("docker", "toolkit", "venv", "test-packages", "terminal-server-key", "research-key", "insight-key",
+               "login-key", "apt-repository"),
 }
 INSTALLATION_NAMES = {"checkout": "a source checkout", "standalone": "a standalone or wheel deployment",
                       "system": "the Debian system deployment"}
@@ -918,7 +921,8 @@ SETUP_DESCRIPTIONS = {
     "config": "Create the settings",
     "docs": "Write the guides",
     "terminal-server-key": "Create the terminal server key",
-    "research-key": "Create the research keys",
+    "research-key": "Create the research key",
+    "insight-key": "Create the insight secrets",
     "login-key": "Create the login secrets",
     "apt-repository": "Build the test APT repository",
     "signature-key": "Pin the release signing key",
@@ -963,9 +967,9 @@ RENAMED_OPTIONS = {
 ADOPT_NOTE = "Run inside a copied backup folder to make it the project. The backup moves to backup/.\n"
 SETUP_NOTES = (
     "Parts are all, docker, toolkit, venv, wheels, editable, test-packages, config, docs,\n"
-    "terminal-server-key, research-key, login-key, apt-repository and signature-key. all is the default and\n"
-    "runs every part that applies to the installation except signature-key; setup skips a default part\n"
-    "that the host cannot use yet. Use --force to replace existing files for the selected parts.\n"
+    "terminal-server-key, research-key, insight-key, login-key, apt-repository and signature-key. all is the\n"
+    "default and runs every part that applies to the installation except signature-key; setup skips a default\n"
+    "part that the host cannot use yet. Use --force to replace existing files for the selected parts.\n"
     "Each part shows one status line. The full output goes to a log whose path setup prints at the end;\n"
     "a failed part also shows the end of its output. --verbose shows the full output instead.\n"
     "The config part copies the model selection in effect. To skip inherited system settings,\n"
@@ -1000,8 +1004,8 @@ COMMAND_HELP = {
     "build": CommandHelp(
         "Build the local deployment images.", (*COMPOSE_OPTIONS, "--with-apt-repos"),
         "Start with 'loaf setup' in a new project. Build uses config/config.ini and includes enabled services.\n"
-        "To include the managed research services, set enabled = manual or true in [research.langfuse] and/or\n"
-        "[research.openlit]. Enable [research.telemetry] to send traces to them, and run 'loaf setup research-key'\n"
+        "To include the insight services, set enabled = manual or true in [insight.langfuse] and/or\n"
+        "[insight.openlit]. Enable [insight.telemetry] to send traces to them, and run 'loaf setup insight-key'\n"
         "before serving. After the build, run 'loaf download'.",
     ),
     "upgrade": CommandHelp("Pull updated base images and rebuild local images.", (*COMPOSE_OPTIONS, "--with-apt-repos")),
@@ -1015,19 +1019,19 @@ COMMAND_HELP = {
     "run": CommandHelp(
         "Start Ollama and WebUI: offline for disconnected use, online with internet access.",
         (*START_OPTIONS, "--cpu"), "Profiles are offline and online. Starting one stops the other.\n"
-        "research starts the enabled controller, telemetry and dashboards alongside the serving profile.\n"
-        "After starting research, use 'loaf research capabilities' to list staged experiments.",
+        "insight starts the enabled dashboards, telemetry and research controller alongside the serving profile.\n"
+        "After starting the controller, use 'loaf research capabilities' to list staged experiments.",
     ),
     "restart": CommandHelp(
         "Stop a serving profile and start it again with new containers.", (*START_OPTIONS, "--cpu"),
         "Profiles are offline and online. Without one, restart restarts the profile that serves now.\n"
-        "research recreates the enabled research services with their current settings.",
+        "insight recreates the enabled insight services and research controller with their current settings.",
     ),
     "status": CommandHelp("Check deployment readiness and list containers.", (*COMPOSE_OPTIONS, "--cpu")),
     "stop": CommandHelp(
         "Stop deployment services and remove their containers.", (*COMPOSE_OPTIONS, "--no-remove-containers"),
-        "Stopping the active offline or online profile also stops its research services.\n"
-        "research stops the research services while Ollama and WebUI keep serving.\n"
+        "Stopping the active offline or online profile also stops its insight services.\n"
+        "insight stops the insight services and research controller while Ollama and WebUI keep serving.\n"
         "Without a profile, stop stops every service.",
     ),
     "docker": CommandHelp("List or remove the deployment's containers, images, volumes and networks."),
@@ -1037,7 +1041,7 @@ COMMAND_HELP = {
         (*TRANSFER_OPTIONS, "--verify", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--export",
          "--models-file", "--wait-timeout", "--attach"),
         "Types are source, config, installers, images, models, webui, terminal, mcpo, research, research-runs,\n"
-        "research-langfuse, research-openlit and login. project means config and installers; volumes groups the\n"
+        "insight-langfuse, insight-openlit and login. project means config and installers; volumes groups the\n"
         "deployment's data volumes except research-runs. terminal adds webui. When omitted, backup types follow\n"
         "the enabled services and their include_in_backup settings. Set include_runs_in_backup in\n"
         "[research.controller] to include run records by default. Use --archive with --verify.",
@@ -1070,7 +1074,8 @@ INTEGRATION_HELP = {
         "Set OPEN_WEBUI_API_KEY in VS Code's environment. See 'loaf docs integrations'.",
     ),
     "tether": CommandHelp("Print Open WebUI Tether installation instructions."),
-    **{server: CommandHelp(f"Print an Open WebUI reverse proxy configuration for {server}.", ("--config-dir",))
+    **{server: CommandHelp(f"Print a reverse proxy configuration for {server}: Open WebUI, and the login service and "
+                           "insight dashboards that have an https url.", ("--config-dir",))
        for server in integrations.REVERSE_PROXIES},
 }
 DOCKER_HELP = {
@@ -1646,8 +1651,9 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
             elif part == "research-key":
                 print(f"{'Replace' if force and research_key_path.exists() else 'Create'} the research key at "
                       f"{research_key_path}" + (" if missing." if not force else "."))
-                for name, path in research.secret_files(settings, project).items():
-                    print(f"Create the {research.COMPONENT[name].label} secrets at {path} if missing.")
+            elif part == "insight-key":
+                for name, path in insight.secret_files(settings, project).items():
+                    print(f"Create the {insight.COMPONENT[name].label} secrets at {path} if missing.")
             elif part == "login-key":
                 print(f"Create the login service's secrets and certificate for {settings.login_tls_host} at "
                       f"{login.secret_file(settings, project)} if missing"
@@ -1670,16 +1676,24 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         return setup.ensure_terminal_key(key_path, archived_key, group=setup.SYSTEM_GROUP if system else None,
                                          force=force)
 
-    # Create the research dispatcher key and each enabled service's secrets.
+    # Create the research key that the dispatcher, the controller and the collector's score relay check.
     def research_key():
         if not research.active(settings) and "research-key" not in named:
             raise setup.PartUnavailable("Research is disabled.")
 
-        results = {setup.ensure_terminal_key(research_key_path, group=setup.SYSTEM_GROUP if system else None,
-                                             force=force, research=True)}
-        for name, path in research.secret_files(settings, project).items():
-            results.add(setup.ensure_research_secrets(path, research.new_secrets(name), research.COMPONENT[name].label,
-                                                      group=setup.SYSTEM_GROUP if system else None))
+        return setup.ensure_terminal_key(research_key_path, group=setup.SYSTEM_GROUP if system else None,
+                                         force=force, research=True)
+
+    # Create the secrets of each enabled dashboard once; with both disabled there is nothing to create.
+    def insight_key():
+        files = insight.secret_files(settings, project)
+        if not files:
+            print("Langfuse and OpenLIT are disabled; no insight secrets to create.")
+            return "skip"
+
+        results = {setup.ensure_insight_secrets(path, insight.new_secrets(name), insight.COMPONENT[name].label,
+                                                group=setup.SYSTEM_GROUP if system else None)
+                   for name, path in files.items()}
         return "kept" if results == {"kept"} else None
 
     # Create or renew the login service's secrets and certificate.
@@ -1711,6 +1725,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         "docs": lambda: docs.export(project, force=force),
         "terminal-server-key": terminal_key,
         "research-key": research_key,
+        "insight-key": insight_key,
         "login-key": login_key,
         "apt-repository": apt_repository,
         "signature-key": lambda: setup.pin_signature_key(
@@ -1948,9 +1963,9 @@ def backup_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
                 skip_mcpo=skip_mcpo,
                 skip_web_search=skip_web_search,
                 include_mcpo_image=scope.settings.mcpo_enabled,
-                managed_images=(*research.images(scope.settings, scope.namespace),
+                managed_images=(*insight.images(scope.settings, scope.namespace),
                                 *((login.image_name(scope.namespace),) if scope.settings.login_enabled else ())),
-                research_settings=scope.settings,
+                secret_settings=scope.settings,
                 mcpo_definition=mcpo_path,
                 mcpo_registry=scope.settings.mcpo_npm_registry,
                 system=scope.system_mode,
@@ -2159,16 +2174,16 @@ def login_secrets(settings: config.Settings, project: Path) -> list[LoginSecret]
     else:
         entries.append(LoginSecret("Open WebUI administrator", "Open WebUI at the first sign-up", None,
                                    "Open WebUI creates its administrator at the first sign-up."))
-        if research.enabled(settings, "langfuse"):
-            path = research.secret_file(settings, project, "langfuse")
+        if insight.enabled(settings, "langfuse"):
+            path = insight.secret_file(settings, project, "langfuse")
             entries.append(LoginSecret(
                 "Langfuse init administrator password", f"{path} (LANGFUSE_INIT_USER_PASSWORD)",
                 read_secret_value(path, "LANGFUSE_INIT_USER_PASSWORD"),
                 "" if path.is_file() else "missing; run loaf setup research-key"))
-        if research.enabled(settings, "openlit"):
+        if insight.enabled(settings, "openlit"):
             entries.append(LoginSecret("OpenLIT administrator", "OpenLIT default account",
-                                       "user@openlit.io / openlituser",
-                                       "The default until an administrator changes it."))
+                                       f"{login.admin_email(settings)} / openlituser",
+                                       "The default password until the administrator changes it."))
 
     if settings.terminal_server_enabled:
         path = config.terminal_secret_path(project, settings.terminal_server_secret_file)
@@ -2221,9 +2236,9 @@ def secrets_command(args, scope: Scope) -> int:
     return 0
 
 
-# Collect every profile that the research lifecycle may load.
-def research_profiles(settings: config.Settings) -> tuple[str, ...]:
-    profiles = (*PROFILES, research.PROFILE)
+# Collect every profile that the insight lifecycle may load.
+def insight_profiles(settings: config.Settings) -> tuple[str, ...]:
+    profiles = (*PROFILES, insight.PROFILE)
     if settings.terminal_server_enabled:
         profiles += (deployment.TERMINAL_PROFILE,)
     if settings.mcpo_enabled:
@@ -2246,92 +2261,108 @@ def require_research(scope: Scope) -> None:
             + ", then apply it to the serving profile with loaf run offline or loaf run online.")
 
 
-# Validate the research key and the selected component secrets.
-def check_research_files(compose: Compose, hint: str, *modes: str) -> None:
-    """Check the research key and the secret files of the enabled Langfuse and OpenLIT before Docker runs."""
-    if not compose.research_secret_file().exists():
-        raise FileNotFoundError(f"Research key file is missing: {compose.research_secret_file()}. Create it with: "
-                                + hint)
-    config.read_research_secret(compose.research_secret_file())
+# Validate the research key and the secret files of the selected dashboards.
+def check_profile_files(compose: Compose, setup_hint: Callable[[str], str], *modes: str) -> None:
+    """Check the research key, with research on, and the secret files of the enabled Langfuse and OpenLIT before
+    Docker runs; setup_hint names the command that creates a setup part's file."""
+    if research.active(compose.settings):
+        if not compose.research_secret_file().exists():
+            raise FileNotFoundError(f"Research key file is missing: {compose.research_secret_file()}. Create it with: "
+                                    + setup_hint("research-key"))
+        config.read_research_secret(compose.research_secret_file())
 
-    for name, path in research.secret_files(compose.settings, compose.project_dir).items():
-        if modes and research.mode(compose.settings, name) not in modes:
+    for name, path in insight.secret_files(compose.settings, compose.project_dir).items():
+        if modes and insight.mode(compose.settings, name) not in modes:
             continue
         if not path.exists():
-            raise FileNotFoundError(f"Research secret file is missing: {path}. Create it with: {hint}")
-        research.read_secrets(path, name)
+            raise FileNotFoundError(f"Insight secret file is missing: {path}. Create it with: "
+                                    + setup_hint("insight-key"))
+        insight.read_secrets(path, name)
 
 
 # Whether the research controller container is running.
 def controller_running(compose: Compose) -> bool:
-    step = Step((research.PROFILE,), ("ps", "--status", "running", "--services", research.SERVICE))
+    step = Step((insight.PROFILE,), ("ps", "--status", "running", "--services", research.SERVICE))
     environment = compose.environment(compose.variables(step))
 
     return research.SERVICE in docker_query(compose.command(step), environment, compose.project_dir).split()
 
 
-# Start, recreate or stop research services without touching serving.
-def research_lifecycle(args, scope: Scope, compose: Compose, action: str, *, timeout: int,
-                       remove_containers: bool) -> int:
-    """Start, recreate or stop only the research services; the serving containers stay as they are."""
-    if action != "stop":
-        require_research(scope)
+# Name the setup command that creates one setup part's files.
+def setup_hint(scope: Scope) -> Callable[[str], str]:
+    return lambda part: next_command(scope.project_dir, scope.override_dir, None, "setup", part,
+                                     system=scope.system_mode)
 
+
+# Fail unless exactly one serving profile runs, with the research dispatcher.
+def require_dispatcher(scope: Scope, compose: Compose) -> None:
+    state = serving_state(compose)
+
+    if len(state.profiles) != 1:
+        raise research.ResearchError(
+            ("Both serving profiles have running containers. " if state.profiles else "No serving profile runs. ")
+            + "Start one first: " + next_command(scope.project_dir, scope.override_dir, None, "run", "offline",
+                                                 system=scope.system_mode))
+
+    serving = state.profiles[0]
+
+    try:
+        docker_query(compose.command(research.dispatcher_check(serving)),
+                     compose.environment(compose.variables()), compose.project_dir)
+    except DockerQueryError as exc:
+        raise research.ResearchError(
+            f"The {serving} Ollama container has no research dispatcher ({exc}). It started before [research] "
+            f"enabled = true, or from an image without the research hook: run loaf build, then loaf run "
+            f"{serving}.") from exc
+
+
+# Start, recreate or stop the insight profile without touching serving.
+def insight_lifecycle(args, scope: Scope, compose: Compose, action: str, *, timeout: int,
+                      remove_containers: bool) -> int:
+    """Start, recreate or stop only the insight profile; the serving containers stay as they are. With research on,
+    the controller and the collector need the research dispatcher of a running serving profile."""
     lock_path = scope.project_dir / PROJECT_LOCK
-    start = research.services(scope.settings, "true", "manual")
+    start = insight.services(scope.settings, "true", "manual")
+    with_research = research.active(scope.settings)
 
     if action != "stop" and not start:
-        raise research.ResearchError("No research service is enabled. Set [research.controller] enabled = manual, "
-                                     "or true to start it with the serving profile.")
+        raise research.ResearchError(
+            "No insight service is enabled. Set enabled = manual in [insight.langfuse], [insight.openlit] or "
+            "[insight.telemetry], or in [research.controller] with [research] enabled = true or manual.")
 
-    steps = research.lifecycle_steps(action, wait_timeout=timeout, remove_containers=remove_containers, start=start)
+    steps = insight.lifecycle_steps(action, wait_timeout=timeout, remove_containers=remove_containers, start=start)
     # The first step loads every profile of the deployment, so an invalid configuration fails before any change.
-    steps[0] = Step(research_profiles(scope.settings), steps[0].arguments, steps[0].description)
+    steps[0] = Step(insight_profiles(scope.settings), steps[0].arguments, steps[0].description)
 
     if action == "stop":
         execute_plan(compose, steps, lock_path=lock_path, dry_run=args.dry_run)
         if not args.dry_run:
-            print("The research services are stopped; active runs were cancelled.", flush=True)
+            print("The insight services are stopped" + ("; active research runs were cancelled." if with_research
+                                                         else "."), flush=True)
         return 0
 
-    check_research_files(compose, next_command(scope.project_dir, scope.override_dir, None, "setup", "research-key",
-                                               system=scope.system_mode))
+    check_profile_files(compose, setup_hint(scope))
 
     if args.dry_run:
-        print("A real run first checks that a serving profile runs with the research dispatcher.")
+        if with_research:
+            print("A real run first checks that a serving profile runs with the research dispatcher.")
         execute_plan(compose, steps, lock_path=lock_path, dry_run=True)
         return 0
 
     with project_lock(lock_path):
-        state = serving_state(compose)
-
-        if len(state.profiles) != 1:
-            raise research.ResearchError(
-                ("Both serving profiles have running containers. " if state.profiles else "No serving profile runs. ")
-                + "Start one first: " + next_command(scope.project_dir, scope.override_dir, None, "run", "offline",
-                                                     system=scope.system_mode))
-
-        serving = state.profiles[0]
-
-        try:
-            docker_query(compose.command(research.dispatcher_check(serving)),
-                         compose.environment(compose.variables()), compose.project_dir)
-        except DockerQueryError as exc:
-            raise research.ResearchError(
-                f"The {serving} Ollama container has no research dispatcher ({exc}). It started before [research] "
-                f"enabled = true, or from an image without the research hook: run loaf build, then loaf run "
-                f"{serving}.") from exc
+        if with_research:
+            require_dispatcher(scope, compose)
         execute_plan(compose, steps, lock_path=None)
 
-    print_ready("Research is ready", research.ready_entries(scope.settings, "true", "manual"))
-    print_notes(research.dashboards_notes(scope.settings))
+    print_ready("Insight is ready", insight.ready_entries(scope.settings, "true", "manual"))
+    print_notes(insight.dashboards_notes(scope.settings))
 
     if research.SERVICE in start:
         print("Next: " + next_command(scope.project_dir, scope.override_dir, None, "research", "submit",
                                       "adapter-margin", "--wait", system=scope.system_mode), flush=True)
 
     if args.attach:
-        compose.execute(Step((research.PROFILE,), ("logs", "--follow", "--tail", "0", *start)))
+        compose.execute(Step((insight.PROFILE,), ("logs", "--follow", "--tail", "0", *start)))
 
     return 0
 
@@ -2343,7 +2374,7 @@ def research_client(args, scope: Scope, compose: Compose, command: str, operand:
 
     if not controller_running(compose):
         raise research.ResearchError("The research controller is not running. Start it with: " + next_command(
-            scope.project_dir, scope.override_dir, None, "run", "research", system=scope.system_mode))
+            scope.project_dir, scope.override_dir, None, "run", "insight", system=scope.system_mode))
 
     arguments, stdin = [], None
     if command == "submit":
@@ -2472,8 +2503,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             parser.error("invalid completion command. Use install, remove or print.")
         completion_command = args.arguments[0]
     elif args.mode in ("run", "stop", "restart") and args.arguments:
-        if len(args.arguments) != 1 or args.arguments[0] not in (*SERVING, research.PROFILE):
-            parser.error(f"{args.mode} takes one profile: offline, online or research.")
+        if len(args.arguments) != 1 or args.arguments[0] not in (*SERVING, insight.PROFILE):
+            parser.error(f"{args.mode} takes one profile: offline, online or insight.")
         serving = args.arguments[0]
     elif args.mode == "research" and args.arguments:
         research_command, *operands = args.arguments
@@ -2520,7 +2551,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     if args.mode == "integration" and integration is None:
         parser.error(f"integration requires a name: {', '.join(INTEGRATION_HELP)}.")
     if args.mode == "run" and serving is None:
-        parser.error("run requires a profile: offline, online or research.")
+        parser.error("run requires a profile: offline, online or insight.")
     if args.mode == "restart" and serving is None and args.dry_run:
         parser.error("A dry run cannot ask Docker which profile serves. Name offline or online.")
     if args.mode == "docker" and docker_command is None:
@@ -2546,8 +2577,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error("--force is only supported by setup, docker rm and clean --full.")
 
     editor_integration = integration in ("continue", "kilo")
-    named = (transfer.expand_types(components, mcpo_available=True, research_available=True, login_available=True,
-                                   defaults=transfer.TYPES)
+    named = (transfer.expand_types(components, mcpo_available=True, research_available=True, insight_available=True,
+                                   login_available=True, defaults=transfer.TYPES)
              if components is not None and args.arguments else ())
 
     # Named types decide these options before any backup is searched; the defaults are checked later.
@@ -2722,7 +2753,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     archive = None
     try:
         layer_dirs = layer_dirs or config.layers(defaults_dir, config_dir)
-        settings = config.load(*layer_dirs, system=system_mode)
+        settings = config.load(*layer_dirs, system=system_mode, namespace_name=args.namespace_name)
         namespace_name = settings.namespace_name if args.namespace_name is None else args.namespace_name
         namespace = config.namespace(namespace_name)
         if args.mode == "restore" or args.verify or standalone_setup or "terminal-server-key" in setup_parts:
@@ -2758,12 +2789,13 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             defaults = (transfer.default_backup_types(
                 project_dir, terminal=terminal and settings.terminal_server_include_in_backup,
                 mcpo_enabled=mcpo_available and settings.mcpo_include_in_backup,
-                research=research.backup_types(settings),
+                managed=(*research.backup_types(settings), *insight.backup_types(settings)),
                 login_enabled=settings.login_enabled and settings.login_include_in_backup)
                 if not components.operations or not components.operations[0][0] else ())
             selected = transfer.expand_types(components, terminal_available=terminal,
                                              mcpo_available=mcpo_available,
                                              research_available=research.active(settings),
+                                             insight_available=any(insight.enabled(settings, name) for name in insight.DASHBOARDS),
                                              login_available=settings.login_enabled, defaults=defaults)
             if args.no_terminal_server and "terminal" in selected:
                 parser.error("--no-terminal-server leaves out the terminal type. Omit one of them.")
@@ -2827,7 +2859,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     if args.models_file is not None and not export_models and args.mode != "download" and not editor_integration:
         parser.error("--models-file is supported by download, backup --export, integration continue and integration kilo.")
     if args.wait_timeout is not None and workflow_mode not in SERVICES and args.mode != "restart" \
-            and not (args.mode == "run" and serving == research.PROFILE):
+            and not (args.mode == "run" and serving == insight.PROFILE):
         parser.error("--wait-timeout is only supported by commands that start services.")
 
     if args.with_apt_repos and not settings.terminal_server_enabled:
@@ -2896,8 +2928,9 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     if integration in integrations.REVERSE_PROXIES:
         if args.dry_run or args.namespace_name is not None:
             parser.error(f"integration {integration} prints a configuration. Omit --dry-run and --namespace.")
-        print(integrations.reverse_proxy_config(integration, settings.webui_url(numeric_loopback=True),
-                                                **login.proxy_sites(settings)), end="")
+        dashboards, notes = insight.proxy_sites(settings)
+        print(integrations.reverse_proxy_config(integration, [*login.proxy_sites(settings), *dashboards], notes),
+              end="")
         return 0
 
     # Only the model and volume types stop and inspect Compose services.
@@ -2914,10 +2947,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
     # restart, and stop PROFILE with the terminal server, ask Docker what runs. A real run asks and plans under the
     # project lock, so that a concurrent loaf command cannot change the answer before the steps run.
-    ask_docker = not args.dry_run and serving != research.PROFILE and (args.mode == "restart" or (
+    ask_docker = not args.dry_run and serving != insight.PROFILE and (args.mode == "restart" or (
         args.mode == "stop" and serving is not None
         and (settings.terminal_server_enabled or settings.mcpo_enabled or settings.web_search_enabled
-             or research.active(settings) or settings.login_enabled)))
+             or insight.active(settings) or settings.login_enabled)))
 
     cpu_file = assets.DATA_DIR / "compose.cpu.yml"
     if (args.cpu or args.mode == "restart") and not cpu_file.is_file():
@@ -2988,16 +3021,16 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
         terminal = settings.terminal_server_enabled
         if workflow_mode in MODES and (args.mode != "restore" or args.dry_run) and not ask_docker \
-                and serving != research.PROFILE:
+                and serving != insight.PROFILE:
             steps = plan(
                 "restart" if args.mode == "restart" else workflow_mode, models, wait_timeout=timeout,
                 export_definitions=export_models, import_definitions=import_models,
                 terminal_server=terminal, remove_containers=remove_containers, cpu=cpu,
                 serving=serving if args.mode in ("stop", "restart") else None,
                 mcpo_server=settings.mcpo_enabled, web_search=settings.web_search_enabled,
-                research_server=research.active(settings), research_start=research.services(settings, "true"),
-                research_build=research.builders(settings),
-                research_off=research.services(settings, "false"), login_server=settings.login_enabled,
+                insight_server=insight.active(settings), insight_start=insight.services(settings, "true"),
+                insight_build=insight.builders(settings),
+                insight_off=insight.services(settings, "false"), login_server=settings.login_enabled,
             )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
@@ -3033,15 +3066,15 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             return setup_command(args, scope, setup_parts, named=named, archive=archive, adopted=adopted,
                                  standalone=standalone_setup)
 
-        if args.mode != "stop" and research.active(settings) and (problem := research.problem(settings)):
+        if args.mode != "stop" and (problem := insight.problem(settings)):
             raise config.ConfigError(problem)
 
         compose = Compose(project_dir, files=compose_files, namespace=namespace, settings=settings, verbose=args.verbose,
                           build_apt_sources=args.with_apt_repos, log_name=args.mode)
-        # Research has its own lifecycle and does not use the serving plan.
-        if serving == research.PROFILE:
-            return research_lifecycle(args, scope, compose, args.mode, timeout=timeout,
-                                      remove_containers=remove_containers)
+        # The insight profile has its own lifecycle and does not use the serving plan.
+        if serving == insight.PROFILE:
+            return insight_lifecycle(args, scope, compose, args.mode, timeout=timeout,
+                                     remove_containers=remove_containers)
         if args.mode == "research":
             return research_client(args, scope, compose, research_command, research_operand)
 
@@ -3052,11 +3085,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                     + next_command(project_dir, override_dir, None, "setup", "terminal-server-key", system=system_mode))
             config.read_terminal_secret(compose.terminal_secret_file())
 
-        if research.active(settings) and args.mode in ("run", "restart"):
-            # Compose mounts the key into Ollama and the secrets into the research services; name the setup part
+        if insight.active(settings) and args.mode in ("run", "restart"):
+            # Compose mounts the key into Ollama and the secrets into the insight services; name the setup part
             # instead of Compose's missing-file error.
-            check_research_files(compose, next_command(project_dir, override_dir, None, "setup", "research-key",
-                                                       system=system_mode), "true")
+            check_profile_files(compose, setup_hint(scope), "true")
 
         if (settings.terminal_server_enabled and args.mode in ("run", "restart")) or args.with_apt_repos:
             # Refuse a missing or unusable APT setting before any service changes, also in dry runs.
@@ -3109,9 +3141,9 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 steps = plan(args.mode, wait_timeout=timeout, terminal_server=terminal,
                              remove_containers=remove_containers, cpu=cpu, serving=serving,
                              stop_terminal=other not in state.profiles, mcpo_server=settings.mcpo_enabled,
-                             web_search=settings.web_search_enabled, research_server=research.active(settings),
-                             research_start=research.services(settings, "true"),
-                             research_off=research.services(settings, "false"), login_server=settings.login_enabled)
+                             web_search=settings.web_search_enabled, insight_server=insight.active(settings),
+                             insight_start=insight.services(settings, "true"),
+                             insight_off=insight.services(settings, "false"), login_server=settings.login_enabled)
                 if mcpo_definition is not None:
                     compose.mcpo_generation = mcpo.prepare(
                         project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry, online=False,
@@ -3173,8 +3205,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 compute = " on CPU" if cpu else " on an AMD GPU" if acceleration.overlay(settings, cpu=cpu) else ""
                 print_ready(f"{serving.capitalize()} Ollama{compute} and Open WebUI are ready",
                             [("Open WebUI", login.webui_url(settings)),
-                             *([login.ready_entry(settings)] if settings.login_enabled else []),
-                             *research.ready_entries(settings, "true")])
+                             *(login.ready_entries(settings) if settings.login_enabled else []),
+                             *insight.ready_entries(settings, "true")])
                 print_notes(serving_notes(settings, args.mode))
             elif args.mode in ("build", "upgrade"):
                 print("Local images are ready.", flush=True)

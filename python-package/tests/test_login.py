@@ -50,7 +50,15 @@ class LoginSettingsTests(StockDefaultsTestCase):
         self.assertFalse(settings.login_enabled)
         self.assertEqual(login.compose_files(settings), ())
         self.assertEqual(login.compose_variables(settings, self.project, "loaf"),
-                         {"LOAF_LANGFUSE_ADMIN_EMAIL": "research@loaf.local"})
+                         {"LOAF_ADMIN_EMAIL": "admin@loaf.localhost"})
+
+    # A blank tls_host is the deployment namespace below localhost, also one chosen on the command line.
+    def test_blank_tls_host_follows_the_namespace(self):
+        settings = self.load("[launcher]\nnamespace = lab\n[login]\ntls_host =\n")
+        self.assertEqual(login.admin_email(settings), "admin@loaf-lab.localhost")
+        self.assertEqual(config.load(self.config_dir, namespace_name="").login_tls_host, "loaf.localhost")
+        self.assertEqual(login.compose_variables(settings, self.project, "loaf-lab"),
+                         {"LOAF_ADMIN_EMAIL": "admin@loaf-lab.localhost"})
 
     # URLs and hosts are normalized; derived issuer and admin email follow.
     def test_valid_settings_are_normalised(self):
@@ -62,8 +70,7 @@ class LoginSettingsTests(StockDefaultsTestCase):
         self.assertEqual(login.issuer(settings), "https://login.example.test/auth/v1")
         self.assertEqual(login.admin_email(settings), "admin@login.example.test")
         variables = login.compose_variables(settings, self.project, "loaf")
-        self.assertEqual(variables["LOAF_LOGIN_ADMIN_EMAIL"], "admin@login.example.test")
-        self.assertEqual(variables["LOAF_LANGFUSE_ADMIN_EMAIL"], "admin@login.example.test")
+        self.assertEqual(variables["LOAF_ADMIN_EMAIL"], "admin@login.example.test")
         self.assertEqual(variables["LOAF_LOGIN_RAUTHY_ENV"], str(Path(variables["LOAF_LOGIN_DIR"]) / "rauthy.env"))
         # Behind a reverse proxy, Rauthy serves the proxy on plain http and the containers on https.
         self.assertEqual({key: variables[key] for key in login.listener(settings)},
@@ -78,14 +85,19 @@ class LoginSettingsTests(StockDefaultsTestCase):
         self.assertEqual(login.url(settings), "http://login.localhost:3200")
         self.assertEqual(login.admin_email(settings), "admin@loaf.localhost")
         variables = login.compose_variables(settings, self.project, "loaf")
-        self.assertEqual(variables["LOAF_LOGIN_ADMIN_EMAIL"], "admin@loaf.localhost")
-        self.assertEqual(variables["LOAF_LANGFUSE_ADMIN_EMAIL"], "admin@loaf.localhost")
+        self.assertEqual(variables["LOAF_ADMIN_EMAIL"], "admin@loaf.localhost")
         self.assertFalse(login.behind_proxy(settings))
         self.assertEqual(login.listener(settings),
                          {"LOAF_LOGIN_SCHEME": "http", "LOAF_LOGIN_HTTP_PORT": "3200", "LOAF_LOGIN_HTTPS_PORT": "8443",
                           "LOAF_LOGIN_PUB_URL": "login.localhost:3200",
                           "LOAF_LOGIN_ORIGIN": "http://login.localhost:3200",
                           "LOAF_LOGIN_COOKIE_MODE": "danger-insecure"})
+
+    # loaf's Langfuse image accepts a dotless domain, so Langfuse's owner is the login administrator on localhost.
+    def test_langfuse_shares_an_administrator_on_a_dotless_host(self):
+        settings = self.load("[login]\nenabled = true\ntls_host = localhost\n")
+        variables = login.compose_variables(settings, self.project, "loaf")
+        self.assertEqual(variables["LOAF_ADMIN_EMAIL"], "admin@localhost")
 
     # A plain http URL must name the port that the service actually publishes.
     def test_plain_http_url_names_the_published_port(self):
@@ -147,7 +159,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
         self.path = self.config / "config.ini"
         self.login = self.config / "login.env"
         self.terminal = self.config / "terminal-server.key"
-        self.langfuse = self.config / "research-langfuse.env"
+        self.langfuse = self.config / "insight-langfuse.env"
 
     # Write the project config used by the secrets command.
     def write(self, text: str) -> None:
@@ -215,8 +227,8 @@ class SecretsCommandTests(StockDefaultsTestCase):
     # With login disabled, the listing describes the first-sign-up defaults.
     def test_login_disabled_lists_the_service_defaults(self):
         self.write("[login]\nenabled = false\n[research]\nenabled = true\n"
-                   "[research.langfuse]\nenabled = true\nsecret_file = config/research-langfuse.env\n"
-                   "[research.openlit]\nenabled = true\n")
+                   "[insight.langfuse]\nenabled = true\nsecret_file = config/insight-langfuse.env\n"
+                   "[insight.openlit]\nenabled = true\n")
         self.langfuse.write_text("LANGFUSE_INIT_USER_PASSWORD=langfuse-password\n", encoding="utf-8")
         status, output, _ = self.run_secrets()
         self.assertEqual(status, 0)

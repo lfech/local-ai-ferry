@@ -381,7 +381,7 @@ controller mode remains `manual`. Langfuse, OpenLIT and the collector default to
 - The new archive types keep each destination's volumes and database credentials together. Restoring to a project
   with different credentials fails before applying volumes.
 
-See the [operating guide](../../../research.md#telemetry-with-langfuse-and-openlit) and the
+See the [operating guide](../../../insight.md#langfuse-and-openlit) and the
 [verification record](../../../records/verification.md) for the observed checks and their scope.
 
 ### Code state of the managed telemetry
