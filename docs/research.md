@@ -115,7 +115,7 @@ checkpoint of the GGUF model that Ollama serves. Convert the separate adapter, n
 shows: `b1-f5e6915c2` is commit `f5e6915c2`. Put the `.gguf` file into `config/research/adapters/` and name it
 in a recipe with its `file`, size and SHA-256. Compare an experiment's margins with the same margins in the
 training runtime: the reference adapter differed by at most 0.0033 nats between PyTorch with F32 weights and
-the F16 model on llama.cpp. [Implementation report](proposals/done/llm-research/llm-research-report.md)
+the F16 model on llama.cpp. [Research summary](proposals/done/llm-insight.md)
 
 ## Run an experiment
 
@@ -221,4 +221,4 @@ research scripts. Set `[tests] run_docker_tests` and `run_research_tests` to `tr
   The runner's memory grew by about 160 MB during research requests and kept it until Ollama unloaded the
   model; Ollama's memory estimate does not include it.
 - Tensor probes and interventions inside the runner need an instrumented runner, which is not part of this
-  release. [Implementation report](proposals/done/llm-research/llm-research-report.md)
+  release. [Research summary](proposals/done/llm-insight.md)

@@ -1,7 +1,7 @@
 # Proposal: specification changes for the login service and the settings review
 
-[Development record](../records/development.md) · [Architecture](../specification/architecture.md) ·
-[ToDo](../specification/todo.md)
+[Development record](../../records/development.md) · [Architecture](../../specification/architecture.md) ·
+[ToDo](../../specification/todo.md)
 
 The login service from 2026-12-05 is implemented and verified. The specification was not changed, because it
 needs the author's approval. This page lists the statements that now differ from the code and proposes text for
@@ -9,7 +9,7 @@ each. It also lists the setting renames that the settings review found but did n
 
 ## 1. Architecture: the login profile
 
-The login service changes three statements in [Architecture](../specification/architecture.md).
+The login service changes three statements in [Architecture](../../specification/architecture.md).
 
 **a. Profile table** under *Model storage and serving*: add a row.
 
@@ -62,9 +62,9 @@ any, to apply.
 ## 4. Open finding
 
 OpenLIT still shows its password form with the login service, although it refuses every password. See the
-[active issues](../issues/issues.md).
+[active issues](../../issues/issues.md).
 
 ## 5. AGENTS.md
 
 The documentation map has no row for the login service. Proposed row: *Login service: one sign-in for Open
-WebUI, Langfuse and OpenLIT* → [Open WebUI](../open-webui.md#one-sign-in-through-the-login-service).
+WebUI, Langfuse and OpenLIT* → [Open WebUI](../../open-webui.md#one-sign-in-through-the-login-service).

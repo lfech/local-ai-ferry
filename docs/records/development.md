@@ -7,6 +7,21 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-05 23:36 CET — Research implementation plan
+
+- Turned the research proposal into a phased checklist for the canonical `user`, `researcher` and `admin` roles,
+  Langfuse retirement, OpenLIT qualification, vLLM serving, MS-SWIFT training and release verification.
+  Implementation awaits the author’s go-ahead. [Research implementation to-do](../proposals/llm-research-todo.md)
+
+## 2026-12-05 23:26 CET — One research and insight summary
+
+- The specification, to-do and report under `docs/proposals/done/llm-insight/` are condensed into one
+  [summary](../proposals/done/llm-insight.md): goal, architecture as built (including the insight split and the
+  login service), the author's decisions, the evidence behind them, gate states and the open items. Open items
+  now include the unapplied specification sections, the missing AGENTS.md map rows and the decision to make
+  Langfuse administrator-only. Links in the README and research guide follow; the login service proposal's links
+  are fixed after its move to `done/`, and the README lists the new [research platform proposal](../proposals/llm-research.md).
+
 ## 2026-12-05 18:40 CET — Chat trace filter installed with telemetry
 
 - OpenLIT stayed empty: its ClickHouse held no traces, only scrape metrics, because the chat trace filter was an

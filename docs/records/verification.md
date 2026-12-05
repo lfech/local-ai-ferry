@@ -7,6 +7,14 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-05 23:36 +0100 — Research implementation plan review
+
+- Checked the proposed tasks against the research proposal, the current login role mapping and the existing
+  research and insight entry points. The plan flags the experiment API compatibility decision for the author.
+- Ran the seven documentation tests before and after the draft. The local-link test reports the same 12
+  references in the development and verification records to moved or removed proposals. The new to-do’s
+  links and README entry pass. Runtime and Docker checks are pending implementation approval.
+
 ## 2026-12-05 18:40 +0100 — Chat trace filter installed with telemetry
 
 - Before: OpenLIT's `otel_traces` had 0 rows, `otel_metrics_gauge` 2410 and `otel_metrics_sum` 1000 (scrapes),

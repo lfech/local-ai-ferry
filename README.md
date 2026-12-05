@@ -207,10 +207,10 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [Web search proposal](docs/proposals/done/web-search-engine.md) | Implemented keyless SearXNG backend for Open WebUI |
 | [Agent settings proposal](docs/proposals/done/open-webui-agent-settings.md) | Proposed agent-capable Open WebUI defaults for local models |
 | [AMD GPU proposal](docs/proposals/done/amd-gpu-support.md) | ROCm and ROCDXG acceleration for native Debian and WSL2; implemented, ⚠️ untested on AMD hardware |
-| [Live model research specification](docs/proposals/done/llm-research/llm-research-specification.md) | Research workbench goals, the author's decisions D1–D10 as implemented, contracts, acceptance gates and proposed specification changes |
-| [Live model research to-do](docs/proposals/done/llm-research/llm-research-todo.md) | Open decisions and follow-ups of the research workbench |
-| [Live model research report](docs/proposals/done/llm-research/llm-research-report.md) | Feasibility evidence, dispatcher and controller implementation, CPU gates, training experiment and managed Langfuse and OpenLIT telemetry |
-| [Login service proposal](docs/proposals/login-service.md) | Specification changes for the login service and setting renames that await the author's decision |
+| [Live model research and insight](docs/proposals/done/llm-insight.md) | Summary of the research workbench and the insight dashboards: decisions, evidence, gates and open items |
+| [Login service proposal](docs/proposals/done/login-service.md) | Specification changes for the login service and setting renames that await the author's decision |
+| [Research and adaptation platform proposal](docs/proposals/llm-research.md) | Proposed next research slice: MS-SWIFT, optional vLLM and OpenLIT as the one dashboard; not implemented |
+| [LLM research implementation to-do](docs/proposals/llm-research-todo.md) | Requirements, implementation steps and acceptance checks awaiting approval |
 
 ## Development disclosure
 
