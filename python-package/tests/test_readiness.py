@@ -11,11 +11,32 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from loaf import cli, readiness, research, transfer
+from loaf import cli, config, readiness, research, transfer
 from tests import ROOT, StockDefaultsTestCase
 
 
 class ReadinessTests(StockDefaultsTestCase):
+    def test_research_status_checks_health_without_creating_a_missing_volume(self):
+        compose = cli.Compose(ROOT, settings=config.Settings(research_enabled=True, research_openlit_enabled="manual"))
+        image = research.image_name(compose.namespace)
+        volume, _ = research.volume_names(compose.namespace)
+        inspect = ["docker", "volume", "inspect", volume]
+        for health in ("unhealthy", "starting", "healthy"):
+            containers = [{"Service": "research-openlit-clickhouse", "State": "running", "Health": "healthy"},
+                          {"Service": "research-openlit", "State": "running", "Health": health}]
+            missing = subprocess.CalledProcessError(1, inspect, stderr="Error: no such volume")
+            with (self.subTest(health=health),
+                  patch.object(readiness, "docker_output", side_effect=missing) as docker,
+                  patch.object(readiness, "compose_containers", return_value=containers),
+                  redirect_stdout(io.StringIO()) as status):
+                readiness._research_report(compose, readiness._Reporter(), {image})
+                docker.assert_called_once_with(compose, inspect)
+                self.assertIn(f"volume {volume} does not exist", status.getvalue())
+                if health == "healthy":
+                    self.assertIn("OK    OpenLIT — running at", status.getvalue())
+                else:
+                    self.assertIn(f"FAIL  OpenLIT — research-openlit {health}", status.getvalue())
+
     def test_wildcard_port_probes_use_loopback(self):
         self.assertEqual(readiness.probe_address("0.0.0.0"), "127.0.0.1")
         self.assertEqual(readiness.probe_address(""), "127.0.0.1")

@@ -244,7 +244,7 @@ Print the completion script to standard output.
 
 ### build
 
-Build the local Ollama and WebUI images and the terminal image when enabled.
+Build the local Ollama and WebUI images and the images for enabled optional services.
 Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, and `-a` or
 `--attach`.
 
@@ -252,6 +252,7 @@ Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, and `-a` or
   image build. [Package mirror](terminal-server.md#package-mirror-for-image-builds)
 
 [Image recipes](configuration.md#select-an-ollama-build-recipe)
+· [Managed research service settings](research.md#enable-research)
 
 ### upgrade
 
@@ -261,8 +262,9 @@ Pull updated upstream base images and rebuild the same local images as
 
 ### download
 
-Omit parts to download the selected models and prepare MCPO tools when
-`[mcpo] enabled = true`. Name `models`, `mcpo` or both.
+Omit parts to download the selected models, prepare tools when MCPO is enabled,
+and stage recipes when research is enabled. Use `loaf download models` to fetch
+only a custom model list that leaves out the research model.
 
 - `models` stops serving, starts the downloader and pulls into the shared
   Ollama store. A model with a `name` gets that name and its long
@@ -278,7 +280,7 @@ Omit parts to download the selected models and prepare MCPO tools when
   each download and prints diagnostics for the tools that fail. When both
   parts run, MCPO preparation runs first.
 
-Both parts accept `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
+All three parts accept `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
 The command prints how to start offline serving after the downloads.
 
 [Model selection](launcher.md#select-models) · [MCPO setup](mcpo.md)

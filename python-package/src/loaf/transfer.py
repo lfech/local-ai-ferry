@@ -1022,8 +1022,8 @@ def publish_project_files(files: list[tuple[Path, Path]], group: int | None = No
 def stage_configuration(recovered: Path, lower: tuple[Path, ...], destination: Path, namespace_name: str,
                         terminal_key: Path | None = None, *, disable_terminal: bool = False,
                         restore_mcpo: bool = False, disable_mcpo: bool = False,
-                        disable_web_search: bool = False) -> config.Settings:
-    """Load recovered settings over the lower configuration layers and keep the backup's namespace.
+                        disable_web_search: bool = False, system: bool = False) -> config.Settings:
+    """Load recovered settings as they will apply after restore and keep the backup's namespace.
 
     Changes edit single lines, so comments stay. Renamed settings get their current names. A given terminal
     key path stays configured: the system deployment's key does not move with its settings. A backup made
@@ -1033,14 +1033,19 @@ def stage_configuration(recovered: Path, lower: tuple[Path, ...], destination: P
     source = target if target.is_file() else destination / config.CONFIG_NAME
     text = source.read_text(encoding="utf-8-sig") if source.is_file() else ""
 
+    def load(directory: Path) -> config.Settings:
+        # A recovered project can choose a different system layer than the destination did before restore.
+        directories = config.layers(lower[0], directory) if lower and not system else (*lower, directory)
+        return config.load(*directories, system=system)
+
     def write(content: str) -> config.Settings:
         recovered.mkdir(parents=True, exist_ok=True)
         target.unlink(missing_ok=True)
         target.write_text(content, encoding="utf-8")
-        return config.load(*lower, recovered)
+        return load(recovered)
 
-    current = config.edit_text(text, {})
-    settings = write(current) if current != text else config.load(*lower, source.parent)
+    current = config.edit_text(text, {("launcher", "system_config"): None} if system else {})
+    settings = write(current) if current != text else load(source.parent)
     pinned = {}
     if settings.namespace_name != namespace_name:
         pinned[("launcher", "namespace")] = namespace_name
@@ -1724,8 +1729,8 @@ def matching_terminal_key(path: Path, key: bytes) -> bool:
     existing = config.read_terminal_secret(path)
     if existing.rstrip(b"\r\n") != key.rstrip(b"\r\n"):
         raise TransferError(
-            f"Terminal server key at {path} differs from the backup's key, which its Open WebUI data uses. Remove "
-            f"{path} if no deployment uses it yet, or restore without the terminal and webui types.")
+            f"Terminal server key at {path} differs from the backup's key, which its Open WebUI data uses. "
+            "Restore into a project with an unused key path, or omit the terminal and webui types.")
     return True
 
 
@@ -2221,7 +2226,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
             settings = restored_settings = stage_configuration(
                 files / "config", lower, config_dir, namespace_name, system_key,
                 disable_terminal=archive.skip_terminal_server, restore_mcpo=restores_mcpo,
-                disable_mcpo=archive.skip_mcpo, disable_web_search=archive.skip_web_search)
+                disable_mcpo=archive.skip_mcpo, disable_web_search=archive.skip_web_search, system=system)
         if "installers" in requested:
             stage_files(staging / "installers.tar", files, INSTALLER_ARCHIVE_ROOT.as_posix())
         checkout_entries = checkout_targets(checkout_staging / "checkout", project) if "source" in requested else []

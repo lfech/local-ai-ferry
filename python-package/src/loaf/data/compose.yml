@@ -314,11 +314,6 @@ services:
     # WebUI reaches the service internally; the web bridge gives the search engines
     # their outbound route. Egress is fixed to web; disable web search on air-gapped hosts.
     volumes:
-      # The baked settings file overrides the image's anonymous settings volume.
-      - type: bind
-        source: ${LOAF_DOCKER_DIR:-./docker}/searxng/settings.yml
-        target: /etc/searxng/settings.yml
-        read_only: true
       - type: tmpfs
         target: /var/cache/searxng
     networks:

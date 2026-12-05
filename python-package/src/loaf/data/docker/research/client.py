@@ -205,8 +205,9 @@ def file_sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def staged(_args) -> int:
-    adapters = sorted(path.stem for path in (controller.CONFIG / "adapters").glob("*.gguf"))
+def staged(args) -> int:
+    adapters = sorted(path.stem for path in (controller.CONFIG / "adapters").glob("*.gguf")
+                      if not args.verify or file_sha256(path) == path.stem)
     print(json.dumps({"adapters": adapters}))
     return 0
 
@@ -252,17 +253,20 @@ def stage(args) -> int:
         if not weights.is_file():
             hint = recipe["model"].get("source", "the recipe's model")
             raise controller.ResearchError(
-                f"recipe {recipe['name']}: Ollama has no weights sha256:{digest[:12]}…. Download {hint} with "
-                "loaf download models, then stage again.")
+                f"recipe {recipe['name']}: Ollama has no weights sha256:{digest[:12]}…. Add {hint} to models.ini "
+                "or choose an INI that contains it with loaf download models --models-file PATH. "
+                "Then run loaf download research.")
         base = gguf.read_header(weights)
         for adapter in recipe["adapters"]:
             staged_file = target / "adapters" / f"{adapter['sha256']}.gguf"
-            identity_file = staged_file.with_suffix(".json")
-            if staged_file.is_file() and identity_file.is_file() and staged_file.stat().st_size == adapter["size"]:
+            supplied = source / "adapters" / f"{adapter['sha256']}.gguf"
+            identity = controller.adapter_record(adapter["sha256"])
+            if (not supplied.is_file() and identity and identity.get("model_sha256") == digest
+                    and staged_file.is_file() and staged_file.stat().st_size == adapter["size"]
+                    and file_sha256(staged_file) == adapter["sha256"]):
                 print(f"Keep adapter {adapter['name']} of {recipe['name']}.")
                 pending[adapter["sha256"]] = (None, {})
                 continue
-            supplied = source / "adapters" / f"{adapter['sha256']}.gguf"
             candidate = supplied if supplied.is_file() else staged_file
             if not candidate.is_file():
                 raise controller.ResearchError(f"adapter {adapter['name']} of {recipe['name']} was not downloaded")
@@ -334,7 +338,7 @@ def main(argv=None) -> int:
     command = commands.add_parser("export")
     command.add_argument("run")
     command.add_argument("--raw", action="store_true")
-    commands.add_parser("staged")
+    commands.add_parser("staged").add_argument("--verify", action="store_true")
     command = commands.add_parser("stage")
     command.add_argument("--source", required=True)
     command.add_argument("--ollama", default="/ollama")

@@ -45,9 +45,10 @@ IMAGES = {"loaf/ollama-offline": {"/usr/local/lib/loaf/research-dispatcher.py": 
           # The downloader, and the WebUI that streams the ordinary requests.
           "loaf/ollama-online": {}, "loaf/open-webui": {},
           **{name: {} for name in research.ALL_IMAGES if name != research.IMAGE}}
-# The pinned CPU build of the reference margins; another build checks the conformance tolerance only.
+# Drift from the fixed CPU reference and drift between runs on the same backend are independent checks.
 PINNED_BUILD = "b1-f5e6915c2"
-DRIFT = 1e-4
+CPU_REFERENCE_DRIFT = 1e-3
+REPRODUCTION_DRIFT = 1e-4
 STREAM = {"model": "stories15m-moe", "prompt": "Once upon a time", "stream": True,
           "options": {"temperature": 0, "seed": 1, "num_predict": 48}}
 OLLAMA_STREAM = dedent("""\
@@ -307,8 +308,9 @@ class ResearchGateTests(unittest.TestCase):
         self.assertEqual(record["state"], "completed", record.get("error"))
         self.assertTrue(result["conformance"]["passed"], result["conformance"])
         self.assertTrue(result["repeatable"])
-        if result["environment"]["build_info"] == PINNED_BUILD and result["environment"]["device"].startswith("cpu"):
-            self.assertLessEqual(result["conformance"]["max_deviation"], DRIFT)
+        device = result["environment"]["device"]
+        if result["environment"]["build_info"] == PINNED_BUILD and device.startswith("cpu-") and "+" not in device:
+            self.assertLessEqual(result["conformance"]["max_deviation"], CPU_REFERENCE_DRIFT)
         self.assertTrue(all(item["global_scale"] == 0 for item in result["environment"]["adapters"]))
         self.assertEqual({item["cache_n"] for item in result["observations"]}, {0})
 
@@ -396,7 +398,7 @@ class ResearchGateTests(unittest.TestCase):
         again = second.wait(second.submit("reproduce", run_id))
         self.assert_reference_margins(again)
         self.assertTrue(again["reproduction"]["reproduced"], again["reproduction"])
-        self.assertLessEqual(again["reproduction"]["max_drift"], DRIFT)
+        self.assertLessEqual(again["reproduction"]["max_drift"], REPRODUCTION_DRIFT)
         self.assertEqual(second.stream(), reference)
 
 

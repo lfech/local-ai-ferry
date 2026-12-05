@@ -3,6 +3,34 @@
 `loaf test --badges` writes dated suite reports here. The
 [verification record](verification.md) describes verification scope and findings.
 
+## 2026-12-05 11:02:10 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 518 cases and 0 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`, `RUN_MCPO_TESTS=1`, `RUN_RESEARCH_TESTS=1`, `ALLOW_LEGACY_TERMINAL_BRIDGE=1`.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 416/416 |
+| Docker | 43/43 |
+| Open Terminal | 27/27 |
+| GPU inference | 6/6 |
+| Model catalog | 1/1 |
+
+## 2026-12-05 10:10:45 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 501 cases and 1 skip.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`, `RUN_MCPO_TESTS=1`, `ALLOW_LEGACY_TERMINAL_BRIDGE=1`.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 411/411 |
+| Docker | 43/43 |
+| Open Terminal | 27/27 |
+| GPU inference | 6/6 |
+| Model catalog | 1/1 |
+
 ## 2026-12-04 14:45:29 +0100 — Test badge run
 
 `loaf test --badges` passed on Linux with Python 3.13.5.

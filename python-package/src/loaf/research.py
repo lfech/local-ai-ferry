@@ -405,10 +405,13 @@ def stage(project: Path, namespace: str, settings: config.Settings, layer_dirs: 
     if subprocess.run(["docker", "image", "inspect", image], cwd=project, stdout=subprocess.DEVNULL,
                       stderr=subprocess.DEVNULL).returncode:
         raise ResearchError(f"The research image {image} is missing. Build it with loaf build.")
+    if recipes and subprocess.run(["docker", "volume", "inspect", ollama_volume], cwd=project,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        raise ResearchError(f"The model volume {ollama_volume} is missing. Run loaf download models before staging recipes.")
     ensure_compose_volume(project, namespace, "research")
     base = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--entrypoint", "python3"]
     present = json.loads(subprocess.check_output(
-        [*base, "-v", f"{config_volume}:/research/config:ro", image, CLIENT[1], "staged"], cwd=project))["adapters"]
+        [*base, "-v", f"{config_volume}:/research/config:ro", image, CLIENT[1], "staged", "--verify"], cwd=project))["adapters"]
     with TemporaryDirectory(prefix="loaf-research-", dir=assets.disk_temp_dir()) as folder:
         source = Path(folder)
         for kind in ("recipes", "experiments", "adapters"):
@@ -436,9 +439,10 @@ def stage(project: Path, namespace: str, settings: config.Settings, layer_dirs: 
             path.chmod(0o755 if path.is_dir() else 0o644)
         # Root writes the volume: whether Compose created it for Ollama or the controller decides its owner.
         # DAC_OVERRIDE is the one capability that needs; the container has no network.
+        model_mount = ["-v", f"{ollama_volume}:/ollama:ro"] if recipes else []
         command = [*base, "--user", "0:0", "--read-only", "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE",
                    "-v", f"{source}:/stage:ro", "-v", f"{config_volume}:/research/config",
-                   "-v", f"{ollama_volume}:/ollama:ro", image, CLIENT[1], "stage", "--source", "/stage"]
+                   *model_mount, image, CLIENT[1], "stage", "--source", "/stage"]
         if verbose:
             print("+ " + " ".join(command), flush=True)
         subprocess.run(command, cwd=project, check=True)

@@ -118,3 +118,5 @@ def poll_fixture_health(services):
         if "healthcheck" in service:
             health = service["healthcheck"]
             health.update(interval="1s", start_interval="1s", retries=health["retries"] * 5)
+            if health.get("start_period") in (None, "0s", 0):
+                health["start_period"] = "1s"

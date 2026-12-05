@@ -64,7 +64,7 @@ class SetupTests(StockDefaultsTestCase):
             # Every part of a checkout runs in the order of the list; apt-repository comes last.
             self.assertEqual(order, list(HOST_ACTIONS))
             actions["prepare_docker"].assert_called_once_with(project, allow_downloads=True)
-            actions["install_test_packages"].assert_called_once_with(project, system=False)
+            actions["install_test_packages"].assert_called_once_with(project, system=False, allow_downloads=True)
             self.assertEqual(actions["create_test_repository"].call_args.args[2],
                              setup.data_path(project, setup.TEST_REPOSITORY_DIR))
             self.assertEqual((project / cli.config.TERMINAL_SECRET).stat().st_mode & 0o777, 0o600)
@@ -246,8 +246,8 @@ class SetupTests(StockDefaultsTestCase):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory).resolve()
 
-            def install(path, *, system):
-                self.assertEqual((path, system), (project, False))
+            def install(path, *, system, allow_downloads):
+                self.assertEqual((path, system, allow_downloads), (project, False, True))
                 with self.assertRaises(cli.AlreadyRunningError), cli.project_lock(project / ".run.lock"):
                     self.fail("setup test-packages released its checkout lock")
 
@@ -331,6 +331,10 @@ class SetupTests(StockDefaultsTestCase):
                 patch.object(setup.subprocess, "run", side_effect=pip),
                 redirect_stdout(StringIO()), redirect_stderr(StringIO()) as status,
             ):
+                with self.assertRaisesRegex(setup.PartUnavailable, "backup lacks compatible test wheels"):
+                    setup.install_test_packages(project, allow_downloads=False)
+                self.assertEqual(calls, [("wheel", True)])
+                calls.clear()
                 setup.install_test_packages(project)
                 self.assertEqual(calls, [("wheel", True), ("wheel", False), ("install", True)])
                 self.assertEqual(sorted(path.name for path in wheels.iterdir()), [

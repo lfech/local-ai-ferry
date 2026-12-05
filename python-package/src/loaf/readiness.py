@@ -84,14 +84,20 @@ def rocm_probe(compose: Compose, image: str) -> str:
     return result.stdout
 
 
-def check_volume(compose: Compose, image: str, volume: str, *, models: bool) -> str:
+def volume_exists(compose: Compose, volume: str) -> bool:
     try:
         docker_output(compose, ["docker", "volume", "inspect", volume])
     except subprocess.CalledProcessError as exc:
         if "no such volume" not in (exc.stderr or "").lower():
             raise
+        return False
+    return True
+
+
+def check_volume(compose: Compose, image: str, volume: str, *, models: bool) -> str:
+    if not volume_exists(compose, volume):
         if models:
-            raise ValueError("The model volume does not exist yet. Run loaf download or loaf restore models.") from exc
+            raise ValueError("The model volume does not exist yet. Run loaf download or loaf restore models.")
         return "will be created on first startup"
     mount = f"type=volume,source={volume},target=/check,volume-nocopy,readonly"
     script = "ls -A /check >/dev/null"
@@ -408,15 +414,21 @@ def _research_report(compose: Compose, reporter: _Reporter, available: set) -> N
     def staged():
         if image not in available:
             raise ValueError(f"needs the local image {image}. Run loaf build.")
+        if not volume_exists(compose, config_volume):
+            raise ValueError(f"volume {config_volume} does not exist. Run loaf download research or loaf restore research.")
+        mount = f"type=volume,source={config_volume},target=/research/config,volume-nocopy,readonly"
         listed = json.loads(docker_output(compose, [
-            *probe_container("-v", f"{config_volume}:/research/config:ro", "--entrypoint", "python3"),
+            *probe_container("--mount", mount, "--entrypoint", "python3"),
             image, research.CLIENT[1], "staged"]))["adapters"]
         if not listed:
             raise ValueError(f"no adapters in {config_volume}. Run loaf download research.")
         return f"{len(listed)} in {config_volume}; {research.describe(compose.settings)}"
 
     reporter.report("Staged research adapters", staged)
-    running = compose_output(compose, "ps", "--status", "running", "--format", "{{.Service}}").split()
+    containers = reporter.report("Research containers", lambda: compose_containers(compose), status=None)
+    if containers is None:
+        return
+    running = {item["Service"]: item.get("Health") for item in containers if item["State"] == "running"}
     serving = [service for service in SERVING_OLLAMA if service in running]
     if not serving:
         print_result("SKIP", "Research dispatcher", "no serving profile runs")
@@ -444,6 +456,9 @@ def _research_report(compose: Compose, reporter: _Reporter, available: set) -> N
         if len(up) < len(component.services):
             missing = ", ".join(service for service in component.services if service not in up)
             reporter.fail(component.label, f"{missing} not running; run loaf run research")
+            continue
+        if health := [f"{service} {running[service]}" for service in up if running[service] not in (None, "", "healthy")]:
+            reporter.fail(component.label, ", ".join(health))
             continue
         if component.name == "telemetry":
             def collector():

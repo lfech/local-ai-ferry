@@ -7,6 +7,38 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-05 11:05 CET — Restore settings layers and the SearXNG settings file
+
+- Restore preflight resolves the settings layers from the archived project's layer selector before comparing
+  keys, so a project that opted out of `/etc/loaf` is no longer refused because of the host's system key.
+- SearXNG starts with the `settings.yml` baked into its image, copied with mode `0644`. The compose file no
+  longer bind-mounts the settings, which the container could not read from an owner-only standalone bundle.
+  A compose contract test pins the copy mode next to the existing tmpfs-only mount check.
+  [Verification](verification.md#2026-12-05-1102-0100--finish-the-cli-rehearsal-and-the-full-badge-run)
+
+## 2026-12-05 10:35 CET — Research, offline handoff and CLI corrections
+
+- Status checks an existing research volume and includes service health in readiness. Staging verifies cached
+  adapter bytes and replaces damaged copies on the next download.
+- The controller keeps an accepted request's runner generation and replays idempotent submissions after the
+  runner or manifest disappears. Incomplete measurements now fail conformance and reproduction checks.
+- The standard release handoff stages its test wheels and installs the Debian package after standalone setup.
+  Backup-based setup uses local wheels. The Engine 28 test fixtures give health probes a start period and wait
+  for workspace-network removal before counting networks.
+- The packaged model list includes both the chat and research models. CLI help now describes inherited
+  settings, optional images, research lifecycle commands and both observability backup types.
+  [Verification](verification.md#2026-12-05-1023-0100--resolve-issues-and-rehearse-setup-from-the-cli)
+
+## 2026-12-05 10:06 CET — Research reference tolerances and release records
+
+- Synced the release history with GitHub's published `v0.10.0` and `v0.11.0` releases. The `v0.11.0`
+  asset list omits the signing key named in the release notes.
+- Set the reference experiment's conformance tolerance to `0.02` nats and the pinned CPU gate's
+  reference check to `0.001` nats. The same-backend reproduction limit remains `0.0001` nats.
+- Verified the research branch selected by the author against the `v0.11.0` tag and recorded deployment,
+  packaging, telemetry and restore results. [Verification](verification.md#2026-12-05-0953-0100--verify-the-research-branch-since-v0110)
+- Repointed two earlier research reports to the Git revision that preserves the author's original decisions.
+
 ## 2026-12-04 15:01 CET — Managed research telemetry and transfer on llm-research
 
 - The master research switch controls the dispatcher. The controller, collector, Langfuse and OpenLIT each

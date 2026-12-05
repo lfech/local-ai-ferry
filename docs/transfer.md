@@ -179,6 +179,10 @@ key. The archive then contains the key in plaintext. `terminal` always brings
 with their `/home/chat` folders and installed packages, stay on the source
 host.
 
+When restoring `config` into a project, the archived `[launcher] system_config`
+selects the system settings layer used for preflight as well as for subsequent
+commands. A system deployment keeps its configured terminal key path.
+
 The research run and destination types stop the deployment before saving their volumes.
 Destination archives carry credentials in plaintext, like the terminal key. Restore
 keeps matching credentials or installs the archived file. For an older database-only

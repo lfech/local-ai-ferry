@@ -2,7 +2,7 @@
 
 Plan for review · 3 December 2026 · baseline `f09bb9f` · [Proposal](llm-research-initial.md)
 
-The decisions are recorded in [Proposal decisions](../../../specification/todo.md#proposal-llm-research-todosmd-decisions)
+The decisions are recorded in the [original research To-do](https://github.com/lfech/local-ai-ferry/blob/39af680df0d031ce4b5961fa1de68c39a3adbe4b/docs/specification/todo.md#proposal-llm-research-todosmd-decisions).
 
 Status: **awaiting the author's review**. Nothing here is implemented. The decisions in
 [section 1](#1-decisions-for-the-author) change the specification and need the author's approval

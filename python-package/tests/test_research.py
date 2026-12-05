@@ -522,7 +522,8 @@ class ControllerTests(unittest.TestCase):
         controller.validate_recipe(RECIPE)
         controller.validate_experiment(EXPERIMENT)
         for change in ({"kind": "patch"}, {"arms": EXPERIMENT["arms"][:1]}, {"repeats": 0},
-                       {"examples": [{"prompt": "x", "candidates": ["a", "a"]}]}, {"extra": 1}):
+                       {"examples": [{"prompt": "x", "candidates": ["a", "a"]}]},
+                       {"examples": [EXPERIMENT["examples"][0]] * 2}, {"extra": 1}):
             with self.subTest(change=change), self.assertRaises(controller.ResearchError):
                 controller.validate_experiment({**EXPERIMENT, **change})
         with self.assertRaises(controller.ResearchError):
@@ -567,6 +568,18 @@ class ControllerTests(unittest.TestCase):
         self.assertIsNone(result["examples"][0]["arms"]["base"]["mean"])
         self.assertEqual(result["examples"][0]["arms"]["base"]["unavailable"], 2)
         self.assertIn("full-vocabulary", result["observations"][0]["missing_reason"])
+        self.assertFalse(result["repeatable"])
+
+    def test_partial_measurements_do_not_verify_same_device_reproduction(self):
+        first = self.experiment(FakeDispatcher(self.scores())).run()
+        second = json.loads(json.dumps(first))
+        second["examples"][0]["arms"]["base"]["unavailable"] = 1
+        check = controller.compare(first, second)
+        self.assertEqual(check["max_drift"], 0)
+        self.assertFalse(check["reproduced"])
+        expected = {"tolerance": 0.01, "margins": {
+            "glass": {name: summary["mean"] for name, summary in first["examples"][0]["arms"].items()}}}
+        self.assertFalse(controller.conformance({"expected": expected}, second["examples"])["passed"])
 
     def test_reused_cache_and_global_scales_stop_the_run(self):
         first, second = self.candidate_ids()
@@ -597,11 +610,11 @@ class ControllerTests(unittest.TestCase):
         jobs = self.jobs(FakeDispatcher(self.scores()))
         # A fixture that misses its margins qualifies nothing.
         wrong = {**expected, "margins": {"glass": {**expected["margins"]["glass"], "adapter": 7.0}}}
-        run_id, _ = jobs.submit({**self.manifest, "expected": wrong})
+        run_id = jobs.submit({**self.manifest, "expected": wrong})
         self.assertEqual(self.finish(jobs, run_id)["state"], "completed")
         self.assertFalse(json.loads((self.root / "runs" / run_id / "result.json").read_text())["conformance"]["passed"])
         self.assertEqual(jobs.store.qualifications(), [])
-        run_id, _ = jobs.submit({**self.manifest, "expected": expected})
+        run_id = jobs.submit({**self.manifest, "expected": expected})
         self.finish(jobs, run_id)
         result = json.loads((self.root / "runs" / run_id / "result.json").read_text())
         self.assertEqual((result["conformance"]["passed"], result["conformance"]["max_deviation"]), (True, 0.0))
@@ -613,13 +626,13 @@ class ControllerTests(unittest.TestCase):
 
     def test_a_required_operation_must_be_qualified_on_the_runner(self):
         jobs = self.jobs(FakeDispatcher(self.scores()))
-        run_id, _ = jobs.submit(self.manifest, requires=("serve.lora.scale/1",))
+        run_id = jobs.submit(self.manifest, requires=("serve.lora.scale/1",))
         record = self.finish(jobs, run_id)
         self.assertEqual(record["state"], "failed")
         self.assertIn("serve.lora.scale/1 is not qualified on runner build b1-f5e6915c2 and device cpu-haswell",
                       record["error"])
         jobs.store.qualify(["serve.lora.scale/1"], "b1-f5e6915c2", "cpu-haswell", "fixture")
-        run_id, _ = jobs.submit(self.manifest, requires=("serve.lora.scale/1",))
+        run_id = jobs.submit(self.manifest, requires=("serve.lora.scale/1",))
         self.assertEqual(self.finish(jobs, run_id)["state"], "completed")
 
     def test_v2_submissions_pin_a_staged_manifest_and_retry_without_a_second_run(self):
@@ -648,22 +661,52 @@ class ControllerTests(unittest.TestCase):
                 controller.submission(body, fake)
         self.assertEqual(controller.submission({"manifest_digest": digest, "runner": "5-6"}, fake)[0]["name"],
                          "adapter-margin")
-        first, replayed = jobs.submit(manifest, idempotency=("seal-017", "request-a"))
+        body = {"manifest_digest": digest, "runner": "5-6"}
+        calls = []
+        original_call = fake.call
+        fake.call = lambda method, path, body=None: calls.append(path) or original_call(method, path, body)
+        first, replayed = jobs.submit_staged(body, "seal-017")
         self.assertFalse(replayed)
-        self.finish(jobs, first)
-        # The same key and request return the first run, also after a controller restart; another request is refused.
+        self.assertEqual(self.finish(jobs, first)["state"], "completed")
+        self.assertNotIn("/v1/runners/load", calls)
+        # A retry returns the saved run even when the pinned generation and staged manifest are gone.
+        fake.runner_info["id"] = "5-7"
+        (self.root / "config/experiments/adapter-margin.json").unlink()
         restarted = self.jobs(fake)
-        self.assertEqual(restarted.submit(manifest, idempotency=("seal-017", "request-a")), (first, True))
+        self.assertEqual(restarted.submit_staged(body, "seal-017"), (first, True))
         with self.assertRaises(controller.Conflict):
-            restarted.submit(manifest, idempotency=("seal-017", "request-b"))
+            restarted.submit_staged({**body, "runner": "5-7"}, "seal-017")
         self.assertEqual(len(restarted.store.runs()), 1)
+
+    def test_pinned_runner_is_checked_again_after_waiting_in_the_queue(self):
+        folder = self.root / "config/experiments"
+        folder.mkdir()
+        staged = json.dumps(self.manifest).encode()
+        (folder / "adapter-margin.json").write_bytes(staged)
+        digest = "sha256:" + controller.sha256(staged).hexdigest()
+        fake = FakeDispatcher(self.scores())
+        jobs = self.jobs(fake)
+        with controller.RUN_LOCK:
+            run, _ = jobs.submit_staged({"manifest_digest": digest, "runner": "5-6"}, None)
+            fake.runner_info["id"] = "5-7"
+        record = self.finish(jobs, run)
+        self.assertEqual(record["state"], "failed")
+        self.assertIn("runner generation 5-6 ended", record["error"])
+        self.assertEqual(fake.requests, [])
 
     def test_a_runner_reloads_when_its_adapters_differ_from_the_staged_hook(self):
         fake = FakeDispatcher(self.scores())
         calls = []
         original = fake.call
-        fake.call = lambda method, path, body=None: calls.append(path) or original(method, path, body)
         digest = RECIPE["adapters"][0]["sha256"]
+
+        def call(method, path, body=None):
+            calls.append(path)
+            if path == "/v1/runners/reload":
+                fake.runner_info["research_adapters"] = [f"/research/config/adapters/{digest}.gguf"]
+            return original(method, path, body)
+
+        fake.call = call
         (self.root / "config/runner").mkdir()
         (self.root / "config/runner" / RECIPE["model"]["sha256"]).write_text(f"{digest}.gguf\n")
         self.assertFalse(self.experiment(fake).resolve_runner()[2])
@@ -727,6 +770,15 @@ class StagingTests(unittest.TestCase):
                              {"sha256": digest, "model_sha256": model, "ranks": [2], "pairs": 1, "finite": True,
                               "tensor_types": ["F16"]})
             self.assertEqual(identity["tensors"]["blk.0.attn_q.weight.lora_a"], [4, 2])
+            cached = base / f"volume/adapters/{digest}.gguf"
+            content = cached.read_bytes()
+            cached.write_bytes(content[:-1] + bytes([content[-1] ^ 1]))
+            with patch.object(controller, "CONFIG", base / "volume"), redirect_stdout(io.StringIO()) as staged:
+                self.assertEqual(client.main(["staged", "--verify"]), 0)
+            self.assertEqual(json.loads(staged.getvalue()), {"adapters": []})
+            code, output = self.stage(base)
+            self.assertEqual(code, 0, output)
+            self.assertEqual(cached.read_bytes(), content)
             # A second selection replaces the first: its recipe, experiment, adapter and hook go (a rollback).
             for kind in ("recipes", "experiments", "adapters"):
                 for path in (base / "stage" / kind).iterdir():

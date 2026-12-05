@@ -1616,7 +1616,12 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
                 self.assertTrue(transfer.terminal_volume_exists(folder, project))
                 runners = command(["docker", "ps", "-q", "--filter", label]).split()
                 self.assertEqual(len(runners), 3 if retained else 2)
-                workspace_networks = command(["docker", "network", "ls", "-q", "--filter", label]).split()
+                deadline = monotonic() + 15
+                while True:
+                    workspace_networks = command(["docker", "network", "ls", "-q", "--filter", label]).split()
+                    if len(workspace_networks) == len(runners) or monotonic() >= deadline:
+                        break
+                    sleep(0.25)
                 self.assertEqual(len(workspace_networks), len(runners))
                 for network in json.loads(command(["docker", "network", "inspect", *workspace_networks])):
                     self.assertTrue(network["Internal"])

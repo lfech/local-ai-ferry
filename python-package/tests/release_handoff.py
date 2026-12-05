@@ -75,14 +75,6 @@ def cold_handoff(bundle, name, namespace, port, fixture, deb=None):
         target("docker", "version", "--format", "{{.Server.Version}}")
         target("docker", "compose", "version", "--short")
         target("docker", "info", "--format", "Storage driver: {{.Driver}}")
-        if deb is not None:
-            # The fixture's Docker comes from static binaries, so its Debian packages are absent.
-            target("dpkg", "--force-depends", "-i", "/handoff/loaf.deb")
-            if "Debian package" not in target("loaf", "version", capture=True):
-                raise AssertionError("The installed loaf does not report the Debian package.")
-            target("loaf", "backup", "--verify", "--archive", "/handoff")
-            print("Debian package check passed. The system launcher verified the transferred backup offline.")
-
         launcher = ("env", "XDG_DATA_HOME=/work/cache", "/handoff/loaf")
         target(*launcher, "setup", timeout=300)
         target(*launcher, "restore", timeout=600)
@@ -116,6 +108,13 @@ def cold_handoff(bundle, name, namespace, port, fixture, deb=None):
         if result.returncode != 1 or "unsupported file type [0 0 0 0]" not in result.stderr:
             raise AssertionError(f"Expected the broken weights to fail inference: {result.stderr}")
         print("Corrupt-weight check passed. Preflight found the model and inference rejected its weights.")
+        if deb is not None:
+            # Install last: this daemon uses static Docker binaries, so dpkg leaves its dependencies unsatisfied.
+            target("dpkg", "--force-depends", "-i", "/handoff/loaf.deb")
+            if "Debian package" not in target("loaf", "version", capture=True):
+                raise AssertionError("The installed loaf does not report the Debian package.")
+            target("loaf", "backup", "--verify", "--archive", "/handoff")
+            print("Debian package check passed. The system launcher verified the transferred backup offline.")
     except (subprocess.SubprocessError, AssertionError, RuntimeError):
         subprocess.run(["docker", "logs", "--tail", "40", name], check=False)
         raise
@@ -146,19 +145,25 @@ def rehearse(executable, root, compression, retain, *, chat_only, ollama_image, 
     def launch(*args, **options):
         return run(str(loaf), *args, cwd=source, env=env, **options)
 
-    # Prepare only the deployment files on the build host; the destination runs the default setup offline.
     launch("setup", "config", "docs")
     settings = (
         f"[launcher]\nnamespace = {version}\nwait_timeout = 120\n"
         f"[images]\nollama_image = {ollama_image}\nwebui_image = {WEBUI_IMAGE}\n"
         f"[webui]\nport = {port}\n[ollama]\ncontext_length = 1024\n"
         "[terminal_server]\nenabled = false\n[mcpo]\nenabled = false\n[web_search]\nenabled = false\n"
+        "[research]\nenabled = false\n"
     )
     settings += f"[transfer]\ncompression_level = {compression}\n"
     (source / "config/config.ini").write_text(settings, encoding="utf-8")
     (source / "config/models.ini").write_text(f"[models.default]\nmodel = {MODEL}\n", encoding="utf-8")
 
     try:
+        if not chat_only:
+            # The disconnected destination exercises all applicable setup parts, including its test wheels.
+            requirements = source / "python-package/tests/requirements.txt"
+            requirements.parent.mkdir(parents=True)
+            shutil.copyfile(FIXTURES / "requirements.txt", requirements)
+            launch("setup", "test-packages", timeout=300)
         launch("build", timeout=900)
         launch("download", timeout=600)
         cpu = ollama_image == OLLAMA_IMAGE

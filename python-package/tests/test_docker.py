@@ -204,6 +204,10 @@ class ComposeContractTests(unittest.TestCase):
         self.assertTrue(rendered["networks"]["search-control"]["internal"])
         self.assertNotIn("ports", service)
         self.assertIn("ALL", service["cap_drop"])
+        self.assertTrue(all(mount["type"] == "tmpfs" for mount in service["volumes"]))
+        # Without a settings mount, the image's copy must stay readable when the build input is owner-only.
+        dockerfile = (DOCKER_DIR / "searxng" / "Dockerfile").read_text()
+        self.assertIn("COPY --chmod=0644 settings.yml /etc/searxng/settings.yml", dockerfile)
         webui = rendered["services"]["open-webui"]
         self.assertEqual(webui["environment"]["ENABLE_WEB_SEARCH"], "true")
         self.assertEqual(webui["environment"]["WEB_SEARCH_ENGINE"], "searxng")

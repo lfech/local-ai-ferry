@@ -260,7 +260,7 @@ class SystemModeTests(StockDefaultsTestCase):
             self.assertIn(f"install them into {setup.system_test_environment(self.state)}.", output)
             install.assert_not_called()
             self.assertEqual(self.run_cli("setup", "test-packages")[0], 0)
-            install.assert_called_once_with(self.state, system=True)
+            install.assert_called_once_with(self.state, system=True, allow_downloads=True)
 
     def test_debian_test_reports_how_to_prepare_a_missing_virtualenv(self):
         (self.root / cli.TESTS_DIR).mkdir(parents=True)
@@ -317,7 +317,7 @@ class SystemModeTests(StockDefaultsTestCase):
             for name in ("prepare_docker", "install_toolkit", "prepare_system_test_environment",
                          "install_test_packages"):
                 getattr(setup, name).assert_called_once()
-            setup.install_test_packages.assert_called_once_with(self.state, system=True)
+            setup.install_test_packages.assert_called_once_with(self.state, system=True, allow_downloads=True)
             status, _, output, _ = self.run_cli("--system", "setup", "terminal-server-key")
         self.assertEqual(status, 0)
         self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o640)

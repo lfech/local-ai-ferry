@@ -7,6 +7,124 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-05 11:02 +0100 — Finish the CLI rehearsal and the full badge run
+
+Continued the 10:23 session on the same host, private package snapshot and disposable namespaces.
+
+- **Packaged SearXNG.** The restored standalone deployment started every service except SearXNG, which
+  stayed unhealthy because it could not read the owner-only settings file mounted from the bundle. An image
+  built from a `0600` settings input with `COPY --chmod=0644` and no bind mount came up healthy.
+- **Restored CLI deployment.** With that image, the restored project reported all 15 services running and
+  healthy: serving, Open WebUI, Open Terminal, MCPO, SearXNG, the research controller and collector, and both
+  telemetry stacks. `loaf research reproduce` reproduced the archived CUDA run with `0` nats drift and
+  qualified both operations within the `0.02`-nat conformance limit. A completed run submitted for a pinned
+  runner generation replayed after that generation was unloaded, and a new request for the ended generation
+  was refused with 409. `loaf docker rm all --force` then removed the deployment's 53 resources.
+- **Automated suites.** `loaf test --badges` with every opt-in group, the research gate included, passed
+  518 of 518 cases in 1011.9 s. [Badge run](testing.md#2026-12-05-110210-0100--test-badge-run) The fast suite
+  in a fresh editable installation of the worktree, including the new SearXNG contract check, passed with
+  83 opt-in skips.
+- **Still open.** The partial-restore question in the active issues awaits the author's decision. No AMD GPU
+  was available for ROCm. [Active issues](../issues/issues.md)
+
+## 2026-12-05 10:23 +0100 — Resolve issues and rehearse setup from the CLI
+
+Verified the fixes on the selected research branch on Debian 13 under WSL2. The system had Docker Engine
+26.1.5, Compose 2.26.1 and an RTX 4070 Ti SUPER. Work used a private package-build snapshot and separately
+named CLI and automated test deployments.
+
+- **Issue fixes and audit.** Added regression inputs for a running but unhealthy OpenLIT service, a missing
+  research volume, an adapter whose bytes change without changing its size, a pinned generation that ends
+  while the job is queued, an idempotency retry after the runner and manifest disappear, incomplete results
+  with identical observed margins, and backup-based setup with missing wheels. The fast suite passed 430 of
+  493 tests, with 63 opt-in skips. A real network-disabled Compose service showed `FAIL OpenLIT` while
+  unhealthy. A second check confirmed that status left the missing research volume absent.
+- **Engine 28 workspace check.** All seven Open Terminal cases passed on Docker Engine 28.5.2 and Compose
+  2.40.3 with the fixed test fixtures. The isolated nested daemon had cgroup delegation for the workspace
+  CPU and memory limits.
+- **Release fixture.** The standard `release_handoff.py` passed with a standalone executable and `.deb` from
+  the private snapshot in 137.6 s. The nested destination started with no images, volumes or internet route;
+  setup installed the saved test wheels, restore replayed the saved chat, and the Debian launcher verified the
+  same archive. The corrupted-model check still reported a readable store and failed inference.
+- **CLI-only setup.** Started with `loaf --help`, `setup --help`, `version`, `status`, and subcommand help.
+  The first project inherited a system model list, and the old download error suggested repeating the same
+  command without identifying the missing model-list entry. A project-local settings layer and the corrected
+  bundled list pulled Granite and the research model. The project built and launched Open Terminal, MCPO,
+  SearXNG, Langfuse and OpenLIT with the CPU/GPU choice visible in the command output. The CUDA reference
+  experiment qualified both operations.
+- **Restore layer regression.** The CLI rehearsal's full archive verified. Its first restore into an empty
+  project saw the host's default terminal key despite the archived project opting out of system settings.
+  Restore now resolves the settings from the archived layer selector before matching keys. The system key
+  retained its original modification timestamp. All 67 transfer and documentation unit tests passed.
+- **Open design question.** A restore error after one of several research volumes is applied can leave state
+  that a retry regards as populated. The active issue records the choice between resumability and rollback.
+  No physical AMD GPU was available for a ROCm inference rerun. [Active issues](../issues/issues.md)
+
+## 2026-12-05 09:53 +0100 — Verify the research branch since v0.11.0
+
+Scope covered `v0.11.0` (`5af9de2`) through the selected research tip `39af680`, followed by the
+author-requested change to the reference experiment's tolerances. The host ran Debian 13 on WSL2,
+Python 3.13, Docker Engine 26.1.5 and Compose 2.26.1. It used a Ryzen 9 7950X3D and an RTX 4070 Ti SUPER
+with driver 610.88. A fresh editable installation and disposable Compose namespaces were used for the runs.
+The images were built from the research tip with the pinned Langfuse 4.92, OpenLIT 2.2.0 and Collector 0.166.0 inputs.
+
+- **Automated suites.** The badge run passed 500 of 501 discovered cases. All six CPU model cases and six
+  NVIDIA model cases passed, as did Open Terminal, MCPO, and the model catalog. The sole skip was the
+  separate research gate. The Python 3.10 baseline passed 393 cases, with 96 skips for unsupported or
+  opt-in checks. [Badge run](testing.md#2026-12-05-101045-0100--test-badge-run)
+- **Reference limits.** The original CPU gate failed at `0.000782486` nats on `cpu-zen4` because it allowed
+  `0.0001` nats against the pinned reference. The shipped CUDA sweep completed at `100% GPU` on
+  `cpu-zen4+cuda` but exceeded the old `0.01`-nat tolerance with `0.0162071` nats, so the controller
+  withheld qualification. Both used llama.cpp `b1-f5e6915c2`. The revised limits are `0.001` nats for
+  the CPU gate and `0.02` for experiment conformance. The reproduction limit remains `0.0001` nats.
+  With the revised limit, the CUDA sweep qualified both operations at the same `0.0162071`-nat deviation
+  while six ordinary streams matched their reference. CUDA reproduction drifted by `0` nats. The loopback
+  API refused missing and incorrect keys, enforced qualification, replayed an idempotent submission after a
+  controller restart, and cancelled a run. Exports followed the `--with-raw` setting. An independent research
+  stop kept both serving containers and ordinary generation available. The online CUDA profile also passed
+  conformance. Switching research off removed its services and listener while base-model inference continued.
+- **Managed CPU research.** A diagnostic rerun using the original manifest's documented `0.01` tolerance
+  completed the entire workflow. It kept six ordinary streams and serving container IDs stable, checked
+  dispatcher refusals and cache policy, found 18 matching measurements per destination and 18 linked
+  Langfuse scores, ran all five dashboard queries, and verified a chat trace without message text in each
+  destination. During an OpenLIT outage, the local result and Langfuse export survived and status reported
+  dropped OpenLIT spans. A second namespace reopened the archived Langfuse observations and reproduced
+  the experiment within `0.0001` nats. The repository's full CPU research gate also passed with the revised
+  limits in 250.448 s.
+- **Automatic startup and OpenLIT recovery.** Both destinations started automatically with CPU serving and
+  received 18 matching observations. During a Langfuse outage another sweep completed, ordinary inference
+  continued and OpenLIT received all 18 measurements. Restoring OpenLIT into a fresh namespace recovered
+  the rows from both runs and the matching `0600` credential file. Chromium imported the shipped dashboard
+  through the OpenLIT UI, rendered all five panels with real data and found the dashboard after restore.
+- **Packaging and handoff.** The standalone, wheel and Debian builds succeeded. The rebuilt wheel and
+  Debian package both carry the revised reference experiment. Debian 12 and 13 passed install,
+  installed-suite and purge checks. The unmodified handoff fixture failed at `loaf download`
+  because its chat-only model list omits the enabled research recipe's weights. With research disabled in the
+  temporary fixture, the disconnected default setup exposed missing test wheels. After preparing the pinned
+  wheel cache, the standalone transferred into an empty Docker 28.5.2 daemon with no external network,
+  recovered the saved conversation, generated a follow-up and rejected intentionally corrupted model
+  weights. The Debian CLI also verified the archive in the disconnected fixture. Its forced package
+  install with unsatisfied Docker dependencies blocked subsequent APT in the combined fixture.
+- **Readiness audit.** `loaf status --cpu` created an unlabeled research volume in an empty namespace
+  when the research image was present. A missing-volume check before the probe would avoid the write.
+  The earlier issue about reporting `OK` for unhealthy research services is still open.
+- **Open WebUI terminal regression.** The stored `Terminal` preset became `Open Terminal` after a real
+  restart, with the other stored fields preserved. With a one-workspace limit, a new chat's folder write
+  was refused while the saved chat had a running command. When the saved chat went idle, the write
+  succeeded immediately. Reopening the parked chat restored its working directory and files.
+- **Engine 28 workspace check.** The original terminal fixture on Docker 28.5.2 and Compose 2.40.3 was
+  refused because it set `start_interval` without `start_period`. Adding a start period in the disposable
+  test fixture let the provisioner start. The nested daemon's default cgroup parent was in threaded mode,
+  so runc then refused to apply the workspace's CPU and memory limits. Delegating controllers inside the
+  nested daemon let six cases pass. The online cold-restart subcase briefly counted three workspace networks
+  for two running workspaces. Both connected and offline profiles passed on a focused rerun with a bounded
+  check for cleanup completion. The Engine 26 suite used the documented legacy bridge test setting.
+- **Coverage limits.** The host has no AMD GPU, so the ROCm inference and research paths lack physical
+  hardware evidence. The WSL2 ROCm preflight refused to start without `librocdxg.so` and `dids.conf` and
+  left the namespace empty. The disconnected transfer exercised a separate daemon on the same host.
+
+[Open findings](../issues/issues.md#problems-to-resolve-do-not-remove-header)
+
 ## 2026-12-04 15:05:59 +0100 — Recheck managed research
 
 - Re-ran the fast suite with the model catalog enabled. It reported 428 passes and 62 skips in 32.802 s. All 37 core Docker cases passed in 46.897 s. Both runs used the current `llm-research` working tree.

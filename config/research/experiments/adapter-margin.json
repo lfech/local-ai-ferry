@@ -18,7 +18,7 @@
  "seed": 1,
  "top_k": 20,
  "expected": {
-  "tolerance": 0.01,
+  "tolerance": 0.02,
   "margins": {
    "glass": {"base": -4.378604, "half": -0.965217, "adapter": 6.470801},
    "time": {"base": 5.968401, "half": 5.316867, "adapter": 4.473522}

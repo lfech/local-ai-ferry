@@ -2,7 +2,10 @@
 
 ### Problems to resolve (do not remove header)
 
-- Research status can report `OK` for an unhealthy Langfuse or OpenLIT container. The status check uses Compose's running state and omits the health state. Include health in the check and cover an unhealthy container that remains running. [Verification](../records/verification.md#2026-12-04-150559-0100--recheck-managed-research)
+- A restore spanning several research volumes may leave earlier volumes populated if a later archive write
+  fails. The next attempt rejects those volumes as nonempty even though the credentials can still be pending.
+  Decide whether to track and resume partial restores or roll back volumes created by the current restore.
+  Pre-existing volumes need an explicit preservation guarantee in either design.
 
 ### Deferred items
 

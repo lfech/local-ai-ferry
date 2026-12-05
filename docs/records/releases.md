@@ -1,6 +1,26 @@
 # Releases of Local AI Ferry
 
-## Unreleased — Local AI Ferry v0.10.0
+## Unreleased — `llm-research` branch
+
+Adds request-scoped LoRA experiments on Ollama's serving runner, a research
+controller and API, and optional managed Langfuse and OpenLIT telemetry.
+Research configuration, runs and telemetry stores have separate backup types.
+See the [research guide](../research.md).
+
+## 2026-12-04 06:53 CET — Local AI Ferry v0.11.0
+
+Added experimental AMD ROCm serving on native Debian and WSL2, with a startup
+check for CPU fallback. `loaf setup` now runs the parts applicable to the
+installation, and `run` and `restart` synchronize Open WebUI settings by default.
+Chat terminals use the account's own user with `sudo` for APT. Restore accepts
+backups from standard input and supports checking an expected SHA-256.
+
+The release introduced signing-key pinning with `loaf setup signature-key`.
+The published notes list `loaf-signing-key.pem`, but the GitHub release asset
+list does not include that file. AMD hardware verification was still pending
+at publication. [GitHub release](https://github.com/lfech/local-ai-ferry/releases/tag/v0.11.0)
+
+## 2026-12-02 05:43 CET — Local AI Ferry v0.10.0
 
 Added optional keyless SearXNG web search, made Open Terminal the default
 machine with automatic key refresh, added `loaf test --check-deps` and the
@@ -9,18 +29,18 @@ and consolidated image pins under `[images]`. Run now uses one Compose `up`,
 restart uses `--force-recreate`, and stop uses `down`. Removed pre-1.0
 compatibility and revalidated the Verify and Release workflows, including the
 offline handoff. Packaged defaults now enable web search and disable MCPO.
-The full change list is in the release page.
+[GitHub release](https://github.com/lfech/local-ai-ferry/releases/tag/v0.10.0)
 
 ## 2026-11-30 — Local AI Ferry v0.9.0
 
 Debian defaults to the system deployment. Added signed runtimes, Kilo Code
 integration, and test progress with detailed logs.
 
-## 2026-11-30 — Local AI Ferry v0.8.1
+## 2026-11-30 00:23 CET — Local AI Ferry v0.8.1
 
 Fixed Debian deployment selection and restored Open Terminal's full tool palette.
 
-## 2026-11-29 — Local AI Ferry v0.8.0
+## 2026-11-30 00:17 CET — Local AI Ferry v0.8.0
 
 Shared package defaults for Debian, the wheel, and the standalone executable.
 Moved installer caches under `dist/`, grouped backup and restore progress,

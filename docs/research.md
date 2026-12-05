@@ -60,8 +60,8 @@ The controller defaults to `manual`. Telemetry and its destinations default to `
 A recipe in `research/recipes/NAME.json` of a settings layer names the base model by the SHA-256 of its
 weights in the Ollama store, and each adapter by size, SHA-256, license and its source: an https `url`, or a
 `file` that a settings layer keeps in `research/adapters/`, such as an adapter trained on another machine.
-`[research] recipes` selects the recipes that `loaf download research` stages. Staging downloads only missing
-adapters and checks each one before the volume changes:
+`[research] recipes` selects the recipes that `loaf download research` stages. Staging downloads missing
+or damaged adapters and checks each one before publishing it to the volume:
 
 - size and SHA-256 against the recipe;
 - each LoRA tensor pair against the model's tensors and hyperparameters;
@@ -113,7 +113,8 @@ its spread over the repeats and its effect against the baseline, so an average c
 
 A run stops when the runner's lifetime ends, when a global adapter scale is not 0, or when the runner reuses a
 cached prompt. `reproduce` compares each arm's mean with the original run within the manifest's tolerance and
-names a different runner build.
+names a different runner build. Missing measurements prevent conformance, repeatability and reproduction
+from passing.
 
 Each run records how its numbers came about: runner generation, build, device, model and adapter SHA-256s with
 their identity records, slots, sampler, cache policy, and per measurement the adapter vector, the scoring route
@@ -130,7 +131,7 @@ and the reason when a score is missing.
 
 An operation is qualified on a runner build and device, such as `b1-f5e6915c2` on `cpu-haswell`, only after a
 conformance experiment matched its expected margins there. The shipped `adapter-margin` is one: its manifest's
-`expected` block holds the margins measured with llama.cpp `f5e6915c2` on CPU and a tolerance of 0.01. Its run
+`expected` block holds the margins measured with llama.cpp `f5e6915c2` on CPU and a tolerance of 0.02 nats. Its run
 reports `Conformance … passed` and records the qualification. The device is the set of ggml backends that the
 runner loaded, so a CUDA or ROCm runner needs its own conformance run.
 
@@ -146,10 +147,11 @@ v1 serves `loaf research`. API v2 serves other clients:
 
 `POST /v2/runs` answers `202` with the run ID and its status URL. An `Idempotency-Key` header makes a retry
 safe: the same key with the same body returns the first run with `"replayed": true`, also after a controller
-restart, and never starts a second one. It answers `409` when the key was used for another body or the
+restart or when the original manifest or runner is gone. It answers `409` when the key was used for another body or the
 `runner` generation ended, and `422` for an operation the controller does not offer or a digest that no staged
-experiment has. A run whose required operation is not qualified on its runner fails before its first
-measurement.
+experiment has. Once accepted, a pinned run fails before measurement if its generation ends while queued or
+needs an adapter reload. An unpinned run can load or reload the model. A required operation that is unqualified
+on the selected runner also fails before measurement.
 
 ## Reachability
 
@@ -223,10 +225,10 @@ RUN_DOCKER_TESTS=1 RUN_RESEARCH_TESTS=1 .venv/bin/python -m unittest discover -s
     -t python-package -p 'test_docker_research.py' -v
 ```
 
-It checks that the conformance margins match the pinned CPU build within 1e-4 nats while six ordinary streams
-through the same runner stay identical to their reference, that the serving containers keep their IDs, that the
-dispatcher refuses partial or unknown adapter scales, global changes and ended runners, and that a reproduction
-after restoring the models and research volumes into the second namespace drifts by at most 1e-4. The gate also
+It checks that the conformance margins match the CPU reference within 0.001 nats on the pinned build, six
+ordinary streams through the same runner stay identical to their reference, and the serving containers keep
+their IDs. It checks that the dispatcher refuses partial or unknown adapter scales, global changes and ended
+runners, and that reproduction after a restore into the second namespace drifts by at most 0.0001 nats. The gate also
 checks measurements and scores against the local margins, chat trace privacy defaults, runner metrics, bounded
 retry reporting while OpenLIT is stopped, and a Langfuse backup and restore.
 `LOAF_TEST_RESEARCH_TAG` selects the image tag to test instead of `latest`; the images must carry the checkout's
@@ -234,8 +236,8 @@ research scripts. Set `[tests] run_docker_tests` and `run_research_tests` to `tr
 
 ## Limits
 
-- GPU runners have not been tested yet; the hook and dispatcher do not depend on the backend, and capabilities
-  stay unqualified on a device until a conformance run passes there.
+- The reference sweep ran with full GPU placement on an NVIDIA RTX 4070 Ti SUPER. Its largest difference
+  from the CPU reference was 0.0162 nats. AMD ROCm research has yet to be verified on AMD hardware.
 - Training jobs and training metrics are outside the current workbench.
 - Research requests share Ollama's slots. With one slot they wait for chats, and a change of adapter scales
   clears the slot's prompt cache. On the CPU reference host, ordinary generation ran at about the same speed

@@ -646,6 +646,22 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual((self.destination / "config/config.ini").read_text(encoding="utf-8"),
                          "# Keep this comment.\n[webui]\n# Port comment\nport = 8818\n\n[launcher]\nnamespace = v2\n")
 
+    def test_restore_preflight_uses_the_archived_system_layer_selection(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            defaults, system, recovered = (root / name for name in ("defaults", "system", "recovered"))
+            for directory in (defaults, system, recovered):
+                directory.mkdir()
+            key = system / "terminal-server.key"
+            (system / "config.ini").write_text(f"[terminal_server]\nsecret_file = {key}\n")
+            (recovered / "config.ini").write_text("[launcher]\nsystem_config =\n")
+            with patch.object(transfer.config, "system_directory", return_value=system):
+                settings = transfer.stage_configuration(recovered, (defaults, system), self.destination, "")
+            self.assertEqual(settings.terminal_server_secret_file, transfer.config.TERMINAL_SECRET)
+            settings = transfer.stage_configuration(recovered, (defaults,), system, "", key, system=True)
+            self.assertEqual(settings.terminal_server_secret_file, key)
+            self.assertNotIn("system_config", (recovered / "config.ini").read_text())
+
     def test_web_search_image_is_optional_and_restore_disables_it(self):
         self.assertIn(f"{transfer.websearch.IMAGE}:latest",
                       transfer.image_names("loaf", include_web_search=True))

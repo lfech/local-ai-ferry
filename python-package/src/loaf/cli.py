@@ -792,6 +792,8 @@ SETUP_NOTES = (
     "terminal-server-key, research-key, apt-repository and signature-key. all is the default and runs every\n"
     "part that applies to the installation except signature-key; setup skips a default part\n"
     "that the host cannot use yet. Use --force to replace existing files for the selected parts.\n"
+    "The config part copies the model selection in effect. To skip inherited system settings,\n"
+    "add the line 'system_config =' under [launcher] in the project's config.ini.\n"
     "'setup apt-repository' prints the settings that use the generated repository.\n"
     "'setup signature-key' pins the release signing key of the Debian package or executable.\n"
     + ADOPT_NOTE.rstrip("\n")
@@ -817,29 +819,38 @@ COMMAND_HELP = {
         "loaf docs loaf.1 | man -l -",
     ),
     "completion": CommandHelp("Install, remove or print Bash completion for loaf."),
-    "build": CommandHelp("Build the local deployment images.", (*COMPOSE_OPTIONS, "--with-apt-repos")),
+    "build": CommandHelp(
+        "Build the local deployment images.", (*COMPOSE_OPTIONS, "--with-apt-repos"),
+        "Start with 'loaf setup' in a new project. Build uses config/config.ini and includes enabled services.\n"
+        "To include the managed research services, set enabled = manual or true in [research.langfuse] and/or\n"
+        "[research.openlit]. Enable [research.telemetry] to send traces to them, and run 'loaf setup research-key'\n"
+        "before serving. After the build, run 'loaf download'.",
+    ),
     "upgrade": CommandHelp("Pull updated base images and rebuild local images.", (*COMPOSE_OPTIONS, "--with-apt-repos")),
     "download": CommandHelp(
         "Download selected Ollama models, prepare enabled MCPO tools and stage research recipes.",
         (*DEPLOYMENT_OPTIONS, *DOWNLOAD_MODEL_OPTIONS),
         "Parts are models, mcpo and research. Omit the parts to download models, and to prepare tools and stage\n"
-        "research recipes when MCPO and research are enabled.",
+        "research recipes when MCPO and research are enabled. If a custom model list leaves out a research\n"
+        "recipe's model, run 'loaf download models' to download just that list.",
     ),
     "run": CommandHelp(
         "Start Ollama and WebUI: offline for disconnected use, online with internet access.",
         (*START_OPTIONS, "--cpu"), "Profiles are offline and online. Starting one stops the other.\n"
-        "research starts the research controller next to the serving profile, which stays as it is.",
+        "research starts the enabled controller, telemetry and dashboards alongside the serving profile.\n"
+        "After starting research, use 'loaf research capabilities' to list staged experiments.",
     ),
     "restart": CommandHelp(
         "Stop a serving profile and start it again with new containers.", (*START_OPTIONS, "--cpu"),
         "Profiles are offline and online. Without one, restart restarts the profile that serves now.\n"
-        "research recreates only the research controller with its current settings.",
+        "research recreates the enabled research services with their current settings.",
     ),
     "status": CommandHelp("Check deployment readiness and list containers.", (*COMPOSE_OPTIONS, "--cpu")),
     "stop": CommandHelp(
         "Stop deployment services and remove their containers.", (*COMPOSE_OPTIONS, "--no-remove-containers"),
-        "Name offline or online to stop only that profile, which also stops the research controller.\n"
-        "research stops only the controller. Without a profile, stop stops every service.",
+        "Stopping the active offline or online profile also stops its research services.\n"
+        "research stops the research services while Ollama and WebUI keep serving.\n"
+        "Without a profile, stop stops every service.",
     ),
     "docker": CommandHelp("List or remove the deployment's containers, images, volumes and networks."),
     "research": CommandHelp("Submit, inspect and export research experiments on the serving models."),
@@ -847,11 +858,11 @@ COMMAND_HELP = {
         "Save the deployment in a portable backup folder.",
         (*TRANSFER_OPTIONS, "--verify", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--export",
          "--models-file", "--wait-timeout", "--attach"),
-        "Types are source, config, installers, images, models, webui, terminal, mcpo, research\n"
-        "and research-runs. project means config and installers; volumes groups the deployment's\n"
-        "data volumes except research-runs. terminal adds webui. Omit types to save all available\n"
-        "ones; terminal and research follow their enabled and include_in_backup settings, and\n"
-        "research-runs [research] include_runs_in_backup. Use --archive with --verify.",
+        "Types are source, config, installers, images, models, webui, terminal, mcpo, research, research-runs,\n"
+        "research-langfuse and research-openlit. project means config and installers; volumes groups the\n"
+        "deployment's data volumes except research-runs. terminal adds webui. When omitted, backup types follow\n"
+        "the enabled services and their include_in_backup settings. Set include_runs_in_backup in\n"
+        "[research.controller] to include run records by default. Use --archive with --verify.",
     ),
     "restore": CommandHelp(
         "Restore selected types from a backup.",
@@ -1420,7 +1431,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         "venv": lambda: (setup.prepare_system_test_environment if system else setup.install_venv)(project),
         "wheels": lambda: setup.prepare_python_wheels(project, allow_downloads=True),
         "editable": lambda: setup.install_editable(project),
-        "test-packages": lambda: setup.install_test_packages(project, system=system),
+        "test-packages": lambda: setup.install_test_packages(project, system=system, allow_downloads=not offline),
         "config": lambda: setup.prepare_configuration(config_dir, layer_dirs[:-1], models_name, force=force,
                                                       **({"system": True} if system else {})),
         "docs": lambda: docs.export(project, force=force),
@@ -2021,7 +2032,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     if args.mode == "integration" and integration is None:
         parser.error(f"integration requires a name: {', '.join(INTEGRATION_HELP)}.")
     if args.mode == "run" and serving is None:
-        parser.error("run requires a profile: offline or online.")
+        parser.error("run requires a profile: offline, online or research.")
     if args.mode == "restart" and serving is None and args.dry_run:
         parser.error("A dry run cannot ask Docker which profile serves. Name offline or online.")
     if args.mode == "docker" and docker_command is None:

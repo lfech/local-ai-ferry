@@ -168,9 +168,14 @@ def validate_experiment(manifest: dict) -> dict:
             "experiment: invalid recipe name")
     examples = manifest["examples"]
     require(isinstance(examples, list) and 1 <= len(examples) <= 256, "experiment: 1 to 256 examples")
+    example_names = set()
     for index, example in enumerate(examples):
         label = f"example {index + 1}"
         fields(example, label, {"prompt", "candidates"}, {"name"})
+        name = example.get("name", f"example-{index + 1}")
+        require(isinstance(name, str) and bool(name.strip()) and name not in example_names,
+                f"{label}: invalid or duplicate name")
+        example_names.add(name)
         require(isinstance(example["prompt"], str) and 0 < len(example["prompt"]) <= 8192,
                 f"{label}: prompt must be 1 to 8192 characters")
         candidates = example["candidates"]
@@ -202,8 +207,7 @@ def validate_experiment(manifest: dict) -> dict:
         expected = manifest["expected"]
         fields(expected, "experiment expected", {"tolerance", "margins"})
         number(expected["tolerance"], "experiment expected tolerance", 0, 1)
-        names = {example.get("name", f"example-{index + 1}") for index, example in enumerate(examples)}
-        require(isinstance(expected["margins"], dict) and set(expected["margins"]) == names,
+        require(isinstance(expected["margins"], dict) and set(expected["margins"]) == example_names,
                 "experiment expected: margins must name every example")
         for name, margins in expected["margins"].items():
             require(isinstance(margins, dict) and set(margins) == arm_names,
@@ -284,11 +288,13 @@ class Experiment:
     """One adapter sweep: every example under every arm, repeated, with explicit adapter scales on each request."""
 
     def __init__(self, run_id: str, manifest: dict, dispatcher: Dispatcher, cancel: threading.Event,
-                 directory: Path, log=print, requires: tuple[str, ...] = (), qualified=lambda *_: None):
+                 directory: Path, log=print, requires: tuple[str, ...] = (), qualified=lambda *_: None,
+                 runner_id: str | None = None):
         self.run_id, self.manifest, self.dispatcher, self.cancel = run_id, manifest, dispatcher, cancel
         self.directory, self.log = directory, log
         # Operations that a v2 client requires, and the lookup of the run that qualified one on a build and device.
         self.requires, self.qualified = requires, qualified
+        self.runner_id = runner_id
         self.recipe = load_recipe(manifest["recipe"])
         self.spans: list[dict] = []
         # What the telemetry export needs to describe the run.
@@ -302,7 +308,13 @@ class Experiment:
                               "download models first.")
         preferred = self.recipe["model"].get("ollama")
         name = next((item["name"] for item in models if item["name"].split(":")[0] == preferred), models[0]["name"])
-        runner = self.dispatcher.call("POST", "/v1/runners/load", {"model": name, "keep_alive": KEEP_ALIVE})
+        if self.runner_id is None:
+            runner = self.dispatcher.call("POST", "/v1/runners/load", {"model": name, "keep_alive": KEEP_ALIVE})
+        else:
+            runner = next((item for item in self.dispatcher.call("GET", "/v1/runners")["runners"]
+                           if item["id"] == self.runner_id), None)
+            require(runner is not None, f"runner generation {self.runner_id} ended before the experiment started")
+            require(runner["digest"] == digest, f"runner generation {self.runner_id} has different model weights")
         needed = {f"/research/config/adapters/{adapter['sha256']}.gguf" for adapter in self.recipe["adapters"]}
         # The runner hook of the model lists every staged adapter of every recipe for these weights.
         hook = CONFIG / "runner" / digest
@@ -310,13 +322,15 @@ class Experiment:
                   (hook.read_text().split() if hook.is_file() else ()) if not line.startswith("#")} | needed
         reloaded = False
         if set(runner["research_adapters"]) != staged:
+            require(self.runner_id is None, "the pinned runner needs a reload to use the staged adapters; "
+                    "submit without a runner or select the new generation after reload")
             # The runner started before the last staging, which added or rolled back adapters: Ollama loads it
             # again at its next idle moment.
             self.log(f"{self.run_id}: reloading {name} to load the staged adapters")
             runner = self.dispatcher.call("POST", "/v1/runners/reload", {"model": name, "keep_alive": KEEP_ALIVE})
             reloaded = True
-            require(needed <= set(runner["research_adapters"]),
-                    "the runner lacks the staged adapters after a reload. Run loaf download research.")
+            require(set(runner["research_adapters"]) == staged,
+                    "the loaded adapters do not match the staged adapters after a reload. Run loaf download research.")
         return name, runner, reloaded
 
     def run(self) -> dict:
@@ -457,15 +471,16 @@ class Experiment:
                                      if summary["mean"] is not None and base is not None and name != baseline else None)
             per_example.append({"name": example["name"], "prompt_ids": example["prompt_ids"],
                                 "candidates": example["candidates"], "arms": arms})
-        spreads = [summary["spread"] for example in per_example for summary in example["arms"].values()
-                   if summary["spread"] is not None]
+        summaries = [summary for example in per_example for summary in example["arms"].values()]
+        spreads = [summary["spread"] for summary in summaries if summary["spread"] is not None]
         first_ms = next((item["prompt_ms"] for item in observations if item["prompt_ms"] is not None), None)
         later = [item["prompt_ms"] for item in observations[1:] if item["prompt_ms"] is not None]
         return {
             "run": self.run_id, "experiment": manifest["name"], "recipe": manifest["recipe"],
             "recipe_version": self.recipe["version"], "observation": "new-request", "baseline": baseline,
             "metric": "logprob-margin", "metric_definition": "log p(candidate 1) - log p(candidate 2), pre-sampling",
-            "tolerance": tolerance, "repeatable": all(spread <= tolerance for spread in spreads),
+            "tolerance": tolerance, "repeatable": not any(summary["unavailable"] for summary in summaries)
+            and all(spread <= tolerance for spread in spreads),
             "max_spread": max(spreads) if spreads else None,
             "examples": per_example, "observations": observations,
             "timings": {"first_prompt_ms": first_ms,
@@ -488,8 +503,9 @@ def conformance(manifest: dict, examples: list[dict]) -> dict | None:
     deviations = []
     for example in examples:
         for arm, value in expected["margins"][example["name"]].items():
-            mean = example["arms"][arm]["mean"]
-            deviations.append(float("inf") if mean is None else abs(mean - value))
+            summary = example["arms"][arm]
+            mean = summary["mean"]
+            deviations.append(float("inf") if mean is None or summary["unavailable"] else abs(mean - value))
     worst = max(deviations)
     return {"operations": list(SWEEP_OPERATIONS), "tolerance": expected["tolerance"],
             "max_deviation": worst if worst != float("inf") else None, "passed": worst <= expected["tolerance"]}
@@ -499,14 +515,21 @@ def compare(original: dict, repeated: dict) -> dict:
     """Compare the per-example arm means of a reproduction with the original run within its tolerance."""
     tolerance = original["tolerance"]
     drifts = []
+    complete = len(original["examples"]) == len(repeated["examples"])
     for first, second in zip(original["examples"], repeated["examples"]):
+        if first["name"] != second["name"] or first["candidates"] != second["candidates"] or first["arms"].keys() != second["arms"].keys():
+            complete = False
+            continue
         for name, summary in first["arms"].items():
-            a, b = summary["mean"], second["arms"].get(name, {}).get("mean")
-            if a is not None and b is not None:
+            replay = second["arms"][name]
+            a, b = summary["mean"], replay["mean"]
+            if a is None or b is None or summary["unavailable"] or replay["unavailable"]:
+                complete = False
+            else:
                 drifts.append(abs(a - b))
     same_runner = (original["environment"]["build_info"] == repeated["environment"]["build_info"])
     return {"original": original["run"], "tolerance": tolerance, "max_drift": max(drifts) if drifts else None,
-            "reproduced": bool(drifts) and max(drifts) <= tolerance, "same_build": same_runner}
+            "reproduced": complete and bool(drifts) and max(drifts) <= tolerance, "same_build": same_runner}
 
 
 class Store:
@@ -528,9 +551,19 @@ class Store:
         with self.lock:
             return self.db.execute(sql, values).fetchall()
 
-    def add(self, run_id: str, experiment: str, reproduces: str | None) -> None:
-        self.execute("INSERT INTO runs VALUES (?, ?, ?, 'queued', ?, NULL, NULL, ?)",
-                     run_id, NAMESPACE, experiment, now(), reproduces)
+    def add(self, run_id: str, experiment: str, reproduces: str | None,
+            idempotency: tuple[str, str] | None = None) -> None:
+        with self.lock:
+            self.db.execute("BEGIN")
+            try:
+                self.db.execute("INSERT INTO runs VALUES (?, ?, ?, 'queued', ?, NULL, NULL, ?)",
+                                (run_id, NAMESPACE, experiment, now(), reproduces))
+                if idempotency is not None:
+                    self.db.execute("INSERT INTO submissions VALUES (?, ?, ?)", (*idempotency, run_id))
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
 
     def finish(self, run_id: str, state: str, error: str | None = None) -> None:
         self.execute("UPDATE runs SET state = ?, finished = ?, error = ? WHERE id = ?", state, now(), error, run_id)
@@ -577,45 +610,51 @@ class Jobs:
         self.threads: dict[str, threading.Thread] = {}
         self.lock = threading.Lock()
 
-    def submit(self, manifest: dict, reproduces: str | None = None, requires: tuple[str, ...] = (),
-               idempotency: tuple[str, str] | None = None) -> tuple[str, bool]:
-        """Start a run and return its ID, or the ID of the run that the same idempotency key already started.
-
-        idempotency is the client's key and a digest of its request; the same key with another request is refused.
-        """
+    def submit(self, manifest: dict, reproduces: str | None = None, requires: tuple[str, ...] = ()) -> str:
         validate_experiment(manifest)
-        load_recipe(manifest["recipe"])
         with self.lock:
-            if idempotency is not None:
-                previous = self.store.submission(idempotency[0])
+            return self.enqueue(manifest, reproduces, requires)
+
+    def submit_staged(self, body: dict, key: str | None) -> tuple[str, bool]:
+        fingerprint = sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+        with self.lock:
+            if key is not None:
+                previous = self.store.submission(key)
                 if previous is not None:
-                    if previous[0] != idempotency[1]:
+                    if previous[0] != fingerprint:
                         raise Conflict("the Idempotency-Key was used for another request")
                     return previous[1], True
-            run_id = f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
-            directory = RUNS / run_id
-            directory.mkdir()
-            (directory / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True))
-            self.store.add(run_id, manifest["name"], reproduces)
-            if idempotency is not None:
-                self.store.execute("INSERT INTO submissions VALUES (?, ?, ?)", *idempotency, run_id)
-            cancel = threading.Event()
-            thread = threading.Thread(target=self.work, args=(run_id, manifest, cancel, reproduces, requires),
-                                      daemon=True)
-            self.cancels[run_id], self.threads[run_id] = cancel, thread
+            manifest, requires = submission(body, self.dispatcher)
+            idempotency = (key, fingerprint) if key is not None else None
+            return self.enqueue(manifest, None, requires, body.get("runner"), idempotency), False
+
+    def enqueue(self, manifest: dict, reproduces: str | None, requires: tuple[str, ...],
+                runner_id: str | None = None, idempotency: tuple[str, str] | None = None) -> str:
+        """Persist and start a run while the caller holds the submission lock."""
+        load_recipe(manifest["recipe"])
+        run_id = f"{datetime.now(timezone.utc):%Y%m%d-%H%M%S}-{secrets.token_hex(3)}"
+        directory = RUNS / run_id
+        directory.mkdir()
+        (directory / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True))
+        self.store.add(run_id, manifest["name"], reproduces, idempotency)
+        cancel = threading.Event()
+        thread = threading.Thread(target=self.work, args=(run_id, manifest, cancel, reproduces, requires, runner_id),
+                                  daemon=True)
+        self.cancels[run_id], self.threads[run_id] = cancel, thread
         thread.start()
-        return run_id, False
+        return run_id
 
     def work(self, run_id: str, manifest: dict, cancel: threading.Event, reproduces: str | None,
-             requires: tuple[str, ...] = ()) -> None:
+             requires: tuple[str, ...] = (), runner_id: str | None = None) -> None:
         directory = RUNS / run_id
         experiment = None
         try:
             # Runs share the runner with ordinary chats; one at a time keeps their measurements apart.
             with RUN_LOCK:
+                require(not cancel.is_set(), "cancelled")
                 self.store.set_state(run_id, "running")
                 experiment = Experiment(run_id, manifest, self.dispatcher, cancel, directory, log=log,
-                                        requires=requires, qualified=self.store.qualified)
+                                        requires=requires, qualified=self.store.qualified, runner_id=runner_id)
                 (directory / "recipe.json").write_text(json.dumps(experiment.recipe, indent=1, sort_keys=True))
                 result = experiment.run()
                 if result["conformance"] and result["conformance"]["passed"]:
@@ -734,6 +773,7 @@ def submission(body: dict, dispatcher: Dispatcher) -> tuple[dict, tuple[str, ...
         raise Unsupported(f"no staged experiment has the manifest digest {digest}")
     if "runner" in body:
         # A precondition on the runner generation that the client inspected.
+        require(isinstance(body["runner"], str), "runner: expected a generation string")
         current = {item["id"] for item in dispatcher.call("GET", "/v1/runners")["runners"]}
         if body["runner"] not in current:
             raise Conflict(f"runner generation {body['runner']} ended; read GET /v2/capabilities again")
@@ -795,7 +835,7 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     manifest = body.get("manifest")
                     require(isinstance(manifest, dict), "request: expected a manifest object")
-                return self.reply(HTTPStatus.ACCEPTED, {"id": self.jobs.submit(manifest, reproduces)[0]})
+                return self.reply(HTTPStatus.ACCEPTED, {"id": self.jobs.submit(manifest, reproduces)})
             if method == "GET" and path == "/v1/runners":
                 return self.reply(HTTPStatus.OK, self.jobs.dispatcher.call("GET", "/v1/runners"))
             if method == "GET" and path == "/v2/capabilities":
@@ -806,10 +846,7 @@ class Handler(BaseHTTPRequestHandler):
                 key = self.headers.get("Idempotency-Key")
                 require(key is None or IDEMPOTENCY_KEY.fullmatch(key) is not None,
                         "Idempotency-Key: 1 to 128 letters, digits and . _ : -")
-                manifest, requires = submission(body, self.jobs.dispatcher)
-                fingerprint = sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
-                run_id, replayed = self.jobs.submit(manifest, None, requires,
-                                                    (key, fingerprint) if key is not None else None)
+                run_id, replayed = self.jobs.submit_staged(body, key)
                 return self.reply(HTTPStatus.ACCEPTED, {"id": run_id, "status_url": f"/v2/runs/{run_id}",
                                                         "replayed": replayed})
             if len(parts) >= 4 and parts[1] in ("v1", "v2") and parts[2] == "runs" and RUN_ID.fullmatch(parts[3]):

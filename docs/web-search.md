@@ -76,8 +76,8 @@ It inherits the upstream SearXNG defaults for the engines.
 The SearXNG image belongs to the `images` archive type. When web search is
 enabled, backup saves the matching local `loaf/searxng` image; `--no-web-search`
 leaves it out and restore disables web search in the restored settings. The
-service keeps no durable state: its settings file is mounted read-only and its
-cache is a temporary filesystem, so it creates no named or anonymous volume.
+service starts with the settings built into the image and keeps its cache in a
+temporary filesystem. The archive only needs the image to recover web search.
 
 [Archive types](transfer.md#select-archive-types) ·
 [Backup options](cli-help.md#backup)

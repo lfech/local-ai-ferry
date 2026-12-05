@@ -12,9 +12,9 @@ The [README's Quick Setup](../README.md#quick-setup) lists the steps.
 
 ## Select models
 
-The editable [config/models.ini](../config/models.ini) starts with the bundled
-model selection. Its `[models.default]` entry applies when the file contains
-no named sections. Define one section per model.
+The editable [config/models.ini](../config/models.ini) starts with Granite for
+chat and Stories15M_MOE for the research fixture. A `[models.default]` entry
+applies when a model file contains no other sections. Define one section per model.
 
 ```ini
 [models.chat]

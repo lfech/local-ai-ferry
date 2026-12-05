@@ -1020,7 +1020,7 @@ def test_python(project: Path, *, system: bool = False) -> tuple[Path, Path | No
     return python, None
 
 
-def install_test_packages(project: Path, *, system: bool = False) -> None:
+def install_test_packages(project: Path, *, system: bool = False, allow_downloads: bool = True) -> None:
     """Cache the pinned test packages as wheels and install them for loaf test."""
     requirements = test_requirements(project, system=system)
     python, target = test_python(project, system=system)
@@ -1028,7 +1028,7 @@ def install_test_packages(project: Path, *, system: bool = False) -> None:
     if tuple(version) < (3, 11):
         raise PartUnavailable(f"The terminal server API tests need Python 3.11 or newer, like the terminal image; "
                               f"{python} is {identity[0]}.")
-    if system:
+    if system and allow_downloads:
         print("Install Debian test packages with APT…", file=sys.stderr, flush=True)
         try:
             apt("install", "--no-install-recommends", *TEST_APT_PACKAGES)
@@ -1047,6 +1047,9 @@ def install_test_packages(project: Path, *, system: bool = False) -> None:
                        "--requirement", str(requirements)]
             print("Cache the test package wheels…", file=sys.stderr, flush=True)
             if run_python_step([*command, "--no-index"], env=local_pip_environment()).returncode:
+                if not allow_downloads:
+                    raise PartUnavailable("This backup lacks compatible test wheels. Run loaf setup test-packages "
+                                          "on the connected preparation host and back up installers again.")
                 print("Fetch the missing test packages and their requirements…", file=sys.stderr, flush=True)
                 check_python_step(run_python_step(command))
             publish_wheels(staging, wheels, TEST_WHEEL_RECORD, inputs)

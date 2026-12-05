@@ -1,7 +1,7 @@
 """Live check for the SearXNG web search image.
 
-Builds loaf/searxng from the pinned base, starts it with the settings bind and
-tmpfs cache that Compose uses, waits for /healthz and requests a JSON search.
+Builds loaf/searxng from the pinned base, starts it with its baked settings and
+the tmpfs cache used by Compose, waits for /healthz and requests a JSON search.
 Run it while connected: python-package/tests/web_search_live.py
 """
 
@@ -16,7 +16,6 @@ import urllib.request
 
 DATA = Path(__file__).resolve().parents[1] / "src/loaf/data"
 CONTEXT = DATA / "docker/searxng"
-SETTINGS = CONTEXT / "settings.yml"
 IMAGE = "loaf/searxng:live-test"
 BASE = os.environ.get("LOAF_WEB_SEARCH_IMAGE", "searxng/searxng:2026.12.1-6438ff578")
 
@@ -43,7 +42,6 @@ def main():
     docker("build", "-t", IMAGE, "--build-arg", f"SEARXNG_IMAGE={BASE}", str(CONTEXT))
     container = docker(
         "run", "-d", "--rm", "-p", "127.0.0.1::8080",
-        "-v", f"{SETTINGS}:/etc/searxng/settings.yml:ro",
         "--tmpfs", "/var/cache/searxng",
         IMAGE,
     ).stdout.strip()
