@@ -116,7 +116,8 @@ def generation(definition: dict, image_id: str) -> str:
 
 
 def docker_run(project: Path, image: str, mode: str, *arguments: str, network: str = "none",
-               namespace: str | None = None, writable: bool = False, check: bool = True, **streams):
+               namespace: str | None = None, writable: bool = False, check: bool = True, trace: bool = False,
+               **streams):
     command = ["docker", "run", "--rm", "--init", "--pull", "never", "--network", network,
                "--security-opt", "no-new-privileges", "--cap-drop", "ALL", "--pids-limit", "128",
                "--memory", "768m", "--read-only", "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=512m", "-i"]
@@ -125,10 +126,13 @@ def docker_run(project: Path, image: str, mode: str, *arguments: str, network: s
     if namespace:
         mount = f"type=volume,source={volume_name(namespace)},target={VOLUME}"
         command += ["--mount", mount if writable else mount + ",readonly"]
+    if trace:
+        print("+ " + " ".join([*command, image, mode, *arguments]), flush=True)
     return subprocess.run([*command, image, mode, *arguments], cwd=project, check=check, **streams)
 
 
-def prepare(project: Path, namespace: str, definition: dict, registry: str, *, online: bool) -> str:
+def prepare(project: Path, namespace: str, definition: dict, registry: str, *, online: bool,
+            verbose: int = 0) -> str:
     """Return a verified generation, allowing networked preparation only when requested."""
     api = subprocess.check_output(["docker", "version", "--format", "{{.Server.APIVersion}}"],
                                   cwd=project, text=True).strip()
@@ -151,7 +155,8 @@ def prepare(project: Path, namespace: str, definition: dict, registry: str, *, o
                 or (archive.get("Labels") or {}).get("com.docker.compose.volume") != SERVICE
                 or archive.get("Driver") != "local" or archive.get("Options")):
             raise config.ConfigError(f"The MCPO volume {volume} does not belong to this deployment.")
-        existing = docker_run(project, image_id, "check", key, namespace=namespace, check=False)
+        existing = docker_run(project, image_id, "check", key, namespace=namespace, check=False,
+                              trace=verbose >= 2)
         if existing.returncode == 0:
             return key
         if existing.returncode != 3:
@@ -160,13 +165,15 @@ def prepare(project: Path, namespace: str, definition: dict, registry: str, *, o
         raise config.ConfigError("MCPO has no prepared tools for this definition and image. "
                                  "Run 'loaf download mcpo' on a connected host.")
     if archive is not None:
-        locks = docker_run(project, image_id, "locks", registry, namespace=namespace, stdout=subprocess.PIPE)
+        locks = docker_run(project, image_id, "locks", registry, namespace=namespace, stdout=subprocess.PIPE,
+                               trace=verbose >= 2)
         request["locks"] = json.loads(locks.stdout)
     with TemporaryFile() as payload:
         try:
-            docker_run(project, image_id, "prepare", network="bridge", input=json_bytes(request), stdout=payload)
+            docker_run(project, image_id, "prepare", network="bridge", input=json_bytes(request), stdout=payload,
+                       trace=verbose >= 2)
             payload.seek(0)
-            docker_run(project, image_id, "probe", key, stdin=payload)
+            docker_run(project, image_id, "probe", key, stdin=payload, trace=verbose >= 2)
         except subprocess.CalledProcessError as exc:
             if exc.returncode == 1:
                 raise config.ConfigError("MCPO preparation failed. Fix the errors above and retry 'loaf download mcpo'.") from exc
@@ -176,5 +183,6 @@ def prepare(project: Path, namespace: str, definition: dict, registry: str, *, o
             subprocess.run(["docker", "volume", "create", "--label", f"com.docker.compose.project={namespace}",
                             "--label", "com.docker.compose.volume=mcpo", volume], cwd=project, check=True,
                            stdout=subprocess.DEVNULL)
-        docker_run(project, image_id, "publish", key, namespace=namespace, writable=True, stdin=payload)
+        docker_run(project, image_id, "publish", key, namespace=namespace, writable=True, stdin=payload,
+                       trace=verbose >= 2)
     return key

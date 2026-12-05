@@ -23,17 +23,17 @@ Personal use has an exception to that rule and is free.
 """
 
 REVERSE_PROXIES = {
-    "nginx": """\
+    "nginx": ("""\
 # Install under nginx's http context (for example, /etc/nginx/conf.d/loaf.conf).
-# Replace webui.example.invalid with the public hostname and both TLS paths with your PEM files.
+# {replace}
 map $http_upgrade $loaf_webui_connection {
     default upgrade;
     ''      close;
 }
-
+""", """
 server {
-    listen 443 ssl;
-    server_name webui.example.invalid;
+    listen {port} ssl;
+    server_name {name};
     ssl_certificate /path/to/fullchain.pem;
     ssl_certificate_key /path/to/privkey.pem;
     client_max_body_size 100m;
@@ -51,12 +51,13 @@ server {
         proxy_read_timeout 900s;
     }
 }
-""",
-    "apache2": """\
+"""),
+    "apache2": ("""\
 # Install as an Apache 2.4.47+ site with ssl, headers, proxy and proxy_http enabled.
-# Replace webui.example.invalid with the public hostname and both TLS paths with your PEM files.
-<VirtualHost *:443>
-    ServerName webui.example.invalid
+# {replace}
+""", """
+<VirtualHost *:{port}>
+    ServerName {name}
     SSLEngine on
     SSLCertificateFile /path/to/fullchain.pem
     SSLCertificateKeyFile /path/to/privkey.pem
@@ -69,12 +70,27 @@ server {
     ProxyPass "/" "{backend}/" upgrade=websocket timeout=900
     ProxyPassReverse "/" "{backend}/"
 </VirtualHost>
-""",
+"""),
 }
+WEBUI_PLACEHOLDER = "webui.example.invalid"
 
 
-def reverse_proxy_config(server: str, webui_url: str) -> str:
-    return REVERSE_PROXIES[server].replace("{backend}", webui_url)
+def reverse_proxy_config(server: str, webui_backend: str, *, webui_name: str | None = None, webui_port: int = 443,
+                         login_backend: str | None = None, login_name: str | None = None,
+                         login_port: int = 443) -> str:
+    """One TLS site for Open WebUI, and one for the login service when it runs behind the proxy.
+
+    webui_name is the host name of [login] webui_url; without it, the site keeps a placeholder to replace.
+    """
+    header, site = REVERSE_PROXIES[server]
+    sites = [(webui_name or WEBUI_PLACEHOLDER, webui_backend, webui_port)]
+    if login_backend is not None:
+        sites.append((login_name, login_backend, login_port))
+    replace = ("Replace webui.example.invalid with the public hostname and the TLS paths with your PEM files."
+               if webui_name is None else "Replace the TLS paths with the PEM files of each hostname.")
+    blocks = [site.replace("{name}", name).replace("{backend}", backend).replace("{port}", str(port))
+              for name, backend, port in sites]
+    return header.replace("{replace}", replace) + "".join(blocks)
 
 
 def systemd_unit(project: Path, launcher: Sequence[str], uid: int, *, cpu: bool = False) -> str:

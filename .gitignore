@@ -23,6 +23,7 @@ terminal-server.key.old
 /config/**/*.key
 research-langfuse.env
 research-openlit.env
+login.env
 
 # Deployment backups and model exports
 /backup/

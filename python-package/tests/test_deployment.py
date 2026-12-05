@@ -26,7 +26,7 @@ class DeploymentFilesTests(StockDefaultsTestCase):
 
     def plan(self, *arguments):
         with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as errors:
-            code = cli.main(["--project-dir", str(self.project), "-v", *arguments, "run", "offline", "--dry-run"])
+            code = cli.main(["--project-dir", str(self.project), "-vv", *arguments, "run", "offline", "--dry-run"])
         return code, output.getvalue(), errors.getvalue()
 
     def test_a_project_with_settings_uses_this_loafs_files_and_ignores_its_own(self):
@@ -68,7 +68,8 @@ class SettingsLayerTests(unittest.TestCase):
         (directory / name).write_text(text, encoding="utf-8")
 
     def test_project_settings_override_system_settings_which_override_defaults(self):
-        self.write(self.system, "[webui]\nport = 3100\nauth = false\n[launcher]\nwait_timeout = 400\n")
+        self.write(self.system, "[webui]\nport = 3100\nauth = false\n[login]\nenabled = false\n"
+                                 "[launcher]\nwait_timeout = 400\n")
         self.write(self.project / "config", "[webui]\nport = 3200\n")
         layers = config.layers(assets.DATA_DIR / "config", self.project / "config")
         self.assertEqual(layers, (assets.DATA_DIR / "config", self.system, self.project / "config"))
@@ -313,7 +314,7 @@ class SystemModeTests(StockDefaultsTestCase):
             self.assertEqual(status, 0)
             self.assertFalse(key.exists())
             self.assertIn("prepared the system deployment", output)
-            self.assertIn("Skip terminal-server-key: The terminal server is disabled.", output)
+            self.assertIn("Create the terminal server key: [skip]", output)
             for name in ("prepare_docker", "install_toolkit", "prepare_system_test_environment",
                          "install_test_packages"):
                 getattr(setup, name).assert_called_once()

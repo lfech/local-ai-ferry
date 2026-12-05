@@ -17,13 +17,39 @@ tests; `loaf setup test-packages` refreshes them alone.
 ```bash
 loaf test
 loaf test -v
+loaf test -vv
 ```
 
-The default report shows the count, duration, outcome and skips. Use `-v`
-to see each test name and result. The runner buffers test output, and Docker
-checks capture command output. Failures show tracebacks and captured
-diagnostics and return a nonzero exit status.
+The default report shows one overall counter: the progress bar, the outcome
+counts and the ETA. `-v` adds each test suite with its own counter and ETA.
+`-vv` adds each test name and result, like the old `-v` report. The runner
+buffers test output, and Docker checks capture command output. Failures show
+tracebacks and captured diagnostics and return a nonzero exit status.
 An empty suite exits with status 5.
+
+## Runtime estimates
+
+Each test group has a capability score, its rough runtime in seconds on the
+reference host. It is a heuristic work score for the test, not an AI model
+benchmark. The host factor is fitted through the origin from real
+measurements:
+
+```text
+H = sum(c_i * t_i) / sum(c_i^2)
+estimate_i = c_i * H
+```
+
+`c_i` is the capability score and `t_i` the moving-average runtime of a test
+with a real measurement. A measured test uses its own runtime; an unmeasured
+test uses `estimate_i`. Before the first measurement `H` is `1`, so the
+capability scores are the rough first estimate. When at least one test has no
+real measurement, the run starts with a note such as:
+
+```text
+Note: real runtime measurements do not exist for 6/522 test cases. Estimates may be imprecise.
+```
+
+The denominator counts the tests that are not statically skipped.
 
 The command discovers [`python-package/tests/`](../../python-package/tests) in the
 current checkout. Use `--project-dir PATH` to select another checkout. To run an

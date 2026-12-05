@@ -77,7 +77,7 @@ class SigningTests(unittest.TestCase):
         self.stack.enter_context(patch.object(signing, "channel", return_value="debian"))
         with redirect_stdout(io.StringIO()) as output:
             setup.pin_signature_key(config_file, self.public_key.as_uri(), "")
-        self.assertIn(f"SHA-256 {self.fingerprint}", output.getvalue())
+        self.assertIn(f"Note: {self.fingerprint}", output.getvalue())
         self.assertEqual(config_file.read_text(encoding="utf-8"),
                          "# Keep this comment.\n[package]\ncode_signature_key_sha256 = "
                          f"{self.fingerprint}\ncode_signature = authentication\n")

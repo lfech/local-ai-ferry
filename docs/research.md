@@ -12,7 +12,7 @@ transfer.
 
 | Part | Where | Role |
 | --- | --- | --- |
-| Research hook | `loaf/ollama-offline`, `loaf/ollama-online` | Ollama starts its llama.cpp runner, llama-server, through the hook. Without `[research] enabled = true` the hook runs it unchanged. With it, a runner also loads the adapters that are staged for its model's weights, each at scale 0, so ordinary chats keep the base model. |
+| Research hook | `loaf/ollama-offline`, `loaf/ollama-online` | Ollama starts its llama.cpp runner, llama-server, through the hook. Without `[research] enabled = true` or `manual` the hook runs it unchanged. With it, a runner also loads the adapters that are staged for its model's weights, each at scale 0, so ordinary chats keep the base model. |
 | Research dispatcher | The serving Ollama container | Finds the hooked runners and forwards an allowlist of their endpoints to the controller on the internal `research-control` network. It never forwards a request that changes a runner's global state. Each completion must carry a scale for every loaded adapter, named by the SHA-256 of its file or by the runner's adapter ID; the dispatcher refuses it while a global scale is not 0, and refuses its answer if the runner reused cached prompt tokens. |
 | Research controller | `loaf/research`, service `research-controller` | Runs experiments, one at a time, and records them in the runs volume. It has no Docker access. |
 | Telemetry collector | `loaf/research`, service `research-telemetry` | Forwards research and chat traces, Langfuse scores, and runner metrics. [Telemetry](#telemetry-with-langfuse-and-openlit) |
@@ -33,14 +33,18 @@ generation fails, so a reload or restart always ends the run that used it.
 load staged adapters. With the master switch off, the hook passes the runner through and loaf stops the
 research services on the next serving start.
 
-Each of `[research.controller]`, `[research.telemetry]`, `[research.langfuse]` and `[research.openlit]`
-sets its own startup mode.
+The master switch and each of `[research.controller]`, `[research.telemetry]`, `[research.langfuse]` and
+`[research.openlit]` accept the same three startup modes.
 
 | `enabled` | Startup |
 | --- | --- |
 | `false` | Off. |
 | `true` | Starts with `loaf run offline` or `loaf run online`. |
 | `manual` | Starts with `loaf run research` after a serving profile is running. |
+
+The master switch decides how the services start. `true` follows each section: a service set to `true` starts
+with the serving profile, one set to `manual` with `loaf run research`. `manual` keeps the hook and dispatcher
+on but holds every enabled service back until `loaf run research`. `false` turns all of it off.
 
 The controller defaults to `manual`. Telemetry and its destinations default to `false`.
 
@@ -92,7 +96,7 @@ checkpoint of the GGUF model that Ollama serves. Convert the separate adapter, n
 shows: `b1-f5e6915c2` is commit `f5e6915c2`. Put the `.gguf` file into `config/research/adapters/` and name it
 in a recipe with its `file`, size and SHA-256. Compare an experiment's margins with the same margins in the
 training runtime: the reference adapter differed by at most 0.0033 nats between PyTorch with F32 weights and
-the F16 model on llama.cpp. [Implementation report](proposals/llm-research/llm-research-todo-report.md)
+the F16 model on llama.cpp. [Implementation report](proposals/done/llm-research/llm-research-report.md)
 
 ## Run an experiment
 
@@ -135,7 +139,7 @@ conformance experiment matched its expected margins there. The shipped `adapter-
 reports `Conformance … passed` and records the qualification. The device is the set of ggml backends that the
 runner loaded, so a CUDA or ROCm runner needs its own conformance run.
 
-With `[research.controller] api_port`, scripts use the controller's HTTP API with the research key as a bearer token. API
+With `[research.controller] port`, scripts use the controller's HTTP API with the research key as a bearer token. API
 v1 serves `loaf research`. API v2 serves other clients:
 
 | Request | Result |
@@ -156,7 +160,7 @@ on the selected runner also fails before measurement.
 ## Reachability
 
 The controller's API listens inside its container; `loaf research` reaches it with `docker compose exec`.
-`[research.controller] api_port` publishes it on `api_bind_address` for scripts. Every request needs the research key
+`[research.controller] port` publishes it on `bind_address` for scripts. Every request needs the research key
 as a bearer token. The published network has IP masquerading off, so the controller still gets no outbound
 connections.
 
@@ -168,8 +172,15 @@ Run `loaf setup research-key` and `loaf build` on the preparation host after ena
 
 | Destination | Data | First sign-in |
 | --- | --- | --- |
-| Langfuse | Each run is an experiment, each measurement is an item, and its margin is a `logprob-margin` score. | Open `http://localhost:3200`. Sign in as `research@loaf.local` with `LANGFUSE_INIT_USER_PASSWORD` from `[research.langfuse] secret_file`. |
-| OpenLIT | Research and chat traces and llama.cpp runner metrics. | Open `http://localhost:3300`. Sign in as `user@openlit.io` with `openlituser`, then change the default password. |
+| Langfuse | Each run is an experiment, each measurement is an item, and its margin is a `logprob-margin` score. | Open `http://localhost:3200`. Sign in as `research@loaf.local` with `LANGFUSE_INIT_USER_PASSWORD` from `[research.langfuse] secret_file`. With the [login service](open-webui.md#one-sign-in-through-the-login-service), choose **Local AI Ferry** instead. |
+| OpenLIT | Research and chat traces and llama.cpp runner metrics. | Open `http://localhost:3300`. Sign in as `user@openlit.io` with `openlituser`, then change the default password. With the [login service](open-webui.md#one-sign-in-through-the-login-service), choose the round button above the password form. OpenLIT keeps showing that form but refuses every password. |
+
+With the login service, Langfuse and OpenLIT accept no password sign-in, and `admin@[login] tls_host` takes
+the place of `research@loaf.local` and `user@openlit.io` as their administrator. Every other account starts as a
+Langfuse viewer and gets its own OpenLIT organisation; OpenLIT has no setting for a default organisation. loaf
+adapts OpenLIT's image for this at build time, and the build fails when a new OpenLIT release no longer matches.
+With `[login] enabled = false`, each service keeps its own administrator and generated password and offers
+password sign-in and sign-up again.
 
 The browser ports and bind addresses are configurable in the destination sections. Set the bind addresses to
 loopback for local access. The collector, stores, and OTLP receiver use internal Docker networks and have no
@@ -200,7 +211,8 @@ default. [Open WebUI functions](open-webui.md#open-webui-example-functions)
 
 ### Upgrade the earlier research settings
 
-Move `api_port`, `api_bind_address` and `include_runs_in_backup` from `[research]` to `[research.controller]`.
+Move `include_runs_in_backup` from `[research]` to `[research.controller]`, and set its `api_port` and
+`api_bind_address` there as `port` and `bind_address`.
 Remove the old `[research] otlp_*` keys and the `[telemetry]` section. Set the startup modes and use
 `[research.telemetry] retry_seconds` for the collector's retry window. Enable the managed destinations that should
 receive new traces.
@@ -245,4 +257,4 @@ research scripts. Set `[tests] run_docker_tests` and `run_research_tests` to `tr
   The runner's memory grew by about 160 MB during research requests and kept it until Ollama unloaded the
   model; Ollama's memory estimate does not include it.
 - Tensor probes and interventions inside the runner need an instrumented runner, which is not part of this
-  release. [Implementation report](proposals/llm-research/done/llm-research-report.md)
+  release. [Implementation report](proposals/done/llm-research/llm-research-report.md)

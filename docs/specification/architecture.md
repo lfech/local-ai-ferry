@@ -97,8 +97,8 @@ services or building images. Status inspects local resources and
 uses disposable, network-disabled probe containers. Archive verification
 runs without Docker. Execution stops at the first failure and preserves
 completed downloads and exports.
-`--dry-run` describes the steps without invoking Docker.
-`-v` prints the Docker Compose commands for live runs and previews.
+`--dry-run` describes the steps without invoking Docker; [Command output](#command-output)
+explains the status lines and `-v`/`-vv`.
 `--attach` follows Compose logs after the workflow releases the lock.
 `--wait-timeout` controls the Compose readiness wait and defaults to 300
 seconds; `0` waits without a limit. Option names are not abbreviated.
@@ -113,7 +113,7 @@ seconds; `0` waits without a limit. Option names are not abbreviated.
 
 | Compose profile | Services | Networks |
 | --- | --- | --- |
-| `download` | `ollama-online` | Outbound `download` bridge. |
+| `download` | `ollama-download` | Outbound `download` bridge. |
 | `online` | `ollama-connected`, `open-webui-online` | Outbound `connected` bridge. WebUI also joins the internal `terminal-control` and `search-control` networks. |
 | `offline` | `ollama-offline`, `open-webui` | Internal `inference` network. WebUI also joins the regular `web` bridge and the internal `terminal-control` and `search-control` networks. |
 | `terminal` | `terminal-server` | Internal `terminal-control` network. Compose starts the provisioner as a dependency of the serving WebUI when enabled. |
@@ -207,6 +207,26 @@ networks.
 [CPU serving](../launcher.md#serve-on-cpu) ·
 [Startup and configuration](../configuration.md#applying-changes) ·
 [Networking and offline operation](../configuration.md#networking-and-offline-operation)
+
+## Command output
+
+Work that changes the deployment shows one short status line per step, such as
+`Start the research services: [working]`, which ends as `[ok]`, `[kept]`,
+`[skip]`, `[fail]`, `[error]` or `[abort]`. The step's own output goes to
+`dist/logs/COMPOSE.log` or the workflow's matching log; a failed step prints
+the end of that output and the log path. `Note:` and `Warning:` lines always
+follow the status line, and a summary lists the results. The default output
+stays one line per step and never interleaves child-process output.
+
+`-v` or `--verbose` shows the live output of the steps instead of logging it,
+so `loaf run`, `loaf stop` and `loaf restart` (including its
+`--force-recreate` pass) stream Docker Compose's output as it arrives. The
+same flag shows individual test names, full status details and the full
+output of each setup part. `-vv` (or `-v -v`) additionally prints every
+external command loaf calls, with its environment, for live runs and
+`--dry-run` previews. More repetitions add no further output. A `--dry-run`
+without `-v` describes the steps; `-v` keeps those descriptions, and `-vv`
+prints the commands instead.
 
 ## Open Terminal workspaces
 

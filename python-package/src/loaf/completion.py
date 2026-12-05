@@ -50,24 +50,27 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
     flags = {next(flag for flag in action.option_strings if flag.startswith("--")): action.option_strings
              for action in actions}
 
+    order = list(flags)
+
     def option_words(selected):
-        return [flag for option in selected for flag in flags[option]]
+        # The help lists a group's options in the order the parser defines them; completion follows it.
+        return [flag for option in sorted(selected, key=order.index) for flag in flags[option]]
 
     options = {TOP: option_words((*cli.GLOBAL_OPTIONS, "--version"))}
     for command, details in cli.COMMAND_HELP.items():
         common = [flag for flag in cli.GLOBAL_OPTIONS
                   if flag != "--project-dir" or command not in cli.PROJECTLESS_COMMANDS]
-        options[command] = option_words((*details.options, *common))
+        options[command] = option_words(details.options) + option_words(common)
         subcommands = cli.SUBCOMMAND_HELP.get(command, {})
         if subcommands:
             arguments[command] = list(subcommands)
         for subcommand, sub in subcommands.items():
-            options[f"{command} {subcommand}"] = option_words((*sub.options, *common))
+            options[f"{command} {subcommand}"] = option_words(sub.options) + option_words(common)
 
     download_model_flags = set(option_words(cli.DOWNLOAD_MODEL_OPTIONS))
     # Without the models part, download takes no model options; "download mcpo" stands for every such selection.
     options["download mcpo"] = [flag for flag in options["download"] if flag not in download_model_flags]
-    options["backup --verify"] = option_words((*cli.TRANSFER_OPTIONS, *cli.GLOBAL_OPTIONS))
+    options["backup --verify"] = option_words(cli.TRANSFER_OPTIONS) + option_words(cli.GLOBAL_OPTIONS)
 
     values = {}
     for action in actions:
@@ -177,6 +180,8 @@ _loaf() {{
             +*|-[!-]*) sign=${{cur:0:1}} ;;
         esac ;;
     esac
+    # Offer the candidates in the order of the help: subcommands, then the command's options, then global options.
+    compopt -o nosort 2>/dev/null
     if [[ $cur != -* || $positional_only == 1 || -n $sign ]]; then
         if (( ! ${{#used[@]}} )) || [[ " {' '.join(SINGLE_ARGUMENT)} " != *" $key "* ]]; then
             read -r -a choices <<< "${{arguments[$key]-}}"
@@ -189,12 +194,12 @@ _loaf() {{
                 candidate=$sign$candidate
                 [[ $candidate == "$cur"* ]] && COMPREPLY+=("$candidate")
             done
-            # A partial positional word should only complete against other positional words.
-            [[ ( -n $cur && $cur != -* ) || ${{#COMPREPLY[@]}} -gt 0 ]] && return
+            # A partial positional word or a +/- selection only completes against positional words.
+            [[ ( -n $cur && $cur != -* ) || -n $sign ]] && return
         fi
     fi
     if (( ! positional_only )); then
-        mapfile -t COMPREPLY < <(compgen -W "${{options[$key]}}" -- "$cur")
+        mapfile -t -O "${{#COMPREPLY[@]}}" COMPREPLY < <(compgen -W "${{options[$key]}}" -- "$cur")
     fi
 }}
 complete -F _loaf loaf

@@ -10,7 +10,7 @@ import socket
 import subprocess
 from typing import TYPE_CHECKING
 
-from . import acceleration, assets, config, mcpo, research, testdeps, transfer, websearch
+from . import acceleration, assets, config, login, mcpo, research, statusline, testdeps, transfer, websearch
 from .deployment import PROFILES, SERVING_OLLAMA, SERVING_WEBUI, TERMINAL_PROFILE, Step
 
 if TYPE_CHECKING:
@@ -46,10 +46,12 @@ def compose_output(compose: Compose, *arguments: str) -> str:
         profiles += (mcpo.PROFILE,)
     if compose.settings.web_search_enabled:
         profiles += (websearch.PROFILE,)
-    if compose.settings.research_enabled:
+    if research.active(compose.settings):
         profiles += (research.PROFILE,)
+    if compose.settings.login_enabled:
+        profiles += (login.PROFILE,)
     step = Step(profiles, arguments)
-    if compose.verbose:
+    if compose.verbose >= 2:
         compose.trace(step)
     return docker_output(compose, compose.command(step))
 
@@ -179,15 +181,20 @@ def check_ports(compose: Compose, services: dict) -> str:
     return ", ".join(results) or "no configured host ports"
 
 
+# With --verbose, status shows the details of every check; otherwise only those of warnings and failures.
+DETAILS = {"verbose": False}
+STATES = {"OK": "ok", "WARN": "warn", "FAIL": "fail", "SKIP": "skip"}
+
+
 def print_result(status: str, label: str, detail: str = "") -> None:
     # CodeQL py/clear-text-logging-sensitive-data: detail holds endpoints, image
     # references and error text, never key material; secrets are only read to
     # validate their file and are not passed to this reporter.
-    lines = detail.strip().splitlines()
-    prefix = f"  {status:<4}  {label}"
-    print(prefix + (f" — {lines[0]}" if lines else ""), flush=True)
+    shown = DETAILS["verbose"] or status in ("WARN", "FAIL")
+    lines = detail.strip().splitlines() if shown else []
+    print("  " + statusline.line(label, STATES[status], lines[0] if lines else ""), flush=True)
     for line in lines[1:]:
-        print(f"        {line}", flush=True)
+        print(f"    {line}", flush=True)
 
 
 class _Reporter:
@@ -270,7 +277,7 @@ def _configuration(compose: Compose, report, cpu: bool):
             return "valid"
 
         report("Terminal server key file", terminal_secret)
-    if compose.settings.research_enabled:
+    if research.active(compose.settings):
         def research_secret():
             config.read_research_secret(compose.research_secret_file())
             return "valid"
@@ -284,20 +291,34 @@ def _configuration(compose: Compose, report, cpu: bool):
                 return "valid"
 
             report("Terminal server APT configuration", terminal_apt)
+    if compose.settings.login_enabled:
+        def login_secret():
+            values = login.read_secrets(login.secret_file(compose.settings, compose.project_dir))
+            if not login.behind_proxy(compose.settings):
+                return f"valid; browsers sign in at {login.url(compose.settings)}"
+            if values["TLS_HOST"] != compose.settings.login_tls_host:
+                raise ValueError(f"the certificate names {values['TLS_HOST']}, not [login] tls_host, "
+                                 f"{compose.settings.login_tls_host}. Run 'loaf setup login-key'.")
+            end = login.certificate_end(values)
+            return (f"valid; certificate for {values['TLS_HOST']}" + (f" until {end}" if end else "")
+                    + f"; a reverse proxy serves {login.url(compose.settings)}")
+
+        report("Login secret file", login_secret)
     # Optional services are reported even when disabled, so stale images never go unnoticed.
     terminal_image = transfer.image_names(compose.namespace, include_terminal=True)[-1]
     optional = (
         (compose.settings.terminal_server_enabled, terminal_image, "terminal server"),
         (compose.settings.mcpo_enabled, mcpo.image_name(compose.namespace), "MCPO"),
         (compose.settings.web_search_enabled, websearch.image_name(compose.namespace), "web search"),
+        (compose.settings.login_enabled, login.image_name(compose.namespace), "login"),
     )
     # Every research image, enabled when its [research.<service>] section is.
     needed = research.images(compose.settings, compose.namespace)
     tag = config.namespace_name(compose.namespace) or "latest"
     optional += tuple((f"{image}:{tag}" in needed, f"{image}:{tag}", "research") for image in research.ALL_IMAGES)
-    for enabled, _, label in optional[:3]:
+    for enabled, _, label in optional[:4]:
         print_result("OK" if enabled else "SKIP", f"Optional service {label}", "enabled" if enabled else "disabled")
-    print_result("OK" if compose.settings.research_enabled else "SKIP", "Optional service research",
+    print_result("OK" if research.active(compose.settings) else "SKIP", "Optional service research",
                  research.describe_modes(compose.settings))
     return services, optional
 
@@ -314,7 +335,7 @@ def _images_report(compose: Compose, reporter: _Reporter, cpu: bool, services: d
     report = reporter.report
     try:
         backend_images = {services[service]["image"] for service in SERVING_OLLAMA}
-        images = backend_images | {services[service]["image"] for service in (*SERVING_WEBUI, "ollama-online")}
+        images = backend_images | {services[service]["image"] for service in (*SERVING_WEBUI, "ollama-download")}
         images.add(transfer.image_names(compose.namespace)[0])
         for enabled, image, _ in optional:
             if enabled:
@@ -338,7 +359,7 @@ def _images_report(compose: Compose, reporter: _Reporter, cpu: bool, services: d
             if label != "research":
                 print_result("SKIP", f"Local image {image}", f"{label} is disabled")
         else:
-            print_result("OK", f"Local image {image} — optional", platform)
+            print_result("OK", f"Optional local image {image}", platform)
     if rocm:
         _amd_report(compose, reporter, sorted(backend_images & available))
     elif not cpu:
@@ -482,6 +503,14 @@ def _research_report(compose: Compose, reporter: _Reporter, available: set) -> N
 
 
 def check(compose: Compose, *, cpu: bool = False) -> bool:
+    DETAILS["verbose"] = compose.verbose
+    try:
+        return _check(compose, cpu=cpu)
+    finally:
+        DETAILS["verbose"] = False
+
+
+def _check(compose: Compose, *, cpu: bool) -> bool:
     reporter = _Reporter()
     report = reporter.report
     docker_major = _docker_report(compose, report, cpu)
@@ -492,9 +521,9 @@ def check(compose: Compose, *, cpu: bool = False) -> bool:
     if images is None:
         return False
     _storage_report(compose, reporter, services, *images)
-    if compose.settings.research_enabled:
+    if research.active(compose.settings):
         _research_report(compose, reporter, images[1])
-    testdeps.print_suites(testdeps.check(
+    testdeps.print_suites(verbose=compose.verbose, statuses=testdeps.check(
         compose.namespace, compose.settings, images=images[1], docker=True, docker_major=docker_major,
         gpu=reporter.gpu, python=testdeps.test_python(compose.project_dir, assets.debian_package()),
     ))

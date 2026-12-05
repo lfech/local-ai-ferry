@@ -90,9 +90,25 @@ def volume_names(namespace: str) -> tuple[str, str]:
     return f"{namespace}-research", f"{namespace}-research-runs"
 
 
+def active(settings: config.Settings) -> bool:
+    """Whether research is on: [research] enabled = true or manual, not false."""
+    return settings.research_enabled != "false"
+
+
+def auto_start(settings: config.Settings) -> bool:
+    """Whether services set to true start with the serving profile; the master's manual mode holds them back."""
+    return settings.research_enabled == "true"
+
+
 def mode(settings: config.Settings, name: str) -> str:
-    """false, true or manual; every service is off while the [research] master switch is off."""
-    return getattr(settings, f"research_{name}_enabled") if settings.research_enabled else "false"
+    """false, true or manual; every service is off while the [research] master switch is off, and the master's
+    manual mode starts every enabled service only with loaf run research."""
+    own = getattr(settings, f"research_{name}_enabled")
+    if settings.research_enabled == "false":
+        return "false"
+    if settings.research_enabled == "manual":
+        return "manual" if own != "false" else "false"
+    return own
 
 
 def enabled(settings: config.Settings, name: str) -> bool:
@@ -107,7 +123,7 @@ def services(settings: config.Settings, *modes: str) -> tuple[str, ...]:
 
 def images(settings: config.Settings, namespace: str) -> tuple[str, ...]:
     """The local images that the enabled research services need, the controller's image included."""
-    if not settings.research_enabled:
+    if not active(settings):
         return ()
     tag = config.namespace_name(namespace) or "latest"
     names = [IMAGE] + [image for component in COMPONENTS if enabled(settings, component.name)
@@ -117,7 +133,7 @@ def images(settings: config.Settings, namespace: str) -> tuple[str, ...]:
 
 def builders(settings: config.Settings) -> tuple[str, ...]:
     """The services whose build produces the research images: the controller's always, the others when enabled."""
-    if not settings.research_enabled:
+    if not active(settings):
         return ()
     return (SERVICE, *(service for component in COMPONENTS if component.name != "controller"
                        and enabled(settings, component.name) for service in component.builds))
@@ -147,7 +163,7 @@ def secret_files(settings: config.Settings, project: Path) -> dict[str, Path]:
 
 def compose_variables(settings: config.Settings, project: Path) -> dict[str, str]:
     """The Compose variables of the research services: their secret files and the collector's destinations."""
-    if not settings.research_enabled:
+    if not active(settings):
         return {}
     files = secret_files(settings, project)
     telemetry = enabled(settings, "telemetry")
@@ -155,6 +171,7 @@ def compose_variables(settings: config.Settings, project: Path) -> dict[str, str
     return {
         **{f"LOAF_RESEARCH_{name.upper()}_SECRET_FILE": str(path) for name, path in files.items()},
         "LOAF_RESEARCH_LANGFUSE_URL": web_url(settings.research_langfuse_bind_address, settings.research_langfuse_port),
+        "LOAF_RESEARCH_OPENLIT_URL": web_url(settings.research_openlit_bind_address, settings.research_openlit_port),
         # The controller sends traces, and Langfuse scores, to the collector only while it is enabled.
         "LOAF_RESEARCH_OTLP_ENDPOINT": COLLECTOR_URL if telemetry else "",
         "LOAF_RESEARCH_SCORES_ENDPOINT": SCORES_URL if langfuse else "",
@@ -224,29 +241,44 @@ def read_secrets(path: Path, name: str) -> dict[str, str]:
 
 def describe_modes(settings: config.Settings) -> str:
     """The [research] master switch and each service's mode, for loaf status."""
-    if not settings.research_enabled:
+    if not active(settings):
         return "disabled"
-    return "enabled; " + ", ".join(f"{name} {mode(settings, name)}"
-                                   for name in ("controller", "telemetry", "langfuse", "openlit"))
+    master = "enabled" if auto_start(settings) else "manual"
+    return f"{master}; " + ", ".join(f"{name} {mode(settings, name)}"
+                                     for name in ("controller", "telemetry", "langfuse", "openlit"))
 
 
-def ready_lines(settings: config.Settings, *modes: str) -> list[str]:
-    """Report the started research services and where their browser interfaces answer."""
-    lines = []
+def ready_entries(settings: config.Settings, *modes: str) -> list[tuple[str, str]]:
+    """The started research services, with the address of each browser interface."""
+    entries = []
     for component in COMPONENTS:
         if mode(settings, component.name) not in modes:
             continue
-        where = ""
+        address = "running"
         if component.name in ("langfuse", "openlit"):
-            where = " at " + web_url(getattr(settings, f"research_{component.name}_bind_address"),
-                                     getattr(settings, f"research_{component.name}_port"))
-        lines.append(f"{component.label} is ready{where}.")
-    return lines
+            address = web_url(getattr(settings, f"research_{component.name}_bind_address"),
+                              getattr(settings, f"research_{component.name}_port"))
+        entries.append((component.label, address))
+    return entries
+
+
+def dashboards_notes(settings: config.Settings) -> list[tuple[str, str]]:
+    """The turned-off browser dashboards and the settings with which loaf run research starts them."""
+    off = [component for component in COMPONENTS if component.name in ("langfuse", "openlit")
+           and mode(settings, component.name) == "false"]
+    if not off:
+        return []
+    sections = [f"[research.{component.name}]" for component in off]
+    if mode(settings, "telemetry") == "false":
+        sections.append("[research.telemetry]")
+    labels = " and ".join(component.label for component in off)
+    return [(f"{labels} {'is' if len(off) == 1 else 'are'} off. Set enabled = manual, then run loaf setup "
+             "research-key and loaf build.", ", ".join(sections))]
 
 
 def backup_types(settings: config.Settings) -> tuple[str, ...]:
     """The research archive types that a backup without types saves, following the include_in_backup settings."""
-    if not settings.research_enabled:
+    if not active(settings):
         return ()
     chosen = {"research": settings.research_include_in_backup,
               "research-runs": settings.research_controller_include_runs_in_backup,
@@ -256,10 +288,10 @@ def backup_types(settings: config.Settings) -> tuple[str, ...]:
 
 
 def compose_files(settings: config.Settings) -> tuple[Path, ...]:
-    if not settings.research_enabled:
+    if not active(settings):
         return ()
     files = (assets.DATA_DIR / "compose.research.yml",)
-    if settings.research_controller_api_port is not None:
+    if settings.research_controller_port is not None:
         files += (assets.DATA_DIR / "compose.research-publish.yml",)
     if enabled(settings, "telemetry"):
         files += (assets.DATA_DIR / "compose.research-telemetry.yml",)
@@ -387,7 +419,7 @@ def download(url: str, destination: Path, expected_sha256: str, size: int) -> No
 
 
 def stage(project: Path, namespace: str, settings: config.Settings, layer_dirs: Sequence[Path], *,
-          dry_run: bool, verbose: bool = False) -> None:
+          dry_run: bool, verbose: int = 0) -> None:
     """Download the configured recipes' adapters and stage recipes, manifests and runner hooks in the volume."""
     files = recipe_files(layer_dirs, settings.research_recipes)
     experiments = find_files(layer_dirs, EXPERIMENTS_DIR)
@@ -443,15 +475,15 @@ def stage(project: Path, namespace: str, settings: config.Settings, layer_dirs: 
         command = [*base, "--user", "0:0", "--read-only", "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE",
                    "-v", f"{source}:/stage:ro", "-v", f"{config_volume}:/research/config",
                    *model_mount, image, CLIENT[1], "stage", "--source", "/stage"]
-        if verbose:
+        if verbose >= 2:
             print("+ " + " ".join(command), flush=True)
         subprocess.run(command, cwd=project, check=True)
 
 
 def describe(settings: config.Settings) -> str:
-    published = (f"published on {settings.research_controller_api_bind_address}:"
-                 f"{settings.research_controller_api_port}"
-                 if settings.research_controller_api_port is not None else "reachable through loaf research only")
+    published = (f"published on {settings.research_controller_bind_address}:"
+                 f"{settings.research_controller_port}"
+                 if settings.research_controller_port is not None else "reachable through loaf research only")
     return f"recipes {', '.join(settings.research_recipes)}; controller API {published}"
 
 

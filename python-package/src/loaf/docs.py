@@ -116,11 +116,11 @@ def export(project: Path, *, force: bool = False) -> None:
     if target.exists() or target.is_symlink():
         current = not target.is_symlink() and stamp.is_file() and stamp.read_text(encoding="utf-8").strip() == version
         if current and not force:
-            return
+            return "kept"
         if not force:
-            print(f"Keep the existing {target}. Add --force to replace it with the guides for loaf {version}, "
+            print(f"Kept {target}. Add --force to replace it with the guides for loaf {version}, "
                   "or run 'loaf docs' to read them.")
-            return
+            return "kept"
         if target.is_symlink() or not target.is_dir():
             target.unlink()
     files = sources()
@@ -146,6 +146,7 @@ def export(project: Path, *, force: bool = False) -> None:
     finally:
         shutil.rmtree(staging, ignore_errors=True)
     print(f"Guides for loaf {version} are in {target}.")
+    return None
 
 
 def roff(text: str) -> str:

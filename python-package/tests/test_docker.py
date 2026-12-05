@@ -114,12 +114,12 @@ class ComposeContractTests(unittest.TestCase):
         for name, service in rendered.items():
             with self.subTest(service=name):
                 # A prepared downloader must not start by itself on an offline host.
-                self.assertEqual(service["restart"], "no" if name == "ollama-online" else "unless-stopped")
+                self.assertEqual(service["restart"], "no" if name == "ollama-download" else "unless-stopped")
 
     def test_only_core_images_have_local_build_contexts(self):
         builders = {name for name, service in self.services.items() if "build" in service}
-        self.assertEqual(builders, {"ollama-online", "ollama-offline", "open-webui"})
-        for name in ("ollama-online", "ollama-offline"):
+        self.assertEqual(builders, {"ollama-download", "ollama-offline", "open-webui"})
+        for name in ("ollama-download", "ollama-offline"):
             with self.subTest(service=name):
                 build = self.services[name]["build"]
                 self.assertEqual(Path(build["context"]).resolve(), (DOCKER_DIR / "ollama").resolve())
@@ -130,7 +130,7 @@ class ComposeContractTests(unittest.TestCase):
         # A Dockerfile or file secret elsewhere fails with Buildx 0.37.2 and newer.
         rendered = compose_config(profiles=(*cli.PROFILES, "terminal"))
         builds = {name: service["build"] for name, service in rendered["services"].items() if "build" in service}
-        self.assertEqual(set(builds), {"ollama-online", "ollama-offline", "open-webui", "terminal-server"})
+        self.assertEqual(set(builds), {"ollama-download", "ollama-offline", "open-webui", "terminal-server"})
         for name, build in builds.items():
             with self.subTest(service=name):
                 context = Path(build["context"]).resolve()
@@ -150,7 +150,7 @@ class ComposeContractTests(unittest.TestCase):
 
     def test_ollama_profiles_share_model_storage(self):
         self.assertEqual(self.rendered["volumes"]["ollama"]["name"], "loaf-ollama")
-        for name in ("ollama-online", "ollama-offline", "ollama-connected"):
+        for name in ("ollama-download", "ollama-offline", "ollama-connected"):
             with self.subTest(service=name):
                 service = self.services[name]
                 self.assertTrue(any(
@@ -317,8 +317,8 @@ class ComposeContractTests(unittest.TestCase):
         self.assertEqual(dotenv["ollama-offline"]["environment"]["OLLAMA_CONTEXT_LENGTH"], "12288")
         self.assertEqual(dotenv["ollama-offline"]["build"]["args"]["OLLAMA_IMAGE"], env["OLLAMA_IMAGE"])
         services = resolved["services"]
-        self.assertEqual(Path(services["ollama-online"]["build"]["context"]), DOCKER_DIR / "ollama")
-        for name in ("ollama-online", "ollama-offline"):
+        self.assertEqual(Path(services["ollama-download"]["build"]["context"]), DOCKER_DIR / "ollama")
+        for name in ("ollama-download", "ollama-offline"):
             args = services[name]["build"]["args"]
             self.assertEqual(args["OLLAMA_IMAGE"], env["OLLAMA_IMAGE"])
             self.assertEqual(args["OLLAMA_SOURCE"], env["OLLAMA_SOURCE"])
@@ -355,7 +355,7 @@ class ComposeContractTests(unittest.TestCase):
         self.assertEqual(resolved["volumes"]["ollama"]["name"], "loaf-ollama")
         self.assertEqual(resolved["services"]["open-webui"]["image"], "loaf/open-webui:latest")
         self.assertEqual(resolved["services"]["open-webui"]["ports"][0]["published"], "3000")
-        self.assertEqual(Path(resolved["services"]["ollama-online"]["build"]["context"]), DOCKER_DIR / "ollama")
+        self.assertEqual(Path(resolved["services"]["ollama-download"]["build"]["context"]), DOCKER_DIR / "ollama")
 
 
 
@@ -542,7 +542,7 @@ class DockerTests(unittest.TestCase):
         command(["docker", "image", "tag", DEFAULT_IMAGES[0], image])
         self.addCleanup(command, ["docker", "image", "rm", image])
         override = project / "stop-fixture.json"
-        override.write_text(json.dumps({"services": {"ollama-online": {
+        override.write_text(json.dumps({"services": {"ollama-download": {
             "entrypoint": ["/bin/sleep", "180"], "init": True, "healthcheck": {"disable": True},
         }}}))
         compose = cli.Compose(project, namespace=namespace, files=[DATA / "compose.yml", override])
@@ -551,9 +551,9 @@ class DockerTests(unittest.TestCase):
             return compose_command(compose, cli.Step(("download",), args))
 
         self.addCleanup(invoke, "down", "--volumes", "--timeout", "5")
-        invoke("up", "-d", "--no-build", "--pull", "never", "ollama-online")
+        invoke("up", "-d", "--no-build", "--pull", "never", "ollama-download")
         stop = [sys.executable, "-m", "loaf", "--namespace", version, "stop"]
-        return invoke, stop, project, volume, f"{namespace}-ollama-online-1"
+        return invoke, stop, project, volume, f"{namespace}-ollama-download-1"
 
     def test_docker_rm_removes_exactly_the_deployments_resources(self):
         version = f"resource-test-{uuid4().hex}"
@@ -611,13 +611,13 @@ class DockerTests(unittest.TestCase):
             invoke, stop, project, volume, container = first.result()
             _, _, _, _, peer = second.result()
         before, peer_before = command(["docker", "inspect", "--format", "{{.Id}}", container, peer]).split()
-        invoke("exec", "-T", "ollama-online", "sh", "-c", "printf persisted >/ollama/marker")
+        invoke("exec", "-T", "ollama-download", "sh", "-c", "printf persisted >/ollama/marker")
         command(stop, cwd=project)
-        self.assertEqual(invoke("ps", "--all", "--quiet", "ollama-online").strip(), "")
+        self.assertEqual(invoke("ps", "--all", "--quiet", "ollama-download").strip(), "")
         self.assertEqual(command(["docker", "inspect", "--format", "{{.Id}} {{.State.Running}}", peer]).split(),
                          [peer_before, "true"])
         self.assertEqual(command(["docker", "volume", "inspect", "--format", "{{.Name}}", volume]).strip(), volume)
-        invoke("up", "-d", "--no-build", "--pull", "never", "ollama-online")
+        invoke("up", "-d", "--no-build", "--pull", "never", "ollama-download")
         replacement = command(["docker", "inspect", "--format", "{{.Id}}", container]).strip()
         self.assertNotEqual(replacement, before)
-        self.assertEqual(invoke("exec", "-T", "ollama-online", "cat", "/ollama/marker"), "persisted")
+        self.assertEqual(invoke("exec", "-T", "ollama-download", "cat", "/ollama/marker"), "persisted")

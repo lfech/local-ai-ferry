@@ -2,12 +2,12 @@
 
 > ℹ️ [AI and Development Disclosure](#development-disclosure)&nbsp;&nbsp;-&nbsp;&nbsp;Read before use
 
-[![CLI baseline · 2026-12-05 10:10 — 411/411 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-05-101045-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
+[![CLI baseline · 2026-12-05 11:02 — 416/416 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-05-110210-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
 
-[![Docker · 2026-12-05 10:10 — 43/43 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-12-05-101045-0100--test-badge-run)
-[![Open Terminal · 2026-12-05 10:10 — 27/27 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-05-101045-0100--test-badge-run)
-[![GPU inference · 2026-12-05 10:10 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-12-05-101045-0100--test-badge-run)
-[![Model catalog · 2026-12-05 10:10 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-12-05-101045-0100--test-badge-run)
+[![Docker · 2026-12-05 11:02 — 43/43 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-12-05-110210-0100--test-badge-run)
+[![Open Terminal · 2026-12-05 11:02 — 27/27 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-05-110210-0100--test-badge-run)
+[![GPU inference · 2026-12-05 11:02 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-12-05-110210-0100--test-badge-run)
+[![Model catalog · 2026-12-05 11:02 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-12-05-110210-0100--test-badge-run)
 
 Local AI Ferry prepares and runs local AI deployments and transfers them to
 offline or air-gapped machines (web-connected usage is also supported). 
@@ -206,12 +206,10 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [Web search proposal](docs/proposals/done/web-search-engine.md) | Implemented keyless SearXNG backend for Open WebUI |
 | [Agent settings proposal](docs/proposals/done/open-webui-agent-settings.md) | Proposed agent-capable Open WebUI defaults for local models |
 | [AMD GPU proposal](docs/proposals/done/amd-gpu-support.md) | ROCm and ROCDXG acceleration for native Debian and WSL2; implemented, ⚠️ untested on AMD hardware |
-| [Live model research proposal](docs/proposals/llm-research/done/llm-research-initial.md) | Proposed offline research workbench with request-scoped interventions on the served model |
-| [Live model research plan](docs/proposals/llm-research/done/llm-research-eval.md) | Feasibility results and the implementation plan with the author's decisions |
-| [Live model research report](docs/proposals/llm-research/done/llm-research-report.md) | Implementation of the research dispatcher and controller, and the Langfuse and OpenLIT coupling experiments |
-| [Live model research to-do](docs/proposals/llm-research/llm-research-todo.md) | Consolidated proposal for the research workbench: contracts, training, telemetry and acceptance gates |
-| [Live model research iteration report](docs/proposals/llm-research/llm-research-todo-report.md) | Research contracts and gate 1 on CPU, the training and conversion experiment, and open decisions |
-| [Live model research handoff](docs/proposals/llm-research/llm-research-handoff.md) | Starting state for the managed Langfuse and OpenLIT work |
+| [Live model research specification](docs/proposals/done/llm-research/llm-research-specification.md) | Research workbench goals, the author's decisions D1–D10 as implemented, contracts, acceptance gates and proposed specification changes |
+| [Live model research to-do](docs/proposals/done/llm-research/llm-research-todo.md) | Open decisions and follow-ups of the research workbench |
+| [Live model research report](docs/proposals/done/llm-research/llm-research-report.md) | Feasibility evidence, dispatcher and controller implementation, CPU gates, training experiment and managed Langfuse and OpenLIT telemetry |
+| [Login service proposal](docs/proposals/login-service.md) | Specification changes for the login service and setting renames that await the author's decision |
 
 ## Development disclosure
 

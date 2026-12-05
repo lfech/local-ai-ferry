@@ -82,9 +82,9 @@ class SettingsTests(StockDefaultsTestCase):
 
     def test_research_settings_parse_and_reject_invalid_values(self):
         settings = self.load("[research]\nenabled = true\nrecipes = a, b.c\n"
-                             "[research.controller]\nenabled = true\napi_port = 3102\n"
+                             "[research.controller]\nenabled = true\nport = 3102\n"
                              "[research.langfuse]\nenabled = manual\nport = 3201\n")
-        self.assertTrue(settings.research_enabled)
+        self.assertEqual(settings.research_enabled, "true")
         self.assertEqual(settings.research_recipes, ("a", "b.c"))
         self.assertEqual((settings.research_controller_enabled, settings.research_langfuse_enabled,
                           settings.research_openlit_enabled, settings.research_telemetry_enabled),
@@ -92,7 +92,7 @@ class SettingsTests(StockDefaultsTestCase):
         variables = settings.compose_variables()
         self.assertEqual((variables["LOAF_RESEARCH_ENABLE"], variables["LOAF_RESEARCH_API_PORT"],
                           variables["LOAF_RESEARCH_LANGFUSE_PORT"]), ("true", "3102", "3201"))
-        for text in ("[research]\nrecipes = A", "[research]\nrecipes = a, a", "[research.controller]\napi_port = 0",
+        for text in ("[research]\nrecipes = A", "[research]\nrecipes = a, a", "[research.controller]\nport = 0",
                      "[research.controller]\nenabled = sometimes", "[research.telemetry]\nretry_seconds = 2",
                      "[research.openlit]\nport = 70000", "[research.unknown]\nenabled = true"):
             with self.subTest(text=text), self.assertRaises(config.ConfigError):
@@ -107,7 +107,7 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertTrue(set(research.COMPONENT["langfuse"].services) <= set(manual))
         self.assertNotIn("research-openlit", research.services(settings, "true", "manual"))
         # The master switch turns every service off.
-        off = dataclasses.replace(settings, research_enabled=False)
+        off = dataclasses.replace(settings, research_enabled="false")
         self.assertEqual(research.services(off, "true", "manual"), ())
         self.assertEqual((research.images(off, "loaf"), research.builders(off), research.compose_files(off)),
                          ((), (), ()))
@@ -131,6 +131,23 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertIn("enable [research.langfuse], [research.openlit] or both", research.problem(lonely))
         clash = dataclasses.replace(settings, research_openlit_enabled="true", research_openlit_port=3200)
         self.assertIn("different ports", research.problem(clash))
+
+    def test_the_master_manual_mode_holds_every_enabled_service_back(self):
+        settings = self.load("[research]\nenabled = manual\n[research.controller]\nenabled = true\n"
+                             "[research.langfuse]\nenabled = true\n[research.openlit]\nenabled = false\n")
+        self.assertTrue(research.active(settings))
+        self.assertFalse(research.auto_start(settings))
+        self.assertEqual(research.services(settings, "true"), ())
+        self.assertEqual(research.mode(settings, "controller"), "manual")
+        self.assertEqual(research.mode(settings, "langfuse"), "manual")
+        self.assertEqual(research.mode(settings, "openlit"), "false")
+        self.assertEqual(set(research.services(settings, "manual")),
+                         set(research.COMPONENT["controller"].services) | set(research.COMPONENT["langfuse"].services))
+        self.assertIn("manual; controller manual, telemetry false, langfuse manual, openlit false",
+                      research.describe_modes(settings))
+        # The Ollama hook and dispatcher stay on, so loaf run research can reach them.
+        self.assertEqual(settings.compose_variables()["LOAF_RESEARCH_ENABLE"], "true")
+        self.assertTrue(research.compose_files(settings))
 
     def test_service_secrets_are_random_complete_and_checked(self):
         langfuse = dict(line.split("=", 1) for line in research.new_secrets("langfuse").splitlines())
@@ -159,9 +176,9 @@ class SettingsTests(StockDefaultsTestCase):
             self.assertEqual((target.read_text(), target.stat().st_mode & 0o777), ("A=1\n", 0o600))
 
     def test_overlays_follow_the_settings(self):
-        self.assertEqual(research.compose_files(config.Settings()), ())
+        self.assertEqual(research.compose_files(config.Settings(research_enabled="false")), ())
         names = [path.name for path in research.compose_files(config.Settings(
-            research_enabled=True, research_controller_api_port=3102, research_telemetry_enabled="manual"))]
+            research_enabled="true", research_controller_port=3102, research_telemetry_enabled="manual"))]
         self.assertEqual(names, ["compose.research.yml", "compose.research-publish.yml",
                                  "compose.research-telemetry.yml"])
         for name in names:
@@ -245,15 +262,27 @@ class CliTests(StockDefaultsTestCase):
     def test_run_research_previews_only_the_controller(self):
         (self.project / "config/research.key").write_text("k" * 64)
         with redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(self.invoke("run", "research", "--dry-run", "-v"), 0)
+            self.assertEqual(self.invoke("run", "research", "--dry-run", "-vv"), 0)
         text = output.getvalue()
         self.assertIn("--no-deps", text)
         self.assertIn("compose.research.yml", text)
         self.assertNotIn("ollama-offline open-webui", text)
         with redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(self.invoke("stop", "research", "--dry-run", "-v"), 0)
+            self.assertEqual(self.invoke("stop", "research", "--dry-run", "-vv"), 0)
         down = next(line for line in output.getvalue().splitlines() if " down " in line)
         self.assertTrue(down.endswith(" down " + " ".join(research.ALL_SERVICES)), down)
+
+    def test_download_hides_research_staging_output_without_verbose(self):
+        def stage(*_args, **_kwargs):
+            print("adapter download noise")
+
+        for options, visible in (([], False), (["-v"], True)):
+            with (self.subTest(options=options), patch.object(research, "stage", side_effect=stage),
+                  patch.object(cli, "execute_plan"), redirect_stdout(io.StringIO()) as output):
+                self.assertEqual(self.invoke(*options, "download", "research"), 0)
+                text = output.getvalue()
+                self.assertIn("Stage research recipes", text)
+                self.assertEqual("adapter download noise" in text, visible)
 
     def test_run_research_starts_every_service_set_to_true_or_manual_with_its_secrets(self):
         (self.project / "config/research.key").write_text("k" * 64)
@@ -265,7 +294,7 @@ class CliTests(StockDefaultsTestCase):
         self.assertIn("setup research-key", errors.getvalue())
         (self.project / "config/research-openlit.env").write_text(research.new_secrets("openlit"))
         with redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(self.invoke("run", "research", "--dry-run", "-v"), 0)
+            self.assertEqual(self.invoke("run", "research", "--dry-run", "-vv"), 0)
         up = next(line for line in output.getvalue().splitlines() if " up " in line)
         self.assertTrue(up.endswith("research-openlit-clickhouse research-openlit research-telemetry "
                                     "research-controller"), up)
@@ -980,3 +1009,19 @@ class RunnerMetricsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DashboardNoteTests(unittest.TestCase):
+    def test_run_research_names_the_turned_off_dashboards_and_how_to_start_them(self):
+        settings = config.Settings(research_enabled="true")
+        (note, sections), = research.dashboards_notes(settings)
+        self.assertIn("Langfuse and OpenLIT are off", note)
+        self.assertEqual(sections, "[research.langfuse], [research.openlit], [research.telemetry]")
+        self.assertIn("loaf setup research-key and loaf build", note)
+        one = dataclasses.replace(settings, research_langfuse_enabled="manual", research_telemetry_enabled="true")
+        self.assertEqual(research.dashboards_notes(one),
+                         [("OpenLIT is off. Set enabled = manual, then run loaf setup research-key and loaf build.",
+                           "[research.openlit]")])
+        both = dataclasses.replace(one, research_openlit_enabled="true")
+        self.assertEqual(research.dashboards_notes(both), [])
+

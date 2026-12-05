@@ -41,6 +41,34 @@ class CompletionScriptTests(unittest.TestCase):
         self.assertEqual(result.stderr, "")
         return [line for line in result.stdout.splitlines() if line]
 
+    def positionals(self, *words):
+        """The candidates before the options; an empty word lists the options after them."""
+        candidates = self.complete(*words)
+        words_only = [candidate for candidate in candidates if not candidate.startswith("-") or words[-1].startswith("-")]
+        if not words[-1]:
+            self.assertEqual(candidates[:len(words_only)], words_only, "options precede positional words")
+        return words_only
+
+    def test_candidates_follow_the_help_order(self):
+        _, options, _ = completion.words()
+        # Subcommands or positional words first, then the command's options, then the global options.
+        self.assertEqual(self.complete("run", ""), ["offline", "online", "research", *options["run"]])
+        self.assertLess(options["run"].index("--cpu"), options["run"].index("--project-dir"))
+        self.assertEqual(self.complete("docker", ""), ["ps", "rm", *options["docker"]])
+        self.assertEqual(self.complete(""), [*cli.COMMAND_HELP, *options["."]])
+        self.assertIn("compopt -o nosort", completion.script())
+        # The options appear as in the command's help.
+        from contextlib import redirect_stdout
+        import io
+        for command in ("run", "backup", "research submit"):
+            with self.subTest(command=command), redirect_stdout(io.StringIO()) as output, \
+                    self.assertRaises(SystemExit):
+                cli.main([*command.split(), "--help"])
+            shown = [word.rstrip(",") for line in output.getvalue().splitlines() if line.startswith("  -")
+                     for word in line.split() if word.startswith("-")]
+            self.assertEqual([flag for flag in options[command] if flag in shown],
+                             [flag for flag in shown if flag in options[command]])
+
     def test_script_is_valid_bash_and_marks_its_origin(self):
         subprocess.run([BASH, "-n", str(self.script)], check=True)
         self.assertTrue(completion.owned(self.script))
@@ -68,25 +96,27 @@ class CompletionScriptTests(unittest.TestCase):
             (("install", "link"), []),
             (("setup", "t"), ["toolkit", "test-packages", "terminal-server-key"]),
             (("setup", "r"), ["research-key"]),
+            (("setup", "l"), ["login-key"]),
+            (("backup", "models", "lo"), ["login"]),
             (("setup", "-do"), ["-docker", "-docs"]),
             (("setup", "tests"), []),
             (("backup", "models", "vo"), ["volumes"]),
         ):
             with self.subTest(words=words):
-                self.assertEqual(self.complete(*words), expected)
+                self.assertEqual(self.positionals(*words), expected)
 
     def test_options_follow_the_command_and_skip_option_values(self):
-        self.assertEqual(self.complete("--"), ["--help", "--project-dir", "--system", "--verbose", "--allow-root",
-                                               "--version"])
+        self.assertEqual(self.complete("--"), ["--help", "--version", "--project-dir", "--system", "--verbose",
+                                               "--allow-root"])
         self.assertEqual(self.complete("docker", "rm", "--"),
                          ["--config-dir", "--namespace", "--dry-run", "--force", "--help", "--project-dir", "--system",
                           "--verbose", "--allow-root"])
         self.assertIn("--no-remove-containers", self.complete("stop", "-"))
         self.assertNotIn("-n", self.complete("stop", "-"))
         self.assertIn("--wait-timeout", self.complete("download", "--"))
-        self.assertEqual(self.complete("run", ""), ["offline", "online", "research"])
+        self.assertEqual(self.positionals("run", ""), ["offline", "online", "research"])
         self.assertEqual(self.complete("stop", "on"), ["online"])
-        self.assertEqual(self.complete("restart", ""), ["offline", "online", "research"])
+        self.assertEqual(self.positionals("restart", ""), ["offline", "online", "research"])
         self.assertIn("--cpu", self.complete("run", "offline", "--c"))
         self.assertEqual(self.complete("--project-dir", "/tmp", "restore", "mo"), ["models"])
         self.assertEqual(self.complete("backup", "--namespace", "=", "v1", "vol"), ["volumes"])
@@ -114,7 +144,7 @@ class CompletionScriptTests(unittest.TestCase):
                 candidates = self.complete(*words)
                 self.assertIn(option, candidates)
                 self.assertNotIn(words[1], candidates)
-        self.assertEqual(self.complete("package", "debian", ""), ["binary"])
+        self.assertEqual(self.positionals("package", "debian", ""), ["binary"])
         self.assertNotIn("config", self.complete("setup", "config", ""))
         self.assertIn("test-packages", self.complete("setup", "config", ""))
 

@@ -177,6 +177,9 @@ class TransferTests(StockDefaultsTestCase):
         elif command[1:3] == ["run", "--rm"] and "find" in command:
             mount = next(part for part in command if part.startswith("type=volume,source="))
             output = b"/volume/data\n" if mount.split(",")[1].removeprefix("source=") in self.populated else b""
+        elif command[1:3] == ["volume", "rm"]:
+            for name in command[3:]:
+                self.volumes.pop(name, None)
         elif command[1:3] == ["volume", "create"]:
             labels = dict(command[index + 1].split("=", 1) for index, part in enumerate(command) if part == "--label")
             driver = command[command.index("--driver") + 1] if "--driver" in command else "local"
@@ -378,15 +381,15 @@ class TransferTests(StockDefaultsTestCase):
     def test_research_database_credentials_are_published_after_the_volume_restore(self):
         path = self.destination / "config/research-openlit.env"
         content = research.new_secrets("openlit").encode("ascii")
-        with self.assertRaises(RuntimeError), transfer.restore_research_secret(path, content, "openlit"):
+        with self.assertRaises(RuntimeError), transfer.restore_managed_secret(path, content, "openlit"):
             self.assertFalse(path.exists())
             raise RuntimeError("volume restore failed")
         self.assertFalse(path.exists())
-        with transfer.restore_research_secret(path, content, "openlit"):
+        with transfer.restore_managed_secret(path, content, "openlit"):
             self.assertFalse(path.exists())
         self.assertEqual(path.read_bytes(), content)
         self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        with self.assertRaisesRegex(transfer.TransferError, "differ"), transfer.restore_research_secret(
+        with self.assertRaisesRegex(transfer.TransferError, "differ"), transfer.restore_managed_secret(
                 path, research.new_secrets("openlit").encode("ascii"), "openlit"):
             self.fail("A restore with different credentials must fail before applying volumes")
         self.assertEqual(path.read_bytes(), content)
@@ -544,6 +547,29 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn(f"Terminal volume {users} does not match", self.progress.getvalue())
         self.assertFalse((self.destination / "config/config.ini").exists())
         self.assertEqual(self.received, [])
+
+    def test_failed_research_restore_removes_only_the_volumes_it_created(self):
+        self.settings.write_text("[research]\nenabled = true\n", encoding="utf-8")
+        for name in ("loaf-research", "loaf-research-runs"):
+            self.volumes[name] = {"Name": name, "Labels": {}, "Driver": "local", "Options": None}
+        self.assertEqual(self.invoke("backup", "research", "research-runs"), 0, self.progress.getvalue())
+        # An empty research volume exists before the restore; the runs volume does not.
+        kept = {"Name": "loaf-research", "Labels": {"owner": "kept"}, "Driver": "local", "Options": None}
+        self.volumes = {"loaf-research": kept}
+        self.docker_calls.clear()
+        self.failing = {"restore runs"}
+        self.assertNotEqual(self.invoke("restore", "--archive", str(self.bundle), custom=False,
+                                        project=self.destination), 0, self.progress.getvalue())
+        self.assertIn(["docker", "volume", "rm", "loaf-research-runs"], self.docker_calls)
+        self.assertNotIn(["docker", "volume", "rm", "loaf-research"], self.docker_calls)
+        self.assertIn("Removed loaf-research-runs", self.progress.getvalue())
+        self.assertIn("loaf-research existed before the restore and stays", self.progress.getvalue())
+        self.assertEqual(self.volumes, {"loaf-research": kept})
+        # The retry finds the runs volume new again and completes.
+        self.failing = set()
+        self.assertEqual(self.invoke("restore", "--archive", str(self.bundle), custom=False, project=self.destination),
+                         0, self.progress.getvalue())
+        self.assertIn("loaf-research-runs", self.volumes)
 
     def test_no_terminal_server_backup_restores_without_the_terminal(self):
         self.add_terminal_volume()
@@ -1180,7 +1206,8 @@ class TransferTests(StockDefaultsTestCase):
 
     def test_models_restore_merges_or_mirrors_and_can_replay_modelfiles(self):
         self.assertEqual(self.invoke("backup", "models"), 0, self.progress.getvalue())
-        stop = cli.Compose(self.project).command(cli.STOP_DOWNLOADER)
+        # The first step also loads every profile, so Compose checks the configuration before it stops anything.
+        stop = cli.Compose(self.project).command(cli.Step(cli.PROFILES, cli.STOP_DOWNLOADER.arguments))
         snapshot = next(index for index, call in enumerate(self.docker_calls) if transfer.SNAPSHOT_MODELS in call)
         self.assertLess(self.docker_calls.index(stop), snapshot)
         self.assertFalse(any("stop" in call and "ollama-offline" in call for call in self.docker_calls))
@@ -1302,7 +1329,7 @@ class ModelTransferTests(unittest.TestCase):
                 command = transfer.model_volume_command(project, "loaf-v2")
             self.assertIn("type=volume,source=loaf-v2-ollama,target=/ollama,volume-nocopy,readonly", command)
             self.assertIn(transfer.SNAPSHOT_MODELS, command)
-            for consumer in (b"loaf-v2/ollama-online", b"foreign/ollama-connected", b"/"):
+            for consumer in (b"loaf-v2/ollama-download", b"foreign/ollama-connected", b"/"):
                 with self.subTest(consumer=consumer), patch.object(
                     transfer.subprocess, "check_output", side_effect=[b"[]", consumer],
                 ), self.assertRaisesRegex(transfer.TransferError, "in use"):

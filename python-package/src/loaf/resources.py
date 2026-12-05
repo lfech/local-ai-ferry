@@ -9,7 +9,7 @@ import subprocess
 import sys
 from typing import Sequence
 
-from . import transfer
+from . import statusline, transfer
 
 
 KINDS = ("containers", "images", "volumes", "networks")
@@ -100,7 +100,7 @@ def containers(namespace: str) -> list[Resource]:
 
 def images(namespace: str) -> list[Resource]:
     expected = transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True,
-                                    include_research=True)
+                                    include_research=True, include_login=True)
     listed = {}
     for line in docker_output(["image", "ls", "--format", "{{json .}}"]).splitlines():
         record = json.loads(line)
@@ -114,9 +114,9 @@ def volumes(namespace: str) -> list[Resource]:
     expected = {name: VOLUME_CONTENT[kind] for name, kind in transfer.volume_names(namespace).items()}
     expected[transfer.terminal_volume(namespace)] = TERMINAL_VOLUME_CONTENT
     expected[f"{namespace}-mcpo"] = "MCPO tools and state"
-    for kind, keys in transfer.RESEARCH_VOLUMES.items():
+    for kind, keys in transfer.MANAGED_VOLUMES.items():
         for key in keys:
-            expected[f"{namespace}-{key}"] = f"Research data ({kind})"
+            expected[f"{namespace}-{key}"] = "Login service accounts" if kind == "login" else f"Research data ({kind})"
     listed = {}
     for line in docker_output(["volume", "ls", "--format", "{{json .}}"]).splitlines():
         record = json.loads(line)
@@ -174,10 +174,10 @@ def plan(namespace: str, kinds: Sequence[str]) -> list[str]:
         "networks": "Remove its Compose networks and terminal workspace networks",
         "volumes": "Remove the volumes " + ", ".join(
             [*transfer.volume_names(namespace), transfer.terminal_volume(namespace), f"{namespace}-mcpo",
-             *(f"{namespace}-{key}" for keys in transfer.RESEARCH_VOLUMES.values() for key in keys)]),
+             *(f"{namespace}-{key}" for keys in transfer.MANAGED_VOLUMES.values() for key in keys)]),
         "images": "Remove the images " + ", ".join(
             transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True,
-                                 include_research=True)),
+                                 include_research=True, include_login=True)),
     }
     check = [] if "containers" in kinds else [f"Require that deployment {namespace} has no containers"]
     return check + [steps[kind] for kind in REMOVAL_ORDER if kind in kinds]
@@ -190,7 +190,7 @@ def run(arguments: Sequence[str], *, verbose: bool) -> None:
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
 
 
-def remove(namespace: str, kinds: Sequence[str], *, verbose: bool) -> int:
+def remove(namespace: str, kinds: Sequence[str], *, verbose: bool, status: statusline.Steps) -> int:
     """Remove the selected kinds in dependency order and return the number of removed resources.
 
     Each kind is listed again right before its removal: stopping the terminal provisioner
@@ -204,14 +204,14 @@ def remove(namespace: str, kinds: Sequence[str], *, verbose: bool) -> int:
             # Services stop within their configured grace periods; the provisioner stops its workspaces.
             running = [resource.name for resource in containers(namespace) if resource.service_running]
             if running:
-                print(f"Stopping {quantity(len(running), 'service container')}…", file=sys.stderr, flush=True)
-                run(["container", "stop", *running], verbose=verbose)
+                status.run(f"Stop {quantity(len(running), 'service container')}",
+                           lambda: run(["container", "stop", *running], verbose=verbose))
         resources = COLLECTORS[kind](namespace)
         if not resources:
             continue
         noun = kind.removesuffix("s")
-        print(f"Removing {quantity(len(resources), noun)}…", file=sys.stderr, flush=True)
         names = [resource.name for resource in resources]
-        run([noun, "rm", *(("--force",) if kind == "containers" else ()), *names], verbose=verbose)
+        status.run(f"Remove {quantity(len(resources), noun)}",
+                   lambda: run([noun, "rm", *(("--force",) if kind == "containers" else ()), *names], verbose=verbose))
         removed += len(resources)
     return removed

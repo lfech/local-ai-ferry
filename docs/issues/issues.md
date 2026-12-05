@@ -2,10 +2,10 @@
 
 ### Problems to resolve (do not remove header)
 
-- A restore spanning several research volumes may leave earlier volumes populated if a later archive write
-  fails. The next attempt rejects those volumes as nonempty even though the credentials can still be pending.
-  Decide whether to track and resume partial restores or roll back volumes created by the current restore.
-  Pre-existing volumes need an explicit preservation guarantee in either design.
+- With `[login] enabled = true`, OpenLIT's sign-in page still shows its email and password form, although
+  the server refuses every password; only the round provider button above it signs in. Proposed fix: a
+  third build-time patch of OpenLIT's client page that hides the form when `/api/auth/providers` lacks the
+  password provider, or a note on the page. [Login service](../open-webui.md#one-sign-in-through-the-login-service)
 
 ### Deferred items
 

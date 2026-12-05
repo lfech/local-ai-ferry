@@ -280,7 +280,7 @@ on both hosts and transfer the model blobs/manifests along with these files.
 To export all installed models manually while the downloader is running:
 
 ```bash
-docker exec loaf-ollama-online-1 export-modelfiles
+docker exec loaf-ollama-download-1 export-modelfiles
 ```
 
 Re-export after model updates. Removing an old export prevents its startup

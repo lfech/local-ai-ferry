@@ -64,6 +64,73 @@ this mode on a connected host.
 [Open WebUI single-user mode](https://docs.openwebui.com/getting-started/quick-start/#single-user-mode-no-login) ·
 [Docker loopback publishing](local-network.md#remove-local-network-publishing)
 
+### One sign-in through the login service
+
+The login service runs Rauthy as the one source of accounts for Open WebUI,
+Langfuse and OpenLIT. With it, none of the three offers a password sign-in of
+its own, and each sends its users to the login service instead.
+
+1. Set `[login] enabled = true` and `[login] tls_host = loaf.localhost`
+   (`<namespace>.localhost`, or a real domain) in `config.ini`. `[webui] auth`
+   must stay `true`.
+2. Run `loaf setup login-key` and `loaf build`. The setup step writes the
+   service's secrets, its certificate authority and a certificate for
+   `[login] tls_host` to `[login] secret_file`.
+3. Leave `[login] url` blank for plain HTTP. The login service then answers at
+   `http://login.localhost:PORT` (`http://login.localhost:3100` by default).
+   Browsers resolve every name below `localhost` to this machine, so this needs
+   neither a hosts entry nor a trusted certificate.
+4. To put the login service behind a TLS reverse proxy, set
+   `[login] url = https://login.example.org` and
+   `[login] tls_host = login.example.org`, run `loaf setup login-key` again to
+   issue its certificate, and print the proxy's sites with
+   `loaf integration nginx` or `loaf integration apache2`. The proxy forwards
+   the login name to `[login] bind_address:[login] port`; the applications
+   reach the name on the internal login network.
+5. Run `loaf run offline` or `loaf run online`. The ready message names the
+   login service's account page.
+
+Sign in as `admin@[login] tls_host` with `ADMIN_PASSWORD` from the secret file
+and change the password on the account page. The administrator's own
+administration at `/auth/v1/admin` needs no second factor. MFA stays optional:
+an account can register a passkey, or email OTP, which Rauthy offers as its
+only OTP provider and which needs an SMTP server that loaf does not configure.
+
+The administrator creates every other account in the administration under
+**Users**, without an email server: create the user, give it the role `user`
+or `admin`, and set its password there. The role decides the account in each
+application:
+
+| Role in the login service | Open WebUI | Langfuse | OpenLIT |
+| --- | --- | --- | --- |
+| `admin` | Administrator | Viewer of the project | Member of its own organisation |
+| `user` | User | Viewer of the project | Member of its own organisation |
+| none | Pending, until an Open WebUI administrator activates it | Viewer of the project | Member of its own organisation |
+
+The administrator `admin@[login] tls_host` owns the Langfuse organisation and
+is OpenLIT's instance administrator. The default `loaf.localhost` has a dot,
+so Langfuse accepts it. An explicit `tls_host = localhost` makes Langfuse's
+init owner `admin@localhost.localdomain`; use `<namespace>.localhost` or a
+real domain to share the login administrator. Langfuse and OpenLIT owners
+grant other roles in their own settings.
+
+Existing Open WebUI accounts with the same email address merge with the
+login service's account at their first sign-in. Setting `enabled = false`
+again stops the login service at the next `loaf run` and restores Open WebUI's
+password sign-in and sign-up; the accounts keep their passwords. Langfuse
+keeps its generated `research@loaf.local` administrator and OpenLIT its
+`user@openlit.io` default, and both offer their password sign-in and sign-up
+again.
+
+With the default `[login] url`, an SSH forward also needs
+`-L 3100:127.0.0.1:3100`, and the browser opens `http://login.localhost:3100`.
+Behind a reverse proxy, set `[login] webui_url` to the address that users visit,
+because the login service accepts sign-ins only for that address.
+
+[Login settings](configuration.md#settings-and-shipped-defaults) ·
+[Login data in backups](transfer.md#select-archive-types) ·
+[Rauthy documentation](https://sebadob.github.io/rauthy/)
+
 ## Image and features
 
 ### Select the WebUI image

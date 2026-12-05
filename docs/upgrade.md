@@ -12,6 +12,10 @@ docker_env_enable = true`. Move its variables into `config.ini`, or enable the
 setting. `loaf setup --force` now needs the parts to replace, such as
 `loaf setup docs --force`.
 
+The model downloader's Compose service is now `ollama-download`; its image stays `loaf/ollama-online`. Run `loaf stop`
+before upgrading so that no downloader container keeps the old name `NAMESPACE-ollama-online-1`. To remove
+one left over, run `docker stop NAMESPACE-ollama-online-1` and `docker rm NAMESPACE-ollama-online-1`.
+
 ## Upgrade a source checkout
 
 After updating an older checkout, run the source setup command to install

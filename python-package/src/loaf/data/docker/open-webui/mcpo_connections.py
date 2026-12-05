@@ -22,6 +22,10 @@ MODEL_DEFAULTS_KEY = "models.default_metadata"
 API_KEYS_KEY = "auth.enable_api_keys"
 TERMINAL_CONNECTIONS_KEY = "terminal_server.connections"
 BANNERS_KEY = "ui.banners"
+# With the login service, Open WebUI offers no password form or sign-up; without it the form must come back.
+LOGIN_FORM_KEY = "ui.enable_login_form"
+SIGNUP_KEY = "ui.enable_signup"
+LOGIN_MARKER = ".loaf-login"
 BANNER_ID = "loaf-web-search-notice"
 BANNER_CONTENT = "Your query will be sent to the configured web search provider."
 PREFIX = "loaf-mcpo-"
@@ -224,6 +228,22 @@ def select_banner(current, banner):
     return kept
 
 
+def sync_login(environ, db, marker):
+    """Always applied, because a stored login form or sign-up would bypass the login service.
+
+    The marker file in the data volume records that loaf turned them off, so that only then turning [login] off
+    brings the login form and sign-up back; an administrator's own choice stays.
+    """
+    if environ.get("LOAF_LOGIN_CA_FILE"):
+        update_setting(db, LOGIN_FORM_KEY, False, lambda _: False)
+        update_setting(db, SIGNUP_KEY, False, lambda _: False)
+        marker.touch()
+    elif marker.exists():
+        update_setting(db, LOGIN_FORM_KEY, True, lambda _: True)
+        update_setting(db, SIGNUP_KEY, True, lambda _: True)
+        marker.unlink()
+
+
 def environment_json(environ, key, default):
     # Open WebUI treats absent or malformed environment JSON as unset.
     try:
@@ -233,12 +253,14 @@ def environment_json(environ, key, default):
     return value if isinstance(value, type(default)) else default
 
 
-def apply_settings(environ, desired, db=None):
+def apply_settings(environ, desired, db=None, marker=None):
     initial_servers = environment_json(environ, "TOOL_SERVER_CONNECTIONS", [])
     servers, seed_servers = update_setting(db, CONFIG_KEY, initial_servers, lambda current: merge(current, desired))
     if db is not None:
         # Open WebUI seeds the terminal connection once; keep its key and loaf's name current on every start.
         sync_terminal_connection(environ, db)
+    if db is not None and marker is not None:
+        sync_login(environ, db, marker)
     sync = config_sync_enabled(environ)
     tool_ids = []
     if environ.get("LOAF_MCPO_TOOLS", "all") == "all":
@@ -359,7 +381,7 @@ def sync_database(desired, database=DATABASE, *, environ=None):
     if db is None:
         return apply_settings(environ, desired)
     with closing(db), db:
-        return apply_settings(environ, desired, db)
+        return apply_settings(environ, desired, db, database.parent / LOGIN_MARKER)
 
 
 def connections(generation, root=ROOT):

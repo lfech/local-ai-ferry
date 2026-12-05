@@ -319,22 +319,31 @@ describe what a setting does. Change a value in the system or project
 | `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
-| `[research] enabled` | `true` | The master switch. Ollama starts its runners through the research hook, which keeps ordinary chats on the base model, and runs the research dispatcher; each research service follows its own section. [Research](research.md) |
+| `[login] enabled` | `true` | One sign-in for Open WebUI, Langfuse and OpenLIT. Create its secrets with `loaf setup login-key` and its image with `loaf build`. [Open WebUI](open-webui.md#one-sign-in-through-the-login-service) |
+| `[login] url` | blank | `http://login.localhost:PORT`, which browsers resolve to this host without a hosts entry. `https://NAME` puts the login service behind a TLS reverse proxy. [Open WebUI](open-webui.md#one-sign-in-through-the-login-service) |
+| `[login] port` | `3100` | Next to Open WebUI's port and outside the research ports. |
+| `[login] bind_address` | `127.0.0.1` | The sign-in page answers only on this host. |
+| `[login] subnet` | `198.18.0.0/24` | A benchmarking range outside the private ranges that OpenLIT refuses. |
+| `[login] tls_host` | `loaf.localhost` | The certificate host and the domain of the administrator's email, `admin@TLS_HOST`. The standard is the deployment namespace plus `.localhost`, so the default namespace gives `loaf.localhost`; use `<namespace>.localhost` for a named namespace, or a real domain behind a TLS reverse proxy. Langfuse accepts `loaf.localhost`; an explicit `localhost` makes its init owner `admin@localhost.localdomain`. |
+| `[login] webui_url` | blank | Open WebUI at `http://localhost:PORT` of `[webui]`. |
+| `[login] secret_file` | `config/login.env` | The login service's keys and certificates stay with the project's settings, readable by its owner only. |
+| `[login] include_in_backup` | `true` | Accounts, roles and passkeys move with the deployment. |
+| `[research] enabled` | `true` | The master switch. Ollama starts its runners through the research hook, which keeps ordinary chats on the base model, and runs the research dispatcher. `true` follows each service's section; `manual` starts every enabled service only with `loaf run research`; `false` turns research off. [Research](research.md) |
 | `[research] secret_file` | `config/research.key` | The bearer key of the dispatcher and the research services stays with the project's settings. |
 | `[research] recipes` | `stories15m-moe-shakespeare` | The CPU reference recipe, whose 73 MB model and 16 MB adapter suit any host. |
 | `[research] include_in_backup` | `true` | Recipes, adapters and manifests move with the deployment. |
-| `[research.controller] enabled` | `manual` | The controller starts only with `loaf run research`, so experiments are injected into a running deployment. |
-| `[research.controller] api_port` | blank | The controller's API stays inside its container; `loaf research` reaches it. |
-| `[research.controller] api_bind_address` | `127.0.0.1` | A published API answers only on this host. |
+| `[research.controller] enabled` | `true` | Starts with the serving profile; `manual` starts it only with `loaf run research`. |
+| `[research.controller] port` | blank | The controller's API stays inside its container; `loaf research` reaches it. |
+| `[research.controller] bind_address` | `127.0.0.1` | A published API answers only on this host. |
 | `[research.controller] include_runs_in_backup` | `false` | Raw runner responses can be large and hold the prompts' token IDs. |
-| `[research.telemetry] enabled` | `false` | Enable the collector for at least one managed destination. [Telemetry](research.md#telemetry-with-langfuse-and-openlit) |
+| `[research.telemetry] enabled` | `true` | Forwards traces, scores and metrics to the enabled Langfuse and OpenLIT. [Telemetry](research.md#telemetry-with-langfuse-and-openlit) |
 | `[research.telemetry] retry_seconds` | `120` | How long each OTLP exporter retries a failed request, from 5 to 3600 seconds. |
-| `[research.langfuse] enabled` | `false` | Starts Langfuse and its databases when selected. |
+| `[research.langfuse] enabled` | `true` | Starts Langfuse and its databases with the serving profile; `manual` starts them with `loaf run research`. |
 | `[research.langfuse] port` | `3200` | Host port for the Langfuse UI. |
 | `[research.langfuse] bind_address` | `127.0.0.1` | The UI answers only on this host. |
 | `[research.langfuse] secret_file` | `config/research-langfuse.env` | Langfuse's passwords and keys stay with the project's settings. |
 | `[research.langfuse] include_in_backup` | `true` | Experiments, traces and scores move with the deployment. |
-| `[research.openlit] enabled` | `false` | Starts OpenLIT and its ClickHouse database when selected. |
+| `[research.openlit] enabled` | `true` | Starts OpenLIT and its ClickHouse database with the serving profile; `manual` starts them with `loaf run research`. |
 | `[research.openlit] port` | `3300` | Host port for the OpenLIT UI. |
 | `[research.openlit] bind_address` | `127.0.0.1` | The UI answers only on this host. |
 | `[research.openlit] secret_file` | `config/research-openlit.env` | OpenLIT's database password stays with the project's settings. |
@@ -385,7 +394,7 @@ connects to Open WebUI through the internal `terminal-control` network.
 
 | Service | Image directory | Runtime role |
 | --- | --- | --- |
-| `ollama-online` | [ollama](../python-package/src/loaf/data/docker/ollama/), stage `ollama-online` | Model downloads and exports in the download profile |
+| `ollama-download` | [ollama](../python-package/src/loaf/data/docker/ollama/), stage `ollama-online` | Model downloads and exports in the download profile |
 | `ollama-offline` | [ollama](../python-package/src/loaf/data/docker/ollama/), stage `ollama-offline` | Startup imports and inference in the offline profile |
 | `open-webui` | [open-webui](../python-package/src/loaf/data/docker/open-webui/Dockerfile) | Browser interface; offline profile |
 | `ollama-connected` | Same image as `ollama-offline` | Startup imports and inference with outbound internet access |

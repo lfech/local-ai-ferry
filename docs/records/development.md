@@ -7,6 +7,158 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-05 14:45 CET — SLOC counter
+
+- `scripts/slocs.sh` counts tracked source files by language. It reports code, comment and blank lines, SLOC
+  without comments (code only) and SLOC with comments (code plus comment lines). Unknown text files such as
+  Markdown, JSON and images are skipped, and symlinks are counted once.
+
+## 2026-12-05 14:40 CET — Quiet downloads and updated completion
+
+- `loaf download` now runs MCPO preparation and research staging behind status lines. Without `-v` it prints
+  one line per step and writes the npm, adapter-download and staging details to `dist/logs/download.log`.
+  `-v` streams that output, and `-vv` also prints the external commands. The model download steps keep their
+  existing status lines.
+- The Bash completion is generated from the command tables, so it picked up `secrets` and
+  `--allow-secrets-printing`; the installed user completion was regenerated with `loaf completion install`.
+
+## 2026-12-05 14:30 CET — Test output levels, runtime estimates and loaf secrets
+
+- `loaf test` now shows one overall counter by default. `-v` adds each suite with its own counter and ETA;
+  `-vv` adds each test name and result. [Testing](../specification/testing.md#runtime-estimates)
+- Unmeasured tests get a rough first estimate from a per-group capability score, scaled to this host by a
+  factor fitted through the origin: `H = sum(c_i * t_i) / sum(c_i^2)` and `estimate_i = c_i * H`. Before the
+  first measurement `H` is `1`; the run starts with a note counting the estimated tests when any lack a real
+  measurement.
+- `loaf secrets` lists the login secrets and where they live: the Rauthy administrator password, the Open
+  WebUI, Langfuse and OpenLIT OIDC client secrets, and the terminal server key. With `-v` it asks before
+  printing values; `--allow-secrets-printing` skips the question for non-interactive use. Certificates, CA
+  keys and service database passwords are never printed. With login off it lists the first sign-up and the
+  Langfuse and OpenLIT defaults instead. [Command reference](../cli-help.md#secrets)
+
+## 2026-12-05 14:15 CET — Command output levels and the loaf.localhost administrator
+
+- The architecture now describes the status-line output: one line per step, output logged, `Note:`/`Warning:`
+  lines always shown, and a failure's tail plus log path. [Command output](../specification/architecture.md#command-output)
+- `-v` is a count. `-v` streams the live output of the steps, so `loaf run`, `loaf stop` and `loaf restart`
+  (including its recreate pass) show Docker Compose's output as it arrives. `-vv` additionally prints the
+  external commands loaf calls, with their environment, in live runs and dry runs. Dry runs list descriptions
+  with `-v`.
+- `[login] tls_host` defaults to `loaf.localhost`, the default namespace plus `.localhost`, so the administrator
+  is `admin@loaf.localhost`. A named namespace uses `<namespace>.localhost`, and a real domain belongs behind a
+  TLS reverse proxy. Langfuse accepts the default; an explicit `localhost` still becomes
+  `admin@localhost.localdomain`.
+
+## 2026-12-05 14:05 CET — Faster startup and the login administrator from TLS_HOST
+
+- OpenLIT's ClickHouse no longer runs its init scripts on every start. The official entrypoint starts a
+  temporary server for them, which delayed OpenLIT by about a minute; leaving
+  `CLICKHOUSE_ALWAYS_RUN_INITDB_SCRIPTS` unset runs them only on an empty volume. A 120 s `start_period` covers
+  that first run, and the healthcheck intervals dropped from 5 s to 2 s so readiness is detected sooner.
+- `[login] admin_email` became `[login] tls_host`: the certificate host and the domain of the administrator's
+  email, `admin@TLS_HOST`. The default is `localhost`; a real domain is required behind an `https` URL, where
+  loaf checks that `tls_host` matches the URL host so the applications can verify the certificate. Rauthy and
+  OpenLIT take `admin@TLS_HOST`. Langfuse's validator rejects a domain without a dot, so with `localhost` its
+  init owner is `admin@localhost.localdomain`; a real domain makes all three share the login administrator.
+- With `[login] enabled = false`, the services return to their own defaults and sign-up as before.
+
+## 2026-12-05 13:55 CET — Research startup modes, login defaults and Rauthy MFA
+
+- `[research] enabled` accepts `false`, `true` or `manual`. `true` starts the services whose own section is
+  `true` with the serving profile; `manual` keeps the research hook and dispatcher on but starts every enabled
+  service only with `loaf run research`; `false` turns research off. The per-service modes stay, and the
+  status line names the master mode. [Research](../research.md#enable-research)
+- With `[login] enabled = false`, every application returns to its own defaults: Open WebUI restores the login
+  form and sign-up that loaf turned off, Langfuse keeps its generated `research@loaf.local` password and
+  sign-up, and OpenLIT keeps its `user@openlit.io` password and sign-up. With login enabled, Langfuse sign-up
+  is disabled as well, so the login service is the only account source.
+- Rauthy's administrator needs no second factor (`ADMIN_FORCE_MFA=false`); passkeys and email OTP stay
+  optional. Rauthy 0.38.0 has no TOTP provider, so `OTP_ENABLE=true` enables its email OTP, which needs an
+  SMTP server that loaf does not configure. The `[login] admin_passkey` setting is gone.
+
+## 2026-12-05 13:45 CET — Login service over plain HTTP and behind a reverse proxy
+
+- `[login] host` became `[login] url`. Blank keeps the login service on plain HTTP at
+  `http://login.localhost:PORT`, which browsers resolve to this machine without a hosts entry and without a
+  trusted certificate; `https://NAME` puts it behind a TLS reverse proxy. Before, the service always listened
+  with TLS, so a browser request to `http://localhost:3100` read the TLS handshake as garbage characters.
+- Rauthy now runs on the URL's scheme and port: plain HTTP by default, or plain HTTP for the proxy plus HTTPS
+  for the applications behind an `https` URL. The published port stays `[login] bind_address:[login] port`.
+  `COOKIE_MODE` is `danger-insecure` for plain HTTP, whose `__Host-` cookies a browser rejects outside its
+  localhost exception, and Rauthy's default `host` behind the proxy.
+- `loaf integration nginx` and `loaf integration apache2` print a second TLS site for the login service when
+  `[login] url` is `https`, at the URL's port, forwarding to the published plain HTTP port. An `http` URL must
+  name `[login] port`, which loaf checks.
+- OpenLIT's build patch accepts exactly the login issuer, so the default `http://login.localhost:PORT/auth/v1`
+  passes its Okta check. Settings, readiness, status and the docs use the URL instead of the old host.
+
+## 2026-12-05 13:09 CET — Setup status lines
+
+- `loaf setup` shows one line per part, `DESCRIPTION: [working]`, which ends as `[ok]`, `[skipped]` with the
+  reason, or `[failed]`. The paths and hints that a part reports follow its line. The output of APT, pip,
+  Docker and openssl goes to `logs/setup.log` in the deployment's data directory, which the last line names; a
+  failed part also shows the last 20 lines of its output. `--verbose` shows everything as before.
+  [CLI reference](../cli-help.md#setup)
+- Because APT's output is now hidden, `apt-get install` runs with standard input closed and keeps locally changed
+  configuration files instead of asking; sudo asks for its password on a line of its own.
+- The author kept the parts as they are: `loaf setup` already runs every part of an enabled service.
+
+## 2026-12-05 12:55 CET — One login service for Open WebUI, Langfuse and OpenLIT
+
+- The author chose a pinned Rauthy 0.38.0 as the source of accounts for all three applications, instead of the
+  ToDo's plan with Open WebUI. `[login] enabled = true` starts it with the serving profile; the default is off.
+  `loaf setup login-key` creates its secrets, a certificate authority limited to `[login] host` and the service
+  certificate. Roles `admin` and `user` decide the Open WebUI role; accounts without one stay pending.
+  [Open WebUI](../open-webui.md#one-sign-in-through-the-login-service)
+- OpenLIT has no login plugins. It accepts only an Okta provider whose issuer resolves to a public address, so
+  the service gets a Compose network alias on an internal network in 198.18.0.0/24, and two build-time patches
+  turn off OpenLIT's password provider and give the seeded administrator `[login] admin_email`. The build fails
+  when a new OpenLIT release no longer matches the patches.
+- Open WebUI's stored login form and sign-up are turned off on every start with the login service, also with
+  `disable_startup_config_sync`, and the form comes back once the service is turned off.
+- New archive type `login`, login rows in status, the login image in `build`, `docker rm` and backups.
+- Settings review: `[research.controller] api_port` and `api_bind_address` are now `port` and `bind_address`;
+  the old keys fail with a hint. Renames of released settings and the architecture changes went to the author
+  as a [proposal](../proposals/login-service.md).
+- A multi-LoRA research request was stopped by a safeguard; no proposal was written.
+
+## 2026-12-05 13:10 CET — Development workflow: partial research restore
+
+- Workflow step 1: the author chose not to merge `main` (02bffaa, a to-do edit that conflicts with this branch).
+- Issue fix 1 ([resolution](../issues/resolutions.md#problem-fix-decisions)): when a research volume fails to
+  restore, restore removes the research volumes it created in that run and names the pre-existing ones it kept,
+  so a retry starts clean. Volumes that existed before are never touched. [Transfer](../transfer.md)
+- Core functionality: plans for Open WebUI-based logins to Langfuse and OpenLIT and for multi-LoRA inference
+  went to the author; implementation waits for the decisions.
+
+## 2026-12-05 12:45 CET — Help and completion order
+
+- Command help shows the subcommands or arguments (profiles, types, parts) first, then the command's options,
+  then the global options. Before, the argument notes followed the global options.
+- Bash completion offers the same order: an empty word lists the subcommands or arguments, the command's options
+  and then the global options, unsorted, with each group's options in the order of the help.
+- `loaf research submit --help` and the other research subcommands that take an operand show their help
+  without the operand instead of an error.
+
+## 2026-12-05 12:15 CET — Fewer Compose calls, the downloader's name and the dashboard hint
+
+- Plans no longer issue a separate `docker compose config --quiet`. Their first Compose command loads every
+  selected profile, so Compose still rejects an invalid configuration before anything stops or builds.
+  `loaf run PROFILE` takes three Compose calls instead of four, `loaf stop` one instead of two.
+- The author approved renaming the downloader's Compose service from `ollama-online` to `ollama-download`, so it
+  is no longer mistaken for the online server `ollama-connected`. The image stays `loaf/ollama-online`.
+  [Upgrade note](../upgrade.md)
+- `loaf run research` names the turned-off Langfuse and OpenLIT and the settings that start them.
+
+## 2026-12-05 11:40 CET — Consolidated research proposal documents
+
+- Merged the six `llm-research` proposal documents into a
+  [specification](../proposals/done/llm-research/llm-research-specification.md),
+  a [to-do](../proposals/done/llm-research/llm-research-todo.md) and a
+  [report](../proposals/done/llm-research/llm-research-report.md) under `docs/proposals/done/llm-research/`.
+  The text is taken verbatim; superseded plan items, completed handoff tasks and cleaned-up environment notes
+  were left out. Links in the README, research guide and records point to the new files.
+
 ## 2026-12-05 11:05 CET — Restore settings layers and the SearXNG settings file
 
 - Restore preflight resolves the settings layers from the archived project's layer selector before comparing
@@ -54,8 +206,8 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 ## 2026-12-04 13:26 CET — Telemetry collector for Langfuse and OpenLIT, gate 2 (branch llm-research)
 
-Gate 2 of the [research to-do](../proposals/llm-research/llm-research-todo.md); measurements are in the
-[iteration report](../proposals/llm-research/llm-research-todo-report.md#gate-2-telemetry-collector-second-session).
+Gate 2 of the [research to-do](../proposals/done/llm-research/llm-research-specification.md); measurements are in the
+[iteration report](../proposals/done/llm-research/llm-research-report.md#gate-2-telemetry-collector-second-session).
 
 - New `[telemetry]` section: `enabled`, `network`, `langfuse_endpoint`, `langfuse_key_file`, `openlit_endpoint`,
   `retry_seconds`, with cross-checks before Docker runs.
@@ -73,8 +225,8 @@ Gate 2 of the [research to-do](../proposals/llm-research/llm-research-todo.md); 
 
 ## 2026-12-04 12:40 CET — Research contracts, gate 1, and two terminal fixes (branch llm-research)
 
-Iteration on the [consolidated research to-do](../proposals/llm-research/llm-research-todo.md); scope, experiments
-and open decisions are in the [iteration report](../proposals/llm-research/llm-research-todo-report.md). `main`
+Iteration on the [consolidated research to-do](../proposals/done/llm-research/llm-research-specification.md); scope, experiments
+and open decisions are in the [iteration report](../proposals/done/llm-research/llm-research-report.md). `main`
 (65062ea) is merged into the working tree; the merge commit awaits the author's signature.
 
 - **Terminal issues.**
@@ -113,9 +265,9 @@ and open decisions are in the [iteration report](../proposals/llm-research/llm-r
 
 ## 2026-12-03 14:10 CET — Live model research through a dispatcher in the Ollama image (branch llm-research)
 
-Implements the author's decisions D1–D10 for the [research proposal](../proposals/llm-research/done/llm-research-initial.md);
+Implements the author's decisions D1–D10 for the [research proposal](../proposals/done/llm-research/llm-research-specification.md);
 details, measurements and the drafted specification changes are in the
-[implementation report](../proposals/llm-research/done/llm-research-report.md).
+[implementation report](../proposals/done/llm-research/llm-research-report.md).
 
 - The Ollama images install `research-runner` in front of the bundled llama-server and
   `research-dispatcher.py`. With `[research] enabled = true`, model runners preload staged adapters at scale 0

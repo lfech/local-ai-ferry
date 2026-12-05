@@ -99,7 +99,7 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             for mode in ("online", "offline", "build", "stop"):
                 with self.subTest(mode=mode), redirect_stdout(io.StringIO()) as output:
                     command = ["run", mode] if mode in cli.SERVING else [mode]
-                    self.assertEqual(cli.main([*command, "--project-dir", folder, "--dry-run", "-v"]), 0)
+                    self.assertEqual(cli.main([*command, "--project-dir", folder, "--dry-run", "-vv"]), 0)
                     self.assertIn("--profile terminal", output.getvalue())
                     # Open WebUI receives the bearer key for its preset connection.
                     self.assertIn("compose.terminal-webui.yml", output.getvalue())
@@ -108,7 +108,7 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
                         self.assertIn("--wait-timeout 300", output.getvalue().splitlines()[-2])
         disabled = cli.Compose(DATA, settings=config.Settings()).command(cli.Step(("offline",), ("up",)))
         self.assertNotIn(str(DATA / "compose.terminal-webui.yml"), disabled)
-        stop = cli.plan("offline", terminal_server=False)[1]
+        stop = cli.plan("offline", terminal_server=False)[0]
         self.assertIn("terminal-server", stop.arguments)
         self.assertEqual(cli.plan("build", terminal_server=True)[-1].arguments[-1], "terminal-server")
         self.assertEqual(cli.plan("offline", terminal_server=True, import_definitions=True)[-1].arguments[-1], "ollama-offline")
@@ -226,7 +226,7 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
                     self.assertIn(message, errors)
             for keep in ("true", "false"):
                 settings.write_text(f"[terminal_server]\nenabled = true\napt_keep_default_sources = {keep}\n")
-                status, output, errors = invoke("build", "--with-apt-repos", "--dry-run", "-v")
+                status, output, errors = invoke("build", "--with-apt-repos", "--dry-run", "-vv")
                 self.assertEqual(status, 0, errors)
                 self.assertIn(f"LOAF_TERMINAL_BUILD_APT_KEEP_DEFAULT_SOURCES={keep}", output)
                 self.assertNotIn("LOAF_TERMINAL_BUILD_APT_SOURCE_FORMAT", output)
@@ -237,12 +237,12 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             self.assertEqual(status, 1)
             self.assertIn("APT source file is missing", errors)
             (project / "config/mirror.list").write_text("deb http://mirror.invalid/debian trixie main\n")
-            status, output, _ = invoke("build", "--with-apt-repos", "--dry-run", "-v")
+            status, output, _ = invoke("build", "--with-apt-repos", "--dry-run", "-vv")
             self.assertEqual(status, 0)
             self.assertIn("LOAF_TERMINAL_BUILD_APT_SOURCE_FORMAT=list", output)
             self.assertNotIn("base image's APT sources", output)
             # Without the option, the build keeps the base image's sources and says how to use the configured one.
-            status, output, _ = invoke("build", "--dry-run", "-v")
+            status, output, _ = invoke("build", "--dry-run", "-vv")
             self.assertEqual(status, 0)
             self.assertNotIn("LOAF_TERMINAL_BUILD_APT", output)
             self.assertIn("Add --with-apt-repos to build it with the [terminal_server] APT settings.", output)
@@ -250,13 +250,13 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             (project / "mirror").mkdir()
             (project / "mirror/Packages").write_text("")
             settings.write_text("[terminal_server]\nenabled = true\napt_repository_dir = mirror\n")
-            status, output, _ = invoke("build", "--with-apt-repos", "--dry-run", "-v")
+            status, output, _ = invoke("build", "--with-apt-repos", "--dry-run", "-vv")
             self.assertEqual(status, 0)
             self.assertIn(f"LOAF_TERMINAL_BUILD_APT_REPOSITORY_DIR={project / 'mirror'}", output)
             self.assertNotIn("LOAF_TERMINAL_BUILD_APT_SOURCE_FORMAT", output)
             # Serving applies the repository with its own source file, also without apt_source_file.
             (project / config.TERMINAL_SECRET).write_text("k" * 32)
-            status, output, _ = invoke("run", "offline", "--dry-run", "-v")
+            status, output, _ = invoke("run", "offline", "--dry-run", "-vv")
             self.assertEqual(status, 0)
             self.assertIn(f"LOAF_TERMINAL_APT_REPOSITORY_DIR={project / 'mirror'}", output)
             self.assertIn("compose.terminal-apt-repository.yml", output)
@@ -285,7 +285,7 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             # APT source fixture, used to prove it stays out of verbose output.
             source.write_text(f"deb https://user:{secret}@mirror.invalid/debian trixie main\n")
             settings = config.Settings(terminal_server_enabled=True, terminal_server_apt_source_file=source)
-            compose = cli.Compose(project, settings=settings, build_apt_sources=True, verbose=True)
+            compose = cli.Compose(project, settings=settings, build_apt_sources=True, verbose=2)
             step = cli.Step(("terminal",), ("build", "terminal-server"))
             variables = compose.variables(step)
             with patch.object(compose, "variables", return_value=variables), patch("loaf.cli.subprocess.run") as run, \

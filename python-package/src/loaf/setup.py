@@ -182,16 +182,16 @@ def config_template(header: str, displayed_defaults: dict[tuple[str, str], str] 
 
 
 def create_file(target: Path, content: str, *, force: bool = False, replacement: str | None = None,
-                group: int | None = None) -> None:
+                group: int | None = None) -> str | None:
     """Write a new settings file. An existing one stays unless force replaces it; a replacement names what --force
-    writes. Save replaced content in a private temporary directory.
+    writes. Save replaced content in a private temporary directory. Return "kept" when the file stays.
     """
     if target.is_symlink() or (target.exists() and not target.is_file()):
         raise SetupError(f"{target} must be a file.")
     if target.exists() and not force:
         if replacement is not None:
-            print(f"Keep the existing {target}. Add --force to replace it with {replacement}.")
-        return
+            print(f"Kept {target}. Add --force to replace it with {replacement}.")
+        return "kept"
     replaced = target.exists()
     previous = None
     with NamedTemporaryFile("w", encoding="utf-8", dir=target.parent, prefix=f".{target.name}.", delete=False) as output:
@@ -211,28 +211,30 @@ def create_file(target: Path, content: str, *, force: bool = False, replacement:
         raise
     finally:
         Path(output.name).unlink(missing_ok=True)
-    print(f"Replaced {target}. The previous file is {previous}." if replaced else f"Created {target}.")
+    print(f"Note: Replaced {target}. The previous file is {previous}." if replaced else f"Created {target}.")
+    return None
 
 
 def prepare_configuration(directory: Path, lower: Sequence[Path], models_name: str | None = "models.ini", *,
-                          force: bool = False, hint: bool = True, system: bool = False) -> None:
+                          force: bool = False, hint: bool = True, system: bool = False) -> str | None:
     """Create config.ini with every default commented out and the model list in effect.
 
     The model list is a copy of the highest lower layer's, so the deployment starts with the same selection.
-    Existing files stay unless force replaces them.
+    Existing files stay unless force replaces them; then return "kept".
     """
     if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
         raise SetupError(f"{directory} must be a local configuration directory.")
     directory.mkdir(parents=True, exist_ok=True)
     group = directory.stat().st_gid if system else None
     header = SYSTEM_CONFIG_HEADER if system else LOCAL_CONFIG_HEADER
-    create_file(directory / config.CONFIG_NAME, config_template(header), force=force,
-                replacement="the commented defaults" if hint else None, group=group)
+    results = {create_file(directory / config.CONFIG_NAME, config_template(header), force=force,
+                           replacement="the commented defaults" if hint else None, group=group)}
     if models_name is not None:
         source = next((layer / models_name for layer in reversed(lower) if (layer / models_name).is_file()), None)
         if source is not None:
-            create_file(directory / models_name, source.read_text(encoding="utf-8"), force=force,
-                        replacement=f"a copy of {source}" if hint else None, group=group)
+            results.add(create_file(directory / models_name, source.read_text(encoding="utf-8"), force=force,
+                                    replacement=f"a copy of {source}" if hint else None, group=group))
+    return "kept" if results == {"kept"} else None
 
 
 SIGNATURE_KEY_LIMIT = 64 * 1024
@@ -268,16 +270,16 @@ def pin_signature_key(config_file: Path, url: str, pinned: str, *, force: bool =
                                      ("package", "code_signature_key_sha256"): fingerprint})
     if edited != text:
         create_file(config_file, edited, force=True, group=group)
-    print(f"Pinned the release signing key with SHA-256 {fingerprint} from {url}.\n"
-          "Compare it with the value that the release's publisher gives on another channel. "
-          "Each run now requires that key.")
+    print(f"Pinned the release signing key from {url}. Each run now requires that key.\n"
+          f"Note: Compare its SHA-256 with the publisher's value from another channel:\n"
+          f"Note: {fingerprint}")
 
 
 def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group: str | None = None,
-                        force: bool = False, research: bool = False) -> None:
+                        force: bool = False, research: bool = False) -> str | None:
     """Create the terminal server key, or with research the research key, from a backup when given.
 
-    An existing key stays unless force replaces it.
+    An existing key stays unless force replaces it; then return "kept".
     """
     label = "research key" if research else "terminal server key"
     check = config.read_research_secret if research else config.read_terminal_secret
@@ -286,8 +288,8 @@ def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group:
     existed = path.exists()
     if existed and not force:
         check(path)
-        print(f"Keep the existing {label} at {path}. Add --force to replace it.")
-        return
+        print(f"Kept the {label} at {path}. Add --force to replace it.")
+        return "kept"
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, pending = mkstemp(dir=path.parent, prefix=".loaf-terminal-key-")
     try:
@@ -306,21 +308,22 @@ def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group:
         Path(pending).unlink(missing_ok=True)
     check(path)
     if existed:
-        print(f"Replaced the research key at {path}. Restart the serving profile and the research controller to "
-              "use it." if research else f"Replaced the terminal server key at {path}. The next Open WebUI start "
-              "updates the saved terminal connection with the new key.")
+        print(f"Replaced the {label} at {path}.\n"
+              + ("Note: Restart serving and the research controller to use the new research key." if research else
+                 "Note: The next Open WebUI start updates its terminal connection to the new key."))
     elif existed is not None:
-        print(f"Created {label} at {path}.")
+        print(f"Created the {label} at {path}.")
+    return None if existed is not None else "kept"
 
 
-def ensure_research_secrets(path: Path, text: str, label: str, *, group: str | None = None) -> None:
+def ensure_research_secrets(path: Path, text: str, label: str, *, group: str | None = None) -> str | None:
     """Create the secret file of a research service once. Its databases keep the first passwords, so it is never
     replaced; delete the file together with the service's volumes to start over."""
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise SetupError(f"{path} must be a file.")
     if path.exists():
-        print(f"Keep the existing {label} secrets at {path}.")
-        return
+        print(f"Kept the {label} secrets at {path}.")
+        return "kept"
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, pending = mkstemp(dir=path.parent, prefix=".loaf-research-secrets-")
     try:
@@ -330,10 +333,11 @@ def ensure_research_secrets(path: Path, text: str, label: str, *, group: str | N
         try:
             os.link(pending, path)
         except FileExistsError:
-            return
+            return "kept"
     finally:
         Path(pending).unlink(missing_ok=True)
     print(f"Created the {label} secrets at {path}.")
+    return None
 
 
 def protect_terminal_key(path: str | Path, group: str | None) -> None:
@@ -458,9 +462,15 @@ def toolkit_files(project: Path, *, download_to: Path | None = None) -> list[Pat
 
 
 def apt(*args: str) -> None:
-    prefix = [] if os.geteuid() == 0 else ["sudo"]
-    options = ["--yes", "--no-remove"] if "install" in args else []
-    subprocess.run([*prefix, "apt-get", *options, *args], check=True)
+    """Run apt-get as root without questions: setup logs its output, so a question would wait unseen.
+
+    sudo asks for the password on the terminal, on a line of its own after the part's status line. dpkg keeps
+    locally changed configuration files, its default answer.
+    """
+    prefix = [] if os.geteuid() == 0 else ["sudo", "-p", "\n[sudo] password for %p: "]
+    options = (["--yes", "--no-remove", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold"]
+               if "install" in args else [])
+    subprocess.run([*prefix, "apt-get", *options, *args], check=True, stdin=subprocess.DEVNULL)
 
 
 def download_toolkit_packages(staging: Path) -> list[Path]:
@@ -774,8 +784,8 @@ def cache_venv_packages(python: Path, cache: Path) -> None:
             subprocess.run(["apt-get", "download", *(f"{name}:{arch}={version}" for name, version, arch in missing)],
                            cwd=cache, check=True, stdout=subprocess.DEVNULL)
         except (OSError, subprocess.CalledProcessError) as exc:
-            print(f"Warning: Could not cache the Debian venv packages for an offline setup: {exc}",
-                  file=sys.stderr, flush=True)
+            # Standard output: setup shows it after the part's status line.
+            print(f"Warning: Could not cache the venv packages for an offline setup: {exc}", flush=True)
             return
     print(f"Python venv packages ready in {cache}")
 
@@ -1033,8 +1043,7 @@ def install_test_packages(project: Path, *, system: bool = False, allow_download
         try:
             apt("install", "--no-install-recommends", *TEST_APT_PACKAGES)
         except (OSError, subprocess.CalledProcessError) as exc:
-            print(f"Continuing with the test wheel cache after the APT install failed: {exc}",
-                  file=sys.stderr, flush=True)
+            print(f"Warning: APT install failed; using the test wheel cache: {exc}", flush=True)
     wheels = cache_directory(project, PYTHON_WHEEL_DIR)
     inputs = {"requirements": file_digest(requirements), "python": identity}
     if wheels_are_current(wheels, inputs, TEST_WHEEL_RECORD):
@@ -1166,19 +1175,16 @@ def check_checkout(project: Path) -> None:
         raise SetupError(f"No Python package found in {project}.")
 
 
-def test_repository_hint(target: Path, config_file: Path) -> str:
-    return (f"To use the repository, edit {config_file} and set:\n"
-            f"  [terminal_server]\n  apt_repository_dir = {target}\n"
-            f"Optional APT source file: {target / TEST_REPOSITORY_SOURCE}\n"
-            "Loaf uses the repository directly. Set apt_source_file to that file if you want to use it explicitly.\n"
-            "For offline use with only this repository, set apt_keep_default_sources = false.\n"
-            "Apply the settings with loaf restart or loaf run. In the chat terminal, run:\n"
-            f"  apt-get update && apt-get install {' '.join(TEST_REPOSITORY_PACKAGES)}")
+# Where the guide explains the settings that use the test repository.
+TEST_REPOSITORY_GUIDE = "loaf docs terminal-server, section APT file repository test"
 
 
-def create_test_repository(image: str, config_file: Path, directory: Path, *, force: bool = False,
-                           configured: Path | None = None) -> None:
-    """Download packages into a flat APT repository and print how to configure it, unless it is configured."""
+def create_test_repository(image: str, directory: Path, *, force: bool = False,
+                           configured: Path | None = None) -> str | None:
+    """Download packages into a flat APT repository and point to the guide, unless it is configured.
+
+    Return "kept" when an existing repository stays.
+    """
     target = directory
     marker = target / TEST_REPOSITORY_LIST
     if target.is_symlink() or (target.exists() and not (
@@ -1186,14 +1192,13 @@ def create_test_repository(image: str, config_file: Path, directory: Path, *, fo
         and marker.read_text(encoding="utf-8", errors="replace") == TEST_REPOSITORY_PACKAGE_LIST
     )):
         raise SetupError(f"{target} exists and is not a loaf test repository. Choose another directory.")
-    hint = test_repository_hint(target, config_file) if configured != target else (
-        f"[terminal_server] apt_repository_dir uses {target}.")
+    hint = (f"Note: To use it, see {TEST_REPOSITORY_GUIDE}." if configured != target
+            else "[terminal_server] apt_repository_dir uses it.")
     if target.exists() and not force:
         if not all((target / name).is_file() for name in ("Packages.xz", TEST_REPOSITORY_SOURCE)):
             raise SetupError(f"{target} is incomplete. Use --force to rebuild it.")
-        print(f"Keep the existing test APT repository {target}. Add --force to download it again.")
-        print(hint)
-        return
+        print(f"Kept {target}; not downloaded again.")
+        return "kept"
     try:
         inspect = subprocess.run(["docker", "image", "inspect", image], stdout=subprocess.DEVNULL,
                                  stderr=subprocess.PIPE, text=True)
@@ -1235,8 +1240,5 @@ def create_test_repository(image: str, config_file: Path, directory: Path, *, fo
             if previous.exists():
                 previous.rename(target)
             raise
-    print(f"Test APT repository in {target}: {len(files)} Debian package{'' if len(files) == 1 else 's'}, "
-          f"{format_bytes(sum(files))}.\nIt holds these packages and the dependencies that the terminal image lacks:")
-    for package in TEST_REPOSITORY_PACKAGES:
-        print(f"  {package}")
+    print(f"Created {target}: {len(files)} package{'' if len(files) == 1 else 's'}, {format_bytes(sum(files))}.")
     print(hint)

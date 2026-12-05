@@ -1,0 +1,19 @@
+// Local AI Ferry: the seeded first account of OpenLIT carries the login service's administrator address.
+// OpenLIT treats its oldest account as instance administrator, and its seed makes it the default organisation's
+// owner. Signing in through the login service with that verified address uses this account.
+const SEED_EMAIL = "user@openlit.io";
+
+let chosen;
+
+async function seedEmail(prisma) {
+	if (chosen) return chosen;
+	const email = (process.env.LOAF_OPENLIT_ADMIN_EMAIL || "").trim().toLowerCase();
+	if (!email || email === SEED_EMAIL) return (chosen = SEED_EMAIL);
+	// Rename the seeded account once; an account that already has the address stays as it is.
+	if (!(await prisma.user.findUnique({ where: { email } }))) {
+		await prisma.user.updateMany({ where: { email: SEED_EMAIL }, data: { email } });
+	}
+	return (chosen = email);
+}
+
+module.exports = { seedEmail };

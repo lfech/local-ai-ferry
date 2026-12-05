@@ -73,8 +73,8 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             (project / "config/mcpo.json").write_bytes(mcpo.json_bytes(example()))
             for arguments, prepares, modes in (
                 (["download", "mcpo"], True, ()),
-                (["download", "models"], None, ("ollama-online",)),
-                (["download"], True, ("ollama-online",)),
+                (["download", "models"], None, ("ollama-download",)),
+                (["download"], True, ("ollama-download",)),
                 (["run", "online"], False, ("mcpo", "open-webui-online")),
                 (["run", "offline"], False, ("mcpo", "open-webui")),
             ):
@@ -93,15 +93,34 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                     else:
                         self.assertEqual(started, [])
 
+    def test_download_hides_mcpo_preparation_output_without_verbose(self):
+        with TemporaryDirectory() as folder:
+            project = Path(folder)
+            (project / "config").mkdir()
+            (project / "config/config.ini").write_text("[mcpo]\nenabled = true\n", encoding="utf-8")
+            (project / "config/mcpo.json").write_bytes(mcpo.json_bytes(example()))
+
+            def prepare(*_args, **_kwargs):
+                print("npm download noise")
+                return "generation"
+
+            for options, visible in (([], False), (["-v"], True)):
+                with (self.subTest(options=options), patch.object(mcpo, "prepare", side_effect=prepare),
+                      patch.object(cli, "execute_plan"), redirect_stdout(StringIO()) as output):
+                    self.assertEqual(cli.main(["--project-dir", folder, *options, "download", "mcpo"]), 0)
+                    text = output.getvalue()
+                    self.assertIn("Prepare MCPO tools", text)
+                    self.assertEqual("npm download noise" in text, visible)
+
     def test_plans_start_mcpo_before_webui_and_stop_disabled_service(self):
         for profile in cli.SERVING:
             with self.subTest(profile=profile):
                 steps = cli.plan(profile, mcpo_server=True)
-                up = steps[2].arguments
+                up = steps[1].arguments
                 self.assertIn("mcpo", up)
                 for service in cli.SERVICES[profile]:
                     self.assertIn(service, up)
-                self.assertIn("mcpo", cli.plan(profile, mcpo_server=False)[1].arguments)
+                self.assertIn("mcpo", cli.plan(profile, mcpo_server=False)[0].arguments)
         self.assertNotIn("mcpo", cli.plan("build", mcpo_server=False)[-1].arguments)
         self.assertIn("mcpo", cli.plan("build", mcpo_server=True)[-1].arguments)
         self.assertIn("mcpo", cli.plan("stop", mcpo_server=False)[-1].profiles)

@@ -2,7 +2,7 @@
 
 ## Core functionality
 
-+ How does the setting of the admin password for openlit and langfuse work? can we make openwebui the single source of truth for logins and keep the admin / normal user distinction? Give the author a plan for that and stop to wait for the answer.
-+ Support multi-LoRA inference like the LoRAX inference server does. If it is possible without doing evil trickery.
++ Support multi-LoRA inference like the LoRAX inference server does. If it is possible without a lot of work?
+What would be necessary to build the lorax ollama, can it use a different backend? Is there even a better inference server that is completely free than ollama for this? Another backend? Write options of a proposal in proposaks
 
 [Development record](../records/development.md)

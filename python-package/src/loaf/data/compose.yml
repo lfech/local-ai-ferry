@@ -24,7 +24,7 @@ x-ollama-gpu: &ollama-gpu
             capabilities: [gpu]
   healthcheck:
     test: [CMD-SHELL, "test -f /tmp/ollama-imports-complete && OLLAMA_HOST=127.0.0.1:11434 ollama list >/dev/null 2>&1"]
-    interval: 5s
+    interval: 2s
     timeout: 5s
     retries: 12
     # The startup wrapper imports the entire catalog before reporting ready.
@@ -41,6 +41,9 @@ x-webui: &webui
   environment: &webui-settings
     OLLAMA_BASE_URL: http://ollama-offline:11434
     WEBUI_AUTH: "${LOAF_WEBUI_AUTH:-true}"
+    # Without the login service, password sign-in and sign-up are the defaults; compose.login.yml overrides both.
+    ENABLE_LOGIN_FORM: "true"
+    ENABLE_SIGNUP: "true"
     ENABLE_API_KEYS: "${LOAF_WEBUI_API_KEYS_ENABLE:-true}"
     LOAF_MCPO_TOOLS: "${LOAF_WEBUI_MCPO_TOOLS:-all}"
     ENABLE_SUBAGENTS: "${LOAF_WEBUI_SUBAGENTS:-true}"
@@ -77,7 +80,7 @@ x-webui: &webui
       host_ip: "${LOAF_WEBUI_BIND_ADDRESS:-127.0.0.1}"
   healthcheck:
     test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).close()"]
-    interval: 5s
+    interval: 2s
     timeout: 5s
     retries: 12
     start_period: 2m
@@ -111,6 +114,8 @@ x-research-langfuse-app: &research-langfuse-app
 # Langfuse's settings besides its secrets, shared by its web service and worker.
 x-research-langfuse-environment: &research-langfuse-environment
   TELEMETRY_ENABLED: "false"
+  # Without the login service, the generated init user and sign-up are the defaults.
+  AUTH_DISABLE_SIGNUP: "false"
   DATABASE_HOST: research-langfuse-postgres
   DATABASE_USERNAME: postgres
   DATABASE_NAME: postgres
@@ -161,13 +166,13 @@ services:
     networks: [mcpo-control]
     healthcheck:
       test: [CMD, python3, /opt/loaf-mcpo/runtime.py, health]
-      interval: 5s
+      interval: 2s
       timeout: 10s
       retries: 5
       start_period: 30s
     restart: unless-stopped
 
-  ollama-online:
+  ollama-download:
     scale: 1
     profiles: [download]
     image: loaf/ollama-online:${LOAF_NAMESPACE:-latest}
@@ -188,7 +193,7 @@ services:
     healthcheck:
       # A client connects to loopback, although the server binds to 0.0.0.0.
       test: [CMD-SHELL, "OLLAMA_HOST=127.0.0.1:11434 ollama list >/dev/null 2>&1"]
-      interval: 5s
+      interval: 2s
       timeout: 5s
       retries: 12
     # A prepared downloader must not restart automatically on the offline host.
@@ -290,7 +295,7 @@ services:
     networks: [terminal-control]
     healthcheck:
       test: [CMD, curl, --noproxy, "*", -fsS, http://terminal-server:8000/health]
-      interval: 5s
+      interval: 2s
       timeout: 3s
       retries: 5
     stop_grace_period: 45s
@@ -321,7 +326,7 @@ services:
       web: {}
     healthcheck:
       test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).close()"]
-      interval: 5s
+      interval: 2s
       timeout: 5s
       retries: 12
       start_period: 20s
@@ -363,7 +368,7 @@ services:
     networks: [research-control]
     healthcheck:
       test: [CMD, python3, /opt/loaf-research/client.py, health]
-      interval: 5s
+      interval: 2s
       timeout: 5s
       retries: 6
       start_period: 10s
@@ -395,7 +400,7 @@ services:
     networks: [research-control, telemetry]
     healthcheck:
       test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:13133/', timeout=3).close()"]
-      interval: 5s
+      interval: 2s
       timeout: 5s
       retries: 6
       start_period: 5s
@@ -432,7 +437,7 @@ services:
     volumes: [langfuse-clickhouse:/var/lib/clickhouse]
     healthcheck:
       test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
-      interval: 5s
+      interval: 2s
       timeout: 5s
       retries: 20
   research-langfuse-redis:
@@ -473,7 +478,7 @@ services:
     networks: [research-langfuse]
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:3030/api/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
-      interval: 5s
+      interval: 2s
       timeout: 5s
       retries: 30
       start_period: 20s
@@ -490,7 +495,8 @@ services:
       LANGFUSE_INIT_ORG_NAME: loaf
       LANGFUSE_INIT_PROJECT_ID: research
       LANGFUSE_INIT_PROJECT_NAME: research
-      LANGFUSE_INIT_USER_EMAIL: research@loaf.local
+      # The login service's administrator with [login] enabled, so that both sign-ins share the account.
+      LANGFUSE_INIT_USER_EMAIL: "${LOAF_LANGFUSE_ADMIN_EMAIL:-research@loaf.local}"
       LANGFUSE_INIT_USER_NAME: Research
     ports:
       - target: 3000
@@ -500,7 +506,7 @@ services:
     networks: [research-langfuse, research-ui, telemetry]
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/api/public/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
-      interval: 5s
+      interval: 2s
       timeout: 5s
       retries: 40
       start_period: 30s
@@ -519,14 +525,17 @@ services:
     environment:
       CLICKHOUSE_USER: default
       CLICKHOUSE_DATABASE: openlit
-      CLICKHOUSE_ALWAYS_RUN_INITDB_SCRIPTS: "true"
+      # The entrypoint runs the init scripts only on an empty volume. Leaving this unset skips the temporary
+      # server on later starts, which otherwise delays OpenLIT by about a minute.
     volumes: [openlit-clickhouse:/var/lib/clickhouse]
     networks: [research-openlit]
     healthcheck:
       test: [CMD-SHELL, 'clickhouse-client --host=research-openlit-clickhouse --user=default --password="$$CLICKHOUSE_PASSWORD" --query="SELECT 1"']
-      interval: 5s
+      interval: 2s
       timeout: 5s
       retries: 30
+      # The first start runs the init scripts through a temporary server; do not call that a failure.
+      start_period: 120s
     restart: unless-stopped
   research-openlit:
     scale: 1
@@ -534,12 +543,14 @@ services:
     image: loaf/research-openlit:${LOAF_NAMESPACE:-latest}
     pull_policy: never
     build:
-      dockerfile_inline: "FROM ghcr.io/openlit/openlit:2.2.0@sha256:ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e"
+      context: ${LOAF_DOCKER_DIR:-./docker}/research-openlit-app
     env_file:
       - path: "${LOAF_RESEARCH_OPENLIT_SECRET_FILE:-/dev/null}"
         required: false
     environment:
       TELEMETRY_ENABLED: "false"
+      # Without the login service, OpenLIT keeps its password sign-in and sign-up; compose.login.yml turns it off.
+      LOAF_OPENLIT_PASSWORD_LOGIN: "true"
       INIT_DB_HOST: research-openlit-clickhouse
       INIT_DB_PORT: "8123"
       INIT_DB_DATABASE: openlit
@@ -559,10 +570,75 @@ services:
     networks: [research-openlit, research-ui, telemetry]
     healthcheck:
       test: [CMD, node, -e, "fetch('http://127.0.0.1:3000').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
-      interval: 5s
+      interval: 2s
       timeout: 5s
       retries: 40
       start_period: 30s
+    restart: unless-stopped
+
+  # [login]: Rauthy, the one sign-in for Open WebUI, Langfuse and OpenLIT. loaf adds compose.login.yml, which
+  # connects them, while [login] enabled = true, and writes the files under LOAF_LOGIN_DIR before each start.
+  login:
+    scale: 1
+    profiles: [login]
+    image: loaf/login:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    build:
+      context: ${LOAF_DOCKER_DIR:-./docker}/login
+    env_file:
+      - path: "${LOAF_LOGIN_RAUTHY_ENV:-/dev/null}"
+        required: false
+    environment:
+      # Browsers and the applications use the same issuer, [login] url/auth/v1. Rauthy listens on the URL's port,
+      # where the applications reach the URL's name through this service's alias on the login network. With an
+      # http URL, that port is also the published one. With an https URL, a reverse proxy holds the browsers'
+      # certificate and forwards to the published plain http port; Rauthy's https port has loaf's certificate.
+      LISTEN_SCHEME: "${LOAF_LOGIN_SCHEME:-http}"
+      LISTEN_PORT_HTTP: "${LOAF_LOGIN_HTTP_PORT:-3100}"
+      LISTEN_PORT_HTTPS: "${LOAF_LOGIN_HTTPS_PORT:-8443}"
+      PUB_URL: "${LOAF_LOGIN_PUB_URL:-login.localhost:3100}"
+      TLS_CERT: /run/loaf-login/tls.crt
+      TLS_KEY: /run/loaf-login/tls.key
+      RP_ID: "${LOAF_LOGIN_HOST:-login.localhost}"
+      RP_ORIGIN: "${LOAF_LOGIN_ORIGIN:-http://login.localhost:3100}"
+      # Plain http cannot set the default __Host- cookies outside a browser's localhost exception.
+      COOKIE_MODE: "${LOAF_LOGIN_COOKIE_MODE:-danger-insecure}"
+      # One node with its database and cluster ports on loopback only.
+      HQL_NODE_ID: "1"
+      HQL_NODES: "1 localhost:8100 localhost:8200"
+      HQL_LISTEN_ADDR_API: 127.0.0.1
+      HQL_LISTEN_ADDR_RAFT: 127.0.0.1
+      ENC_KEY_ACTIVE: loaf
+      BOOTSTRAP_ADMIN_EMAIL: "${LOAF_LOGIN_ADMIN_EMAIL:-admin@localhost}"
+      EVENT_EMAIL: "${LOAF_LOGIN_ADMIN_EMAIL:-admin@localhost}"
+      # The administrator signs in with a password; MFA stays optional for every account.
+      ADMIN_FORCE_MFA: "false"
+      # Email OTP is Rauthy's only OTP provider; it needs an SMTP server that loaf does not configure.
+      OTP_ENABLE: "true"
+      OTP_EMAIL_ENABLE: "true"
+      # The applications' clients and the user role; each start applies changed redirect addresses and secrets.
+      BOOTSTRAP_DIR: /run/loaf-login/bootstrap
+      BOOTSTRAP_RECONCILE: "true"
+      # No outbound connection: no release check; SMTP, geolocation and upstream providers stay unset.
+      DISABLE_APP_VERSION_CHECK: "true"
+    volumes:
+      - login:/app/data
+      - "${LOAF_LOGIN_DIR:-/dev/null}/service:/run/loaf-login:ro"
+    ports:
+      - target: "${LOAF_LOGIN_HTTP_PORT:-3100}"
+        published: "${LOAF_LOGIN_PORT:-3100}"
+        host_ip: "${LOAF_LOGIN_BIND_ADDRESS:-127.0.0.1}"
+    networks:
+      login:
+        aliases: ["${LOAF_LOGIN_HOST:-login.localhost}"]
+      login-publish: {}
+    healthcheck:
+      # Rauthy's database answers on loopback, and its plain http port serves the sign-in page.
+      test: [CMD, /loaf/busybox, sh, -c, '/loaf/busybox wget -q -O /dev/null http://127.0.0.1:8200/health && /loaf/busybox wget -q -O /dev/null "http://127.0.0.1:$$LISTEN_PORT_HTTP/auth/v1/health"']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
     restart: unless-stopped
 
 secrets:
@@ -605,6 +681,8 @@ volumes:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-openlit-clickhouse"
   openlit-data:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-openlit-data"
+  login:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-login"
 
 # --- Routing: downloader access and browser publishing are separate from Ollama ---
 networks:
@@ -636,3 +714,14 @@ networks:
   inference:
     # Local container communication, with no external network route.
     internal: true
+  # The login service and its applications. OpenLIT refuses an issuer that resolves to a private address, so the
+  # subnet is [login] subnet, outside the private ranges; the network stays internal.
+  login:
+    internal: true
+    ipam:
+      config:
+        - subnet: "${LOAF_LOGIN_SUBNET:-198.18.0.0/24}"
+  # The login service's published port, without IP masquerading: Rauthy gets no outbound connections.
+  login-publish:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"

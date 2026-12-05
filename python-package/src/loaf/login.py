@@ -1,0 +1,383 @@
+"""The login service: Rauthy as the one sign-in for Open WebUI, Langfuse and OpenLIT.
+
+[login] enabled = true starts it with the serving profile. Each application signs in through OpenID Connect at the
+issuer URL/auth/v1, where URL is [login] url, by default http://login.localhost:PORT. Browsers resolve any name
+below localhost to this host without a hosts entry and reach the published port; the containers reach the same name
+through a Compose network alias on the internal login network. That network's subnet lies outside the private
+ranges, because OpenLIT refuses an issuer whose name resolves to a private address.
+
+An https URL puts the login service behind a reverse proxy that holds the certificate for its name: the published
+port then serves plain http for the proxy, and the containers reach Rauthy's https port under the same name. A
+certificate authority that loaf creates, limited to that name, signs Rauthy's certificate; the applications trust it.
+
+[login] secret_file keeps the service's secrets and certificates. Before each start loaf writes the files that
+the containers read into a runtime directory under the deployment's data directory.
+"""
+
+from __future__ import annotations
+
+import base64
+from contextlib import suppress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+from tempfile import TemporaryDirectory, mkstemp
+from urllib.parse import urlsplit
+
+from . import assets, config, research
+
+SERVICE = "login"
+PROFILE = "login"
+IMAGE = "loaf/login"
+VOLUME = "login"
+# The Rauthy role that Open WebUI maps to its user role; Rauthy's own admin role maps to Open WebUI's admin.
+USER_ROLE = "user"
+ADMIN_ROLE = "admin"
+SECRET_FILE_LIMIT = 64 * 1024
+SECRET_NAMES = ("HQL_SECRET_RAFT", "HQL_SECRET_API", "ENC_KEY", "ADMIN_PASSWORD", "OPEN_WEBUI_SECRET",
+                "LANGFUSE_SECRET", "OPENLIT_SECRET", "TLS_HOST", "CA_KEY", "CA_CERT", "TLS_KEY", "TLS_CERT")
+# Each application's client secret variable in [login] secret_file and the variable its container reads.
+CLIENT_SECRETS = {"open-webui": ("OPEN_WEBUI_SECRET", "OAUTH_CLIENT_SECRET"),
+                  "langfuse": ("LANGFUSE_SECRET", "AUTH_CUSTOM_CLIENT_SECRET"),
+                  "openlit": ("OPENLIT_SECRET", "OKTA_CLIENT_SECRET")}
+CA_DAYS = 3650
+CERTIFICATE_DAYS = 397
+VALUE = re.compile(r"[A-Za-z0-9._-]{1,40000}")
+
+
+class LoginError(ValueError):
+    """The login service's secrets or certificates cannot be used."""
+
+
+def image_name(namespace: str) -> str:
+    return f"{IMAGE}:{config.namespace_name(namespace) or 'latest'}"
+
+
+# Rauthy's plain http port inside its container when an https URL puts it behind a reverse proxy.
+PROXY_PORT = 8080
+
+
+def url(settings: config.Settings) -> str:
+    """The address that browsers use for the login service."""
+    return settings.login_url or f"http://login.localhost:{settings.login_port}"
+
+
+def host(settings: config.Settings) -> str:
+    return urlsplit(url(settings)).hostname
+
+
+def admin_email(settings: config.Settings) -> str:
+    """Rauthy's bootstrap administrator, also of Langfuse and OpenLIT: admin@[login] tls_host."""
+    return f"admin@{settings.login_tls_host}"
+
+
+def langfuse_admin_email(settings: config.Settings) -> str:
+    """Langfuse rejects an email domain without a dot, so localhost becomes localhost.localdomain."""
+    host = settings.login_tls_host
+    return f"admin@{host}" if "." in host else f"admin@{host}.localdomain"
+
+
+def behind_proxy(settings: config.Settings) -> bool:
+    return url(settings).startswith("https://")
+
+
+def issuer(settings: config.Settings) -> str:
+    return f"{url(settings)}/auth/v1"
+
+
+def listener(settings: config.Settings) -> dict[str, str]:
+    """Rauthy's listeners: the URL's own port inside the container, where the applications reach it under the
+    URL's name, and the port that loaf publishes on [login] bind_address:port."""
+    parts = urlsplit(url(settings))
+    default = 443 if parts.scheme == "https" else 80
+    port = parts.port or default
+    # Rauthy's RP_ORIGIN always names the port, even the scheme's default; it compares it to the browser origin.
+    origin = f"{parts.scheme}://{parts.hostname}:{port}"
+    if parts.scheme == "https":
+        return {"LOAF_LOGIN_SCHEME": "http_https", "LOAF_LOGIN_HTTP_PORT": str(PROXY_PORT),
+                "LOAF_LOGIN_HTTPS_PORT": str(port), "LOAF_LOGIN_PUB_URL": parts.netloc,
+                "LOAF_LOGIN_ORIGIN": origin, "LOAF_LOGIN_COOKIE_MODE": "host"}
+    # Plain http cannot set Rauthy's default __Host- cookies outside a browser's localhost exception.
+    return {"LOAF_LOGIN_SCHEME": "http", "LOAF_LOGIN_HTTP_PORT": str(port), "LOAF_LOGIN_HTTPS_PORT": "8443",
+            "LOAF_LOGIN_PUB_URL": parts.netloc, "LOAF_LOGIN_ORIGIN": origin,
+            "LOAF_LOGIN_COOKIE_MODE": "danger-insecure"}
+
+
+def webui_url(settings: config.Settings) -> str:
+    return settings.login_webui_url or settings.webui_url()
+
+
+def proxy_sites(settings: config.Settings) -> dict[str, str | int | None]:
+    """The reverse proxy's view: the public WebUI name and port of an https [login] webui_url, and with an
+    https [login] url the login service's public name, port and published plain http backend."""
+    webui = urlsplit(settings.login_webui_url or "")
+    webui_https = webui.scheme == "https"
+    sites: dict[str, str | int | None] = {
+        "webui_name": webui.hostname if webui_https else None,
+        "webui_port": (webui.port or 443) if webui_https else 443,
+        "login_name": None, "login_backend": None, "login_port": 443}
+    if settings.login_enabled and behind_proxy(settings):
+        sites.update(login_name=host(settings), login_port=urlsplit(url(settings)).port or 443,
+                     login_backend=config.local_url(settings.login_bind_address, settings.login_port,
+                                                    numeric_loopback=True))
+    return sites
+
+
+def secret_file(settings: config.Settings, project: Path) -> Path:
+    return config.terminal_secret_path(project, settings.login_secret_file)
+
+
+def runtime_dir(project: Path, namespace: str) -> Path:
+    """The files that the containers read, written from [login] secret_file before each start."""
+    return assets.data_path(project, Path("dist/login")) / namespace
+
+
+def compose_files(settings: config.Settings) -> tuple[Path, ...]:
+    return (assets.DATA_DIR / "compose.login.yml",) if settings.login_enabled else ()
+
+
+def compose_variables(settings: config.Settings, project: Path, namespace: str) -> dict[str, str]:
+    """Without the login service, Langfuse and OpenLIT keep their own administrator accounts."""
+    if not settings.login_enabled:
+        return {"LOAF_LANGFUSE_ADMIN_EMAIL": "research@loaf.local"}
+    directory = runtime_dir(project, namespace)
+    return {
+        "LOAF_LOGIN_DIR": str(directory),
+        "LOAF_LOGIN_RAUTHY_ENV": str(directory / "rauthy.env"),
+        "LOAF_LOGIN_ISSUER": issuer(settings),
+        "LOAF_LOGIN_HOST": host(settings),
+        **listener(settings),
+        "LOAF_LOGIN_WEBUI_URL": webui_url(settings),
+        "LOAF_LOGIN_ADMIN_EMAIL": admin_email(settings),
+        "LOAF_LANGFUSE_ADMIN_EMAIL": langfuse_admin_email(settings),
+    }
+
+
+def clients(settings: config.Settings, values: dict[str, str]) -> list[dict]:
+    """Rauthy's bootstrap clients: confidential, authorization code, RS256 ID tokens, and S256 PKCE except for
+    OpenLIT, whose OpenID provider sends no code challenge; its client secret alone protects the code exchange."""
+    def client(identity: str, name: str, redirect: str, logout: list[str], *, pkce: bool = True) -> dict:
+        return {
+            "id": identity, "name": name, "secret": {"Plain": values[CLIENT_SECRETS[identity][0]]},
+            "redirect_uris": [redirect], "post_logout_redirect_uris": logout, "enabled": True,
+            "flows_enabled": ["authorization_code", "refresh_token"], "access_token_alg": "RS256",
+            "id_token_alg": "RS256", "auth_code_lifetime": 60, "access_token_lifetime": 1800,
+            "scopes": ["openid", "profile", "email", "groups"], "default_scopes": ["openid", "profile", "email"],
+            "challenges": ["S256"] if pkce else None, "force_mfa": False,
+        }
+
+    webui = webui_url(settings)
+    langfuse = research.web_url(settings.research_langfuse_bind_address, settings.research_langfuse_port)
+    openlit = research.web_url(settings.research_openlit_bind_address, settings.research_openlit_port)
+    return [client("open-webui", "Open WebUI", f"{webui}/oauth/oidc/callback", [f"{webui}/auth"]),
+            client("langfuse", "Langfuse", f"{langfuse}/api/auth/callback/custom", [langfuse]),
+            client("openlit", "OpenLIT", f"{openlit}/api/auth/callback/okta", [openlit], pkce=False)]
+
+
+# --- [login] secret_file ---
+
+def new_password() -> str:
+    """A random initial password that has every character class a password policy may ask for."""
+    return f"{secrets.token_urlsafe(24)}-Lf7"
+
+
+def encode(text: str) -> str:
+    return base64.urlsafe_b64encode(text.encode("ascii")).decode("ascii").rstrip("=")
+
+
+def decode(value: str) -> str:
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)).decode("ascii")
+
+
+def parse_secrets(data: bytes, label: str | Path) -> dict[str, str]:
+    if len(data) > SECRET_FILE_LIMIT or not data.isascii():
+        raise config.ConfigError(f"{label}: expected an ASCII login secret file of at most 64 KiB.")
+    values = {}
+    for number, line in enumerate(data.decode("ascii").splitlines(), 1):
+        key, separator, value = line.partition("=")
+        if not separator or key not in SECRET_NAMES or key in values or not VALUE.fullmatch(value):
+            raise config.ConfigError(f"{label}, line {number}: expected one supported VARIABLE=value entry.")
+        values[key] = value
+    if missing := set(SECRET_NAMES) - values.keys():
+        raise config.ConfigError(f"{label}: missing {', '.join(sorted(missing))}.")
+    if any(len(values[name]) != 64 for name, _ in CLIENT_SECRETS.values()):
+        raise config.ConfigError(f"{label}: each client secret must have exactly 64 characters.")
+    return values
+
+
+def read_secrets(path: Path) -> dict[str, str]:
+    if not path.is_file() or path.is_symlink():
+        raise FileNotFoundError(f"The login secret file is missing or is not a regular file: {path}. Create it with "
+                                "'loaf setup login-key'.")
+    with path.open("rb") as source:
+        return parse_secrets(source.read(SECRET_FILE_LIMIT + 1), path)
+
+
+def format_secrets(values: dict[str, str]) -> str:
+    return "".join(f"{key}={values[key]}\n" for key in SECRET_NAMES)
+
+
+def openssl(*arguments: str, cwd: Path) -> None:
+    if not shutil.which("openssl"):
+        raise LoginError("loaf setup login-key needs the openssl command. Install the openssl package.")
+    result = subprocess.run(["openssl", *arguments], cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            text=True)
+    if result.returncode:
+        raise LoginError(f"openssl {arguments[0]} failed: {result.stderr.strip()}")
+
+
+def certificates(host: str, ca: tuple[str, str] | None = None) -> dict[str, str]:
+    """Issue the service's certificate for host, with a new authority unless ca gives its key and certificate.
+
+    The authority may sign only host: a browser that trusts it trusts no other name.
+    """
+    with TemporaryDirectory(prefix="loaf-login-") as temporary:
+        directory = Path(temporary)
+        if ca is None:
+            openssl("req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                    "-keyout", "ca.key", "-out", "ca.crt", "-days", str(CA_DAYS), "-subj",
+                    f"/CN=Local AI Ferry login CA for {host}",
+                    "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+                    "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+                    "-addext", f"nameConstraints=critical,permitted;DNS:{host}", cwd=directory)
+        else:
+            (directory / "ca.key").write_text(ca[0], encoding="ascii")
+            (directory / "ca.crt").write_text(ca[1], encoding="ascii")
+        (directory / "tls.ext").write_text(
+            f"subjectAltName=DNS:{host}\nbasicConstraints=critical,CA:FALSE\n"
+            "keyUsage=critical,digitalSignature\nextendedKeyUsage=serverAuth\n", encoding="ascii")
+        openssl("req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes",
+                "-keyout", "tls.key", "-out", "tls.csr", "-subj", f"/CN={host}", cwd=directory)
+        openssl("x509", "-req", "-in", "tls.csr", "-CA", "ca.crt", "-CAkey", "ca.key",
+                "-set_serial", f"0x{secrets.token_hex(16)}", "-days", str(CERTIFICATE_DAYS),
+                "-extfile", "tls.ext", "-out", "tls.crt", cwd=directory)
+        read = lambda name: (directory / name).read_text(encoding="ascii")  # noqa: E731
+        return {"TLS_HOST": host, "CA_KEY": encode(read("ca.key")), "CA_CERT": encode(read("ca.crt")),
+                "TLS_KEY": encode(read("tls.key")), "TLS_CERT": encode(read("tls.crt"))}
+
+
+def new_secrets(host: str) -> dict[str, str]:
+    values = {"HQL_SECRET_RAFT": secrets.token_hex(32), "HQL_SECRET_API": secrets.token_hex(32),
+              "ENC_KEY": secrets.token_hex(32), "ADMIN_PASSWORD": new_password(),
+              **{name: secrets.token_hex(32) for name, _ in CLIENT_SECRETS.values()}}
+    return {**values, **certificates(host)}
+
+
+def write_private(path: Path, text: str, *, group: str | None = None, replace: bool = False) -> bool:
+    """Publish an owner-only file, or one that the system deployment's group reads; False if it appeared meanwhile."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, pending = mkstemp(dir=path.parent, prefix=".loaf-login-")
+    try:
+        with os.fdopen(descriptor, "w", encoding="ascii") as output:
+            output.write(text)
+        if group is not None:
+            with suppress(LookupError):
+                shutil.chown(pending, group=group)
+                os.chmod(pending, 0o640)
+        if replace:
+            os.replace(pending, path)
+            return True
+        try:
+            os.link(pending, path)
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        Path(pending).unlink(missing_ok=True)
+
+
+def ensure_secrets(path: Path, host: str, *, group: str | None = None, renew: bool = False) -> str | None:
+    """Create [login] secret_file once; afterwards issue a new certificate when host changed or renew asks.
+
+    Only the applications use the certificate, behind a reverse proxy; browsers trust the proxy's certificate.
+    Rauthy's database depends on the other secrets, so loaf never replaces them. Return "kept" when nothing changed.
+    """
+    if path.is_symlink() or (path.exists() and not path.is_file()):
+        raise LoginError(f"{path} must be a file.")
+    if not path.exists():
+        if write_private(path, format_secrets(new_secrets(host)), group=group):
+            print(f"Created {path} with a certificate for {host}.")
+            return None
+    values = read_secrets(path)
+    if values["TLS_HOST"] == host and not renew:
+        print(f"Kept {path}. Add --force to issue a new certificate.")
+        return "kept"
+    authority = None if values["TLS_HOST"] != host else (decode(values["CA_KEY"]), decode(values["CA_CERT"]))
+    values.update(certificates(host, authority))
+    write_private(path, format_secrets(values), group=group, replace=True)
+    if authority is None:
+        print(f"Issued a new certificate authority and certificate for {host} in {path}.")
+    else:
+        print(f"Issued a new certificate for {host} in {path}.")
+    return None
+
+
+def certificate_end(values: dict[str, str]) -> str | None:
+    """The service certificate's expiry date as openssl prints it, or None without openssl."""
+    if not shutil.which("openssl"):
+        return None
+    result = subprocess.run(["openssl", "x509", "-noout", "-enddate"], input=decode(values["TLS_CERT"]),
+                            capture_output=True, text=True)
+    return result.stdout.strip().removeprefix("notAfter=") or None
+
+
+# --- Runtime files ---
+
+def write_runtime(settings: config.Settings, project: Path, namespace: str) -> Path:
+    """Write what the login service and its applications read, from [login] secret_file and the settings.
+
+    The directory is owner-only, or shared with the group of a system deployment, so that host users cannot
+    read it. The certificate key and Rauthy's bootstrap files inside stay readable for Rauthy's own user.
+    """
+    values = read_secrets(secret_file(settings, project))
+    if behind_proxy(settings) and values["TLS_HOST"] != settings.login_tls_host:
+        raise LoginError(f"The login certificate names {values['TLS_HOST']}, but [login] tls_host is "
+                         f"{settings.login_tls_host}. Run 'loaf setup login-key' to issue one for it.")
+    directory = runtime_dir(project, namespace)
+    if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+        raise LoginError(f"{directory} must be a directory.")
+    shared = bool(directory.parent.exists() and directory.parent.stat().st_mode & stat.S_ISGID)
+    directory.mkdir(parents=True, exist_ok=True)
+    directory.chmod(0o2770 if shared else 0o700)
+    private, public = (0o640 if shared else 0o600), 0o644
+    enc_key = base64.b64encode(bytes.fromhex(values["ENC_KEY"])).decode("ascii")
+    files = {
+        "rauthy.env": (f"HQL_SECRET_RAFT={values['HQL_SECRET_RAFT']}\nHQL_SECRET_API={values['HQL_SECRET_API']}\n"
+                       f"ENC_KEYS=loaf/{enc_key}\nBOOTSTRAP_ADMIN_PASSWORD_PLAIN={values['ADMIN_PASSWORD']}\n",
+                       private),
+        **{f"{identity}.env": (f"{variable}={values[name]}\n", private)
+           for identity, (name, variable) in CLIENT_SECRETS.items()},
+        "ca.crt": (decode(values["CA_CERT"]), public),
+        "service/tls.crt": (decode(values["TLS_CERT"]) + decode(values["CA_CERT"]), public),
+        "service/tls.key": (decode(values["TLS_KEY"]), public),
+        "service/bootstrap/clients.json": (json.dumps(clients(settings, values), indent=2) + "\n", public),
+        "service/bootstrap/roles.json": (json.dumps([{"name": ADMIN_ROLE}, {"name": USER_ROLE}]) + "\n", public),
+    }
+    for relative, (text, mode) in files.items():
+        target = directory / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.parent != directory:
+            target.parent.chmod(0o755)
+        if target.is_symlink() or (target.exists() and not target.is_file()):
+            raise LoginError(f"{target} must be a regular file.")
+        if target.is_file() and target.read_text(encoding="ascii") == text and stat.S_IMODE(target.stat().st_mode) == mode:
+            continue
+        descriptor, pending = mkstemp(dir=target.parent, prefix=".loaf-login-")
+        try:
+            with os.fdopen(descriptor, "w", encoding="ascii") as output:
+                output.write(text)
+            os.chmod(pending, mode)
+            os.replace(pending, target)
+        finally:
+            Path(pending).unlink(missing_ok=True)
+    return directory
+
+
+def ready_entry(settings: config.Settings) -> tuple[str, str]:
+    """The login service's account page and its administrator, for the list of ready services."""
+    return ("Login", f"{url(settings)}/auth/v1/account ({admin_email(settings)})")

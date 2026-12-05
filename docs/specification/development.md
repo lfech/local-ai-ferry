@@ -16,6 +16,15 @@ See the [development rules](#development-rules). Skip empty steps.
 6. Run the additional [audit](#audit)
 7. Update record entries as necessary in the folder [Records](../records/)
 
+Passive rules are found in [passive rules](#passive-rules)
+
+### Passive Rules
+Always clean up after you unless explicitly exempted therefrom:
++ never use the default loaf namespace for testing
++ keep the default namespace's ressources
++ remove unused, exited docker containers
++ clean up dangling images, unused volumes and networks
+
 ### Issue Fixing
 
 Match the numbered [problem fix decisions](../issues/resolutions.md#problem-fix-decisions) to the [active issues](../issues/issues.md). Any missing items shall mean to carry out your proposed fix. Report any resolution that cannot be matched to an issue before changing the issue or its resolution.

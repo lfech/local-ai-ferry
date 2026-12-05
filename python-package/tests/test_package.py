@@ -139,11 +139,11 @@ class PackageTests(unittest.TestCase):
     def test_verbose_dry_run_prints_copyable_compose_commands(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
-            result = self.invoke_project(folder, '-v', 'run', 'offline', '--dry-run')
+            result = self.invoke_project(folder, '-vv', 'run', 'offline', '--dry-run')
             self.assertEqual(result.returncode, 0, result.stderr)
-            commands = [line for line in result.stdout.splitlines() if not line.startswith(b'Note: ')]
+            commands = [line for line in result.stdout.splitlines() if line.startswith(b'+ ')]
             # One Compose up starts the serving, web search and other dependent services.
-            self.assertEqual(len(commands), 4)
+            self.assertEqual(len(commands), 3)
             self.assertTrue(all(line.startswith(b'+ ') and b'LOAF_NAMESPACE' in line for line in commands))
             self.assertIn(b'docker', commands[0])
             self.assertTrue(any(b'searxng' in line for line in commands))
@@ -231,7 +231,7 @@ class PackageTests(unittest.TestCase):
             (Path(folder) / 'python-package/pyproject.toml').touch()
             (Path(folder) / 'python-package/src/loaf/data/compose.yml').write_text('services: {}\n', encoding='utf-8')
             (Path(folder) / 'compose.yml').write_text('services: {}\n', encoding='utf-8')
-            result = self.invoke(folder, '--project-dir', '.', '-v', 'download', '--dry-run')
+            result = self.invoke(folder, '--project-dir', '.', '-vv', 'download', '--dry-run')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f"--file {DATA / 'compose.yml'}".encode(), result.stdout)
             self.assertIn(cli.read_models(DATA / 'config/models.ini')[0].source.encode(), result.stdout)
@@ -255,11 +255,9 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b'Ran 2 tests', result.stderr)
         self.assertIn(b'OK (skipped=1)', result.stderr)
-        self.assertIn(b'Other checkout tests\n', result.stderr)
-        self.assertIn(b'  OK (1 passed, 1 skipped)', result.stderr)
-        self.assertIn(b'ETA is n/a', result.stderr)
-        self.assertIn(b'[##########] 2/2 | 1 ok  1 skipped  0 failed', result.stderr)
-        self.assertIn(b'Total [##########] 2/2 ETA n/a', result.stderr)
+        self.assertIn(b'Note: real runtime measurements do not exist for 1/1 test cases.', result.stderr)
+        self.assertIn(b'Total [##########] 2/2 | 1 ok  1 skipped  0 failed', result.stderr)
+        self.assertNotIn(b'Other checkout tests', result.stderr)
         self.assertNotIn(b'test_example', result.stderr)
         self.assertEqual(result.stdout, b'')
         self.assertNotIn(b'fixture stderr', result.stderr)
@@ -301,7 +299,7 @@ class PackageTests(unittest.TestCase):
             log.write_text("Previous test log\n", encoding="utf-8")
             result = self.invoke_project(folder, "test")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(b"Total [----------] 0/2 ETA 8s", result.stderr)
+            self.assertIn(b"Total [----------] 0/2 | 0 ok  0 skipped  0 failed  ETA 8s", result.stderr)
             self.assertNotIn("Previous test log", log.read_text(encoding="utf-8"))
             stored = json.loads(timing.read_text())
             self.assertAlmostEqual(stored[case + "example"], 6, places=1)
@@ -311,10 +309,11 @@ class PackageTests(unittest.TestCase):
                 fixture.write("    def test_new(self): pass\n")
             result = self.invoke_project(folder, "test")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(b"ETA n/a | Total [----------] 0/3 ETA n/a", result.stderr)
+            self.assertRegex(result.stderr, rb"Total \[----------\] 0/3 \| 0 ok  0 skipped  0 failed  ETA \d+s")
+            self.assertIn(b"Note: real runtime measurements do not exist for 1/2 test cases.", result.stderr)
             self.assertIn(case + "new", json.loads(timing.read_text()))
 
-    def test_enabling_an_unmeasured_test_hides_its_group_and_total_estimates(self):
+    def test_unmeasured_tests_get_a_host_scaled_estimate(self):
         with tempfile.TemporaryDirectory() as folder:
             tests = self.fixture_suite(folder)
             (tests / "test_catalog.py").write_text(dedent('''\
@@ -334,47 +333,53 @@ class PackageTests(unittest.TestCase):
             with patch.dict(environ, RUN_CATALOG_TESTS="0"):
                 disabled = self.invoke_project(folder, "test")
             self.assertEqual(disabled.returncode, 0, disabled.stderr)
-            self.assertIn(b"ETA 8s | Total [----------] 0/3 ETA 8s", disabled.stderr)
+            self.assertIn(b"Total [----------] 0/3 | 0 ok  0 skipped  0 failed  ETA 8s", disabled.stderr)
             self.assertIsNone(json.loads(timing.read_text(encoding="utf-8"))[optional])
 
             with patch.dict(environ, RUN_CATALOG_TESTS="1"):
-                enabled = self.invoke_project(folder, "test")
+                enabled = self.invoke_project(folder, "test", "-v")
                 repeated = self.invoke_project(folder, "test")
             self.assertEqual(enabled.returncode, 0, enabled.stderr)
-            self.assertRegex(enabled.stderr, rb"ETA \d+s \| Total \[----------\] 0/3 ETA n/a")
-            self.assertIn(b"Model catalog\n  [----------] 0/1 | 0 ok  0 skipped  0 failed  ETA n/a", enabled.stderr)
-            self.assertIn(b"Total [##########] 3/3 ETA n/a", enabled.stderr)
+            self.assertIn(b"Note: real runtime measurements do not exist for 1/2 test cases.", enabled.stderr)
+            self.assertRegex(enabled.stderr, rb"Model catalog\n  \[-{10}\] 0/1 .* ETA \d+s")
+            self.assertRegex(enabled.stderr, rb"Total \[#{10}\] 3/3 \| 2 ok  1 skipped  0 failed  ETA 0s")
             self.assertEqual(repeated.returncode, 0, repeated.stderr)
-            self.assertNotIn(b"ETA n/a", repeated.stderr)
+            self.assertNotIn(b"Note: real runtime measurements", repeated.stderr)
 
     def test_overall_progress_wraps_and_clears_before_diagnostics(self):
         case = unittest.TestCase()
         later = unittest.FunctionTestCase(lambda: None)
         output = StringIO()
         with redirect_stderr(output), patch.object(testing, "get_terminal_size") as size:
-            size.return_value = terminal_size((120, 24))
+            size.return_value = terminal_size((200, 24))
             progress = testing.TestProgress([("first", [case]), ("next", [later])], {})
             progress.terminal = True
             progress.start_group("first")
-            self.assertIn("ETA n/a | Total [----------] 0/2 ETA n/a", output.getvalue())
+            self.assertRegex(output.getvalue(),
+                             r"ETA \d+s \| Total \[-{10}\] 0/2 \| 0 ok  0 skipped  0 failed  ETA \d+s")
 
             size.return_value = terminal_size((70, 24))
             progress.render(force=True)
-            self.assertIn("ETA n/a\n  Total [----------] 0/2 ETA n/a", output.getvalue())
+            self.assertRegex(output.getvalue(),
+                             r"\n  Total \[-{10}\] 0/2 \| 0 ok  0 skipped  0 failed  ETA \d+s")
             with progress.diagnostic_output():
                 output.write("failure details\n")
             self.assertTrue(output.getvalue().endswith("\r\x1b[2K\x1b[1A\r\x1b[2Kfailure details\n"))
 
             progress.finish_test(case.id(), "FAIL")
             progress.finish_group()
-            self.assertIn("1 failed  ETA n/a\n  Total [#####-----] 1/2 ETA n/a\n", output.getvalue())
+            self.assertRegex(output.getvalue(),
+                             r"1 failed  ETA \d+s\n  Total \[#{5}-{5}\] 1/2 \| 0 ok  0 skipped  1 failed  ETA \d+s\n")
 
-    def test_verbose_and_repeated_v_show_test_names(self):
+    def test_verbose_levels_show_suites_then_test_names(self):
         with tempfile.TemporaryDirectory() as folder:
             self.fixture_suite(folder)
-            # argparse accepts grouped repetitions of the same boolean short flag;
-            # extra v's intentionally add no new verbosity machinery.
-            for flag in ('-v','-vv','-vvv'):
+            suites = self.invoke_project(folder, 'test', '-v')
+            self.assertEqual(suites.returncode, 0, suites.stderr)
+            self.assertIn(b'Other checkout tests', suites.stderr)
+            self.assertNotIn(b'test_example ...', suites.stderr)
+            self.assertIn(b'OK (1 passed, 1 skipped)', suites.stderr)
+            for flag in ('-vv', '-vvv'):
                 with self.subTest(flag=flag):
                     result = self.invoke_project(folder, 'test', flag)
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -405,7 +410,7 @@ class PackageTests(unittest.TestCase):
                         self.assertEqual(log.count("fixture stderr"), 1)
                         self.assertIn("FAILED (failures=1, skipped=1)", log)
                         diagnostics = result.stderr.split(b'test_example ... FAIL\n', 1)[1]
-                        trace, _, progress = diagnostics.partition(b'\n  [##########]')
+                        trace, _, progress = diagnostics.partition(b'\nTotal [')
                         self.assertIn(b'Stderr:\n    fixture stderr', trace)
                         self.assertTrue(progress)
                         self.assertNotRegex(trace, rb'\[[#-]{10}\]')
@@ -435,7 +440,7 @@ class PackageTests(unittest.TestCase):
                         def test_second(self): pass
                     '''), encoding="utf-8")
                 with patch.dict(environ, RUN_DOCKER_TESTS=str(int(enabled)), BROKEN_TEST_ENGINE=str(int(broken))):
-                    result = self.invoke_project(folder, "test", "-v", "--badges")
+                    result = self.invoke_project(folder, "test", "-vv", "--badges")
                 output = result.stderr.decode()
                 record = Path(folder) / "docs/records/testing.md"
                 if enabled and broken:

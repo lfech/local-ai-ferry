@@ -1,4 +1,4 @@
-# compose.research.yml - loaf adds this file when [research] enabled = true.
+# compose.research.yml - loaf adds this file when [research] enabled = true or manual.
 # The Ollama serving containers start their model runners through the research hook and run the research
 # dispatcher on the internal research-control network, where the research controller of compose.yml reaches it.
 x-research-ollama: &research-ollama

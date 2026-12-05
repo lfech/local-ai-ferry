@@ -11,7 +11,8 @@ loaf [GLOBAL OPTIONS] COMMAND [OPTIONS]
 
 Run `loaf` from the project directory, or select another one with
 `--project-dir PATH`. `loaf --help` lists commands and global options, and
-`loaf COMMAND --help` the options of a command. Options can appear before or
+`loaf COMMAND --help` its subcommands or arguments first, then its options and
+the global options. Options can appear before or
 after the command. Relative paths start at the shell's current directory.
 Write option names in full; `loaf` does not accept abbreviations.
 
@@ -28,7 +29,7 @@ loaf integration systemd --help
 | `-h`, `--help` | Print help for `loaf`, a command, an integration or a `docker` command and exit. |
 | `--project-dir PATH` | Select the checkout or deployment explicitly. The checkout launcher and standalone executable default to the current directory. Setup and restore can adopt a backup folder as the project. [Debian restore](transfer.md#debian-restore) |
 | `--system` | Select the Debian package's system configuration and data directories. This is the Debian launcher's default from any directory. [Debian package](installation.md#debian-package) |
-| `-v`, `--verbose` | Show external commands where available. With `test`, show individual test names; with `status`, the AMD GPU details. |
+| `-v`, `--verbose` | Show the live output of each step. `run`, `stop` and `restart` (including its `--force-recreate` pass) stream Docker Compose's output; with `test`, add each suite and with `-vv` each case; with `status`, the AMD GPU details; with `setup`, the full output of each part. Use `-vv` (or `-v -v`) to also print every external command loaf calls, with its environment. |
 | `--allow-root` | Let root change a project that another user owns. Without it, a command that writes to the project refuses to run as root there, because the user could not change root's files afterwards: run it as that user, who needs [Docker access](debian.md#docker-access). `status`, `integration`, `docker ps` and dry runs need no option. |
 | `--version` | Print `loaf` and the release, and exit. Takes no command; [`loaf version`](#version) adds the installation details. |
 
@@ -89,6 +90,16 @@ terminal image exists, prints the reason and is skipped. Setup lists the
 skipped parts at the end. A part named on the command line fails with that
 reason instead. Parts run in the order of the list below.
 
+Each part shows one status line, such as
+`Create the terminal server key: [working]`, which ends as `[ok]`,
+`[skipped]` with the reason, or `[failed]`. The paths and hints that a part
+reports follow its line. The output of package managers and builds goes to
+`logs/setup.log` in the deployment's data directory, which the last line names;
+each setup replaces the previous log. A failed part also shows the end of its
+output. `loaf --verbose setup` shows the full output instead. APT installs run
+without questions and keep locally changed configuration files; sudo asks for
+its password on a line of its own.
+
 | Part | Effect | Checkout | Standalone or wheel | Debian system |
 | --- | --- | --- | --- | --- |
 | `docker` | Caches Docker Engine, Compose and Buildx packages on Debian 12 or 13 and installs them as needed. [Docker packages](debian.md#install-docker-and-cache-its-packages) | Yes | Yes | Yes |
@@ -101,7 +112,8 @@ reason instead. Parts run in the order of the list below.
 | `docs` | Writes the guides of the release to `docs/`. A source checkout carries its own guides. | No | Yes | Named |
 | `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with a backup folder, it takes the backup's key, which the backup's Open WebUI data uses. Without the part name, setup skips it while the terminal server is disabled. [Terminal server key](terminal-server.md#enable-and-connect) | Yes | Yes | Yes |
 | `research-key` | Creates the shared research key and credentials for the enabled Langfuse and OpenLIT services. Setup preserves existing database credentials and skips this part by default while research is disabled. [Research](research.md) | Yes | Yes | Yes |
-| `apt-repository` | Builds the local APT test repository from the built terminal image in the installer cache's `deb/test-repository/`, which backups carry, and prints the settings that use it. It needs network access. Without the part name, setup skips it while the terminal server is disabled or its image is missing. [APT file repository test](terminal-server.md#apt-file-repository-test) | Yes | Yes | Yes |
+| `login-key` | Creates the login service's secrets, certificate authority and a certificate for `[login] tls_host` in `[login] secret_file`. It keeps an existing file and issues a new certificate when `[login] tls_host` changed; `--force` renews the certificate. Without the part name, setup skips it while the login service is disabled. [Login service](open-webui.md#one-sign-in-through-the-login-service) | Yes | Yes | Yes |
+| `apt-repository` | Builds the local APT test repository from the built terminal image in the installer cache's `deb/test-repository/`, which backups carry, and names the guide that explains its settings. It needs network access. Without the part name, setup skips it while the terminal server is disabled or its image is missing. [APT file repository test](terminal-server.md#apt-file-repository-test) | Yes | Yes | Yes |
 | `signature-key` | Downloads the release's public signing key from `[package] code_signature_key_url`, prints its SHA-256, and pins it with `code_signature = authentication` in the deployment's `config.ini`. It refuses a key that did not sign the running installation, and replaces a different pinned key only with `--force`. A wheel deployment has no signature. [Code signature checks](configuration.md#code-signature-checks) | No | Named | Named |
 
 "Named" parts run only when named: the Debian package prepares the system
@@ -218,7 +230,9 @@ deployment files. The Debian package also installs the manual page for
 
 Manage Bash completion for `loaf`. It completes commands, subcommands,
 archive and resource types, guide names and options, including `--no-export`
-and `--no-import`. Option values complete
+and `--no-import`. An empty word lists the candidates in the order of the help:
+subcommands or arguments, the command's options, then the global options.
+Option values complete
 as directories for `--project-dir`, `--config-dir` and `--backup-dir`, and as
 files for `--models-file` and `--archive`. Takes the global options.
 
@@ -270,7 +284,7 @@ only a custom model list that leaves out the research model.
   Ollama store. A model with a `name` gets that name and its long
   `hf.co/…` name is removed. This part accepts `--models-file PATH`,
   `--wait-timeout SECONDS` and `-a` or `--attach`.
-- `research` requires `[research] enabled = true` and runs after `models`. It
+- `research` requires `[research] enabled = true` or `manual` and runs after `models`. It
   downloads the adapters of the `[research] recipes` that the research volume
   lacks, checks their size, SHA-256 and fit to the model's weights in the
   Ollama store, and stages recipes, experiment manifests and runner hooks.
@@ -417,8 +431,8 @@ how a real run decides.
 ### research
 
 Submit, inspect and export experiments on the models that Ollama serves.
-`[research] enabled = true` lets Ollama start each model runner through the
-research hook; `loaf run research` starts the controller. The commands reach the
+`[research] enabled = true` or `manual` lets Ollama start each model runner through
+the research hook; `loaf run research` starts the controller. The commands reach the
 controller with `docker compose exec`, so its API needs no host port. Each uses
 `--config-dir PATH` and `--namespace NAME`. [Research](research.md)
 
@@ -480,8 +494,8 @@ by stage, then reports the saved folder, its contents and the SHA-256 values
 to record apart from the transfer media.
 
 Name the types `source`, `config`, `installers`, `images`, `models`, `webui`,
-`terminal`, `mcpo`, `research`, `research-runs`, `research-langfuse` and
-`research-openlit`, or the aliases `project` and
+`terminal`, `mcpo`, `research`, `research-runs`, `research-langfuse`,
+`research-openlit` and `login`, or the aliases `project` and
 `volumes`, or omit them to save every available type. `source` is available in a
 source checkout; `terminal` adds `webui`. Without type names, `terminal` is
 included when the terminal server is enabled and `[terminal_server]
@@ -489,8 +503,10 @@ include_in_backup` is true, the default; `research`, the recipes, adapters and
 manifests, when research is enabled and `[research] include_in_backup` is true;
 and `research-runs` only with `[research.controller] include_runs_in_backup = true`.
 Each enabled telemetry destination is included according to its `include_in_backup`
-setting. `volumes` includes staged research artifacts when enabled. The research
-runs and destination types stop serving to capture consistent data.
+setting. `login` is included when the login service is enabled and `[login]
+include_in_backup` is true. `volumes` includes staged research artifacts and the
+login service's accounts when enabled. The research runs, destination and login
+types stop serving to capture consistent data.
 [Archive contents](transfer.md#select-archive-types)
 
 A source checkout builds the executable from its working files first. Other
@@ -627,6 +643,20 @@ address. Uses `--config-dir PATH`.
 
 [Reverse proxy setup](open-webui.md#reverse-proxy-for-open-webui)
 
+### secrets
+
+List the login secrets and where they live: the Rauthy administrator password,
+the Open WebUI, Langfuse and OpenLIT OIDC client secrets, and the terminal
+server key. Without `-v` it prints only the names and locations.
+
+`-v` also prints the secret values. It asks first; `--allow-secrets-printing`
+skips the question for non-interactive use. Certificates, CA keys and the
+service database passwords are never printed.
+
+Uses `--config-dir PATH`.
+
+[Login service](open-webui.md#one-sign-in-through-the-login-service)
+
 ### test
 
 Run the unittest suite. The Debian launcher uses its bundled suite by
@@ -634,15 +664,22 @@ default. To run checkout tests, use the checkout's launcher or select the
 checkout with `--project-dir PATH`. The Debian launcher uses the selected
 checkout's editable virtualenv. Use `--config-dir PATH` to select test
 settings for a project.
-Each group and the full run have a progress bar and an ETA. The overall
-bar moves to the next line when there is too little room in the terminal.
-A group displays `n/a` if any enabled test in that group lacks a recorded
-timing. The total displays `n/a` if any enabled test lacks a timing. Tests
-disabled for the run contribute zero. Non-verbose runs save timings in
-`tests/runtime_measurements.json`
-under the system data directory or in `data/tests/` for a checkout.
-Each new run contributes a quarter of the moving average. Skipped tests
-keep their previous timing, and removed cases are dropped.
+The default report shows one overall counter: progress, outcome counts and
+ETA. `-v` adds each test suite with its own counter and ETA. `-vv` adds each
+test name and result. The overall bar moves to the next line when there is
+too little room in the terminal. Tests disabled for the run contribute zero.
+Non-verbose runs save timings in `tests/runtime_measurements.json` under the
+system data directory or in `data/tests/` for a checkout. Each new run
+contributes a quarter of the moving average. Skipped tests keep their
+previous timing, and removed cases are dropped.
+
+Each test group has a capability score, its rough runtime in seconds on the
+reference host. The host factor `H = sum(c_i * t_i) / sum(c_i^2)` is fitted
+from the measured runtimes `t_i` and scores `c_i`; an unmeasured test is
+estimated as `c_i * H`. Before the first measurement `H` is `1`. When any
+test lacks a real measurement, the run starts with a note naming how many of
+the scored tests are estimated.
+
 Each non-verbose run replaces its log. The Debian default is `tests/test.log`
 under the system data directory, and the checkout default is
 `data/tests/test.log`. The file records individual results, captured test
@@ -655,7 +692,7 @@ scratch space, and the pinned dependencies for the Open Terminal runner API
 as needed by the selected tests. A failed check reports what to fix and
 stops the run before the test suites start.
 
-Local checks run before integration and end-to-end workflows. Use `-v`
+Local checks run before integration and end-to-end workflows. Use `-vv`
 to see each case name and result on one line. Terminals show green for
 passes, yellow for skips and expected failures, and red for failures.
 Set `NO_COLOR` for plain output.

@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 
 SERVICES = {
-    "download": ("ollama-online",),
+    "download": ("ollama-download",),
     "online": ("ollama-connected", "open-webui-online"),
     "offline": ("ollama-offline", "open-webui"),
 }

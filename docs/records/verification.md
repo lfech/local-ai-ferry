@@ -7,6 +7,109 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-05 14:45 +0100 — SLOC counter
+
+- `bash -n scripts/slocs.sh` passes. Running it on the checkout counted 137 source files, 31,276 SLOC without
+  comments and 32,659 with comments.
+
+## 2026-12-05 14:40 +0100 — Quiet downloads and updated completion
+
+- New tests assert that `download mcpo` and `download research` print their status line and hide the MCPO and
+  adapter output without `-v`, while `-v` shows it.
+- `loaf completion print` contains `secrets` and `--allow-secrets-printing`; `loaf completion install` updated
+  `/home/lukas/.local/share/bash-completion/completions/loaf`.
+- The fast suite ran 529 tests with 84 opt-in skips. Three package tests error only because the local install
+  has no editable-install metadata and no installed license files.
+
+## 2026-12-05 14:30 +0100 — Test output levels, runtime estimates and loaf secrets
+
+- `loaf secrets` printed the secret labels and their files without values. `-v` refused on a pipe without
+  `--allow-secrets-printing`; with the flag it printed the values and omitted the CA, TLS certificate and key.
+  The tests also cover login disabled and the permission-without-verbose error.
+- `loaf test` showed the overall counter by default, each suite with `-v`, and each case with `-vv`. The
+  first-run note counted the estimated cases, and the host factor replaced `n/a`.
+- The fast suite ran 527 tests with 84 opt-in skips. Three package tests error only because the local install
+  has no editable-install metadata and no installed license files.
+
+## 2026-12-05 14:15 +0100 — Command output levels and the loaf.localhost administrator
+
+- `loaf --dry-run run offline -v` printed the step descriptions without `+` command lines; `-vv` printed the
+  Compose commands, including `LOAF_LOGIN_ADMIN_EMAIL=admin@loaf.localhost` and
+  `LOAF_LANGFUSE_ADMIN_EMAIL=admin@loaf.localhost`.
+- The fast suite ran 522 tests with 84 opt-in skips. Three package tests error only because the local install
+  has no editable-install metadata and no installed license files.
+- Not run: a live `loaf run` with `-v`/`-vv` against Docker; the Compose output path is covered by the mocked
+  launcher tests.
+
+## 2026-12-05 14:05 +0100 — Faster startup and the login administrator from TLS_HOST
+
+- A full `loaf run online` start completed in 13.5 s with every container healthy; the login ready message
+  names `admin@localhost`. A `loaf run research` restart completed in 17.7 s. Before, OpenLIT waited about 66 s
+  for its ClickHouse container, whose entrypoint ran the init scripts through a temporary server on every start.
+  The ClickHouse container now starts in a few seconds on a populated volume.
+- Rauthy's bootstrap administrator is `admin@localhost` for the default `tls_host = localhost`. Langfuse's
+  validator rejects that address, so its init owner is `admin@localhost.localdomain`; the stack starts and the
+  caveat is documented for sharing the account with a real domain.
+- The fast suite ran 521 tests with 84 opt-in skips; three package tests error only because the local install
+  has no editable-install metadata and no installed license files. The login, documentation, setup and
+  deployment tests pass.
+- Not run: a first-start ClickHouse init after removing the volume. The first start keeps the 120 s
+  healthcheck start period.
+
+## 2026-12-05 13:55 +0100 — Research startup modes, login defaults and Rauthy MFA
+
+- The fast suite ran 521 tests with 84 opt-in skips. Three package tests error because the local install has no
+  editable-install metadata and no installed license files; the research, login, readiness, deployment, setup
+  and documentation tests pass.
+- New fast tests cover the master `manual` mode holding every service back while the hook stays on, the
+  services and images each mode selects, and Open WebUI restoring sign-up when the login service is turned
+  off. The shipped-values check now follows the working config, which enables login and the research services.
+- Not run: a real `loaf run research` with `[research] enabled = manual`, and the email OTP flow, which has no
+  SMTP server in this deployment.
+
+## 2026-12-05 13:45 +0100 — Login service over plain HTTP and behind a reverse proxy
+
+- A disposable Rauthy 0.38.0 container with `LISTEN_SCHEME=http`, `PUB_URL=login.localhost:3199`,
+  `RP_ID=login.localhost`, `RP_ORIGIN=http://login.localhost:3199` and `COOKIE_MODE=danger-insecure` answered
+  `/auth/v1/account` and `/auth/v1/health` with 200 over plain HTTP, also when the request carried
+  `Host: localhost:3199`. Its discovery document named `http://login.localhost:3199/auth/v1/`.
+- The fast suite ran 520 tests with 84 opt-in skips. Three package tests error in the scratch copy because
+  its virtualenv has no editable-install metadata and no installed license files; the login, integration,
+  documentation and setup tests pass. A real browser sign-in through Open WebUI with the new default was not
+  run, and the running deployment still uses the previous TLS configuration until the next `loaf run`.
+
+## 2026-12-05 13:09 +0100 — Setup status lines
+
+- In a pseudo-terminal, `loaf setup config research-key login-key` in a new standalone project replaced each
+  `[working]` line in place with a green `[ok]` and listed the created files below it. A failing
+  `test-packages` part showed a red `[failed]`, the log path and the error. The log held each part's output.
+- New fast tests cover the log, results, skip reasons, a failed step's tail, `--verbose` and an unwritable
+  log location; output from child processes reaches the log. The fast suite ran 516 tests with 84 opt-in
+  skips. Four settings-table checks fail and one settings-layer test errors, because the working `config.ini`
+  sets `[login]` and the research telemetry, Langfuse and OpenLIT sections to `true`. A real `apt-get` install
+  with a sudo password prompt was not run.
+
+## 2026-12-05 12:55 +0100 — Login service in a real browser
+
+Same host as the 10:23 session, with a disposable namespace on its own ports and login subnet.
+
+- **Administrator.** Playwright with Chromium signed in as `[login] admin_email` through the login service.
+  Open WebUI gave the role admin and refused the password sign-in and sign-up with 403; its stored login form
+  and sign-up were off. Langfuse made the account OWNER of its organisation. OpenLIT listed only the Okta
+  provider, made the account its instance administrator and refused a password sign-in with 400.
+- **Other accounts.** An account created in the login service with role `user` became an Open WebUI user, a
+  Langfuse viewer and an OpenLIT member. An account without a role stayed pending in Open WebUI.
+- **Turning it off.** With `[login] enabled = false`, `loaf run` stopped the login service and Open WebUI's
+  login form returned. `loaf status` reported the login secret file, certificate and image as OK while enabled.
+- **Automated suites.** The fast suite ran 512 tests with 84 opt-in skips. New login tests cover the settings,
+  secrets, certificate renewal, runtime files, plans, archive types and the Open WebUI switch. Three
+  settings-table checks fail because the working `config.ini` sets the research telemetry, Langfuse and OpenLIT
+  sections to `true`, while the guide documents `false`. The Docker suites and a real login backup and
+  restore were not run.
+- **Finding.** OpenLIT still shows its password form, although it refuses passwords.
+  [Active issues](../issues/issues.md)
+- `loaf docker rm all --force` removed the test deployment.
+
 ## 2026-12-05 11:02 +0100 — Finish the CLI rehearsal and the full badge run
 
 Continued the 10:23 session on the same host, private package snapshot and disposable namespaces.
@@ -224,7 +327,7 @@ working tree with namespace `rx` used the CPU overlay, the terminal server on, a
 Experiment images derived from the earlier `rx` builds carried the changed scripts. The model was
 `hf.co/ggml-org/stories15M_MOE:F16` with llama.cpp `f5e6915c2`. This is development verification. The test phase
 of the workflow (`loaf test` and the Docker suites) and the audit follow the author's review of the
-[iteration report](../proposals/llm-research/llm-research-todo-report.md).
+[iteration report](../proposals/done/llm-research/llm-research-report.md).
 
 - **Terminal issues.**
   - Headless Chromium (Playwright 1.57) against Open WebUI v0.13.4 reproduced "Failed to load recent folders"
@@ -292,7 +395,7 @@ Model `hf.co/ggml-org/stories15M_MOE:F16` pulled through Ollama; recipe `stories
 - `backup research` and `backup research-runs` passed `backup --verify`; restore on another host was not run.
 - OTLP export reached Langfuse 4.92 (experiments, items, generations and scores) and OpenLIT 2.2.0
   (`otel_traces`). Results and the WebUI telemetry comparison are in the
-  [implementation report](../proposals/llm-research/done/llm-research-report.md).
+  [implementation report](../proposals/done/llm-research/llm-research-report.md).
 - Skipped: GPU runners, a research Docker suite in `loaf test`, restore of the new types on a second host.
 
 ## 2026-12-02 23:54:56 +0100 — Verify the Debian package test with committed defaults

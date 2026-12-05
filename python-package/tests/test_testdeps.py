@@ -52,11 +52,14 @@ class TestDepsTests(unittest.TestCase):
         )
         with redirect_stdout(io.StringIO()) as output:
             self.assertTrue(testdeps.print_suites([ready, missing]))
-        self.assertIn("OK    CLI baseline — ready", output.getvalue())
-        self.assertIn("SKIP  Docker and Compose — missing: Docker Engine and Compose", output.getvalue())
+        self.assertIn("  CLI baseline: [ok]\n", output.getvalue())
+        self.assertIn("  Docker and Compose: [skip]\n", output.getvalue())
+        with redirect_stdout(io.StringIO()) as output:
+            testdeps.print_suites([ready, missing], verbose=True)
+        self.assertIn("Docker and Compose: [skip] missing: Docker Engine and Compose", output.getvalue())
 
     def test_baseline_gap_fails_the_dependency_check(self):
         broken = testdeps.SuiteStatus(testdeps.SUITES[0], ("git",), False)
         with redirect_stdout(io.StringIO()) as output:
             self.assertFalse(testdeps.print_suites([broken]))
-        self.assertIn("WARN  CLI baseline — missing: git", output.getvalue())
+        self.assertIn("CLI baseline: [warn] missing: git", output.getvalue())

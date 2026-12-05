@@ -651,11 +651,12 @@ A default `loaf setup` after the build creates it as well.
 loaf setup apt-repository
 ```
 
-The command prints the path of the settings file to edit, the repository
-directory, and the optional `apt-test-repository.list` file inside it. In the
-printed settings file, set `apt_repository_dir` under `[terminal_server]` to
-the directory from the hint. Loaf generates the matching source entry from
-that setting, so `apt_source_file` is optional. For a test with only this local
+The command prints the repository directory and points to this section. A
+repeated run keeps an existing repository without downloading it again;
+`--force` downloads it again. In the project's `config.ini`, set
+`apt_repository_dir` under `[terminal_server]` to that directory. Loaf
+generates the matching source entry from that setting, so `apt_source_file`,
+which can name the `apt-test-repository.list` file inside it, is optional. For a test with only this local
 repository, leave `apt_source_file` blank and set `apt_keep_default_sources = false`.
 
 The default directory is `deb/test-repository/` in the installer cache, for

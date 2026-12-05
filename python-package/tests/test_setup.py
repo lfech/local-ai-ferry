@@ -13,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from loaf import cli, setup
+from loaf import cli, setup, statusline
 from tests import ROOT, StockDefaultsTestCase
 
 
@@ -65,7 +65,7 @@ class SetupTests(StockDefaultsTestCase):
             self.assertEqual(order, list(HOST_ACTIONS))
             actions["prepare_docker"].assert_called_once_with(project, allow_downloads=True)
             actions["install_test_packages"].assert_called_once_with(project, system=False, allow_downloads=True)
-            self.assertEqual(actions["create_test_repository"].call_args.args[2],
+            self.assertEqual(actions["create_test_repository"].call_args.args[1],
                              setup.data_path(project, setup.TEST_REPOSITORY_DIR))
             self.assertEqual((project / cli.config.TERMINAL_SECRET).stat().st_mode & 0o777, 0o600)
             self.assertEqual((project / "config/models.ini").read_bytes(),
@@ -83,11 +83,17 @@ class SetupTests(StockDefaultsTestCase):
                 redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as errors,
             ):
                 self.assertEqual(cli.main(["--project-dir", directory, "setup", "-apt-repository"]), 0)
-                self.assertIn("Skip docker: The Docker packages need Debian 12", output.getvalue())
-                self.assertIn("Skip terminal-server-key: The terminal server is disabled.", output.getvalue())
-                self.assertIn("Skip research-key: Research is disabled.", output.getvalue())
-                self.assertIn("Skipped docker, terminal-server-key, research-key. Run loaf setup docker "
-                              "terminal-server-key research-key after resolving the reasons above.", output.getvalue())
+                # Without --verbose, each part is one bare status line; the log keeps the skip reasons.
+                self.assertIn("Cache and install Docker: [skip]\n", output.getvalue())
+                self.assertIn("Create the terminal server key: [skip]\n", output.getvalue())
+                self.assertIn("Create the research keys: [skip]\n", output.getvalue())
+                self.assertIn("Cache and install the NVIDIA toolkit: [ok]\n", output.getvalue())
+                self.assertNotIn("Debian 12", output.getvalue())
+                self.assertIn("Skip: The Docker packages need Debian 12",
+                              setup.data_path(project, cli.SETUP_LOG).read_text())
+                self.assertIn("Skipped docker, terminal-server-key, research-key, login-key. Run loaf setup "
+                              "docker terminal-server-key research-key login-key after resolving the reasons "
+                              "that loaf --verbose setup shows.", output.getvalue())
                 actions["install_toolkit"].assert_called_once()
                 actions["create_test_repository"].assert_not_called()
                 self.assertEqual(cli.main(["--project-dir", directory, "setup", "docker", "toolkit"]), 1)
@@ -119,11 +125,12 @@ class SetupTests(StockDefaultsTestCase):
                 original = key.read_bytes()
                 self.assertEqual(cli.main(command), 0)
                 self.assertEqual(key.read_bytes(), original)
-                self.assertIn(f"Keep the existing terminal server key at {key}. Add --force to replace it.",
-                              log.getvalue())
+                self.assertIn("Create the terminal server key: [kept]\n", log.getvalue())
                 self.assertEqual(cli.main([*command, "--force"]), 0)
             self.assertNotEqual(key.read_bytes(), original)
-            self.assertIn("Replaced the terminal server key", log.getvalue())
+            self.assertIn("Create the terminal server key: [ok]\n"
+                          "  Note: The next Open WebUI start updates its terminal connection to the new key.\n",
+                          log.getvalue())
             self.assertEqual(key.stat().st_mode & 0o777, 0o600)
             self.assertNotIn(original.decode(), log.getvalue())
             self.assertEqual(list(key.parent.iterdir()), [key])
@@ -139,7 +146,7 @@ class SetupTests(StockDefaultsTestCase):
                 (("setup", "docs"), None, "setup docs does not apply to a source checkout. It carries its own guides"),
                 (("setup", "venv"), Path(directory) / "runtime",
                  "setup venv does not apply to a standalone or wheel deployment. Its parts are docker, toolkit, "
-                 "test-packages, config, terminal-server-key, research-key, apt-repository, signature-key."),
+                 "test-packages, config, terminal-server-key, research-key, login-key, apt-repository, signature-key."),
             ):
                 with (self.subTest(arguments=arguments), patch.object(setup, "bundled_release", return_value=bundled),
                       redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit)):
@@ -201,7 +208,7 @@ class SetupTests(StockDefaultsTestCase):
                 actions[name].assert_called_once()
             # The fixture defaults disable the terminal server, so its key and repository wait until it is enabled.
             actions["create_test_repository"].assert_not_called()
-            self.assertIn("Skipped terminal-server-key, research-key, apt-repository.", log.getvalue())
+            self.assertIn("Skipped terminal-server-key, research-key, login-key, apt-repository.", log.getvalue())
             self.assertIn("Deployment ready", log.getvalue())
             self.assertTrue((project / "config/config.ini").is_file())
             self.assertTrue((project / "config/models.ini").is_file())
@@ -433,7 +440,7 @@ class SetupTests(StockDefaultsTestCase):
                     patch.object(setup, "apt", side_effect=error) as apt,
                     patch.object(setup, "wheels_are_current", return_value=True),
                     patch.object(setup.subprocess, "check_output", return_value=json.dumps(["3.13.5", "cpython", "linux-x86_64", "cpython-313-x86_64-linux-gnu", ["glibc", "2.41"], [3, 13]])),
-                    redirect_stdout(StringIO()), redirect_stderr(StringIO()) as status,
+                    redirect_stdout(StringIO()) as status, redirect_stderr(StringIO()),
                 ):
                     def pip(command, **kwargs):
                         apt.assert_called_once_with(*apt_args)
@@ -445,7 +452,7 @@ class SetupTests(StockDefaultsTestCase):
                     with patch.object(setup, "run_python_step", side_effect=pip) as install:
                         setup.install_test_packages(project, system=True)
                     install.assert_called_once()
-                    self.assertEqual("after the APT install failed" in status.getvalue(), error is not None)
+                    self.assertEqual("APT install failed" in status.getvalue(), error is not None)
 
     def test_setup_runs_only_named_parts(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -489,15 +496,14 @@ class SetupTests(StockDefaultsTestCase):
                 # The project uses this loaf's Docker project without a docker-project link.
                 self.assertFalse((project / "docker-project").exists())
                 with redirect_stdout(StringIO()) as plan:
-                    self.assertEqual(cli.main(["--project-dir", str(project), "-v", "run", "offline", "--dry-run"]), 0)
+                    self.assertEqual(cli.main(["--project-dir", str(project), "-vv", "run", "offline", "--dry-run"]), 0)
                 self.assertIn(f"--file {cli.assets.DATA_DIR / 'compose.yml'}", plan.getvalue())
                 self.assertEqual((project / "docs/.loaf-docs").read_text().strip(), cli.assets.release_version())
                 self.assertTrue((project / "docs/README.md").is_file())
                 configuration.write_text("# local changes\n", encoding="utf-8")
                 self.assertEqual(cli.main(defaults), 0)
                 self.assertEqual(configuration.read_text(encoding="utf-8"), "# local changes\n")
-                self.assertIn(f"Keep the existing {configuration}. Add --force to replace it with the commented "
-                              "defaults.", log.getvalue())
+                self.assertIn("Create the settings: [kept]\n", log.getvalue())
                 with patch("tempfile.tempdir", scratch):
                     self.assertEqual(cli.main([*command, "config", "--force"]), 0)
             self.assertIn("# ollama_image = ", configuration.read_text(encoding="utf-8"))
@@ -579,7 +585,8 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertEqual(cli.main([*command, "--dry-run"]), 0)
                 self.assertFalse(settings.exists())
                 self.assertEqual(cli.main(command), 0)
-                self.assertIn(f"Created {settings / 'config.ini'}.", log.getvalue())
+                self.assertIn("Create the settings: [ok]\n", log.getvalue())
+                self.assertTrue((settings / "config.ini").is_file())
                 self.assertEqual((settings / "models.ini").read_text(), (system / "models.ini").read_text())
                 self.assertFalse((project / "config").exists())
                 (settings / "models.ini").write_text("# local selection\n")
@@ -1050,6 +1057,96 @@ class SetupTests(StockDefaultsTestCase):
             self.assertFalse(setup.interpreter_works(python, environment))
 
 
+class StatusLineTests(StockDefaultsTestCase):
+    """Setup parts behind one status line each, with the output of loaf and its child processes in a log."""
+
+    class Terminal(StringIO):
+        def isatty(self):
+            return True
+
+    def child(self, text):
+        subprocess.run([sys.executable, "-c", f"import sys; print({text!r}); print('child error', file=sys.stderr)"],
+                       check=True)
+
+    def test_output_goes_to_the_log_and_only_notes_follow_the_status_line(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "logs/setup.log"
+
+            def work():
+                self.child("child output")
+                print("Progress for the log", file=sys.stderr)
+                print("Created the key.")
+                print("Note: Restart serving to use it.")
+
+            def unavailable():
+                raise setup.PartUnavailable("The service is disabled.")
+
+            with redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as errors, \
+                    statusline.Steps(log) as runner:
+                self.assertEqual(runner.run("Create the key", work), "ok")
+                self.assertEqual(runner.run("Create the other key", unavailable,
+                                            skip=lambda exc: isinstance(exc, setup.PartUnavailable)), "skip")
+                self.assertEqual(runner.run("Keep the third key", lambda: "kept"), "kept")
+            self.assertEqual(output.getvalue(), "Create the key: [ok]\n  Note: Restart serving to use it.\n"
+                                                "Create the other key: [skip]\nKeep the third key: [kept]\n")
+            self.assertEqual(errors.getvalue(), "")
+            text = log.read_text()
+            for line in ("== Create the key", "child output", "child error", "Progress for the log",
+                         "Created the key.", "== Create the other key", "Skip: The service is disabled."):
+                self.assertIn(line, text)
+            self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+
+    def test_a_failed_step_shows_its_output_and_the_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "setup.log"
+
+            def broken():
+                self.child("the reason")
+                print("Created a part.")
+                raise setup.SetupError("broken")
+
+            with redirect_stdout(self.Terminal()) as output, redirect_stderr(StringIO()) as errors, \
+                    patch.dict(os.environ, {"NO_COLOR": "1"}), statusline.Steps(log) as runner:
+                with self.assertRaisesRegex(setup.SetupError, "broken"):
+                    # A step that skip does not accept fails, like a named part.
+                    runner.run("Build it", broken, skip=lambda exc: isinstance(exc, setup.PartUnavailable))
+                with self.assertRaises(FileNotFoundError):
+                    runner.run("Read it", lambda: Path(folder, "absent").read_text())
+            self.assertEqual(output.getvalue(), "Build it: [working]\r\x1b[KBuild it: [fail]\n  Created a part.\n"
+                                                "Read it: [working]\r\x1b[KRead it: [error]\n")
+            self.assertIn("  | the reason\n", errors.getvalue())
+            self.assertIn(f"Full output: {log}\n", errors.getvalue())
+
+    def test_paths_below_the_working_directory_are_shown_relative_to_it(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder).resolve()
+            with patch.object(statusline.os, "getcwd", return_value=str(base)):
+                self.assertEqual(statusline.shorten(f"Created {base}/config/login.env and {base}x/other."),
+                                 f"Created config/login.env and {base}x/other.")
+                # Only whole paths change, never a path that merely contains the directory's name.
+                self.assertEqual(statusline.shorten(f"/mnt{base}/file {base}"), f"/mnt{base}/file {base}")
+
+    def test_verbose_shows_the_output_and_writes_no_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / "setup.log"
+            with redirect_stdout(self.Terminal()) as output, patch.dict(os.environ, {"NO_COLOR": "1"}), \
+                    statusline.Steps(log, verbose=True) as runner:
+                runner.run("Create the key", lambda: print("Created the key."))
+            self.assertEqual(output.getvalue(), "Create the key: [working]\nCreated the key.\nCreate the key: [ok]\n")
+            self.assertFalse(log.exists())
+            self.assertIsNone(runner.path)
+
+    def test_an_unwritable_log_location_falls_back_to_a_private_temporary_file(self):
+        with tempfile.TemporaryDirectory() as folder:
+            blocked = Path(folder) / "file"
+            blocked.write_text("")
+            with redirect_stdout(StringIO()), statusline.Steps(blocked / "setup.log") as runner:
+                runner.run("Create the key", lambda: print("Created the key."))
+            self.addCleanup(runner.path.unlink)
+            self.assertNotEqual(runner.path.parent, blocked)
+            self.assertIn("Created the key.", runner.path.read_text())
+
+
 class TestRepositoryTests(StockDefaultsTestCase):
     def test_create_file_repository_holds_the_packages_and_replaces_only_its_own_directory(self):
         calls = []
@@ -1088,6 +1185,8 @@ class TestRepositoryTests(StockDefaultsTestCase):
                 self.assertFalse(list(scratch.iterdir()))
                 self.assertFalse(calls)
                 self.assertEqual(cli.main(command), 0)
+                # Each setup replaces the log of the previous one.
+                first_log = setup.data_path(project, cli.SETUP_LOG).read_text(encoding="utf-8")
                 repository = setup.data_path(project, setup.TEST_REPOSITORY_DIR)
                 selected = project / "with, comma" / "test repository"
                 self.assertEqual(cli.main([*command, "--repository-dir", str(selected)]), 0)
@@ -1102,29 +1201,29 @@ class TestRepositoryTests(StockDefaultsTestCase):
                              ["dnsutils", "vim", "fzf", "python3-venv", "python3-setuptools", "python3-pip"])
             self.assertEqual((repository / setup.TEST_REPOSITORY_SOURCE).read_text(),
                              "deb [trusted=yes] file:/run/loaf-apt/repository ./\n")
+            # The progress goes to the setup log; the results follow the part's status line.
             self.assertIn("Download dnsutils vim fzf python3-venv python3-setuptools python3-pip and the dependencies "
-                          "that loaf/open-terminal:latest lacks", progress.getvalue())
-            self.assertIn(f"Test APT repository in {repository}: 2 Debian packages, 14 B.\n", output.getvalue())
-            self.assertIn("  dnsutils\n  vim\n  fzf\n  python3-venv\n  python3-setuptools\n  python3-pip\n",
+                          "that loaf/open-terminal:latest lacks", first_log)
+            self.assertEqual(progress.getvalue(), "")
+            self.assertIn("Build the test APT repository: [ok]\n", output.getvalue())
+            self.assertIn(f"Build the test APT repository: [ok]\n  Note: To use it, see {setup.TEST_REPOSITORY_GUIDE}.\n",
                           output.getvalue())
-            self.assertIn(f"edit {settings} and set", output.getvalue())
-            self.assertIn(f"apt_repository_dir = {repository}", output.getvalue())
-            self.assertIn(f"Optional APT source file: {repository / setup.TEST_REPOSITORY_SOURCE}", output.getvalue())
-            self.assertIn("apt-get update && apt-get install dnsutils vim fzf python3-venv python3-setuptools python3-pip",
-                          output.getvalue())
+            self.assertIn(f"Created {repository}: 2 packages, 14 B.", first_log)
+            # A second run keeps the repository: [kept] says that it was not downloaded again.
+            self.assertIn("Build the test APT repository: [kept]\n", output.getvalue())
             self.assertEqual(list(scratch.iterdir()), [])
             self.assertEqual(sorted(path.name for path in repository.parent.iterdir()), [repository.name])
 
             with patch.object(setup.subprocess, "run", side_effect=docker), self.assertRaisesRegex(
                 setup.PartUnavailable, "terminal image loaf/missing:latest is missing",
             ):
-                setup.create_test_repository("loaf/missing:latest", settings, directory=repository, force=True)
+                setup.create_test_repository("loaf/missing:latest", directory=repository, force=True)
             (repository / setup.TEST_REPOSITORY_LIST).unlink()
             calls.clear()
             with patch.object(setup.subprocess, "run", side_effect=docker), self.assertRaisesRegex(
                 setup.SetupError, "is not a loaf test repository",
             ):
-                setup.create_test_repository("loaf/open-terminal:latest", settings, directory=repository)
+                setup.create_test_repository("loaf/open-terminal:latest", directory=repository)
             self.assertEqual(calls, [])
 
     def test_repository_script_downloads_every_requested_package(self):

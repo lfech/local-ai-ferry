@@ -117,14 +117,15 @@ class AccelerationTests(StockDefaultsTestCase):
         runtime = f"{acceleration.RUNTIME_PREFIX} rocm_v7_2\n"
         cases = (
             # log, verbose, expected lines, absent text, GPU result for the test suite table
-            (runtime + ROCM_LOG, False, ["OK    Platform — native (configured)", "OK    Host devices and libraries",
-                                         f"OK    ROCm GPU in {image} — Radeon RX 7900 XTX gfx1100 24.0 GiB"],
-             "Host file", True),
-            (runtime + ROCM_LOG, True, ["OK    Host file /dev/kfd — present", "OK    Visible GPUs — all",
-                                        f"OK    ROCm runtime in {image} — rocm_v7_2", 'library=ROCm'], "-v lists", True),
-            (runtime + CPU_LOG, False, [f"FAIL  ROCm GPU in {image} — Ollama discovered no ROCm GPU (found cpu).",
+            (runtime + ROCM_LOG, False, ["  Platform: [ok]\n", "  Host devices and libraries: [ok]\n",
+                                         f"  ROCm GPU in {image}: [ok]\n"], "Host file", True),
+            (runtime + ROCM_LOG, True, ["Platform: [ok] native (configured)", "Host file /dev/kfd: [ok] present",
+                                        "Visible GPUs: [ok] all", f"ROCm runtime in {image}: [ok] rocm_v7_2",
+                                        f"ROCm GPU in {image}: [ok] Radeon RX 7900 XTX gfx1100 24.0 GiB",
+                                        'library=ROCm'], "-v lists", True),
+            (runtime + CPU_LOG, False, [f"ROCm GPU in {image}: [fail] Ollama discovered no ROCm GPU (found cpu).",
                                         "Run loaf -v status"], "library=cpu", False),
-            (CPU_LOG, False, [f"FAIL  ROCm runtime in {image} — missing"], "Host file", False),
+            (CPU_LOG, False, [f"ROCm runtime in {image}: [fail] missing"], "Host file", False),
         )
         for log, verbose, expected, absent, gpu in cases:
             compose = cli.Compose(Path("/"), settings=rocm_settings(gpu_platform="native"), verbose=verbose)
@@ -133,7 +134,7 @@ class AccelerationTests(StockDefaultsTestCase):
                   patch.object(acceleration, "missing_host_files", return_value=[]),
                   patch.object(readiness.subprocess, "run",
                                return_value=subprocess.CompletedProcess([], 0, stdout=log, stderr="")) as run,
-                  redirect_stdout(io.StringIO()) as output):
+                  patch.dict(readiness.DETAILS, verbose=verbose), redirect_stdout(io.StringIO()) as output):
                 readiness._amd_report(compose, reporter, [image])
             for line in expected:
                 self.assertIn(line, output.getvalue())
@@ -150,8 +151,8 @@ class AccelerationTests(StockDefaultsTestCase):
             readiness._amd_report(cli.Compose(Path("/"), settings=rocm_settings(gpu_platform="native")), reporter,
                                   [image])
         run.assert_not_called()
-        self.assertIn("FAIL  Host devices and libraries — missing /dev/kfd", output.getvalue())
-        self.assertIn(f"SKIP  ROCm GPU in {image}", output.getvalue())
+        self.assertIn("Host devices and libraries: [fail] missing /dev/kfd", output.getvalue())
+        self.assertIn(f"ROCm GPU in {image}: [skip]", output.getvalue())
         # The test suite table then names the missing host files itself.
         self.assertIsNone(reporter.gpu)
         self.assertNotIn("loaf-rocm-runtime", "\n".join(acceleration.discovery_log(

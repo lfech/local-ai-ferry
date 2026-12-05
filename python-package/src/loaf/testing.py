@@ -68,6 +68,35 @@ COUNT_LABELS = {"PASS": "passed", "FAIL": "failed", "ERROR": "with errors", "SKI
                 "XFAIL": "expected failures", "XPASS": "unexpected passes"}
 RUNTIME_FILE = "runtime_measurements.json"
 PRECONDITION_GROUP = "Test Precondition"
+# Rough work scores in seconds on the reference host. A test inherits its group's score, and the host factor
+# scales it from real measurements: estimate = capability_score * host_factor. The score is a heuristic work
+# score for the test, not an AI model benchmark.
+CAPABILITY_SCORES = {
+    PRECONDITION_GROUP: 0.02,
+    "Configuration and CLI": 0.03,
+    "Setup and deployment": 0.05,
+    "Archives and resources": 0.04,
+    "Packaging and documentation": 0.05,
+    "WebUI, Open Terminal and MCPO unit tests": 0.03,
+    "Other checkout tests": 0.03,
+    "Model catalog": 0.05,
+    "Docker and Debian package workflows": 15.0,
+    "Open Terminal and MCPO workflows": 30.0,
+    "Model serving and transfer on CPU": 60.0,
+    "Model serving and transfer on GPU": 120.0,
+}
+DEFAULT_CAPABILITY_SCORE = 0.05
+
+
+def format_duration(seconds):
+    """A compact ETA: 42s, 3m20s or 1h05m."""
+    if seconds < 60:
+        return f"{seconds:.0f}s"
+    minutes, seconds = divmod(round(seconds), 60)
+    if minutes < 60:
+        return f"{minutes}m{seconds:02d}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h{minutes:02d}m"
 
 
 @dataclass(frozen=True)
@@ -190,15 +219,22 @@ def progress_bar(completed, total):
 
 
 class TestProgress:
-    def __init__(self, groups, measurements):
+    def __init__(self, groups, measurements, *, show_groups=True):
         self.groups = {title: tuple(test.id() for test in group) for title, group in groups}
         self.remaining = {name for names in self.groups.values() for name in names}
         self.discovered = self.remaining.copy()
-        self.predictions = {
-            test.id(): 0 if statically_skipped(test) else measurements.get(test.id())
-            for _, group in groups for test in group
-        }
+        self.show_groups = show_groups
+        self.capability = {}
+        for title, group in groups:
+            score = CAPABILITY_SCORES.get(title, DEFAULT_CAPABILITY_SCORE)
+            for test in group:
+                self.capability[test.id()] = 0 if statically_skipped(test) else score
+        self.measurements = {name: seconds for name, seconds in measurements.items()
+                             if seconds is not None and name in self.capability}
+        self.predictions = {name: 0 if score == 0 else self.measurements.get(name)
+                            for name, score in self.capability.items()}
         self.unmeasured = {name for name, seconds in self.predictions.items() if seconds is None}
+        self.scored = {name for name, score in self.capability.items() if score > 0}
         self.samples = {}
         self.stream = sys.stderr
         self.terminal = self.stream.isatty() and os.environ.get("TERM") != "dumb"
@@ -206,14 +242,15 @@ class TestProgress:
         self.done = Event()
         self.section = ()
         self.counts = Counter()
+        self.total_counts = Counter()
         self.current = None
         self.last_update = float("-inf")
         self.display = None
 
     def __enter__(self):
         if self.unmeasured:
-            print("ETA is n/a for groups with unmeasured tests and for the total until timings are recorded.",
-                  file=self.stream, flush=True)
+            print(f"Note: real runtime measurements do not exist for {len(self.unmeasured)}/{len(self.scored)} "
+                  "test cases. Estimates may be imprecise.", file=self.stream, flush=True)
         self.reporter = Thread(target=self.refresh, daemon=True)
         self.reporter.start()
         return self
@@ -251,6 +288,7 @@ class TestProgress:
         self.remaining.difference_update(names)
         outcome = "failed" if label in FAILURE_STATUSES else "skipped" if label == "SKIP" else "ok"
         self.counts[outcome] += completed
+        self.total_counts[outcome] += completed
 
     def fixture(self, name, label):
         phase, _, subject = name.removesuffix(")").partition(" (")
@@ -284,13 +322,29 @@ class TestProgress:
             columns = 0
         return columns or get_terminal_size().columns
 
+    def host_factor(self):
+        """Seconds per capability score on this host.
+
+        The proportional model measured = host_factor * capability_score is fitted through the origin by least
+        squares, H = sum(c * t) / sum(c^2), over the stored and current measurements. It is 1.0 before the first
+        measurement, so the capability scores themselves are the rough first estimate.
+        """
+        pairs = [(self.capability[name], seconds) for name, seconds in self.measurements.items()]
+        pairs += [(self.capability[name], seconds) for name, seconds in self.samples.items()
+                  if name in self.capability and self.capability[name] > 0]
+        denominator = sum(score * score for score, _ in pairs)
+        return sum(score * seconds for score, seconds in pairs) / denominator if denominator else 1.0
+
+    def estimate(self, name):
+        """A real moving-average measurement, else the group's capability score scaled to this host."""
+        measured = self.predictions[name]
+        return measured if measured is not None else self.capability[name] * self.host_factor()
+
     def eta(self, scope, remaining, now):
-        if not self.unmeasured.isdisjoint(scope):
-            return "n/a"
-        seconds = sum(self.predictions[name] for name in remaining)
+        seconds = sum(self.estimate(name) for name in remaining)
         if self.current and self.current[0] in remaining:
-            seconds -= min(self.predictions[self.current[0]], now - self.current[1])
-        return f"{seconds:.0f}s"
+            seconds -= min(self.estimate(self.current[0]), now - self.current[1])
+        return format_duration(max(0.0, seconds))
 
     def render(self, *, force=False, final=False):
         with self.lock:
@@ -305,11 +359,17 @@ class TestProgress:
                        f"  ETA {self.eta(self.section, remaining, now)}")
             discovered = len(self.discovered)
             finished = discovered - len(self.remaining)
-            overall = (f"Total {progress_bar(finished, discovered)} {finished}/{discovered}"
-                       f" ETA {self.eta(self.discovered, self.remaining, now)}")
-            combined = f"{section} | {overall}"
+            overall_counts = "  ".join(f"{self.total_counts[label]} {label}"
+                                       for label in ("ok", "skipped", "failed"))
+            overall = (f"Total {progress_bar(finished, discovered)} {finished}/{discovered} | "
+                       f"{overall_counts}  ETA {self.eta(self.discovered, self.remaining, now)}")
             columns = self.terminal_columns() if self.terminal else 0
-            lines = (section, f"  {overall}") if columns and len(combined) >= columns else (combined,)
+            if self.show_groups:
+                combined = f"{section} | {overall}"
+                lines = ((section, f"  {overall}") if columns and len(combined) >= columns
+                         else (combined,))
+            else:
+                lines = (overall,)
             self._clear_display(columns)
             self.stream.write("\n".join(lines))
             if columns and not final and all(len(line) < columns for line in lines):
@@ -387,8 +447,9 @@ class GroupedResult(BadgeResult):
 
     def start_group(self, title):
         self.group = Counter()
-        self.stream.writeln(f"\n{title}")
-        self.stream.flush()
+        if self.verbose >= 1:
+            self.stream.writeln(f"\n{title}")
+            self.stream.flush()
         if self.progress:
             self.progress.start_group(title)
 
@@ -396,12 +457,13 @@ class GroupedResult(BadgeResult):
         self.show_fixtures()
         if self.progress:
             self.progress.finish_group()
-        label = ("FAILED" if self.group.keys() & FAILURE_STATUSES else
-                 "SKIPPED" if self.group.keys() == {"SKIP"} else "OK")
-        counts = ", ".join(f"{self.group[status]} {description}" for status, description in COUNT_LABELS.items()
-                           if self.group[status])
-        self.stream.writeln(f"  {self.status(label)} ({counts})")
-        self.stream.flush()
+        if self.verbose >= 1:
+            label = ("FAILED" if self.group.keys() & FAILURE_STATUSES else
+                     "SKIPPED" if self.group.keys() == {"SKIP"} else "OK")
+            counts = ", ".join(f"{self.group[status]} {description}"
+                               for status, description in COUNT_LABELS.items() if self.group[status])
+            self.stream.writeln(f"  {self.status(label)} ({counts})")
+            self.stream.flush()
 
     def startTest(self, test):
         self.show_fixtures()
@@ -410,7 +472,7 @@ class GroupedResult(BadgeResult):
         super().startTest(test)
         if self.progress:
             self.progress.start_test(test.id())
-        if self.verbose:
+        if self.verbose >= 2:
             self.stream.write(f"  {test.id()} ... ")
             self.stream.flush()
 
@@ -463,9 +525,9 @@ class GroupedResult(BadgeResult):
     def show_result(self, name, label, note="", *, diagnostics=()):
         self.group[label] += 1
         suffix = f" ({note})" if note else ""
-        if self.verbose or label in FAILURE_STATUSES:
+        if self.verbose >= 2 or label in FAILURE_STATUSES:
             with self.progress.diagnostic_output() if self.progress else nullcontext():
-                if self.case is None or not self.verbose:
+                if self.case is None or self.verbose < 2:
                     self.stream.write(f"  {name} ... ")
                 self.stream.writeln(self.status(label) + suffix)
                 for subject, trace in diagnostics:
@@ -554,14 +616,14 @@ def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, outp
                 break
 
     progress = None
-    if not verbose:
+    if verbose < 2:
         path = Path(runtime_dir) / RUNTIME_FILE
         try:
             measurements = load_measurements(path)
         except (OSError, UnicodeError, ValueError, OverflowError) as exc:
             print(f"Could not read test runtimes from {path}: {exc}", file=output)
             measurements = {}
-        progress = TestProgress(groups, measurements)
+        progress = TestProgress(groups, measurements, show_groups=verbose >= 1)
     color = sys.stderr.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
     runner = unittest.TextTestRunner(
         stream=output, verbosity=0, warnings=None if sys.warnoptions else "default", buffer=True,

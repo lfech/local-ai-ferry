@@ -62,6 +62,31 @@ class IntegrationTests(StockDefaultsTestCase):
         self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", self.generate("nginx"))
         self.assertIn("RequestHeader unset X-Forwarded-For", self.generate("apache2"))
 
+    def test_reverse_proxies_add_the_login_site_for_an_https_login_url(self):
+        (self.config / "config.ini").write_text(
+            "[webui]\nauth = true\n[login]\nenabled = true\nport = 3200\nurl = https://login.example.org\n"
+            "tls_host = login.example.org\n"
+            "webui_url = https://chat.example.org\n", encoding="utf-8")
+        site = self.generate("nginx")
+        self.assertIn("server_name chat.example.org;", site)
+        self.assertIn("server_name login.example.org;\n", site)
+        self.assertIn("proxy_pass http://127.0.0.1:3200;", site)
+        self.assertNotIn("webui.example.invalid", site)
+        site = self.generate("apache2")
+        self.assertIn("ServerName login.example.org\n", site)
+        self.assertIn('ProxyPass "/" "http://127.0.0.1:3200/"', site)
+        # A nonstandard https port is the proxy's listening port for that site.
+        (self.config / "config.ini").write_text(
+            "[webui]\nauth = true\n[login]\nenabled = true\nurl = https://login.example.org:8443\n"
+            "tls_host = login.example.org\n",
+            encoding="utf-8")
+        site = self.generate("nginx")
+        self.assertIn("listen 8443 ssl;\n    server_name login.example.org;\n", site)
+        self.assertIn("<VirtualHost *:8443>\n    ServerName login.example.org\n", self.generate("apache2"))
+        # The default http://login.localhost URL needs no proxy site.
+        (self.config / "config.ini").write_text("[webui]\nauth = true\n[login]\nenabled = true\n", encoding="utf-8")
+        self.assertNotIn("login", self.generate("nginx").split("map $http_upgrade")[1])
+
     def test_integration_requires_a_supported_name(self):
         for arguments, message in (
             (["integration"], "integration requires a name"),

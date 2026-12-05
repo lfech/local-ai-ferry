@@ -9,7 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from . import acceleration, mcpo, setup, transfer
+from . import acceleration, mcpo, setup, statusline, transfer
 
 
 @dataclass(frozen=True)
@@ -189,8 +189,11 @@ def check(namespace: str, settings=None, *, images: set[str] | None = None, dock
     return statuses
 
 
-def print_suites(statuses: list[SuiteStatus]) -> bool:
-    """Print the suite table and return whether the default CLI baseline is complete."""
+def print_suites(statuses: list[SuiteStatus], *, verbose: bool = False) -> bool:
+    """Print the suite list and return whether the default CLI baseline is complete.
+
+    The details follow a suite's state with verbose, and always for a missing CLI baseline.
+    """
     print("\nTest suites", flush=True)
     baseline = True
     for status in statuses:
@@ -198,11 +201,12 @@ def print_suites(statuses: list[SuiteStatus]) -> bool:
             detail = "ready"
             if status.suite.flag and not status.enabled:
                 detail += f"; enable with {status.suite.flag.upper()}=1"
-            state = "OK"
+            state = "ok"
         else:
             detail = "missing: " + ", ".join(status.missing)
-            state = "WARN" if status.suite.key == "cli" else "SKIP"
-        print(f"  {state:<4}  {status.label or status.suite.label} — {detail}")
+            state = "warn" if status.suite.key == "cli" else "skip"
+        shown = verbose or state == "warn"
+        print("  " + statusline.line(status.label or status.suite.label, state, detail if shown else ""))
         if status.suite.key == "cli":
             baseline = status.ok
     return baseline

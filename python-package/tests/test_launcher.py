@@ -79,12 +79,12 @@ class ModelListTests(unittest.TestCase):
         model, = self.read(f"[models.chat]\nmodel = {source}\nname = Friendly-Chat\n".encode())
         self.assertEqual(model.name, "Friendly-Chat:latest")
         # Only the display name stays visible after download.
-        self.assertEqual([step.arguments[-4:] for step in cli.plan("download", [model])[3:]], [
-            ("ollama-online", "ollama", "pull", source),
+        self.assertEqual([step.arguments[-4:] for step in cli.plan("download", [model])[2:]], [
+            ("ollama-download", "ollama", "pull", source),
             ("ollama", "cp", source, model.name),
-            ("ollama-online", "ollama", "rm", source),
+            ("ollama-download", "ollama", "rm", source),
         ])
-        self.assertEqual([step.arguments[-2:] for step in cli.plan("download", [model], export_definitions=True)[3:]],
+        self.assertEqual([step.arguments[-2:] for step in cli.plan("download", [model], export_definitions=True)[2:]],
                          [("export-modelfiles", model.name)])
 
     def test_a_source_also_selected_unnamed_keeps_its_long_name(self):
@@ -92,13 +92,13 @@ class ModelListTests(unittest.TestCase):
         models = [cli.Model(source), cli.Model(source, "Friendly-Chat:latest")]
         steps = cli.plan("download", models)
         self.assertFalse(any("rm" in step.arguments for step in steps))
-        self.assertEqual([step.arguments[-4:] for step in steps[3:]], [
-            ("ollama-online", "ollama", "pull", source), ("ollama", "cp", source, "Friendly-Chat:latest"),
+        self.assertEqual([step.arguments[-4:] for step in steps[2:]], [
+            ("ollama-download", "ollama", "pull", source), ("ollama", "cp", source, "Friendly-Chat:latest"),
         ])
-        exported = [step.arguments[-4:] for step in cli.plan("download", models, export_definitions=True)[3:]]
+        exported = [step.arguments[-4:] for step in cli.plan("download", models, export_definitions=True)[2:]]
         self.assertEqual(exported, [
-            ("-T", "ollama-online", "export-modelfiles", source), ("ollama", "cp", source, "Friendly-Chat:latest"),
-            ("-T", "ollama-online", "export-modelfiles", "Friendly-Chat:latest"),
+            ("-T", "ollama-download", "export-modelfiles", source), ("ollama", "cp", source, "Friendly-Chat:latest"),
+            ("-T", "ollama-download", "export-modelfiles", "Friendly-Chat:latest"),
         ])
 
     def test_alias_collision_is_rejected_case_insensitively(self):
@@ -112,43 +112,46 @@ class PlanTests(unittest.TestCase):
 
     def test_download_stops_both_serving_profiles_then_pulls_in_file_order(self):
         steps = cli.plan('download', [cli.Model(model) for model in self.models])
-        self.assertEqual(steps[1].arguments,
+        self.assertEqual(steps[0].arguments,
                          ('stop', 'ollama-connected', 'open-webui-online', 'ollama-offline', 'open-webui'))
-        self.assertEqual(steps[2].profiles, ('download',))
-        self.assertEqual(steps[2].arguments[-1], 'ollama-online')
-        self.assertEqual([s.arguments[-1] for s in steps[3:]], self.models)
-        self.assertTrue(all(s.arguments[3:5] == ('ollama', 'pull') for s in steps[3:]))
+        self.assertEqual(steps[1].profiles, ('download',))
+        self.assertEqual(steps[1].arguments[-1], 'ollama-download')
+        self.assertEqual([s.arguments[-1] for s in steps[2:]], self.models)
+        self.assertTrue(all(s.arguments[3:5] == ('ollama', 'pull') for s in steps[2:]))
 
     def test_export_only_exports_selected_models_without_pulls_or_builds(self):
         steps = cli.plan('download', [cli.Model(model) for model in self.models], export_definitions=True)
         self.assertTrue(all(s.arguments[0] != 'build' for s in steps))
-        self.assertEqual([s.arguments[3:] for s in steps[3:]], [('export-modelfiles', m) for m in self.models])
+        self.assertEqual([s.arguments[3:] for s in steps[2:]], [('export-modelfiles', m) for m in self.models])
 
     def test_offline_has_no_download_export_or_build_step(self):
         steps = cli.plan('offline')
-        self.assertEqual(len(steps), 4)
-        self.assertEqual(steps[1].arguments, ('stop', 'ollama-online', 'ollama-connected', 'open-webui-online'))
-        self.assertEqual(steps[2].arguments[-2:], ('ollama-offline', 'open-webui'))
-        self.assertIn('--no-build', steps[2].arguments)
-        self.assertEqual(steps[2].arguments[steps[2].arguments.index('--pull')+1], 'never')
+        self.assertEqual(len(steps), 3)
+        self.assertEqual(steps[0].arguments, ('stop', 'ollama-download', 'ollama-connected', 'open-webui-online'))
+        self.assertEqual(steps[1].arguments[-2:], ('ollama-offline', 'open-webui'))
+        self.assertIn('--no-build', steps[1].arguments)
+        self.assertEqual(steps[1].arguments[steps[1].arguments.index('--pull')+1], 'never')
         self.assertTrue(all(s.arguments[0] not in ('build', 'pull', 'exec') for s in steps[:-1]))
         # The last step applies loaf's settings to the running WebUI, which Compose may have kept unchanged.
         self.assertEqual(steps[-1].arguments, ('exec', '-T', 'open-webui', 'python3', '-c', cli.WEBUI_SYNC))
 
     def test_online_switches_to_the_connected_pair_without_downloading_models(self):
         steps = cli.plan('online')
-        self.assertEqual(steps[1].arguments, ('stop', 'ollama-online', 'ollama-offline', 'open-webui'))
-        self.assertEqual(steps[2].profiles, ('online',))
-        self.assertEqual(steps[2].arguments[-2:], ('ollama-connected', 'open-webui-online'))
-        self.assertEqual([step.arguments[0] for step in steps], ['config', 'stop', 'up', 'exec'])
+        self.assertEqual(steps[0].arguments, ('stop', 'ollama-download', 'ollama-offline', 'open-webui'))
+        self.assertEqual(steps[1].profiles, ('online',))
+        self.assertEqual(steps[1].arguments[-2:], ('ollama-connected', 'open-webui-online'))
+        self.assertEqual([step.arguments[0] for step in steps], ['stop', 'up', 'exec'])
+        # No separate config call: the first command loads every profile, so Compose rejects a broken
+        # configuration before it stops anything.
+        self.assertTrue(set(cli.PROFILES) <= set(steps[0].profiles))
         self.assertEqual(steps[-1].arguments, ('exec', '-T', 'open-webui-online', 'python3', '-c', cli.WEBUI_SYNC))
 
     def test_import_restarts_backend_with_health_wait_and_leaves_webui_stopped(self):
         # Import must rerun the existing startup wrapper, not `up` an already
         # healthy backend unchanged or accidentally start WebUI through its profile.
         steps = cli.plan('offline', wait_timeout=123, import_definitions=True)
-        self.assertEqual(steps[1], cli.Step(cli.PROFILES, ('stop',)))
-        startup = steps[2].arguments
+        self.assertEqual(steps[0], cli.Step(cli.PROFILES, ('stop',)))
+        startup = steps[1].arguments
         self.assertEqual(startup[-1], 'ollama-offline')
         self.assertNotIn('open-webui', startup)
         self.assertIn('--no-build', startup)
@@ -161,8 +164,8 @@ class PlanTests(unittest.TestCase):
         for mode, options in (('build', ()), ('upgrade', ('--pull',))):
             with self.subTest(mode=mode):
                 steps = cli.plan(mode)
-                self.assertEqual(len(steps), 2)
-                self.assertEqual(steps[1].arguments, ('build', *options, 'ollama-online', 'ollama-offline', 'open-webui'))
+                self.assertEqual(len(steps), 1)
+                self.assertEqual(steps[0].arguments, ('build', *options, 'ollama-download', 'ollama-offline', 'open-webui'))
 
     def test_invalid_modes_timeouts_and_empty_model_lists_fail(self):
         for args in [('bad', self.models), ('download', []), ('export', [])]:
@@ -173,23 +176,22 @@ class PlanTests(unittest.TestCase):
                 cli.plan(mode, self.models, wait_timeout=-1)
 
     def test_stop_selects_one_serving_profile_and_keeps_the_terminal_on_request(self):
-        stopped = cli.plan('stop', serving='offline', terminal_server=True)[1:]
+        stopped = cli.plan('stop', serving='offline', terminal_server=True)
         self.assertEqual([step.arguments for step in stopped],
                          [('down', 'ollama-offline', 'open-webui', 'terminal-server')])
         kept = cli.plan('stop', serving='online', terminal_server=True, stop_terminal=False, remove_containers=False)
-        self.assertEqual([step.arguments for step in kept[1:]], [('stop', 'ollama-connected', 'open-webui-online')])
-        self.assertEqual(cli.plan('stop', serving='offline')[1].arguments,
+        self.assertEqual([step.arguments for step in kept], [('stop', 'ollama-connected', 'open-webui-online')])
+        self.assertEqual(cli.plan('stop', serving='offline')[0].arguments,
                          ('down', 'ollama-offline', 'open-webui'))
         with self.assertRaises(ValueError):
             cli.plan('stop', serving='download')
 
     def test_restart_stops_the_profile_and_starts_it_like_run(self):
         steps = cli.plan('restart', serving='offline', terminal_server=True, wait_timeout=60)
-        self.assertEqual(steps[0].arguments, ('config', '--quiet'))
-        self.assertEqual(steps[1].arguments, ('stop', 'ollama-online', 'ollama-connected', 'open-webui-online'))
-        self.assertIn('--force-recreate', steps[2].arguments)
-        self.assertIn('ollama-offline', steps[2].arguments)
-        self.assertIn('terminal-server', steps[2].arguments)
+        self.assertEqual(steps[0].arguments, ('stop', 'ollama-download', 'ollama-connected', 'open-webui-online'))
+        self.assertIn('--force-recreate', steps[1].arguments)
+        self.assertIn('ollama-offline', steps[1].arguments)
+        self.assertIn('terminal-server', steps[1].arguments)
         # Restart is the run plan with forced recreation.
         self.assertEqual(steps, cli.plan('offline', terminal_server=True, wait_timeout=60, recreate=True))
         kept = cli.plan('restart', serving='online', terminal_server=True, stop_terminal=False, cpu=True)
@@ -241,21 +243,21 @@ class PlanTests(unittest.TestCase):
                 self.assertEqual(mocked.call_count, 2)
 
     def test_failed_build_does_not_stop_running_services(self):
-        # Config succeeds, build fails: the stop/up boundary must remain unreached.
+        # The build fails: the stop/up boundary must remain unreached.
         with tempfile.TemporaryDirectory() as folder:
             compose = cli.Compose()
-            with patch.object(compose, 'execute', side_effect=[None, subprocess.CalledProcessError(3, 'docker')]) as mocked:
+            with patch.object(compose, 'execute', side_effect=[subprocess.CalledProcessError(3, 'docker')]) as mocked:
                 with self.assertRaises(subprocess.CalledProcessError):
                     cli.execute_plan(compose, cli.plan('build'), lock_path=Path(folder)/'lock')
-                self.assertEqual([call.args[0].arguments[0] for call in mocked.call_args_list], ['config', 'build'])
+                self.assertEqual([call.args[0].arguments[0] for call in mocked.call_args_list], ['build'])
 
     def test_failed_pull_does_not_attempt_the_next_model(self):
         with tempfile.TemporaryDirectory() as folder:
             compose = cli.Compose()
-            with patch.object(compose, 'execute', side_effect=[None, None, None, subprocess.CalledProcessError(4, 'docker')]) as mocked:
+            with patch.object(compose, 'execute', side_effect=[None, None, subprocess.CalledProcessError(4, 'docker')]) as mocked:
                 with self.assertRaises(subprocess.CalledProcessError):
                     cli.execute_plan(compose, cli.plan('download', [cli.Model(model) for model in self.models]), lock_path=Path(folder)/'lock')
-                self.assertEqual(mocked.call_count, 4)
+                self.assertEqual(mocked.call_count, 3)
                 self.assertEqual(mocked.call_args.args[0].arguments[-1], self.models[0])
 
     def test_dry_run_does_not_run_docker_or_create_lock(self):
@@ -415,6 +417,17 @@ class HelpTests(unittest.TestCase):
                 for flag in ("--cpu", "--full", "--verify", "--no-terminal-server", "--no-import", "--badges",
                      "--check-deps"):
                     self.assertEqual(flag in options, flag in expected, flag)
+
+    def test_help_lists_arguments_then_command_options_then_global_options(self):
+        run = self.read_help("run", "--help")
+        self.assertLess(run.index("Profiles are offline and online"), run.index("\nOptions:\n"))
+        self.assertLess(run.index("\nOptions:\n"), run.index("\nGlobal options:\n"))
+        self.assertTrue(run.rstrip().endswith("which leaves files that user cannot change."))
+        research = self.read_help("research", "--help")
+        self.assertLess(research.index("\nCommands\n"), research.index("\nGlobal options:\n"))
+        # A subcommand that needs an operand still shows its help without one.
+        submit = self.read_help("research", "submit", "--help")
+        self.assertLess(submit.index("With --wait"), submit.index("\nOptions:\n"))
 
     def test_integration_help_lists_names_and_each_integration_has_its_own_flags(self):
         output = self.read_help("integration", "--help")
@@ -592,7 +605,7 @@ class CliTests(StockDefaultsTestCase):
         run.assert_called_once()
 
     def test_live_command_trace_requires_verbose(self):
-        for verbose in ((), ('-v',)):
+        for verbose in ((), ('-vv',)):
             with (
                 self.subTest(verbose=verbose),
                 patch('loaf.cli.subprocess.run') as run,
@@ -600,13 +613,12 @@ class CliTests(StockDefaultsTestCase):
                 redirect_stderr(io.StringIO()) as status,
             ):
                 self.assertEqual(self.invoke(*verbose, 'run', 'offline'), 0)
-                self.assertEqual(run.call_count, 4)
+                self.assertEqual(run.call_count, 3)
                 commands = [line for line in output.getvalue().splitlines() if line.startswith('+ ')]
-                self.assertEqual(len(commands), 4 if verbose else 0)
-                self.assertIn('are ready at', output.getvalue())
-                if not verbose:
-                    self.assertIn('Stop services from other profiles', status.getvalue())
-                    self.assertIn('Start offline Ollama and Open WebUI', status.getvalue())
+                self.assertEqual(len(commands), 3 if verbose else 0)
+                self.assertIn('Open WebUI are ready:\n  Open WebUI  http://localhost:3000\n', output.getvalue())
+                self.assertIn('Stop services from other profiles: [ok]\n', output.getvalue())
+                self.assertIn('Start offline Ollama and Open WebUI', output.getvalue())
 
     def test_attach_follows_the_downloader_after_models_and_releases_the_lock(self):
         output = io.StringIO()
@@ -622,15 +634,15 @@ class CliTests(StockDefaultsTestCase):
             redirect_stdout(output), redirect_stderr(io.StringIO()),
         ):
             self.assertEqual(self.invoke('-a', 'download'), 130)
-        self.assertIn('pull', mocked.call_args_list[3].args[0])
+        self.assertIn('pull', mocked.call_args_list[2].args[0])
         self.assertEqual(mocked.call_args.args[0][-7:], [
-            '--profile', 'download', 'logs', '--follow', '--tail', '0', 'ollama-online',
+            '--profile', 'download', 'logs', '--follow', '--tail', '0', 'ollama-download',
         ])
 
     def test_attach_previews_the_matching_services_without_running_compose(self):
         scopes = {
             'offline': ('ollama-offline', 'open-webui'), 'online': ('ollama-connected', 'open-webui-online'),
-            'download': ('ollama-online',),
+            'download': ('ollama-download',),
         }
         # Restore previews need a backup; the transfer tests cover them. Backup needs a deployment and the
         # standalone executable that its folder carries.
@@ -642,7 +654,7 @@ class CliTests(StockDefaultsTestCase):
                 self.subTest(form=form), patch('loaf.cli.subprocess.run') as run,
                 redirect_stdout(io.StringIO()) as output,
             ):
-                self.assertEqual(self.invoke(*form, '-v', '--attach', '--dry-run'), 0)
+                self.assertEqual(self.invoke(*form, '-vv', '--attach', '--dry-run'), 0)
             run.assert_not_called()
             suffix = ' '.join(('logs', '--follow', '--tail', '0', *scopes.get(form[-1], ())))
             self.assertTrue(output.getvalue().splitlines()[-1].endswith(suffix))
@@ -660,7 +672,7 @@ class CliTests(StockDefaultsTestCase):
                     patch('loaf.cli.execute_plan') as execute, redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(self.invoke('stop', 'offline'), 0)
             query.assert_called_once()
-            self.assertEqual('terminal-server' in execute.call_args.args[1][1].arguments, stopped)
+            self.assertEqual('terminal-server' in execute.call_args.args[1][0].arguments, stopped)
             # The caller holds the project lock from the question to the last step.
             self.assertIsNone(execute.call_args.kwargs['lock_path'])
             self.assertIn("The offline profile's services are stopped", output.getvalue())
@@ -683,7 +695,7 @@ class CliTests(StockDefaultsTestCase):
                     patch('loaf.cli.serving_state', return_value=cli.ServingState((profile,), False)), \
                     patch('loaf.cli.execute_plan') as execute, redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(self.invoke('restart'), 0)
-            up = execute.call_args.args[1][2].arguments
+            up = execute.call_args.args[1][1].arguments
             self.assertIn('--force-recreate', up)
             for service in cli.SERVICES[profile]:
                 self.assertIn(service, up)
@@ -843,7 +855,7 @@ class CliTests(StockDefaultsTestCase):
         with patch('loaf.cli.execute_plan') as execute, redirect_stdout(io.StringIO()):
             self.assertEqual(self.invoke('run', 'offline', '--wait-timeout', '0', '--dry-run'), 0)
         _, steps = execute.call_args.args
-        start = steps[2]
+        start = steps[1]
         self.assertIn('--wait', start.arguments)
         self.assertNotIn('--wait-timeout', start.arguments)
         self.assertTrue(start.description.endswith('and wait for readiness'))
@@ -870,7 +882,7 @@ class CliTests(StockDefaultsTestCase):
                 with self.subTest(mode=mode, network=network), patch('loaf.cli.execute_plan'), \
                         redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()):
                     self.assertEqual(cli.main(['--project-dir', str(ROOT), '--config-dir', folder, 'run', mode, '--dry-run']), 0)
-                self.assertEqual(f'Note: [terminal_server] network = {network}' in output.getvalue(), noted)
+                self.assertEqual(f'[terminal_server] network = {network}' in output.getvalue(), noted)
                 if network == 'host':
                     self.assertIn('host.docker.internal', output.getvalue())
                 self.assertNotIn('Warning', output.getvalue())
@@ -881,8 +893,8 @@ class CliTests(StockDefaultsTestCase):
         for content, ignored in (('', True), ('[launcher]\ndocker_env_enable = true\n', False)):
             settings.write_text(content, encoding='utf-8')
             with self.subTest(ignored=ignored), redirect_stdout(io.StringIO()) as output:
-                self.assertEqual(self.invoke('-v', 'run', 'offline', '--dry-run'), 0)
-                command = cli.Compose(self.project, settings=cli.config.load(self.project / 'config')).command(cli.VALIDATE)
+                self.assertEqual(self.invoke('-vv', 'run', 'offline', '--dry-run'), 0)
+                command = cli.Compose(self.project, settings=cli.config.load(self.project / 'config')).command(cli.STOP_ALL)
                 self.assertEqual(f'--env-file {os.devnull}' in output.getvalue(), ignored)
                 self.assertEqual(command[6:8] == ['--env-file', os.devnull], ignored)
                 # status lists the .env among the settings files only when Compose reads it.
@@ -897,7 +909,8 @@ class CliTests(StockDefaultsTestCase):
         with patch('loaf.cli.execute_plan') as mocked, redirect_stdout(io.StringIO()):
             self.assertEqual(self.invoke('run', 'offline', '--dry-run'), 0)
         self.assertEqual(mocked.call_args.args[1], cli.plan('offline', terminal_server=False, mcpo_server=False,
-                                                            web_search=False, research_server=False))
+                                                            web_search=False, research_server=False,
+                                                            login_server=False))
         # offline reads no model list, so it refuses the option instead of ignoring it.
         with patch('loaf.cli.execute_plan') as mocked, redirect_stderr(io.StringIO()) as errors, \
                 self.assertRaises(SystemExit):

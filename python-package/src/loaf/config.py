@@ -3,7 +3,7 @@
 from configparser import ConfigParser, Error as INIError
 import dataclasses
 from dataclasses import dataclass
-from ipaddress import ip_address
+from ipaddress import ip_address, ip_network
 import json
 from math import isfinite
 import os
@@ -57,7 +57,7 @@ class ConfigError(ValueError):
 
 # The Settings fields of these sections carry the section name: [mcpo] enabled is mcpo_enabled.
 PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "research", "research.controller",
-                     "research.telemetry", "research.langfuse", "research.openlit", "package")
+                     "research.telemetry", "research.langfuse", "research.openlit", "login", "package")
 
 
 def setting(section: str, parse, default, *, key: str | None = None, env: str | None = None):
@@ -295,6 +295,67 @@ def retry_seconds_value(value: str) -> int:
     return seconds
 
 
+# OpenLIT accepts an OpenID issuer only when its host name resolves outside these networks, so the login network
+# that Compose gives the login service's alias must avoid them too.
+LOGIN_REFUSED_NETWORKS = tuple(map(ip_network, ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+                                                "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3")))
+LOGIN_HOST = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def login_url_value(value: str) -> str | None:
+    """The address that browsers use for the login service, as scheme://host[:port] without a path."""
+    if not value.strip():
+        return None
+    parts = urlsplit(value.strip())
+    try:
+        parts.port
+    except ValueError as exc:
+        raise ValueError("expected an http or https URL with a valid port") from exc
+    host = (parts.hostname or "").lower()
+    if (parts.scheme not in ("http", "https") or not LOGIN_HOST.fullmatch(host) or parts.username or parts.password
+            or parts.path not in ("", "/") or parts.query or parts.fragment):
+        raise ValueError("expected http://NAME:PORT or https://NAME with a DNS name that has a dot and no path, "
+                         "such as http://login.localhost:3100 or https://login.example.org")
+    return f"{parts.scheme}://{host}" + (f":{parts.port}" if parts.port else "")
+
+
+def login_subnet_value(value: str) -> str:
+    try:
+        network = ip_network(value.strip())
+    except ValueError as exc:
+        raise ValueError("expected an IPv4 network in CIDR notation, such as 198.18.0.0/24") from exc
+    if network.version != 4 or network.prefixlen > 28:
+        raise ValueError("expected an IPv4 network with at least 16 addresses, such as 198.18.0.0/24")
+    if any(network.overlaps(refused) for refused in LOGIN_REFUSED_NETWORKS):
+        raise ValueError("expected a network outside the private, loopback, link-local, shared and multicast "
+                         "ranges, which OpenLIT refuses for its sign-in; 198.18.0.0/15 is reserved for such uses")
+    return str(network)
+
+
+def login_tls_host_value(value: str) -> str:
+    """The certificate host and the administrator's email domain, admin@TLS_HOST."""
+    host = value.strip().lower()
+    if host != "localhost" and (not LOGIN_HOST.fullmatch(host) or
+                                host.endswith((".local", ".internal", ".localdomain"))):
+        raise ValueError("expected <namespace>.localhost, localhost or a real DNS name with a dot, such as "
+                         "loaf.localhost")
+    return host
+
+
+def optional_url_value(value: str) -> str | None:
+    if not value:
+        return None
+    parts = urlsplit(value)
+    try:
+        parts.port
+    except ValueError as exc:
+        raise ValueError("expected an http or https URL with a valid port") from exc
+    if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password
+            or parts.query or parts.fragment or any(character.isspace() for character in value)):
+        raise ValueError("expected an http or https URL without credentials, query or fragment")
+    return value.rstrip("/")
+
+
 def terminal_network_value(value: str) -> str:
     if value not in ("isolated", "host", "local"):
         raise ValueError("expected isolated, host or local")
@@ -414,16 +475,17 @@ class Settings:
     web_search_result_count: int = setting("web_search", web_search_result_count_value, 5,
                                            env="LOAF_WEB_SEARCH_RESULT_COUNT")
     # [research] enabled is the master switch: false keeps Ollama's research hook passing runners through, and no
-    # research service runs. Each [research.<service>] section then decides its own service: false, true (it starts
-    # with the serving profile) or manual (it starts with loaf run research).
-    research_enabled: bool = setting("research", boolean_value, False, env="LOAF_RESEARCH_ENABLE")
+    # research service runs. true starts the services whose section is true with the serving profile; manual starts
+    # every enabled service only with loaf run research. Each [research.<service>] section then decides its own
+    # service: false, true (it starts with the serving profile) or manual (it starts with loaf run research).
+    research_enabled: str = setting("research", service_mode_value, "false", env="LOAF_RESEARCH_ENABLE")
     research_secret_file: Path = setting("research", path_value, RESEARCH_SECRET)
     research_recipes: tuple[str, ...] = setting("research", research_recipes_value, ("stories15m-moe-shakespeare",))
     research_include_in_backup: bool = setting("research", boolean_value, True)
     research_controller_enabled: str = setting("research.controller", service_mode_value, "manual")
-    # Blank keeps the controller's API inside its container; a port publishes it on api_bind_address.
-    research_controller_api_port: int | None = setting("research.controller", optional_port_value, None)
-    research_controller_api_bind_address: str = setting("research.controller", address_value, "127.0.0.1",
+    # Blank keeps the controller's API inside its container; a port publishes it on bind_address.
+    research_controller_port: int | None = setting("research.controller", optional_port_value, None)
+    research_controller_bind_address: str = setting("research.controller", address_value, "127.0.0.1",
                                                         env="LOAF_RESEARCH_API_BIND_ADDRESS")
     research_controller_include_runs_in_backup: bool = setting("research.controller", boolean_value, False)
     # The OpenTelemetry Collector that forwards the controller's traces, the runners' metrics and Open WebUI's chat
@@ -443,6 +505,20 @@ class Settings:
                                                  env="LOAF_RESEARCH_OPENLIT_BIND_ADDRESS")
     research_openlit_secret_file: Path = setting("research.openlit", path_value, Path("config/research-openlit.env"))
     research_openlit_include_in_backup: bool = setting("research.openlit", boolean_value, True)
+    # The login service, Rauthy: one sign-in for Open WebUI, Langfuse and OpenLIT through OpenID Connect.
+    login_enabled: bool = setting("login", boolean_value, False)
+    login_port: int = setting("login", port_value, 3100, env="LOAF_LOGIN_PORT")
+    login_url: str | None = setting("login", login_url_value, None)
+    login_bind_address: str = setting("login", address_value, "127.0.0.1", env="LOAF_LOGIN_BIND_ADDRESS")
+    login_subnet: str = setting("login", login_subnet_value, "198.18.0.0/24", env="LOAF_LOGIN_SUBNET")
+    # The certificate host and the domain of the administrator's email, admin@TLS_HOST. The standard is the
+    # deployment namespace plus .localhost, so the default deployment uses loaf.localhost; a real domain belongs
+    # behind a TLS reverse proxy.
+    login_tls_host: str = setting("login", login_tls_host_value, "loaf.localhost")
+    # The address that browsers use for Open WebUI when it is not [webui] bind_address and port.
+    login_webui_url: str | None = setting("login", optional_url_value, None)
+    login_secret_file: Path = setting("login", path_value, Path("config/login.env"))
+    login_include_in_backup: bool = setting("login", boolean_value, True)
     run_docker_tests: bool = setting("tests", boolean_value, False)
     run_gpu_tests: bool = setting("tests", boolean_value, False)
     run_cpu_tests: bool = setting("tests", boolean_value, False)
@@ -469,8 +545,10 @@ class Settings:
             if variable := field.metadata.get("env"):
                 value = getattr(self, field.name)
                 values[variable] = str(value).lower() if isinstance(value, bool) else str(value)
-        if self.research_controller_api_port is not None:
-            values["LOAF_RESEARCH_API_PORT"] = str(self.research_controller_api_port)
+        # The Ollama hook and dispatcher run for both true and manual; only false turns them off.
+        values["LOAF_RESEARCH_ENABLE"] = "false" if self.research_enabled == "false" else "true"
+        if self.research_controller_port is not None:
+            values["LOAF_RESEARCH_API_PORT"] = str(self.research_controller_port)
         return {
             **values,
             "LOAF_ONLINE_NO_CLOUD": str(not self.ollama_cloud).lower(),
@@ -487,14 +565,19 @@ class Settings:
         }
 
     def webui_url(self, *, numeric_loopback: bool = False) -> str:
-        address = ip_address(self.bind_address)
-        if self.bind_address in ("127.0.0.1", "0.0.0.0"):
-            host = "127.0.0.1" if numeric_loopback else "localhost"
-        elif address.version == 6:
-            host = "[::1]" if address.is_unspecified else f"[{address}]"
-        else:
-            host = str(address)
-        return f"http://{host}:{self.port}"
+        return local_url(self.bind_address, self.port, numeric_loopback=numeric_loopback)
+
+
+def local_url(bind_address: str, port: int, *, numeric_loopback: bool = False) -> str:
+    """The http address on this host of a port that loaf publishes on bind_address."""
+    address = ip_address(bind_address)
+    if bind_address in ("127.0.0.1", "0.0.0.0"):
+        host = "127.0.0.1" if numeric_loopback else "localhost"
+    elif address.version == 6:
+        host = "[::1]" if address.is_unspecified else f"[{address}]"
+    else:
+        host = str(address)
+    return f"http://{host}:{port}"
 
 
 def setting_tables() -> tuple[dict[str, dict], dict[tuple[str, str], str]]:
@@ -516,6 +599,8 @@ def setting_tables() -> tuple[dict[str, dict], dict[tuple[str, str], str]]:
 SECTIONS, FIELD_NAMES = setting_tables()
 
 
+# Settings whose key changed, with the key that replaces it in the same section.
+RENAMED_SETTINGS = {("research.controller", "api_port"): "port", ("research.controller", "api_bind_address"): "bind_address"}
 SECTION_LINE = re.compile(r"\s*\[(?P<name>[^]]+)\]\s*")
 KEY_LINE = re.compile(r"(?P<comment>[#;]\s*)?(?P<key>[A-Za-z0-9_.-]+)\s*[=:]")
 
@@ -586,6 +671,19 @@ def load(*directories: Path, system: bool = False) -> Settings:
         acceleration.check_image(settings.gpu_backend, settings.ollama_image)
     except acceleration.AccelerationError as exc:
         raise ConfigError(str(exc)) from exc
+    if settings.login_enabled and not settings.auth:
+        raise ConfigError("[login] enabled = true signs in to Open WebUI through the login service, which needs "
+                          "[webui] auth = true.")
+    if settings.login_url and settings.login_url.startswith("http://"):
+        url_port = urlsplit(settings.login_url).port or 80
+        if url_port != settings.login_port:
+            raise ConfigError(f"[login] url names port {url_port}, but [login] port is {settings.login_port}. "
+                              "A plain http login service publishes [login] port; name the same port in both.")
+    if settings.login_url and settings.login_url.startswith("https://"):
+        url_host = urlsplit(settings.login_url).hostname
+        if settings.login_tls_host != url_host:
+            raise ConfigError(f"[login] tls_host must be {url_host}, the host of the https [login] url, so that "
+                              "the applications can verify the login certificate.")
     return settings
 
 
@@ -656,6 +754,8 @@ def _read_values(path: Path) -> dict:
             try:
                 convert = SECTIONS[section][key]
             except KeyError as exc:
+                if renamed := RENAMED_SETTINGS.get((section, key)):
+                    raise ConfigError(f"{path}: [{section}] {key} is now [{section}] {renamed}.") from exc
                 raise ConfigError(f"{path}: unknown setting [{section}] {key}.") from exc
             try:
                 if any(character in value for character in ("\n", "\x00")):

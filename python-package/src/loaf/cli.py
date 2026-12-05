@@ -24,7 +24,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Iterator, Sequence
 import zlib
 
-from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, integrations, mcpo, readiness, research, resources, setup, testdeps, transfer, websearch
+from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, integrations, login, mcpo, readiness, research, resources, setup, statusline, testdeps, transfer, websearch
 from .locks import AlreadyRunningError, PROJECT_LOCK, project_lock
 from .progress import wait_status
 from .selection import Selection
@@ -72,7 +72,7 @@ import sys
 sys.path.insert(0, sys.argv[1])
 from loaf.testing import run
 sys.path.pop(0)
-sys.exit(run(sys.argv[2], verbose=sys.argv[3] == "1", write_badges=sys.argv[4] == "1",
+sys.exit(run(sys.argv[2], verbose=int(sys.argv[3]), write_badges=sys.argv[4] == "1",
              runtime_dir=sys.argv[5], badges_dir=sys.argv[6], log_file=sys.argv[7]))
 """
 
@@ -159,7 +159,6 @@ STOP_WITH_TERMINAL = Step((*PROFILES, deployment.TERMINAL_PROFILE), STOP_ALL.arg
 STOP_DEPLOYMENT = Step((*STOP_WITH_TERMINAL.profiles, mcpo.PROFILE, research.PROFILE), STOP_ALL.arguments,
                        STOP_ALL.description)
 STOP_DOWNLOADER = Step(("download",), ("stop", *SERVICES["download"]), "Stop the model downloader")
-VALIDATE = Step(PROFILES, ("config", "--quiet"), "Validate the Compose configuration")
 
 
 def plan(
@@ -169,6 +168,7 @@ def plan(
     serving: str | None = None, stop_terminal: bool = True, mcpo_server: bool | None = None,
     web_search: bool | None = None, recreate: bool = False, research_server: bool | None = None,
     research_start: Sequence[str] = (), research_build: Sequence[str] = (), research_off: Sequence[str] = (),
+    login_server: bool | None = None,
 ) -> list[Step]:
     """Return a deterministic plan; all validation happens before Docker runs.
 
@@ -177,7 +177,8 @@ def plan(
     for the other running profile. research_server is [research] enabled. The research services stop with a stopped
     or restarted serving profile; research_start names those that start with a serving profile, the ones whose
     [research.<service>] enabled = true. research_build names the image builders and research_off the
-    services whose settings have turned them off.
+    services whose settings have turned them off. login_server is [login] enabled: the login service starts and stops
+    with the serving profiles, like the terminal server.
     """
     if mode not in MODES:
         raise ValueError(f"Unknown mode: {mode}")
@@ -192,7 +193,10 @@ def plan(
         profiles += (websearch.PROFILE,)
     if research_server is not None:
         profiles += (research.PROFILE,)
-    steps = [Step(profiles, VALIDATE.arguments, VALIDATE.description)]
+    if login_server is not None:
+        profiles += (login.PROFILE,)
+    # The first Compose command loads every selected profile, so an invalid configuration fails before any change.
+    steps: list[Step] = []
     if mode in ("build", "upgrade"):
         # Only the services that own build definitions produce images.
         options = ("--pull",) if mode == "upgrade" else ()
@@ -205,6 +209,8 @@ def plan(
             builders += (websearch.SERVICE,)
         if research_server:
             builders += tuple(research_build)
+        if login_server:
+            builders += (login.SERVICE,)
         description = "Refresh base images and rebuild the local images" if options else "Build the local images"
         return steps + [Step(profiles, ("build", *options, *builders), description)]
     if mode == "stop" and serving is None:
@@ -223,6 +229,8 @@ def plan(
             services += (websearch.SERVICE,)
         if research_server is False or (research_server and stop_terminal):
             services += research.ALL_SERVICES
+        if login_server is False or (login_server and stop_terminal):
+            services += (login.SERVICE,)
         # Compose down removes each container without the separate "Going to remove" list.
         if remove_containers:
             steps.append(Step(profiles, ("down", *services), f"Stop and remove the {serving} containers"))
@@ -236,7 +244,7 @@ def plan(
         terminal = terminal_server if stop_terminal else None
         return plan(serving, wait_timeout=wait_timeout, terminal_server=terminal, cpu=cpu,
                     mcpo_server=mcpo_server, web_search=web_search, recreate=True, research_server=research_server,
-                    research_start=research_start, research_off=research_off)
+                    research_start=research_start, research_off=research_off, login_server=login_server)
 
     profile = mode
     targets = ("ollama-offline",) if import_definitions else SERVICES[profile]
@@ -250,6 +258,9 @@ def plan(
     start_web_search = web_search and profile in SERVING and not import_definitions
     if web_search is not None and not start_web_search:
         others += (websearch.SERVICE,)
+    start_login = login_server and profile in SERVING and not import_definitions
+    if login_server is not None and not start_login:
+        others += (login.SERVICE,)
     # A restart replaces the runners that the controller's runs use, so the controller stops with it; a plain run
     # keeps it, and Compose recreates Ollama only when its settings changed.
     if research_server is False or (research_server and (recreate or profile not in SERVING or import_definitions)):
@@ -277,6 +288,9 @@ def plan(
     # One Compose invocation starts the serving services and optional dependencies in order.
     serving_profiles = (profile,)
     serving_targets = list(targets)
+    if start_login:
+        serving_profiles += (login.PROFILE,)
+        serving_targets.append(login.SERVICE)
     if start_mcpo:
         serving_profiles += (mcpo.PROFILE,)
         serving_targets.append(mcpo.SERVICE)
@@ -322,6 +336,10 @@ def plan(
 
 
 # --- Compose invocation and execution ---
+# Compose actions whose output is what the user asked for.
+OUTPUT_ACTIONS = ("config", "ps", "logs")
+
+
 class Compose:
     """An explicit Compose project; argument lists never pass through a shell."""
 
@@ -333,8 +351,9 @@ class Compose:
         project_name: str | None = None,
         namespace: str = config.DEPLOYMENT,
         settings: config.Settings | None = None,
-        verbose: bool = False,
+        verbose: int = 0,
         build_apt_sources: bool = False,
+        log_name: str = "compose",
     ) -> None:
         # Resolve cwd when called, not when the package is imported or installed.
         self.project_dir = (project_dir or Path.cwd()).resolve()
@@ -343,6 +362,9 @@ class Compose:
         self.files = tuple(p.resolve() for p in (files or (assets.DATA_DIR / "compose.yml",)))
         self.namespace = namespace
         self.project_name = project_name or namespace
+        # Steps that change services show one status line each and log Compose's output.
+        self.status = statusline.Steps(setup.data_path(self.project_dir, Path(f"dist/logs/{log_name}.log")),
+                                       verbose=verbose > 0)
         self.settings = settings or config.Settings()
         self.verbose = verbose
         # loaf build --with-apt-repos: the [terminal_server] APT settings also serve the terminal image's build.
@@ -364,6 +386,7 @@ class Compose:
         if self.settings.mcpo_enabled:
             files += (assets.DATA_DIR / "compose.mcpo-webui.yml",)
         files += research.compose_files(self.settings)
+        files += login.compose_files(self.settings)
         if self.starts_terminal(step):
             if self.settings.terminal_server_apt_source_file is not None:
                 files += (assets.DATA_DIR / "compose.terminal-apt-source.yml",)
@@ -392,9 +415,10 @@ class Compose:
             variables["ROCR_VISIBLE_DEVICES"] = self.settings.rocr_visible_devices
         if self.settings.terminal_server_enabled:
             variables["LOAF_TERMINAL_SECRET_FILE"] = str(self.terminal_secret_file())
-        if self.settings.research_enabled:
+        if research.active(self.settings):
             variables["LOAF_RESEARCH_SECRET_FILE"] = str(self.research_secret_file())
             variables.update(research.compose_variables(self.settings, self.project_dir))
+        variables.update(login.compose_variables(self.settings, self.project_dir, self.namespace))
         if step is not None and deployment.TERMINAL_SERVICE in step.arguments:
             variables.update(self.terminal_apt_variables(step))
         return variables
@@ -436,6 +460,9 @@ class Compose:
 
     def prepare_step(self, step: Step) -> dict[str, str]:
         variables = self.variables(step)
+        if self.settings.login_enabled and step.arguments[:1] == ("up",):
+            # The login service and its applications read the files that [login] secret_file and the settings give.
+            login.write_runtime(self.settings, self.project_dir, self.namespace)
         if "LOAF_TERMINAL_APT_REPOSITORY_FILE" in variables:
             target = Path(variables["LOAF_TERMINAL_APT_REPOSITORY_FILE"])
             data = variables.pop("LOAF_TERMINAL_APT_REPOSITORY_SOURCE").encode()
@@ -558,27 +585,33 @@ class Compose:
         print("+ " + " ".join([*assignments, display_command(self.command(step))]), flush=True)
 
     def preview(self, step: Step) -> None:
-        if self.verbose:
+        if self.verbose >= 2:
             self.trace(step)
         else:
             print(f"  {step.description}")
 
     def execute(self, step: Step, *, indent: str = "") -> None:
+        """Run a step. One that changes services shows a status line; its output is the product otherwise."""
         action = step.arguments[0]
         variables = self.prepare_step(step)
-        if self.verbose:
+        if self.verbose >= 2:
             self.trace(step, variables)
-        elif step.description and action not in ("config", "ps"):
-            print(f"{indent}{step.description}…", file=sys.stderr, flush=True)
         env = self.environment(variables)
         wait = action == "up" and "--wait" in step.arguments
-        with (wait_status(f"{indent}Waiting for services to become healthy") if wait else nullcontext()):
-            try:
+
+        def work() -> None:
+            with (wait_status("Waiting for services to become healthy") if wait else nullcontext()):
                 subprocess.run(self.command(step), cwd=self.project_dir, check=True, shell=False, env=env)
-            except subprocess.CalledProcessError:
-                if action != "config":
-                    note_docker_access(env, self.project_dir)
-                raise
+
+        try:
+            if step.description and action not in OUTPUT_ACTIONS:
+                self.status.run(f"{indent}{step.description}", work)
+            else:
+                work()
+        except subprocess.CalledProcessError:
+            if action != "config":
+                note_docker_access(env, self.project_dir)
+            raise
 
 
 def execute_plan(
@@ -587,7 +620,7 @@ def execute_plan(
     """Run or preview the steps. Without lock_path, the caller holds the project lock."""
     if dry_run:
         # No lock creation or Docker probing: preview works on an unprepared host.
-        if steps and not compose.verbose:
+        if steps and compose.verbose < 2:
             print(f"Plan for {compose.project_dir} ({compose.project_name})")
         for step in steps:
             compose.preview(step)
@@ -659,7 +692,7 @@ def serving_state(compose: Compose) -> ServingState:
 
 
 # Commands that leave no files in the project.
-READ_ONLY_COMMANDS = ("status", "integration")
+READ_ONLY_COMMANDS = ("status", "integration", "secrets")
 
 
 def foreign_owner(project: Path) -> int | None:
@@ -670,29 +703,49 @@ def foreign_owner(project: Path) -> int | None:
     return folder.stat().st_uid or None
 
 
-def note_root_terminal(settings: config.Settings) -> None:
-    if settings.terminal_server_enabled and settings.terminal_server_root:
-        print("Note: [terminal_server] root = true, so models run chat container commands as root.", flush=True)
-
-
-def note_serving(settings: config.Settings, mode: str) -> None:
-    """Name the ways out of this host that serving opens, also when Open WebUI serves on this host only."""
-    if mode not in ("run", "restart"):
+def print_notes(notes: Sequence[tuple[str, str]]) -> None:
+    """Print notes as a list: each one short, with the setting that causes it on the line below."""
+    if not notes:
         return
+    print("Notes:", flush=True)
+    for text, setting in notes:
+        print(f"  - {text}" + (f"\n    {setting}" if setting else ""), flush=True)
+
+
+def print_ready(title: str, entries: Sequence[tuple[str, str]]) -> None:
+    """Print a title and the ready services with their addresses in aligned columns."""
+    print(f"{title}:", flush=True)
+    width = max((len(name) for name, _ in entries), default=0)
+    for name, address in entries:
+        print(f"  {name:<{width}}  {address}".rstrip(), flush=True)
+
+
+def root_terminal_notes(settings: config.Settings) -> list[tuple[str, str]]:
+    if settings.terminal_server_enabled and settings.terminal_server_root:
+        return [("Models run chat container commands as root.", "[terminal_server] root = true")]
+    return []
+
+
+def serving_notes(settings: config.Settings, mode: str) -> list[tuple[str, str]]:
+    """The ways out of this host that serving opens, also when Open WebUI serves on this host only."""
+    if mode not in ("run", "restart"):
+        return []
+    notes = []
     network = settings.terminal_server_network
     if settings.terminal_server_enabled and network == "host":
-        print(f"Note: [terminal_server] network = host gives chat containers access to Docker host services at {apt.HOST}.",
-              flush=True)
+        notes.append((f"Chat containers reach Docker host services at {apt.HOST}.", "[terminal_server] network = host"))
     elif settings.terminal_server_enabled and network == "local":
-        print(f"Note: [terminal_server] network = {network}, so chat containers that models drive can reach every "
-              "address the Docker host reaches.", flush=True)
+        notes.append(("Chat containers reach every address this host reaches.", "[terminal_server] network = local"))
     if settings.web_search_enabled:
-        print("Note: [web_search] enabled = true, so SearXNG sends search queries to third-party search engines.",
-              flush=True)
-    note_root_terminal(settings)
+        notes.append(("SearXNG sends search queries to third-party search engines.", "[web_search] enabled = true"))
+    notes += root_terminal_notes(settings)
+    if settings.login_enabled and login.behind_proxy(settings):
+        notes.append((f"A reverse proxy must serve {login.url(settings)} from "
+                      f"http://{settings.login_bind_address}:{settings.login_port}.", "[login] url"))
     if not settings.auth:
-        print(f"Note: [webui] auth = false, so everyone who reaches {settings.webui_url()} uses Open WebUI as its "
-              "administrator.", flush=True)
+        notes.append((f"Everyone who reaches {settings.webui_url()} is Open WebUI's administrator.",
+                      "[webui] auth = false"))
+    return notes
 
 
 def follow_logs(compose: Compose, mode: str, *, dry_run: bool, import_definitions: bool = False) -> None:
@@ -712,6 +765,10 @@ def follow_logs(compose: Compose, mode: str, *, dry_run: bool, import_definition
         profiles += (websearch.PROFILE,)
         if mode in SERVING:
             targets += (websearch.SERVICE,)
+    if compose.settings.login_enabled and not import_definitions and mode != "download":
+        profiles += (login.PROFILE,)
+        if mode in SERVING:
+            targets += (login.SERVICE,)
     step = Step(profiles, ("logs", "--follow", "--tail", "0", *targets), "Follow live Compose logs")
     # Following output does not change services. Give up the project lock first
     # so another command or systemd's ExecStop can stop the deployment.
@@ -739,14 +796,16 @@ TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--backup-dir", "--archive")
 SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--force", "--repository-dir")
 # Setup parts in the order they run.
 SETUP_PARTS = ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "docs",
-               "terminal-server-key", "research-key", "apt-repository", "signature-key")
+               "terminal-server-key", "research-key", "login-key", "apt-repository", "signature-key")
 # The parts that apply to each installation. all, the default, selects every one of them.
 INSTALLATION_PARTS = {
     "checkout": ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "terminal-server-key",
-                 "research-key", "apt-repository"),
+                 "research-key", "login-key", "apt-repository"),
     "standalone": ("docker", "toolkit", "test-packages", "config", "docs", "terminal-server-key", "research-key",
+                   "login-key",
                    "apt-repository"),
-    "system": ("docker", "toolkit", "venv", "test-packages", "terminal-server-key", "research-key", "apt-repository"),
+    "system": ("docker", "toolkit", "venv", "test-packages", "terminal-server-key", "research-key", "login-key",
+               "apt-repository"),
 }
 INSTALLATION_NAMES = {"checkout": "a source checkout", "standalone": "a standalone or wheel deployment",
                       "system": "the Debian system deployment"}
@@ -754,6 +813,24 @@ INSTALLATION_NAMES = {"checkout": "a source checkout", "standalone": "a standalo
 NAMED_PARTS = {"checkout": (), "standalone": ("signature-key",), "system": ("config", "docs", "signature-key")}
 # Parts that changed their names, with the new name.
 RENAMED_PARTS = {"docker-deps": "docker", "create-file-repository": "apt-repository", "tests": "test-packages"}
+# What each setup part does, as its status line names it.
+SETUP_DESCRIPTIONS = {
+    "docker": "Cache and install Docker",
+    "toolkit": "Cache and install the NVIDIA toolkit",
+    "venv": "Create the virtualenv",
+    "wheels": "Cache the launcher wheels",
+    "editable": "Install the editable launcher",
+    "test-packages": "Install the test packages",
+    "config": "Create the settings",
+    "docs": "Write the guides",
+    "terminal-server-key": "Create the terminal server key",
+    "research-key": "Create the research keys",
+    "login-key": "Create the login secrets",
+    "apt-repository": "Build the test APT repository",
+    "signature-key": "Pin the release signing key",
+}
+# The full output of the last setup, relative to the deployment's data directory.
+SETUP_LOG = Path("dist/logs/setup.log")
 # Parts that prepare the host or a checkout's Python environment; their failures point to the host guide.
 HOST_PARTS = ("docker", "toolkit", "venv", "wheels", "editable")
 SELECTABLE_PARTS = {
@@ -789,13 +866,17 @@ RENAMED_OPTIONS = {
 ADOPT_NOTE = "Run inside a copied backup folder to make it the project. The backup moves to backup/.\n"
 SETUP_NOTES = (
     "Parts are all, docker, toolkit, venv, wheels, editable, test-packages, config, docs,\n"
-    "terminal-server-key, research-key, apt-repository and signature-key. all is the default and runs every\n"
-    "part that applies to the installation except signature-key; setup skips a default part\n"
+    "terminal-server-key, research-key, login-key, apt-repository and signature-key. all is the default and\n"
+    "runs every part that applies to the installation except signature-key; setup skips a default part\n"
     "that the host cannot use yet. Use --force to replace existing files for the selected parts.\n"
+    "Each part shows one status line. The full output goes to a log whose path setup prints at the end;\n"
+    "a failed part also shows the end of its output. --verbose shows the full output instead.\n"
     "The config part copies the model selection in effect. To skip inherited system settings,\n"
     "add the line 'system_config =' under [launcher] in the project's config.ini.\n"
-    "'setup apt-repository' prints the settings that use the generated repository.\n"
+    "'setup apt-repository' names the guide that explains the repository's settings.\n"
     "'setup signature-key' pins the release signing key of the Debian package or executable.\n"
+    "'setup login-key' creates the login service's secrets and certificate once; --force issues a new\n"
+    "certificate and keeps the other secrets, which the login service's data depends on.\n"
     + ADOPT_NOTE.rstrip("\n")
 )
 COMMAND_HELP = {
@@ -859,7 +940,7 @@ COMMAND_HELP = {
         (*TRANSFER_OPTIONS, "--verify", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--export",
          "--models-file", "--wait-timeout", "--attach"),
         "Types are source, config, installers, images, models, webui, terminal, mcpo, research, research-runs,\n"
-        "research-langfuse and research-openlit. project means config and installers; volumes groups the\n"
+        "research-langfuse, research-openlit and login. project means config and installers; volumes groups the\n"
         "deployment's data volumes except research-runs. terminal adds webui. When omitted, backup types follow\n"
         "the enabled services and their include_in_backup settings. Set include_runs_in_backup in\n"
         "[research.controller] to include run records by default. Use --archive with --verify.",
@@ -874,6 +955,8 @@ COMMAND_HELP = {
         + ADOPT_NOTE.rstrip("\n"),
     ),
     "integration": CommandHelp("Print a host integration."),
+    "secrets": CommandHelp("Show where the login secrets are, and with -v their values.",
+                           ("--config-dir", "--allow-secrets-printing")),
     "test": CommandHelp(
         "Run the verification suite from the checkout or Debian package.",
         ("--config-dir", "--cpu", "--badges", "--check-deps"),
@@ -964,7 +1047,10 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--version", action="store_true", help="Show the loaf release and exit. 'loaf version' adds the installation.")
     add("--project-dir", type=Path, metavar="PATH", help="Select PATH as the local project.")
     add("--system", action="store_true", help="Use the installed Debian package's system configuration and data paths.")
-    add("-v", "--verbose", action="store_true", help="Show external commands, individual test names or full status details.")
+    add("-v", "--verbose", action="count", default=0,
+        help="Show live step output. Repeat as -vv to also print the external commands loaf calls, with their "
+             "environment; status details and full setup output appear with -v too. 'loaf test' adds suites with "
+             "-v and test names with -vv.")
     add("--config-dir", type=Path, metavar="PATH", help="Select PATH as the local project's settings directory.")
     add("--namespace", dest="namespace_name", metavar="NAME",
         help="Select the deployment namespace loaf-NAME. Use --namespace= for the default namespace loaf.")
@@ -995,6 +1081,8 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--allow-root", action="store_true",
         help="Let root change a project that another user owns, which leaves files that user cannot change.")
     add("--badges", action="store_true", help="Record test results and update badges for the groups that ran.")
+    add("--allow-secrets-printing", action="store_true",
+        help="With secrets -v, print the secret values without asking.")
     add("--check-deps", action="store_true", help="Report which test suites have every dependency, without running them.")
     add("--full", action="store_true", help="Also remove generated installation files.")
     add("--full-licenses", action="store_true",
@@ -1068,9 +1156,13 @@ def show_help(command: str | None, subcommand: str | None) -> None:
         notes = f"Run 'loaf {command} COMMAND --help' for command options."
     else:
         details = COMMAND_HELP[command] if subcommand is None else SUBCOMMAND_HELP[command][subcommand]
-        description, options, notes = details.summary, details.options, details.notes
+        options = details.options
+        # The arguments come before the options: profiles, types or parts first, then options, then global options.
+        arguments = details.notes
         if (f"{command} {subcommand}" if subcommand else command) in SELECTABLE_PARTS:
-            notes += "\n" + PART_SELECTION_HELP
+            arguments += "\n" + PART_SELECTION_HELP
+        description = f"{details.summary}\n\n{arguments.strip(chr(10))}" if arguments.strip() else details.summary
+        notes = None
     parser = argparse.ArgumentParser(
         prog=prog, usage=usage, description=description, epilog=notes, add_help=False,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -1290,7 +1382,9 @@ def docker_resources(command: str, types: Sequence[str], namespace: str, lock_pa
                   f"  {with_containers}", file=sys.stderr)
             return 1
         found = resources.inventory(namespace, types)
-        print(resources.report(namespace, found), flush=True)
+        if verbose or not force:
+            # Without --force, the list is what the question confirms.
+            print(resources.report(namespace, found), flush=True)
         total = sum(map(len, found.values()))
         if not total:
             print("\nNothing to remove.")
@@ -1306,7 +1400,8 @@ def docker_resources(command: str, types: Sequence[str], namespace: str, lock_pa
             if answer.strip().lower() not in ("y", "yes"):
                 print("Nothing removed.")
                 return 1
-        removed = resources.remove(namespace, types, verbose=verbose)
+        status = statusline.Steps(setup.data_path(lock_path.parent, Path("dist/logs/docker-rm.log")), verbose=verbose)
+        removed = resources.remove(namespace, types, verbose=verbose, status=status)
     print(f"Removed {resources.quantity(removed, 'Docker resource')} of deployment {namespace}.")
     return 0
 
@@ -1396,6 +1491,11 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
                       f"{research_key_path}" + (" if missing." if not force else "."))
                 for name, path in research.secret_files(settings, project).items():
                     print(f"Create the {research.COMPONENT[name].label} secrets at {path} if missing.")
+            elif part == "login-key":
+                print(f"Create the login service's secrets and certificate for {settings.login_tls_host} at "
+                      f"{login.secret_file(settings, project)} if missing"
+                      + ("; issue a new certificate otherwise." if force else
+                         "; issue a new certificate when [login] tls_host changed."))
             elif part == "terminal-server-key":
                 from_backup = archive is not None and "terminal" in archive.items
                 print(f"{'Replace' if force and key_path.exists() else 'Create'} the terminal server key at {key_path}"
@@ -1408,21 +1508,30 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         # In a backup folder, the backup's key: its Open WebUI data uses it.
         from_backup = archive is not None and "terminal" in archive.items and (force or not key_path.exists())
         archived_key = transfer.setup_from_archive(archive, project, installers=False) if from_backup else None
-        setup.ensure_terminal_key(key_path, archived_key, group=setup.SYSTEM_GROUP if system else None, force=force)
+        return setup.ensure_terminal_key(key_path, archived_key, group=setup.SYSTEM_GROUP if system else None,
+                                         force=force)
 
     def research_key():
-        if not settings.research_enabled and "research-key" not in named:
+        if not research.active(settings) and "research-key" not in named:
             raise setup.PartUnavailable("Research is disabled.")
-        setup.ensure_terminal_key(research_key_path, group=setup.SYSTEM_GROUP if system else None, force=force,
-                                  research=True)
+        results = {setup.ensure_terminal_key(research_key_path, group=setup.SYSTEM_GROUP if system else None,
+                                             force=force, research=True)}
         for name, path in research.secret_files(settings, project).items():
-            setup.ensure_research_secrets(path, research.new_secrets(name), research.COMPONENT[name].label,
-                                          group=setup.SYSTEM_GROUP if system else None)
+            results.add(setup.ensure_research_secrets(path, research.new_secrets(name), research.COMPONENT[name].label,
+                                                      group=setup.SYSTEM_GROUP if system else None))
+        return "kept" if results == {"kept"} else None
+
+    def login_key():
+        if not settings.login_enabled and "login-key" not in named:
+            raise setup.PartUnavailable("The login service is disabled.")
+        path = login.secret_file(settings, project)
+        return login.ensure_secrets(path, settings.login_tls_host, group=setup.SYSTEM_GROUP if system else None,
+                                    renew=force)
 
     def apt_repository():
         if not settings.terminal_server_enabled and "apt-repository" not in named:
             raise setup.PartUnavailable("The terminal server is disabled.")
-        setup.create_test_repository(terminal_image, config_dir / config.CONFIG_NAME, repository_dir, force=force,
+        return setup.create_test_repository(terminal_image, repository_dir, force=force,
                                      configured=settings.terminal_server_apt_repository_dir)
 
     actions = {
@@ -1437,26 +1546,28 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         "docs": lambda: docs.export(project, force=force),
         "terminal-server-key": terminal_key,
         "research-key": research_key,
+        "login-key": login_key,
         "apt-repository": apt_repository,
         "signature-key": lambda: setup.pin_signature_key(
             config_dir / config.CONFIG_NAME, settings.package_code_signature_key_url,
             settings.package_code_signature_key_sha256, force=force,
             group=config_dir.stat().st_gid if system else None),
     }
+    descriptions = {**SETUP_DESCRIPTIONS,
+                    "venv": "Create the test virtualenv" if system else "Create the project virtualenv"}
     skipped = []
-    with project_lock(lock_path):
+    with project_lock(lock_path), statusline.Steps(setup.data_path(project, SETUP_LOG),
+                                              verbose=args.verbose) as runner:
         if checkout and set(parts) & set(HOST_PARTS):
             setup.check_checkout(project)
         if offline and "installers" in archive.items and set(parts) & {"docker", "toolkit", "test-packages"}:
-            transfer.setup_from_archive(archive, project, installers=True)
+            runner.run("Recover the installers",
+                       lambda: transfer.setup_from_archive(archive, project, installers=True))
         for part in parts:
             try:
-                actions[part]()
-            except setup.PartUnavailable as exc:
-                if part in named:
-                    raise
-                print(f"Skip {part}: {exc}")
-                skipped.append(part)
+                if runner.run(descriptions[part], actions[part],
+                              skip=lambda exc: isinstance(exc, setup.PartUnavailable) and part not in named) == "skip":
+                    skipped.append(part)
             except (OSError, setup.SetupError, subprocess.CalledProcessError):
                 if part in HOST_PARTS:
                     print("See docs/debian.md for Debian host setup.", file=sys.stderr)
@@ -1470,7 +1581,8 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
             shutil.copyfile(archive.executable, launcher)
             launcher.chmod(transfer.file_modes(project)[1])
     if skipped:
-        print(f"Skipped {', '.join(skipped)}. Run loaf setup {' '.join(skipped)} after resolving the reasons above.")
+        reasons = "the reasons above" if args.verbose else "the reasons that loaf --verbose setup shows"
+        print(f"Skipped {', '.join(skipped)}. Run loaf setup {' '.join(skipped)} after resolving {reasons}.")
     if standalone and "config" in parts:
         print(f"Deployment ready in {project}.")
     if checkout and {"venv", "editable"} & set(parts) and Path(sys.prefix).resolve() != venv.resolve():
@@ -1593,7 +1705,9 @@ def backup_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
             steps.append(STOP_DEPLOYMENT)
         elif "models" in selected:
             # A model snapshot tolerates the serving backend, not the downloader.
-            steps += [*(() if steps else (VALIDATE,)), STOP_DOWNLOADER]
+            # Without earlier steps, the stop loads every profile, so an invalid configuration fails first.
+            steps.append(STOP_DOWNLOADER if steps else Step(PROFILES, STOP_DOWNLOADER.arguments,
+                                                            STOP_DOWNLOADER.description))
         # A checkout builds the executable that the folder carries; other installations need one.
         script = None if scope.system_mode else package_script(scope.project_dir)
         executable = None if script is not None else transfer.release_executable(scope.project_dir)
@@ -1642,7 +1756,8 @@ def backup_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
                 skip_mcpo=skip_mcpo,
                 skip_web_search=skip_web_search,
                 include_mcpo_image=scope.settings.mcpo_enabled,
-                research_images=research.images(scope.settings, scope.namespace),
+                managed_images=(*research.images(scope.settings, scope.namespace),
+                                *((login.image_name(scope.namespace),) if scope.settings.login_enabled else ())),
                 research_settings=scope.settings,
                 mcpo_definition=mcpo_path,
                 mcpo_registry=scope.settings.mcpo_npm_registry,
@@ -1713,7 +1828,7 @@ def restore_command(args, scope: Scope, *, archive: transfer.Archive, components
                                         hint=False)
         if restored.settings is not None:
             compose = Compose(scope.project_dir, files=compose_files, namespace=scope.namespace,
-                              settings=restored.settings, verbose=args.verbose)
+                              settings=restored.settings, verbose=args.verbose, log_name="restore")
         import_models = "models" in restored.types and (
             compose.settings.import_models if args.import_models is None else args.import_models
         )
@@ -1731,7 +1846,7 @@ def restore_command(args, scope: Scope, *, archive: transfer.Archive, components
                                      ("Contents", ", ".join(restored.types))), flush=True)
         if archive.skip_terminal_server and restored.settings is not None:
             print("  The backup leaves out the terminal server. The restored settings disable it.", flush=True)
-        note_root_terminal(compose.settings)
+        print_notes(root_terminal_notes(compose.settings))
         if import_models:
             backend = "CPU Ollama" if args.cpu else "GPU Ollama"
             print(f"\nModelfiles\n  Import complete. {backend} is ready. Open WebUI is stopped.", flush=True)
@@ -1776,6 +1891,99 @@ def status_command(args, scope: Scope, *, compose: Compose, steps: Sequence[Step
     return 0
 
 
+@dataclass(frozen=True)
+class LoginSecret:
+    label: str
+    where: str
+    value: str | None
+    note: str = ""
+
+
+def read_secret_value(path: Path, key: str | None) -> str | None:
+    """One value from a KEY=value secret file, or the whole file for a key file; None when it is missing."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return None
+    if key is None:
+        return text.strip() or None
+    for line in text.splitlines():
+        name, separator, value = line.partition("=")
+        if separator and name.strip() == key:
+            return value.strip() or None
+    return None
+
+
+def login_secrets(settings: config.Settings, project: Path) -> list[LoginSecret]:
+    """The secrets a person needs to sign in, with the file and key that hold each one."""
+    entries = []
+    if settings.login_enabled:
+        path = login.secret_file(settings, project)
+        missing = "" if path.is_file() else "missing; run loaf setup login-key"
+        for label, key in (
+            ("Rauthy administrator password", "ADMIN_PASSWORD"),
+            ("Open WebUI OIDC client secret", "OPEN_WEBUI_SECRET"),
+            ("Langfuse OIDC client secret", "LANGFUSE_SECRET"),
+            ("OpenLIT OIDC client secret", "OPENLIT_SECRET"),
+        ):
+            entries.append(LoginSecret(label, f"{path} ({key})", read_secret_value(path, key), missing))
+    else:
+        entries.append(LoginSecret("Open WebUI administrator", "Open WebUI at the first sign-up", None,
+                                   "Open WebUI creates its administrator at the first sign-up."))
+        if research.enabled(settings, "langfuse"):
+            path = research.secret_file(settings, project, "langfuse")
+            entries.append(LoginSecret(
+                "Langfuse init administrator password", f"{path} (LANGFUSE_INIT_USER_PASSWORD)",
+                read_secret_value(path, "LANGFUSE_INIT_USER_PASSWORD"),
+                "" if path.is_file() else "missing; run loaf setup research-key"))
+        if research.enabled(settings, "openlit"):
+            entries.append(LoginSecret("OpenLIT administrator", "OpenLIT default account",
+                                       "user@openlit.io / openlituser",
+                                       "The default until an administrator changes it."))
+    if settings.terminal_server_enabled:
+        path = config.terminal_secret_path(project, settings.terminal_server_secret_file)
+        entries.append(LoginSecret("Terminal server key", str(path), read_secret_value(path, None),
+                                   "" if path.is_file() else "missing; run loaf setup terminal-server-key"))
+    return entries
+
+
+def secrets_command(args, scope: Scope) -> int:
+    """Show where the login secrets are; with -v, print their values after confirmation."""
+    settings = scope.settings
+    show_values = args.verbose >= 1
+    if args.allow_secrets_printing and not show_values:
+        raise config.ConfigError("--allow-secrets-printing needs -v to print secret values.")
+    entries = login_secrets(settings, scope.project_dir)
+    if show_values and not args.allow_secrets_printing:
+        if not sys.stdin.isatty():
+            print("Refusing to print secret values without --allow-secrets-printing.", file=sys.stderr)
+            return 1
+        print("Show server secrets? This prints secret values to the terminal. [y/N] ", end="", file=sys.stderr,
+              flush=True)
+        if sys.stdin.readline().strip().lower() not in ("y", "yes"):
+            print("Secret values not printed; showing where they are.", file=sys.stderr)
+            show_values = False
+    print(f"Deployment  {scope.namespace}", flush=True)
+    if settings.login_enabled:
+        print(f"Login       {login.url(settings)} ({login.admin_email(settings)})", flush=True)
+    width = max((len(entry.label) for entry in entries), default=0)
+    if show_values:
+        value_width = max((len(entry.value or "missing") for entry in entries), default=0)
+        print(f"\n{'Secret':<{width}}  {'Value':<{value_width}}  Where", flush=True)
+        for entry in entries:
+            value = entry.value or "missing"
+            print(f"{entry.label:<{width}}  {value:<{value_width}}  {entry.where}", flush=True)
+            if entry.note:
+                print(f"{'':<{width}}  {'':<{value_width}}  {entry.note}", flush=True)
+    else:
+        print(f"\n{'Secret':<{width}}  Where", flush=True)
+        for entry in entries:
+            print(f"{entry.label:<{width}}  {entry.where}", flush=True)
+            if entry.note:
+                print(f"{'':<{width}}  {entry.note}", flush=True)
+    return 0
+
+
 def research_profiles(settings: config.Settings) -> tuple[str, ...]:
     profiles = (*PROFILES, research.PROFILE)
     if settings.terminal_server_enabled:
@@ -1784,13 +1992,15 @@ def research_profiles(settings: config.Settings) -> tuple[str, ...]:
         profiles += (mcpo.PROFILE,)
     if settings.web_search_enabled:
         profiles += (websearch.PROFILE,)
+    if settings.login_enabled:
+        profiles += (login.PROFILE,)
     return profiles
 
 
 def require_research(scope: Scope) -> None:
-    if not scope.settings.research_enabled:
+    if not research.active(scope.settings):
         raise research.ResearchError(
-            "Research is disabled. Set [research] enabled = true, create the key with "
+            "Research is disabled. Set [research] enabled = true or manual, create the key with "
             + next_command(scope.project_dir, scope.override_dir, None, "setup", "research-key",
                            system=scope.system_mode)
             + ", then apply it to the serving profile with loaf run offline or loaf run online.")
@@ -1826,9 +2036,9 @@ def research_lifecycle(args, scope: Scope, compose: Compose, action: str, *, tim
     if action != "stop" and not start:
         raise research.ResearchError("No research service is enabled. Set [research.controller] enabled = manual, "
                                      "or true to start it with the serving profile.")
-    steps = [Step(research_profiles(scope.settings), VALIDATE.arguments, VALIDATE.description),
-             *research.lifecycle_steps(action, wait_timeout=timeout, remove_containers=remove_containers,
-                                       start=start)]
+    steps = research.lifecycle_steps(action, wait_timeout=timeout, remove_containers=remove_containers, start=start)
+    # The first step loads every profile of the deployment, so an invalid configuration fails before any change.
+    steps[0] = Step(research_profiles(scope.settings), steps[0].arguments, steps[0].description)
     if action == "stop":
         execute_plan(compose, steps, lock_path=lock_path, dry_run=args.dry_run)
         if not args.dry_run:
@@ -1857,12 +2067,11 @@ def research_lifecycle(args, scope: Scope, compose: Compose, action: str, *, tim
                 f"enabled = true, or from an image without the research hook: run loaf build, then loaf run "
                 f"{serving}.") from exc
         execute_plan(compose, steps, lock_path=None)
-    for line in research.ready_lines(scope.settings, "true", "manual"):
-        print(line, flush=True)
+    print_ready("Research is ready", research.ready_entries(scope.settings, "true", "manual"))
+    print_notes(research.dashboards_notes(scope.settings))
     if research.SERVICE in start:
-        print("Submit an experiment, for example: "
-              + next_command(scope.project_dir, scope.override_dir, None, "research", "submit", "adapter-margin",
-                             "--wait", system=scope.system_mode), flush=True)
+        print("Next: " + next_command(scope.project_dir, scope.override_dir, None, "research", "submit",
+                                      "adapter-margin", "--wait", system=scope.system_mode), flush=True)
     if args.attach:
         compose.execute(Step((research.PROFILE,), ("logs", "--follow", "--tail", "0", *start)))
     return 0
@@ -1892,7 +2101,7 @@ def research_client(args, scope: Scope, compose: Compose, command: str, operand:
     if command == "export" and args.with_raw:
         arguments.append("--raw")
     step = research.client_step(command, *arguments)
-    if compose.verbose:
+    if compose.verbose >= 2:
         compose.trace(step)
     environment = compose.environment(compose.variables(step))
     if command != "export":
@@ -1994,7 +2203,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         research_command, *operands = args.arguments
         if research_command not in RESEARCH_HELP:
             parser.error(f"invalid research command. Use {', '.join(RESEARCH_HELP)}.")
-        if len(operands) != (1 if research.COMMANDS[research_command] else 0):
+        if not args.help and len(operands) != (1 if research.COMMANDS[research_command] else 0):
             parser.error(f"research {research_command} takes "
                          + (research.COMMANDS[research_command] if research.COMMANDS[research_command] else "no arguments")
                          + f". See 'loaf research {research_command} --help'.")
@@ -2055,7 +2264,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             and args.mode not in INSTALL_MODES:
         parser.error("--force is only supported by setup, docker rm and clean --full.")
     editor_integration = integration in ("continue", "kilo")
-    named = (transfer.expand_types(components, mcpo_available=True, research_available=True, defaults=transfer.TYPES)
+    named = (transfer.expand_types(components, mcpo_available=True, research_available=True, login_available=True,
+                                   defaults=transfer.TYPES)
              if components is not None and args.arguments else ())
     # Named types decide these options before any backup is searched; the defaults are checked later.
     if args.mode == "backup" and args.export_models and named and "models" not in named:
@@ -2247,11 +2457,13 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             defaults = (transfer.default_backup_types(
                 project_dir, terminal=terminal and settings.terminal_server_include_in_backup,
                 mcpo_enabled=mcpo_available and settings.mcpo_include_in_backup,
-                research=research.backup_types(settings))
+                research=research.backup_types(settings),
+                login_enabled=settings.login_enabled and settings.login_include_in_backup)
                 if not components.operations or not components.operations[0][0] else ())
             selected = transfer.expand_types(components, terminal_available=terminal,
                                              mcpo_available=mcpo_available,
-                                             research_available=settings.research_enabled, defaults=defaults)
+                                             research_available=research.active(settings),
+                                             login_available=settings.login_enabled, defaults=defaults)
             if args.no_terminal_server and "terminal" in selected:
                 parser.error("--no-terminal-server leaves out the terminal type. Omit one of them.")
             if args.no_mcpo and "mcpo" in selected:
@@ -2293,7 +2505,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     download_parts = ()
     if args.mode == "download":
         defaults = ("models", *(("mcpo",) if settings.mcpo_enabled else ()),
-                    *(("research",) if settings.research_enabled else ()))
+                    *(("research",) if research.active(settings) else ()))
         download_parts = download_selection.resolve(defaults)
         if not download_parts:
             parser.error("No enabled download parts selected.")
@@ -2301,8 +2513,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             workflow_mode = None
         if "mcpo" in download_parts and not settings.mcpo_enabled:
             parser.error("The mcpo download part requires [mcpo] enabled = true in config.ini.")
-        if "research" in download_parts and not settings.research_enabled:
-            parser.error("The research download part requires [research] enabled = true in config.ini.")
+        if "research" in download_parts and not research.active(settings):
+            parser.error("The research download part requires [research] enabled = true or manual in config.ini.")
     if export_models:
         workflow_mode = "download"
     elif import_models:
@@ -2335,7 +2547,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         if args.check_deps:
             namespace = config.namespace(settings.namespace_name)
             python = testdeps.test_python(project_dir, system_mode)
-            return 0 if testdeps.print_suites(testdeps.check(namespace, settings, python=python)) else 1
+            return 0 if testdeps.print_suites(testdeps.check(namespace, settings, python=python),
+                                              verbose=args.verbose) else 1
         # A child isolates suite imports. Require a nonempty suite on every
         # supported Python version.
         runtime_dir = project_dir / "tests" if system_mode else setup.data_path(project_dir, Path("dist/tests"))
@@ -2374,7 +2587,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     if integration in integrations.REVERSE_PROXIES:
         if args.dry_run or args.namespace_name is not None:
             parser.error(f"integration {integration} prints a configuration. Omit --dry-run and --namespace.")
-        print(integrations.reverse_proxy_config(integration, settings.webui_url(numeric_loopback=True)), end="")
+        print(integrations.reverse_proxy_config(integration, settings.webui_url(numeric_loopback=True),
+                                                **login.proxy_sites(settings)), end="")
         return 0
     # Only the model and volume types stop and inspect Compose services.
     compose_types = {"models", *transfer.SERVICE_TYPES}
@@ -2392,7 +2606,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     ask_docker = not args.dry_run and serving != research.PROFILE and (args.mode == "restart" or (
         args.mode == "stop" and serving is not None
         and (settings.terminal_server_enabled or settings.mcpo_enabled or settings.web_search_enabled
-             or settings.research_enabled)))
+             or research.active(settings) or settings.login_enabled)))
     cpu_file = assets.DATA_DIR / "compose.cpu.yml"
     if (args.cpu or args.mode == "restart") and not cpu_file.is_file():
         parser.error(f"The CPU Compose override is missing: {cpu_file}.")
@@ -2421,6 +2635,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     lock_path = project_dir / PROJECT_LOCK
     steps = []
     try:
+        if args.mode == "secrets":
+            return secrets_command(args, scope)
         if integration == "systemd":
             if sys.platform != "linux":
                 parser.error("integration systemd requires Linux.")
@@ -2459,9 +2675,9 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 terminal_server=terminal, remove_containers=remove_containers, cpu=cpu,
                 serving=serving if args.mode in ("stop", "restart") else None,
                 mcpo_server=settings.mcpo_enabled, web_search=settings.web_search_enabled,
-                research_server=settings.research_enabled, research_start=research.services(settings, "true"),
+                research_server=research.active(settings), research_start=research.services(settings, "true"),
                 research_build=research.builders(settings),
-                research_off=research.services(settings, "false"),
+                research_off=research.services(settings, "false"), login_server=settings.login_enabled,
             )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
@@ -2494,10 +2710,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             named = {name for add, name in setup_selection.operations if add and name != "all"}
             return setup_command(args, scope, setup_parts, named=named, archive=archive, adopted=adopted,
                                  standalone=standalone_setup)
-        if args.mode != "stop" and settings.research_enabled and (problem := research.problem(settings)):
+        if args.mode != "stop" and research.active(settings) and (problem := research.problem(settings)):
             raise config.ConfigError(problem)
         compose = Compose(project_dir, files=compose_files, namespace=namespace, settings=settings, verbose=args.verbose,
-                          build_apt_sources=args.with_apt_repos)
+                          build_apt_sources=args.with_apt_repos, log_name=args.mode)
         if serving == research.PROFILE:
             return research_lifecycle(args, scope, compose, args.mode, timeout=timeout,
                                       remove_containers=remove_containers)
@@ -2509,7 +2725,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                     f"Terminal server key file is missing: {compose.terminal_secret_file()}. Create it with: "
                     + next_command(project_dir, override_dir, None, "setup", "terminal-server-key", system=system_mode))
             config.read_terminal_secret(compose.terminal_secret_file())
-        if settings.research_enabled and args.mode in ("run", "restart"):
+        if research.active(settings) and args.mode in ("run", "restart"):
             # Compose mounts the key into Ollama and the secrets into the research services; name the setup part
             # instead of Compose's missing-file error.
             check_research_files(compose, next_command(project_dir, override_dir, None, "setup", "research-key",
@@ -2555,25 +2771,26 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                     serving = workflow_mode = state.profiles[0]
                 cpu = args.cpu or (args.mode == "restart" and state.cpu)
                 compose = Compose(project_dir, files=serving_files(cpu), namespace=namespace,
-                                  settings=settings, verbose=args.verbose)
+                                  settings=settings, verbose=args.verbose, log_name=args.mode)
                 # The terminal server serves both profiles, so stopping one keeps it while the other one serves.
                 other = next(profile for profile in SERVING if profile != serving)
                 steps = plan(args.mode, wait_timeout=timeout, terminal_server=terminal,
                              remove_containers=remove_containers, cpu=cpu, serving=serving,
                              stop_terminal=other not in state.profiles, mcpo_server=settings.mcpo_enabled,
-                             web_search=settings.web_search_enabled, research_server=settings.research_enabled,
+                             web_search=settings.web_search_enabled, research_server=research.active(settings),
                              research_start=research.services(settings, "true"),
-                             research_off=research.services(settings, "false"))
+                             research_off=research.services(settings, "false"), login_server=settings.login_enabled)
                 if mcpo_definition is not None:
                     compose.mcpo_generation = mcpo.prepare(
                         project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry, online=False,
+                        verbose=compose.verbose,
                     )
-                note_serving(settings, args.mode)
                 check_gpu_host(cpu)
                 execute_plan(compose, steps, lock_path=None)
         else:
-            note_serving(settings, args.mode)
-            if not args.dry_run:
+            if args.dry_run:
+                print_notes(serving_notes(settings, args.mode))
+            else:
                 check_gpu_host(cpu)
             if mcpo_definition is not None:
                 if args.dry_run:
@@ -2581,20 +2798,29 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                     print(f"{action} MCPO tools for {mcpo_path}.")
                 else:
                     with project_lock(lock_path):
-                        compose.mcpo_generation = mcpo.prepare(
-                            project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry,
-                            online=mcpo_download,
-                        )
+                        prepared = {}
+                        compose.status.run(
+                            f"Prepare MCPO tools for {mcpo_path}",
+                            lambda: prepared.setdefault("generation", mcpo.prepare(
+                                project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry,
+                                online=mcpo_download, verbose=compose.verbose)))
+                        compose.mcpo_generation = prepared["generation"]
                         execute_plan(compose, steps, lock_path=None)
             if mcpo_definition is None or args.dry_run:
                 execute_plan(compose, steps, lock_path=lock_path, dry_run=args.dry_run)
             if "research" in download_parts:
                 # After the models: staging checks each adapter against its model's weights in the Ollama store.
                 with nullcontext() if args.dry_run else project_lock(lock_path):
-                    research.stage(project_dir, namespace, settings, layer_dirs, dry_run=args.dry_run,
-                                   verbose=args.verbose)
+                    if args.dry_run:
+                        research.stage(project_dir, namespace, settings, layer_dirs, dry_run=True)
+                    else:
+                        recipes = ", ".join(settings.research_recipes) or "none"
+                        compose.status.run(
+                            f"Stage research recipes {recipes}",
+                            lambda: research.stage(project_dir, namespace, settings, layer_dirs,
+                                                   dry_run=False, verbose=compose.verbose))
         if args.dry_run and args.mode in ("stop", "restart") and serving:
-            if deployment.TERMINAL_SERVICE in steps[1].arguments:
+            if deployment.TERMINAL_SERVICE in steps[0].arguments:
                 other = next(profile for profile in SERVING if profile != serving)
                 print(f"A real run keeps the terminal server running when the {other} profile serves.")
             if args.mode == "restart" and not cpu:
@@ -2610,9 +2836,11 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                         compose.command(Step((serving,), ("logs", "--no-log-prefix", ollama))),
                         compose.environment(compose.variables())))
                 compute = " on CPU" if cpu else " on an AMD GPU" if acceleration.overlay(settings, cpu=cpu) else ""
-                print(f"{serving.capitalize()} Ollama{compute} and Open WebUI are ready at {settings.webui_url()}", flush=True)
-                for line in research.ready_lines(settings, "true"):
-                    print(line, flush=True)
+                print_ready(f"{serving.capitalize()} Ollama{compute} and Open WebUI are ready",
+                            [("Open WebUI", login.webui_url(settings)),
+                             *([login.ready_entry(settings)] if settings.login_enabled else []),
+                             *research.ready_entries(settings, "true")])
+                print_notes(serving_notes(settings, args.mode))
             elif args.mode in ("build", "upgrade"):
                 print("Local images are ready.", flush=True)
             elif args.mode == "stop":

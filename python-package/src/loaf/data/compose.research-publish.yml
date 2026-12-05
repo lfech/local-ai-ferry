@@ -1,5 +1,5 @@
-# compose.research-publish.yml - loaf adds this file when [research] api_port is set.
-# The controller's API then listens on the host at api_bind_address:api_port. A port needs a network with a
+# compose.research-publish.yml - loaf adds this file when [research.controller] port is set.
+# The controller's API then listens on the host at bind_address:port. A port needs a network with a
 # host route; this bridge has IP masquerading off, so the controller still gets no outbound connections.
 services:
   research-controller:
