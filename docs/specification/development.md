@@ -11,6 +11,7 @@ See the [development rules](#development-rules). Skip empty steps.
 1. If working on a non-main branch, ask the author whether to merge the main branch with the latest changes into the current branch. Always test this merges before continuing.
 2. Resolve and carry out [problem fixes](#issue-fixing)
 3. Implement new [core functionality](#core-functionality)
+4. Always skip the [optional functionality](#future-functionality)
 4. Execute and record a few items in traceability according to [Assessment](quality-assurance.md)
 5. Test according to [testing](#testing)
 6. Run the additional [audit](#audit)
@@ -21,10 +22,11 @@ Backward compatibility is prohibited before version v1.0.0. Reasoning: keeping t
 
 ### Passive Rules
 Always clean up after you unless explicitly exempted therefrom:
-+ never use the default loaf namespace for testing
-+ keep the default namespace's ressources
-+ remove unused, exited docker containers
-+ clean up dangling images, unused volumes and networks
++ Never use the default loaf namespace for testing
++ Keep the default namespace's ressources
++ Remove unused, exited docker containers
++ Clean up dangling images, unused volumes and networks
++ Keep between min. 500 and max. 2500 lines of `/records` each, one grows over that, write it's approx 2000 lines into an `yyyymmdd-<name>.md` file and add it to an archive tar.gz. with the name of the record group into `/records/archive`. Keep chapter boundaries intact while archiving.
 
 ### Issue Fixing
 
@@ -32,7 +34,11 @@ Match the numbered [problem fix decisions](../issues/resolutions.md#problem-fix-
 
 ### Core functionality
 
-Implement the next development cycle's core functionality defined in [todo](todo.md).
+Implement the next development cycle's core functionality defined in [todo](todo.md#core-functionality).
+
+### Future functionality
+
+The not-yet choosen to be implemented future todos defined in [future functionality](todo.md#future-functionality)
 
 ### Testing
 

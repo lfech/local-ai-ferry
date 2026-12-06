@@ -23,6 +23,9 @@ DATABASE = Path("/app/backend/data/webui.db")
 CONFIG_KEY = "tool_server.connections"
 MODEL_DEFAULTS_KEY = "models.default_metadata"
 API_KEYS_KEY = "auth.enable_api_keys"
+OLLAMA_BASE_URLS_KEY = "ollama.base_urls"
+OLLAMA_API_CONFIGS_KEY = "ollama.api_configs"
+FERRY_ROUTER_URLS = {"http://inference-offline:8090", "http://inference-online:8090"}
 TERMINAL_CONNECTIONS_KEY = "terminal_server.connections"
 BANNERS_KEY = "ui.banners"
 # With the login service, Open WebUI offers no password form or sign-up; without it the form must come back.
@@ -341,6 +344,16 @@ def environment_json(environ, key, default):
 
 # Apply all startup settings, reconciling stored rows with Compose values.
 def apply_settings(environ, desired, db=None, marker=None):
+    origin = environ.get("LOAF_INFERENCE_ORIGIN")
+    if origin:
+        environ = {**environ, "OLLAMA_BASE_URLS": origin}
+        update_setting(db, OLLAMA_BASE_URLS_KEY, [origin], lambda _: [origin])
+        update_setting(db, OLLAMA_API_CONFIGS_KEY, {}, lambda _: {})
+    else:
+        update_setting(db, OLLAMA_BASE_URLS_KEY, [], lambda urls:
+                       [environ["OLLAMA_BASE_URL"]] if environ.get("OLLAMA_BASE_URL")
+                       and isinstance(urls, list) and FERRY_ROUTER_URLS.intersection(urls) else urls)
+
     initial_servers = environment_json(environ, "TOOL_SERVER_CONNECTIONS", [])
     servers, seed_servers = update_setting(db, CONFIG_KEY, initial_servers, lambda current: merge(current, desired))
 

@@ -158,8 +158,7 @@ conformance experiment matched its expected margins there. The shipped `adapter-
 reports `Conformance … passed` and records the qualification. The device is the set of ggml backends that the
 runner loaded, so a CUDA or ROCm runner needs its own conformance run.
 
-With `[research.controller] port`, scripts use the controller's HTTP API with the research key as a bearer token. API
-v1 serves `loaf research`. API v2 serves other clients:
+API v1 serves `loaf research`. These API v2 endpoints are available to operators inside the controller container.
 
 | Request | Result |
 | --- | --- |
@@ -178,10 +177,45 @@ on the selected runner also fails before measurement.
 
 ## Reachability
 
-The controller's API listens inside its container; `loaf research` reaches it with `docker compose exec`.
-`[research.controller] port` publishes it on `bind_address` for scripts. Every request needs the research key
-as a bearer token. The published network has IP masquerading off, so the controller still gets no outbound
-connections.
+The operator API listens on loopback inside the controller container. `loaf research` reaches it with
+`docker compose exec` and authenticates with the research key.
+
+## Account API
+
+Set `[research.controller] account_port` to publish an account API on `127.0.0.1`. Enable the login service and
+the research controller, rebuild the research image, and stop and start the deployment to apply the client and
+listener settings. Start `loaf run insight` if the controller is set to `manual`. The ready message shows the
+API address. For access from another machine, use an SSH port forward to that address. Forward the login port
+as well when the login URL is on `localhost`.
+
+1. Use the `device_authorization_endpoint` and `token_endpoint` in the login issuer's `/.well-known/openid-configuration`.
+2. Send form fields `client_id=loaf-research` and `scope=openid` to the device authorization endpoint. Open the
+   returned `verification_uri` and enter the returned `user_code` to sign in and approve the request.
+3. Poll the token endpoint at the returned interval with `client_id=loaf-research`, the returned `device_code`,
+   and `grant_type=urn:ietf:params:oauth:grant-type:device_code`. Send the returned access token with API requests
+   in `Authorization: Bearer TOKEN`. [Rauthy device authorization](https://sebadob.github.io/rauthy/intro.html)
+
+The API requires the `researcher` role and checks the account's current grants with Rauthy on each request and
+before a queued run starts. [Account identity and revocation](open-webui.md#account-identity-and-revocation) A researcher can have one queued or running experiment at a time. Account access
+uses the token issuer and subject, so keep the login issuer URL when restoring access to a deployment's runs.
+Account experiments use an active runner with the staged adapters. When the runner is absent or needs an
+adapter reload, the run fails with a reason for the operator. Passing account conformance measurements stay
+with the run. Only operator runs can qualify operations for a runner build and device. An operator can rerun
+conformance if an earlier account experiment supplied the stored qualification.
+
+| Request | Result |
+| --- | --- |
+| `GET /v2/experiments` | Experiment names and digests staged by the operator. |
+| `POST /v2/runs` | Submit a staged experiment by `manifest_digest`. Retry the request with the same `Idempotency-Key` to recover its run ID. |
+| `GET /v2/runs` | The caller's runs. |
+| `GET /v2/runs/RUN` | State and results for a run belonging to the caller. |
+| `POST /v2/runs/RUN/cancel` | Cancel a run belonging to the caller. |
+| `GET /v2/runs/RUN/export` | Download the caller's run archive. |
+
+The account API returns `404` for other accounts' runs and for historical operator runs. Operators can still
+read those runs through `loaf research`. The account download contains the available manifest, recipe,
+environment and result files. Raw runner responses are available through the operator export. Account run
+measurements stay in the local runs volume.
 
 ## Backups
 
@@ -207,6 +241,8 @@ their IDs. It checks that the dispatcher refuses partial or unknown adapter scal
 runners, and that reproduction after a restore into the second namespace drifts by at most 0.0001 nats. The gate also
 checks measurements and scores against the local margins, chat trace privacy defaults, runner metrics, bounded
 retry reporting while OpenLIT is stopped, and a Langfuse backup and restore.
+Add `RUN_GPU_TESTS=1` to exercise the same workflow on NVIDIA. The gate checks that CUDA was loaded
+and reports the device, runner build and generation, model digest, container IDs and observed deviations.
 `LOAF_TEST_RESEARCH_TAG` selects the image tag to test instead of `latest`; the images must carry the checkout's
 research scripts. Set `[tests] run_docker_tests` and `run_research_tests` to `true` to include it in `loaf test`.
 

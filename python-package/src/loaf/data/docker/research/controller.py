@@ -27,13 +27,16 @@ import re
 import secrets
 import signal
 import sqlite3
+import stat
 import sys
 import tarfile
 import threading
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 
+from account import AccountAuth, Rejected
 import otlp
 
 # Container paths and endpoints: staged config, run records, key and dispatcher.
@@ -41,7 +44,7 @@ CONFIG = Path(os.environ.get("LOAF_RESEARCH_CONFIG", "/research/config"))
 RUNS = Path(os.environ.get("LOAF_RESEARCH_RUNS", "/research/runs"))
 KEY_FILE = Path(os.environ.get("LOAF_RESEARCH_KEY_FILE", "/run/secrets/research-key"))
 DISPATCHER = os.environ.get("LOAF_RESEARCH_DISPATCHER", "http://research-dispatcher:8085")
-API_HOST = os.environ.get("LOAF_RESEARCH_API_HOST", "127.0.0.1")
+API_HOST = "127.0.0.1"
 API_PORT = 8090
 NAMESPACE = os.environ.get("LOAF_RESEARCH_NAMESPACE", "loaf")
 RECIPE_SCHEMA = "loaf.research.recipe/1"
@@ -332,12 +335,13 @@ class Experiment:
     # Load the recipe up front; run state stays in this object.
     def __init__(self, run_id: str, manifest: dict, dispatcher: Dispatcher, cancel: threading.Event,
                  directory: Path, log=print, requires: tuple[str, ...] = (), qualified=lambda *_: None,
-                 runner_id: str | None = None):
+                 runner_id: str | None = None, *, allow_load: bool = True):
         self.run_id, self.manifest, self.dispatcher, self.cancel = run_id, manifest, dispatcher, cancel
         self.directory, self.log = directory, log
         # Operations that a v2 client requires, and the lookup of the run that qualified one on a build and device.
         self.requires, self.qualified = requires, qualified
         self.runner_id = runner_id
+        self.allow_load = allow_load
         self.recipe = load_recipe(manifest["recipe"])
         self.spans: list[dict] = []
         # What the telemetry export needs to describe the run.
@@ -353,12 +357,16 @@ class Experiment:
         preferred = self.recipe["model"].get("ollama")
         name = next((item["name"] for item in models if item["name"].split(":")[0] == preferred), models[0]["name"])
 
-        if self.runner_id is None:
+        if self.runner_id is None and self.allow_load:
             runner = self.dispatcher.call("POST", "/v1/runners/load", {"model": name, "keep_alive": KEEP_ALIVE})
         else:
-            runner = next((item for item in self.dispatcher.call("GET", "/v1/runners")["runners"]
-                           if item["id"] == self.runner_id), None)
-            require(runner is not None, f"runner generation {self.runner_id} ended before the experiment started")
+            runners = self.dispatcher.call("GET", "/v1/runners")["runners"]
+            if self.runner_id is None:
+                runner = next((item for item in runners if item["digest"] == digest), None)
+                require(runner is not None, "no active runner matches the staged experiment")
+            else:
+                runner = next((item for item in runners if item["id"] == self.runner_id), None)
+                require(runner is not None, f"runner generation {self.runner_id} ended before the experiment started")
             require(runner["digest"] == digest, f"runner generation {self.runner_id} has different model weights")
 
         needed = {f"/research/config/adapters/{adapter['sha256']}.gguf" for adapter in self.recipe["adapters"]}
@@ -369,6 +377,7 @@ class Experiment:
         reloaded = False
 
         if set(runner["research_adapters"]) != staged:
+            require(self.allow_load, "the active runner needs the operator to load the staged adapters")
             require(self.runner_id is None, "the pinned runner needs a reload to use the staged adapters; "
                     "submit without a runner or select the new generation after reload")
             # The runner started before the last staging, which added or rolled back adapters: Ollama loads it
@@ -568,7 +577,12 @@ class Experiment:
     # Write JSON with the manifest's arm order preserved.
     def write(self, name: str, value) -> None:
         # Keep the manifest's arm order: the first arm is the baseline.
-        (self.directory / name).write_text(json.dumps(value, indent=1))
+        temporary = self.directory.parent / f".{self.directory.name}.{name}.tmp"
+        try:
+            temporary.write_text(json.dumps(value, indent=1))
+            temporary.replace(self.directory / name)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 # Compare measured arm means with a fixture's expected margins.
@@ -626,12 +640,16 @@ class Store:
         self.lock = threading.Lock()
         self.db = sqlite3.connect(root / "runs.sqlite", check_same_thread=False, isolation_level=None)
         self.db.execute("CREATE TABLE IF NOT EXISTS runs (id TEXT PRIMARY KEY, namespace TEXT, experiment TEXT, "
-                        "state TEXT, created TEXT, finished TEXT, error TEXT, reproduces TEXT)")
+                        "state TEXT, created TEXT, finished TEXT, error TEXT, reproduces TEXT, owner TEXT)")
+        if "owner" not in {row[1] for row in self.db.execute("PRAGMA table_info(runs)")}:
+            self.db.execute("ALTER TABLE runs ADD COLUMN owner TEXT")
+        self.db.row_factory = sqlite3.Row
         # A v2 retry with the same key returns the run of the first request instead of starting another.
         self.db.execute("CREATE TABLE IF NOT EXISTS submissions (key TEXT PRIMARY KEY, request TEXT, run TEXT)")
         # The conformance runs that qualified an operation on a runner build and device.
         self.db.execute("CREATE TABLE IF NOT EXISTS qualifications (operation TEXT, build TEXT, device TEXT, "
                         "run TEXT, PRIMARY KEY (operation, build, device))")
+        self.db.execute("DELETE FROM qualifications WHERE run IN (SELECT id FROM runs WHERE owner IS NOT NULL)")
 
     # Serialize all queries; SQLite connections are not thread-safe by default.
     def execute(self, sql: str, *values):
@@ -640,12 +658,12 @@ class Store:
 
     # Insert a queued run and, for v2, its idempotency record atomically.
     def add(self, run_id: str, experiment: str, reproduces: str | None,
-            idempotency: tuple[str, str] | None = None) -> None:
+            idempotency: tuple[str, str] | None = None, owner: str | None = None) -> None:
         with self.lock:
             self.db.execute("BEGIN")
             try:
-                self.db.execute("INSERT INTO runs VALUES (?, ?, ?, 'queued', ?, NULL, NULL, ?)",
-                                (run_id, NAMESPACE, experiment, now(), reproduces))
+                self.db.execute("INSERT INTO runs VALUES (?, ?, ?, 'queued', ?, NULL, NULL, ?, ?)",
+                                (run_id, NAMESPACE, experiment, now(), reproduces, owner))
                 if idempotency is not None:
                     self.db.execute("INSERT INTO submissions VALUES (?, ?, ?)", (*idempotency, run_id))
                 self.db.commit()
@@ -672,19 +690,20 @@ class Store:
         return len(rows)
 
     # Return every run record in creation order.
-    def runs(self) -> list[dict]:
-        names = ("id", "namespace", "experiment", "state", "created", "finished", "error", "reproduces")
-
-        return [dict(zip(names, row)) for row in self.execute("SELECT * FROM runs ORDER BY id")]
+    def runs(self, owner: str | None = None) -> list[dict]:
+        return [dict(row) for row in self.execute("SELECT * FROM runs WHERE (? IS NULL OR owner = ?) ORDER BY id",
+                                                  owner, owner)]
 
     # Return one run record or None.
-    def run(self, run_id: str) -> dict | None:
-        return next((item for item in self.runs() if item["id"] == run_id), None)
+    def run(self, run_id: str, owner: str | None = None) -> dict | None:
+        rows = self.execute("SELECT * FROM runs WHERE id = ? AND (? IS NULL OR owner = ?)", run_id, owner, owner)
+        return dict(rows[0]) if rows else None
 
     # Record that a conformance run qualified operations on a build and device.
     def qualify(self, operations, build: str, device: str, run_id: str) -> None:
         for operation in operations:
-            self.execute("INSERT OR REPLACE INTO qualifications VALUES (?, ?, ?, ?)", operation, build, device, run_id)
+            self.execute("INSERT OR REPLACE INTO qualifications SELECT ?, ?, ?, id FROM runs "
+                         "WHERE id = ? AND owner IS NULL", operation, build, device, run_id)
 
     # Find a qualifying run for one operation, build and device.
     def qualified(self, operation: str, build: str | None, device: str) -> str | None:
@@ -703,7 +722,7 @@ class Store:
     def submission(self, key: str) -> tuple[str, str] | None:
         rows = self.execute("SELECT request, run FROM submissions WHERE key = ?", key)
 
-        return rows[0] if rows else None
+        return tuple(rows[0]) if rows else None
 
 
 # Start one worker thread per run and keep their cancellation events.
@@ -724,8 +743,12 @@ class Jobs:
             return self.enqueue(manifest, reproduces, requires)
 
     # Resolve a v2 request, honoring idempotency under the submission lock.
-    def submit_staged(self, body: dict, key: str | None) -> tuple[str, bool]:
+    def submit_staged(self, body: dict, key: str | None, owner: str | None = None,
+                      still_authorized: Callable[[], bool] | None = None) -> tuple[str, bool]:
         fingerprint = sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+        if owner is not None and key is not None:
+            # Operator keys cannot contain '/', keeping old retry records operator-only.
+            key = f"{owner}/{key}"
 
         with self.lock:
             if key is not None:
@@ -734,13 +757,18 @@ class Jobs:
                     if previous[0] != fingerprint:
                         raise Conflict("the Idempotency-Key was used for another request")
                     return previous[1], True
+            if owner is not None and (len(self.threads) >= 8 or any(
+                    self.store.run(run_id, owner) is not None for run_id in self.threads)):
+                raise Conflict("research queue is busy or this account already has an active run")
             manifest, requires = submission(body, self.dispatcher)
             idempotency = (key, fingerprint) if key is not None else None
-            return self.enqueue(manifest, None, requires, body.get("runner"), idempotency), False
+            return self.enqueue(manifest, None, requires, body.get("runner"), idempotency,
+                                owner=owner, still_authorized=still_authorized), False
 
     # Persist manifest and run row, then start the worker; caller holds the lock.
     def enqueue(self, manifest: dict, reproduces: str | None, requires: tuple[str, ...],
-                runner_id: str | None = None, idempotency: tuple[str, str] | None = None) -> str:
+                runner_id: str | None = None, idempotency: tuple[str, str] | None = None, *,
+                owner: str | None = None, still_authorized: Callable[[], bool] | None = None) -> str:
         """Persist and start a run while the caller holds the submission lock."""
 
         load_recipe(manifest["recipe"])
@@ -749,9 +777,10 @@ class Jobs:
         directory.mkdir()
         (directory / "manifest.json").write_text(json.dumps(manifest, indent=1, sort_keys=True))
 
-        self.store.add(run_id, manifest["name"], reproduces, idempotency)
+        self.store.add(run_id, manifest["name"], reproduces, idempotency, owner)
         cancel = threading.Event()
         thread = threading.Thread(target=self.work, args=(run_id, manifest, cancel, reproduces, requires, runner_id),
+                                  kwargs={"owner": owner, "still_authorized": still_authorized},
                                   daemon=True)
         self.cancels[run_id], self.threads[run_id] = cancel, thread
         thread.start()
@@ -760,7 +789,8 @@ class Jobs:
 
     # Run one experiment under the global runner lock, then export telemetry.
     def work(self, run_id: str, manifest: dict, cancel: threading.Event, reproduces: str | None,
-             requires: tuple[str, ...] = (), runner_id: str | None = None) -> None:
+             requires: tuple[str, ...] = (), runner_id: str | None = None, *,
+             owner: str | None = None, still_authorized: Callable[[], bool] | None = None) -> None:
         directory = RUNS / run_id
         experiment = None
 
@@ -768,12 +798,15 @@ class Jobs:
             # Runs share the runner with ordinary chats; one at a time keeps their measurements apart.
             with RUN_LOCK:
                 require(not cancel.is_set(), "cancelled")
+                if still_authorized is not None:
+                    require(still_authorized(), "research authorization expired before the run started")
                 self.store.set_state(run_id, "running")
                 experiment = Experiment(run_id, manifest, self.dispatcher, cancel, directory, log=log,
-                                        requires=requires, qualified=self.store.qualified, runner_id=runner_id)
+                                        requires=requires, qualified=self.store.qualified, runner_id=runner_id,
+                                        allow_load=owner is None)
                 (directory / "recipe.json").write_text(json.dumps(experiment.recipe, indent=1, sort_keys=True))
                 result = experiment.run()
-                if result["conformance"] and result["conformance"]["passed"]:
+                if owner is None and result["conformance"] and result["conformance"]["passed"]:
                     environment = result["environment"]
                     self.store.qualify(result["conformance"]["operations"], environment["build_info"],
                                        environment["device"], run_id)
@@ -796,13 +829,14 @@ class Jobs:
 
         # Always export what was measured and release the thread's bookkeeping.
         finally:
-            if self.exporter is not None and experiment is not None:
-                self.exporter.export_run(run_id, manifest, self.store.run(run_id), experiment.spans, directory,
-                                         experiment.context)
-
-            with self.lock:
-                self.cancels.pop(run_id, None)
-                self.threads.pop(run_id, None)
+            try:
+                if self.exporter is not None and experiment is not None and owner is None:
+                    self.exporter.export_run(run_id, manifest, self.store.run(run_id), experiment.spans, directory,
+                                             experiment.context)
+            finally:
+                with self.lock:
+                    self.cancels.pop(run_id, None)
+                    self.threads.pop(run_id, None)
 
     # Signal cancellation at the next request boundary.
     def cancel(self, run_id: str) -> bool:
@@ -920,16 +954,32 @@ def submission(body: dict, dispatcher: Dispatcher) -> tuple[dict, tuple[str, ...
     return manifest, tuple(dict.fromkeys(requires))
 
 
-# Archive a run directory in memory; raw responses are opt-in.
-def export_tar(run_id: str, raw: bool) -> bytes:
+# Account reads and downloads use the files produced by the controller for that run.
+def account_artifact(path: Path) -> bool:
+    if path.parent.is_symlink():
+        return False
+    try:
+        entry = path.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    return stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1
+
+
+# Archive a run directory in memory; raw responses are opt-in for operators.
+def export_tar(run_id: str, raw: bool, *, account: bool = False) -> bytes:
     directory = RUNS / run_id
     buffer = io.BytesIO()
 
+    if account:
+        files = [directory / name for name in ("manifest.json", "recipe.json", "environment.json", "result.json")]
+        files = [path for path in files if account_artifact(path)]
+    else:
+        files = [path for path in sorted(directory.rglob("*"))
+                 if path.is_file() and (raw or path.relative_to(directory).parts[0] != "raw")]
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-        for path in sorted(directory.rglob("*")):
+        for path in files:
             relative = path.relative_to(directory)
-            if path.is_file() and (raw or relative.parts[0] != "raw"):
-                archive.add(path, arcname=f"{run_id}/{relative}")
+            archive.add(path, arcname=f"{run_id}/{relative}")
 
     return buffer.getvalue()
 
@@ -940,6 +990,7 @@ class Handler(BaseHTTPRequestHandler):
     key = b""
     jobs: Jobs
     store: Store
+    account_auth: AccountAuth | None = None
 
     # Route BaseHTTPRequestHandler logs through the controller logger.
     def log_message(self, format, *args):  # noqa: A002
@@ -961,6 +1012,14 @@ class Handler(BaseHTTPRequestHandler):
         return bool(self.key) and hmac.compare_digest(self.headers.get("Authorization", "").encode(),
                                                       b"Bearer " + self.key)
 
+    def request_body(self) -> dict:
+        lengths = self.headers.get_all("Content-Length", [])
+        require(len(lengths) == 1 and re.fullmatch(r"[0-9]{1,7}", lengths[0]) is not None,
+                "request: Content-Length is required")
+        length = int(lengths[0])
+        require(0 < length <= LIMIT, "request: invalid body size")
+        return parse_json(self.rfile.read(length), "request")
+
     # Route one request and map research errors to HTTP status codes.
     def handle_method(self, method: str) -> None:
         path, _, query = self.path.partition("?")
@@ -968,16 +1027,21 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/health":
             return self.reply(HTTPStatus.OK, {"status": "ok"})
-        if not self.authorized():
-            return self.reply(HTTPStatus.UNAUTHORIZED, {"error": "missing or wrong research key"})
-
         try:
+            owner = None
+            auth = self.account_auth
+            authorization = self.headers.get("Authorization", "")
+            if auth is not None:
+                owner = auth.owner(authorization)
+            elif not self.authorized():
+                return self.reply(HTTPStatus.UNAUTHORIZED, {"error": "missing or wrong research key"})
+
             parts = path.split("/")
-            if method == "GET" and path == "/v1/runs":
-                return self.reply(HTTPStatus.OK, {"runs": self.store.runs()})
-            if method == "POST" and path == "/v1/runs":
-                body = parse_json(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), LIMIT + 1)),
-                                  "request")
+            api = ("v2",) if auth is not None else ("v1", "v2")
+            if method == "GET" and len(parts) == 3 and parts[1] in api and parts[2] == "runs":
+                return self.reply(HTTPStatus.OK, {"runs": self.store.runs(owner)})
+            if method == "POST" and path == "/v1/runs" and auth is None:
+                body = self.request_body()
                 reproduces = body.get("reproduces")
                 if reproduces is not None:
                     require(isinstance(reproduces, str) and RUN_ID.fullmatch(reproduces) is not None
@@ -987,35 +1051,58 @@ class Handler(BaseHTTPRequestHandler):
                     manifest = body.get("manifest")
                     require(isinstance(manifest, dict), "request: expected a manifest object")
                 return self.reply(HTTPStatus.ACCEPTED, {"id": self.jobs.submit(manifest, reproduces)})
-            if method == "GET" and path == "/v1/runners":
+            if method == "GET" and path == "/v1/runners" and auth is None:
                 return self.reply(HTTPStatus.OK, self.jobs.dispatcher.call("GET", "/v1/runners"))
-            if method == "GET" and path == "/v2/capabilities":
+            if method == "GET" and path == "/v2/capabilities" and auth is None:
                 return self.reply(HTTPStatus.OK, capabilities(self.jobs.dispatcher, self.store))
+            if method == "GET" and path == "/v2/experiments":
+                return self.reply(HTTPStatus.OK, {"experiments": [
+                    {"name": name, "manifest_digest": f"sha256:{digest}"}
+                    for name, (_, digest) in staged_experiments().items()
+                ]})
             if method == "POST" and path == "/v2/runs":
-                body = parse_json(self.rfile.read(min(int(self.headers.get("Content-Length") or 0), LIMIT + 1)),
-                                  "request")
+                body = self.request_body()
+                if auth is not None:
+                    fields(body, "request", {"manifest_digest"})
                 key = self.headers.get("Idempotency-Key")
                 require(key is None or IDEMPOTENCY_KEY.fullmatch(key) is not None,
                         "Idempotency-Key: 1 to 128 letters, digits and . _ : -")
-                run_id, replayed = self.jobs.submit_staged(body, key)
+                def still_authorized() -> bool:
+                    try:
+                        return auth.owner(authorization) == owner
+                    except Rejected:
+                        return False
+
+                run_id, replayed = self.jobs.submit_staged(body, key, owner,
+                                                           still_authorized if auth is not None else None)
                 return self.reply(HTTPStatus.ACCEPTED, {"id": run_id, "status_url": f"/v2/runs/{run_id}",
                                                         "replayed": replayed})
-            if len(parts) >= 4 and parts[1] in ("v1", "v2") and parts[2] == "runs" and RUN_ID.fullmatch(parts[3]):
+            if len(parts) >= 4 and parts[1] in api and parts[2] == "runs" and RUN_ID.fullmatch(parts[3]):
                 run_id = parts[3]
-                record = self.store.run(run_id)
-                require(record is not None, f"no run {run_id}")
+                record = self.store.run(run_id, owner)
+                if record is None:
+                    return self.reply(HTTPStatus.NOT_FOUND, {"error": "unknown run"})
                 if method == "GET" and len(parts) == 4:
                     result = RUNS / run_id / "result.json"
                     reproduction = RUNS / run_id / "reproduction.json"
+                    if auth is not None:
+                        return self.reply(HTTPStatus.OK, {**record,
+                            "result": json.loads(result.read_text()) if account_artifact(result) else None,
+                            "reproduction": None})
                     return self.reply(HTTPStatus.OK, {
                         **record, "result": json.loads(result.read_text()) if result.is_file() else None,
                         "reproduction": json.loads(reproduction.read_text()) if reproduction.is_file() else None})
                 if method == "POST" and parts[4:] == ["cancel"]:
                     return self.reply(HTTPStatus.OK, {"cancelled": self.jobs.cancel(run_id)})
                 if method == "GET" and parts[4:] == ["export"]:
-                    return self.reply(HTTPStatus.OK, raw=export_tar(run_id, "raw=1" in query),
+                    raw = "raw=1" in query
+                    if raw and auth is not None:
+                        return self.reply(HTTPStatus.FORBIDDEN, {"error": "raw export requires operator access"})
+                    return self.reply(HTTPStatus.OK, raw=export_tar(run_id, raw, account=auth is not None),
                                       content_type="application/gzip")
             return self.reply(HTTPStatus.NOT_FOUND, {"error": f"no route {method} {path}"})
+        except Rejected as exc:
+            self.reply(exc.status, {"error": str(exc)})
         except Conflict as exc:
             self.reply(HTTPStatus.CONFLICT, {"error": str(exc)})
         except Unsupported as exc:
@@ -1030,6 +1117,14 @@ class Handler(BaseHTTPRequestHandler):
     # Handle run submission and cancellation.
     def do_POST(self):  # noqa: N802
         self.handle_method("POST")
+
+
+class AccountHandler(Handler):
+    timeout = 15
+
+    def log_request(self, code="-", size="-"):
+        # Account credentials belong in Authorization, but even accidental query parameters stay out of logs.
+        log(f"account API: {self.command} {code}")
 
 
 # Read the key, reconcile interrupted runs, and serve until SIGTERM.
@@ -1052,11 +1147,18 @@ def main() -> int:
     Handler.jobs = Jobs(store, Dispatcher(DISPATCHER, key), exporter)
     server = ThreadingHTTPServer((API_HOST, API_PORT), Handler)
     server.daemon_threads = True
+    accounts = None
+    if issuer := os.environ.get("LOAF_RESEARCH_ACCOUNT_ISSUER"):
+        AccountHandler.account_auth = AccountAuth(issuer, "/run/loaf-login/ca.crt")
+        accounts = ThreadingHTTPServer(("0.0.0.0", 8091), AccountHandler)
+        threading.Thread(target=accounts.serve_forever, daemon=True).start()
 
     # Cancel at the next request boundary and record runs before shutdown.
     def stop(*_):
         # Cancel at the next request boundary and record the runs, then end the server.
         log("stopping: cancelling active runs")
+        if accounts is not None:
+            accounts.shutdown()
         Handler.jobs.stop()
         threading.Thread(target=server.shutdown, daemon=True).start()
 

@@ -1,4 +1,4 @@
-"""The login service: Rauthy as the one sign-in for Open WebUI, Langfuse and OpenLIT.
+"""The login service: Rauthy sign-in for Open WebUI, OpenLIT and the research account API.
 
 [login] enabled = true starts it with the serving profile. Each application signs in through OpenID Connect at the
 issuer URL/auth/v1, where URL is [login] url, by default http://login.localhost:PORT. Browsers resolve any name
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import base64
 from contextlib import suppress
+import hmac
 import json
 import os
 from pathlib import Path
@@ -33,11 +34,13 @@ from . import assets, config, insight
 
 SERVICE = "login"
 PROFILE = "login"
+INFERENCE_SERVICES = {"offline": "inference-offline", "online": "inference-online"}
 IMAGE = "loaf/login"
 VOLUME = "login"
-# The Rauthy role that Open WebUI maps to its user role; Rauthy's own admin role maps to Open WebUI's admin.
-USER_ROLE = "user"
-ADMIN_ROLE = "admin"
+# Ferry's application grants are user, researcher and admin; IdP administration uses Rauthy's rauthy_admin role.
+# Rauthy 0.38 seeds user, admin and rauthy_admin in an empty database and then inserts the bootstrap roles without
+# comparing names, so the bootstrap adds only researcher: a seeded role would get a second role of the same name.
+BOOTSTRAP_ROLES = ("researcher",)
 SECRET_FILE_LIMIT = 64 * 1024
 SECRET_NAMES = ("HQL_SECRET_RAFT", "HQL_SECRET_API", "ENC_KEY", "ADMIN_PASSWORD", "OPEN_WEBUI_SECRET",
                 "LANGFUSE_SECRET", "OPENLIT_SECRET", "TLS_HOST", "CA_KEY", "CA_CERT", "TLS_KEY", "TLS_CERT")
@@ -190,10 +193,17 @@ def clients(settings: config.Settings, values: dict[str, str]) -> list[dict]:
     langfuse = insight.dashboard_url(settings, "langfuse")
     openlit = insight.dashboard_url(settings, "openlit")
 
-    # Each application redirects back to its own callback and logout path.
+    # Keep the legacy client disabled during reconciliation so an existing deployment closes that sign-in path.
     return [client("open-webui", "Open WebUI", f"{webui}/oauth/oidc/callback", [f"{webui}/auth"]),
-            client("langfuse", "Langfuse", f"{langfuse}/api/auth/callback/custom", [langfuse]),
-            client("openlit", "OpenLIT", f"{openlit}/api/auth/callback/okta", [openlit], pkce=False)]
+            {**client("langfuse", "Langfuse", f"{langfuse}/api/auth/callback/custom", [langfuse]), "enabled": False},
+            client("openlit", "OpenLIT", f"{openlit}/api/auth/callback/okta", [openlit], pkce=False), {
+                "id": "loaf-research", "name": "Ferry research API",
+                "enabled": settings.research_controller_account_port is not None,
+                "redirect_uris": ["http://127.0.0.1"],
+                "flows_enabled": ["urn:ietf:params:oauth:grant-type:device_code"], "challenges": ["S256"],
+                "access_token_alg": "RS256", "id_token_alg": "RS256", "auth_code_lifetime": 60,
+                "access_token_lifetime": 1800, "scopes": ["openid"], "default_scopes": ["openid"], "force_mfa": False,
+            }]
 
 
 # --- [login] secret_file ---
@@ -417,10 +427,12 @@ def write_runtime(settings: config.Settings, project: Path, namespace: str) -> P
         **{f"{identity}.env": (f"{variable}={values[name]}\n", private)
            for identity, (name, variable) in CLIENT_SECRETS.items()},
         "ca.crt": (decode(values["CA_CERT"]), public),
+        "inference.key": (hmac.new(values["OPEN_WEBUI_SECRET"].encode("ascii"), b"loaf inference identity v1",
+                                   "sha256").hexdigest(), private),
         "service/tls.crt": (decode(values["TLS_CERT"]) + decode(values["CA_CERT"]), public),
         "service/tls.key": (decode(values["TLS_KEY"]), public),
         "service/bootstrap/clients.json": (json.dumps(clients(settings, values), indent=2) + "\n", public),
-        "service/bootstrap/roles.json": (json.dumps([{"name": ADMIN_ROLE}, {"name": USER_ROLE}]) + "\n", public),
+        "service/bootstrap/roles.json": (json.dumps([{"name": role} for role in BOOTSTRAP_ROLES]) + "\n", public),
     }
 
     # Rewrite only changed files and replace each atomically.

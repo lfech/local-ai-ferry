@@ -35,8 +35,11 @@ The examples ship with loaf. Outside a checkout, select one with
 
 Edit `config/models.ini` to change the default selection. Switching
 selection files changes future downloads. The models already in
-the shared Ollama volume remain available. Select the configured Ollama aliases
-in WebUI. The Coder entries use exact merged GGUF filename tags. In a check
+the shared Ollama volume stay installed. In Rauthy deployments, the router serves the selected shared
+aliases after `loaf run` applies the catalogue. Select the configured Ollama aliases in WebUI.
+[Ollama access with Rauthy](open-webui.md#ollama-access-with-rauthy)
+
+The Coder entries use exact merged GGUF filename tags. In a check
 with the terminal server's tools, the 7B Coder wrote tool calls as JSON text.
 Use the Coder profiles for editor completion and select a model with native
 tool calling for Open Terminal.

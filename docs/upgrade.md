@@ -16,6 +16,11 @@ The model downloader's Compose service is now `ollama-download`; its image stays
 before upgrading so that no downloader container keeps the old name `NAMESPACE-ollama-online-1`. To remove
 one left over, run `docker stop NAMESPACE-ollama-online-1` and `docker rm NAMESPACE-ollama-online-1`.
 
+Login data created by earlier releases lists Rauthy's `user` and `admin` roles twice. Keep both entries, because
+deleting a role removes that grant from every account. [Login roles](open-webui.md#one-sign-in-through-the-login-service)
+Run `loaf setup insight-key` and `loaf restart` to replace OpenLIT's published default password in an existing
+deployment. [OpenLIT sign-in](insight.md#langfuse-and-openlit)
+
 ## Upgrade a source checkout
 
 After updating an older checkout, run the source setup command to install
@@ -47,6 +52,9 @@ and the archive types `insight-langfuse` and `insight-openlit` replace `research
 Run `loaf --system setup research-key insight-key` and `loaf --system build` before starting the upgraded
 deployment; the next `loaf run` removes the containers that still carry the old service names, so that they
 release the kept volumes. [Insight](insight.md)
+
+Remove `port` and `bind_address` from existing `[research.controller]` sections before starting the deployment.
+Use `loaf research` on the deployment host for operator access to the controller. [Research API](research.md#reachability)
 
 ## Upgrade an existing terminal deployment
 

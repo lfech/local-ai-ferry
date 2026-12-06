@@ -7,6 +7,108 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-06 13:32 CET — Repeatable login boundary tests
+
+- Added an opt-in Docker test group for the identity boundary. It covers the research account API and WebUI
+  sign-in, private chats and grant removal against a live login service. [Verification](verification.md)
+- Qualified a cold restore of login data with the standalone executable, which closes the restored-deployment
+  identity check.
+
+## 2026-12-06 12:54 CET — Single Rauthy roles
+
+- The login bootstrap now adds only `researcher`. Rauthy 0.38 already seeds `user` and `admin`, and
+  bootstrapping them again created a second role with each name. The upgrade guide warns against deleting
+  such duplicates in existing deployments: Rauthy then removes the grant from every account.
+  [Upgrade](../upgrade.md)
+
+## 2026-12-06 12:47 CET — Identity contract and legacy roles
+
+- Documented how each Ferry service validates tokens and derives the opaque account ID. The guide also says
+  what happens to sessions, queued runs and running runs when a grant is removed.
+  [Account identity and revocation](../open-webui.md#account-identity-and-revocation)
+- Closed the legacy role migration without code changes. No Ferry release provisioned `ferry_`-prefixed roles,
+  and Rauthy reconciles the bootstrap roles on start.
+
+## 2026-12-06 12:44 CET — Private WebUI chats without the login service
+
+- Moved the denial of WebUI administrator chat access and chat export from the Rauthy overlay into the shared
+  WebUI settings. Password accounts now keep the same chat ownership as Rauthy accounts. Documented the upstream
+  sign-up closure after the first administrator. [Accounts and private chats](../open-webui.md#accounts-and-private-chats)
+
+## 2026-12-06 12:39 CET — Remove OpenLIT's default password
+
+- New OpenLIT secret files carry a generated `LOAF_OPENLIT_ADMIN_PASSWORD`. The patched seed replaces the
+  upstream published default password before the dashboard listens. It keeps passwords that were changed in
+  OpenLIT. `loaf setup insight-key` adds the entry to an older secret file without touching its database
+  passwords. `loaf secrets` lists it in place of the default. [Langfuse and OpenLIT](../insight.md#langfuse-and-openlit)
+- Reviewed the remaining direct routes and service credentials for the research checklist.
+  [Checklist](../proposals/llm-research-todo.md#p02--canonical-roles-and-trusted-identity)
+
+## 2026-12-06 11:51 CET — Route authenticated Ollama requests
+
+- Connected login-enabled WebUI to the bundled Ollama backend through an internal router in both serving
+  profiles. The router uses the WebUI image and a deployment-specific signing key file. It filters model
+  listings and inference to the shared aliases selected in `models.ini` and reserves backend management for
+  the operator. [Ollama access with Rauthy](../open-webui.md#ollama-access-with-rauthy)
+- Reconciled saved WebUI connection state when switching profiles. The CLI stops the corresponding router
+  when it stops or switches serving profiles.
+
+## 2026-12-06 11:41 CET — Inference identity handoff
+
+- Added signed identity assertions to the pinned Open WebUI Ollama request code. The optional handoff uses
+  a separate key and an exact internal origin. An assertion identifies an opaque Ferry account and expires
+  after 30 seconds. It binds to the request method and target. The WebUI drops supplied identity headers
+  and sends its assertion without cookies or redirects. Production routing and alias authorization remain
+  open in the [research checklist](../proposals/llm-research-todo.md#p02--canonical-roles-and-trusted-identity).
+
+## 2026-12-06 11:34 CET — Research account execution and downloads
+
+- Limited account experiments to active runners with the staged adapters. Operator runs keep control of
+  runner loading, reloading and shared operation qualifications. Startup drops qualifications that were
+  supplied by earlier private runs and keeps those runs and their measurements.
+- Restricted account downloads to the controller's manifest, recipe, environment and result files, with
+  linked files excluded. Published result JSON atomically so concurrent readers see a complete document.
+  The operator can still export raw responses. [Account API](../research.md#account-api)
+
+## 2026-12-06 11:24 CET — Chat telemetry and migration access
+
+- Limited Open WebUI's packaged chat filter to operational metadata and pseudonymous account IDs.
+  Prompts and answers stay in Open WebUI. [Chat traces](../insight.md#chat-traces)
+- Disabled the shared Langfuse OIDC client and public registration. Its migration deployment uses the
+  local recovery account and the existing archive path. [Migration runbook](../insight.md#retire-a-langfuse-deployment)
+
+## 2026-12-06 11:12 CET — Additive Open WebUI grants
+
+- Bypassed first-account promotion for Rauthy sign-in. Open WebUI requires `user` and grants native admin
+  privileges only with both `user` and `admin`. Sessions bind to the configured issuer, assigned native
+  role and server-side OAuth session. The app checks current grants on protected requests and caps access at
+  30 minutes per sign-in. Rauthy mode rejects local credentials and API keys. [Open WebUI sign-in](../open-webui.md#one-sign-in-through-the-login-service)
+- Made the full research reference gate selectable on NVIDIA and added build, runner, model and deviation
+  details to its output. [Research acceptance check](../research.md#acceptance-check)
+
+## 2026-12-06 00:48 CET — Account-scoped research access
+
+- Added an opt-in loopback API for staged experiments. The dedicated Rauthy device client issues access tokens,
+  and the API checks the live `researcher` grant at request time and when a queued run starts. Run ownership is
+  stored with the result and retry keys are scoped to the requester. Historical runs remain under operator
+  access. Account run measurements stay local. [Research account API](../research.md#account-api)
+
+## 2026-12-06 00:30 CET — Research P0 access and telemetry cutover
+
+- Began P0 from `df639c0` without merging `main`. Deferred vLLM cache salting in the future backlog.
+  The Rauthy bootstrap defines `user`, `researcher` and `admin`. Open WebUI links sign-in to the OIDC subject
+  and disables the native administrator chat-access and export switches under Rauthy. The research controller
+  now binds to container loopback and operators reach it through `loaf research`. [Checklist](../proposals/llm-research-todo.md#p0--preserve-live-research-and-enforce-ownership)
+- OpenLIT checks dashboard and API access against an administrator session and revalidates the current Ferry
+  role with Rauthy. The login page follows the configured provider list. Langfuse defaults off after the CPU
+  reference archive restored successfully. An isolated legacy deployment remains available for migration.
+  [Migration runbook](../insight.md#retire-a-langfuse-deployment) · [Verification](verification.md)
+
+## 2026-12-06 00:00 CET — Research compatibility decision
+
+- The author confirmed that existing experiment API contracts, clients and deployments may be changed or rebuilt.
+  The proposal and checklist now record that decision. [Research implementation to-do](../proposals/llm-research-todo.md#before-implementation)
+
 ## 2026-12-05 23:36 CET — Research implementation plan
 
 - Turned the research proposal into a phased checklist for the canonical `user`, `researcher` and `admin` roles,
@@ -283,7 +385,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 - New archive type `login`, login rows in status, the login image in `build`, `docker rm` and backups.
 - Settings review: `[research.controller] api_port` and `api_bind_address` are now `port` and `bind_address`;
   the old keys fail with a hint. Renames of released settings and the architecture changes went to the author
-  as a [proposal](../proposals/login-service.md).
+  as a [proposal](../proposals/done/login-service.md).
 - A multi-LoRA research request was stopped by a safeguard; no proposal was written.
 
 ## 2026-12-05 13:10 CET — Development workflow: partial research restore
@@ -316,10 +418,8 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 ## 2026-12-05 11:40 CET — Consolidated research proposal documents
 
-- Merged the six `llm-research` proposal documents into a
-  [specification](../proposals/done/llm-research/llm-research-specification.md),
-  a [to-do](../proposals/done/llm-research/llm-research-todo.md) and a
-  [report](../proposals/done/llm-research/llm-research-report.md) under `docs/proposals/done/llm-research/`.
+- Merged the six `llm-research` proposal documents into a specification, a to-do and a report under
+  `docs/proposals/done/llm-research/`. The [research summary](../proposals/done/llm-insight.md) now carries them.
   The text is taken verbatim; superseded plan items, completed handoff tasks and cleaned-up environment notes
   were left out. Links in the README, research guide and records point to the new files.
 
@@ -370,8 +470,8 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 ## 2026-12-04 13:26 CET — Telemetry collector for Langfuse and OpenLIT, gate 2 (branch llm-research)
 
-Gate 2 of the [research to-do](../proposals/done/llm-research/llm-research-specification.md); measurements are in the
-[iteration report](../proposals/done/llm-research/llm-research-report.md#gate-2-telemetry-collector-second-session).
+Gate 2 of the [research to-do](../proposals/done/llm-insight.md#acceptance-gates). See the
+[Gate 2 verification](verification.md#2026-12-04-132631-0100--verify-gate-2-the-telemetry-collector-with-langfuse-and-openlit-branch-llm-research) for measurements.
 
 - New `[telemetry]` section: `enabled`, `network`, `langfuse_endpoint`, `langfuse_key_file`, `openlit_endpoint`,
   `retry_seconds`, with cross-checks before Docker runs.
@@ -389,8 +489,8 @@ Gate 2 of the [research to-do](../proposals/done/llm-research/llm-research-speci
 
 ## 2026-12-04 12:40 CET — Research contracts, gate 1, and two terminal fixes (branch llm-research)
 
-Iteration on the [consolidated research to-do](../proposals/done/llm-research/llm-research-specification.md); scope, experiments
-and open decisions are in the [iteration report](../proposals/done/llm-research/llm-research-report.md). `main`
+Iteration on the consolidated research to-do. The [research summary](../proposals/done/llm-insight.md) carries
+the scope, experiments and open decisions. `main`
 (65062ea) is merged into the working tree; the merge commit awaits the author's signature.
 
 - **Terminal issues.**
@@ -429,9 +529,8 @@ and open decisions are in the [iteration report](../proposals/done/llm-research/
 
 ## 2026-12-03 14:10 CET — Live model research through a dispatcher in the Ollama image (branch llm-research)
 
-Implements the author's decisions D1–D10 for the [research proposal](../proposals/done/llm-research/llm-research-specification.md);
-details, measurements and the drafted specification changes are in the
-[implementation report](../proposals/done/llm-research/llm-research-report.md).
+Implements the author's decisions D1–D10. The [research summary](../proposals/done/llm-insight.md) carries the
+decisions, implementation details and evidence.
 
 - The Ollama images install `research-runner` in front of the bundled llama-server and
   `research-dispatcher.py`. With `[research] enabled = true`, model runners preload staged adapters at scale 0

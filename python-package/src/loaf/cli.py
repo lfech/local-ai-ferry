@@ -240,6 +240,8 @@ def plan(
 
     if mode == "stop":
         services = (*SERVICES[serving], *((deployment.TERMINAL_SERVICE,) if terminal_server and stop_terminal else ()))
+        if login_server:
+            services += (login.INFERENCE_SERVICES[serving],)
         if mcpo_server is False or (mcpo_server and stop_terminal):
             services += (mcpo.SERVICE,)
         if web_search is False or (web_search and stop_terminal):
@@ -268,6 +270,9 @@ def plan(
     profile = mode
     targets = ("ollama-offline",) if import_definitions else SERVICES[profile]
     others = tuple(service for name in PROFILES if name != profile for service in SERVICES[name])
+    if login_server:
+        others += tuple(service for name, service in login.INFERENCE_SERVICES.items()
+                        if name != profile or import_definitions)
     start_terminal = terminal_server and profile in ("online", "offline") and not import_definitions
     if terminal_server is not None and not start_terminal:
         others += (deployment.TERMINAL_SERVICE,)
@@ -396,6 +401,7 @@ class Compose:
         # loaf build --with-apt-repos: the [terminal_server] APT settings also serve the terminal image's build.
         self.build_apt_sources = build_apt_sources
         self.mcpo_generation = ""
+        self.inference_models: tuple[str, ...] = ()
 
     # Assemble the Compose command line for a planned step and its profiles.
     def command(self, step: Step) -> list[str]:
@@ -407,7 +413,7 @@ class Compose:
             # An empty env file replaces the project's .env, whose variables would override the settings.
             command += ["--env-file", os.devnull]
 
-        files = self.files
+        files = self.files + login.compose_files(self.settings)
         # Mount the WebUI overlays for services that the settings enable.
         if self.settings.terminal_server_enabled:
             # Open WebUI receives the bearer key to preset its terminal connection.
@@ -416,7 +422,6 @@ class Compose:
             files += (assets.DATA_DIR / "compose.mcpo-webui.yml",)
         files += research.compose_files(self.settings)
         files += insight.compose_files(self.settings)
-        files += login.compose_files(self.settings)
         if self.starts_terminal(step):
             if self.settings.terminal_server_apt_source_file is not None:
                 files += (assets.DATA_DIR / "compose.terminal-apt-source.yml",)
@@ -453,6 +458,8 @@ class Compose:
             variables["LOAF_RESEARCH_SECRET_FILE"] = str(self.research_secret_file())
         variables.update(insight.compose_variables(self.settings, self.project_dir))
         variables.update(login.compose_variables(self.settings, self.project_dir, self.namespace))
+        if self.settings.login_enabled:
+            variables["LOAF_INFERENCE_MODELS"] = json.dumps(self.inference_models, separators=(",", ":"))
         if step is not None and deployment.TERMINAL_SERVICE in step.arguments:
             variables.update(self.terminal_apt_variables(step))
 
@@ -1692,7 +1699,8 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
             return "skip"
 
         results = {setup.ensure_insight_secrets(path, insight.new_secrets(name), insight.COMPONENT[name].label,
-                                                group=setup.SYSTEM_GROUP if system else None)
+                                                group=setup.SYSTEM_GROUP if system else None,
+                                                added=insight.ADDED_SECRETS[name])
                    for name, path in files.items()}
         return "kept" if results == {"kept"} else None
 
@@ -2167,7 +2175,7 @@ def login_secrets(settings: config.Settings, project: Path) -> list[LoginSecret]
         for label, key in (
             ("Rauthy administrator password", "ADMIN_PASSWORD"),
             ("Open WebUI OIDC client secret", "OPEN_WEBUI_SECRET"),
-            ("Langfuse OIDC client secret", "LANGFUSE_SECRET"),
+            ("Legacy Langfuse OIDC client secret", "LANGFUSE_SECRET"),
             ("OpenLIT OIDC client secret", "OPENLIT_SECRET"),
         ):
             entries.append(LoginSecret(label, f"{path} ({key})", read_secret_value(path, key), missing))
@@ -2179,11 +2187,14 @@ def login_secrets(settings: config.Settings, project: Path) -> list[LoginSecret]
             entries.append(LoginSecret(
                 "Langfuse init administrator password", f"{path} (LANGFUSE_INIT_USER_PASSWORD)",
                 read_secret_value(path, "LANGFUSE_INIT_USER_PASSWORD"),
-                "" if path.is_file() else "missing; run loaf setup research-key"))
+                "" if path.is_file() else "missing; run loaf setup insight-key"))
         if insight.enabled(settings, "openlit"):
-            entries.append(LoginSecret("OpenLIT administrator", "OpenLIT default account",
-                                       f"{login.admin_email(settings)} / openlituser",
-                                       "The default password until the administrator changes it."))
+            path = insight.secret_file(settings, project, "openlit")
+            password = read_secret_value(path, "LOAF_OPENLIT_ADMIN_PASSWORD")
+            entries.append(LoginSecret(
+                f"OpenLIT administrator password for {login.admin_email(settings)}",
+                f"{path} (LOAF_OPENLIT_ADMIN_PASSWORD)", password,
+                "" if password else "missing; run loaf setup insight-key"))
 
     if settings.terminal_server_enabled:
         path = config.terminal_secret_path(project, settings.terminal_server_secret_file)
@@ -2995,7 +3006,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             return 0
 
         models = []
-        if workflow_mode == "download" or editor_integration:
+        approve_inference = settings.login_enabled and args.mode in ("run", "restart") and serving != insight.PROFILE
+        if workflow_mode == "download" or editor_integration or approve_inference:
             models_file = select_models_file(layer_dirs, args.models_file, settings.models_file)
             models = read_models(models_file)
         if editor_integration:
@@ -3071,6 +3083,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
         compose = Compose(project_dir, files=compose_files, namespace=namespace, settings=settings, verbose=args.verbose,
                           build_apt_sources=args.with_apt_repos, log_name=args.mode)
+        if approve_inference:
+            compose.inference_models = tuple(model.name or model.source for model in models)
         # The insight profile has its own lifecycle and does not use the serving plan.
         if serving == insight.PROFILE:
             return insight_lifecycle(args, scope, compose, args.mode, timeout=timeout,
@@ -3136,6 +3150,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 cpu = args.cpu or (args.mode == "restart" and state.cpu)
                 compose = Compose(project_dir, files=serving_files(cpu), namespace=namespace,
                                   settings=settings, verbose=args.verbose, log_name=args.mode)
+                if approve_inference:
+                    compose.inference_models = tuple(model.name or model.source for model in models)
                 # The terminal server serves both profiles, so stopping one keeps it while the other one serves.
                 other = next(profile for profile in SERVING if profile != serving)
                 steps = plan(args.mode, wait_timeout=timeout, terminal_server=terminal,

@@ -603,10 +603,7 @@ class Settings:
     research_include_in_backup: bool = setting("research", boolean_value, True)
 
     research_controller_enabled: str = setting("research.controller", service_mode_value, "manual")
-    # Blank keeps the controller's API inside its container; a port publishes it on bind_address.
-    research_controller_port: int | None = setting("research.controller", optional_port_value, None)
-    research_controller_bind_address: str = setting("research.controller", address_value, "127.0.0.1",
-                                                        env="LOAF_RESEARCH_API_BIND_ADDRESS")
+    research_controller_account_port: int | None = setting("research.controller", optional_port_value, None)
     research_controller_include_runs_in_backup: bool = setting("research.controller", boolean_value, False)
 
     # The OpenTelemetry Collector that forwards the controller's traces, the runners' metrics and Open WebUI's chat
@@ -631,7 +628,7 @@ class Settings:
     insight_openlit_secret_file: Path = setting("insight.openlit", path_value, Path("config/insight-openlit.env"))
     insight_openlit_include_in_backup: bool = setting("insight.openlit", boolean_value, True)
 
-    # The login service, Rauthy: one sign-in for Open WebUI, Langfuse and OpenLIT through OpenID Connect.
+    # Rauthy signs in Open WebUI, OpenLIT and the research account client.
     login_enabled: bool = setting("login", boolean_value, False)
     login_port: int = setting("login", port_value, 3100, env="LOAF_LOGIN_PORT")
     login_url: str | None = setting("login", login_url_value, None)
@@ -677,8 +674,8 @@ class Settings:
 
         # The Ollama hook and dispatcher run for both true and manual; only false turns them off.
         values["LOAF_RESEARCH_ENABLE"] = "false" if self.research_enabled == "false" else "true"
-        if self.research_controller_port is not None:
-            values["LOAF_RESEARCH_API_PORT"] = str(self.research_controller_port)
+        if self.research_controller_account_port is not None:
+            values["LOAF_RESEARCH_ACCOUNT_PORT"] = str(self.research_controller_account_port)
 
         # The banner timestamp makes Open WebUI refresh the notice on each start.
         return {
@@ -829,6 +826,10 @@ def load(*directories: Path, system: bool = False, namespace_name: str | None = 
         raise ConfigError(str(exc)) from exc
 
     # Login needs WebUI authentication, and its URL must agree with the published port and TLS host.
+    if settings.research_controller_account_port is not None and (
+            not settings.login_enabled or settings.research_enabled == "false"
+            or settings.research_controller_enabled == "false"):
+        raise ConfigError("[research.controller] account_port requires login, research and the research controller.")
     if settings.login_enabled and not settings.auth:
         raise ConfigError("[login] enabled = true signs in to Open WebUI through the login service, which needs "
                           "[webui] auth = true.")

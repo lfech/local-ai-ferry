@@ -3,14 +3,13 @@
 [Project overview](../README.md) · [Commands](cli-help.md) · [Settings](configuration.md#settings-and-shipped-defaults) ·
 [Research](research.md)
 
-Insight shows what the deployment does in browser dashboards: Open WebUI's chat traces, and with
-[research](research.md) on, its experiments, scores and runner metrics. Its services run locally, keep their data in
-the deployment's volumes and have no outbound connections.
+OpenLIT is the default dashboard for chat and research traces and runner metrics. Local research run files carry
+the individual results and scores. The services run locally and keep their data in deployment volumes.
 
 | Service | Section | Role |
 | --- | --- | --- |
 | Telemetry collector | `[insight.telemetry]` | An OpenTelemetry Collector, service `insight-telemetry` in the `loaf/research` image. It receives chat traces and, with research on, the controller's traces, scores and the runners' metrics, and forwards them to the enabled dashboards. |
-| Langfuse | `[insight.langfuse]` | Traces, experiments, items and scores, with its PostgreSQL, ClickHouse, Redis and MinIO stores. |
+| Langfuse | `[insight.langfuse]` | Legacy migration service. It can reopen historical traces, experiments, items and scores. |
 | OpenLIT | `[insight.openlit]` | Traces and metrics in dashboards, with its ClickHouse store. |
 
 ## Enable insight
@@ -36,23 +35,43 @@ profile with the research dispatcher.
 
 `loaf status` reports each service's state, the dashboard addresses and the collector's delivery counts.
 
+## Retire a Langfuse deployment
+
+1. Inventory required experiments, traces, datasets, scores, prompt versions, annotations and links. Export the
+   required records through the legacy instance's API and record checksums, counts and missing measurements.
+   Keep the exports under the same access controls as the original data.
+2. With the legacy settings still available, archive the dashboard with `loaf backup config images insight-langfuse research-runs`.
+   Omit `research-runs` when the deployment has no runs volume. Record the exact `loaf` release or source
+   revision and keep its executable or installation files with the archive.
+3. Use a disposable namespace to restore the archive with the saved release and images. Compare a representative
+   experiment, the corresponding run and scores, and the required historical data. [Restore a transfer archive](transfer.md#debian-restore)
+4. Compare the OpenLIT trace and runner metrics with the local run records. Use `loaf research show` and
+   `loaf research export` for per-item scores and reproduction. Verify any workflow that must survive cutover.
+5. Set `[insight.langfuse] enabled = false` once the restore and required workflows are verified. Preserve the
+   archive and rollback instructions. To reopen the history, use the saved release in an operator-only namespace.
+
 ## Langfuse and OpenLIT
 
 
 | Destination | Data | First sign-in |
 | --- | --- | --- |
-| Langfuse | Chat traces. Each research run is an experiment, each measurement is an item, and its margin is a `logprob-margin` score. | Open `http://localhost:3200`. Sign in as `admin@[login] tls_host`, `admin@loaf.localhost` by default, with `LANGFUSE_INIT_USER_PASSWORD` from `[insight.langfuse] secret_file`. With the [login service](open-webui.md#one-sign-in-through-the-login-service), choose **Local AI Ferry** instead. |
-| OpenLIT | Chat and research traces, and with research on the llama.cpp runner metrics. | Open `http://localhost:3300`. Sign in as `admin@[login] tls_host`, `admin@loaf.localhost` by default, with `openlituser`, then change the default password. With the [login service](open-webui.md#one-sign-in-through-the-login-service), choose the round button above the password form. OpenLIT keeps showing that form but refuses every password. |
+| Langfuse | Chat traces. Each research run is an experiment, each measurement is an item, and its margin is a `logprob-margin` score. | Open `http://localhost:3200`. Sign in with the local administrator account `admin@[login] tls_host`, `admin@loaf.localhost` by default, and its password from `LANGFUSE_INIT_USER_PASSWORD` in `[insight.langfuse] secret_file`. |
+| OpenLIT | Chat and research traces, and with research on the llama.cpp runner metrics. | Open `http://localhost:3300`. With the [login service](open-webui.md#one-sign-in-through-the-login-service), choose **Local AI Ferry**. For local sign-in, use `admin@[login] tls_host`, `admin@loaf.localhost` by default, and its password from `LOAF_OPENLIT_ADMIN_PASSWORD` in `[insight.openlit] secret_file`. |
 
-Langfuse, OpenLIT and the login service share the administrator `admin@[login] tls_host`; a blank `tls_host` is
-the deployment namespace below `localhost`. With the login service, Langfuse and OpenLIT accept no password
-sign-in. Every other account starts as a
-Langfuse viewer and gets its own OpenLIT organisation; OpenLIT has no setting for a default organisation. loaf
-adapts OpenLIT's image for this at build time, and the build fails when a new OpenLIT release no longer matches.
-loaf's Langfuse image likewise accepts an email address on a domain without a dot, such as `<user>@localhost`,
-which upstream Langfuse rejects; its build fails when a new Langfuse release no longer holds the email pattern.
-With `[login] enabled = false`, each service keeps its own administrator and generated password and offers
-password sign-in and sign-up again.
+Langfuse, OpenLIT and the login service share the seeded administrator address `admin@[login] tls_host`. A blank
+`tls_host` uses the deployment namespace below `localhost`. OpenLIT protects its browser pages and APIs with
+an administrator session. With the login service, OpenLIT checks the current Ferry `admin` grant with Rauthy.
+Sign in again when the login token expires. With `[login] enabled = false`, only the seeded administrator can
+sign in with a local password. The collector keeps its separate OTLP connection.
+
+OpenLIT's upstream seed gives its first account a published default password. Each OpenLIT start replaces that
+default with `LOAF_OPENLIT_ADMIN_PASSWORD` before the dashboard accepts sign-ins. A password changed in OpenLIT
+stays. For a secret file created before this setting existed, run `loaf setup insight-key` to add the password
+and `loaf restart` to apply it.
+
+Keep Langfuse in an operator-controlled migration deployment with local sign-in and public registration
+disabled. Both dashboards use pinned images with build-time patches. Rebuild and recheck sign-in when changing
+the pinned image versions.
 
 The browser ports and bind addresses are configurable in the destination sections. Set the bind addresses to
 loopback for local access. The collector, stores, and OTLP receiver use internal Docker networks and have no
@@ -99,10 +118,10 @@ Runner throughput appears after OpenLIT receives a scrape from a loaded runner t
 While `[insight.telemetry]` is enabled, loaf installs
 [OpenTelemetry Chat Traces](examples/functions/otel_chat_traces.py) in Open WebUI as an active global filter, and
 removes it again when telemetry is turned off. It sends one GenAI span per chat completion to the collector, which
-forwards it to Langfuse and OpenLIT. Message text stays local unless the filter's `include_content` valve is on,
-and user IDs are hashed. An administrator can switch the filter off or limit it to some models under **Admin
-Panel → Functions**; loaf keeps that choice and only updates the filter's code. Without chats or research runs,
-OpenLIT's dashboards stay empty.
+forwards it to the enabled dashboards. Prompts and answers stay in Open WebUI. The span carries timing, token
+counts, model and chat identifiers, and a pseudonymous account ID. An administrator can switch the filter off
+or limit it to some models under **Admin Panel → Functions**. Loaf keeps that choice when it updates the
+filter's code. Without chats or research runs, OpenLIT's dashboards stay empty.
 [Open WebUI functions](open-webui.md#open-webui-example-functions)
 
 ## Backups

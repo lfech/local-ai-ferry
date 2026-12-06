@@ -7,6 +7,285 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-06 13:36 +0100 — Deployed Langfuse inventory
+
+- Ran read-only count queries against the running default deployment `loaf`. Its Langfuse PostgreSQL volume
+  was created 2026-12-05 16:33 +0100. PostgreSQL held one user, organization, project and API key. It held no
+  datasets, dataset items or runs, prompts, score configurations, annotation queues, comments, LLM keys or batch
+  exports.
+- Langfuse's ClickHouse held no traces, observations or scores. `events_full` held four `GENERATION` events from
+  2026-12-05 17:39 to 17:43 +0100: three `chat Qwen3-14B-Chat:latest` events and one `chat loaf-check` event. Their
+  input and output were empty, and each carried a 16-character pseudonymous user ID. The deployment held no
+  research experiments in Langfuse.
+- No backup, migration or deletion was attempted. `loaf backup` stops the deployment's services and needs the
+  operator's go-ahead.
+
+## 2026-12-06 13:36 +0100 — Login data cold restore
+
+- Built the standalone executable with `loaf package binary --default-config-dir config` in 10 seconds. Without
+  the option, the build stopped: the committed `config/config.ini` still sets `[research.controller] port`,
+  which the working-tree code rejects. Commit the configuration together with the code before a release build.
+- A disposable login namespace from the login test fixture held the bootstrap administrator, a `user` +
+  `researcher` account and a `user` + `admin` account. The fixture was stopped and `loaf backup login` saved it.
+  `docker compose down --volumes` removed the volume, and `loaf restore` restored it. The login service then
+  restarted from the restored data.
+- After restore, Rauthy listed each role once and kept all three accounts with their IDs and grants. The token
+  issued before backup still mapped to the same opaque research owner, as did a new token. Removing `researcher`
+  refused the old token with `403`. Volume export needed the namespace's `loaf/ollama-online` helper image tag.
+  The check removed its namespace, volumes and tags.
+
+## 2026-12-06 13:32 +0100 — Repeatable login boundary tests
+
+- Added the opt-in `tests/test_docker_login.py` (`RUN_DOCKER_TESTS=1`, group *Login service workflow*). It starts the
+  login service and, for the WebUI case, the offline WebUI in a disposable namespace from loaf's runtime files. A
+  test-only API key administers accounts. The password grant on the research and OpenLIT clients issues API tokens.
+  WebUI sign-in uses the normal OAuth endpoints with Rauthy's proof of work and its `x-csrf-token` header.
+- The research boundary case checks single bootstrap roles and distinct opaque owners. It refuses `user`,
+  `user` + `admin`, `rauthy_admin` and no grant with `403`. Removing `researcher` refuses an issued token,
+  restoring the grant admits it again, and disabling the account returns `401`. It returns `401` for a payload
+  with another subject, an OpenLIT token and another issuer, and `503` without the login service.
+- The WebUI case uses a WebUI image built from this checkout, tagged by `LOAF_TEST_WEBUI_TAG`. It refused
+  `researcher`, `admin` and `rauthy_admin` alone. `user` and `user` + `researcher` received native `user`; `user` +
+  `admin` received `admin`. A private chat stayed hidden from another user and the administrator in reads and
+  listings, and the administrator could not export all chats. A changed session signature returned `401`.
+  Removing `user` ended the open session on its next request with `401` and refused a new sign-in.
+- Run at 13:28 with a disposable `loaf/open-webui` build of this checkout: 4 cases passed in 30 seconds. Against
+  the older local `latest` image, the WebUI case failed with direct `unittest`. Under `loaf test`, its precondition
+  stops the run. Cleanup removed the namespaces, volumes and test image tags. The baseline passed 485 tests with
+  68 opt-in skips. [Badge run](testing.md#2026-12-06-133251-0100--test-badge-run)
+
+## 2026-12-06 12:54 +0100 — Live Rauthy grant removal and bootstrap roles
+
+- A disposable namespace started only the login service from loaf's runtime files and the local Rauthy 0.38.0
+  image, on a separate login subnet. Test-only changes added a bootstrap API key and enabled the password grant on
+  the research client. A token for an account with `user` and `researcher` passed the controller's
+  `AccountAuth`. After `researcher` was removed, the same token received `403`. After restoration, it received the
+  same opaque owner. A disabled account and a token with a changed payload received `401`. The namespace,
+  volume and test image tag were removed.
+- Before the fix, an empty database listed `user` and `admin` twice. Rauthy seeds them before applying loaf's
+  bootstrap file. Users' user-info then repeated `user`, and deleting the second `user` role removed `user` from an
+  account. A restart with reconciliation added no further copies. After the fix, a fresh database and a
+  restart each listed `admin`, `rauthy_admin`, `researcher` and `user` once, and the grant checks passed again.
+- Not covered: a `loaf backup` and restore of login data, because this checkout has no standalone executable. The
+  check also did not use a live WebUI session for in-session removal. Its grant lookup uses the same user-info call.
+- The baseline passed 485 tests with 64 opt-in skips. [Badge run](testing.md#2026-12-06-125448-0100--test-badge-run)
+
+## 2026-12-06 12:47 +0100 — Token boundaries and legacy roles
+
+- Code review compared the WebUI, OpenLIT, research API and model-routing boundaries. Each service checks the
+  issuer, its client audience or session origin, the token type and expiry. The token and current grants then
+  pass through Rauthy's user-info endpoint. Each service denies access on lookup failure. The research API and
+  the WebUI inference handoff both derive `sha256(issuer/ NUL subject)`, and focused tests pin both derivations.
+- Searching the history found prefixed roles only in proposal text. The baseline `df639c0` bootstrapped
+  `admin` and `user`. The Rauthy service sets `BOOTSTRAP_RECONCILE`. Focused tests refuse `ferry_user` for WebUI
+  and `ferry_researcher` or a non-list role claim for the research API. No live Rauthy revocation was repeated
+  in this check. The recorded 11:12 and 11:36 checks cover WebUI revocation and queued-run authorization.
+- The baseline passed 485 tests with 64 opt-in skips. [Badge run](testing.md#2026-12-06-124747-0100--test-badge-run)
+
+## 2026-12-06 12:45 +0100 — Standalone WebUI account ownership
+
+- A disposable container ran the local `loaf/open-webui:latest` image with password sign-in and without the
+  login service. The image was built at 2026-12-05 18:54 +0100 from Open WebUI 0.13.4, before Ferry's login
+  patch. That patch is inactive without the login issuer. The first sign-up became administrator, and a second sign-up was refused with `403`. The
+  administrator created a user account, which saved a private chat.
+- With `ENABLE_ADMIN_CHAT_ACCESS` and `ENABLE_ADMIN_EXPORT` set to `false`, the signed-in administrator received
+  `401` for opening and listing that chat, exporting all chats and downloading the database. The user could open
+  their own chat but not export all chats. On the same volume, upstream defaults allowed the administrator all
+  four actions with `200`. The container and volume were removed.
+- Configuration checks already reject the research account API without login, research and controller, and
+  login without WebUI authentication. A Docker contract test confirms both settings in the offline and online
+  WebUI. Single-user mode was not exercised because it has no accounts.
+- The baseline passed 485 tests with 64 opt-in skips; the added Docker contract test is opt-in.
+  [Badge run](testing.md#2026-12-06-124522-0100--test-badge-run)
+
+## 2026-12-06 12:39 +0100 — OpenLIT local password and direct routes
+
+- The patched OpenLIT 2.2.0 image was built under a test tag and seeded against disposable volumes. A
+  deployment whose secret file lacked the password kept the upstream default. After the password was added,
+  the next start replaced the default. A password changed afterwards survived another start. A new deployment
+  never kept the default. The test container, volumes and image were removed.
+- A running container without the login service rejected `openlituser` for the administrator. It accepted the
+  generated password, and its session reached a protected API. The generated password did not admit
+  another account. The account showed instance administration.
+- The static Compose inventory covered all overlays. It found published ports only for WebUI, the login
+  service, OpenLIT, legacy Langfuse and the optional loopback research account API. Each of these requires
+  its own sign-in. Ollama shares networks only with WebUI without Rauthy, the router with Rauthy and the
+  research controller and collector with research enabled. Without Rauthy, the first Open WebUI sign-up becomes
+  administrator. That case remains in the standalone-mode checklist item. Terminal chat
+  containers were not probed live.
+- Focused tests covered secret creation, reading older files, adding the missing entry with mode `0600` and
+  the `loaf secrets` listing. The baseline passed 485 tests with 63 opt-in skips.
+  [Badge run](testing.md#2026-12-06-123935-0100--test-badge-run)
+
+## 2026-12-06 11:51 +0100 — Login-enabled Ollama router
+
+- A disposable CLI deployment downloaded `stories15m-moe:latest` and streamed its output on CPU for two
+  Rauthy users with WebUI model access. The same catalogue and model worked in offline and online profiles.
+  Running `loaf restart --cpu` without a profile recovered the active profile and kept its approved aliases. `loaf stop`
+  removed the test services, and fixture cleanup removed the test-only images and volumes.
+- A separate fixture installed an unapproved alias in the simulated backend and confirmed its exclusion
+  from listings and request routing. The router rejected an invalid assertion and a signed model-management
+  request. The upstream fixture checked that Ferry's assertion and WebUI credentials were absent from the
+  forwarded request. The offline WebUI could reach neither the raw service name nor its bridge IP. Rendered
+  Compose confirmed separate WebUI and Ollama networks in both profiles with
+  research, telemetry and MCPO overlays present.
+- The baseline passed 485 tests with 63 opt-in skips. This cycle qualified shared Ollama aliases. Tests for
+  private aliases and versioned artifacts follow their implementation.
+  [Badge run](testing.md#2026-12-06-115020-0100--test-badge-run)
+
+## 2026-12-06 11:41 +0100 — Inference identity handoff
+
+- A disposable fixture used Open WebUI 0.13.4, Rauthy 0.38.0 and an internal test receiver. The native Ollama
+  model listing and streaming routes reached the receiver with valid signed assertions for two real Rauthy
+  accounts. The receiver confirmed distinct opaque accounts during streaming even with browser-supplied
+  identity headers. Anonymous listing and streaming requests failed. The fixture made its simulated model
+  available to both users via Open WebUI's test-only model-access bypass setting. Production model
+  ownership and direct backend isolation remain outside this check.
+- Focused tests denied the wrong key, audience, HTTP method and request target, expired assertions, API-key
+  identities and forwarding to a different origin. The tested client used the pinned [Ollama request code](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/routers/ollama.py).
+- The baseline passed 485 tests with 63 opt-in skips. [Badge run](testing.md#2026-12-06-114125-0100--test-badge-run)
+
+## 2026-12-06 11:36 +0100 — Research account execution and downloads
+
+- Account fixtures checked a cold runner, stale adapters, independent retry keys and authorization before a
+  queued run starts. The account dispatcher calls used discovery and runner measurements without requesting
+  a runner load or reload. A passing private conformance run left the operator's qualification intact.
+  Reopening a store with a previously recorded private qualification dropped the qualification and retained
+  the private run and result.
+- The account HTTP fixture verified scoped listing, reading, cancellation and exports. It checked operator-key
+  denial on the account listener, wrong token audience, issuer, type, authorized party and expiry, and rejection
+  by the identity provider. Account downloads excluded raw responses, symbolic and hard links, and unrelated
+  files. These checks simulated the provider and runner to exercise the controller boundary. An additional
+  network-disabled check verified both link types in the packaged controller image.
+- The isolated CPU gate passed, and a live CLI check on run `20261206-103227-932156` verified `loaf research show`
+  and `loaf research export --with-raw` with the manifest, recipe, environment, result and all 18 raw responses.
+  The extended CPU gate passed in 146.939 seconds. After restoring `20261206-103506-312058`, the operator
+  CLI showed the original run and exported matching results, provenance files and all 18 raw observations.
+  Reproduction drift was 0 nats. The baseline passed 484 cases with 63 opt-in skips.
+  [Badge run](testing.md#2026-12-06-113452-0100--test-badge-run)
+
+## 2026-12-06 11:24 +0100 — Chat telemetry and migration access
+
+- The updated CPU reference gate passed in 148.999 seconds on `cpu-zen4`, runner build `b1-f5e6915c2`,
+  generation `118-122169`, model SHA-256 `1240dfc1957df9f3550dd6c1d9e64b466fc2f452d8bc34bd4e45e1a1e2ca6055`.
+  Run `20261206-102233-b86b65` kept Ollama container `7d64278f5343` and WebUI container `ea0163b0647d` in place.
+  Maximum conformance deviation was 0.000782486 nats, within the pinned CPU reference bound of 0.001 nats.
+  Restored reproduction drifted by 0 nats against a 0.0001 tolerance.
+- The restored Langfuse instance accepted its original local administrator password. The provider list exposed
+  local credentials only, and the container had public registration disabled. The gate preserved the 18 matched
+  measurements and scores and verified delivery-loss reporting. A unit test confirmed that saved legacy settings
+  cannot put prompt text, answer text or raw user IDs back into Ferry's exported chat spans. Rendering both
+  login and migration profiles confirmed that the legacy UI binds to loopback by default and stays off the
+  shared login network.
+- Rauthy 0.38.0 completed device-code issuance, authenticated approval and polling for `user`, `researcher`,
+  and `user` plus `researcher` through the normal HTTP endpoints. Only the two `researcher` tokens passed the
+  controller's account authorization. This check covered the protocol and left browser rendering outside its scope.
+- The final baseline passed 484 cases with 63 opt-in skips. [Badge run](testing.md#2026-12-06-112450-0100--test-badge-run)
+
+## 2026-12-06 11:17 +0100 — Open WebUI live authorization and identity restore
+
+- The updated pinned WebUI image repeated the Rauthy role and private chat checks. Removing `user` denied
+  the next chat request from that account's existing session and blocked a new sign-in. WebUI validates
+  grants for the server-held OAuth session bound to the signed application credential.
+- A cold `webui` and `login` archive restored to a new disposable namespace at the same issuer URL.
+  The second account could read its own chat using its preserved session or a new sign-in. The other chat
+  and the removed account stayed inaccessible. Stopping Rauthy then denied the authorized chat request.
+- The baseline passed 483 cases with 63 opt-in skips after the live grant changes. The final focused policy
+  and documentation check passed nine cases. [Badge run](testing.md#2026-12-06-111718-0100--test-badge-run)
+
+## 2026-12-06 11:15 +0100 — NVIDIA research acceptance
+
+- The full gate passed in 153.337 seconds on an NVIDIA GeForce RTX 4070 Ti SUPER. The runner reported
+  `cpu-zen4+cuda`, build `b1-f5e6915c2`, generation `193-73154`, and model SHA-256
+  `1240dfc1957df9f3550dd6c1d9e64b466fc2f452d8bc34bd4e45e1a1e2ca6055`. Ollama container `12850b1b8427`
+  and WebUI container `1f377bd1e2bf` stayed active as insight started and the concurrent reference ran.
+- Run `20261206-101423-8c4031` deviated from the conformance reference by 0.0162071 nats at most against a
+  0.02 tolerance. Reproduction after restore drifted by 0 nats against a 0.0001 tolerance. The gate kept all six
+  ordinary streams identical, reconciled 18 measurements and scores with OpenLIT and Langfuse, observed
+  delivery loss while OpenLIT was stopped, and restored the stored runs and Langfuse measurements into a
+  separate namespace. WebUI used standalone sign-in. AMD and other GPU models were outside this check.
+
+## 2026-12-06 11:12 +0100 — Additive Open WebUI grants
+
+- The pinned Open WebUI 0.13.4 image completed authorization-code sign-in against Rauthy 0.38.0 in a
+  disposable deployment. Before any WebUI account existed, `researcher`-only and `admin`-only logins were
+  denied. The first `user` received native `user`. `user` plus `researcher` received native `user`, and `user`
+  plus `admin` received native `admin`. The first two permitted accounts could list and fetch only their own
+  chats. The native admin could neither fetch the other account's private chat nor export all chats. Removing
+  `user` blocked the account's next sign-in. The fixture drove the normal OAuth endpoints with an HTTP client.
+- The 90-case focused run passed. The baseline passed 483 cases with 63 opt-in skips. Unit coverage includes
+  missing, obsolete and overlapping grants, issuer binding, a changed local role, and the 30-minute session
+  bound. Existing WebUI sessions can retain a removed grant until expiry. Rauthy-backed cold restore and the
+  device authorization browser and polling sequence still require qualification.
+  [Badge run](testing.md#2026-12-06-111024-0100--test-badge-run)
+
+## 2026-12-06 00:49 +0100 — Account-scoped research verification
+
+- Against a disposable Rauthy 0.38.0 deployment, the dedicated client started device authorization. Live
+  tokens for two researchers listed only their own runs. Looking up the other account's run or a historical
+  operator run returned `404`, as did requests to export or cancel the other account's run. A Ferry `admin`
+  without `researcher` and the operator key both failed account authentication. The fixture used its password
+  grant to obtain tokens for these requests. Browser approval and device polling were outside this check.
+- The isolated CPU reference sweep and archive recovery passed with the ownership-enabled controller
+  (162.585 seconds). The fixture ran ordinary chat alongside an experiment, compared measurements and
+  telemetry, and restored the research records and Langfuse history to a second namespace.
+- The baseline passed 481 cases with 63 opt-in skips. Unit coverage includes historical SQLite migration,
+  owner-filtered routes, independent retry keys and role checks before queued execution.
+  [Badge run](testing.md#2026-12-06-004833-0100--test-badge-run)
+
+## 2026-12-06 00:30 +0100 — Research P0 verification
+
+- Reviewed the research loopback listener, the standalone and Rauthy OpenLIT sign-in paths, and recovery
+  behavior with the old Langfuse data and image. The isolated CPU gate passed, including concurrent chat,
+  18 matched measurements and Langfuse scores, private chat traces, OpenLIT delivery-loss reporting, and a
+  cold restore into a second namespace with continued access to the original observations and reproducible
+  margins. The gate now uses `loaf run insight`, creates insight keys and exercises the installed chat filter.
+- An isolated OpenLIT deployment with Rauthy disabled exposed only the `login` provider, authenticated the
+  seeded administrator and returned `401` on an anonymous API request. A network-disabled authorization
+  check with a simulated IdP verified rejection of revoked roles, an IdP-only administrator, old sessions,
+  and wrong issuer, audience, type, subject or expiry. Both cases used the patched OpenLIT 2.2.0 image.
+- A separate OpenLIT deployment exposed only the Okta provider under Rauthy. With live tokens issued to
+  OpenLIT by Rauthy 0.38.0, the sign-in check accepted the seeded administrator and a Ferry-only `admin` and
+  denied `researcher` and `rauthy_admin` alone. The fixture enabled the password grant only on its disposable
+  client to obtain the tokens without a browser. Rauthy's issuer claim ends with `/`. The updated login page
+  bundle passed `node --check`.
+- `loaf test --badges` passed 477 cases with 63 opt-in skips. The 84-case focused unit and documentation run
+  also passed. Updated the historical links to the consolidated proposals. The recorded Docker gate used
+  disposable namespaces and temporary tags. [Badge run](testing.md#2026-12-06-002457-0100--test-badge-run)
+- Pending qualification includes browser SSO and session revocation with existing login state, the
+  production Langfuse inventory and archival, account-scoped research, and the vLLM and MS-SWIFT phases.
+  The host reported an RTX 4070 Ti SUPER with 16,376 MiB. Qwen2.5-0.5B-Instruct is a candidate for the first
+  CUDA import and LoRA smoke test. [Model card](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct) · [Supported vLLM models](https://docs.vllm.ai/en/stable/models/supported_models/)
+
+## 2026-12-05 23:54 +0100 — Revised research proposal readiness
+
+- Reviewed `df639c0` and the revised working-tree checklist. P0 baseline and identity qualification can start
+  after approval and the branch decision. The local `main` and research branch are one and eight commits ahead
+  of their common ancestor, respectively. A read-only merge preview found a conflict in the specification to-do.
+  The source proposal still uses the prefixed roles, grants researchers chat by default and calls for API
+  compatibility. Confirm the revised additive permissions and resolve the compatibility instruction against
+  the pre-1.0 rule before changing authorization contracts. [Proposal](../proposals/llm-research.md#6-identity-authorization-and-tenant-privacy) · [Checklist](../proposals/llm-research-todo.md#before-implementation) · [Development workflow](../specification/development.md#workflow)
+- Rauthy 0.38.0 distinguishes `rauthy_admin` and supports opt-in bootstrap reconciliation. Open WebUI 0.13.4
+  can sign forwarded user identity with its local user ID and native role. Bind that ID to a verified Ferry
+  account, look up current grants independently, and reject unsigned fallback. Cover saved sessions,
+  email-based account linking, native administrator chat access and exports, and issuer changes on restore.
+  The controller currently has a shared bearer key, ownerless historical runs and a global idempotency key.
+  Keep unmapped runs under operator access and scope retries by owner before offering account access.
+  [Rauthy 0.38.0](https://github.com/sebadob/rauthy/releases/tag/v0.38.0) · [Open WebUI 0.13.4 identity forwarding](https://raw.githubusercontent.com/open-webui/open-webui/v0.13.4/backend/open_webui/utils/headers.py) · [Open WebUI 0.13.4 OAuth mapping](https://raw.githubusercontent.com/open-webui/open-webui/v0.13.4/backend/open_webui/utils/oauth.py)
+- vLLM documents static LoRA selection and limits for shared serving. Qualify sharing inside an explicit
+  trust boundary and separate processes where tenant isolation is required. MS-SWIFT documents that its Web UI
+  launches CLI processes. Use its CLI for the managed recipe path and qualify workspace isolation separately.
+  Pin the initial model, hardware, quantization and fixtures before promising either workflow.
+  [vLLM LoRA](https://docs.vllm.ai/en/stable/features/lora/) · [vLLM security](https://docs.vllm.ai/en/stable/usage/security/) · [MS-SWIFT UI](https://swift.readthedocs.io/en/latest/GetStarted/Web-UI.html)
+- Langfuse retirement remains gated on a disconnected restore with the archived legacy `loaf`, its images,
+  settings and credentials, plus a verified workflow inventory. Decide which comparisons need a P0/P1 local
+  fallback and which can wait for P2 reports. OpenLIT advertises fine-grained permissions as Enterprise features.
+  [Langfuse backup guidance](https://langfuse.com/self-hosting/configuration/backups) · [OpenLIT editions](https://openlit.io/enterprise)
+- All 46 selected login and research unit cases passed, as did local links in both proposal documents.
+  Documentation tests still report 12 historical broken links. Stopped the broader discovery run after
+  loopback TCP and project-lock `fchown` errors. This session could not access Docker or NVML. Live OIDC,
+  disconnected restore, GPU, and migration gates remain pending. Review scope was source and test evidence.
+
 ## 2026-12-05 23:36 +0100 — Research implementation plan review
 
 - Checked the proposed tasks against the research proposal, the current login role mapping and the existing
@@ -444,7 +723,7 @@ working tree with namespace `rx` used the CPU overlay, the terminal server on, a
 Experiment images derived from the earlier `rx` builds carried the changed scripts. The model was
 `hf.co/ggml-org/stories15M_MOE:F16` with llama.cpp `f5e6915c2`. This is development verification. The test phase
 of the workflow (`loaf test` and the Docker suites) and the audit follow the author's review of the
-[iteration report](../proposals/done/llm-research/llm-research-report.md).
+[iteration summary](../proposals/done/llm-insight.md).
 
 - **Terminal issues.**
   - Headless Chromium (Playwright 1.57) against Open WebUI v0.13.4 reproduced "Failed to load recent folders"
@@ -512,7 +791,7 @@ Model `hf.co/ggml-org/stories15M_MOE:F16` pulled through Ollama; recipe `stories
 - `backup research` and `backup research-runs` passed `backup --verify`; restore on another host was not run.
 - OTLP export reached Langfuse 4.92 (experiments, items, generations and scores) and OpenLIT 2.2.0
   (`otel_traces`). Results and the WebUI telemetry comparison are in the
-  [implementation report](../proposals/done/llm-research/llm-research-report.md).
+  [research summary](../proposals/done/llm-insight.md#evidence-that-shaped-the-design).
 - Skipped: GPU runners, a research Docker suite in `loaf test`, restore of the new types on a second host.
 
 ## 2026-12-02 23:54:56 +0100 — Verify the Debian package test with committed defaults

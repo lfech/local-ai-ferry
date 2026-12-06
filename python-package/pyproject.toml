@@ -44,7 +44,7 @@ loaf = [
     "data/compose.terminal-webui.yml",
     "data/compose.mcpo-webui.yml",
     "data/compose.research.yml",
-    "data/compose.research-publish.yml",
+    "data/compose.research-accounts.yml",
     "data/compose.insight-telemetry.yml",
     "data/compose.login.yml",
     "data/config/*.ini",

@@ -198,8 +198,10 @@ SECRET_NAMES = {
     "langfuse": {*LANGFUSE_SECRETS, "POSTGRES_PASSWORD", "LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY",
                  "LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY", "ENCRYPTION_KEY", "LANGFUSE_INIT_PROJECT_PUBLIC_KEY",
                  "LANGFUSE_INIT_PROJECT_SECRET_KEY"},
-    "openlit": {"CLICKHOUSE_PASSWORD", "INIT_DB_PASSWORD", "NEXTAUTH_SECRET"},
+    "openlit": {"CLICKHOUSE_PASSWORD", "INIT_DB_PASSWORD", "NEXTAUTH_SECRET", "LOAF_OPENLIT_ADMIN_PASSWORD"},
 }
+# Independent secrets added after the first release of a file: loaf setup appends them to an existing file.
+ADDED_SECRETS = {"langfuse": set(), "openlit": {"LOAF_OPENLIT_ADMIN_PASSWORD"}}
 SECRET_FILE_LIMIT = 16 * 1024
 
 
@@ -210,7 +212,8 @@ def new_secrets(name: str) -> str:
 
     if name == "openlit":
         password = token()
-        values = {"CLICKHOUSE_PASSWORD": password, "INIT_DB_PASSWORD": password, "NEXTAUTH_SECRET": token()}
+        values = {"CLICKHOUSE_PASSWORD": password, "INIT_DB_PASSWORD": password, "NEXTAUTH_SECRET": token(),
+                  "LOAF_OPENLIT_ADMIN_PASSWORD": token()}
     else:
         values = {key: token() for key in LANGFUSE_SECRETS}
         values.update(
@@ -239,7 +242,7 @@ def parse_secrets(data: bytes, name: str, label: str | Path) -> dict[str, str]:
             raise config.ConfigError(f"{label}, line {number}: expected one supported VARIABLE=value entry.")
         values[key] = value
 
-    if missing := SECRET_NAMES[name] - values.keys():
+    if missing := SECRET_NAMES[name] - ADDED_SECRETS[name] - values.keys():
         raise config.ConfigError(f"{label}: missing {', '.join(sorted(missing))}.")
 
     return values
@@ -264,8 +267,11 @@ def describe_modes(settings: config.Settings) -> str:
 # Build ready-service entries with browser addresses for the dashboards.
 def ready_entries(settings: config.Settings, *modes: str) -> list[tuple[str, str]]:
     """The started services of the insight profile, with the address of each browser interface."""
-    return [(component.label, dashboard_url(settings, component.name) if component.name in DASHBOARDS else "running")
-            for component in COMPONENTS if mode(settings, component.name) in modes]
+    entries = [(component.label, dashboard_url(settings, component.name) if component.name in DASHBOARDS else "running")
+               for component in COMPONENTS if mode(settings, component.name) in modes]
+    if settings.research_controller_account_port is not None and mode(settings, "controller") in modes:
+        entries.append(("Research account API", f"http://127.0.0.1:{settings.research_controller_account_port}"))
+    return entries
 
 
 # The reverse proxy's sites of the enabled dashboards, which need their public address in their own settings.

@@ -271,7 +271,7 @@ describe what a setting does. Change a value in the system or project
 | `[webui] bind_address` | `127.0.0.1` | Only this host reaches Open WebUI. Another address needs `auth = true`. |
 | `[webui] port` | `3000` | Open WebUI's usual port. |
 | `[webui] auth` | `true` | Accounts keep chats and terminal folders apart. The terminal server, MCPO and any non-loopback address require sign-in. |
-| `[webui] api_keys_enable` | `true` | Editor integrations sign in with personal API keys. |
+| `[webui] api_keys_enable` | `true` | Editor integrations use personal API keys with standalone WebUI sign-in. [Rauthy mode](open-webui.md#one-sign-in-through-the-login-service) requires a Ferry session. |
 | `[webui] mcpo_tools` | `all` | Models use every prepared tool without per-model setup. |
 | `[webui] subagents` | `true` | Models can hand self-contained parts of a long task to subagents. |
 | `[webui] subagents_max_concurrent` | `2` | Keeps one GPU responsive for the main chat. |
@@ -319,7 +319,7 @@ describe what a setting does. Change a value in the system or project
 | `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
-| `[login] enabled` | `true` | One sign-in for Open WebUI, Langfuse and OpenLIT. Create its secrets with `loaf setup login-key` and its image with `loaf build`. [Open WebUI](open-webui.md#one-sign-in-through-the-login-service) |
+| `[login] enabled` | `true` | One sign-in for Open WebUI and OpenLIT, with a research account client when enabled. Create its secrets with `loaf setup login-key` and its image with `loaf build`. [Open WebUI](open-webui.md#one-sign-in-through-the-login-service) |
 | `[login] url` | blank | `http://login.localhost:PORT`, which browsers resolve to this host without a hosts entry. `https://NAME` puts the login service behind a TLS reverse proxy. [Open WebUI](open-webui.md#one-sign-in-through-the-login-service) |
 | `[login] port` | `3100` | Next to Open WebUI's port and outside the research ports. |
 | `[login] bind_address` | `127.0.0.1` | The sign-in page answers only on this host. |
@@ -333,12 +333,11 @@ describe what a setting does. Change a value in the system or project
 | `[research] recipes` | `stories15m-moe-shakespeare` | The CPU reference recipe, whose 73 MB model and 16 MB adapter suit any host. |
 | `[research] include_in_backup` | `true` | Recipes, adapters and manifests move with the deployment. |
 | `[research.controller] enabled` | `true` | Starts with the serving profile; `manual` starts it only with `loaf run insight`. |
-| `[research.controller] port` | blank | The controller's API stays inside its container; `loaf research` reaches it. |
-| `[research.controller] bind_address` | `127.0.0.1` | A published API answers only on this host. |
+| `[research.controller] account_port` | blank | Optional loopback port for the researcher API. Requires the login service and research controller. [Research API accounts](research.md#account-api) |
 | `[research.controller] include_runs_in_backup` | `false` | Raw runner responses can be large and hold the prompts' token IDs. |
 | `[insight.telemetry] enabled` | `true` | Forwards chat traces, and with research on the research traces, scores and runner metrics, to the enabled Langfuse and OpenLIT. [Insight](insight.md) |
 | `[insight.telemetry] retry_seconds` | `120` | How long each OTLP exporter retries a failed request, from 5 to 3600 seconds. |
-| `[insight.langfuse] enabled` | `true` | Starts Langfuse and its databases with the serving profile; `manual` starts them with `loaf run insight`. |
+| `[insight.langfuse] enabled` | `false` | Legacy migration dashboard. Set `manual` in an isolated migration deployment and start it with `loaf run insight`. [Migration](insight.md#retire-a-langfuse-deployment) |
 | `[insight.langfuse] port` | `3200` | Host port for the Langfuse UI. |
 | `[insight.langfuse] bind_address` | `127.0.0.1` | The UI answers only on this host. |
 | `[insight.langfuse] url` | blank | Langfuse at `bind_address:port`. `https://NAME` puts it behind a TLS reverse proxy: its sign-in redirects there, and `loaf integration nginx` or `apache2` prints its site. [Insight](insight.md#dashboards-behind-a-reverse-proxy) |
@@ -348,7 +347,7 @@ describe what a setting does. Change a value in the system or project
 | `[insight.openlit] port` | `3300` | Host port for the OpenLIT UI. |
 | `[insight.openlit] bind_address` | `127.0.0.1` | The UI answers only on this host. |
 | `[insight.openlit] url` | blank | OpenLIT at `bind_address:port`. `https://NAME` puts it behind a TLS reverse proxy: its sign-in redirects there, and `loaf integration nginx` or `apache2` prints its site. [Insight](insight.md#dashboards-behind-a-reverse-proxy) |
-| `[insight.openlit] secret_file` | `config/insight-openlit.env` | OpenLIT's database password stays with the project's settings. |
+| `[insight.openlit] secret_file` | `config/insight-openlit.env` | OpenLIT's database and local administrator passwords stay with the project's settings. |
 | `[insight.openlit] include_in_backup` | `true` | Traces, metrics and dashboards move with the deployment. |
 | `[tests] log_file` | blank | Non-verbose runs log to the deployment's test directory. |
 | `[tests] run_docker_tests` | `false` | Opt-in: needs Docker and builds images. |

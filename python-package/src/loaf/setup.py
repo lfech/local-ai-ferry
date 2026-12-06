@@ -359,15 +359,26 @@ def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group:
 
 
 # Create an insight service's secret file once; its databases keep the first passwords.
-def ensure_insight_secrets(path: Path, text: str, label: str, *, group: str | None = None) -> str | None:
-    """Create the secret file of an insight service once. Its databases keep the first passwords, so it is never
-    replaced; delete the file together with the service's volumes to start over."""
+def ensure_insight_secrets(path: Path, text: str, label: str, *, group: str | None = None,
+                           added: Iterable[str] = ()) -> str | None:
+    """Create the secret file of an insight service once. Its databases keep the first passwords, so existing
+    entries are never replaced; delete the file together with the service's volumes to start over. An existing
+    file only gains the independent entries in added that it lacks, with their values from text."""
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise SetupError(f"{path} must be a file.")
 
-    if path.exists():
-        print(f"Kept the {label} secrets at {path}.")
-        return "kept"
+    try:
+        existing = path.read_text(encoding="ascii") if path.exists() else None
+    except UnicodeDecodeError:
+        raise SetupError(f"{path}: expected an ASCII insight secret file.") from None
+    if existing is not None:
+        present = {line.partition("=")[0] for line in existing.splitlines()}
+        missing = [line for line in text.splitlines() if line.partition("=")[0] in set(added) - present]
+        if not missing:
+            print(f"Kept the {label} secrets at {path}.")
+            return "kept"
+        text = existing + ("" if existing.endswith("\n") or not existing else "\n") + "".join(
+            f"{line}\n" for line in missing)
 
     path.parent.mkdir(parents=True, exist_ok=True)
     descriptor, pending = mkstemp(dir=path.parent, prefix=".loaf-insight-secrets-")
@@ -375,6 +386,12 @@ def ensure_insight_secrets(path: Path, text: str, label: str, *, group: str | No
         with os.fdopen(descriptor, "w", encoding="ascii") as output:
             output.write(text)
         protect_terminal_key(pending, group)
+
+        if existing is not None:
+            os.replace(pending, path)
+            names = ", ".join(line.partition("=")[0] for line in missing)
+            print(f"Added {names} to the {label} secrets at {path}.")
+            return None
 
         # Linking publishes the file only if no concurrent run created it first.
         try:

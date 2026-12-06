@@ -11,6 +11,7 @@ import sqlite3
 import stat
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -27,6 +28,65 @@ def load_script(name: str, label: str):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+class WebUIFerryLoginTests(unittest.TestCase):
+    def test_inference_assertion_uses_the_authenticated_subject_and_internal_origin(self):
+        identity = load_script("inference_identity.py", "inference_identity_test")
+        origin = "http://ferry-inference:8090"
+        issuer = "https://login.example.test/auth/v1"
+        with tempfile.TemporaryDirectory() as directory:
+            key = b"inference test key" * 2
+            path = Path(directory) / "key"
+            path.write_bytes(key)
+            user = SimpleNamespace(id="local", oauth={"oidc": {"sub": "A" * 24}})
+            actor = SimpleNamespace(auth_type="jwt", user=user,
+                                    claims={"loaf_issuer": issuer, "auth_method": "oauth"})
+            request = SimpleNamespace(state=actor, headers={identity.HEADER: "browser input"})
+            with (mock.patch.object(identity, "ORIGIN", origin), mock.patch.object(identity, "ISSUER", issuer),
+                  mock.patch.object(identity, "KEY_FILE", str(path)),
+                  mock.patch.object(identity.time, "time", return_value=200)):
+                supplied = {identity.HEADER.lower(): "untrusted", "Authorization": "existing backend key"}
+                headers, local = identity.forwarded_headers(supplied, origin + "/api/chat", "POST", request, user)
+                self.assertTrue(local)
+                self.assertEqual(list(headers), [identity.HEADER])
+                token = headers[identity.HEADER]
+                self.assertEqual(identity.authenticate(key, origin, token, "POST", "/api/chat"),
+                                 identity.sha256(f"{issuer}/\0{'A' * 24}".encode()).hexdigest())
+                for audience, method, target in ((origin + "-other", "POST", "/api/chat"),
+                                                  (origin, "GET", "/api/chat"), (origin, "POST", "/api/tags")):
+                    self.assertIsNone(identity.authenticate(key, audience, token, method, target))
+                self.assertIsNone(identity.authenticate(b"x" * 32, origin, token, "POST", "/api/chat"))
+                with mock.patch.object(identity.time, "time", return_value=230):
+                    self.assertIsNone(identity.authenticate(key, origin, token, "POST", "/api/chat"))
+                self.assertEqual(identity.forwarded_headers(supplied, origin + ".example.test/api/chat",
+                                                             "POST", request, user),
+                                 ({"Authorization": "existing backend key"}, False))
+                actor.auth_type = "api_key"
+                self.assertEqual(identity.forwarded_headers(supplied, origin + "/api/chat", "POST", request, user),
+                                 ({}, True))
+
+    def test_chat_and_webui_administration_require_explicit_grants(self):
+        policy = load_script("ferry_login.py", "webui_role_policy")
+        for roles in (None, "user", [], ["admin"], ["researcher"], ["rauthy_admin"], ["ferry_user"]):
+            with self.subTest(roles=roles):
+                self.assertIsNone(policy.webui_role({"roles": roles}))
+        self.assertEqual(policy.webui_role({"roles": ["user", "researcher", "rauthy_admin"]}), "user")
+        self.assertEqual(policy.webui_role({"roles": ["user", "admin"]}), "admin")
+
+    def test_webui_session_is_bound_to_sso_issuer_role_and_sign_in_time(self):
+        policy = load_script("ferry_login.py", "webui_session_policy")
+        issuer = "https://login.example.test/auth/v1"
+        valid = {"typ": "session", "auth_method": "oauth", "loaf_issuer": issuer,
+                 "loaf_webui_role": "user", "loaf_oauth_session": "session-id", "auth_time": 3100}
+        with mock.patch.object(policy, "ISSUER", issuer), mock.patch.object(policy.time, "time", return_value=4800):
+            self.assertTrue(policy.valid_session(valid, "user"))
+            self.assertFalse(policy.valid_session(valid, "admin"))
+            for overrides in ({"loaf_issuer": ""}, {"typ": "automation"}, {"auth_method": "password"},
+                              {"auth_time": 3000}, {"auth_time": 4900}, {"loaf_webui_role": None},
+                              {"loaf_oauth_session": None}):
+                with self.subTest(overrides=overrides):
+                    self.assertFalse(policy.valid_session({**valid, **overrides}, "user"))
 
 
 class LoginSettingsTests(StockDefaultsTestCase):
@@ -234,7 +294,9 @@ class SecretsCommandTests(StockDefaultsTestCase):
         self.assertEqual(status, 0)
         self.assertIn("Open WebUI at the first sign-up", output)
         self.assertIn(f"{self.langfuse} (LANGFUSE_INIT_USER_PASSWORD)", output)
-        self.assertIn("OpenLIT default account", output)
+        self.assertIn(f"{self.config / 'insight-openlit.env'} (LOAF_OPENLIT_ADMIN_PASSWORD)", output)
+        self.assertIn("missing; run loaf setup insight-key", output)
+        self.assertNotIn("openlituser", output)
         self.assertNotIn("langfuse-password", output)
 
 
@@ -248,6 +310,11 @@ class LoginPlanTests(StockDefaultsTestCase):
         self.assertTrue(up)
         self.assertIn(login.PROFILE, up[-1].profiles)
         self.assertIn(login.SERVICE, up[-1].arguments)
+        self.assertIn("inference-online", enabled[0].arguments)
+        self.assertNotIn("inference-offline", enabled[0].arguments)
+        stopped = cli.plan("stop", serving="offline", login_server=True, stop_terminal=False)
+        self.assertIn("inference-offline", stopped[-1].arguments)
+        self.assertNotIn("inference-online", stopped[-1].arguments)
         self.assertIn(login.SERVICE, cli.plan("build", login_server=True)[0].arguments)
         self.assertNotIn(login.SERVICE, cli.plan("build", login_server=False)[0].arguments)
         self.assertFalse(any(login.SERVICE in step.arguments for step in disabled if step.arguments[:1] == ("up",)))
@@ -356,8 +423,11 @@ class LoginSecretTests(StockDefaultsTestCase):
         directory = login.write_runtime(settings, self.project, "loaf-test")
         values = login.read_secrets(self.path)
         self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
-        for name in ("rauthy.env", "open-webui.env", "langfuse.env", "openlit.env"):
+        for name in ("rauthy.env", "open-webui.env", "langfuse.env", "openlit.env", "inference.key"):
             self.assertEqual(stat.S_IMODE((directory / name).stat().st_mode), 0o600, name)
+        key = (directory / "inference.key").read_text()
+        self.assertNotEqual(key, values["OPEN_WEBUI_SECRET"])
+        self.assertEqual(len(bytes.fromhex(key)), 32)
         self.assertEqual((directory / "open-webui.env").read_text(),
                          f"OAUTH_CLIENT_SECRET={values['OPEN_WEBUI_SECRET']}\n")
         rauthy = (directory / "rauthy.env").read_text()
@@ -367,13 +437,17 @@ class LoginSecretTests(StockDefaultsTestCase):
         self.assertEqual(chain.count("BEGIN CERTIFICATE"), 2)
         clients = {client["id"]: client for client in
                    json.loads((directory / "service/bootstrap/clients.json").read_text())}
-        self.assertEqual(set(clients), set(login.CLIENT_SECRETS))
+        self.assertEqual(set(clients), set(login.CLIENT_SECRETS) | {"loaf-research"})
+        self.assertFalse(clients["loaf-research"]["enabled"])
+        self.assertEqual(clients["loaf-research"]["flows_enabled"], ["urn:ietf:params:oauth:grant-type:device_code"])
+        self.assertNotIn("secret", clients["loaf-research"])
         self.assertEqual(clients["open-webui"]["redirect_uris"], ["http://localhost:3000/oauth/oidc/callback"])
         self.assertEqual(clients["open-webui"]["challenges"], ["S256"])
         self.assertIsNone(clients["openlit"]["challenges"])
         self.assertEqual(clients["langfuse"]["secret"], {"Plain": values["LANGFUSE_SECRET"]})
+        self.assertFalse(clients["langfuse"]["enabled"])
         self.assertEqual(json.loads((directory / "service/bootstrap/roles.json").read_text()),
-                         [{"name": login.ADMIN_ROLE}, {"name": login.USER_ROLE}])
+                         [{"name": "researcher"}])
 
     # A certificate for another host is refused except for plain http URLs.
     def test_runtime_refuses_a_certificate_for_another_host(self):

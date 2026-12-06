@@ -72,11 +72,9 @@ def backup_types(settings: config.Settings) -> tuple[str, ...]:
 def compose_files(settings: config.Settings) -> tuple[Path, ...]:
     if not active(settings):
         return ()
-
     files = (assets.DATA_DIR / "compose.research.yml",)
-    if settings.research_controller_port is not None:
-        files += (assets.DATA_DIR / "compose.research-publish.yml",)
-
+    if settings.research_controller_account_port is not None:
+        files += (assets.DATA_DIR / "compose.research-accounts.yml",)
     return files
 
 
@@ -253,11 +251,10 @@ def stage(project: Path, namespace: str, settings: config.Settings, layer_dirs: 
 
 # Describe the configured recipes and how the controller API is reachable.
 def describe(settings: config.Settings) -> str:
-    published = (f"published on {settings.research_controller_bind_address}:"
-                 f"{settings.research_controller_port}"
-                 if settings.research_controller_port is not None else "reachable through loaf research only")
-
-    return f"recipes {', '.join(settings.research_recipes)}; controller API {published}"
+    description = f"recipes {', '.join(settings.research_recipes)}; operator API reachable through loaf research"
+    if settings.research_controller_account_port is not None:
+        description += f"; account API at 127.0.0.1:{settings.research_controller_account_port}"
+    return description
 
 
 # Print a research error in the CLI's expected format.

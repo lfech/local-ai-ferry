@@ -301,18 +301,9 @@ For N adapters, weight-only memory changes from approximately `N × W` for N sep
 
 ## 6. Identity, authorization and tenant privacy
 
-Rauthy authenticates accounts; the application must enforce resource ownership. Use stable `(issuer, sub)` identity mapped to a local tenant/account ID, not mutable email. Proposed application roles are `ferry_admin`, `ferry_researcher`, `ferry_user`; do not grant Rauthy's own identity administrator role merely to administer Ferry. Bootstrap roles and OIDC client scopes idempotently; confirm actual claim shape for the pinned Rauthy version. Verify signature/JWKS, issuer, audience, expiry and relevant token type at trusted ingress; deny missing or conflicting claims. Keep identity headers stripped from untrusted clients and forwarded only by authenticated services. Confirm the Open WebUI server-side forwarding path actually supplies a trusted user identity; a shared API key or arbitrary `user` body field is insufficient.
+Rauthy authenticates accounts. Ferry enforces resource ownership using the stable `(issuer, sub)` pair mapped to a local account ID. The additive application roles are `user`, `researcher` and `admin`. The IdP administration role is `rauthy_admin`. A researcher who chats holds both `user` and `researcher`. Optional organization groups can grant specific actions on shared resources. Private chat, artifacts and research data keep their owners. [Permission matrix and access checks](llm-research-todo.md#p02--canonical-roles-and-trusted-identity)
 
-| Permission | User | Researcher | Admin |
-|---|---|---|---|
-| Chat / own adapter selection | Own | Own | Own + authorized maintenance |
-| Read raw chat traces / exports | Own only (if enabled) | Own only | Explicit privileged access, audited |
-| Read redacted deployment metrics | Own or aggregate | Own or aggregate | All deployment aggregates |
-| Run experiments | No by default | Own/approved shared | Yes |
-| Submit training / read datasets and runs | No by default; opt-in later | Own/approved shared | Authorized scope |
-| Publish shared adapter / change global policy | No | No | Yes, audited |
-| Promote personal adapter | Approved version only | Own, after gate | Authorized, after gate |
-| Manage identities / policies | No | No | Ferry role only; IdP separate |
+Bootstrap roles and OIDC clients idempotently. Verify signatures, issuer, audience, expiry and token type at the trusted ingress. Reject absent or invalid grants and strip client-supplied identity headers. Test that Open WebUI forwards authenticated identity on the server-to-server path to the inference gateway.
 
 The branch documents automatically provisioning separate OpenLIT organizations. That alone does not ensure the collector sends each account's trace to the correct store or that API access is isolated. Current upstream advertises advanced RBAC/scoped keys as Enterprise features [11–12]. **Safe community default:** raw OpenLIT dashboard admin-only behind trusted auth; users see their private Open WebUI history and, if needed, a narrow Ferry read-only endpoint serving own metrics with ownership checked server-side. Do not build that endpoint if private telemetry is not yet required. Later enable direct user OpenLIT access only after demonstrating per-organization routing, membership and API enforcement in the pinned community release; otherwise keep it admin-only. Filters, pseudonymous trace IDs and a reverse proxy alone do not provide row-level authorization.
 
@@ -389,7 +380,7 @@ promotion:
   target: personal-adapter
 ```
 
-The budget and thresholds are examples, not measured recommendations; calibrate to sample size and GPU. Translate into pinned CLI parameters, record resolved args, image digest, package versions, hardware/device, seed, model/tokenizer/template, data split, training logs, raw responses, metrics, timestamps, failure state and artifact hashes. Keep existing experiment API versions compatible; distinguish `new-request` observations, offline replay, actual chat traces and training observations. Do not claim internal activations from normal chat traces.
+The budget and thresholds are examples, not measured recommendations; calibrate to sample size and GPU. Translate into pinned CLI parameters, record resolved args, image digest, package versions, hardware/device, seed, model/tokenizer/template, data split, training logs, raw responses, metrics, timestamps, failure state and artifact hashes. Experiment API contracts may change or be replaced. Update callers and documentation together when they do. Distinguish `new-request` observations, offline replay, actual chat traces and training observations. Do not claim internal activations from normal chat traces.
 
 ```mermaid
 flowchart TD

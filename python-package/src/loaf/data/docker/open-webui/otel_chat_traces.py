@@ -1,8 +1,8 @@
 """
 title: OpenTelemetry Chat Traces
 author: Local AI Ferry
-description: Sends one OpenTelemetry GenAI span per chat completion to loaf's insight telemetry collector, which forwards it to the enabled Langfuse and OpenLIT, so that ordinary chats appear next to loaf research runs. Message text is left out unless include_content is on. loaf installs it as a global filter while [insight.telemetry] is enabled.
-version: 0.3.0
+description: Sends timing, token counts, model and pseudonymous account metadata for each chat completion to loaf's insight telemetry collector. Conversation text stays in Open WebUI. loaf installs it as a global filter while [insight.telemetry] is enabled.
+version: 0.4.0
 license: MIT
 """
 
@@ -33,15 +33,13 @@ def _attribute(key, value):
 
 # OpenWebUI filter that exports one GenAI span per chat completion.
 class Filter:
-    # Valve settings choose the collector target and the exported content.
+    # Valve settings choose the collector target.
     class Valves(BaseModel):
         endpoint: str = Field(
             default="http://insight-telemetry:4318/v1/traces",
             description="OTLP/HTTP traces URL: loaf's insight telemetry collector, or another collector's /v1/traces.",
         )
         authorization: str = Field(default="", description="Authorization header value, only for another endpoint that needs one.")
-        include_content: bool = Field(default=False, description="Also send the last prompt and the answer.")
-        hash_user: bool = Field(default=True, description="Send a SHA-256 of the user ID instead of the ID.")
 
     # Track request start times keyed by message or chat id.
     def __init__(self):
@@ -67,19 +65,17 @@ class Filter:
 
     # Build and send the span for the completed chat.
     def _export(self, body: dict, user: dict, metadata: dict) -> None:
-        # Pick the latest assistant and user turns plus any usage counts.
+        # Read usage counts from the latest assistant turn.
         messages = body.get("messages") or []
         answer = next((item for item in reversed(messages) if item.get("role") == "assistant"), {})
-        prompt = next((item for item in reversed(messages) if item.get("role") == "user"), {})
         usage = answer.get("usage") or {}
 
         # Resolve timing and anonymize the user id.
         key = metadata.get("message_id") or body.get("chat_id")
         end = time.time_ns()
         start = self.started.pop(key, end) if key else end
-        user_id = str(user.get("id", ""))
-        if self.valves.hash_user and user_id:
-            user_id = hashlib.sha256(user_id.encode()).hexdigest()[:16]
+        user_id = user.get("id")
+        account = hashlib.sha256(str(user_id).encode()).hexdigest()[:16] if user_id else None
 
         # Build the GenAI and Langfuse attributes.
         values = {
@@ -88,15 +84,10 @@ class Filter:
             "langfuse.observation.model.name": body.get("model", ""),
             "gen_ai.usage.input_tokens": usage.get("prompt_tokens") or usage.get("prompt_eval_count"),
             "gen_ai.usage.output_tokens": usage.get("completion_tokens") or usage.get("eval_count"),
-            "session.id": body.get("chat_id") or metadata.get("chat_id"), "user.id": user_id,
+            "session.id": body.get("chat_id") or metadata.get("chat_id"), "user.id": account,
             "langfuse.trace.name": "open-webui chat", "langfuse.trace.tags": ["open-webui"],
             "loaf.webui.messages": len(messages),
         }
-
-        # Only attach prompt and answer text when explicitly enabled.
-        if self.valves.include_content:
-            values["langfuse.observation.input"] = prompt.get("content")
-            values["langfuse.observation.output"] = answer.get("content")
 
         # Assemble the single span and its OTLP resource/scope envelope.
         span = {

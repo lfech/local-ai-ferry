@@ -2,18 +2,23 @@
 """Fast checks of the research hook, dispatcher, controller and launcher integration without Docker."""
 
 from contextlib import redirect_stderr, redirect_stdout
+import base64
 import gzip
+from hashlib import sha256
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
 import dataclasses
+import sqlite3
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import patch
@@ -40,9 +45,10 @@ def load(name: str, path: Path):
 gguf = load("gguf", RESEARCH / "gguf.py")
 collector = load("loaf_research_collector_test", RESEARCH / "collector.py")
 otlp = load("otlp", RESEARCH / "otlp.py")
+account = load("account", RESEARCH / "account.py")
 controller = load("controller", RESEARCH / "controller.py")
 client = load("client", RESEARCH / "client.py")
-for _name in ("gguf", "otlp", "controller", "client"):
+for _name in ("gguf", "otlp", "account", "controller", "client"):
     sys.modules.pop(_name)
 dispatcher = load("loaf_research_dispatcher_test", OLLAMA / "research-dispatcher.py")
 
@@ -93,7 +99,7 @@ class SettingsTests(StockDefaultsTestCase):
     # Valid settings normalize; malformed recipes, modes, ports and sections raise.
     def test_research_settings_parse_and_reject_invalid_values(self):
         settings = self.load("[research]\nenabled = true\nrecipes = a, b.c\n"
-                             "[research.controller]\nenabled = true\nport = 3102\n"
+                             "[research.controller]\nenabled = true\n"
                              "[insight.langfuse]\nenabled = manual\nport = 3201\n")
 
         self.assertEqual(settings.research_enabled, "true")
@@ -102,10 +108,10 @@ class SettingsTests(StockDefaultsTestCase):
                           settings.insight_openlit_enabled, settings.insight_telemetry_enabled),
                          ("true", "manual", "false", "false"))
         variables = settings.compose_variables()
-        self.assertEqual((variables["LOAF_RESEARCH_ENABLE"], variables["LOAF_RESEARCH_API_PORT"],
-                          variables["LOAF_INSIGHT_LANGFUSE_PORT"]), ("true", "3102", "3201"))
+        self.assertEqual((variables["LOAF_RESEARCH_ENABLE"], variables["LOAF_INSIGHT_LANGFUSE_PORT"]),
+                         ("true", "3201"))
 
-        for text in ("[research]\nrecipes = A", "[research]\nrecipes = a, a", "[research.controller]\nport = 0",
+        for text in ("[research]\nrecipes = A", "[research]\nrecipes = a, a", "[research.controller]\nport = 3102",
                      "[research.controller]\nenabled = sometimes", "[insight.telemetry]\nretry_seconds = 2",
                      "[insight.openlit]\nport = 70000", "[research.unknown]\nenabled = true"):
             with self.subTest(text=text), self.assertRaises(config.ConfigError):
@@ -186,6 +192,7 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertNotEqual(langfuse, dict(line.split("=", 1) for line in insight.new_secrets("langfuse").splitlines()))
         openlit = dict(line.split("=", 1) for line in insight.new_secrets("openlit").splitlines())
         self.assertEqual(openlit["CLICKHOUSE_PASSWORD"], openlit["INIT_DB_PASSWORD"])
+        self.assertNotIn(openlit["LOAF_OPENLIT_ADMIN_PASSWORD"], (openlit["INIT_DB_PASSWORD"], openlit["NEXTAUTH_SECRET"]))
 
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "insight-openlit.env"
@@ -205,14 +212,28 @@ class SettingsTests(StockDefaultsTestCase):
             # Never replaced: Langfuse's databases keep their first passwords.
             self.assertEqual((target.read_text(), target.stat().st_mode & 0o777), ("A=1\n", 0o600))
 
+            # A file from before the OpenLIT administrator password still reads, and setup adds only that entry.
+            earlier = {key: value for key, value in openlit.items() if key != "LOAF_OPENLIT_ADMIN_PASSWORD"}
+            path.write_text("".join(f"{key}={value}\n" for key, value in earlier.items()))
+            path.chmod(0o644)
+            self.assertEqual(insight.read_secrets(path, "openlit"), earlier)
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertIsNone(setup.ensure_insight_secrets(path, insight.new_secrets("openlit"), "OpenLIT",
+                                                               added=insight.ADDED_SECRETS["openlit"]))
+                self.assertEqual(setup.ensure_insight_secrets(path, insight.new_secrets("openlit"), "OpenLIT",
+                                                              added=insight.ADDED_SECRETS["openlit"]), "kept")
+            self.assertIn("Added LOAF_OPENLIT_ADMIN_PASSWORD", output.getvalue())
+            completed = insight.read_secrets(path, "openlit")
+            self.assertEqual({key: completed[key] for key in earlier}, earlier)
+            self.assertRegex(completed["LOAF_OPENLIT_ADMIN_PASSWORD"], "^[0-9a-f]{48}$")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
     # Overlay files follow the enabled sections and exist in the data directory.
     def test_overlays_follow_the_settings(self):
         self.assertEqual(research.compose_files(config.Settings(research_enabled="false")), ())
-        settings = config.Settings(research_enabled="true", research_controller_port=3102,
-                                   insight_telemetry_enabled="manual")
+        settings = config.Settings(research_enabled="true", insight_telemetry_enabled="manual")
         names = [path.name for path in (*research.compose_files(settings), *insight.compose_files(settings))]
-        self.assertEqual(names, ["compose.research.yml", "compose.research-publish.yml",
-                                 "compose.insight-telemetry.yml"])
+        self.assertEqual(names, ["compose.research.yml", "compose.insight-telemetry.yml"])
         self.assertEqual(insight.compose_files(config.Settings()), ())
         for name in names:
             self.assertTrue((DATA / name).is_file())
@@ -622,6 +643,151 @@ class ControllerTests(unittest.TestCase):
         prompt = self.manifest["examples"][0]["prompt"]
         return [token(f"{prompt}{text}".split(" ")[-1]) for text in self.manifest["examples"][0]["candidates"]]
 
+    def test_account_api_scopes_runs_exports_and_cancellation(self):
+        store = controller.Store(self.root / "runs")
+        self.addCleanup(store.db.close)
+        mine, theirs, historical = (f"20261206-001530-00000{i}" for i in range(3))
+        for run, owner in ((mine, "me"), (theirs, "them"), (historical, None)):
+            store.add(run, "experiment", None, owner=owner)
+            (store.root / run).mkdir()
+        (store.root / theirs / "result.json").write_text('{"private":"other researcher"}')
+        directory = store.root / mine
+        (directory / "manifest.json").write_text("{}")
+        (directory / "result.json").symlink_to(store.root / theirs / "result.json")
+        os.link(store.root / theirs / "result.json", directory / "environment.json")
+        (directory / "raw").mkdir()
+        (directory / "raw/response.json").write_text("{}")
+        (directory / "backup-note.txt").write_text("operator note")
+
+        class FixtureAuth:
+            def owner(self, authorization):
+                if authorization == "Bearer my-token":
+                    return "me"
+                raise account.Rejected(controller.HTTPStatus.UNAUTHORIZED, "token required")
+
+        class IsolatedHandler(controller.AccountHandler):
+            account_auth = FixtureAuth()
+            key = b"operator-key"
+
+        IsolatedHandler.store = store
+        server = ThreadingHTTPServer(("127.0.0.1", 0), IsolatedHandler)
+        thread = threading.Thread(target=server.serve_forever)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+
+        def request(path, authorization="Bearer my-token", method="GET"):
+            return urllib.request.urlopen(urllib.request.Request(
+                f"http://127.0.0.1:{server.server_port}{path}", method=method,
+                headers={"Authorization": authorization}), timeout=3)
+
+        with request("/v2/runs") as response:
+            self.assertEqual([run["id"] for run in json.load(response)["runs"]], [mine])
+        with request(f"/v2/runs/{mine}") as response:
+            result = json.load(response)
+            self.assertEqual(result["id"], mine)
+            self.assertIsNone(result["result"])
+        with request(f"/v2/runs/{mine}/export") as response:
+            with tarfile.open(fileobj=io.BytesIO(response.read()), mode="r:gz") as archive:
+                self.assertEqual(archive.getnames(), [f"{mine}/manifest.json"])
+        with self.assertRaises(urllib.error.HTTPError) as found:
+            request(f"/v2/runs/{mine}/export?raw=1")
+        self.assertEqual(found.exception.code, 403)
+        (directory / "result.json").unlink()
+        (directory / "result.json").write_text('{"observations": []}')
+        with request(f"/v2/runs/{mine}/export") as response:
+            with tarfile.open(fileobj=io.BytesIO(response.read()), mode="r:gz") as archive:
+                self.assertEqual(archive.getnames(), [f"{mine}/manifest.json", f"{mine}/result.json"])
+        for run in (theirs, historical):
+            for suffix, method in (("", "GET"), ("/export", "GET"), ("/cancel", "POST")):
+                with self.subTest(run=run, suffix=suffix), self.assertRaises(urllib.error.HTTPError) as found:
+                    request(f"/v2/runs/{run}{suffix}", method=method)
+                self.assertEqual(found.exception.code, 404)
+        with self.assertRaises(urllib.error.HTTPError) as found:
+            request("/v1/runs", authorization="Bearer operator-key")
+        self.assertEqual(found.exception.code, 401)
+        self.assertEqual(len(store.runs()), 3)
+
+    def test_account_verification_uses_current_provider_roles(self):
+        auth = account.AccountAuth("http://login.example.test/auth/v1", "unused")
+        subject = "s" * 24
+        claims = {"typ": "Bearer", "aud": "loaf-research", "azp": "loaf-research", "iss": auth.issuer,
+                  "sub": subject, "exp": int(time.time()) + 600}
+
+        def bearer(payload):
+            data = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
+            return f"Bearer header.{data}.signature"
+
+        with patch.object(auth.http, "open", return_value=io.BytesIO(json.dumps(
+                {"sub": subject, "roles": ["researcher"]}).encode())) as lookup:
+            owner = auth.owner(bearer(claims))
+            # The same opaque account as the WebUI's inference identity (inference_identity.py) for this subject.
+            self.assertEqual(owner, sha256(f"http://login.example.test/auth/v1/\0{subject}".encode()).hexdigest())
+            for overrides in ({"aud": "openlit"}, {"iss": "http://wrong.example.test/"},
+                              {"typ": "ID"}, {"azp": "open-webui"}, {"exp": 1}, {"sub": ""}):
+                with self.subTest(overrides=overrides), self.assertRaises(account.Rejected) as rejected:
+                    auth.owner(bearer({**claims, **overrides}))
+                self.assertEqual(rejected.exception.status, 401)
+            lookup.assert_called_once()
+        invalid = urllib.error.HTTPError(auth.issuer, 401, "Invalid signature", None, None)
+        with patch.object(auth.http, "open", side_effect=invalid):
+            with self.assertRaises(account.Rejected) as rejected:
+                auth.owner(bearer(claims))
+            self.assertEqual(rejected.exception.status, 401)
+        for roles in (["admin", "rauthy_admin"], ["user", "ferry_researcher"], "researcher"):
+            with patch.object(auth.http, "open", return_value=io.BytesIO(json.dumps(
+                    {"sub": subject, "roles": roles}).encode())), self.subTest(roles=roles):
+                with self.assertRaises(account.Rejected) as rejected:
+                    auth.owner(bearer(claims))
+                self.assertEqual(rejected.exception.status, 403)
+
+    def test_account_retries_and_queued_authorization_are_scoped(self):
+        folder = self.root / "config/experiments"
+        folder.mkdir()
+        staged = json.dumps(self.manifest).encode()
+        (folder / "adapter-margin.json").write_bytes(staged)
+        body = {"manifest_digest": "sha256:" + controller.sha256(staged).hexdigest()}
+        fake = FakeDispatcher(self.scores())
+        jobs = self.jobs(fake)
+        with patch.object(fake, "call", wraps=fake.call) as dispatcher:
+            with controller.RUN_LOCK:
+                mine, _ = jobs.submit_staged(body, "retry", "me", lambda: False)
+                other, _ = jobs.submit_staged(body, "retry", "them", lambda: True)
+                with self.assertRaises(controller.Conflict):
+                    jobs.submit_staged(body, "other", "me", lambda: True)
+                self.assertEqual(jobs.submit_staged(body, "retry", "me"), (mine, True))
+            self.assertEqual(self.finish(jobs, other)["state"], "completed")
+            self.assertTrue(all(call.args[0] == "GET" for call in dispatcher.call_args_list))
+        self.assertNotEqual(other, mine)
+        self.assertIn("authorization expired", self.finish(jobs, mine)["error"])
+        restored = self.jobs(fake)
+        self.assertEqual(restored.submit_staged(body, "retry", "them"), (other, True))
+        fake.runner_info["research_adapters"] = []
+        with patch.object(fake, "call", wraps=fake.call) as dispatcher:
+            stale, _ = restored.submit_staged(body, "new", "them", lambda: True)
+            self.assertIn("operator to load", self.finish(restored, stale)["error"])
+            fake.runner_info["digest"] = "0" * 64
+            cold, _ = restored.submit_staged(body, "cold", "them", lambda: True)
+            self.assertIn("no active runner matches", self.finish(restored, cold)["error"])
+            self.assertTrue(all(call.args[0] == "GET" for call in dispatcher.call_args_list))
+
+    def test_older_run_archive_keeps_operator_ownership(self):
+        root = self.root / "runs"
+        db = sqlite3.connect(root / "runs.sqlite")
+        try:
+            db.execute("CREATE TABLE runs (id TEXT PRIMARY KEY, namespace TEXT, experiment TEXT, state TEXT, "
+                       "created TEXT, finished TEXT, error TEXT, reproduces TEXT)")
+            db.execute("INSERT INTO runs (id, experiment, state) VALUES ('old-run', 'prior experiment', 'completed')")
+            db.commit()
+        finally:
+            db.close()
+        store = controller.Store(root)
+        self.addCleanup(store.db.close)
+        self.assertEqual(store.run("old-run")["state"], "completed")
+        self.assertIsNone(store.run("old-run")["owner"])
+        self.assertIsNone(store.run("old-run", "researcher"))
+
     # Build an Experiment bound to a private run directory.
     def experiment(self, fake):
         directory = self.root / "runs/run"
@@ -740,6 +906,17 @@ class ControllerTests(unittest.TestCase):
         for operation in controller.SWEEP_OPERATIONS:
             self.assertEqual(jobs.store.qualified(operation, "b1-f5e6915c2", "cpu-haswell"), run_id)
         self.assertIsNone(jobs.store.qualified("serve.lora.scale/1", "b1-f5e6915c2", "cuda"))
+        with jobs.lock:
+            private = jobs.enqueue({**self.manifest, "expected": expected}, None, (), owner="researcher",
+                                   still_authorized=lambda: True)
+        self.assertEqual(self.finish(jobs, private)["state"], "completed")
+        for operation in controller.SWEEP_OPERATIONS:
+            self.assertEqual(jobs.store.qualified(operation, "b1-f5e6915c2", "cpu-haswell"), run_id)
+        jobs.store.execute("UPDATE qualifications SET run = ?", private)
+        reopened = controller.Store(jobs.store.root)
+        self.addCleanup(reopened.db.close)
+        self.assertEqual(reopened.qualifications(), [])
+        self.assertEqual(reopened.run(private, "researcher")["state"], "completed")
         with self.assertRaises(controller.ResearchError):
             controller.validate_experiment({**self.manifest, "expected": {"tolerance": 0.01, "margins": {}}})
 
@@ -751,6 +928,7 @@ class ControllerTests(unittest.TestCase):
         self.assertEqual(record["state"], "failed")
         self.assertIn("serve.lora.scale/1 is not qualified on runner build b1-f5e6915c2 and device cpu-haswell",
                       record["error"])
+        jobs.store.add("fixture", self.manifest["name"], None)
         jobs.store.qualify(["serve.lora.scale/1"], "b1-f5e6915c2", "cpu-haswell", "fixture")
         run_id = jobs.submit(self.manifest, requires=("serve.lora.scale/1",))
         self.assertEqual(self.finish(jobs, run_id)["state"], "completed")
@@ -994,6 +1172,26 @@ class StagingTests(unittest.TestCase):
 
 # Telemetry status, collector configuration and OTLP spans.
 class TelemetryTests(unittest.TestCase):
+    @unittest.skipUnless(importlib.util.find_spec("pydantic"), "The Open WebUI filter uses Pydantic.")
+    def test_chat_trace_metadata_excludes_text_with_legacy_valves(self):
+        module = load("webui_chat_trace_filter", DATA / "docker/open-webui/otel_chat_traces.py")
+        trace = module.Filter()
+        trace.valves = trace.Valves(include_content=True, hash_user=False)
+        account_id = "private-account-id"
+        body = {"chat_id": "chat-1", "model": "model", "messages": [
+            {"role": "user", "content": "private-prompt"},
+            {"role": "assistant", "content": "private-answer", "usage": {"completion_tokens": 9}},
+        ]}
+        with patch.object(module.urllib.request, "urlopen") as send:
+            self.assertIs(trace.outlet(body, __user__={"id": account_id}), body)
+        payload = send.call_args.args[0].data
+        for value in (account_id, "private-prompt", "private-answer"):
+            self.assertNotIn(value.encode(), payload)
+        span, = json.loads(payload)["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        attributes = {item["key"]: item["value"] for item in span["attributes"]}
+        self.assertEqual(attributes["user.id"], {"stringValue": sha256(account_id.encode()).hexdigest()[:16]})
+        self.assertEqual(attributes["gen_ai.usage.output_tokens"], {"intValue": "9"})
+
     # The status line counts sent and dropped spans per destination.
     def test_the_status_line_counts_spans_per_destination(self):
         self.assertEqual(insight.describe_counts({}), ("nothing sent yet", False))

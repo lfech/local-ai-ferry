@@ -49,6 +49,10 @@ x-webui: &webui
     ENABLE_LOGIN_FORM: "true"
     ENABLE_SIGNUP: "true"
     ENABLE_API_KEYS: "${LOAF_WEBUI_API_KEYS_ENABLE:-true}"
+    # Accounts own their chats in every sign-in mode: WebUI administrators can neither open other accounts'
+    # chats nor download the chat database or every account's chats.
+    ENABLE_ADMIN_CHAT_ACCESS: "false"
+    ENABLE_ADMIN_EXPORT: "false"
     LOAF_MCPO_TOOLS: "${LOAF_WEBUI_MCPO_TOOLS:-all}"
     ENABLE_SUBAGENTS: "${LOAF_WEBUI_SUBAGENTS:-true}"
     SUBAGENTS_MAX_CONCURRENT: "${LOAF_WEBUI_SUBAGENTS_MAX_CONCURRENT:-2}"
@@ -123,8 +127,8 @@ x-insight-langfuse-app: &insight-langfuse-app
 # Langfuse's settings besides its secrets, shared by its web service and worker.
 x-insight-langfuse-environment: &insight-langfuse-environment
   TELEMETRY_ENABLED: "false"
-  # Without the login service, the generated init user and sign-up are the defaults.
-  AUTH_DISABLE_SIGNUP: "false"
+  # Migration access uses the pre-provisioned local account.
+  AUTH_DISABLE_SIGNUP: "true"
   DATABASE_HOST: insight-langfuse-postgres
   DATABASE_USERNAME: postgres
   DATABASE_NAME: postgres
@@ -582,8 +586,6 @@ services:
         required: false
     environment:
       TELEMETRY_ENABLED: "false"
-      # Without the login service, OpenLIT keeps its password sign-in and sign-up; compose.login.yml turns it off.
-      LOAF_OPENLIT_PASSWORD_LOGIN: "true"
       # The browser address: [insight.openlit] url behind a reverse proxy, else the published port.
       NEXTAUTH_URL: "${LOAF_INSIGHT_OPENLIT_URL:-http://localhost:3300}"
       INIT_DB_HOST: insight-openlit-clickhouse
@@ -595,8 +597,7 @@ services:
       SQLITE_DATABASE_URL: file:/app/client/data/data.db
       # No realtime signals: they need a NATS server.
       NATS_URL: ""
-      PORT: "3000"
-      DOCKER_PORT: "3000"
+      DOCKER_PORT: "3010"
     depends_on:
       insight-openlit-clickhouse: {condition: service_healthy}
     volumes: [openlit-data:/app/client/data]
@@ -614,8 +615,8 @@ services:
       start_interval: 1s
     restart: unless-stopped
 
-  # [login]: Rauthy, the one sign-in for Open WebUI, Langfuse and OpenLIT. loaf adds compose.login.yml, which
-  # connects them, while [login] enabled = true, and writes the files under LOAF_LOGIN_DIR before each start.
+  # Rauthy serves Open WebUI, OpenLIT and the research account client. Loaf adds the enabled services' login
+  # overlays and writes the files under LOAF_LOGIN_DIR before each start.
   login:
     scale: 1
     profiles: [login]

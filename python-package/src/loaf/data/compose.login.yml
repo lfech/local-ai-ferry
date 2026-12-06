@@ -1,13 +1,15 @@
 # compose.login.yml - loaf adds this file while [login] enabled = true.
-# Open WebUI, Langfuse and OpenLIT sign in through the login service at LOAF_LOGIN_ISSUER. They reach its host name
+# Open WebUI and OpenLIT sign in through the login service at LOAF_LOGIN_ISSUER. They reach its host name
 # through the alias on the internal login network, and behind a reverse proxy trust loaf's certificate authority.
 # Each waits for the login service; required: false lets commands that leave its profile out still load the file.
 x-login-webui: &login-webui
   env_file:
     - path: "${LOAF_LOGIN_DIR:-/dev/null}/open-webui.env"
       required: false
-  environment:
+  environment: &login-webui-env
     LOAF_LOGIN_CA_FILE: /run/loaf-login/ca.crt
+    LOAF_INFERENCE_KEY_FILE: /run/loaf-login/inference.key
+    LOAF_WEBUI_LOGIN_ISSUER: "${LOAF_LOGIN_ISSUER:-http://login.localhost:3100/auth/v1}"
     WEBUI_URL: "${LOAF_LOGIN_WEBUI_URL:-http://localhost:3000}"
     OPENID_PROVIDER_URL: "${LOAF_LOGIN_ISSUER:-http://login.localhost:3100/auth/v1}/.well-known/openid-configuration"
     OPENID_REDIRECT_URI: "${LOAF_LOGIN_WEBUI_URL:-http://localhost:3000}/oauth/oidc/callback"
@@ -16,60 +18,82 @@ x-login-webui: &login-webui
     OAUTH_SCOPES: openid email profile
     OAUTH_CODE_CHALLENGE_METHOD: S256
     ENABLE_OAUTH_SIGNUP: "true"
-    # Accounts that already exist keep their chats when their address signs in through the login service.
-    OAUTH_MERGE_ACCOUNTS_BY_EMAIL: "true"
-    # The login service's roles decide on every sign-in: admin becomes an administrator, user a user; an account
-    # without either role stays pending, without access.
-    ENABLE_OAUTH_ROLE_MANAGEMENT: "true"
-    OAUTH_ROLES_CLAIM: roles
-    OAUTH_ALLOWED_ROLES: user,admin
-    OAUTH_ADMIN_ROLES: admin
+    ENABLE_OAUTH_PERSISTENT_CONFIG: "false"
+    ENABLE_OAUTH_TOKEN_EXCHANGE: "false"
+    # Bind accounts to their OIDC subject. Reused email addresses do not transfer chat ownership.
+    OAUTH_MERGE_ACCOUNTS_BY_EMAIL: "false"
+    # Ferry's image enforces additive roles and a bounded OAuth session under Rauthy.
+    JWT_EXPIRES_IN: 30m
+    ENABLE_API_KEYS: "false"
     # No password sign-in or sign-up; the startup sync also stores the login form and sign-up switches.
     ENABLE_PASSWORD_AUTH: "false"
     ENABLE_LOGIN_FORM: "false"
     ENABLE_SIGNUP: "false"
   volumes:
     - "${LOAF_LOGIN_DIR:-/dev/null}/ca.crt:/run/loaf-login/ca.crt:ro"
-  networks: [login]
+    - "${LOAF_LOGIN_DIR:-/dev/null}/inference.key:/run/loaf-login/inference.key:ro"
+  networks: !override [inference-gateway, web, terminal-control, search-control, login]
   depends_on:
     login: {condition: service_healthy, required: false}
 
 x-login-node: &login-node
   NODE_EXTRA_CA_CERTS: /run/loaf-login/ca.crt
 
+x-inference-router: &inference-router
+  image: loaf/open-webui:${LOAF_NAMESPACE:-latest}
+  pull_policy: never
+  entrypoint: [python3, -m, open_webui.utils.inference_router]
+  command: []
+  volumes:
+    - "${LOAF_LOGIN_DIR:-/dev/null}/inference.key:/run/loaf-login/inference.key:ro"
+  healthcheck:
+    test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=2).close()"]
+    interval: 2s
+    timeout: 3s
+    retries: 15
+  restart: unless-stopped
+
 # Apply the shared sign-in settings to each application.
 services:
-  open-webui: *login-webui
-  open-webui-online: *login-webui
-
-  insight-langfuse:
-    env_file:
-      - path: "${LOAF_INSIGHT_LANGFUSE_SECRET_FILE:-/dev/null}"
-        required: false
-      - path: "${LOAF_LOGIN_DIR:-/dev/null}/langfuse.env"
-        required: false
+  open-webui:
+    <<: *login-webui
     environment:
-      <<: *login-node
-      AUTH_CUSTOM_ISSUER: "${LOAF_LOGIN_ISSUER:-http://login.localhost:3100/auth/v1}"
-      AUTH_CUSTOM_CLIENT_ID: langfuse
-      AUTH_CUSTOM_NAME: Local AI Ferry
-      AUTH_CUSTOM_SCOPE: openid email profile
-      AUTH_CUSTOM_ID_TOKEN_SIGNED_RESPONSE_ALG: RS256
-      # The administrator's account, LANGFUSE_INIT_USER_EMAIL, signs in with the same verified address.
-      AUTH_CUSTOM_ALLOW_ACCOUNT_LINKING: "true"
-      # No password sign-in or sign-up; the login service's other accounts get a Langfuse account on their first
-      # sign-in and may read the research project, and its owner can grant more.
-      AUTH_DISABLE_USERNAME_PASSWORD: "true"
-      AUTH_DISABLE_SIGNUP: "true"
-      LANGFUSE_DEFAULT_ORG_ID: loaf
-      LANGFUSE_DEFAULT_ORG_ROLE: VIEWER
-      LANGFUSE_DEFAULT_PROJECT_ID: research
-      LANGFUSE_DEFAULT_PROJECT_ROLE: VIEWER
-    volumes:
-      - "${LOAF_LOGIN_DIR:-/dev/null}/ca.crt:/run/loaf-login/ca.crt:ro"
-    networks: [login]
+      <<: *login-webui-env
+      LOAF_INFERENCE_ORIGIN: http://inference-offline:8090
+      OLLAMA_BASE_URL: http://inference-offline:8090
     depends_on:
       login: {condition: service_healthy, required: false}
+      inference-offline: {condition: service_healthy}
+
+  open-webui-online:
+    <<: *login-webui
+    environment:
+      <<: *login-webui-env
+      LOAF_INFERENCE_ORIGIN: http://inference-online:8090
+      OLLAMA_BASE_URL: http://inference-online:8090
+    depends_on:
+      login: {condition: service_healthy, required: false}
+      inference-online: {condition: service_healthy}
+
+  inference-offline:
+    <<: *inference-router
+    profiles: [offline]
+    environment:
+      LOAF_INFERENCE_ORIGIN: http://inference-offline:8090
+      LOAF_INFERENCE_UPSTREAM: http://ollama-offline:11434
+      LOAF_INFERENCE_KEY_FILE: /run/loaf-login/inference.key
+      LOAF_INFERENCE_MODELS: "${LOAF_INFERENCE_MODELS:-[]}"
+    networks: [inference, inference-gateway]
+
+  inference-online:
+    <<: *inference-router
+    profiles: [online]
+    environment:
+      LOAF_INFERENCE_ORIGIN: http://inference-online:8090
+      LOAF_INFERENCE_UPSTREAM: http://ollama-connected:11434
+      LOAF_INFERENCE_KEY_FILE: /run/loaf-login/inference.key
+      LOAF_INFERENCE_MODELS: "${LOAF_INFERENCE_MODELS:-[]}"
+    networks: [connected, inference-gateway]
 
   insight-openlit:
     env_file:
@@ -85,9 +109,12 @@ services:
       OKTA_ISSUER: "${LOAF_LOGIN_ISSUER:-http://login.localhost:3100/auth/v1}"
       LOAF_OPENLIT_ISSUER: "${LOAF_LOGIN_ISSUER:-http://login.localhost:3100/auth/v1}"
       OKTA_CLIENT_ID: openlit
-      LOAF_OPENLIT_PASSWORD_LOGIN: "false"
     volumes:
       - "${LOAF_LOGIN_DIR:-/dev/null}/ca.crt:/run/loaf-login/ca.crt:ro"
     networks: [login]
     depends_on:
       login: {condition: service_healthy, required: false}
+
+networks:
+  inference-gateway:
+    internal: true

@@ -8,6 +8,7 @@ delivery to Langfuse and OpenLIT, a destination outage, and a reproduction after
 """
 
 import base64
+from http.cookiejar import CookieJar
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
@@ -18,11 +19,12 @@ import secrets
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 from textwrap import dedent
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 import time
 import unittest
 from uuid import uuid4
@@ -34,6 +36,7 @@ from tests.docker_support import DOCKER_COMPOSE, DOCKER_TESTS, command, local_im
 from tests.webui_chat import WebUIChat
 
 RESEARCH_TESTS = DOCKER_TESTS and os.environ.get("RUN_RESEARCH_TESTS") == "1"
+SERVING_OPTIONS = () if os.environ.get("RUN_GPU_TESTS") == "1" else ("--cpu",)
 # The tag of the locally built images to test, such as a disposable build's; the default deployment's by default.
 SOURCE_TAG = os.environ.get("LOAF_TEST_RESEARCH_TAG", "latest")
 MODEL = "hf.co/ggml-org/stories15M_MOE:F16"
@@ -41,7 +44,7 @@ MODEL = "hf.co/ggml-org/stories15M_MOE:F16"
 IMAGES = {"loaf/ollama-offline": {"/usr/local/lib/loaf/research-dispatcher.py": "docker/ollama/research-dispatcher.py",
                                   "/usr/lib/ollama/llama-server": "docker/ollama/research-runner"},
           "loaf/research": {f"/opt/loaf-research/{name}": f"docker/research/{name}"
-                            for name in ("controller.py", "client.py", "collector.py", "gguf.py", "otlp.py")},
+                            for name in ("controller.py", "client.py", "collector.py", "gguf.py", "otlp.py", "account.py")},
           # The downloader, and the WebUI that streams the ordinary requests.
           "loaf/ollama-online": {}, "loaf/open-webui": {},
           **{name: {} for name in insight.ALL_IMAGES if name != research.IMAGE}}
@@ -219,15 +222,10 @@ class Deployment:
                            *(f"--param_{name}={value}" for name, value in parameters.items()))
         return [json.loads(line) for line in output.splitlines()]
 
-    # Enable the chat-trace function and send one traced chat.
+    # Send a traced chat through the filter that loaf installs when telemetry starts.
     def webui_chat(self) -> str:
         webui = WebUIChat(f"http://127.0.0.1:{self.webui_port}")
         webui.sign_up({"email": "research@example.test", "password": secrets.token_urlsafe(24)})
-        function_id = "otel_chat_traces"
-        webui.request("/api/v1/functions/create", {"id": function_id, "name": "Chat traces", "meta": {},
-                      "content": (ROOT / "docs/examples/functions/otel_chat_traces.py").read_text()})
-        for toggle in ("toggle", "toggle/global"):
-            webui.request(f"/api/v1/functions/id/{function_id}/{toggle}", {})
         model = "stories15m-moe:latest"
         chat_id = webui.save(model, [])
         message = {"id": uuid4().hex, "role": "user", "content": "Once upon a time"}
@@ -241,6 +239,30 @@ class Deployment:
         if not response["choices"][0]["message"]["content"].strip():
             raise AssertionError("Open WebUI did not complete the traced chat.")
         return chat_id
+
+    # Exercise the public listener, including the seeded administrator's local login.
+    def openlit_access(self):
+        browser = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
+        url = f"http://localhost:{self.openlit_port}"
+
+        def json_request(path, data=None):
+            with browser.open(url + path, data=data, timeout=30) as response:
+                return json.load(response)
+
+        providers = json_request("/api/auth/providers")
+        try:
+            json_request("/api/research-private")
+        except HTTPError as error:
+            anonymous_status = error.code
+        else:
+            anonymous_status = 200
+        form = urlencode({"csrfToken": json_request("/api/auth/csrf")["csrfToken"],
+                          "email": f"admin@loaf-{self.namespace}.localhost",
+                          "password": insight.read_secrets(self.root / "config/insight-openlit.env",
+                                                           "openlit")["LOAF_OPENLIT_ADMIN_PASSWORD"],
+                          "callbackUrl": url, "json": "true"}).encode()
+        json_request("/api/auth/callback/login", form)
+        return set(providers), anonymous_status, json_request("/api/auth/session")
 
     # Stop the deployment and remove its namespaced resources.
     def remove(self):
@@ -336,6 +358,8 @@ class ResearchGateTests(unittest.TestCase):
         self.assertTrue(result["conformance"]["passed"], result["conformance"])
         self.assertTrue(result["repeatable"])
         device = result["environment"]["device"]
+        if not SERVING_OPTIONS:
+            self.assertIn("cuda", device.lower(), f"The GPU gate ran on {device}.")
         if result["environment"]["build_info"] == PINNED_BUILD and device.startswith("cpu-") and "+" not in device:
             self.assertLessEqual(result["conformance"]["max_deviation"], CPU_REFERENCE_DRIFT)
         self.assertTrue(all(item["global_scale"] == 0 for item in result["environment"]["adapters"]))
@@ -345,17 +369,22 @@ class ResearchGateTests(unittest.TestCase):
     def test_the_reference_fixture_runs_beside_ordinary_streams_and_reproduces_after_a_restore(self):
         first = self.deployment(langfuse=True, openlit=True)
         first.loaf("setup", "research-key")
+        first.loaf("setup", "insight-key")
         first.loaf("download", "models", timeout=1800)
         first.loaf("download", "research", timeout=1800)
-        first.loaf("run", "offline", "--cpu")
+        first.loaf("run", "offline", *SERVING_OPTIONS)
         serving = {service: first.container(service) for service in ("ollama-offline", "open-webui")}
         reference = first.stream()
         self.assertTrue(reference.strip())
 
         # Starting the controller leaves the serving containers alone.
         self.assertFalse(any(first.container(service) for service in insight.ALL_SERVICES))
-        first.loaf("run", "research")
+        first.loaf("run", "insight")
         self.assertEqual({service: first.container(service) for service in serving}, serving)
+        providers, anonymous_status, dashboard_session = first.openlit_access()
+        self.assertEqual(providers, {"login"})
+        self.assertEqual(anonymous_status, 401)
+        self.assertTrue(dashboard_session.get("loafDashboardAuthorized"))
 
         # The conformance sweep runs while ordinary requests stream through the same runner.
         run_id = first.submit("submit", "adapter-margin")
@@ -406,8 +435,9 @@ class ResearchGateTests(unittest.TestCase):
         self.assert_reference_margins(first.wait(outage))
         self.wait_for("Langfuse delivery during the outage", lambda: first.observations(outage),
                       lambda rows: sum(row["name"].startswith("arm ") for row in rows) == 18)
-        self.wait_for("OpenLIT drops in loaf status", lambda: first.loaf("status", "--cpu", check=False),
-                      lambda status: re.search(r"WARN +Telemetry collector.*openlit sent \d+, dropped [1-9]\d*", status))
+        self.wait_for("OpenLIT drops in loaf status", lambda: first.loaf("status", *SERVING_OPTIONS, check=False),
+                      lambda status: re.search(r"Telemetry collector: \[warn\].*openlit sent \d+, dropped [1-9]\d*",
+                                               status))
 
         first.loaf("stop")
         archive = self.root / "research.tar.gz"
@@ -417,17 +447,32 @@ class ResearchGateTests(unittest.TestCase):
         second = self.deployment(langfuse=True)
         transfer.restore(second.root, transfer.open_archive(archive), types, namespace=f"loaf-{second.namespace}")
         second.loaf("setup", "research-key")
-        second.loaf("run", "offline", "--cpu")
-        second.loaf("run", "research")
+        second.loaf("run", "offline", *SERVING_OPTIONS)
+        second.loaf("run", "insight")
         restored = self.wait_for("restored Langfuse measurements", lambda: second.observations(run_id),
                                  lambda rows: sum(row["name"].startswith("arm ") for row in rows) == 18)
         self.assertEqual({row["id"] for row in restored if row["name"].startswith("arm ")},
                          {row["id"] for row in langfuse})
+        self.assertIn(run_id, second.loaf("research", "show", run_id))
+        exported = self.root / "restored-run.tar.gz"
+        second.loaf("research", "export", run_id, "--with-raw", "--output", str(exported))
+        with tarfile.open(exported, "r:gz") as contents:
+            self.assertEqual(json.load(contents.extractfile(f"{run_id}/result.json")), record["result"])
+            self.assertEqual(sum(member.isfile() and member.name.startswith(f"{run_id}/raw/")
+                                 for member in contents.getmembers()), len(record["result"]["observations"]))
+            for name in ("manifest.json", "recipe.json", "environment.json"):
+                self.assertTrue(contents.getmember(f"{run_id}/{name}").isfile())
         again = second.wait(second.submit("reproduce", run_id))
         self.assert_reference_margins(again)
         self.assertTrue(again["reproduction"]["reproduced"], again["reproduction"])
         self.assertLessEqual(again["reproduction"]["max_drift"], REPRODUCTION_DRIFT)
         self.assertEqual(second.stream(), reference)
+        environment = record["result"]["environment"]
+        print(json.dumps({"device": environment["device"], "build": environment["build_info"],
+                          "generation": runner["generation"], "model_sha256": environment["model_sha256"],
+                          "serving_containers": serving, "research_run": run_id,
+                          "conformance": record["result"]["conformance"],
+                          "reproduction": again["reproduction"]}, sort_keys=True))
 
 
 # Standalone discovery entry point for the research gate.

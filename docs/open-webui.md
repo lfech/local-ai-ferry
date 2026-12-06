@@ -38,12 +38,24 @@ The `webui` backup type carries the key and the account data to another host.
 [WebUI data in backups](transfer.md#select-archive-types) ·
 [Conversation roles must alternate](#conversation-roles-must-alternate)
 
+### Accounts and private chats
+
+Open WebUI closes sign-up after the first account becomes its administrator. The administrator adds further
+accounts under **Admin Panel → Users**. If sign-up is reopened in the admin settings, new accounts wait as
+pending until an administrator approves them. With the login service, Rauthy decides who can sign in instead.
+
+Each account's chats stay private in every sign-in mode. Loaf sets `ENABLE_ADMIN_CHAT_ACCESS` and
+`ENABLE_ADMIN_EXPORT` to `false`, so WebUI administrators can neither open other accounts' chats nor download
+the chat database or all chats. Move WebUI data with the `webui` backup type.
+[Open WebUI environment variables](https://docs.openwebui.com/getting-started/env-configuration/)
+
 ### API keys
 
 Loaf enables API keys by default in both serving profiles. Set
 `[webui] api_keys_enable = false` in `config.ini` and run `loaf run` or
 `loaf restart` to disable them. The [settings sync](#settings-sync) applies
 the value even when the WebUI database already has a different one saved.
+With [Rauthy sign-in](#one-sign-in-through-the-login-service), WebUI requires a Ferry session and rejects API keys.
 
 Create a key in **Settings → Account** under **Secrets**. An administrator
 must grant the **API Keys** feature permission before a non-admin account
@@ -66,9 +78,8 @@ this mode on a connected host.
 
 ### One sign-in through the login service
 
-The login service runs Rauthy as the one source of accounts for Open WebUI,
-Langfuse and OpenLIT. With it, none of the three offers a password sign-in of
-its own, and each sends its users to the login service instead.
+The login service runs Rauthy as the source of accounts for Open WebUI and
+OpenLIT. Both applications send their users to Rauthy for sign-in.
 
 1. Set `[login] enabled = true` in `config.ini`. A blank `[login] tls_host`
    is the deployment namespace below `localhost`, `loaf.localhost` or
@@ -97,29 +108,31 @@ administration at `/auth/v1/admin` needs no second factor. MFA stays optional:
 an account can register a passkey, or email OTP, which Rauthy offers as its
 only OTP provider and which needs an SMTP server that loaf does not configure.
 
-The administrator creates every other account in the administration under
-**Users**, without an email server: create the user, give it the role `user`
-or `admin`, and set its password there. The role decides the account in each
-application:
+The Rauthy administrator manages accounts, passwords and Ferry grants under **Users**. Assign `user` to
+anyone who needs WebUI chat, including researchers who chat. Assign both `user` and `admin` to administrators
+who need the native WebUI admin panel. Apply these grants to the initial Rauthy account too if it needs WebUI
+access. The WebUI grants apply from the first sign-in. `rauthy_admin` grants Rauthy's own administration.
+Deleting a role in Rauthy removes that grant from every account, including when another role has the same name.
 
-| Role in the login service | Open WebUI | Langfuse | OpenLIT |
-| --- | --- | --- | --- |
-| `admin` | Administrator | Viewer of the project | Member of its own organisation |
-| `user` | User | Viewer of the project | Member of its own organisation |
-| none | Pending, until an Open WebUI administrator activates it | Viewer of the project | Member of its own organisation |
+| Role in the login service | Open WebUI | OpenLIT |
+| --- | --- | --- |
+| `user` and `admin` | Administrator | Dashboard access |
+| `admin` alone | No WebUI grant | Dashboard access |
+| `user` | User | No dashboard grant |
+| `researcher` alone | No WebUI grant | No dashboard grant |
+| none | No WebUI grant | No dashboard grant |
 
-The administrator `admin@[login] tls_host` owns the Langfuse organisation and
-is OpenLIT's instance administrator. loaf's Langfuse image also accepts an
-address on a domain without a dot, such as `admin@localhost` or
-`<user>@localhost`, which upstream Langfuse rejects. Langfuse and OpenLIT
-owners grant other roles in their own settings.
+OpenLIT seeds `admin@[login] tls_host` as its instance administrator. The legacy Langfuse archive uses a
+separate local administrator credential. [Langfuse retirement](insight.md#retire-a-langfuse-deployment)
 
-Existing Open WebUI accounts with the same email address merge with the
-login service's account at their first sign-in. Setting `enabled = false`
-again stops the login service at the next `loaf run` and restores Open WebUI's
-password sign-in and sign-up; the accounts keep their passwords. Langfuse and
-OpenLIT keep the administrator `admin@[login] tls_host` with their own
-passwords, and both offer their password sign-in and sign-up again.
+Open WebUI uses the linked OIDC subject for sign-in. Existing password accounts with the same email
+need an explicit account migration to retain their chats under Rauthy sign-in. Ferry WebUI sessions expire
+30 minutes after sign-in. Protected requests also check the session's current grants with Rauthy. Losing
+the required grant, losing WebUI admin privileges, revoking the OAuth session or losing contact with Rauthy
+ends access through the current session on the next protected request. Rebuild the WebUI image when applying
+this policy and sign in again to issue a session under it. Setting `enabled = false`
+stops the login service at the next `loaf run` and restores Open WebUI's
+password sign-in and sign-up. Standalone OpenLIT uses the local administrator `admin@[login] tls_host`.
 
 With the default `[login] url`, an SSH forward also needs
 `-L 3100:127.0.0.1:3100`, and the browser opens `http://login.localhost:3100`.
@@ -129,6 +142,32 @@ because the login service accepts sign-ins only for that address.
 [Login settings](configuration.md#settings-and-shipped-defaults) ·
 [Login data in backups](transfer.md#select-archive-types) ·
 [Rauthy documentation](https://sebadob.github.io/rauthy/)
+
+### Ollama access with Rauthy
+
+In login-enabled deployments, the inference router connects Open WebUI to the bundled Ollama service in
+both serving profiles. Change the shared model catalogue in the selected `models.ini` and run `loaf run`
+for the serving profile to apply it. Open WebUI model access grants still apply to this catalogue. Ollama
+downloads, imports and server management use the operator's `loaf` commands. [Model selection](launcher.md#select-models)
+
+### Account identity and revocation
+
+Ferry services accept only access tokens that the configured login issuer issued to their own client. Each
+service sends the token to Rauthy's user-info endpoint, so Rauthy verifies the signature, expiry and enabled
+account and returns the current grants. A missing grant, an unexpected subject or an unreachable login service
+denies access. Ferry identifies an account by the issuer and Rauthy subject, never by email.
+The research API and model routing derive the same opaque account ID from these values. Keep `[login] tls_host`
+and `[login] url` when restoring a deployment so that its accounts keep their resources.
+
+| Service | Grant checked | When a grant is removed or the account is disabled |
+| --- | --- | --- |
+| Open WebUI | `user`, and `admin` for administration | The next protected request ends the session. Every session ends 30 minutes after sign-in. |
+| Model routing | WebUI session | Each request carries a 30-second assertion from the current WebUI session. |
+| OpenLIT | `admin` | The next page or API request needs a new sign-in. |
+| Research account API | `researcher` | The next request is refused. A queued run fails at its start, and a running run finishes. Its results remain visible after the grant is restored. |
+
+The research controller keeps a submitted token in memory until the run starts and does not refresh it, so a
+queued run needs a token that is still valid at its start.
 
 ## Image and features
 
@@ -146,7 +185,8 @@ For local processing inside the WebUI container, set `webui_image` to a
 standard image such as `ghcr.io/open-webui/open-webui:v0.13.4` and run
 `loaf build` on the connected preparation host. The upstream `:main` tag
 tracks builds from the main branch. Use a version tag or digest when you
-need to reproduce the deployment.
+need to reproduce the deployment. Ferry builds the login policy against the pinned authentication code.
+A WebUI version that changes those authentication entry points requires an updated Ferry patch.
 
 [Image variants and feature providers](https://docs.openwebui.com/getting-started/quick-start/#image-variants) ·
 [Image build](cli-help.md#build) ·

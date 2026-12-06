@@ -117,6 +117,14 @@ class ComposeContractTests(unittest.TestCase):
                     self.assertEqual(service["scale"], 1)
                     self.assertEqual(service["pull_policy"], "never")
 
+    # Accounts own their chats without the login service too: no admin chat access or chat export.
+    def test_webui_admins_cannot_open_or_export_other_accounts_chats(self):
+        for name in ("open-webui", "open-webui-online"):
+            environment = self.services[name]["environment"]
+            with self.subTest(service=name):
+                self.assertEqual((environment["ENABLE_ADMIN_CHAT_ACCESS"], environment["ENABLE_ADMIN_EXPORT"]),
+                                 ("false", "false"))
+
     # Serving restarts with Docker; the prepared downloader must stay idle.
     def test_serving_services_and_the_terminal_server_restart_with_docker(self):
         rendered = compose_config(profiles=(*cli.PROFILES, "terminal"))["services"]
