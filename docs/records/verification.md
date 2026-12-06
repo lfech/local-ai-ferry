@@ -7,6 +7,21 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-06 15:25 +0100 — OpenLIT-only research gate and chat search privacy
+
+- With the author's permission, recreated the default deployment's login, Open WebUI and OpenLIT volumes. Rauthy
+  now answers the old `langfuse` client with `404`, so the follow-up of 15:05 is closed. Removed a leftover
+  network and two volumes of an earlier test run.
+- `RUN_DOCKER_TESTS=1 RUN_RESEARCH_TESTS=1` ran the CPU research gate on the rebuilt images in 118 seconds and
+  passed. On `cpu-zen4` with build `b1-f5e6915c2`, conformance deviated by at most 0.00078 nats (tolerance
+  0.02). OpenLIT held all 18 measurements with the local margins, the chat span carried no message content and
+  `loaf status` reported OpenLIT's drops while it was stopped. After an `insight-openlit` backup and restore into a
+  second namespace, OpenLIT held the same 18 measurements. The reproduction there drifted by 0.0.
+- `tests/test_docker_login.py` now also searches chats. The owner finds a chat by its unique title; the second
+  user and the WebUI administrator get an empty search result, and their refused reads by ID do not contain
+  the title. All 5 login tests passed. The first attempt failed while the default deployment and the gate ran
+  together: Docker had no free address pool for another network.
+
 ## 2026-12-06 15:05 +0100 — Default deployment without Langfuse
 
 - With the author's permission, rebuilt the default deployment `loaf` with `loaf build` and started it with

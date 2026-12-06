@@ -7,6 +7,12 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-06 15:25 CET — OpenLIT qualification and chat search privacy
+
+- The CPU research gate passed against OpenLIT alone, which closes OBS.3 and OBS.5 of the checklist. The login
+  tests now also check chat search and that refusals do not disclose a chat's title.
+  [Verification](verification.md)
+
 ## 2026-12-06 14:40 CET — Training consent groups
 
 - The login service bootstraps the Rauthy groups `consent-awaiting`, `consent-given` and `consent-denied`.

@@ -339,15 +339,23 @@ class WebUISignInTests(unittest.TestCase):
         roles = {name: service.webui_call(token, "GET", "/api/v1/auths/")[1]["role"] for name, token in tokens.items()}
         self.assertEqual(roles, {"first": "user", "second": "user", "admin": "admin"})
 
+        title = f"private-{uuid4().hex}"
         status, chat = service.webui_call(tokens["first"], "POST", "/api/v1/chats/new",
-                                          {"chat": {"title": "private", "messages": []}})
+                                          {"chat": {"title": title, "messages": []}})
         self.assertEqual(status, 200)
         self.assertEqual(service.webui_call(tokens["first"], "GET", f"/api/v1/chats/{chat['id']}")[0], 200)
+        found = service.webui_call(tokens["first"], "GET", f"/api/v1/chats/search?text={title}")[1]
+        self.assertEqual([item["id"] for item in found], [chat["id"]])
         for name in ("second", "admin"):
             with self.subTest(reader=name):
-                self.assertNotEqual(service.webui_call(tokens[name], "GET", f"/api/v1/chats/{chat['id']}")[0], 200)
+                # A guessed ID, the listing and the search neither return nor reveal another account's chat.
+                status, answer = service.webui_call(tokens[name], "GET", f"/api/v1/chats/{chat['id']}")
+                self.assertNotEqual(status, 200)
+                self.assertNotIn(title, str(answer))
                 listed = service.webui_call(tokens[name], "GET", "/api/v1/chats/")[1]
                 self.assertNotIn(chat["id"], [item["id"] for item in listed])
+                status, found = service.webui_call(tokens[name], "GET", f"/api/v1/chats/search?text={title}")
+                self.assertEqual((status, found), (200, []))
         self.assertNotEqual(service.webui_call(tokens["admin"], "GET", "/api/v1/chats/all/db")[0], 200)
         self.assertEqual(service.webui_call(tokens["admin"], "GET", "/api/v1/users/")[0], 200)
 
