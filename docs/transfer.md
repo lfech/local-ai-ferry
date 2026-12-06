@@ -155,7 +155,7 @@ available type and restore recovers everything in the archive.
 | `source` | Git history and working files of a source checkout, without settings, installer caches or the virtualenv | The project directory, replacing existing files with the archived ones |
 | `config` | Settings, saved Modelfiles and APT source files from `config/`, with links to other files there | The configuration directory |
 | `installers` | Cached Python wheels, NVIDIA and Docker Debian packages, the standalone Python runtime downloads and the optional APT test repository | `data/install-cache/` in a checkout or `dist/install-cache/` in another deployment. |
-| `images` | The three core images, plus the selected Open Terminal, MCPO, SearXNG, research, insight and login images when available locally | The Docker image store |
+| `images` | The three core images, plus the selected Open Terminal, MCPO, SearXNG, research, insight and login images when available locally, and the vLLM image when the backup also has `vllm` | The Docker image store |
 | `models` | Ollama blobs, manifests and saved Modelfiles | The Ollama volume, merged |
 | `webui` | The Open WebUI volume with accounts, chats, settings, [saved functions](open-webui.md#move-installed-functions) and terminal connections | A new or empty volume |
 | `terminal` | The user volume with each account's `/home/user` folder, and the terminal bearer key | A new or empty user volume and the configured key file |
@@ -164,11 +164,12 @@ available type and restore recovers everything in the archive.
 | `research-runs` | Research run records and raw runner responses | A new or empty runs volume |
 | `insight-openlit` | OpenLIT's ClickHouse data, accounts, dashboard layouts and credentials | New or empty OpenLIT volumes and the configured credentials file |
 | `login` | The login service's accounts, roles and passkeys, and its secrets and certificates | A new or empty login volume and `[login] secret_file` |
+| `vllm` | The vLLM checkpoint and adapters that `loaf download vllm` fetched | A new or empty vllm volume, also in another namespace |
 
 | Alias | Types |
 | --- | --- |
 | `project` | `config`, `installers` |
-| `volumes` | `models`, `webui`, and the optional `terminal`, `mcpo`, staged `research` and `login` volumes when enabled. Restore selects the types the archive contains. |
+| `volumes` | `models`, `webui`, and the optional `terminal`, `mcpo`, staged `research`, `login` and `vllm` volumes when enabled. Restore selects the types the archive contains. |
 
 `source` exists only in a source checkout. Backups without names include
 `terminal` when the terminal server is enabled and `[terminal_server]
@@ -196,6 +197,11 @@ are true. The login type stops the deployment while it saves its volume and carr
 login service's keys and certificate authority in plaintext. Restore keeps a matching secret
 file or installs the archived one; the restored certificate names the source's `[login] tls_host`.
 [Login service](open-webui.md#one-sign-in-through-the-login-service)
+
+Backups without names include `vllm` when `[vllm] enabled` and `[vllm] include_in_backup` are
+true. The type stops the deployment while it saves the volume. With `images`, it also brings the
+vLLM image, about 26 GB, so the destination serves without a download; name the types, such as
+`loaf backup -images`, to leave the image out. [vLLM](launcher.md#vllm)
 
 MCPO is included by default when both `[mcpo] enabled` and
 `include_in_backup` are true. Prepare the selected tools before backing
@@ -291,7 +297,7 @@ The folder name is `YYYYMMDD-HHMM_v1-2-3_local-ai-ferry`.
 Restore selects the newest backup for the requested namespace when searching
 a backup directory. Inside a specific folder, it uses the saved namespace. It
 checks the saved image tags before loading images or extracting volumes. Only
-`source`, `installers` and `models` restore into another namespace.
+`source`, `installers`, `models`, `research` and `vllm` restore into another namespace.
 
 [Separate namespaces](launcher.md#run-a-separate-namespace)
 

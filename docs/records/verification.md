@@ -7,6 +7,19 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-06 16:20 +0100 — vLLM backup and restore
+
+- `loaf backup vllm images` with vLLM enabled saved 31.3 GB of images, including `loaf/vllm:latest`, and the
+  954 MB `vllm` volume. `loaf backup --verify` passed. A first attempt into the scratch directory on a 7.6 GB tmpfs
+  failed with `No space left on device` and left no folder behind.
+- `loaf --namespace vr1 restore vllm` restored the volume into another namespace with Compose's labels. The
+  checkpoint's `model.safetensors` there had the same SHA-256 as in `loaf-vllm`. Without images in the restore,
+  the namespace needed its own helper image tag first, as documented.
+- `loaf restore images` into the default namespace accepted the `loaf/vllm` tag and loaded the same image ID.
+  Afterwards the test namespace, its tag and the 13 GB test backup were removed and the default deployment served
+  online again without vLLM.
+- The unit suite passed: 567 tests, 71 skipped.
+
 ## 2026-12-06 15:35 +0100 — vLLM serving on the RTX 4070 Ti SUPER
 
 - Scope: the optional vLLM backend with Qwen2.5-0.5B-Instruct at `7ae5576…`, NVIDIA driver 610.88, Docker Engine

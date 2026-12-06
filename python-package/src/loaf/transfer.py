@@ -22,7 +22,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
 from typing import Callable, Iterable, Sequence
 import zlib
 
-from . import assets, config, docs, insight, locks, login, mcpo, research, websearch
+from . import assets, config, docs, insight, locks, login, mcpo, research, vllm, websearch
 from .progress import Progress, TrackedStream
 from .selection import Selection
 from .setup import (
@@ -50,20 +50,22 @@ EXECUTABLE_HEADER = b"#!/bin/bash\n# loaf standalone backup launcher v1\n"
 PAYLOAD_MARKER = b"\n__LOAF_PAYLOAD__\n\x1f\x8b"
 # Archive types in backup and restore order. Each type has one destination.
 TYPES = ("source", "config", "installers", "images", "models", "webui", "terminal", "mcpo", "research",
-         "research-runs", "insight-openlit", "login")
+         "research-runs", "insight-openlit", "login", "vllm")
 ALIASES = {"project": ("config", "installers"),
-           "volumes": ("models", "webui", "terminal", "mcpo", "research", "login")}
+           "volumes": ("models", "webui", "terminal", "mcpo", "research", "login", "vllm")}
 REQUIRED_TYPES = {"terminal": ("webui",)}
 # Types without namespaced Docker resources or settings can restore into another namespace.
-PORTABLE_TYPES = ("source", "installers", "models", "research")
+PORTABLE_TYPES = ("source", "installers", "models", "research", "vllm")
 # Types whose capture requires stopped services. Models use a consistent snapshot instead.
-SERVICE_TYPES = ("webui", "terminal", "mcpo", "research-runs", "insight-openlit", "login")
-# Each volume of the research, insight and login services, by archive type, with its directory in the archive.
+SERVICE_TYPES = ("webui", "terminal", "mcpo", "research-runs", "insight-openlit", "login", "vllm")
+# Each volume of the research, insight, login and vLLM services, by archive type, with its directory in the archive.
 MANAGED_VOLUMES = {
     "research": {"research": "research"},
     "research-runs": {"research-runs": "runs"},
     "insight-openlit": {"openlit-clickhouse": "clickhouse", "openlit-data": "data"},
     "login": {"login": "data"},
+    # The vLLM checkpoints and adapters that loaf download vllm fetched.
+    "vllm": {"vllm": "data"},
 }
 RESEARCH_TYPES = ("research", "research-runs")
 INSIGHT_TYPES = ("insight-openlit",)
@@ -152,12 +154,12 @@ class TransferError(ValueError):
 # Compose the image tags for a namespace, including the optional service images.
 def image_names(namespace: str, *, include_terminal: bool = False, include_mcpo: bool = False,
                 include_web_search: bool = False, include_insight: bool = False,
-                include_login: bool = False) -> tuple[str, ...]:
+                include_login: bool = False, include_vllm: bool = False) -> tuple[str, ...]:
     tag = config.namespace_name(namespace) or "latest"
     return tuple(f"{image}:{tag}" for image in (
         *IMAGES, *((TERMINAL_IMAGE,) if include_terminal else ()), *((mcpo.IMAGE,) if include_mcpo else ()),
         *((websearch.IMAGE,) if include_web_search else ()), *(insight.ALL_IMAGES if include_insight else ()),
-        *((login.IMAGE,) if include_login else ()),
+        *((login.IMAGE,) if include_login else ()), *((vllm.IMAGE,) if include_vllm else ()),
     ))
 
 
@@ -207,13 +209,14 @@ def type_selection(names) -> Selection:
 # Drop alias members for disabled services while keeping explicitly named types.
 def expand_types(names, *, terminal_available: bool = True, mcpo_available: bool = False,
                  research_available: bool = False, insight_available: bool = False, login_available: bool = False,
-                 defaults=()) -> tuple[str, ...]:
+                 vllm_available: bool = False, defaults=()) -> tuple[str, ...]:
     """Resolve archive types and aliases. The terminal type needs the WebUI data that owns its accounts.
 
     An alias leaves out the types of disabled services; a named type stays.
     """
     unavailable = {kind for kind, available in (("terminal", terminal_available), ("mcpo", mcpo_available),
-                                                ("login", login_available)) if not available}
+                                                ("login", login_available), ("vllm", vllm_available))
+                   if not available}
     unavailable |= set() if research_available else set(RESEARCH_TYPES)
     unavailable |= set() if insight_available else set(INSIGHT_TYPES)
     selection = names if isinstance(names, Selection) else type_selection(names)
@@ -222,12 +225,13 @@ def expand_types(names, *, terminal_available: bool = True, mcpo_available: bool
 
 # Include only the types this deployment and checkout can actually provide.
 def default_backup_types(project: Path, *, terminal: bool, mcpo_enabled: bool = False,
-                         managed: Sequence[str] = (), login_enabled: bool = False) -> tuple[str, ...]:
+                         managed: Sequence[str] = (), login_enabled: bool = False,
+                         vllm_enabled: bool = False) -> tuple[str, ...]:
     """Back up every available type. The source exists only in a checkout; the settings decide the terminal, MCPO,
-    login, research and insight types, of which managed names the research and insight ones."""
+    login, vLLM, research and insight types, of which managed names the research and insight ones."""
     checkout = checkout_paths(project) is not None
     absent = {kind for kind, available in (("source", checkout), ("terminal", terminal), ("mcpo", mcpo_enabled),
-                                           ("login", login_enabled)) if not available}
+                                           ("login", login_enabled), ("vllm", vllm_enabled)) if not available}
     absent |= set(RESEARCH_TYPES + INSIGHT_TYPES) - set(managed)
     return tuple(kind for kind in TYPES if kind not in absent)
 
@@ -1639,7 +1643,8 @@ def check_image_tags(platforms: dict[str, set[str]], namespace: str, *, skip_mcp
                      skip_web_search: bool = False) -> dict[str, set[str]]:
     core = set(image_names(namespace))
     allowed = set(image_names(namespace, include_terminal=True, include_mcpo=not skip_mcpo,
-                            include_web_search=not skip_web_search, include_insight=True, include_login=True))
+                            include_web_search=not skip_web_search, include_insight=True, include_login=True,
+                            include_vllm=True))
     if not core <= platforms.keys() <= allowed:
         raise TransferError(
             f"Backup image tags {', '.join(sorted(platforms))} do not match namespace {namespace}. Select the "

@@ -173,9 +173,9 @@ Ti SUPER. `loaf stop` and `loaf restart` treat it like the other optional
 services, and serving with `[vllm] enabled = false` stops it again.
 
 `--cpu` and `[ollama] gpu_backend = rocm` fail before any change while vLLM
-is enabled, because its image needs NVIDIA's CUDA runtime. Backups do not
-carry the vLLM image or the `vllm` volume yet; run `loaf build` and
-`loaf download vllm` on the destination. With the login service, Open WebUI
+is enabled, because its image needs NVIDIA's CUDA runtime. Backups carry the
+`vllm` volume in the `vllm` archive type, and with it the image.
+[Archive types](transfer.md#select-archive-types) With the login service, Open WebUI
 reaches vLLM only through a signed router.
 [vLLM access](open-webui.md#vllm-access) ·
 [vLLM](https://docs.vllm.ai/)

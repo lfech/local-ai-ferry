@@ -7,6 +7,18 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-06 16:15 CET — vLLM backups and specification
+
+- With the author's approval, the architecture specification names the `vllm` and `vllm-download` profiles,
+  the `NAMESPACE-vllm` volume, the `loaf/vllm` image, the online WebUI's `inference` network without the login
+  service, the `vllm` archive type and the types that restore into another namespace.
+- Added the `vllm` archive type: the `vllm` volume with checkpoints and later adapters, saved while services are
+  stopped and restorable into another namespace. With `images`, the backup also carries the vLLM image. Backups
+  without types include it when `[vllm] enabled` and the new `[vllm] include_in_backup` are true.
+  [Archive types](../transfer.md#select-archive-types)
+- The author chose pinned Hugging Face PEFT adapters for P1.1's static adapters; the checklist records the plan
+  and two candidate adapters. Implementation follows in the next cycle.
+
 ## 2026-12-06 15:35 CET — Optional vLLM backend and research grant schema
 
 - Added the optional `[vllm]` backend of P1.1. `loaf build` builds `loaf/vllm` from the digest-pinned vLLM 0.34.0

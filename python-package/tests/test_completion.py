@@ -161,7 +161,8 @@ class CompletionScriptTests(unittest.TestCase):
     # An empty `--namespace=` value does not swallow the next word or its options.
     def test_empty_namespace_leaves_the_next_word_available(self):
         self.assertIn("volumes", self.complete("--namespace", "=", "backup", "", line="loaf --namespace= backup "))
-        self.assertEqual(self.complete("backup", "--namespace", "=", "v", line="loaf backup --namespace= v"), ["volumes"])
+        self.assertEqual(self.complete("backup", "--namespace", "=", "v", line="loaf backup --namespace= v"),
+                         ["vllm", "volumes"])
         self.assertEqual(self.complete("backup", "--namespace", "=", "v", line="loaf backup --namespace=v"), [])
 
     # Path options complete directories, files, or nothing according to their type.

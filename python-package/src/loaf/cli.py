@@ -1068,7 +1068,7 @@ COMMAND_HELP = {
         (*TRANSFER_OPTIONS, "--verify", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--export",
          "--models-file", "--wait-timeout", "--attach"),
         "Types are source, config, installers, images, models, webui, terminal, mcpo, research, research-runs,\n"
-        "insight-openlit and login. project means config and installers; volumes groups the\n"
+        "insight-openlit, login and vllm. project means config and installers; volumes groups the\n"
         "deployment's data volumes except research-runs. terminal adds webui. When omitted, backup types follow\n"
         "the enabled services and their include_in_backup settings. Set include_runs_in_backup in\n"
         "[research.controller] to include run records by default. Use --archive with --verify.",
@@ -1992,7 +1992,9 @@ def backup_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
                 skip_web_search=skip_web_search,
                 include_mcpo_image=scope.settings.mcpo_enabled,
                 managed_images=(*insight.images(scope.settings, scope.namespace),
-                                *((login.image_name(scope.namespace),) if scope.settings.login_enabled else ())),
+                                *((login.image_name(scope.namespace),) if scope.settings.login_enabled else ()),
+                                # The vLLM image is large, so it comes along only with the vllm type.
+                                *((vllm.image_name(scope.namespace),) if "vllm" in selected else ())),
                 secret_settings=scope.settings,
                 mcpo_definition=mcpo_path,
                 mcpo_registry=scope.settings.mcpo_npm_registry,
@@ -2814,13 +2816,15 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 project_dir, terminal=terminal and settings.terminal_server_include_in_backup,
                 mcpo_enabled=mcpo_available and settings.mcpo_include_in_backup,
                 managed=(*research.backup_types(settings), *insight.backup_types(settings)),
-                login_enabled=settings.login_enabled and settings.login_include_in_backup)
+                login_enabled=settings.login_enabled and settings.login_include_in_backup,
+                vllm_enabled=settings.vllm_enabled and settings.vllm_include_in_backup)
                 if not components.operations or not components.operations[0][0] else ())
             selected = transfer.expand_types(components, terminal_available=terminal,
                                              mcpo_available=mcpo_available,
                                              research_available=research.active(settings),
                                              insight_available=any(insight.enabled(settings, name) for name in insight.DASHBOARDS),
-                                             login_available=settings.login_enabled, defaults=defaults)
+                                             login_available=settings.login_enabled,
+                                             vllm_available=settings.vllm_enabled, defaults=defaults)
             if args.no_terminal_server and "terminal" in selected:
                 parser.error("--no-terminal-server leaves out the terminal type. Omit one of them.")
             if args.no_mcpo and "mcpo" in selected:

@@ -114,11 +114,13 @@ seconds; `0` waits without a limit. Option names are not abbreviated.
 | Compose profile | Services | Networks |
 | --- | --- | --- |
 | `download` | `ollama-download` | Outbound `download` bridge. |
-| `online` | `ollama-connected`, `open-webui-online` | Outbound `connected` bridge. WebUI also joins the internal `terminal-control` and `search-control` networks. |
+| `online` | `ollama-connected`, `open-webui-online` | Outbound `connected` bridge. WebUI also joins the internal `terminal-control` and `search-control` networks, and without the login service the internal `inference` network, where it reaches vLLM. |
 | `offline` | `ollama-offline`, `open-webui` | Internal `inference` network. WebUI also joins the regular `web` bridge and the internal `terminal-control` and `search-control` networks. |
 | `terminal` | `terminal-server` | Internal `terminal-control` network. Compose starts the provisioner as a dependency of the serving WebUI when enabled. |
 | `mcpo` | `mcpo` | Internal `mcpo-control` network shared with WebUI when enabled. |
 | `web-search` | `searxng` | Internal `search-control` network shared with WebUI, plus the regular `web` bridge for outbound search-engine access. |
+| `vllm` | `vllm`, and `inference-vllm` with the login service | Internal `inference` network. The router also joins `inference-gateway`, the WebUI's only route to vLLM with the login service. |
+| `vllm-download` | `vllm-download` | Outbound `download` bridge. `loaf download vllm` runs it once and removes it. |
 
 Open WebUI depends on MCPO and SearXNG only when their profiles are active
 (`required: false`), and the terminal server depends on the serving WebUI. One
@@ -134,9 +136,10 @@ Every Docker resource name starts with the deployment namespace, which is
 also the Compose project: `loaf` by default and `loaf-NAME` for a deployment
 selected with `--namespace NAME` or `[launcher] namespace`. Compose prefixes
 container and network names with it,
-and the volumes are `NAMESPACE-ollama` and `NAMESPACE-open-webui`. The
+and the volumes are `NAMESPACE-ollama` and `NAMESPACE-open-webui`, plus
+`NAMESPACE-vllm` for the vLLM checkpoints and adapters. The
 images are `loaf/ollama-online`, `loaf/ollama-offline`, `loaf/open-webui`,
-`loaf/open-terminal`, `loaf/mcpo` and `loaf/searxng`, tagged `latest` or the
+`loaf/open-terminal`, `loaf/mcpo`, `loaf/searxng` and `loaf/vllm`, tagged `latest` or the
 namespace name. The terminal
 provisioner names its chat containers, bridges and user volume
 `NAMESPACE-terminal-…` and labels them `loaf.terminal.*`. The transfer
@@ -431,11 +434,12 @@ comparison over another channel; `restore --sha256` and `backup --verify
 | `source` | Git history and working files of a source checkout, without settings, installer caches or the virtualenv. | Into the project directory, replacing archived files and keeping others. |
 | `config` | Settings, saved Modelfiles and APT source files, without the terminal key. Links stay links and must point to another archived configuration file. | Into the configuration directory by single-line edits, keeping the backup's namespace and, in the system deployment, its terminal key path. |
 | `installers` | Python wheels for the launcher and its tests, the pinned test requirements, NVIDIA and Docker Debian packages, and the standalone Python runtime downloads of a source checkout's executable builds, the same for every channel. | Into `data/install-cache/` in a checkout or `dist/install-cache/` in other deployments. |
-| `images` | The three core Docker images, the matching Open Terminal and MCPO images, and the SearXNG image when enabled and available locally. | `docker image load`. |
+| `images` | The three core Docker images, the matching Open Terminal and MCPO images, the SearXNG image when enabled and available locally, and the vLLM image with the `vllm` type. | `docker image load`. |
 | `models` | The Ollama manifests and saved Modelfiles, streamed before the blobs they name. | Unpacked inside the volume, new blobs renamed into place, the rest merged by `rsync`; `--delete` mirrors. |
 | `webui` | The Open WebUI volume. | Into a new or empty volume. |
 | `terminal` | The user volume with each account's `/home/user` folder and the terminal bearer key. Chat containers stay behind. | A new or empty user volume with its ownership labels, and the key. Implies `webui`. |
 | `mcpo` | The selected definition and the MCPO volume with installed tools, locks, state and the bearer key. | A new or empty MCPO volume and the recovered definition. |
+| `vllm` | The vLLM volume with the downloaded checkpoints and adapters. | A new or empty vLLM volume. |
 
 The aliases are `project` for `config` and `installers`, and `volumes` for
 `models`, `webui` and, with the terminal server enabled, `terminal`. Without
@@ -470,7 +474,7 @@ inside their type: `config` links point to archived configuration files,
 in an account's home, absolute links keep their meaning inside the chat
 container, while an account folder itself may not be a link. Backup refuses
 others. Only `source`,
-`installers` and `models` restore into another namespace. Restore starts services only when
+`installers`, `models`, `research` and `vllm` restore into another namespace. Restore starts services only when
 Modelfile replay is enabled. After restoring `models`, `--import` starts
 offline Ollama alone and applies saved Modelfiles. Add `--cpu` to run the
 replay on CPU. The optional backup `--export` step refreshes selected cached

@@ -630,6 +630,7 @@ class Settings:
 
     # The optional vLLM backend serves one pinned checkpoint beside Ollama, on the same GPU.
     vllm_enabled: bool = setting("vllm", boolean_value, False, env="LOAF_VLLM_ENABLE")
+    vllm_include_in_backup: bool = setting("vllm", boolean_value, True)
     vllm_image: str = setting("images", image_value, VLLM_IMAGE, env="LOAF_VLLM_BASE_IMAGE")
     vllm_model: str = setting("vllm", vllm_model_value, "Qwen/Qwen2.5-0.5B-Instruct", env="LOAF_VLLM_MODEL")
     vllm_revision: str = setting("vllm", vllm_revision_value, "7ae557604adf67be50417f59c2c2f167def9a775",

@@ -502,7 +502,7 @@ to record apart from the transfer media.
 
 Name the types `source`, `config`, `installers`, `images`, `models`, `webui`,
 `terminal`, `mcpo`, `research`, `research-runs`,
-`insight-openlit` and `login`, or the aliases `project` and
+`insight-openlit`, `login` and `vllm`, or the aliases `project` and
 `volumes`, or omit them to save every available type. `source` is available in a
 source checkout; `terminal` adds `webui`. Without type names, `terminal` is
 included when the terminal server is enabled and `[terminal_server]
@@ -511,9 +511,10 @@ manifests, when research is enabled and `[research] include_in_backup` is true;
 and `research-runs` only with `[research.controller] include_runs_in_backup = true`.
 Each enabled telemetry destination is included according to its `include_in_backup`
 setting. `login` is included when the login service is enabled and `[login]
-include_in_backup` is true. `volumes` includes staged research artifacts and the
-login service's accounts when enabled. The research runs, destination and login
-types stop serving to capture consistent data.
+include_in_backup` is true, and `vllm`, with the vLLM image in `images`, when vLLM is
+enabled and `[vllm] include_in_backup` is true. `volumes` includes staged research
+artifacts, the login service's accounts and the vLLM checkpoints when enabled. The
+research runs, destination, login and vllm types stop serving to capture consistent data.
 [Archive contents](transfer.md#select-archive-types)
 
 A source checkout builds the executable from its working files first. Other
@@ -580,8 +581,8 @@ data. **Next step** shows `setup terminal-server-key` when the terminal
 server is enabled and its key is missing. Otherwise it shows `run offline`,
 with `--cpu` after a CPU replay. A note follows when the settings let models
 run chat container commands as root. A selected backup supplies its saved
-namespace. Only `source`, `installers` and `models` restore into another
-`--namespace`.
+namespace. Only `source`, `installers`, `models`, `research` and `vllm` restore
+into another `--namespace`.
 
 Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, and `-a` or
 `--attach`. `--archive PATH` selects a backup folder or archive.

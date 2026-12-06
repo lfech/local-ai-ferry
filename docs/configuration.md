@@ -325,6 +325,7 @@ describe what a setting does. Change a value in the system or project
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
 | `[vllm] enabled` | `false` | Ollama serves every model; vLLM needs an NVIDIA GPU, its 26 GB image and a downloaded checkpoint. |
+| `[vllm] include_in_backup` | `true` | A restored host serves the same checkpoint without a download; the images type then carries the 26 GB vLLM image too. |
 | `[vllm] model` | `Qwen/Qwen2.5-0.5B-Instruct` | A small Apache-2.0 instruction model that fits beside Ollama on one 16 GB GPU. |
 | `[vllm] revision` | `7ae557604adf67be50417f59c2c2f167def9a775` | A full commit fetches the same files on every host; branch names can move. |
 | `[vllm] name` | `qwen2.5-0.5b-instruct` | The model's name in Open WebUI, apart from Ollama's `name:tag` models. |

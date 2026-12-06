@@ -9,7 +9,7 @@ import subprocess
 import sys
 from typing import Sequence
 
-from . import statusline, transfer, vllm
+from . import statusline, transfer
 
 
 KINDS = ("containers", "images", "volumes", "networks")
@@ -115,7 +115,7 @@ def containers(namespace: str) -> list[Resource]:
 # List the expected images of this deployment that are present locally.
 def images(namespace: str) -> list[Resource]:
     expected = transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True,
-                                    include_insight=True, include_login=True) + (vllm.image_name(namespace),)
+                                    include_insight=True, include_login=True, include_vllm=True)
     listed = {}
 
     for line in docker_output(["image", "ls", "--format", "{{json .}}"]).splitlines():
@@ -132,10 +132,11 @@ def volumes(namespace: str) -> list[Resource]:
     expected = {name: VOLUME_CONTENT[kind] for name, kind in transfer.volume_names(namespace).items()}
     expected[transfer.terminal_volume(namespace)] = TERMINAL_VOLUME_CONTENT
     expected[f"{namespace}-mcpo"] = "MCPO tools and state"
-    expected[f"{namespace}-vllm"] = "vLLM checkpoints"
     for kind, keys in transfer.MANAGED_VOLUMES.items():
         for key in keys:
-            expected[f"{namespace}-{key}"] = "Login service accounts" if kind == "login" else f"Research data ({kind})"
+            expected[f"{namespace}-{key}"] = ("Login service accounts" if kind == "login" else
+                                              "vLLM checkpoints and adapters" if kind == "vllm" else
+                                              f"Research data ({kind})")
     listed = {}
 
     for line in docker_output(["volume", "ls", "--format", "{{json .}}"]).splitlines():
@@ -200,10 +201,10 @@ def plan(namespace: str, kinds: Sequence[str]) -> list[str]:
         "networks": "Remove its Compose networks and terminal workspace networks",
         "volumes": "Remove the volumes " + ", ".join(
             [*transfer.volume_names(namespace), transfer.terminal_volume(namespace), f"{namespace}-mcpo",
-             f"{namespace}-vllm", *(f"{namespace}-{key}" for keys in transfer.MANAGED_VOLUMES.values() for key in keys)]),
+             *(f"{namespace}-{key}" for keys in transfer.MANAGED_VOLUMES.values() for key in keys)]),
         "images": "Remove the images " + ", ".join(
             transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True,
-                                 include_insight=True, include_login=True) + (vllm.image_name(namespace),)),
+                                 include_insight=True, include_login=True, include_vllm=True)),
     }
     check = [] if "containers" in kinds else [f"Require that deployment {namespace} has no containers"]
 

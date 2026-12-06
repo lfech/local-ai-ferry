@@ -15,7 +15,7 @@ from types import ModuleType, SimpleNamespace
 import unittest
 from unittest import mock
 
-from loaf import cli, config, vllm
+from loaf import cli, config, transfer, vllm
 from tests import DATA, StockDefaultsTestCase
 
 WEBUI = DATA / "docker/open-webui"
@@ -137,6 +137,23 @@ class VllmPlanTests(StockDefaultsTestCase):
         steps = [step for call in executed.call_args_list for step in call.args[1]]
         self.assertEqual([step.arguments for step in steps], [("run", "--rm", vllm.DOWNLOAD_SERVICE)])
         self.assertEqual(steps[0].profiles, (vllm.DOWNLOAD_PROFILE,))
+
+
+class VllmBackupTests(StockDefaultsTestCase):
+    # The vllm type follows [vllm] enabled and include_in_backup; a named type stays selectable.
+    def test_backups_carry_the_checkpoints_while_vllm_is_enabled(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder)
+            self.assertNotIn("vllm", transfer.default_backup_types(project, terminal=False))
+            self.assertIn("vllm", transfer.default_backup_types(project, terminal=False, vllm_enabled=True))
+        self.assertNotIn("vllm", transfer.expand_types(["volumes"]))
+        self.assertIn("vllm", transfer.expand_types(["volumes"], vllm_available=True))
+        self.assertEqual(transfer.expand_types(["vllm"]), ("vllm",))
+        self.assertIn("vllm", transfer.PORTABLE_TYPES)
+        self.assertEqual(transfer.MANAGED_VOLUMES["vllm"], {"vllm": "data"})
+        # A restore accepts the vLLM image of its namespace.
+        tags = {f"{image}:lab": {"linux/amd64"} for image in (*transfer.IMAGES, vllm.IMAGE)}
+        self.assertEqual(transfer.check_image_tags(tags, "loaf-lab"), tags)
 
 
 # A stand-in for vLLM that records each request and answers its model listing and completions.
