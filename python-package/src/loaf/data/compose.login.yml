@@ -105,7 +105,7 @@ services:
       LOAF_INFERENCE_UPSTREAM: http://vllm:8000
       LOAF_INFERENCE_API: openai
       LOAF_INFERENCE_KEY_FILE: /run/loaf-login/inference.key
-      LOAF_INFERENCE_MODELS: "[\"${LOAF_VLLM_NAME:-vllm}\"]"
+      LOAF_INFERENCE_MODELS: "${LOAF_VLLM_NAMES:-[\"vllm\"]}"
     networks: [inference, inference-gateway]
     depends_on:
       vllm: {condition: service_healthy}

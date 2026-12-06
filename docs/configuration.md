@@ -331,6 +331,10 @@ describe what a setting does. Change a value in the system or project
 | `[vllm] name` | `qwen2.5-0.5b-instruct` | The model's name in Open WebUI, apart from Ollama's `name:tag` models. |
 | `[vllm] gpu_memory_utilization` | `0.25` | vLLM reserves a quarter of the GPU memory; Ollama keeps the rest. |
 | `[vllm] max_model_len` | `8192` | Bounds the KV cache that each request may claim within vLLM's share. |
+| `[vllm] adapters` | blank | Static LoRAs as `NAME=OWNER/REPO@COMMIT`, separated by commas or spaces. |
+| `[vllm] max_loras` | `2` | Maximum distinct LoRAs in a batch. |
+| `[vllm] max_lora_rank` | `16` | Maximum rank accepted at download and reserved by vLLM. |
+| `[vllm] max_cpu_loras` | `4` | Maximum adapters cached in CPU memory. Must be at least `max_loras`. |
 | `[login] enabled` | `true` | One sign-in for Open WebUI and OpenLIT, with a research account client when enabled. Create its secrets with `loaf setup login-key` and its image with `loaf build`. [Open WebUI](open-webui.md#one-sign-in-through-the-login-service) |
 | `[login] url` | blank | `http://login.localhost:PORT`, which browsers resolve to this host without a hosts entry. `https://NAME` puts the login service behind a TLS reverse proxy. [Open WebUI](open-webui.md#one-sign-in-through-the-login-service) |
 | `[login] port` | `3100` | Next to Open WebUI's port and outside the research ports. |

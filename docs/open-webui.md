@@ -170,9 +170,9 @@ With `[vllm] enabled = true`, loaf keeps one OpenAI-compatible connection in Ope
 [vLLM backend](launcher.md#vllm): `http://vllm:8000/v1` without the login service, or the `inference-vllm`
 router at `http://inference-vllm:8090/v1` with it. The router works like Ollama's: Open WebUI signs each request
 with a 30-second assertion of the signed-in account, and the router refuses requests without one. It passes only
-the model listing and text completions for `[vllm] name`; vLLM's adapter, tokenizer and metrics routes stay
-unreachable, and Open WebUI has no route to vLLM itself. Accounts see the model once an administrator grants
-access to it in **Workspace → Models**, as for Ollama's models.
+the model listing and text completions for the base name and the configured static adapter names. vLLM's
+adapter-management, tokenizer and metrics routes stay unreachable, and Open WebUI has no route to vLLM itself.
+An administrator grants access to each model name in **Workspace → Models**, as for Ollama's models.
 
 The settings sync replaces only the address that loaf saved, keeps the saved options of loaf's connection and the
 administrator's own connections, and removes loaf's connection when vLLM is turned off. When it turns Open WebUI's

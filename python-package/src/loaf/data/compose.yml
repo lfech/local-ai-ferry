@@ -310,6 +310,8 @@ services:
     environment:
       LOAF_VLLM_MODEL: "${LOAF_VLLM_MODEL:-}"
       LOAF_VLLM_REVISION: "${LOAF_VLLM_REVISION:-}"
+      LOAF_VLLM_ADAPTERS: "${LOAF_VLLM_ADAPTERS:-[]}"
+      LOAF_VLLM_MAX_LORA_RANK: "${LOAF_VLLM_MAX_LORA_RANK:-16}"
       HF_HUB_DISABLE_TELEMETRY: "1"
       HF_HOME: /tmp/huggingface
     volumes:
@@ -329,9 +331,8 @@ services:
       args:
         VLLM_IMAGE: ${LOAF_VLLM_BASE_IMAGE:-vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1}
     # Only the configured checkpoint, by its fixed path; no runtime adapter changes and no remote resolvers.
-    entrypoint: [vllm, serve]
+    entrypoint: [python3, /usr/local/lib/loaf/vllm-download.py, serve]
     command:
-      - "/vllm/models/${LOAF_VLLM_CHECKPOINT:-none}"
       - --served-model-name
       - "${LOAF_VLLM_NAME:-vllm}"
       - --host
@@ -351,6 +352,13 @@ services:
       VLLM_NO_USAGE_STATS: "1"
       DO_NOT_TRACK: "1"
       VLLM_ALLOW_RUNTIME_LORA_UPDATING: "false"
+      LOAF_VLLM_MODEL: "${LOAF_VLLM_MODEL:-}"
+      LOAF_VLLM_REVISION: "${LOAF_VLLM_REVISION:-}"
+      LOAF_VLLM_NAME: "${LOAF_VLLM_NAME:-vllm}"
+      LOAF_VLLM_ADAPTERS: "${LOAF_VLLM_ADAPTERS:-[]}"
+      LOAF_VLLM_MAX_LORAS: "${LOAF_VLLM_MAX_LORAS:-2}"
+      LOAF_VLLM_MAX_LORA_RANK: "${LOAF_VLLM_MAX_LORA_RANK:-16}"
+      LOAF_VLLM_MAX_CPU_LORAS: "${LOAF_VLLM_MAX_CPU_LORAS:-4}"
     volumes:
       - vllm:/vllm:ro
     # torch.compile and Triton load the kernels that they compile from their caches here, so the scratch space must

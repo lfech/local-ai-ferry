@@ -164,8 +164,8 @@ never pickled weights or remote code. A complete checkpoint is kept.
 
 Both serving profiles start the `vllm` service. It runs as an unprivileged
 user on an internal network, with Hugging Face's offline switches and no
-usage statistics, reads the checkpoint read-only and refuses adapters at
-runtime. `[vllm] gpu_memory_utilization` is the share of the GPU memory that
+usage statistics, reads the checkpoint read-only and disables runtime adapter
+updates. `[vllm] gpu_memory_utilization` is the share of the GPU memory that
 it reserves for the weights and the KV cache, a quarter by default; Ollama
 uses the rest. The first start compiles kernels and captures CUDA graphs:
 the Qwen2.5-0.5B-Instruct default is ready in about a minute on an RTX 4070
@@ -177,8 +177,31 @@ is enabled, because its image needs NVIDIA's CUDA runtime. Backups carry the
 `vllm` volume in the `vllm` archive type, and with it the image.
 [Archive types](transfer.md#select-archive-types) With the login service, Open WebUI
 reaches vLLM only through a signed router.
-[vLLM access](open-webui.md#vllm-access) ·
-[vLLM](https://docs.vllm.ai/)
+[vLLM access](open-webui.md#vllm-access) · [vLLM](https://docs.vllm.ai/)
+
+#### Stage static LoRA adapters
+
+Set `[vllm] adapters` to one or more `NAME=OWNER/REPO@COMMIT` entries. The name is the model ID shown
+in Open WebUI. Use a unique lowercase name and a full 40-character commit for each adapter.
+
+```ini
+[vllm]
+enabled = true
+adapters = sql=vindows/qwen2.5-0.5b-text-to-sql@427e5eda47e6f5752fab024e54da34ab08d27a13, banking=Kishorekumar32/qwen2.5-0.5b-banking77-intent-lora@ccd13613b295aa45aa7e00cfd8bc1a73dd04f05f
+max_loras = 2
+max_lora_rank = 16
+max_cpu_loras = 4
+```
+
+Run `loaf download vllm` after changing the pins, then restart the serving profile to activate the
+configured set. Download accepts conventional PEFT LoRAs with safetensors weights. It checks the declared
+base repository and any declared base revision, checks rank and finite weights, and matches target names
+and tensor shapes against the staged checkpoint. It records file digests alongside the base and adapter
+pins. Startup checks the staged files again. The vLLM archive carries staged adapters
+with the base checkpoint. Grant model access in Open WebUI when using separate accounts.
+[Text-to-SQL adapter](https://huggingface.co/vindows/qwen2.5-0.5b-text-to-sql) ·
+[Banking77 adapter](https://huggingface.co/Kishorekumar32/qwen2.5-0.5b-banking77-intent-lora) ·
+[Static LoRA parameters](https://docs.vllm.ai/en/v0.34.0/features/lora/)
 
 ### Stop and inspect the deployment
 

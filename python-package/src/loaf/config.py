@@ -139,6 +139,27 @@ def vllm_name_value(value: str) -> str:
     return value
 
 
+def vllm_adapters_value(value: str) -> tuple[tuple[str, str, str], ...]:
+    adapters = {}
+    for entry in value.replace(",", " ").split():
+        name, separator, source = entry.partition("=")
+        repository, pin, revision = source.partition("@")
+        if not separator or not pin:
+            raise ValueError("expected NAME=OWNER/REPO@COMMIT for each adapter")
+        vllm_name_value(name)
+        if name in adapters:
+            raise ValueError(f"duplicate vLLM adapter name {name!r}")
+        adapters[name] = (name, vllm_model_value(repository), vllm_revision_value(revision))
+    return tuple(adapters.values())
+
+
+def vllm_rank_value(value: str) -> int:
+    rank = positive_int(value)
+    if rank not in (1, 8, 16, 32, 64, 128, 256, 320, 512):
+        raise ValueError("expected a vLLM LoRA rank of 1, 8, 16, 32, 64, 128, 256, 320 or 512")
+    return rank
+
+
 # vLLM reserves this share of the GPU's memory for the weights and the KV cache; Ollama uses the rest.
 def gpu_share_value(value: str) -> float:
     number = positive_float(value)
@@ -639,6 +660,10 @@ class Settings:
     vllm_gpu_memory_utilization: float = setting("vllm", gpu_share_value, 0.25,
                                                  env="LOAF_VLLM_GPU_MEMORY_UTILIZATION")
     vllm_max_model_len: int = setting("vllm", positive_int, 8192, env="LOAF_VLLM_MAX_MODEL_LEN")
+    vllm_adapters: tuple[tuple[str, str, str], ...] = setting("vllm", vllm_adapters_value, ())
+    vllm_max_loras: int = setting("vllm", positive_int, 2, env="LOAF_VLLM_MAX_LORAS")
+    vllm_max_lora_rank: int = setting("vllm", vllm_rank_value, 16, env="LOAF_VLLM_MAX_LORA_RANK")
+    vllm_max_cpu_loras: int = setting("vllm", positive_int, 4, env="LOAF_VLLM_MAX_CPU_LORAS")
 
     # [research] enabled is the master switch of research: false keeps Ollama's research hook passing runners
     # through, and the controller does not run. true starts the controller with the serving profile when
@@ -715,9 +740,9 @@ class Settings:
         values["LOAF_RESEARCH_ENABLE"] = "false" if self.research_enabled == "false" else "true"
         if self.research_controller_account_port is not None:
             values["LOAF_RESEARCH_ACCOUNT_PORT"] = str(self.research_controller_account_port)
-        # The checkpoint's path in the vllm volume, and the connection Open WebUI keeps: direct without the login
-        # service, through its signed inference router with it.
-        values["LOAF_VLLM_CHECKPOINT"] = f"{self.vllm_model.replace('/', '--')}/{self.vllm_revision}"
+        # Model pins for the container, approved names for the router and the connection Open WebUI keeps.
+        values["LOAF_VLLM_ADAPTERS"] = json.dumps(self.vllm_adapters)
+        values["LOAF_VLLM_NAMES"] = json.dumps([self.vllm_name, *(adapter[0] for adapter in self.vllm_adapters)])
         values["LOAF_WEBUI_VLLM_URL"] = "" if not self.vllm_enabled else \
             "http://inference-vllm:8090/v1" if self.login_enabled else "http://vllm:8000/v1"
 
@@ -864,6 +889,10 @@ def load(*directories: Path, system: bool = False, namespace_name: str | None = 
         selected = values.get("namespace_name", "") if namespace_name is None else namespace_name
         values["login_tls_host"] = f"{namespace(selected)}.localhost"
     settings = Settings(**values)
+    if any(name == settings.vllm_name for name, _, _ in settings.vllm_adapters):
+        raise ConfigError("[vllm] adapter names must differ from the base model name.")
+    if settings.vllm_max_cpu_loras < settings.vllm_max_loras:
+        raise ConfigError("[vllm] max_cpu_loras must be at least max_loras.")
     try:
         acceleration.check_image(settings.gpu_backend, settings.ollama_image)
     except acceleration.AccelerationError as exc:

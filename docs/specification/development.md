@@ -9,13 +9,14 @@ design, and the [development record](../records/development.md) and
 See the [development rules](#development-rules). Skip empty steps.
 
 1. If working on a non-main branch, ask the author whether to merge the main branch with the latest changes into the current branch. Always test this merges before continuing.
-2. Resolve and carry out [problem fixes](#issue-fixing)
-3. Implement new [core functionality](#core-functionality)
-4. Always skip the [optional functionality](#future-functionality)
+2. Resolve and carry out [Problem Fixes](#issue-fixing)
+3. Implement new [Core Functionality](#core-functionality)
+4. Always skip the [Optional Functionality](#future-functionality)
 4. Execute and record a few items in traceability according to [Assessment](quality-assurance.md)
-5. Test according to [testing](#testing)
-6. Run the additional [audit](#audit)
+5. Test according to [Testing](#testing)
+6. Run the additional [Audit](#audit)
 7. Update record entries as necessary in the folder [Records](../records/)
+8. If necessary, do [Archiving](#archiving)
 
 Passive rules are found in [passive rules](#passive-rules).
 Backward compatibility is prohibited before version v1.0.0. Reasoning: keeping the API / CLI slim.
@@ -23,10 +24,8 @@ Backward compatibility is prohibited before version v1.0.0. Reasoning: keeping t
 ### Passive Rules
 Always clean up after you unless explicitly exempted therefrom:
 + Never use the default loaf namespace for testing
-+ Keep the default namespace's ressources
-+ Remove unused, exited docker containers
-+ Clean up dangling images, unused volumes and networks
-+ Keep between min. 500 and max. 2500 lines of `/records` each, one grows over that, write it's approx 2000 lines into an `yyyymmdd-<name>.md` file and add it to an archive tar.gz. with the name of the record group into `/records/archive`. Keep chapter boundaries intact while archiving.
++ Clean up exited containers, dangling images and build context, unused volumes and networks
++ No dependencies on version-changeble behavior in upstream images.
 
 ### Issue Fixing
 
@@ -54,6 +53,9 @@ You are an independent auditor. Forget all you know about this repository and cl
 2. Try to fill any gaps in the testing and verification that has been done.
 3. Review this repository and propose resolutions for any problems arising.
 ```
+
+## Archiving
+Keep the `/records` documentation each between min. 500 and max. 2500 linesh, if one grows over that, write the old entries into a file `yyyymmdd-<record_name>.md` in `/records/archive.tar.gz`. Keep entry boundaries intact while archiving.
 
 ## Development Rules
 - Explain each behavior in one place and link to it from elsewhere: commands and options in

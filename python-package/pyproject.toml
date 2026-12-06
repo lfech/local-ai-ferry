@@ -61,6 +61,7 @@ loaf = [
     "data/docker/ollama/research-runner",
     "data/docker/ollama/research-dispatcher.py",
     "data/docker/research/*.py",
+    "data/docker/vllm/*.py",
     "data/docker/insight-openlit/*.xml",
     "data/docker/insight-openlit/LICENSE-APACHE-2.0.txt",
     "data/docker/insight-openlit-app/*.js",

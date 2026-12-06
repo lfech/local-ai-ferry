@@ -196,9 +196,9 @@ class ConfigTests(StockDefaultsTestCase):
         settings = config.load(self.config_dir)
         # Without --with-apt-repos, a build reads neither setting, so missing files do not matter.
         plain = cli.Compose(self.project, settings=settings).variables(step)
-        self.assertFalse([name for name in plain if "APT" in name], plain)
+        self.assertFalse([name for name in plain if "_APT_" in name], plain)
         compose = cli.Compose(self.project, settings=settings, build_apt_sources=True)
-        self.assertFalse([name for name in compose.variables() if "APT" in name])
+        self.assertFalse([name for name in compose.variables() if "_APT_" in name])
         with self.assertRaisesRegex(FileNotFoundError, "Terminal server APT source file is missing"):
             compose.variables(step)
         source = self.config_dir / "local mirror.sources"
@@ -239,7 +239,7 @@ class ConfigTests(StockDefaultsTestCase):
         for step in (stop, build):
             self.assertNotIn(overlay, compose.command(step))
             self.assertNotIn(repository_overlay, compose.command(step))
-            self.assertFalse([name for name in compose.variables(step) if "APT" in name])
+            self.assertFalse([name for name in compose.variables(step) if "_APT_" in name])
         with self.assertRaisesRegex(FileNotFoundError, "APT source file is missing"):
             compose.variables(start)
         source = self.config_dir / "offline.sources"

@@ -42,8 +42,6 @@ class VllmSettingsTests(StockDefaultsTestCase):
         self.assertEqual(config.Settings().compose_variables()["LOAF_WEBUI_VLLM_URL"], "")
         direct = config.Settings(vllm_enabled=True).compose_variables()
         self.assertEqual(direct["LOAF_WEBUI_VLLM_URL"], "http://vllm:8000/v1")
-        self.assertEqual(direct["LOAF_VLLM_CHECKPOINT"],
-                         "Qwen--Qwen2.5-0.5B-Instruct/7ae557604adf67be50417f59c2c2f167def9a775")
         self.assertEqual(direct["LOAF_VLLM_NAME"], "qwen2.5-0.5b-instruct")
         routed = config.Settings(vllm_enabled=True, login_enabled=True).compose_variables()
         self.assertEqual(routed["LOAF_WEBUI_VLLM_URL"], "http://inference-vllm:8090/v1")
@@ -59,9 +57,21 @@ class VllmSettingsTests(StockDefaultsTestCase):
             ("gpu_memory_utilization = 1", "between 0 and 1"),
             ("gpu_memory_utilization = 0", "positive"),
             ("max_model_len = 0", "positive"),
+            ("adapters = sql=Owner/adapter@main", "40-character"),
+            (f"adapters = sql=Owner/adapter@{'a' * 40}, sql=Owner/other@{'b' * 40}", "duplicate"),
+            (f"adapters = qwen2.5-0.5b-instruct=Owner/adapter@{'a' * 40}", "base model name"),
+            ("max_loras = 5", "must be at least"),
+            ("max_lora_rank = 7", "vLLM LoRA rank"),
         ):
             with self.subTest(text=text), self.assertRaisesRegex(config.ConfigError, message):
                 self.load(f"[vllm]\n{text}\n")
+
+    def test_static_pins_and_names_reach_the_download_server_and_router(self):
+        commit = "a" * 40
+        settings = self.load(f"[vllm]\nadapters = sql=Owner/adapter@{commit}\n")
+        variables = settings.compose_variables()
+        self.assertEqual(json.loads(variables["LOAF_VLLM_ADAPTERS"]), [["sql", "Owner/adapter", commit]])
+        self.assertEqual(json.loads(variables["LOAF_VLLM_NAMES"]), [settings.vllm_name, "sql"])
 
     # vLLM's image needs NVIDIA's CUDA runtime.
     def test_cpu_and_rocm_serving_cannot_start_vllm(self):
@@ -173,7 +183,8 @@ class Backend(BaseHTTPRequestHandler):
 
     def do_GET(self):
         Backend.requests.append(("GET", self.path, None, dict(self.headers)))
-        self.answer({"object": "list", "data": [{"id": "qwen2.5-0.5b-instruct"}, {"id": "lora-other"}]})
+        self.answer({"object": "list", "data": [{"id": name} for name in
+                                                ("qwen2.5-0.5b-instruct", "sql", "lora-other")]})
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -201,7 +212,7 @@ class VllmRouterTests(unittest.TestCase):
         self.serve(backend)
         environment = {"LOAF_INFERENCE_UPSTREAM": f"http://127.0.0.1:{backend.server_port}",
                        "LOAF_INFERENCE_ORIGIN": self.ORIGIN, "LOAF_INFERENCE_API": "openai",
-                       "LOAF_INFERENCE_MODELS": json.dumps(["qwen2.5-0.5b-instruct"])}
+                       "LOAF_INFERENCE_MODELS": json.dumps(["qwen2.5-0.5b-instruct", "sql"])}
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         (Path(folder.name) / "key").write_bytes(self.KEY)
@@ -236,12 +247,11 @@ class VllmRouterTests(unittest.TestCase):
         finally:
             connection.close()
 
-    # Only signed requests for the configured model reach vLLM, and its listing shows only that model.
-    def test_signed_requests_reach_only_the_configured_model(self):
+    def test_signed_requests_reach_only_configured_base_and_adapter_names(self):
         self.assertEqual(self.request("GET", "/v1/models", signed=False)[0], 401)
         self.assertEqual(self.request("GET", "/v1/models", audience="http://inference-online:8090")[0], 401)
         status, listing = self.request("GET", "/v1/models")
-        self.assertEqual((status, [row["id"] for row in listing["data"]]), (200, ["qwen2.5-0.5b-instruct"]))
+        self.assertEqual((status, [row["id"] for row in listing["data"]]), (200, ["qwen2.5-0.5b-instruct", "sql"]))
 
         chat = {"model": "qwen2.5-0.5b-instruct", "messages": [{"role": "user", "content": "hi"}],
                 "keep_alive": "5m"}
@@ -250,6 +260,8 @@ class VllmRouterTests(unittest.TestCase):
         self.assertEqual((method, path, body["model"]), ("POST", "/v1/chat/completions", "qwen2.5-0.5b-instruct"))
         self.assertNotIn("keep_alive", body)
         self.assertNotIn(self.identity.HEADER, headers)
+        self.assertEqual(self.request("POST", "/v1/chat/completions", {**chat, "model": "sql"})[0], 200)
+        self.assertEqual(Backend.requests[-1][2]["model"], "sql")
 
         # Names are exact: no tag completion as for Ollama, and no other served adapter.
         for model in ("qwen2.5-0.5b-instruct:latest", "Qwen2.5-0.5B-Instruct", "lora-other"):
@@ -352,6 +364,39 @@ class VllmWebUITests(unittest.TestCase):
 
 
 class VllmDownloadTests(unittest.TestCase):
+    def test_server_checks_the_pinned_adapter_files_before_starting(self):
+        with mock.patch.dict(sys.modules, {"huggingface_hub": ModuleType("huggingface_hub")}):
+            sys.modules["huggingface_hub"].snapshot_download = mock.Mock()
+            script = load_script("../vllm/vllm-download.py", "loaf_vllm_static_test")
+        base = ("Owner/base", "a" * 40)
+        source = ("Owner/adapter", "b" * 40)
+        environment = {"LOAF_VLLM_MODEL": base[0], "LOAF_VLLM_REVISION": base[1],
+                       "LOAF_VLLM_ADAPTERS": json.dumps([["sql", *source]]),
+                       "LOAF_VLLM_MAX_LORAS": "2", "LOAF_VLLM_MAX_CPU_LORAS": "4"}
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(script.os.environ, environment), \
+                mock.patch.object(script, "MODELS", Path(root) / "models"), \
+                mock.patch.object(script, "ADAPTERS", Path(root) / "adapters"), \
+                mock.patch.object(script.sys, "argv", ["vllm-download.py", "serve"]), \
+                mock.patch.object(script.os, "execvp") as execute:
+            checkpoint = script.directory(*base)
+            checkpoint.mkdir(parents=True)
+            for name in ("config.json", "model.safetensors"):
+                (checkpoint / name).write_bytes(b"fixture")
+            _, _, adapter = next(script.adapter_entries(base))
+            adapter.mkdir(parents=True)
+            for name in script.ADAPTER_FILES:
+                (adapter / name).write_bytes(b"fixture")
+            (adapter / "loaf-adapter.json").write_text(json.dumps(script.adapter_manifest(adapter, source, base, 16)))
+            self.assertEqual(script.main(), 0)
+            execute.assert_called_once_with("vllm", ["vllm", "serve", str(checkpoint), "--enable-lora",
+                "--max-loras", "2", "--max-lora-rank", "16", "--max-cpu-loras", "4", "--lora-modules", f"sql={adapter}"])
+            execute.reset_mock()
+            (adapter / "adapter_model.safetensors").write_bytes(b"changed")
+            with redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(script.main(), 2)
+            self.assertIn("failed its staged identity", errors.getvalue())
+            execute.assert_not_called()
+
     # Only a repository name and a full commit reach Hugging Face; the checkpoint path cannot leave the volume.
     def test_download_refuses_unpinned_or_unsafe_names(self):
         # The image provides huggingface_hub; the checks run before any download.
