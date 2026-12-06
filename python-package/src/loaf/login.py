@@ -41,12 +41,15 @@ VOLUME = "login"
 # Rauthy 0.38 seeds user, admin and rauthy_admin in an empty database and then inserts the bootstrap roles without
 # comparing names, so the bootstrap adds only researcher: a seeded role would get a second role of the same name.
 BOOTSTRAP_ROLES = ("researcher",)
+# Training consent is a Rauthy group that Rauthy's administrators assign. Only an account whose one consent group is
+# consent-given releases its chats as training data; awaiting, denied, none or several groups all mean no consent.
+CONSENT_GIVEN = "consent-given"
+BOOTSTRAP_GROUPS = ("consent-awaiting", CONSENT_GIVEN, "consent-denied")
 SECRET_FILE_LIMIT = 64 * 1024
 SECRET_NAMES = ("HQL_SECRET_RAFT", "HQL_SECRET_API", "ENC_KEY", "ADMIN_PASSWORD", "OPEN_WEBUI_SECRET",
-                "LANGFUSE_SECRET", "OPENLIT_SECRET", "TLS_HOST", "CA_KEY", "CA_CERT", "TLS_KEY", "TLS_CERT")
+                "OPENLIT_SECRET", "TLS_HOST", "CA_KEY", "CA_CERT", "TLS_KEY", "TLS_CERT")
 # Each application's client secret variable in [login] secret_file and the variable its container reads.
 CLIENT_SECRETS = {"open-webui": ("OPEN_WEBUI_SECRET", "OAUTH_CLIENT_SECRET"),
-                  "langfuse": ("LANGFUSE_SECRET", "AUTH_CUSTOM_CLIENT_SECRET"),
                   "openlit": ("OPENLIT_SECRET", "OKTA_CLIENT_SECRET")}
 CA_DAYS = 3650
 CERTIFICATE_DAYS = 397
@@ -80,7 +83,7 @@ def host(settings: config.Settings) -> str:
 
 # Build the administrator address on the certificate's host.
 def admin_email(settings: config.Settings) -> str:
-    """loaf's administrator of Rauthy, Langfuse and OpenLIT: admin@[login] tls_host, by default
+    """loaf's administrator of Rauthy and OpenLIT: admin@[login] tls_host, by default
     admin@<namespace>.localhost."""
     return f"admin@{settings.login_tls_host}"
 
@@ -156,8 +159,7 @@ def compose_files(settings: config.Settings) -> tuple[Path, ...]:
 
 # Provide the administrator address, and the login runtime settings when the login service is enabled.
 def compose_variables(settings: config.Settings, project: Path, namespace: str) -> dict[str, str]:
-    """Without the login service, Langfuse and OpenLIT keep their own administrator accounts under the same
-    address."""
+    """Without the login service, OpenLIT keeps its own administrator account under the same address."""
     if not settings.login_enabled:
         return {"LOAF_ADMIN_EMAIL": admin_email(settings)}
 
@@ -190,12 +192,9 @@ def clients(settings: config.Settings, values: dict[str, str]) -> list[dict]:
         }
 
     webui = webui_url(settings)
-    langfuse = insight.dashboard_url(settings, "langfuse")
     openlit = insight.dashboard_url(settings, "openlit")
 
-    # Keep the legacy client disabled during reconciliation so an existing deployment closes that sign-in path.
     return [client("open-webui", "Open WebUI", f"{webui}/oauth/oidc/callback", [f"{webui}/auth"]),
-            {**client("langfuse", "Langfuse", f"{langfuse}/api/auth/callback/custom", [langfuse]), "enabled": False},
             client("openlit", "OpenLIT", f"{openlit}/api/auth/callback/okta", [openlit], pkce=False), {
                 "id": "loaf-research", "name": "Ferry research API",
                 "enabled": settings.research_controller_account_port is not None,
@@ -433,6 +432,7 @@ def write_runtime(settings: config.Settings, project: Path, namespace: str) -> P
         "service/tls.key": (decode(values["TLS_KEY"]), public),
         "service/bootstrap/clients.json": (json.dumps(clients(settings, values), indent=2) + "\n", public),
         "service/bootstrap/roles.json": (json.dumps([{"name": role} for role in BOOTSTRAP_ROLES]) + "\n", public),
+        "service/bootstrap/groups.json": (json.dumps([{"name": group} for group in BOOTSTRAP_GROUPS]) + "\n", public),
     }
 
     # Rewrite only changed files and replace each atomically.

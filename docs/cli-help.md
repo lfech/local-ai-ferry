@@ -111,8 +111,8 @@ its password on a line of its own.
 | `config` | Creates the project's settings: a `config.ini` with every key commented out and a copy of the model list in effect. [Settings files](configuration.md#project-configuration) | Yes | Yes | Named |
 | `docs` | Writes the guides of the release to `docs/`. A source checkout carries its own guides. | No | Yes | Named |
 | `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with a backup folder, it takes the backup's key, which the backup's Open WebUI data uses. Without the part name, setup skips it while the terminal server is disabled. [Terminal server key](terminal-server.md#enable-and-connect) | Yes | Yes | Yes |
-| `research-key` | Creates the research key of the dispatcher, the controller and the collector's score relay. Without the part name, setup skips it while research is disabled. [Research](research.md) | Yes | Yes | Yes |
-| `insight-key` | Creates the passwords and keys of the enabled Langfuse and OpenLIT once and never replaces them, because their databases keep the first ones. Adds entries introduced by later versions to an existing file. With both disabled there is nothing to create. [Insight](insight.md#enable-insight) | Yes | Yes | Yes |
+| `research-key` | Creates the research key of the dispatcher, the controller and the collector's runner metrics scrape. Without the part name, setup skips it while research is disabled. [Research](research.md) | Yes | Yes | Yes |
+| `insight-key` | Creates the passwords and keys of the enabled OpenLIT once and never replaces them, because its database keeps the first ones. Adds entries introduced by later versions to an existing file. With OpenLIT disabled there is nothing to create. [Insight](insight.md#enable-insight) | Yes | Yes | Yes |
 | `login-key` | Creates the login service's secrets, certificate authority and a certificate for `[login] tls_host` in `[login] secret_file`. It keeps an existing file and issues a new certificate when `[login] tls_host` changed; `--force` renews the certificate. Without the part name, setup skips it while the login service is disabled. [Login service](open-webui.md#one-sign-in-through-the-login-service) | Yes | Yes | Yes |
 | `apt-repository` | Builds the local APT test repository from the built terminal image in the installer cache's `deb/test-repository/`, which backups carry, and names the guide that explains its settings. It needs network access. Without the part name, setup skips it while the terminal server is disabled or its image is missing. [APT file repository test](terminal-server.md#apt-file-repository-test) | Yes | Yes | Yes |
 | `signature-key` | Downloads the release's public signing key from `[package] code_signature_key_url`, prints its SHA-256, and pins it with `code_signature = authentication` in the deployment's `config.ini`. It refuses a key that did not sign the running installation, and replaces a different pinned key only with `--force`. A wheel deployment has no signature. [Code signature checks](configuration.md#code-signature-checks) | No | Named | Named |
@@ -495,7 +495,7 @@ by stage, then reports the saved folder, its contents and the SHA-256 values
 to record apart from the transfer media.
 
 Name the types `source`, `config`, `installers`, `images`, `models`, `webui`,
-`terminal`, `mcpo`, `research`, `research-runs`, `insight-langfuse`,
+`terminal`, `mcpo`, `research`, `research-runs`,
 `insight-openlit` and `login`, or the aliases `project` and
 `volumes`, or omit them to save every available type. `source` is available in a
 source checkout; `terminal` adds `webui`. Without type names, `terminal` is
@@ -648,8 +648,8 @@ that has an https `url`. Uses `--config-dir PATH`.
 
 ### secrets
 
-List the Rauthy administrator password, Open WebUI and OpenLIT OIDC client secrets,
-the legacy Langfuse client secret and the terminal server key. Without `-v` it prints
+List the Rauthy administrator password, Open WebUI and OpenLIT OIDC client secrets
+and the terminal server key. Without `-v` it prints
 only the names and locations.
 
 `-v` also prints the secret values. It asks first; `--allow-secrets-printing`

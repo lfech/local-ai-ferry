@@ -6,7 +6,7 @@ Adds request-scoped LoRA experiments on Ollama's serving runner and the local
 research controller. OpenLIT is the default dashboard, with administrator-only
 browser access. Langfuse is off by default and remains available for archive
 migration. Research configuration, runs and telemetry stores have separate
-backup types. [Research guide](../research.md) · [Langfuse migration](../insight.md#retire-a-langfuse-deployment)
+backup types. [Research guide](../research.md) · [Langfuse migration](../insight.md)
 
 ## 2026-12-04 06:53 CET — Local AI Ferry v0.11.0
 

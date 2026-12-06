@@ -3,7 +3,7 @@
 [research] enabled = true or manual makes the Ollama serving containers start every model runner through the
 research hook and run the research dispatcher. The research controller belongs to the insight profile, whose
 lifecycle insight.py plans; it reaches Ollama's runners only through the dispatcher, and the insight telemetry
-collector forwards its traces to the loaf-managed Langfuse and OpenLIT.
+collector forwards its traces to the loaf-managed OpenLIT.
 """
 
 from __future__ import annotations

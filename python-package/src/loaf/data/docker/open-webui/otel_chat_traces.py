@@ -77,15 +77,13 @@ class Filter:
         user_id = user.get("id")
         account = hashlib.sha256(str(user_id).encode()).hexdigest()[:16] if user_id else None
 
-        # Build the GenAI and Langfuse attributes.
+        # Build the GenAI attributes.
         values = {
             "gen_ai.operation.name": "chat", "gen_ai.provider.name": "ollama",
-            "gen_ai.request.model": body.get("model", ""), "langfuse.observation.type": "generation",
-            "langfuse.observation.model.name": body.get("model", ""),
+            "gen_ai.request.model": body.get("model", ""),
             "gen_ai.usage.input_tokens": usage.get("prompt_tokens") or usage.get("prompt_eval_count"),
             "gen_ai.usage.output_tokens": usage.get("completion_tokens") or usage.get("eval_count"),
             "session.id": body.get("chat_id") or metadata.get("chat_id"), "user.id": account,
-            "langfuse.trace.name": "open-webui chat", "langfuse.trace.tags": ["open-webui"],
             "loaf.webui.messages": len(messages),
         }
 

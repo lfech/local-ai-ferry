@@ -1,10 +1,10 @@
-"""Insight: Langfuse, OpenLIT and the telemetry collector, and the lifecycle of the insight profile.
+"""Insight: OpenLIT and the telemetry collector, and the lifecycle of the insight profile.
 
 Each insight service has its own [insight.<service>] section, whose enabled value is false, true or manual: true
 starts the service with the serving profile, manual with loaf run insight. The insight profile also holds the
 research controller, which follows [research.controller] under the [research] master switch. The collector
-forwards Open WebUI's chat traces and, with research on, the controller's traces, scores and the runners' metrics
-to the enabled Langfuse and OpenLIT.
+forwards Open WebUI's chat traces and, with research on, the controller's traces and the runners' metrics to
+OpenLIT.
 """
 
 from __future__ import annotations
@@ -22,8 +22,7 @@ from .deployment import INSIGHT_PROFILE, Step
 PROFILE = INSIGHT_PROFILE
 COLLECTOR = "insight-telemetry"
 COLLECTOR_URL = f"http://{COLLECTOR}:4318"
-SCORES_URL = f"http://{COLLECTOR}:4319/v1/scores"
-DASHBOARDS = ("langfuse", "openlit")
+DASHBOARDS = ("openlit",)
 
 
 # Describe one service group of the insight profile: its settings, Compose services, builds, images and volumes.
@@ -40,22 +39,14 @@ class Component:
     # Volumes by Compose key, with the directory of each in a backup archive.
     volumes: tuple[str, ...] = ()
 
-    # The prefix of the section's Settings fields, such as insight_langfuse.
+    # The prefix of the section's Settings fields, such as insight_openlit.
     @property
     def prefix(self) -> str:
         return self.section.replace(".", "_")
 
 
-# In start order: the destinations first, then the collector, then the controller that sends to it.
+# In start order: the destination first, then the collector, then the controller that sends to it.
 COMPONENTS = (
-    Component("langfuse", "insight.langfuse", "Langfuse", (
-        "insight-langfuse-postgres", "insight-langfuse-clickhouse", "insight-langfuse-redis",
-        "insight-langfuse-minio", "insight-langfuse-worker", "insight-langfuse"),
-        ("insight-langfuse-postgres", "insight-langfuse-clickhouse", "insight-langfuse-redis",
-         "insight-langfuse-minio", "insight-langfuse-worker", "insight-langfuse"),
-        ("loaf/insight-postgres", "loaf/insight-clickhouse", "loaf/insight-redis", "loaf/insight-minio",
-         "loaf/insight-langfuse-worker", "loaf/insight-langfuse"),
-        ("langfuse-postgres", "langfuse-clickhouse", "langfuse-redis", "langfuse-minio")),
     Component("openlit", "insight.openlit", "OpenLIT", ("insight-openlit-clickhouse", "insight-openlit"),
               ("insight-openlit-clickhouse", "insight-openlit"),
               ("loaf/insight-openlit-clickhouse", "loaf/insight-openlit"),
@@ -129,13 +120,8 @@ def builders(settings: config.Settings) -> tuple[str, ...]:
 def problem(settings: config.Settings) -> str | None:
     """Why the [insight.<service>] settings cannot work together, or None."""
     if enabled(settings, "telemetry") and not any(enabled(settings, name) for name in DASHBOARDS):
-        return ("[insight.telemetry] forwards to Langfuse and OpenLIT: enable [insight.langfuse], "
-                "[insight.openlit] or both, or set [insight.telemetry] enabled = false.")
-
-    if (enabled(settings, "langfuse") and enabled(settings, "openlit")
-            and settings.insight_langfuse_port == settings.insight_openlit_port
-            and settings.insight_langfuse_bind_address == settings.insight_openlit_bind_address):
-        return "[insight.langfuse] and [insight.openlit] need different ports."
+        return ("[insight.telemetry] forwards to OpenLIT: enable [insight.openlit], "
+                "or set [insight.telemetry] enabled = false.")
 
     return None
 
@@ -147,7 +133,7 @@ def secret_file(settings: config.Settings, project: Path, name: str) -> Path:
 
 # Only enabled dashboards contribute secret files.
 def secret_files(settings: config.Settings, project: Path) -> dict[str, Path]:
-    """The secret files of the enabled Langfuse and OpenLIT, by component."""
+    """The secret files of the enabled dashboards, by component."""
     return {name: secret_file(settings, project, name) for name in DASHBOARDS if enabled(settings, name)}
 
 
@@ -160,17 +146,13 @@ def compose_variables(settings: config.Settings, project: Path) -> dict[str, str
 
     files = secret_files(settings, project)
     telemetry = enabled(settings, "telemetry")
-    langfuse = telemetry and "langfuse" in files
     controller = telemetry and research.active(settings)
 
     return {
         **{f"LOAF_INSIGHT_{name.upper()}_SECRET_FILE": str(path) for name, path in files.items()},
-        "LOAF_INSIGHT_LANGFUSE_URL": dashboard_url(settings, "langfuse"),
         "LOAF_INSIGHT_OPENLIT_URL": dashboard_url(settings, "openlit"),
-        # The controller sends traces, and Langfuse scores, to the collector only while it is enabled.
+        # The controller sends traces to the collector only while it is enabled.
         "LOAF_RESEARCH_OTLP_ENDPOINT": COLLECTOR_URL if controller else "",
-        "LOAF_RESEARCH_SCORES_ENDPOINT": SCORES_URL if controller and langfuse else "",
-        "LOAF_INSIGHT_TELEMETRY_LANGFUSE": "http://insight-langfuse:3000/api/public/otel" if langfuse else "",
         "LOAF_INSIGHT_TELEMETRY_OPENLIT": "http://insight-openlit:4318" if telemetry and "openlit" in files else "",
         # Open WebUI's startup sync installs the chat trace filter, which sends each chat to the collector.
         "LOAF_CHAT_TRACES": "true" if telemetry else "false",
@@ -187,43 +169,28 @@ def web_url(address: str, port: int) -> str:
 
 # The address that browsers use for a dashboard: its https url behind a reverse proxy, else its published port.
 def dashboard_url(settings: config.Settings, name: str) -> str:
-    """Langfuse's or OpenLIT's browser address, which its sign-in redirects and the login service's client use."""
+    """OpenLIT's browser address, which its sign-in redirects and the login service's client use."""
     return getattr(settings, f"insight_{name}_url") or web_url(getattr(settings, f"insight_{name}_bind_address"),
                                                                getattr(settings, f"insight_{name}_port"))
 
 
-LANGFUSE_SECRETS = ("DATABASE_PASSWORD", "CLICKHOUSE_PASSWORD", "REDIS_AUTH", "MINIO_ROOT_PASSWORD", "SALT",
-                    "NEXTAUTH_SECRET", "LANGFUSE_INIT_USER_PASSWORD")
 SECRET_NAMES = {
-    "langfuse": {*LANGFUSE_SECRETS, "POSTGRES_PASSWORD", "LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY",
-                 "LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY", "ENCRYPTION_KEY", "LANGFUSE_INIT_PROJECT_PUBLIC_KEY",
-                 "LANGFUSE_INIT_PROJECT_SECRET_KEY"},
     "openlit": {"CLICKHOUSE_PASSWORD", "INIT_DB_PASSWORD", "NEXTAUTH_SECRET", "LOAF_OPENLIT_ADMIN_PASSWORD"},
 }
 # Independent secrets added after the first release of a file: loaf setup appends them to an existing file.
-ADDED_SECRETS = {"langfuse": set(), "openlit": {"LOAF_OPENLIT_ADMIN_PASSWORD"}}
+ADDED_SECRETS = {"openlit": {"LOAF_OPENLIT_ADMIN_PASSWORD"}}
 SECRET_FILE_LIMIT = 16 * 1024
 
 
 # Generate a complete secret file with random credentials, reusing values where a service needs one shared secret.
 def new_secrets(name: str) -> str:
-    """The text of a new secret file for Langfuse or OpenLIT: random passwords and keys, one VARIABLE=value per line."""
+    """The text of a new secret file for OpenLIT: random passwords and keys, one VARIABLE=value per line."""
     token = lambda: secrets.token_hex(24)  # noqa: E731 - hexadecimal stays valid in URLs and env files
 
-    if name == "openlit":
-        password = token()
-        values = {"CLICKHOUSE_PASSWORD": password, "INIT_DB_PASSWORD": password, "NEXTAUTH_SECRET": token(),
-                  "LOAF_OPENLIT_ADMIN_PASSWORD": token()}
-    else:
-        values = {key: token() for key in LANGFUSE_SECRETS}
-        values.update(
-            POSTGRES_PASSWORD=values["DATABASE_PASSWORD"],
-            LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY=values["MINIO_ROOT_PASSWORD"],
-            LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY=values["MINIO_ROOT_PASSWORD"],
-            ENCRYPTION_KEY=secrets.token_hex(32),
-            LANGFUSE_INIT_PROJECT_PUBLIC_KEY="pk-lf-" + secrets.token_hex(16),
-            LANGFUSE_INIT_PROJECT_SECRET_KEY="sk-lf-" + secrets.token_hex(16),
-        )
+    # ClickHouse and OpenLIT's database connection share one password.
+    password = token()
+    values = {"CLICKHOUSE_PASSWORD": password, "INIT_DB_PASSWORD": password, "NEXTAUTH_SECRET": token(),
+              "LOAF_OPENLIT_ADMIN_PASSWORD": token()}
 
     return "".join(f"{key}={value}\n" for key, value in values.items())
 
@@ -361,10 +328,6 @@ for line in urllib.request.urlopen("http://127.0.0.1:8888/metrics", timeout=5).r
     match = re.match(r'otelcol_exporter_(sent|send_failed)_spans(?:_total)?{.*exporter="otlp_http/([a-z]+)".*} ([0-9.e+]+)', line)
     if match:
         counts.setdefault(match.group(2), {"sent": 0, "send_failed": 0})[match.group(1)] += int(float(match.group(3)))
-try:
-    counts.update(json.load(urllib.request.urlopen("http://127.0.0.1:4319/v1/counts", timeout=5)))
-except OSError:
-    pass
 print(json.dumps(counts))
 """
 

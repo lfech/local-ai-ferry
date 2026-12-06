@@ -122,8 +122,22 @@ Deleting a role in Rauthy removes that grant from every account, including when 
 | `researcher` alone | No WebUI grant | No dashboard grant |
 | none | No WebUI grant | No dashboard grant |
 
-OpenLIT seeds `admin@[login] tls_host` as its instance administrator. The legacy Langfuse archive uses a
-separate local administrator credential. [Langfuse retirement](insight.md#retire-a-langfuse-deployment)
+OpenLIT seeds `admin@[login] tls_host` as its instance administrator.
+
+The login service also records each account's consent to training use as a group under **Users**. Only the
+Rauthy administrator assigns these groups. Give each account one of them; an account with more than one counts
+as not released:
+
+| Group | Chats as training data |
+| --- | --- |
+| `consent-given` | Released |
+| `consent-awaiting` | Not released; the account has not decided yet |
+| `consent-denied` | Not released |
+| none | Not released, as for `consent-awaiting` |
+
+Change the group whenever the account holder gives or withdraws consent. A change applies to training data
+exported afterwards. It does not remove what an earlier export already used: removing that influence needs
+a revoked or retrained adapter. Ferry does not export training data yet, so these groups have no effect so far.
 
 Open WebUI uses the linked OIDC subject for sign-in. Existing password accounts with the same email
 need an explicit account migration to retain their chats under Rauthy sign-in. Ferry WebUI sessions expire
@@ -376,7 +390,7 @@ Choose one template. Replace `webui.example.invalid` with the hostname users
 will visit, and replace both TLS paths with the certificate chain and private
 key for that hostname. The configuration also has a site for the login service
 with an https `[login] url`, and for each enabled insight dashboard with an
-https `url` ([Langfuse and OpenLIT behind a reverse proxy](insight.md#dashboards-behind-a-reverse-proxy)). Keep WebUI sign-in enabled when serving other users.
+https `url` ([OpenLIT behind a reverse proxy](insight.md#dashboards-behind-a-reverse-proxy)). Keep WebUI sign-in enabled when serving other users.
 Both configurations forward WebSocket upgrades and allow long-running
 responses. The nginx template sets a 100 MiB upload limit.
 

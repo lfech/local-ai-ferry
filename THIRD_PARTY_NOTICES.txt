@@ -42,18 +42,6 @@ exact texts have been reviewed. See docs/releases.md and docs/commercial-use.md.
   seats. The personal-use exception is non-commercial. Check for separate
   rights before redistributing the client.
   https://github.com/open-webui/tether/blob/main/LICENSE
-- Langfuse 4.92 — The project's community code uses MIT. Code under `ee`
-  has separate terms. Check the exact images and use of Enterprise features
-  before redistribution.
-  https://github.com/langfuse/langfuse/blob/main/LICENSE
-- Redis Community Edition 7.4 — RSALv2 or SSPLv1. Included in the optional
-  Langfuse stack. Review the chosen license before distributing its image or
-  offering it as part of a service.
-  https://redis.io/legal/licenses/
-- MinIO in the Chainguard container — AGPL-3.0. Included in the optional
-  Langfuse stack. Preserve the applicable notices and source availability.
-  https://github.com/minio/minio/blob/master/LICENSE
-  https://images.chainguard.dev/directory/image/minio/overview
 - Container images, host installers, NVIDIA drivers and CUDA components, AMD
   ROCm components,
   prepared MCP tools, model weights and optional integrations can carry
@@ -98,10 +86,8 @@ required notices and follow the applicable attribution and modification terms.
   bundles the initialization script and settings from upstream at
   5edb5450efa6be8cd4270cac3efa00985bf82302.
   https://github.com/openlit/openlit/blob/5edb5450efa6be8cd4270cac3efa00985bf82302/LICENSE
-- ClickHouse 26.3 — Apache-2.0. Used by the optional Langfuse and OpenLIT stacks.
+- ClickHouse 26.3 — Apache-2.0. Used by the optional OpenLIT stack.
   https://github.com/ClickHouse/ClickHouse/blob/master/LICENSE
-- PostgreSQL 17 — PostgreSQL License. Used by the optional Langfuse stack.
-  https://www.postgresql.org/about/licence/
 - uv 0.13.10 — Apache-2.0 or MIT.
   https://github.com/astral-sh/uv#license
 - AMD ROCm runtime libraries in Ollama's ROCm build, copied by the

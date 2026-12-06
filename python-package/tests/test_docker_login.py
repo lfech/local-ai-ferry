@@ -99,7 +99,7 @@ class LoginService:
         directory = login.runtime_dir(self.project, self.namespace)
         name, secret = self.api_key.removeprefix("API-Key ").split("$")
         key = {"name": name, "access": [{"group": group, "access_rights": ["read", "create", "update", "delete"]}
-                                        for group in ("Users", "Roles")]}
+                                        for group in ("Users", "Roles", "Groups")]}
         environment = directory / "rauthy.env"
         text = environment.read_text()
         if "BOOTSTRAP_API_KEY" not in text:
@@ -136,16 +136,17 @@ class LoginService:
             with error:
                 return error.code, error.read().decode(errors="replace")
 
-    def account(self, email, roles):
+    def account(self, email, roles, groups=None):
         status, user = self.call("POST", "/users", {"email": email, "given_name": "Test", "language": "en",
-                                                    "roles": roles})
+                                                    "roles": roles, **({"groups": groups} if groups else {})})
         assert status == 200, (status, user)
-        self.update(user["id"], email, roles, password=PASSWORD)
+        self.update(user["id"], email, roles, password=PASSWORD, groups=groups)
         return user["id"]
 
-    def update(self, user_id, email, roles, *, enabled=True, password=None):
+    def update(self, user_id, email, roles, *, enabled=True, password=None, groups=None):
         body = {"email": email, "given_name": "Test", "language": "en", "roles": roles, "enabled": enabled,
-                "email_verified": True, **({"password": password} if password else {})}
+                "email_verified": True, **({"password": password} if password else {}),
+                **({"groups": groups} if groups is not None else {})}
         status, answer = self.call("PUT", f"/users/{user_id}", body)
         assert status == 200, (status, answer)
 
@@ -157,7 +158,6 @@ class LoginService:
         status, answer = self.call("POST", "/oidc/token", form=form)
         assert status == 200, (status, answer)
         return answer["access_token"]
-
 
     # Sign in to the WebUI the way a browser does: WebUI login, Rauthy's page, proof of work and password, callback.
     def webui_session(self, email):
@@ -254,6 +254,19 @@ class LoginBoundaryTests(unittest.TestCase):
         status, roles = self.service.call("GET", "/roles")
         self.assertEqual(status, 200)
         self.assertEqual(sorted(role["name"] for role in roles), ["admin", "rauthy_admin", "researcher", "user"])
+
+    # The consent groups exist once, and an account carries the one that Rauthy's administrator assigned.
+    def test_consent_groups_exist_once_and_follow_the_administrator(self):
+        service = self.service
+        status, groups = service.call("GET", "/groups")
+        self.assertEqual(status, 200)
+        self.assertEqual(sorted(group["name"] for group in groups if group["name"].startswith("consent-")),
+                         sorted(login.BOOTSTRAP_GROUPS))
+        user = service.account("consent@example.test", ["user"])
+        for assigned in ([login.CONSENT_GIVEN], ["consent-denied"], []):
+            service.update(user, "consent@example.test", ["user"], groups=assigned)
+            with self.subTest(groups=assigned):
+                self.assertEqual(service.call("GET", f"/users/{user}")[1].get("groups") or [], assigned)
 
     # Only a current researcher grant passes, as one opaque account per subject; removal applies to issued tokens.
     def test_research_access_follows_current_grants(self):

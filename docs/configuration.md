@@ -324,25 +324,19 @@ describe what a setting does. Change a value in the system or project
 | `[login] port` | `3100` | Next to Open WebUI's port and outside the research ports. |
 | `[login] bind_address` | `127.0.0.1` | The sign-in page answers only on this host. |
 | `[login] subnet` | `198.18.0.0/24` | A benchmarking range outside the private ranges that OpenLIT refuses. |
-| `[login] tls_host` | blank | The certificate host and the domain of the administrator's email, `admin@TLS_HOST`, which Langfuse and OpenLIT share also without the login service. Blank is the deployment namespace plus `.localhost`: `loaf.localhost`, or `loaf-NAME.localhost` for a named namespace. Set a real domain behind a TLS reverse proxy. Langfuse accepts a dotless host such as `localhost` too. |
+| `[login] tls_host` | blank | The certificate host and the domain of the administrator's email, `admin@TLS_HOST`, which OpenLIT uses also without the login service. Blank is the deployment namespace plus `.localhost`: `loaf.localhost`, or `loaf-NAME.localhost` for a named namespace. Set a real domain behind a TLS reverse proxy. |
 | `[login] webui_url` | blank | Open WebUI at `http://localhost:PORT` of `[webui]`. |
 | `[login] secret_file` | `config/login.env` | The login service's keys and certificates stay with the project's settings, readable by its owner only. |
 | `[login] include_in_backup` | `true` | Accounts, roles and passkeys move with the deployment. |
 | `[research] enabled` | `true` | The master switch. Ollama starts its runners through the research hook, which keeps ordinary chats on the base model, and runs the research dispatcher. `true` follows `[research.controller]`; `manual` starts the controller only with `loaf run insight`; `false` turns research off. The insight services follow only their own sections. [Research](research.md) |
-| `[research] secret_file` | `config/research.key` | The bearer key of the dispatcher, the controller and the collector's score relay stays with the project's settings. |
+| `[research] secret_file` | `config/research.key` | The bearer key of the dispatcher, the controller and the collector's runner metrics scrape stays with the project's settings. |
 | `[research] recipes` | `stories15m-moe-shakespeare` | The CPU reference recipe, whose 73 MB model and 16 MB adapter suit any host. |
 | `[research] include_in_backup` | `true` | Recipes, adapters and manifests move with the deployment. |
 | `[research.controller] enabled` | `true` | Starts with the serving profile; `manual` starts it only with `loaf run insight`. |
 | `[research.controller] account_port` | blank | Optional loopback port for the researcher API. Requires the login service and research controller. [Research API accounts](research.md#account-api) |
 | `[research.controller] include_runs_in_backup` | `false` | Raw runner responses can be large and hold the prompts' token IDs. |
-| `[insight.telemetry] enabled` | `true` | Forwards chat traces, and with research on the research traces, scores and runner metrics, to the enabled Langfuse and OpenLIT. [Insight](insight.md) |
-| `[insight.telemetry] retry_seconds` | `120` | How long each OTLP exporter retries a failed request, from 5 to 3600 seconds. |
-| `[insight.langfuse] enabled` | `false` | Legacy migration dashboard. Set `manual` in an isolated migration deployment and start it with `loaf run insight`. [Migration](insight.md#retire-a-langfuse-deployment) |
-| `[insight.langfuse] port` | `3200` | Host port for the Langfuse UI. |
-| `[insight.langfuse] bind_address` | `127.0.0.1` | The UI answers only on this host. |
-| `[insight.langfuse] url` | blank | Langfuse at `bind_address:port`. `https://NAME` puts it behind a TLS reverse proxy: its sign-in redirects there, and `loaf integration nginx` or `apache2` prints its site. [Insight](insight.md#dashboards-behind-a-reverse-proxy) |
-| `[insight.langfuse] secret_file` | `config/insight-langfuse.env` | Langfuse's passwords and keys stay with the project's settings. |
-| `[insight.langfuse] include_in_backup` | `true` | Experiments, traces and scores move with the deployment. |
+| `[insight.telemetry] enabled` | `true` | Forwards chat traces, and with research on the research traces and runner metrics, to OpenLIT. [Insight](insight.md) |
+| `[insight.telemetry] retry_seconds` | `120` | How long the OTLP exporter retries a failed request, from 5 to 3600 seconds. |
 | `[insight.openlit] enabled` | `true` | Starts OpenLIT and its ClickHouse database with the serving profile; `manual` starts them with `loaf run insight`. |
 | `[insight.openlit] port` | `3300` | Host port for the OpenLIT UI. |
 | `[insight.openlit] bind_address` | `127.0.0.1` | The UI answers only on this host. |

@@ -21,7 +21,6 @@ __pycache__/
 terminal-server.key
 terminal-server.key.old
 /config/**/*.key
-insight-langfuse.env
 insight-openlit.env
 login.env
 

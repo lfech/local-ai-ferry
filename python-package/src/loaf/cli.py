@@ -1011,9 +1011,9 @@ COMMAND_HELP = {
     "build": CommandHelp(
         "Build the local deployment images.", (*COMPOSE_OPTIONS, "--with-apt-repos"),
         "Start with 'loaf setup' in a new project. Build uses config/config.ini and includes enabled services.\n"
-        "To include the insight services, set enabled = manual or true in [insight.langfuse] and/or\n"
-        "[insight.openlit]. Enable [insight.telemetry] to send traces to them, and run 'loaf setup insight-key'\n"
-        "before serving. After the build, run 'loaf download'.",
+        "To include the insight services, set enabled = manual or true in [insight.openlit]. Enable\n"
+        "[insight.telemetry] to send traces to it, and run 'loaf setup insight-key' before serving. After the\n"
+        "build, run 'loaf download'.",
     ),
     "upgrade": CommandHelp("Pull updated base images and rebuild local images.", (*COMPOSE_OPTIONS, "--with-apt-repos")),
     "download": CommandHelp(
@@ -1048,7 +1048,7 @@ COMMAND_HELP = {
         (*TRANSFER_OPTIONS, "--verify", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--export",
          "--models-file", "--wait-timeout", "--attach"),
         "Types are source, config, installers, images, models, webui, terminal, mcpo, research, research-runs,\n"
-        "insight-langfuse, insight-openlit and login. project means config and installers; volumes groups the\n"
+        "insight-openlit and login. project means config and installers; volumes groups the\n"
         "deployment's data volumes except research-runs. terminal adds webui. When omitted, backup types follow\n"
         "the enabled services and their include_in_backup settings. Set include_runs_in_backup in\n"
         "[research.controller] to include run records by default. Use --archive with --verify.",
@@ -1695,7 +1695,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
     def insight_key():
         files = insight.secret_files(settings, project)
         if not files:
-            print("Langfuse and OpenLIT are disabled; no insight secrets to create.")
+            print("OpenLIT is disabled; no insight secrets to create.")
             return "skip"
 
         results = {setup.ensure_insight_secrets(path, insight.new_secrets(name), insight.COMPONENT[name].label,
@@ -2175,19 +2175,12 @@ def login_secrets(settings: config.Settings, project: Path) -> list[LoginSecret]
         for label, key in (
             ("Rauthy administrator password", "ADMIN_PASSWORD"),
             ("Open WebUI OIDC client secret", "OPEN_WEBUI_SECRET"),
-            ("Legacy Langfuse OIDC client secret", "LANGFUSE_SECRET"),
             ("OpenLIT OIDC client secret", "OPENLIT_SECRET"),
         ):
             entries.append(LoginSecret(label, f"{path} ({key})", read_secret_value(path, key), missing))
     else:
         entries.append(LoginSecret("Open WebUI administrator", "Open WebUI at the first sign-up", None,
                                    "Open WebUI creates its administrator at the first sign-up."))
-        if insight.enabled(settings, "langfuse"):
-            path = insight.secret_file(settings, project, "langfuse")
-            entries.append(LoginSecret(
-                "Langfuse init administrator password", f"{path} (LANGFUSE_INIT_USER_PASSWORD)",
-                read_secret_value(path, "LANGFUSE_INIT_USER_PASSWORD"),
-                "" if path.is_file() else "missing; run loaf setup insight-key"))
         if insight.enabled(settings, "openlit"):
             path = insight.secret_file(settings, project, "openlit")
             password = read_secret_value(path, "LOAF_OPENLIT_ADMIN_PASSWORD")
@@ -2274,7 +2267,7 @@ def require_research(scope: Scope) -> None:
 
 # Validate the research key and the secret files of the selected dashboards.
 def check_profile_files(compose: Compose, setup_hint: Callable[[str], str], *modes: str) -> None:
-    """Check the research key, with research on, and the secret files of the enabled Langfuse and OpenLIT before
+    """Check the research key, with research on, and the secret file of the enabled OpenLIT before
     Docker runs; setup_hint names the command that creates a setup part's file."""
     if research.active(compose.settings):
         if not compose.research_secret_file().exists():
@@ -2338,7 +2331,7 @@ def insight_lifecycle(args, scope: Scope, compose: Compose, action: str, *, time
 
     if action != "stop" and not start:
         raise research.ResearchError(
-            "No insight service is enabled. Set enabled = manual in [insight.langfuse], [insight.openlit] or "
+            "No insight service is enabled. Set enabled = manual in [insight.openlit] or "
             "[insight.telemetry], or in [research.controller] with [research] enabled = true or manual.")
 
     steps = insight.lifecycle_steps(action, wait_timeout=timeout, remove_containers=remove_containers, start=start)

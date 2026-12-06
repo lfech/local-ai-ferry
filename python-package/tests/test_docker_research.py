@@ -4,13 +4,11 @@
 The case drives the real loaf commands in two disposable namespaces with the locally built images:
 download the reference model, stage the reference recipe, serve offline on CPU, start the controller, and
 check the conformance margins, the unchanged ordinary streams and serving containers, the dispatcher's refusals,
-delivery to Langfuse and OpenLIT, a destination outage, and a reproduction after restoring a backup.
+delivery to OpenLIT, an OpenLIT outage, and a reproduction after restoring a backup.
 """
 
-import base64
 from http.cookiejar import CookieJar
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,7 +22,7 @@ import tempfile
 from textwrap import dedent
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
+from urllib.request import HTTPCookieProcessor, ProxyHandler, build_opener
 import time
 import unittest
 from uuid import uuid4
@@ -107,9 +105,9 @@ class Deployment:
     """One disposable loaf project and namespace, driven through the loaf command."""
 
     # Create the project settings and tag the shared images into the namespace.
-    def __init__(self, root: Path, namespace: str, *, langfuse=False, openlit=False):
+    def __init__(self, root: Path, namespace: str, *, openlit=False):
         self.root, self.namespace = root / namespace, namespace
-        self.webui_port, self.langfuse_port, self.openlit_port = (free_port() for _ in range(3))
+        self.webui_port, self.openlit_port = free_port(), free_port()
         (self.root / "config").mkdir(parents=True)
         (self.root / "config/config.ini").write_text(dedent(f"""\
             [launcher]
@@ -129,9 +127,6 @@ class Deployment:
             recipes = stories15m-moe-shakespeare
             [research.controller]
             enabled = manual
-            [insight.langfuse]
-            enabled = {"manual" if langfuse else "false"}
-            port = {self.langfuse_port}
             [insight.openlit]
             enabled = {"manual" if openlit else "false"}
             port = {self.openlit_port}
@@ -199,20 +194,6 @@ class Deployment:
     # Stream one ordinary completion through Open WebUI's Ollama endpoint.
     def stream(self) -> str:
         return self.exec("open-webui", "python3", "-c", OLLAMA_STREAM, input=json.dumps(STREAM))
-
-    # Query the Langfuse public API with the run's project key.
-    def langfuse(self, path: str, **params) -> list[dict]:
-        env = insight.read_secrets(self.root / "config/insight-langfuse.env", "langfuse")
-        key = f"{env['LANGFUSE_INIT_PROJECT_PUBLIC_KEY']}:{env['LANGFUSE_INIT_PROJECT_SECRET_KEY']}"
-        authorization = "Basic " + base64.b64encode(key.encode()).decode()
-        url = f"http://127.0.0.1:{self.langfuse_port}/api/public/{path}?{urlencode(params)}"
-        request = Request(url, headers={"Authorization": authorization})
-        with build_opener(ProxyHandler({})).open(request, timeout=30) as response:
-            return json.load(response)["data"]
-
-    # Return the Langfuse observations of one session.
-    def observations(self, session_id: str) -> list[dict]:
-        return self.langfuse("v2/observations", sessionId=session_id, limit=100, fields="core,basic,io,metadata")
 
     # Run a query against OpenLIT's ClickHouse and parse JSONEachRow output.
     def clickhouse(self, query: str, **parameters) -> list[dict]:
@@ -306,34 +287,23 @@ class ResearchGateTests(unittest.TestCase):
                 self.fail(f"Timed out waiting for {label}. Last result: {result!r}")
             time.sleep(2)
 
-    # Cross-check local margins against Langfuse scores and OpenLIT spans.
+    # The run's measurements in OpenLIT, by item key, once all of them arrived.
+    def openlit_measurements(self, deployment, run_id, count) -> dict:
+        spans = self.wait_for(f"{count} OpenLIT measurements", lambda: deployment.clickhouse("""
+            SELECT SpanAttributes['loaf.research.item'] AS item,
+                   toFloat64(SpanAttributes['loaf.research.margin']) AS margin
+            FROM otel_traces
+            WHERE SpanName LIKE 'arm %' AND SpanAttributes['loaf.research.run'] = {run:String}
+            """, run=run_id), lambda rows: len(rows) == count)
+        return {row["item"]: row["margin"] for row in spans}
+
+    # Cross-check local margins against OpenLIT spans, runner metrics and the research dashboard.
     def assert_telemetry(self, deployment, run_id, record):
         result = record["result"]
         local = {f"{result['examples'][item['example']]['name']}/{item['arm']}/{item['repeat'] + 1}": item["margin"]
                  for item in result["observations"]}
         self.assertEqual(len(local), 18)
-
-        def observations():
-            return [item for item in deployment.observations(run_id) if item["name"].startswith("arm ")]
-
-        langfuse = self.wait_for("18 Langfuse measurements", observations, lambda rows: len(rows) == len(local))
-        self.assertEqual({row["metadata"]["attributes.langfuse.experiment.item.id"]: json.loads(row["output"])["margin"]
-                          for row in langfuse}, local)
-        expected_scores = {hashlib.sha256(f"{run_id}/{row['id']}/score".encode()).hexdigest()[:32]:
-                           json.loads(row["output"])["margin"] for row in langfuse}
-        scores = self.wait_for("18 Langfuse scores", lambda: [row for row in deployment.langfuse(
-            "v3/scores", name="logprob-margin", fields="subject", limit=100) if row["id"] in expected_scores],
-            lambda rows: len(rows) == len(local))
-        self.assertEqual({row["id"]: row["value"] for row in scores}, expected_scores)
-        self.assertEqual({(row["subject"]["traceId"], row["subject"]["id"]) for row in scores},
-                         {(row["traceId"], row["id"]) for row in langfuse})
-        spans = self.wait_for("18 OpenLIT measurements", lambda: deployment.clickhouse("""
-            SELECT SpanAttributes['langfuse.experiment.item.id'] AS item,
-                   toFloat64(SpanAttributes['loaf.research.margin']) AS margin
-            FROM otel_traces
-            WHERE SpanName LIKE 'arm %' AND SpanAttributes['loaf.research.run'] = {run:String}
-            """, run=run_id), lambda rows: len(rows) == len(local))
-        self.assertEqual({row["item"]: row["margin"] for row in spans}, local)
+        self.assertEqual(self.openlit_measurements(deployment, run_id, len(local)), local)
         self.wait_for("labelled runner throughput in OpenLIT", lambda: deployment.clickhouse("""
             SELECT MetricName FROM otel_metrics_gauge
             WHERE MetricName = 'llamacpp:predicted_tokens_seconds' AND Value > 0
@@ -349,7 +319,7 @@ class ResearchGateTests(unittest.TestCase):
                 self.assertTrue(rows)
                 if identifier == "measurements":
                     self.assertEqual(int(rows[0]["measurements"]), len(local))
-        return langfuse
+        return local
 
     # Assert the fixed CPU reference drift and adapter defaults.
     def assert_reference_margins(self, record: dict):
@@ -367,7 +337,7 @@ class ResearchGateTests(unittest.TestCase):
 
     # Full gate: reference run, dispatcher refusals, telemetry, outage and restore.
     def test_the_reference_fixture_runs_beside_ordinary_streams_and_reproduces_after_a_restore(self):
-        first = self.deployment(langfuse=True, openlit=True)
+        first = self.deployment(openlit=True)
         first.loaf("setup", "research-key")
         first.loaf("setup", "insight-key")
         first.loaf("download", "models", timeout=1800)
@@ -413,46 +383,38 @@ class ResearchGateTests(unittest.TestCase):
         self.assertEqual(first.dispatcher("POST", "/v1/runners/1-1/completion", {"prompt": [1]})[0], 410)
         self.assertEqual({service: first.container(service) for service in serving}, serving)
 
-        langfuse = self.assert_telemetry(first, run_id, record)
+        measurements = self.assert_telemetry(first, run_id, record)
         chat_id = first.webui_chat()
-        chats = self.wait_for("Langfuse chat trace", lambda: first.observations(chat_id), bool)
-        self.assertEqual(len(chats), 1)
-        self.assertTrue(chats[0]["name"].startswith("chat "))
-        self.assertFalse(chats[0].get("input"))
-        self.assertFalse(chats[0].get("output"))
         chat_spans = self.wait_for("OpenLIT chat trace", lambda: first.clickhouse("""
-            SELECT SpanAttributes AS attributes FROM otel_traces
+            SELECT SpanName AS name, SpanAttributes AS attributes FROM otel_traces
             WHERE ServiceName = 'open-webui-chats' AND SpanAttributes['session.id'] = {chat:String}
             """, chat=chat_id), bool)
         self.assertEqual(len(chat_spans), 1)
-        self.assertNotIn("langfuse.observation.input", chat_spans[0]["attributes"])
-        self.assertNotIn("langfuse.observation.output", chat_spans[0]["attributes"])
+        self.assertTrue(chat_spans[0]["name"].startswith("chat "))
+        # Prompts and answers stay in Open WebUI: the span carries no message content.
+        self.assertFalse([key for key in chat_spans[0]["attributes"]
+                          if key.startswith("langfuse.") or key.endswith(("input.messages", "output.messages"))])
 
-        # OpenLIT is unavailable during the next sweep. Durability, ordinary streams and Langfuse are independent.
+        # OpenLIT is unavailable during the next sweep. Durability and ordinary streams are independent of it.
         command(["docker", "stop", first.container("insight-openlit")])
         outage = first.submit("submit", "adapter-margin")
         self.assertEqual(first.stream(), reference)
         self.assert_reference_margins(first.wait(outage))
-        self.wait_for("Langfuse delivery during the outage", lambda: first.observations(outage),
-                      lambda rows: sum(row["name"].startswith("arm ") for row in rows) == 18)
         self.wait_for("OpenLIT drops in loaf status", lambda: first.loaf("status", *SERVING_OPTIONS, check=False),
                       lambda status: re.search(r"Telemetry collector: \[warn\].*openlit sent \d+, dropped [1-9]\d*",
                                                status))
 
         first.loaf("stop")
         archive = self.root / "research.tar.gz"
-        types = ("models", "research", "research-runs", "insight-langfuse")
+        types = ("models", "research", "research-runs", "insight-openlit")
         transfer.backup(first.root, archive, lambda: None, types=types, namespace=f"loaf-{first.namespace}",
                         namespace_name=first.namespace, compression_level=1)
-        second = self.deployment(langfuse=True)
+        second = self.deployment(openlit=True)
         transfer.restore(second.root, transfer.open_archive(archive), types, namespace=f"loaf-{second.namespace}")
         second.loaf("setup", "research-key")
         second.loaf("run", "offline", *SERVING_OPTIONS)
         second.loaf("run", "insight")
-        restored = self.wait_for("restored Langfuse measurements", lambda: second.observations(run_id),
-                                 lambda rows: sum(row["name"].startswith("arm ") for row in rows) == 18)
-        self.assertEqual({row["id"] for row in restored if row["name"].startswith("arm ")},
-                         {row["id"] for row in langfuse})
+        self.assertEqual(self.openlit_measurements(second, run_id, len(measurements)), measurements)
         self.assertIn(run_id, second.loaf("research", "show", run_id))
         exported = self.root / "restored-run.tar.gz"
         second.loaf("research", "export", run_id, "--with-raw", "--output", str(exported))

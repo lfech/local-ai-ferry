@@ -7,6 +7,26 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-06 14:40 CET — Training consent groups
+
+- The login service bootstraps the Rauthy groups `consent-awaiting`, `consent-given` and `consent-denied`.
+  Rauthy administrators assign them; only `consent-given` releases an account's chats as training data.
+  No consumer exists yet, so the export of P2/P3 must read the account's current group.
+  [Login roles](../open-webui.md#one-sign-in-through-the-login-service)
+- The specification's example of a failed start now names OpenLIT's ClickHouse, with the author's approval.
+
+## 2026-12-06 14:10 CET — Langfuse removed
+
+- The author decided to remove Langfuse without archiving its data. OpenLIT is the only insight dashboard. The
+  collector forwards only to OpenLIT, and the score relay and Langfuse score export are gone. Research spans
+  now carry `loaf.research.item`, `prompt_ids`, `build_info`, `runner`, `reproduces` and `repeatable` instead of
+  Langfuse attributes. Chat spans carry only GenAI and `loaf` attributes. [Insight](../insight.md)
+- Removed `[insight.langfuse]`, the `insight-langfuse` archive type, the Langfuse login client and
+  `LANGFUSE_SECRET`, the Langfuse image directory, its Compose services, volumes and network, and the related
+  notices. No release shipped Langfuse, so there are no compatibility shims: a branch deployment deletes the
+  section and the `LANGFUSE_SECRET` line. The default `loaf` deployment of this checkout was cleaned this way.
+  [Verification](verification.md)
+
 ## 2026-12-06 13:32 CET — Repeatable login boundary tests
 
 - Added an opt-in Docker test group for the identity boundary. It covers the research account API and WebUI
@@ -40,7 +60,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 - New OpenLIT secret files carry a generated `LOAF_OPENLIT_ADMIN_PASSWORD`. The patched seed replaces the
   upstream published default password before the dashboard listens. It keeps passwords that were changed in
   OpenLIT. `loaf setup insight-key` adds the entry to an older secret file without touching its database
-  passwords. `loaf secrets` lists it in place of the default. [Langfuse and OpenLIT](../insight.md#langfuse-and-openlit)
+  passwords. `loaf secrets` lists it in place of the default. [Langfuse and OpenLIT](../insight.md#openlit)
 - Reviewed the remaining direct routes and service credentials for the research checklist.
   [Checklist](../proposals/llm-research-todo.md#p02--canonical-roles-and-trusted-identity)
 
@@ -75,7 +95,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 - Limited Open WebUI's packaged chat filter to operational metadata and pseudonymous account IDs.
   Prompts and answers stay in Open WebUI. [Chat traces](../insight.md#chat-traces)
 - Disabled the shared Langfuse OIDC client and public registration. Its migration deployment uses the
-  local recovery account and the existing archive path. [Migration runbook](../insight.md#retire-a-langfuse-deployment)
+  local recovery account and the existing archive path. [Migration runbook](../insight.md)
 
 ## 2026-12-06 11:12 CET — Additive Open WebUI grants
 
@@ -102,7 +122,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 - OpenLIT checks dashboard and API access against an administrator session and revalidates the current Ferry
   role with Rauthy. The login page follows the configured provider list. Langfuse defaults off after the CPU
   reference archive restored successfully. An isolated legacy deployment remains available for migration.
-  [Migration runbook](../insight.md#retire-a-langfuse-deployment) · [Verification](verification.md)
+  [Migration runbook](../insight.md) · [Verification](verification.md)
 
 ## 2026-12-06 00:00 CET — Research compatibility decision
 
@@ -484,7 +504,7 @@ Gate 2 of the [research to-do](../proposals/done/llm-insight.md#acceptance-gates
 - `loaf status` reports the spans sent and dropped per destination, and warns on drops.
 - The gate test also covers the collector, with stand-in destinations, one of them down.
 - `loaf setup editable` reinstalls when the license files change, not only `pyproject.toml`.
-- Docs: [Research telemetry](../insight.md#langfuse-and-openlit),
+- Docs: [Research telemetry](../insight.md#openlit),
   [Configuration](../configuration.md), [CLI reference](../cli-help.md#research), and the third-party notice.
 
 ## 2026-12-04 12:40 CET — Research contracts, gate 1, and two terminal fixes (branch llm-research)

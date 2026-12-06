@@ -50,25 +50,23 @@ EXECUTABLE_HEADER = b"#!/bin/bash\n# loaf standalone backup launcher v1\n"
 PAYLOAD_MARKER = b"\n__LOAF_PAYLOAD__\n\x1f\x8b"
 # Archive types in backup and restore order. Each type has one destination.
 TYPES = ("source", "config", "installers", "images", "models", "webui", "terminal", "mcpo", "research",
-         "research-runs", "insight-langfuse", "insight-openlit", "login")
+         "research-runs", "insight-openlit", "login")
 ALIASES = {"project": ("config", "installers"),
            "volumes": ("models", "webui", "terminal", "mcpo", "research", "login")}
 REQUIRED_TYPES = {"terminal": ("webui",)}
 # Types without namespaced Docker resources or settings can restore into another namespace.
 PORTABLE_TYPES = ("source", "installers", "models", "research")
 # Types whose capture requires stopped services. Models use a consistent snapshot instead.
-SERVICE_TYPES = ("webui", "terminal", "mcpo", "research-runs", "insight-langfuse", "insight-openlit", "login")
+SERVICE_TYPES = ("webui", "terminal", "mcpo", "research-runs", "insight-openlit", "login")
 # Each volume of the research, insight and login services, by archive type, with its directory in the archive.
 MANAGED_VOLUMES = {
     "research": {"research": "research"},
     "research-runs": {"research-runs": "runs"},
-    "insight-langfuse": {"langfuse-postgres": "postgres", "langfuse-clickhouse": "clickhouse",
-                          "langfuse-redis": "redis", "langfuse-minio": "minio"},
     "insight-openlit": {"openlit-clickhouse": "clickhouse", "openlit-data": "data"},
     "login": {"login": "data"},
 }
 RESEARCH_TYPES = ("research", "research-runs")
-INSIGHT_TYPES = ("insight-langfuse", "insight-openlit")
+INSIGHT_TYPES = ("insight-openlit",)
 TERMINAL_VOLUME = "terminal/users.tar"
 TERMINAL_KEY = "terminal/terminal-server.key"
 MCPO_DEFINITION = "mcpo/definition.json"
@@ -2668,7 +2666,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
         managed_credentials = {member: managed_secret_path(settings, project, name)
                                 for member, name in MANAGED_SECRETS.items() if member.split("/")[0] in requested}
         if len(set(managed_credentials.values())) != len(managed_credentials):
-            raise TransferError("Langfuse, OpenLIT and the login service need separate credential files for restore.")
+            raise TransferError("OpenLIT and the login service need separate credential files for restore.")
         other_files = {terminal_key, previous_key, config.terminal_secret_path(project, settings.research_secret_file),
                        *(target for _, target in config_targets + installer_targets + checkout_entries)}
         for member, path in managed_credentials.items():

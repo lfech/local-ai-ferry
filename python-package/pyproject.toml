@@ -64,7 +64,6 @@ loaf = [
     "data/docker/insight-openlit/*.xml",
     "data/docker/insight-openlit/LICENSE-APACHE-2.0.txt",
     "data/docker/insight-openlit-app/*.js",
-    "data/docker/insight-langfuse/*.js",
     # Only release builds add the standalone executable, which backups carry.
     "data/standalone/loaf",
     # Links to the repository's README.md and docs/ in a checkout; the built package

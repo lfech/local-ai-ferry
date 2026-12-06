@@ -153,8 +153,8 @@ class LoginSettingsTests(StockDefaultsTestCase):
                           "LOAF_LOGIN_ORIGIN": "http://login.localhost:3200",
                           "LOAF_LOGIN_COOKIE_MODE": "danger-insecure"})
 
-    # loaf's Langfuse image accepts a dotless domain, so Langfuse's owner is the login administrator on localhost.
-    def test_langfuse_shares_an_administrator_on_a_dotless_host(self):
+    # A dotless tls_host still gives the administrator address that OpenLIT's seeded account takes.
+    def test_a_dotless_host_gives_the_administrator_address(self):
         settings = self.load("[login]\nenabled = true\ntls_host = localhost\n")
         variables = login.compose_variables(settings, self.project, "loaf")
         self.assertEqual(variables["LOAF_ADMIN_EMAIL"], "admin@localhost")
@@ -219,7 +219,6 @@ class SecretsCommandTests(StockDefaultsTestCase):
         self.path = self.config / "config.ini"
         self.login = self.config / "login.env"
         self.terminal = self.config / "terminal-server.key"
-        self.langfuse = self.config / "insight-langfuse.env"
 
     # Write the project config used by the secrets command.
     def write(self, text: str) -> None:
@@ -239,7 +238,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
         self.write("[login]\nenabled = true\ntls_host = loaf.localhost\nsecret_file = config/login.env\n"
                    "[terminal_server]\nenabled = true\nsecret_file = config/terminal-server.key\n")
         self.login.write_text("ADMIN_PASSWORD=admin-password\nOPEN_WEBUI_SECRET=webui-secret\n"
-                              "LANGFUSE_SECRET=langfuse-secret\nOPENLIT_SECRET=openlit-secret\n", encoding="utf-8")
+                              "OPENLIT_SECRET=openlit-secret\n", encoding="utf-8")
         self.terminal.write_text("terminal-key\n", encoding="utf-8")
         status, output, _ = self.run_secrets()
         self.assertEqual(status, 0)
@@ -247,7 +246,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
         self.assertIn(f"{self.login} (ADMIN_PASSWORD)", output)
         self.assertIn("Open WebUI OIDC client secret", output)
         self.assertIn("Terminal server key", output)
-        for value in ("admin-password", "webui-secret", "langfuse-secret", "openlit-secret", "terminal-key"):
+        for value in ("admin-password", "webui-secret", "openlit-secret", "terminal-key"):
             self.assertNotIn(value, output)
 
     # Verbose output on a pipe refuses to reveal values without explicit permission.
@@ -287,17 +286,14 @@ class SecretsCommandTests(StockDefaultsTestCase):
     # With login disabled, the listing describes the first-sign-up defaults.
     def test_login_disabled_lists_the_service_defaults(self):
         self.write("[login]\nenabled = false\n[research]\nenabled = true\n"
-                   "[insight.langfuse]\nenabled = true\nsecret_file = config/insight-langfuse.env\n"
                    "[insight.openlit]\nenabled = true\n")
-        self.langfuse.write_text("LANGFUSE_INIT_USER_PASSWORD=langfuse-password\n", encoding="utf-8")
         status, output, _ = self.run_secrets()
         self.assertEqual(status, 0)
         self.assertIn("Open WebUI at the first sign-up", output)
-        self.assertIn(f"{self.langfuse} (LANGFUSE_INIT_USER_PASSWORD)", output)
+        self.assertNotIn("Langfuse", output)
         self.assertIn(f"{self.config / 'insight-openlit.env'} (LOAF_OPENLIT_ADMIN_PASSWORD)", output)
         self.assertIn("missing; run loaf setup insight-key", output)
         self.assertNotIn("openlituser", output)
-        self.assertNotIn("langfuse-password", output)
 
 
 class LoginPlanTests(StockDefaultsTestCase):
@@ -423,7 +419,7 @@ class LoginSecretTests(StockDefaultsTestCase):
         directory = login.write_runtime(settings, self.project, "loaf-test")
         values = login.read_secrets(self.path)
         self.assertEqual(stat.S_IMODE(directory.stat().st_mode), 0o700)
-        for name in ("rauthy.env", "open-webui.env", "langfuse.env", "openlit.env", "inference.key"):
+        for name in ("rauthy.env", "open-webui.env", "openlit.env", "inference.key"):
             self.assertEqual(stat.S_IMODE((directory / name).stat().st_mode), 0o600, name)
         key = (directory / "inference.key").read_text()
         self.assertNotEqual(key, values["OPEN_WEBUI_SECRET"])
@@ -444,10 +440,10 @@ class LoginSecretTests(StockDefaultsTestCase):
         self.assertEqual(clients["open-webui"]["redirect_uris"], ["http://localhost:3000/oauth/oidc/callback"])
         self.assertEqual(clients["open-webui"]["challenges"], ["S256"])
         self.assertIsNone(clients["openlit"]["challenges"])
-        self.assertEqual(clients["langfuse"]["secret"], {"Plain": values["LANGFUSE_SECRET"]})
-        self.assertFalse(clients["langfuse"]["enabled"])
         self.assertEqual(json.loads((directory / "service/bootstrap/roles.json").read_text()),
                          [{"name": "researcher"}])
+        self.assertEqual(json.loads((directory / "service/bootstrap/groups.json").read_text()),
+                         [{"name": "consent-awaiting"}, {"name": "consent-given"}, {"name": "consent-denied"}])
 
     # A certificate for another host is refused except for plain http URLs.
     def test_runtime_refuses_a_certificate_for_another_host(self):

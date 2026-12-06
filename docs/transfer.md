@@ -162,7 +162,6 @@ available type and restore recovers everything in the archive.
 | `mcpo` | The selected definition, prepared npm and Python tools, tool state and bearer key | A new or empty MCPO volume and `mcpo.json` in the selected configuration directory |
 | `research` | Staged recipes, adapters, experiment manifests and runner hooks | A new or empty research configuration volume |
 | `research-runs` | Research run records and raw runner responses | A new or empty runs volume |
-| `insight-langfuse` | Langfuse's PostgreSQL, ClickHouse, Redis and MinIO data and the credentials used by those services | New or empty Langfuse volumes and the configured credentials file |
 | `insight-openlit` | OpenLIT's ClickHouse data, accounts, dashboard layouts and credentials | New or empty OpenLIT volumes and the configured credentials file |
 | `login` | The login service's accounts, roles and passkeys, and its secrets and certificates | A new or empty login volume and `[login] secret_file` |
 

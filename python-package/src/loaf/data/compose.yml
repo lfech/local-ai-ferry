@@ -98,59 +98,6 @@ x-webui: &webui
     start_interval: 1s
   restart: unless-stopped
 
-# Langfuse's stores: internal only, secrets from [insight.langfuse] secret_file.
-x-insight-langfuse-store: &insight-langfuse-store
-  scale: 1
-  profiles: [insight]
-  pull_policy: never
-  env_file:
-    - path: "${LOAF_INSIGHT_LANGFUSE_SECRET_FILE:-/dev/null}"
-      required: false
-  networks: [insight-langfuse]
-  restart: unless-stopped
-
-# Shared scheduling for the Langfuse application services.
-x-insight-langfuse-app: &insight-langfuse-app
-  scale: 1
-  profiles: [insight]
-  pull_policy: never
-  env_file:
-    - path: "${LOAF_INSIGHT_LANGFUSE_SECRET_FILE:-/dev/null}"
-      required: false
-  depends_on:
-    insight-langfuse-postgres: {condition: service_healthy}
-    insight-langfuse-clickhouse: {condition: service_healthy}
-    insight-langfuse-redis: {condition: service_healthy}
-    insight-langfuse-minio: {condition: service_healthy}
-  restart: unless-stopped
-
-# Langfuse's settings besides its secrets, shared by its web service and worker.
-x-insight-langfuse-environment: &insight-langfuse-environment
-  TELEMETRY_ENABLED: "false"
-  # Migration access uses the pre-provisioned local account.
-  AUTH_DISABLE_SIGNUP: "true"
-  DATABASE_HOST: insight-langfuse-postgres
-  DATABASE_USERNAME: postgres
-  DATABASE_NAME: postgres
-  CLICKHOUSE_MIGRATION_URL: clickhouse://insight-langfuse-clickhouse:9000
-  CLICKHOUSE_URL: http://insight-langfuse-clickhouse:8123
-  CLICKHOUSE_USER: clickhouse
-  CLICKHOUSE_CLUSTER_ENABLED: "false"
-  REDIS_HOST: insight-langfuse-redis
-  REDIS_PORT: "6379"
-  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
-  LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
-  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
-  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://insight-langfuse-minio:9000
-  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
-  LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
-  LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
-  LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
-  LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: minio
-  LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://insight-langfuse-minio:9000
-  LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
-  LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
-
 # Each service is gated by a profile that loaf selects from config.ini.
 services:
   mcpo:
@@ -372,7 +319,6 @@ services:
     environment:
       LOAF_RESEARCH_NAMESPACE: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}"
       LOAF_RESEARCH_OTLP_ENDPOINT: "${LOAF_RESEARCH_OTLP_ENDPOINT:-}"
-      LOAF_RESEARCH_SCORES_ENDPOINT: "${LOAF_RESEARCH_SCORES_ENDPOINT:-}"
     secrets: [research-key]
     volumes:
       - type: volume
@@ -392,8 +338,8 @@ services:
     stop_grace_period: 30s
     restart: unless-stopped
 
-  # [insight.telemetry]: forwards the controller's traces and Langfuse scores, the runners' metrics and Open WebUI's
-  # chat traces to the enabled Langfuse and OpenLIT. compose.insight-telemetry.yml connects the senders to it.
+  # [insight.telemetry]: forwards the controller's traces, the runners' metrics and Open WebUI's chat traces to
+  # OpenLIT. compose.insight-telemetry.yml connects the senders to it.
   insight-telemetry:
     scale: 1
     profiles: [insight]
@@ -404,17 +350,15 @@ services:
     read_only: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    # Root reads the owner-only secret files, then the collector and the score relay run as nobody.
+    # Root reads the owner-only research key, then the collector runs as nobody.
     cap_add: [DAC_OVERRIDE, SETUID, SETGID]
     pids_limit: 64
     mem_limit: 256m
     environment:
-      LOAF_INSIGHT_TELEMETRY_LANGFUSE: "${LOAF_INSIGHT_TELEMETRY_LANGFUSE:-}"
       LOAF_INSIGHT_TELEMETRY_OPENLIT: "${LOAF_INSIGHT_TELEMETRY_OPENLIT:-}"
       LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS: "${LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS:-120}"
     # The telemetry network reaches the senders and the destinations. With research on, compose.research.yml adds
     # the research key and the research-control network, where the dispatcher serves the runners' metrics.
-    secrets: [insight-langfuse-secrets]
     networks: [telemetry]
     healthcheck:
       test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:13133/', timeout=3).close()"]
@@ -425,127 +369,6 @@ services:
       start_interval: 1s
     stop_grace_period: 30s
     restart: unless-stopped
-
-  # [insight.langfuse]: Langfuse 4.92 with its stores. Its web UI answers on [insight.langfuse] port; its
-  # secrets come from [insight.langfuse] secret_file, which loaf setup insight-key creates.
-  insight-langfuse-postgres:
-    <<: *insight-langfuse-store
-    image: loaf/insight-postgres:${LOAF_NAMESPACE:-latest}
-    build:
-      dockerfile_inline: "FROM postgres:17.7@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9"
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_DB: postgres
-      TZ: UTC
-      PGTZ: UTC
-    volumes: [langfuse-postgres:/var/lib/postgresql/data]
-    healthcheck:
-      test: [CMD, pg_isready, -h, 127.0.0.1, -U, postgres]
-      interval: 3s
-      timeout: 3s
-      retries: 20
-      start_period: 30s
-      start_interval: 1s
-  insight-langfuse-clickhouse:
-    <<: *insight-langfuse-store
-    image: loaf/insight-clickhouse:${LOAF_NAMESPACE:-latest}
-    build:
-      dockerfile_inline: "FROM clickhouse/clickhouse-server:26.3.62.3@sha256:de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a"
-    user: "101:101"
-    environment:
-      CLICKHOUSE_DB: default
-      CLICKHOUSE_USER: clickhouse
-    volumes: [langfuse-clickhouse:/var/lib/clickhouse]
-    healthcheck:
-      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
-      interval: 2s
-      timeout: 5s
-      retries: 20
-      start_period: 30s
-      start_interval: 1s
-  insight-langfuse-redis:
-    <<: *insight-langfuse-store
-    image: loaf/insight-redis:${LOAF_NAMESPACE:-latest}
-    build:
-      dockerfile_inline: "FROM redis:7.4.7@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738"
-    command: [sh, -c, 'exec docker-entrypoint.sh redis-server --requirepass "$$REDIS_AUTH" --maxmemory-policy noeviction']
-    volumes: [langfuse-redis:/data]
-    healthcheck:
-      test: [CMD-SHELL, 'REDISCLI_AUTH="$$REDIS_AUTH" redis-cli ping | grep -qx PONG']
-      interval: 3s
-      timeout: 10s
-      retries: 20
-      start_period: 30s
-      start_interval: 1s
-  insight-langfuse-minio:
-    <<: *insight-langfuse-store
-    image: loaf/insight-minio:${LOAF_NAMESPACE:-latest}
-    build:
-      dockerfile_inline: "FROM cgr.dev/chainguard/minio:latest@sha256:0e37bf3b452dbea1f62d0782961a91304e051460f3b87cfd6bc65a5acdd66560"
-    entrypoint: sh
-    command: -c 'mkdir -p /data/langfuse && exec minio server --address ":9000" --console-address ":9001" /data'
-    environment:
-      MINIO_ROOT_USER: minio
-    volumes: [langfuse-minio:/data]
-    healthcheck:
-      test: [CMD, mc, ready, local]
-      interval: 2s
-      timeout: 5s
-      retries: 20
-      start_period: 30s
-      start_interval: 1s
-  insight-langfuse-worker:
-    <<: *insight-langfuse-app
-    image: loaf/insight-langfuse-worker:${LOAF_NAMESPACE:-latest}
-    build:
-      dockerfile_inline: "FROM docker.langfuse.com/langfuse/langfuse-worker:4.92.0@sha256:a21f33b6424f4253e9757652746ac55ca1aeb85cd2425e91ed192666ea10f5b7"
-    environment:
-      <<: *insight-langfuse-environment
-      HOSTNAME: 127.0.0.1
-    networks: [insight-langfuse]
-    # On SIGTERM the worker finishes its jobs and flushes ClickHouse within milliseconds, then its idle event loop
-    # keeps the process alive for about 30 s more. Five seconds leave the flush its time; Docker kills the rest.
-    stop_grace_period: 5s
-    healthcheck:
-      test: [CMD, node, -e, "fetch('http://127.0.0.1:3030/api/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
-      interval: 2s
-      timeout: 5s
-      retries: 30
-      start_period: 20s
-      start_interval: 1s
-  insight-langfuse:
-    <<: *insight-langfuse-app
-    image: loaf/insight-langfuse:${LOAF_NAMESPACE:-latest}
-    # Langfuse that also accepts an email address on a dotless domain, such as admin@localhost.
-    build:
-      context: ${LOAF_DOCKER_DIR:-./docker}/insight-langfuse
-    environment:
-      <<: *insight-langfuse-environment
-      HOSTNAME: 0.0.0.0
-      NEXTAUTH_URL: "${LOAF_INSIGHT_LANGFUSE_URL:-http://localhost:3200}"
-      LANGFUSE_INIT_ORG_ID: loaf
-      LANGFUSE_INIT_ORG_NAME: loaf
-      LANGFUSE_INIT_PROJECT_ID: research
-      LANGFUSE_INIT_PROJECT_NAME: research
-      # loaf's administrator, admin@[login] tls_host, also of the login service when it is enabled.
-      LANGFUSE_INIT_USER_EMAIL: "${LOAF_ADMIN_EMAIL:-admin@loaf.localhost}"
-      LANGFUSE_INIT_USER_NAME: Research
-    ports:
-      - target: 3000
-        published: "${LOAF_INSIGHT_LANGFUSE_PORT:-3200}"
-        host_ip: "${LOAF_INSIGHT_LANGFUSE_BIND_ADDRESS:-127.0.0.1}"
-    # insight-ui carries the published port without masquerading; telemetry receives the collector's data.
-    networks: [insight-langfuse, insight-ui, telemetry]
-    # Langfuse's web server waits a fixed 110 s after SIGTERM for a cloud load balancer to drain, serving requests
-    # meanwhile. No load balancer stands in front of it here, so Docker kills it after the requests in progress.
-    stop_grace_period: 3s
-    healthcheck:
-      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/api/public/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
-      interval: 2s
-      timeout: 5s
-      retries: 40
-      start_period: 30s
-      start_interval: 1s
 
   # [insight.openlit]: OpenLIT 2.2.0 with its ClickHouse. Its UI answers on [insight.openlit] port.
   insight-openlit-clickhouse:
@@ -685,9 +508,6 @@ services:
 secrets:
   terminal-server-key:
     file: ${LOAF_TERMINAL_SECRET_FILE:-./config/terminal-server.key}
-  # The collector reads Langfuse's project key pair from it; /dev/null without Langfuse.
-  insight-langfuse-secrets:
-    file: ${LOAF_INSIGHT_LANGFUSE_SECRET_FILE:-/dev/null}
   research-key:
     file: ${LOAF_RESEARCH_SECRET_FILE:-./config/research.key}
   # The text of apt_source_file for loaf build --with-apt-repos. Buildx reads no file outside the build context.
@@ -710,14 +530,6 @@ volumes:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research"
   research-runs:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-runs"
-  langfuse-postgres:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-langfuse-postgres"
-  langfuse-clickhouse:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-langfuse-clickhouse"
-  langfuse-redis:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-langfuse-redis"
-  langfuse-minio:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-langfuse-minio"
   openlit-clickhouse:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-openlit-clickhouse"
   openlit-data:
@@ -740,15 +552,12 @@ networks:
     internal: true
   research-control:
     internal: true
-  # The research controller, Open WebUI and the runners' metrics to the collector, and the collector to Langfuse
-  # and OpenLIT.
+  # The research controller, Open WebUI and the runners' metrics to the collector, and the collector to OpenLIT.
   telemetry:
-    internal: true
-  insight-langfuse:
     internal: true
   insight-openlit:
     internal: true
-  # The published insight UIs, without IP masquerading: Langfuse and OpenLIT get no outbound connections.
+  # The published OpenLIT UI, without IP masquerading: OpenLIT gets no outbound connections.
   insight-ui:
     driver_opts:
       com.docker.network.bridge.enable_ip_masquerade: "false"

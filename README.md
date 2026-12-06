@@ -2,10 +2,10 @@
 
 > ℹ️ [AI and Development Disclosure](#development-disclosure)&nbsp;&nbsp;-&nbsp;&nbsp;Read before use
 
-[![CLI baseline · 2026-12-06 13:37 — 464/464 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-06-133719-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
+[![CLI baseline · 2026-12-06 14:38 — 463/463 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-06-143842-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
 
 [![Docker · 2026-12-05 16:24 — 42/43 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-12-05-162401-0100--test-badge-run)
-[![Open Terminal · 2026-12-06 13:37 — 20/20 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-06-133719-0100--test-badge-run)
+[![Open Terminal · 2026-12-06 14:38 — 20/20 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-06-143842-0100--test-badge-run)
 [![GPU inference · 2026-12-05 16:24 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-12-05-162401-0100--test-badge-run)
 [![Model catalog · 2026-12-05 11:02 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-12-05-110210-0100--test-badge-run)
 
@@ -188,7 +188,7 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [MCPO tool server](docs/mcpo.md) | Prepare and transfer pinned npm and Python tools for Open WebUI |
 | [Web search](docs/web-search.md) | Optional keyless SearXNG backend for Open WebUI web search |
 | [Research](docs/research.md) | Experiments on the served models through the research hook, dispatcher and controller |
-| [Insight](docs/insight.md) | OpenLIT and the telemetry collector for chat and research traces, plus Langfuse migration |
+| [Insight](docs/insight.md) | OpenLIT and the telemetry collector for chat and research traces |
 | [Troubleshooting](docs/troubleshooting.md) | GPU access, imports and deployment failures |
 | [CLI reference](docs/cli-help.md) | Every command and its options, the one place that explains them |
 | [Architecture](docs/specification/architecture.md) | Launcher, CPU and GPU serving, Compose networks, Open Terminal and transfer design |

@@ -15,7 +15,7 @@ transfer.
 | Research hook | `loaf/ollama-offline`, `loaf/ollama-online` | Ollama starts its llama.cpp runner, llama-server, through the hook. Without `[research] enabled = true` or `manual` the hook runs it unchanged. With it, a runner also loads the adapters that are staged for its model's weights, each at scale 0, so ordinary chats keep the base model. |
 | Research dispatcher | The serving Ollama container | Finds the hooked runners and forwards an allowlist of their endpoints to the controller on the internal `research-control` network. It never forwards a request that changes a runner's global state. Each completion must carry a scale for every loaded adapter, named by the SHA-256 of its file or by the runner's adapter ID; the dispatcher refuses it while a global scale is not 0, and refuses its answer if the runner reused cached prompt tokens. |
 | Research controller | `loaf/research`, service `research-controller` | Runs experiments, one at a time, and records them in the runs volume. It has no Docker access. |
-| Telemetry collector, Langfuse and OpenLIT | The insight services | Forward and show research and chat traces, Langfuse scores and runner metrics. [Insight](insight.md) |
+| Telemetry collector and OpenLIT | The insight services | Forward and show research and chat traces and runner metrics. [Insight](insight.md) |
 | Research volume | `NAMESPACE-research` | Recipes, adapters with their identity records, experiment manifests and runner hooks. Ollama mounts it read-only. |
 | Runs volume | `NAMESPACE-research-runs` | Each run's manifest, recipe, environment, raw responses and result. |
 
@@ -46,7 +46,7 @@ with the serving profile, `manual` with `loaf run insight`. `manual` keeps the h
 controller back until `loaf run insight`. `false` turns all of it off. The controller defaults to `manual`.
 
 1. Run `loaf setup research-key`, then `loaf build` on the connected preparation host. The setup part creates
-   the key of the dispatcher, the controller and the collector's score relay.
+   the key of the dispatcher, the controller and the collector's runner metrics scrape.
 2. Download the recipe's model with the other models, for example
    `loaf download models --models-file model-examples/models.research.ini`.
 3. Stage the recipes with `loaf download research`.
@@ -239,8 +239,8 @@ It checks that the conformance margins match the CPU reference within 0.001 nats
 ordinary streams through the same runner stay identical to their reference, and the serving containers keep
 their IDs. It checks that the dispatcher refuses partial or unknown adapter scales, global changes and ended
 runners, and that reproduction after a restore into the second namespace drifts by at most 0.0001 nats. The gate also
-checks measurements and scores against the local margins, chat trace privacy defaults, runner metrics, bounded
-retry reporting while OpenLIT is stopped, and a Langfuse backup and restore.
+checks the exported measurements against the local margins, chat trace privacy defaults, runner metrics, bounded
+retry reporting while OpenLIT is stopped, and an OpenLIT backup and restore.
 Add `RUN_GPU_TESTS=1` to exercise the same workflow on NVIDIA. The gate checks that CUDA was loaded
 and reports the device, runner build and generation, model digest, container IDs and observed deviations.
 `LOAF_TEST_RESEARCH_TAG` selects the image tag to test instead of `latest`; the images must carry the checkout's

@@ -253,7 +253,7 @@ A failure always has the same shape, so that it stays readable: the step's line 
 ```text
 Start Ollama and Open WebUI with internet access: [fail]
   | Container loaf-open-webui-online-1  Started
-  | dependency failed to start: container loaf-insight-langfuse-clickhouse-1 is unhealthy
+  | dependency failed to start: container loaf-insight-openlit-clickhouse-1 is unhealthy
 Full output: data/logs/run.log
 docker failed (exit 1).
 ```

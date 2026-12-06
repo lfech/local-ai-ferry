@@ -19,7 +19,7 @@ one left over, run `docker stop NAMESPACE-ollama-online-1` and `docker rm NAMESP
 Login data created by earlier releases lists Rauthy's `user` and `admin` roles twice. Keep both entries, because
 deleting a role removes that grant from every account. [Login roles](open-webui.md#one-sign-in-through-the-login-service)
 Run `loaf setup insight-key` and `loaf restart` to replace OpenLIT's published default password in an existing
-deployment. [OpenLIT sign-in](insight.md#langfuse-and-openlit)
+deployment. [OpenLIT sign-in](insight.md#openlit)
 
 ## Upgrade a source checkout
 
@@ -43,12 +43,11 @@ replaces a changed `/etc/loaf/config.ini`, and the package keeps an existing
 terminal server key. Build the images while connected with
 `/usr/bin/loaf --system build`, or load newer images from a backup.
 
-Langfuse, OpenLIT and the telemetry collector are the insight services now: rename their sections from
-`[research.langfuse]`, `[research.openlit]` and `[research.telemetry]` to `[insight.langfuse]`,
-`[insight.openlit]` and `[insight.telemetry]`, and their secret files from `research-langfuse.env` and
-`research-openlit.env` to `insight-langfuse.env` and `insight-openlit.env`, so that their databases keep their
-passwords. Their sections no longer follow `[research] enabled`. `loaf run insight` replaces `loaf run research`,
-and the archive types `insight-langfuse` and `insight-openlit` replace `research-langfuse` and `research-openlit`.
+OpenLIT and the telemetry collector are the insight services now: rename their sections from
+`[research.openlit]` and `[research.telemetry]` to `[insight.openlit]` and `[insight.telemetry]`, and the secret
+file from `research-openlit.env` to `insight-openlit.env`, so that OpenLIT's database keeps its passwords. Their
+sections no longer follow `[research] enabled`. `loaf run insight` replaces `loaf run research`, and the archive
+type `insight-openlit` replaces `research-openlit`.
 Run `loaf --system setup research-key insight-key` and `loaf --system build` before starting the upgraded
 deployment; the next `loaf run` removes the containers that still carry the old service names, so that they
 release the kept volumes. [Insight](insight.md)

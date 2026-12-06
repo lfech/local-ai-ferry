@@ -58,7 +58,7 @@ class ConfigError(ValueError):
 
 # The Settings fields of these sections carry the section name: [mcpo] enabled is mcpo_enabled.
 PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "research", "research.controller",
-                     "insight.telemetry", "insight.langfuse", "insight.openlit", "login", "package")
+                     "insight.telemetry", "insight.openlit", "login", "package")
 
 
 # Attach the section, parser, key and Compose variable to a dataclass field.
@@ -403,7 +403,7 @@ def public_url_value(value: str) -> str | None:
         url = ""
     if url is not None and not url.startswith("https://"):
         raise ValueError("expected https://NAME with a DNS name that has a dot and no path, such as "
-                         "https://langfuse.example.org")
+                         "https://openlit.example.org")
 
     return url
 
@@ -607,18 +607,10 @@ class Settings:
     research_controller_include_runs_in_backup: bool = setting("research.controller", boolean_value, False)
 
     # The OpenTelemetry Collector that forwards the controller's traces, the runners' metrics and Open WebUI's chat
-    # traces to the enabled Langfuse and OpenLIT, with a bounded queue and bounded retries per destination.
+    # traces to OpenLIT, with a bounded queue and bounded retries.
     insight_telemetry_enabled: str = setting("insight.telemetry", service_mode_value, "false")
     insight_telemetry_retry_seconds: int = setting("insight.telemetry", retry_seconds_value, 120,
                                                     env="LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS")
-
-    insight_langfuse_enabled: str = setting("insight.langfuse", service_mode_value, "false")
-    insight_langfuse_port: int = setting("insight.langfuse", port_value, 3200, env="LOAF_INSIGHT_LANGFUSE_PORT")
-    insight_langfuse_bind_address: str = setting("insight.langfuse", address_value, "127.0.0.1",
-                                                  env="LOAF_INSIGHT_LANGFUSE_BIND_ADDRESS")
-    insight_langfuse_url: str | None = setting("insight.langfuse", public_url_value, None)
-    insight_langfuse_secret_file: Path = setting("insight.langfuse", path_value, Path("config/insight-langfuse.env"))
-    insight_langfuse_include_in_backup: bool = setting("insight.langfuse", boolean_value, True)
 
     insight_openlit_enabled: str = setting("insight.openlit", service_mode_value, "false")
     insight_openlit_port: int = setting("insight.openlit", port_value, 3300, env="LOAF_INSIGHT_OPENLIT_PORT")

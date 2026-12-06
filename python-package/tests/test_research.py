@@ -100,32 +100,30 @@ class SettingsTests(StockDefaultsTestCase):
     def test_research_settings_parse_and_reject_invalid_values(self):
         settings = self.load("[research]\nenabled = true\nrecipes = a, b.c\n"
                              "[research.controller]\nenabled = true\n"
-                             "[insight.langfuse]\nenabled = manual\nport = 3201\n")
+                             "[insight.openlit]\nenabled = manual\nport = 3301\n")
 
         self.assertEqual(settings.research_enabled, "true")
         self.assertEqual(settings.research_recipes, ("a", "b.c"))
-        self.assertEqual((settings.research_controller_enabled, settings.insight_langfuse_enabled,
-                          settings.insight_openlit_enabled, settings.insight_telemetry_enabled),
-                         ("true", "manual", "false", "false"))
+        self.assertEqual((settings.research_controller_enabled, settings.insight_openlit_enabled,
+                          settings.insight_telemetry_enabled), ("true", "manual", "false"))
         variables = settings.compose_variables()
-        self.assertEqual((variables["LOAF_RESEARCH_ENABLE"], variables["LOAF_INSIGHT_LANGFUSE_PORT"]),
-                         ("true", "3201"))
+        self.assertEqual((variables["LOAF_RESEARCH_ENABLE"], variables["LOAF_INSIGHT_OPENLIT_PORT"]),
+                         ("true", "3301"))
 
         for text in ("[research]\nrecipes = A", "[research]\nrecipes = a, a", "[research.controller]\nport = 3102",
                      "[research.controller]\nenabled = sometimes", "[insight.telemetry]\nretry_seconds = 2",
-                     "[insight.openlit]\nport = 70000", "[research.unknown]\nenabled = true"):
+                     "[insight.openlit]\nport = 70000", "[research.unknown]\nenabled = true",
+                     "[insight.langfuse]\nenabled = false"):
             with self.subTest(text=text), self.assertRaises(config.ConfigError):
                 self.load(text + "\n")
 
     # The research master switch gates the controller; each insight section selects its own service.
     def test_the_master_switch_and_each_services_mode_select_the_services(self):
         settings = self.load("[research]\nenabled = true\n[research.controller]\nenabled = true\n"
-                             "[insight.telemetry]\nenabled = manual\n[insight.langfuse]\nenabled = manual\n")
+                             "[insight.telemetry]\nenabled = manual\n[insight.openlit]\nenabled = manual\n")
         self.assertEqual(insight.services(settings, "true"), (research.SERVICE,))
         manual = insight.services(settings, "manual")
-        self.assertEqual(manual[-1], insight.COLLECTOR)
-        self.assertTrue(set(insight.COMPONENT["langfuse"].services) <= set(manual))
-        self.assertNotIn("insight-openlit", insight.services(settings, "true", "manual"))
+        self.assertEqual(manual, (*insight.COMPONENT["openlit"].services, insight.COLLECTOR))
 
         # The master switch turns the controller and the research parts off; the insight services stay.
         off = dataclasses.replace(settings, research_enabled="false")
@@ -137,47 +135,41 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertIn("loaf/research:latest", insight.images(off, "loaf"))
         with tempfile.TemporaryDirectory() as folder:
             alone = insight.compose_variables(off, Path(folder))
-        self.assertEqual((alone["LOAF_RESEARCH_OTLP_ENDPOINT"], alone["LOAF_RESEARCH_SCORES_ENDPOINT"]), ("", ""))
-        self.assertEqual(alone["LOAF_INSIGHT_TELEMETRY_LANGFUSE"], "http://insight-langfuse:3000/api/public/otel")
-        nothing = dataclasses.replace(off, insight_telemetry_enabled="false", insight_langfuse_enabled="false")
+        self.assertEqual(alone["LOAF_RESEARCH_OTLP_ENDPOINT"], "")
+        self.assertEqual(alone["LOAF_INSIGHT_TELEMETRY_OPENLIT"], "http://insight-openlit:4318")
+        nothing = dataclasses.replace(off, insight_telemetry_enabled="false", insight_openlit_enabled="false")
         self.assertFalse(insight.active(nothing))
         self.assertEqual((insight.images(nothing, "loaf"), insight.builders(nothing)), ((), ()))
         self.assertEqual(insight.images(settings, "loaf-v2")[0], "loaf/research:v2")
-        self.assertIn("loaf/insight-langfuse:v2", insight.images(settings, "loaf-v2"))
-        self.assertNotIn("loaf/insight-openlit:v2", insight.images(settings, "loaf-v2"))
-        self.assertIn("insight-langfuse", insight.builders(settings))
+        self.assertIn("loaf/insight-openlit:v2", insight.images(settings, "loaf-v2"))
+        self.assertIn("insight-openlit", insight.builders(settings))
         with tempfile.TemporaryDirectory() as folder:
             variables = insight.compose_variables(settings, Path(folder))
         self.assertEqual(variables["LOAF_RESEARCH_OTLP_ENDPOINT"], insight.COLLECTOR_URL)
-        self.assertEqual(variables["LOAF_RESEARCH_SCORES_ENDPOINT"], insight.SCORES_URL)
-        self.assertEqual(variables["LOAF_INSIGHT_TELEMETRY_LANGFUSE"], "http://insight-langfuse:3000/api/public/otel")
-        self.assertEqual(variables["LOAF_INSIGHT_TELEMETRY_OPENLIT"], "")
-        self.assertEqual(Path(variables["LOAF_INSIGHT_LANGFUSE_SECRET_FILE"]).name, "insight-langfuse.env")
-        self.assertEqual(variables["LOAF_INSIGHT_LANGFUSE_URL"], "http://localhost:3200")
+        self.assertEqual(variables["LOAF_INSIGHT_TELEMETRY_OPENLIT"], "http://insight-openlit:4318")
+        self.assertEqual(Path(variables["LOAF_INSIGHT_OPENLIT_SECRET_FILE"]).name, "insight-openlit.env")
+        self.assertEqual(variables["LOAF_INSIGHT_OPENLIT_URL"], "http://localhost:3300")
+        self.assertFalse(any("LANGFUSE" in name or "SCORES" in name for name in variables))
         self.assertEqual(research.backup_types(settings), ("research",))
-        self.assertEqual(insight.backup_types(settings), ("insight-langfuse",))
+        self.assertEqual(insight.backup_types(settings), ("insight-openlit",))
         self.assertEqual(insight.describe_modes(settings),
-                         "research true; controller true, telemetry manual, openlit false, langfuse manual")
+                         "research true; controller true, telemetry manual, openlit manual")
         self.assertIsNone(insight.problem(settings))
 
-        lonely = dataclasses.replace(settings, insight_langfuse_enabled="false")
-        self.assertIn("enable [insight.langfuse], [insight.openlit] or both", insight.problem(lonely))
-
-        clash = dataclasses.replace(settings, insight_openlit_enabled="true", insight_openlit_port=3200)
-        self.assertIn("different ports", insight.problem(clash))
+        lonely = dataclasses.replace(settings, insight_openlit_enabled="false")
+        self.assertIn("forwards to OpenLIT: enable [insight.openlit]", insight.problem(lonely))
 
     # With the master set to manual, the controller waits but the hooks stay available; insight follows its own.
     def test_the_master_manual_mode_holds_the_controller_back(self):
         settings = self.load("[research]\nenabled = manual\n[research.controller]\nenabled = true\n"
-                             "[insight.langfuse]\nenabled = true\n[insight.openlit]\nenabled = false\n")
+                             "[insight.openlit]\nenabled = true\n")
         self.assertTrue(research.active(settings))
-        self.assertEqual(insight.services(settings, "true"), insight.COMPONENT["langfuse"].services)
+        self.assertEqual(insight.services(settings, "true"), insight.COMPONENT["openlit"].services)
         self.assertEqual(insight.mode(settings, "controller"), "manual")
-        self.assertEqual(insight.mode(settings, "langfuse"), "true")
-        self.assertEqual(insight.mode(settings, "openlit"), "false")
+        self.assertEqual(insight.mode(settings, "openlit"), "true")
         self.assertEqual(insight.services(settings, "manual"), insight.COMPONENT["controller"].services)
         self.assertEqual(insight.describe_modes(settings),
-                         "research manual; controller manual, telemetry false, openlit false, langfuse true")
+                         "research manual; controller manual, telemetry false, openlit true")
 
         # The Ollama hook and dispatcher stay on, so loaf run research can reach them.
         self.assertEqual(settings.compose_variables()["LOAF_RESEARCH_ENABLE"], "true")
@@ -185,12 +177,9 @@ class SettingsTests(StockDefaultsTestCase):
 
     # Generated secrets are complete, random and validated on read; existing files win.
     def test_service_secrets_are_random_complete_and_checked(self):
-        langfuse = dict(line.split("=", 1) for line in insight.new_secrets("langfuse").splitlines())
-        self.assertEqual(langfuse["POSTGRES_PASSWORD"], langfuse["DATABASE_PASSWORD"])
-        self.assertTrue(langfuse["LANGFUSE_INIT_PROJECT_PUBLIC_KEY"].startswith("pk-lf-"))
-        self.assertEqual(len(langfuse["ENCRYPTION_KEY"]), 64)
-        self.assertNotEqual(langfuse, dict(line.split("=", 1) for line in insight.new_secrets("langfuse").splitlines()))
         openlit = dict(line.split("=", 1) for line in insight.new_secrets("openlit").splitlines())
+        self.assertEqual(openlit.keys(), insight.SECRET_NAMES["openlit"])
+        self.assertNotEqual(openlit, dict(line.split("=", 1) for line in insight.new_secrets("openlit").splitlines()))
         self.assertEqual(openlit["CLICKHOUSE_PASSWORD"], openlit["INIT_DB_PASSWORD"])
         self.assertNotIn(openlit["LOAF_OPENLIT_ADMIN_PASSWORD"], (openlit["INIT_DB_PASSWORD"], openlit["NEXTAUTH_SECRET"]))
 
@@ -205,11 +194,11 @@ class SettingsTests(StockDefaultsTestCase):
             with self.assertRaises(FileNotFoundError):
                 insight.read_secrets(Path(folder) / "missing", "openlit")
             from loaf import setup
-            target = Path(folder) / "secrets/insight-langfuse.env"
+            target = Path(folder) / "secrets/insight-openlit.env"
             with redirect_stdout(io.StringIO()):
-                setup.ensure_insight_secrets(target, "A=1\n", "Langfuse")
-                setup.ensure_insight_secrets(target, "A=2\n", "Langfuse")
-            # Never replaced: Langfuse's databases keep their first passwords.
+                setup.ensure_insight_secrets(target, "A=1\n", "OpenLIT")
+                setup.ensure_insight_secrets(target, "A=2\n", "OpenLIT")
+            # Never replaced: OpenLIT's ClickHouse keeps its first password.
             self.assertEqual((target.read_text(), target.stat().st_mode & 0o777), ("A=1\n", 0o600))
 
             # A file from before the OpenLIT administrator password still reads, and setup adds only that entry.
@@ -269,8 +258,8 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(next(step for step in restart if step.arguments[:1] == ("up",)).arguments[-1],
                          research.SERVICE)
 
-        self.assertIn("insight-langfuse", self.arguments("build", insight_server=True,
-                                                          insight_build=(research.SERVICE, "insight-langfuse")))
+        self.assertIn("insight-openlit", self.arguments("build", insight_server=True,
+                                                         insight_build=(research.SERVICE, "insight-openlit")))
         self.assertNotIn(research.SERVICE, self.arguments("build", insight_server=False,
                                                           insight_build=(research.SERVICE,)))
 
@@ -375,7 +364,7 @@ class CliTests(StockDefaultsTestCase):
                                                          "enabled = manual\n")
         with redirect_stderr(io.StringIO()) as errors:
             self.assertEqual(self.invoke("run", "insight", "--dry-run"), 1)
-        self.assertIn("[insight.telemetry] forwards to Langfuse and OpenLIT", errors.getvalue())
+        self.assertIn("[insight.telemetry] forwards to OpenLIT", errors.getvalue())
 
     # Without any enabled service, run insight names the settings to enable.
     def test_disabled_research_names_the_setting(self):
@@ -1195,114 +1184,47 @@ class TelemetryTests(unittest.TestCase):
     # The status line counts sent and dropped spans per destination.
     def test_the_status_line_counts_spans_per_destination(self):
         self.assertEqual(insight.describe_counts({}), ("nothing sent yet", False))
-        line, dropped = insight.describe_counts({"openlit": {"sent": 19, "send_failed": 19},
-                                                  "langfuse": {"sent": 38, "send_failed": 0}})
-        self.assertEqual(line, "langfuse sent 38, dropped 0; openlit sent 19, dropped 19")
+        line, dropped = insight.describe_counts({"openlit": {"sent": 19, "send_failed": 19}})
+        self.assertEqual(line, "openlit sent 19, dropped 19")
         self.assertTrue(dropped)
+        self.assertEqual(insight.describe_counts({"openlit": {"sent": 3, "send_failed": 0}}),
+                         ("openlit sent 3, dropped 0", False))
 
-    # The collector forwards to each destination with bounded retries.
-    def test_the_collector_forwards_to_each_destination_with_bounded_retries(self):
-        environ = {"LOAF_INSIGHT_TELEMETRY_LANGFUSE": "http://insight-langfuse:3000/api/public/otel",
-                   "LOAF_INSIGHT_TELEMETRY_OPENLIT": "http://insight-openlit:4318",
+    # The collector forwards traces and, with research on, the runners' metrics to OpenLIT with bounded retries.
+    def test_the_collector_forwards_to_openlit_with_bounded_retries(self):
+        environ = {"LOAF_INSIGHT_TELEMETRY_OPENLIT": "http://insight-openlit:4318",
                    "LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS": "45"}
 
-        built = collector.configuration(environ, langfuse_authorization=True, runners=True)
-        langfuse, openlit = built["exporters"]["otlp_http/langfuse"], built["exporters"]["otlp_http/openlit"]
-        self.assertEqual(langfuse["traces_endpoint"], "http://insight-langfuse:3000/api/public/otel/v1/traces")
-        # The secrets come from the collector's environment, never from the configuration text.
-        self.assertEqual(langfuse["headers"], {"Authorization": "${env:LANGFUSE_AUTHORIZATION}"})
+        built = collector.configuration(environ, runners=True)
+        openlit, = built["exporters"].values()
+        self.assertEqual(openlit["endpoint"], "http://insight-openlit:4318")
         self.assertNotIn("headers", openlit)
-        for exporter in (langfuse, openlit):
-            self.assertEqual(exporter["retry_on_failure"]["max_elapsed_time"], "45s")
-            self.assertEqual(exporter["sending_queue"]["queue_size"], 1000)
+        self.assertEqual(openlit["retry_on_failure"]["max_elapsed_time"], "45s")
+        self.assertEqual(openlit["sending_queue"]["queue_size"], 1000)
         pipelines = built["service"]["pipelines"]
-        self.assertEqual(pipelines["traces"]["exporters"], ["otlp_http/langfuse", "otlp_http/openlit"])
+        self.assertEqual(pipelines["traces"]["exporters"], ["otlp_http/openlit"])
         self.assertEqual(pipelines["metrics"], {"receivers": ["otlp", "prometheus"],
                                                 "processors": ["memory_limiter", "batch"],
                                                 "exporters": ["otlp_http/openlit"]})
+        # The research key comes from the collector's environment, never from the configuration text.
         scrape, = built["receivers"]["prometheus"]["config"]["scrape_configs"]
         self.assertEqual((scrape["metrics_path"], scrape["static_configs"], scrape["authorization"]),
                          ("/v1/metrics", [{"targets": ["research-dispatcher:8085"]}],
                           {"type": "Bearer", "credentials": "${env:RESEARCH_KEY}"}))
-        only_langfuse = collector.configuration({**environ, "LOAF_INSIGHT_TELEMETRY_OPENLIT": "",
-                                                 "LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS": "5"},
-                                                langfuse_authorization=True, runners=True)
-        self.assertEqual(list(only_langfuse["exporters"]), ["otlp_http/langfuse"])
-        self.assertNotIn("metrics", only_langfuse["service"]["pipelines"])
-        self.assertNotIn("prometheus", only_langfuse["receivers"])
         # The collector refuses a longest pause beyond the whole retry time.
-        self.assertEqual(only_langfuse["exporters"]["otlp_http/langfuse"]["retry_on_failure"],
+        short = collector.configuration({**environ, "LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS": "5"}, runners=True)
+        self.assertEqual(short["exporters"]["otlp_http/openlit"]["retry_on_failure"],
                          {"enabled": True, "initial_interval": "2s", "max_interval": "5s", "max_elapsed_time": "5s"})
-        for environment, authorized in ((environ, False), ({}, True)):
-            with self.subTest(environment=environment), self.assertRaises(SystemExit):
-                collector.configuration(environment, langfuse_authorization=authorized, runners=True)
+        with self.assertRaises(SystemExit):
+            collector.configuration({}, runners=True)
         # Without research there is no dispatcher: OpenLIT gets the traces, but no runner metrics.
-        traces_only = collector.configuration(environ, langfuse_authorization=True, runners=False)
+        traces_only = collector.configuration(environ, runners=False)
         self.assertNotIn("prometheus", traces_only["receivers"])
         self.assertNotIn("metrics", traces_only["service"]["pipelines"])
-        self.assertEqual(traces_only["service"]["pipelines"]["traces"]["exporters"],
-                         ["otlp_http/langfuse", "otlp_http/openlit"])
-        with tempfile.TemporaryDirectory() as folder:
-            secrets = Path(folder) / "insight-langfuse.env"
-            secrets.write_text("DATABASE_PASSWORD=x\nLANGFUSE_INIT_PROJECT_PUBLIC_KEY=pk-lf-1\n"
-                               "LANGFUSE_INIT_PROJECT_SECRET_KEY=sk-lf-2\n")
-            self.assertEqual(collector.authorization(secrets), "Basic cGstbGYtMTpzay1sZi0y")
-            secrets.write_text("")
-            self.assertIsNone(collector.authorization(secrets))
-            self.assertIsNone(collector.authorization(Path(folder) / "missing"))
+        self.assertEqual(traces_only["service"]["pipelines"]["traces"]["exporters"], ["otlp_http/openlit"])
 
-    # The score relay requires the research key and adds Langfuse's key downstream.
-    def test_the_score_relay_forwards_scores_with_the_langfuse_key_only_for_the_research_key(self):
-        received = []
-
-        # Minimal Langfuse score endpoint that records each request.
-        class Langfuse(BaseHTTPRequestHandler):
-            # Keep the test output free of server logs.
-            def log_message(self, *args):
-                pass
-
-            # Record the request and answer busy or accepted as scripted.
-            def do_POST(self):  # noqa: N802
-                received.append((self.path, self.headers["Authorization"],
-                                 json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
-                status = 503 if received[-1][2][0]["id"] == "busy" else 202
-                self.send_response(status)
-                self.send_header("Content-Length", "2")
-                self.end_headers()
-                self.wfile.write(b"{}")
-
-        langfuse = ThreadingHTTPServer(("127.0.0.1", 0), Langfuse)
-        threading.Thread(target=langfuse.serve_forever, daemon=True).start()
-        self.addCleanup(langfuse.server_close)
-        self.addCleanup(langfuse.shutdown)
-
-        settings = {"key": b"k" * 32, "header": "Basic abc", "attempts": 2, "counts": {"sent": 0, "send_failed": 0},
-                    "url": f"http://127.0.0.1:{langfuse.server_address[1]}/api/public/scores"}
-        with patch.multiple(collector.ScoreRelay, **settings), patch.object(collector.time, "sleep"):
-            relay = ThreadingHTTPServer(("127.0.0.1", 0), collector.ScoreRelay)
-            threading.Thread(target=relay.serve_forever, daemon=True).start()
-            self.addCleanup(relay.server_close)
-            self.addCleanup(relay.shutdown)
-            exporter = otlp.Exporter("http://unused", "loaf", f"http://127.0.0.1:{relay.server_address[1]}/v1/scores",
-                                     b"k" * 32)
-            spans = [{"spanId": "s1", "traceId": "t1", "name": "arm base", "margin": -4.0},
-                     {"spanId": "s2", "traceId": "t2", "name": "arm half", "margin": None}]
-            self.assertEqual(exporter.langfuse_scores("run", spans), {"sent": 1, "failed": 0})
-            path, header, (score,) = received[0]
-            self.assertEqual((path, header, score["name"], score["value"], score["observationId"]),
-                             ("/api/public/scores", "Basic abc", "logprob-margin", -4.0, "s1"))
-            self.assertEqual(exporter.post(exporter.scores_endpoint, {"scores": [{"id": "busy"}]},
-                                           {"Authorization": "Bearer " + "k" * 32}), {"sent": 0, "failed": 1})
-            self.assertEqual(len(received), 3)
-            wrong = otlp.Exporter("http://unused", "loaf", exporter.scores_endpoint, b"x" * 32)
-            with self.assertRaises(urllib.error.HTTPError) as refused:
-                wrong.langfuse_scores("run", spans)
-            self.assertEqual(refused.exception.code, 401)
-            counts = json.load(urllib.request.urlopen(f"http://127.0.0.1:{relay.server_address[1]}/v1/counts"))
-            self.assertEqual(counts, {"langfuse-scores": {"sent": 1, "send_failed": 1}})
-
-    # Runs become stable GenAI traces with experiment items and stable trace IDs.
-    def test_runs_become_stable_genai_traces_with_experiment_items(self):
+    # Runs become stable GenAI traces with item keys and stable trace IDs.
+    def test_runs_become_stable_genai_traces_with_item_keys(self):
         exporter = otlp.Exporter("http://collector:4318", "loaf-rx")
         example = {"name": "glass", "prompt_ids": [1, 2], "candidates": [{"text": " in"}, {"text": " was"}]}
         observation = {"arm": "base", "repeat": 0, "sequence": 1, "route": "top-k", "margin": -4.0,
@@ -1315,11 +1237,11 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(attributes["gen_ai.request.model"], {"stringValue": "m"})
         self.assertEqual(attributes["loaf.research.margin"], {"doubleValue": -4.0})
         self.assertEqual(attributes["loaf.research.scale"], {"doubleValue": 0.5})
-        self.assertEqual(attributes["langfuse.experiment.item.id"], {"stringValue": "glass/base/1"})
+        self.assertEqual(attributes["loaf.research.item"], {"stringValue": "glass/base/1"})
         self.assertEqual(attributes["gen_ai.usage.input_tokens"], {"intValue": "2"})
+        self.assertFalse([key for key in attributes if key.startswith("langfuse.")])
         again = exporter.spans("run", EXPERIMENT, {"state": "completed"}, [span], {"model": "m"})
         self.assertEqual(again[0]["traceId"], spans[0]["traceId"])
-        self.assertEqual(exporter.scores_endpoint, "")
 
 
 # Prometheus labels for each runner's metrics.
@@ -1351,13 +1273,10 @@ class DashboardNoteTests(unittest.TestCase):
     def test_run_insight_names_the_turned_off_dashboards_and_how_to_start_them(self):
         settings = config.Settings(research_enabled="true")
         (note, sections), = insight.dashboards_notes(settings)
-        self.assertIn("Langfuse and OpenLIT are off", note)
-        self.assertEqual(sections, "[insight.langfuse], [insight.openlit], [insight.telemetry]")
-        self.assertIn("loaf setup insight-key and loaf build", note)
-        one = dataclasses.replace(settings, insight_langfuse_enabled="manual", insight_telemetry_enabled="true")
-        self.assertEqual(insight.dashboards_notes(one),
-                         [("OpenLIT is off. Set enabled = manual, then run loaf setup insight-key and loaf build.",
-                           "[insight.openlit]")])
-        both = dataclasses.replace(one, insight_openlit_enabled="true")
+        self.assertEqual(note, "OpenLIT is off. Set enabled = manual, then run loaf setup insight-key and loaf build.")
+        self.assertEqual(sections, "[insight.openlit], [insight.telemetry]")
+        telemetry = dataclasses.replace(settings, insight_telemetry_enabled="true")
+        self.assertEqual(insight.dashboards_notes(telemetry), [(note, "[insight.openlit]")])
+        both = dataclasses.replace(telemetry, insight_openlit_enabled="true")
         self.assertEqual(insight.dashboards_notes(both), [])
 

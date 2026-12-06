@@ -7,6 +7,45 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-06 15:05 +0100 — Default deployment without Langfuse
+
+- With the author's permission, rebuilt the default deployment `loaf` with `loaf build` and started it with
+  `loaf run online`. The containers had no Langfuse service. `loaf status` reported OpenLIT, the collector and
+  the controller as ready. A test span sent to the collector reached OpenLIT's `otel_traces` within 8 seconds.
+- The Rauthy database still holds the enabled `langfuse` client: an authorization request with its old redirect
+  address got Rauthy's sign-in page. No secret for it remains on disk. Delete it under **Clients** in Rauthy's
+  admin UI.
+
+## 2026-12-06 14:40 +0100 — Training consent groups
+
+- `RUN_DOCKER_TESTS=1` ran the `LoginBoundaryTests` against the existing `loaf/login` image: 4 tests passed. The
+  new test finds each consent group once and assigns `consent-given`, then `consent-denied`, then none,
+  through Rauthy's user API.
+- A separate check recreated the login container on the same data. Rauthy then listed its seeded `admin` and
+  `user` groups and each consent group once, and the account kept `consent-given`.
+- Rauthy did not grant the `groups` scope to the password grant of the OpenLIT or research client: the tokens
+  and user info carried no group claim. A later training export should read the group from Rauthy's user
+  API, not from a user's token.
+
+## 2026-12-06 14:10 +0100 — Langfuse removal
+
+- The unit suite passed with 551 tests and 68 opt-in skips. The documentation tests passed. The editable install
+  was refreshed so its `THIRD_PARTY_NOTICES.txt` matches the checkout.
+- The new collector wrapper ran in the existing `loaf/research` image with the checkout's `collector.py` mounted
+  read-only. It became healthy and accepted OTLP traces. Only the `otlp_http/openlit` exporter existed, and the
+  wrapper and `otelcol` ran as UID 65534.
+- `loaf run offline --dry-run -v` named no Langfuse service. `loaf backup --dry-run` listed `insight-openlit` as
+  the only insight type. `loaf status` read the cleaned configuration.
+- With the author's go-ahead, removed the Langfuse data of the default deployment `loaf`: the volumes
+  `loaf-langfuse-{postgres,clickhouse,redis,minio}`, the networks `loaf_insight-langfuse` and
+  `loaf_research-langfuse`, eight Langfuse images, `config/insight-langfuse.env`, the `LANGFUSE_SECRET` line of
+  `config/login.env` and the runtime file `data/login/loaf/langfuse.env`. The inventory of 2026-12-06 13:36 lists
+  what the volumes held.
+- Follow-up: the deployment's Rauthy database still holds the `langfuse` client, which its earlier bootstrap
+  enabled; see the entry of 15:05. The research gate
+  `tests/test_docker_research.py` now checks only OpenLIT delivery and an OpenLIT backup and restore. It has not
+  been rerun since this change.
+
 ## 2026-12-06 13:36 +0100 — Deployed Langfuse inventory
 
 - Ran read-only count queries against the running default deployment `loaf`. Its Langfuse PostgreSQL volume
