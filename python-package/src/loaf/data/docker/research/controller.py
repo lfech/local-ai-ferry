@@ -631,6 +631,10 @@ def compare(original: dict, repeated: dict) -> dict:
 
 
 # All run state lives in SQLite beside the run directories.
+# The actions that a resource grant can allow, as in the ownership contract of docs/research.md.
+GRANT_ACTIONS = ("use", "submit", "modify", "share", "release")
+
+
 class Store:
     """Run states in SQLite next to the run directories, keyed by namespace and run ID."""
 
@@ -650,6 +654,13 @@ class Store:
         self.db.execute("CREATE TABLE IF NOT EXISTS qualifications (operation TEXT, build TEXT, device TEXT, "
                         "run TEXT, PRIMARY KEY (operation, build, device))")
         self.db.execute("DELETE FROM qualifications WHERE run IN (SELECT id FROM runs WHERE owner IS NOT NULL)")
+        # Reserved for group sharing, which stays off: no request reads or writes this table yet, so every account
+        # run stays private to its owner. A grant names a Rauthy group by its ID, never by its name, so that renaming
+        # a group cannot pass access on.
+        self.db.execute("CREATE TABLE IF NOT EXISTS run_grants (run TEXT NOT NULL REFERENCES runs (id), "
+                        "group_id TEXT NOT NULL CHECK (length(group_id) BETWEEN 1 AND 64), "
+                        f"action TEXT NOT NULL CHECK (action IN ({', '.join(map(repr, GRANT_ACTIONS))})), "
+                        "PRIMARY KEY (run, group_id, action))")
 
     # Serialize all queries; SQLite connections are not thread-safe by default.
     def execute(self, sql: str, *values):

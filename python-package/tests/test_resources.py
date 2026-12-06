@@ -241,10 +241,11 @@ Networks (3)
         self.assertEqual(output, """\
 Plan for deployment loaf-v2
   Require that deployment loaf-v2 has no containers
-  Remove the volumes loaf-v2-ollama, loaf-v2-open-webui, loaf-v2-terminal-users, loaf-v2-mcpo, loaf-v2-research, \
-loaf-v2-research-runs, loaf-v2-openlit-clickhouse, loaf-v2-openlit-data, loaf-v2-login
+  Remove the volumes loaf-v2-ollama, loaf-v2-open-webui, loaf-v2-terminal-users, loaf-v2-mcpo, loaf-v2-vllm, \
+loaf-v2-research, loaf-v2-research-runs, loaf-v2-openlit-clickhouse, loaf-v2-openlit-data, loaf-v2-login
   Remove the images loaf/ollama-online:v2, loaf/ollama-offline:v2, loaf/open-webui:v2, loaf/open-terminal:v2, \
-loaf/mcpo:v2, loaf/searxng:v2, loaf/insight-openlit-clickhouse:v2, loaf/insight-openlit:v2, loaf/research:v2, loaf/login:v2
+loaf/mcpo:v2, loaf/searxng:v2, loaf/insight-openlit-clickhouse:v2, loaf/insight-openlit:v2, loaf/research:v2, loaf/login:v2, \
+loaf/vllm:v2
 """)
 
     # Bad command shapes fail before any Docker call or prompt.

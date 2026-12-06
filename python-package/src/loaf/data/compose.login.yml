@@ -9,6 +9,7 @@ x-login-webui: &login-webui
   environment: &login-webui-env
     LOAF_LOGIN_CA_FILE: /run/loaf-login/ca.crt
     LOAF_INFERENCE_KEY_FILE: /run/loaf-login/inference.key
+    LOAF_INFERENCE_VLLM_ORIGIN: http://inference-vllm:8090
     LOAF_WEBUI_LOGIN_ISSUER: "${LOAF_LOGIN_ISSUER:-http://login.localhost:3100/auth/v1}"
     WEBUI_URL: "${LOAF_LOGIN_WEBUI_URL:-http://localhost:3000}"
     OPENID_PROVIDER_URL: "${LOAF_LOGIN_ISSUER:-http://login.localhost:3100/auth/v1}/.well-known/openid-configuration"
@@ -94,6 +95,20 @@ services:
       LOAF_INFERENCE_KEY_FILE: /run/loaf-login/inference.key
       LOAF_INFERENCE_MODELS: "${LOAF_INFERENCE_MODELS:-[]}"
     networks: [connected, inference-gateway]
+
+  # [vllm] behind the same signed account assertions: only its configured model, on its OpenAI routes.
+  inference-vllm:
+    <<: *inference-router
+    profiles: [vllm]
+    environment:
+      LOAF_INFERENCE_ORIGIN: http://inference-vllm:8090
+      LOAF_INFERENCE_UPSTREAM: http://vllm:8000
+      LOAF_INFERENCE_API: openai
+      LOAF_INFERENCE_KEY_FILE: /run/loaf-login/inference.key
+      LOAF_INFERENCE_MODELS: "[\"${LOAF_VLLM_NAME:-vllm}\"]"
+    networks: [inference, inference-gateway]
+    depends_on:
+      vllm: {condition: service_healthy}
 
   insight-openlit:
     env_file:

@@ -24,7 +24,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Callable, Iterator, Sequence
 import zlib
 
-from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, insight, integrations, login, mcpo, readiness, research, resources, setup, statusline, testdeps, transfer, websearch
+from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, insight, integrations, login, mcpo, readiness, research, resources, setup, statusline, testdeps, transfer, vllm, websearch
 from .locks import AlreadyRunningError, PROJECT_LOCK, project_lock
 from .progress import wait_status
 from .selection import Selection
@@ -43,7 +43,7 @@ INSTALL_MODES = ("setup", "install")
 DIST_DIR = setup.RELEASE_DIR
 PACKAGE_SCRIPT = Path("scripts/build-release.sh")
 PACKAGE_TARGETS = ("binary", "debian")
-DOWNLOAD_PARTS = ("models", "mcpo", "research")
+DOWNLOAD_PARTS = ("models", "mcpo", "research", "vllm")
 # Tags may be quantization names or complete GGUF filenames. This conservative
 # grammar checks syntax locally; repository/tag availability is a separate check.
 MODEL_PATTERN = re.compile(
@@ -181,7 +181,7 @@ def plan(
     serving: str | None = None, stop_terminal: bool = True, mcpo_server: bool | None = None,
     web_search: bool | None = None, recreate: bool = False, insight_server: bool | None = None,
     insight_start: Sequence[str] = (), insight_build: Sequence[str] = (), insight_off: Sequence[str] = (),
-    login_server: bool | None = None,
+    login_server: bool | None = None, vllm_server: bool | None = None,
 ) -> list[Step]:
     """Return a deterministic plan; all validation happens before Docker runs.
 
@@ -191,7 +191,8 @@ def plan(
     an insight service is enabled. Its services stop with a stopped or restarted serving profile; insight_start
     names those that start with a serving profile, the ones whose mode is true. insight_build names the image
     builders and insight_off the services whose settings have turned them off. login_server is [login] enabled: the
-    login service starts and stops with the serving profiles, like the terminal server.
+    login service starts and stops with the serving profiles, like the terminal server. vllm_server is [vllm]
+    enabled: vLLM, and its inference router with the login service, serve with the serving profiles.
     """
     if mode not in MODES:
         raise ValueError(f"Unknown mode: {mode}")
@@ -209,6 +210,9 @@ def plan(
         profiles += (insight.PROFILE,)
     if login_server is not None:
         profiles += (login.PROFILE,)
+    if vllm_server is not None:
+        profiles += (vllm.PROFILE,)
+    vllm_services = (vllm.SERVICE, *((vllm.ROUTER,) if login_server else ()))
 
     # The first Compose command loads every selected profile, so an invalid configuration fails before any change.
     steps: list[Step] = []
@@ -226,6 +230,8 @@ def plan(
             builders += tuple(insight_build)
         if login_server:
             builders += (login.SERVICE,)
+        if vllm_server:
+            builders += (vllm.SERVICE,)
         description = "Refresh base images and rebuild the local images" if options else "Build the local images"
         return steps + [Step(profiles, ("build", *options, *builders), description)]
 
@@ -250,6 +256,8 @@ def plan(
             services += insight.ALL_SERVICES
         if login_server is False or (login_server and stop_terminal):
             services += (login.SERVICE,)
+        if vllm_server is False or (vllm_server and stop_terminal):
+            services += vllm_services
         # Compose down removes each container without the separate "Going to remove" list.
         if remove_containers:
             steps.append(Step(profiles, ("down", *services), f"Stop and remove the {serving} containers"))
@@ -265,7 +273,8 @@ def plan(
         terminal = terminal_server if stop_terminal else None
         return plan(serving, wait_timeout=wait_timeout, terminal_server=terminal, cpu=cpu,
                     mcpo_server=mcpo_server, web_search=web_search, recreate=True, insight_server=insight_server,
-                    insight_start=insight_start, insight_off=insight_off, login_server=login_server)
+                    insight_start=insight_start, insight_off=insight_off, login_server=login_server,
+                    vllm_server=vllm_server)
 
     profile = mode
     targets = ("ollama-offline",) if import_definitions else SERVICES[profile]
@@ -285,6 +294,9 @@ def plan(
     start_login = login_server and profile in SERVING and not import_definitions
     if login_server is not None and not start_login:
         others += (login.SERVICE,)
+    start_vllm = vllm_server and profile in SERVING and not import_definitions
+    if vllm_server is not None and not start_vllm:
+        others += vllm_services
     # A restart replaces the runners that the controller's runs use, so the controller stops with it; a plain run
     # keeps it, and Compose recreates Ollama only when its settings changed.
     if insight_server is False or (insight_server and (recreate or profile not in SERVING or import_definitions)):
@@ -323,6 +335,9 @@ def plan(
     if start_web_search:
         serving_profiles += (websearch.PROFILE,)
         serving_targets.append(websearch.SERVICE)
+    if start_vllm:
+        serving_profiles += (vllm.PROFILE,)
+        serving_targets.extend(vllm_services)
     if start_terminal:
         serving_profiles += (deployment.TERMINAL_PROFILE,)
         serving_targets.append(deployment.TERMINAL_SERVICE)
@@ -871,6 +886,10 @@ def follow_logs(compose: Compose, mode: str, *, dry_run: bool, import_definition
         profiles += (login.PROFILE,)
         if mode in SERVING:
             targets += (login.SERVICE,)
+    if compose.settings.vllm_enabled and not import_definitions and mode != "download":
+        profiles += (vllm.PROFILE,)
+        if mode in SERVING:
+            targets += vllm.services(compose.settings)
 
     step = Step(profiles, ("logs", "--follow", "--tail", "0", *targets), "Follow live Compose logs")
     # Following output does not change services. Give up the project lock first
@@ -1017,11 +1036,12 @@ COMMAND_HELP = {
     ),
     "upgrade": CommandHelp("Pull updated base images and rebuild local images.", (*COMPOSE_OPTIONS, "--with-apt-repos")),
     "download": CommandHelp(
-        "Download selected Ollama models, prepare enabled MCPO tools and stage research recipes.",
+        "Download selected Ollama models, prepare enabled MCPO tools, stage research recipes and fetch the vLLM "
+        "checkpoint.",
         (*DEPLOYMENT_OPTIONS, *DOWNLOAD_MODEL_OPTIONS),
-        "Parts are models, mcpo and research. Omit the parts to download models, and to prepare tools and stage\n"
-        "research recipes when MCPO and research are enabled. If a custom model list leaves out a research\n"
-        "recipe's model, run 'loaf download models' to download just that list.",
+        "Parts are models, mcpo, research and vllm. Omit the parts to download models, and to prepare tools, stage\n"
+        "research recipes and fetch the vLLM checkpoint when MCPO, research and vLLM are enabled. If a custom model\n"
+        "list leaves out a research recipe's model, run 'loaf download models' to download just that list.",
     ),
     "run": CommandHelp(
         "Start Ollama and WebUI: offline for disconnected use, online with internet access.",
@@ -2845,7 +2865,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     download_parts = ()
     if args.mode == "download":
         defaults = ("models", *(("mcpo",) if settings.mcpo_enabled else ()),
-                    *(("research",) if research.active(settings) else ()))
+                    *(("research",) if research.active(settings) else ()),
+                    *(("vllm",) if settings.vllm_enabled else ()))
         download_parts = download_selection.resolve(defaults)
         if not download_parts:
             parser.error("No enabled download parts selected.")
@@ -2855,6 +2876,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             parser.error("The mcpo download part requires [mcpo] enabled = true in config.ini.")
         if "research" in download_parts and not research.active(settings):
             parser.error("The research download part requires [research] enabled = true or manual in config.ini.")
+        if "vllm" in download_parts and not settings.vllm_enabled:
+            parser.error("The vllm download part requires [vllm] enabled = true in config.ini.")
     if export_models:
         workflow_mode = "download"
     elif import_models:
@@ -2954,7 +2977,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     ask_docker = not args.dry_run and serving != insight.PROFILE and (args.mode == "restart" or (
         args.mode == "stop" and serving is not None
         and (settings.terminal_server_enabled or settings.mcpo_enabled or settings.web_search_enabled
-             or insight.active(settings) or settings.login_enabled)))
+             or insight.active(settings) or settings.login_enabled or settings.vllm_enabled)))
 
     cpu_file = assets.DATA_DIR / "compose.cpu.yml"
     if (args.cpu or args.mode == "restart") and not cpu_file.is_file():
@@ -2973,6 +2996,9 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     # Refuse ROCm serving when the host lacks required device files.
     def check_gpu_host(on_cpu: bool) -> None:
         """Name the device nodes and WSL libraries that ROCm serving maps and the host lacks, before any change."""
+        if args.mode in ("run", "restart") and serving != insight.PROFILE \
+                and (problem := vllm.serving_problem(settings, cpu=on_cpu)):
+            raise acceleration.AccelerationError(problem)
         if args.mode in ("run", "restart") and acceleration.overlay(settings, cpu=on_cpu):
             if missing := acceleration.missing_host_files(settings):
                 raise acceleration.AccelerationError(
@@ -3013,6 +3039,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
         if settings.terminal_server_enabled and args.mode in ("run", "restart") and not settings.auth:
             parser.error("The terminal server requires [webui] auth = true.")
+        # restart also checks the CPU serving that it finds running, under the lock.
+        if args.mode in ("run", "restart") and serving != insight.PROFILE \
+                and (problem := vllm.serving_problem(settings, cpu=args.cpu)):
+            parser.error(problem)
         mcpo_download = settings.mcpo_enabled and "mcpo" in download_parts
         mcpo_serving = settings.mcpo_enabled and args.mode in ("run", "restart")
         if mcpo_serving and not settings.auth:
@@ -3036,6 +3066,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 insight_server=insight.active(settings), insight_start=insight.services(settings, "true"),
                 insight_build=insight.builders(settings),
                 insight_off=insight.services(settings, "false"), login_server=settings.login_enabled,
+                vllm_server=settings.vllm_enabled,
             )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
@@ -3152,7 +3183,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                              stop_terminal=other not in state.profiles, mcpo_server=settings.mcpo_enabled,
                              web_search=settings.web_search_enabled, insight_server=insight.active(settings),
                              insight_start=insight.services(settings, "true"),
-                             insight_off=insight.services(settings, "false"), login_server=settings.login_enabled)
+                             insight_off=insight.services(settings, "false"), login_server=settings.login_enabled,
+                             vllm_server=settings.vllm_enabled)
                 if mcpo_definition is not None:
                     compose.mcpo_generation = mcpo.prepare(
                         project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry, online=False,
@@ -3193,6 +3225,11 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                             f"Stage research recipes {recipes}",
                             lambda: research.stage(project_dir, namespace, settings, layer_dirs,
                                                    dry_run=False, verbose=compose.verbose))
+            if "vllm" in download_parts:
+                # A complete checkpoint stays; the container fetches only what is missing and is removed afterwards.
+                step = Step((vllm.DOWNLOAD_PROFILE,), ("run", "--rm", vllm.DOWNLOAD_SERVICE),
+                            f"Download {settings.vllm_model} at {settings.vllm_revision[:12]} for vLLM")
+                execute_plan(compose, [step], lock_path=lock_path, dry_run=args.dry_run)
 
         if args.dry_run and args.mode in ("stop", "restart") and serving:
             if deployment.TERMINAL_SERVICE in steps[0].arguments:

@@ -2,10 +2,10 @@
 
 > ℹ️ [AI and Development Disclosure](#development-disclosure)&nbsp;&nbsp;-&nbsp;&nbsp;Read before use
 
-[![CLI baseline · 2026-12-06 14:38 — 463/463 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-06-143842-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
+[![CLI baseline · 2026-12-06 15:33 — 475/475 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-06-153327-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
 
 [![Docker · 2026-12-05 16:24 — 42/43 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-12-05-162401-0100--test-badge-run)
-[![Open Terminal · 2026-12-06 14:38 — 20/20 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-06-143842-0100--test-badge-run)
+[![Open Terminal · 2026-12-06 15:33 — 20/20 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-06-153327-0100--test-badge-run)
 [![GPU inference · 2026-12-05 16:24 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-12-05-162401-0100--test-badge-run)
 [![Model catalog · 2026-12-05 11:02 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-12-05-110210-0100--test-badge-run)
 

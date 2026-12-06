@@ -7,6 +7,31 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
+## 2026-12-06 15:35 +0100 — vLLM serving on the RTX 4070 Ti SUPER
+
+- Scope: the optional vLLM backend with Qwen2.5-0.5B-Instruct at `7ae5576…`, NVIDIA driver 610.88, Docker Engine
+  26.1.5 and Compose 2.26.1, in the default deployment and two disposable namespaces.
+- `loaf build` with `[vllm] enabled = true` built `loaf/vllm` (25.7 GB on disk); `loaf download vllm` fetched the
+  checkpoint (954 MB, eight files, no pickled weights) and ended with `[ok]`.
+- Finding: the first `loaf run online` failed because Docker mounts tmpfs `noexec` and Triton loads the kernels
+  that torch.compile builds from `/tmp`. The `vllm` service now mounts `/tmp` with `exec,nosuid,nodev`. The next
+  start was healthy after 40 seconds, with 0.93 GiB for the weights, a 1.88 GiB KV cache for 163,840 tokens and
+  CUDA graphs captured in 3 seconds; the GPU used 5.7 GiB in total with Ollama loaded.
+- Finding: Open WebUI had saved its default `https://api.openai.com/v1` connection with the OpenAI API switched
+  off, and turning the API on for vLLM would have activated it. The sync now turns such connections off one by one
+  first. The default deployment's database then held the default address with `enable: false` and loaf's router
+  address; after `loaf run online` with vLLM disabled, the `vllm` and `inference-vllm` containers stopped and
+  loaf's address was gone while the default stayed off.
+- `RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 python -m unittest tests.test_docker_vllm` passed both cases. Without the
+  login service, the first account of a fresh WebUI listed the model and got a reply over the direct connection
+  (50 seconds in total). With it, the WebUI administrator listed the model, a plain account saw none until the
+  administrator granted it to all users, and then two accounts each listed it and got a reply through the router
+  (66 seconds). From the WebUI container, `vllm:8000` was unreachable, and the router answered `401` to unsigned
+  listing and chat requests and to a forged assertion. Both cases left no containers, volumes or image tags.
+- `loaf status` reported `Optional service vLLM: [ok]` and the image. `loaf test --badges` passed: 496 ok, 71 skipped.
+- Follow-up: static LoRA adapters, per-account adapter routing and the benchmarks of P1.1; backups of the `vllm`
+  volume and image.
+
 ## 2026-12-06 15:25 +0100 — OpenLIT-only research gate and chat search privacy
 
 - With the author's permission, recreated the default deployment's login, Open WebUI and OpenLIT volumes. Rauthy

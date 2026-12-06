@@ -29,6 +29,8 @@ ARCHIVE_VERSION = 3
 OPEN_TERMINAL_IMAGE = "ghcr.io/open-webui/open-terminal:0.17.20-slim"
 # SearXNG is the optional keyless web search backend for Open WebUI.
 WEB_SEARCH_IMAGE = "searxng/searxng:2026.12.1-6438ff578"
+# vLLM serves the optional shared base model; the digest pins the CUDA build for x86_64.
+VLLM_IMAGE = "vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
 TERMINAL_SECRET = Path("config/terminal-server.key")
 # The bearer key that the research controller and the dispatcher in the Ollama container share.
 RESEARCH_SECRET = Path("config/research.key")
@@ -57,7 +59,7 @@ class ConfigError(ValueError):
 
 
 # The Settings fields of these sections carry the section name: [mcpo] enabled is mcpo_enabled.
-PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "research", "research.controller",
+PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "vllm", "research", "research.controller",
                      "insight.telemetry", "insight.openlit", "login", "package")
 
 
@@ -109,6 +111,39 @@ def positive_float(value: str) -> float:
     number = float(value)
     if not isfinite(number) or number <= 0:
         raise ValueError("expected a finite positive number")
+
+    return number
+
+
+# A Hugging Face repository, OWNER/NAME, which also names the checkpoint's directory in the vllm volume.
+def vllm_model_value(value: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}", value):
+        raise ValueError("expected a Hugging Face repository OWNER/NAME")
+
+    return value
+
+
+# A full commit, so a download always fetches the same files; branch and tag names can move.
+def vllm_revision_value(value: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{40}", value):
+        raise ValueError("expected the repository's full 40-character lowercase commit")
+
+    return value
+
+
+# The model name that Open WebUI shows and that requests select; Ollama's names keep their colon tag.
+def vllm_name_value(value: str) -> str:
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", value):
+        raise ValueError("expected a lowercase name of letters, digits, dots, dashes and underscores")
+
+    return value
+
+
+# vLLM reserves this share of the GPU's memory for the weights and the KV cache; Ollama uses the rest.
+def gpu_share_value(value: str) -> float:
+    number = positive_float(value)
+    if number >= 1:
+        raise ValueError("expected a share of the GPU memory between 0 and 1")
 
     return number
 
@@ -593,6 +628,17 @@ class Settings:
     web_search_result_count: int = setting("web_search", web_search_result_count_value, 5,
                                            env="LOAF_WEB_SEARCH_RESULT_COUNT")
 
+    # The optional vLLM backend serves one pinned checkpoint beside Ollama, on the same GPU.
+    vllm_enabled: bool = setting("vllm", boolean_value, False, env="LOAF_VLLM_ENABLE")
+    vllm_image: str = setting("images", image_value, VLLM_IMAGE, env="LOAF_VLLM_BASE_IMAGE")
+    vllm_model: str = setting("vllm", vllm_model_value, "Qwen/Qwen2.5-0.5B-Instruct", env="LOAF_VLLM_MODEL")
+    vllm_revision: str = setting("vllm", vllm_revision_value, "7ae557604adf67be50417f59c2c2f167def9a775",
+                                 env="LOAF_VLLM_REVISION")
+    vllm_name: str = setting("vllm", vllm_name_value, "qwen2.5-0.5b-instruct", env="LOAF_VLLM_NAME")
+    vllm_gpu_memory_utilization: float = setting("vllm", gpu_share_value, 0.25,
+                                                 env="LOAF_VLLM_GPU_MEMORY_UTILIZATION")
+    vllm_max_model_len: int = setting("vllm", positive_int, 8192, env="LOAF_VLLM_MAX_MODEL_LEN")
+
     # [research] enabled is the master switch of research: false keeps Ollama's research hook passing runners
     # through, and the controller does not run. true starts the controller with the serving profile when
     # [research.controller] is true; manual starts it only with loaf run insight. Each [insight.<service>] section
@@ -668,6 +714,11 @@ class Settings:
         values["LOAF_RESEARCH_ENABLE"] = "false" if self.research_enabled == "false" else "true"
         if self.research_controller_account_port is not None:
             values["LOAF_RESEARCH_ACCOUNT_PORT"] = str(self.research_controller_account_port)
+        # The checkpoint's path in the vllm volume, and the connection Open WebUI keeps: direct without the login
+        # service, through its signed inference router with it.
+        values["LOAF_VLLM_CHECKPOINT"] = f"{self.vllm_model.replace('/', '--')}/{self.vllm_revision}"
+        values["LOAF_WEBUI_VLLM_URL"] = "" if not self.vllm_enabled else \
+            "http://inference-vllm:8090/v1" if self.login_enabled else "http://vllm:8000/v1"
 
         # The banner timestamp makes Open WebUI refresh the notice on each start.
         return {

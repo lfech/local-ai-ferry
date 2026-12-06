@@ -137,6 +137,49 @@ combination outside them may not work.
 [Ollama GPU support](https://docs.ollama.com/gpu) ·
 [ROCDXG](https://github.com/ROCm/librocdxg)
 
+### vLLM
+
+vLLM can serve one pinned Hugging Face checkpoint beside Ollama on the same
+NVIDIA GPU. Open WebUI lists it as a model of an OpenAI-compatible connection,
+under `[vllm] name`. Enable it, build its image, fetch the checkpoint and
+serve as usual:
+
+```ini
+[vllm]
+enabled = true
+```
+
+```bash
+loaf build
+loaf download vllm
+loaf run offline
+```
+
+`loaf build` builds `loaf/vllm` from the pinned `[images] vllm_image`, about
+26 GB on disk after a 9.5 GB download. `loaf download vllm` runs the one-off
+`vllm-download` container, the only vLLM container with an outbound network.
+It fetches `[vllm] model` at its full commit `revision` into the `vllm`
+volume: safetensors weights, configuration, tokenizer files and the license,
+never pickled weights or remote code. A complete checkpoint is kept.
+
+Both serving profiles start the `vllm` service. It runs as an unprivileged
+user on an internal network, with Hugging Face's offline switches and no
+usage statistics, reads the checkpoint read-only and refuses adapters at
+runtime. `[vllm] gpu_memory_utilization` is the share of the GPU memory that
+it reserves for the weights and the KV cache, a quarter by default; Ollama
+uses the rest. The first start compiles kernels and captures CUDA graphs:
+the Qwen2.5-0.5B-Instruct default is ready in about a minute on an RTX 4070
+Ti SUPER. `loaf stop` and `loaf restart` treat it like the other optional
+services, and serving with `[vllm] enabled = false` stops it again.
+
+`--cpu` and `[ollama] gpu_backend = rocm` fail before any change while vLLM
+is enabled, because its image needs NVIDIA's CUDA runtime. Backups do not
+carry the vLLM image or the `vllm` volume yet; run `loaf build` and
+`loaf download vllm` on the destination. With the login service, Open WebUI
+reaches vLLM only through a signed router.
+[vLLM access](open-webui.md#vllm-access) ·
+[vLLM](https://docs.vllm.ai/)
+
 ### Stop and inspect the deployment
 
 [`loaf stop`](cli-help.md#stop) stops the deployment, [`loaf restart`](cli-help.md#restart)

@@ -217,6 +217,12 @@ read those runs through `loaf research`. The account download contains the avail
 environment and result files. Raw runner responses are available through the operator export. Account run
 measurements stay in the local runs volume.
 
+Each account run belongs to the opaque account ID of the researcher who submitted it. Group sharing is off: no
+group, role or administrator grant opens another account's run through the API. The run store reserves a
+grant table for later sharing. A grant will name a Rauthy group by its ID, not its name, so that renaming a group
+cannot pass access on. It will allow one of the actions `use`, `submit`, `modify`, `share` or `release`, and
+only together with the role that the action needs.
+
 ## Backups
 
 Transfer settings and images with the research data for disconnected use. The `research` and `research-runs`

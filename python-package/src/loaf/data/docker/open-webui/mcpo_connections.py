@@ -26,6 +26,12 @@ API_KEYS_KEY = "auth.enable_api_keys"
 OLLAMA_BASE_URLS_KEY = "ollama.base_urls"
 OLLAMA_API_CONFIGS_KEY = "ollama.api_configs"
 FERRY_ROUTER_URLS = {"http://inference-offline:8090", "http://inference-online:8090"}
+OPENAI_ENABLE_KEY = "openai.enable"
+OPENAI_BASE_URLS_KEY = "openai.api_base_urls"
+OPENAI_API_KEYS_KEY = "openai.api_keys"
+OPENAI_API_CONFIGS_KEY = "openai.api_configs"
+# The [vllm] addresses that loaf may have saved: direct without the login service, the router with it.
+VLLM_URLS = {"http://vllm:8000/v1", "http://inference-vllm:8090/v1"}
 TERMINAL_CONNECTIONS_KEY = "terminal_server.connections"
 BANNERS_KEY = "ui.banners"
 # With the login service, Open WebUI offers no password form or sign-up; without it the form must come back.
@@ -331,6 +337,50 @@ def sync_chat_traces(environ, db):
                    (content, meta, now, CHAT_TRACES_ID))
 
 
+# Keep loaf's [vllm] connection in Open WebUI's OpenAI connections: the address of LOAF_WEBUI_VLLM_URL, or none.
+def sync_vllm(environ, db):
+    """Replace any [vllm] address that loaf saved with the current one, keeping the administrator's connections and
+    the saved settings of loaf's connection. Open WebUI keys each connection's settings by its list position, so
+    the settings move with their address. Turning the OpenAI API on for vLLM turns the connections that it kept
+    inactive off one by one, so that none of them, such as Open WebUI's default api.openai.com, starts to answer.
+    Return the seeding environment for a database without the rows."""
+    desired = environ.get("LOAF_WEBUI_VLLM_URL", "")
+    row = db.execute("SELECT value FROM config WHERE key = ?", (OPENAI_BASE_URLS_KEY,)).fetchone() \
+        if db is not None else None
+    if row is None:
+        # Open WebUI seeds the rows from these variables when it first starts, with no other connection.
+        return {"ENABLE_OPENAI_API": "true", "OPENAI_API_BASE_URLS": desired, "OPENAI_API_KEYS": ""} if desired else {}
+
+    urls, _ = update_setting(db, OPENAI_BASE_URLS_KEY, [], lambda value: value)
+    keys, _ = update_setting(db, OPENAI_API_KEYS_KEY, [], lambda value: value)
+    configs, _ = update_setting(db, OPENAI_API_CONFIGS_KEY, {}, lambda value: value)
+    enabled, unsaved = update_setting(db, OPENAI_ENABLE_KEY, False, lambda value: value)
+    if not isinstance(urls, list) or not isinstance(keys, list) or not isinstance(configs, dict):
+        return {}
+
+    entries, saved = [], {}
+    for index, url in enumerate(urls):
+        config = configs.get(str(index), {})
+        config = config if isinstance(config, dict) else {}
+        if url in VLLM_URLS:
+            saved = config
+        else:
+            entries.append((url, keys[index] if index < len(keys) else "", config))
+    if desired:
+        if enabled is not True:
+            entries = [(url, key, {**config, "enable": False}) for url, key, config in entries]
+        entries.append((desired, "", {**saved, "enable": saved.get("enable", True)}))
+
+    new_keys = [key for _, key, _ in entries]
+    new_configs = {str(index): config for index, (_, _, config) in enumerate(entries)}
+    update_setting(db, OPENAI_BASE_URLS_KEY, [], lambda _: [url for url, _, _ in entries])
+    update_setting(db, OPENAI_API_KEYS_KEY, [], lambda _: new_keys)
+    update_setting(db, OPENAI_API_CONFIGS_KEY, {}, lambda _: new_configs)
+    if desired:
+        update_setting(db, OPENAI_ENABLE_KEY, True, lambda _: True)
+    return {"ENABLE_OPENAI_API": "true"} if desired and unsaved else {}
+
+
 # Open WebUI treats absent or malformed environment JSON as unset.
 def environment_json(environ, key, default):
     # Open WebUI treats absent or malformed environment JSON as unset.
@@ -367,6 +417,7 @@ def apply_settings(environ, desired, db=None, marker=None):
 
     if db is not None:
         sync_chat_traces(environ, db)
+    vllm_seed = sync_vllm(environ, db)
 
     # Only sync catalogue values when startup sync is enabled.
     sync = config_sync_enabled(environ)
@@ -416,7 +467,7 @@ def apply_settings(environ, desired, db=None, marker=None):
         update_setting(db, BANNERS_KEY, [], lambda current: select_banner(current or [], banner))
         select_model_tools(db, tool_ids)
     # New volumes get these values through Open WebUI's normal seeding.
-    updated_environ = dict(environ)
+    updated_environ = {**environ, **vllm_seed}
     if seed_servers and servers != initial_servers:
         updated_environ["TOOL_SERVER_CONNECTIONS"] = json.dumps(servers)
     if seed_metadata and metadata != initial_metadata:

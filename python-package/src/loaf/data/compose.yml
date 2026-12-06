@@ -79,6 +79,8 @@ x-webui: &webui
     SEARXNG_LANGUAGE: "${LOAF_WEB_SEARCH_LANGUAGE:-all}"
     WEB_SEARCH_RESULT_COUNT: "${LOAF_WEB_SEARCH_RESULT_COUNT:-5}"
     WEBUI_BANNERS: "${LOAF_WEBUI_BANNERS:-[]}"
+    # The OpenAI-compatible address of [vllm] that the startup sync keeps as loaf's connection; blank removes it.
+    LOAF_WEBUI_VLLM_URL: "${LOAF_WEBUI_VLLM_URL:-}"
     # true while [insight.telemetry] is enabled: the startup sync installs loaf's chat trace filter, global and
     # active, and removes it again with false.
     LOAF_CHAT_TRACES: "${LOAF_CHAT_TRACES:-false}"
@@ -204,7 +206,8 @@ services:
       <<: *webui-settings
       OFFLINE_MODE: "${LOAF_ONLINE_OFFLINE_MODE:-false}"
       HF_HUB_OFFLINE: "${LOAF_ONLINE_HF_HUB_OFFLINE:-0}"
-    networks: [connected, terminal-control, search-control]
+    # The internal inference network reaches only [vllm]; Ollama serves on the connected network.
+    networks: [connected, inference, terminal-control, search-control]
 
   terminal-server:
     scale: 1
@@ -293,6 +296,88 @@ services:
       retries: 12
       start_period: 20s
       start_interval: 1s
+    restart: unless-stopped
+
+  # --- [vllm]: the optional shared-base backend. vllm-download fetches the pinned checkpoint with loaf download
+  # vllm; vllm serves it offline on the internal inference network with an OpenAI-compatible API. Without the
+  # login service Open WebUI connects to it directly; compose.login.yml routes it through inference-vllm instead.
+  vllm-download:
+    scale: 1
+    profiles: [vllm-download]
+    image: loaf/vllm:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    entrypoint: [python3, /usr/local/lib/loaf/vllm-download.py]
+    environment:
+      LOAF_VLLM_MODEL: "${LOAF_VLLM_MODEL:-}"
+      LOAF_VLLM_REVISION: "${LOAF_VLLM_REVISION:-}"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+      HF_HOME: /tmp/huggingface
+    volumes:
+      - vllm:/vllm
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    networks: [download]
+    restart: "no"
+
+  vllm:
+    scale: 1
+    profiles: [vllm]
+    image: loaf/vllm:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    build:
+      context: ${LOAF_DOCKER_DIR:-./docker}/vllm
+      args:
+        VLLM_IMAGE: ${LOAF_VLLM_BASE_IMAGE:-vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1}
+    # Only the configured checkpoint, by its fixed path; no runtime adapter changes and no remote resolvers.
+    entrypoint: [vllm, serve]
+    command:
+      - "/vllm/models/${LOAF_VLLM_CHECKPOINT:-none}"
+      - --served-model-name
+      - "${LOAF_VLLM_NAME:-vllm}"
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --gpu-memory-utilization
+      - "${LOAF_VLLM_GPU_MEMORY_UTILIZATION:-0.25}"
+      - --max-model-len
+      - "${LOAF_VLLM_MAX_MODEL_LEN:-8192}"
+    user: "65534:65534"
+    environment:
+      HOME: /tmp
+      VLLM_CACHE_ROOT: /tmp/vllm
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      VLLM_NO_USAGE_STATS: "1"
+      DO_NOT_TRACK: "1"
+      VLLM_ALLOW_RUNTIME_LORA_UPDATING: "false"
+    volumes:
+      - vllm:/vllm:ro
+    # torch.compile and Triton load the kernels that they compile from their caches here, so the scratch space must
+    # allow execution; it disappears with the container.
+    tmpfs:
+      - /tmp:rw,exec,nosuid,nodev,size=4g
+    shm_size: 2g
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    gpus: all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    networks: [inference]
+    healthcheck:
+      test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+      # Loading the checkpoint and capturing CUDA graphs take minutes on the first start.
+      start_period: 15m
+      start_interval: 2s
+    stop_grace_period: 30s
     restart: unless-stopped
 
   # --- Insight profile: the research controller and the insight services. Each one's enabled = true starts it
@@ -536,6 +621,8 @@ volumes:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-openlit-data"
   login:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-login"
+  vllm:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-vllm"
 
 # --- Routing: downloader access and browser publishing are separate from Ollama ---
 networks:

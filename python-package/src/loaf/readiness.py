@@ -10,7 +10,7 @@ import socket
 import subprocess
 from typing import TYPE_CHECKING
 
-from . import acceleration, assets, config, insight, login, mcpo, research, statusline, testdeps, transfer, websearch
+from . import acceleration, assets, config, insight, login, mcpo, research, statusline, testdeps, transfer, vllm, websearch
 from .deployment import PROFILES, SERVING_OLLAMA, SERVING_WEBUI, TERMINAL_PROFILE, Step
 
 if TYPE_CHECKING:
@@ -57,6 +57,8 @@ def compose_output(compose: Compose, *arguments: str) -> str:
         profiles += (insight.PROFILE,)
     if compose.settings.login_enabled:
         profiles += (login.PROFILE,)
+    if compose.settings.vllm_enabled:
+        profiles += (vllm.PROFILE,)
 
     step = Step(profiles, arguments)
     if compose.verbose >= 2:
@@ -364,13 +366,14 @@ def _configuration(compose: Compose, report, cpu: bool, early: dict):
         (compose.settings.mcpo_enabled, mcpo.image_name(compose.namespace), "MCPO"),
         (compose.settings.web_search_enabled, websearch.image_name(compose.namespace), "web search"),
         (compose.settings.login_enabled, login.image_name(compose.namespace), "login"),
+        (compose.settings.vllm_enabled, vllm.image_name(compose.namespace), "vLLM"),
     )
     # Every image of the insight profile, enabled when research or its service needs it.
     needed = insight.images(compose.settings, compose.namespace)
     tag = config.namespace_name(compose.namespace) or "latest"
     optional += tuple((f"{image}:{tag}" in needed, f"{image}:{tag}", "insight") for image in insight.ALL_IMAGES)
 
-    for enabled, _, label in optional[:4]:
+    for enabled, _, label in optional[:5]:
         print_result("OK" if enabled else "SKIP", f"Optional service {label}", "enabled" if enabled else "disabled")
     print_result("OK" if insight.active(compose.settings) else "SKIP", "Optional services research and insight",
                  insight.describe_modes(compose.settings))

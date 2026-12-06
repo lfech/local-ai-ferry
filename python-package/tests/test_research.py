@@ -688,6 +688,10 @@ class ControllerTests(unittest.TestCase):
         with request(f"/v2/runs/{mine}/export") as response:
             with tarfile.open(fileobj=io.BytesIO(response.read()), mode="r:gz") as archive:
                 self.assertEqual(archive.getnames(), [f"{mine}/manifest.json", f"{mine}/result.json"])
+        # Group sharing stays off: a stored grant gives no other account access, and only known actions store.
+        store.execute("INSERT INTO run_grants VALUES (?, ?, ?)", theirs, "g" * 24, "use")
+        with self.assertRaises(sqlite3.IntegrityError):
+            store.execute("INSERT INTO run_grants VALUES (?, ?, ?)", theirs, "g" * 24, "read-all")
         for run in (theirs, historical):
             for suffix, method in (("", "GET"), ("/export", "GET"), ("/cancel", "POST")):
                 with self.subTest(run=run, suffix=suffix), self.assertRaises(urllib.error.HTTPError) as found:

@@ -64,12 +64,14 @@ class NoRedirect(HTTPRedirectHandler):
 
 
 class LoginService:
-    """One disposable project whose login service, and optionally the offline WebUI, runs in namespace NAME."""
+    """One disposable project whose login service, and optionally the offline WebUI, runs in namespace NAME. With
+    vllm, the WebUI also gets [vllm] behind its signed router, serving a copy of the default deployment's
+    checkpoint."""
 
-    def __init__(self, root: Path, *, webui=False):
+    def __init__(self, root: Path, *, webui=False, vllm=False):
         self.namespace = f"lg{uuid4().hex[:8]}"
         self.project, self.port, self.webui_port = root / self.namespace, free_port(), free_port()
-        self.webui = webui
+        self.webui, self.vllm = webui or vllm, vllm
         self.base = f"http://127.0.0.1:{self.port}/auth/v1"
         self.issuer = f"http://login.localhost:{self.port}/auth/v1"
         self.api_key = "API-Key fixture$" + secrets.token_hex(32)
@@ -78,21 +80,25 @@ class LoginService:
         (self.project / "config/config.ini").write_text(
             f"[launcher]\nnamespace = {self.namespace}\n[login]\nenabled = true\nport = {self.port}\n"
             f"subnet = 198.19.{random.randrange(256)}.0/24\n[webui]\nport = {self.webui_port}\n"
-            "[terminal_server]\nenabled = false\n[mcpo]\nenabled = false\n[web_search]\nenabled = false\n")
+            "[terminal_server]\nenabled = false\n[mcpo]\nenabled = false\n[web_search]\nenabled = false\n"
+            + ("[vllm]\nenabled = true\ngpu_memory_utilization = 0.2\nmax_model_len = 4096\n" if vllm else ""))
         self.settings = config.load(self.project / "config", namespace_name=self.namespace)
         self.http = build_opener(ProxyHandler({}))
         command(["docker", "image", "tag", "loaf/login:latest", f"loaf/login:{self.namespace}"])
-        if webui:
+        if self.webui:
             command(["docker", "image", "tag", f"loaf/open-webui:{WEBUI_TAG}", f"loaf/open-webui:{self.namespace}"])
+        if vllm:
+            command(["docker", "image", "tag", "loaf/vllm:latest", f"loaf/vllm:{self.namespace}"])
 
     def compose(self, *arguments):
         compose = cli.Compose(self.project, namespace=self.namespace, project_name=f"loaf-{self.namespace}",
                               settings=self.settings)
-        step = cli.Step(("login", "offline") if self.webui else ("login",), arguments)
+        step = cli.Step(("login", *(("offline",) if self.webui else ()), *(("vllm",) if self.vllm else ())),
+                        arguments)
         env = dict(os.environ, **compose.prepare_step(step))
         if arguments[0] == "up":
             self.allow_fixture_access()
-        return command(compose.command(step), env=env, timeout=300, cwd=self.project)
+        return command(compose.command(step), env=env, timeout=900 if self.vllm else 300, cwd=self.project)
 
     # Test-only: an API key for users and roles, and the password grant for the research and OpenLIT clients.
     def allow_fixture_access(self):
@@ -115,13 +121,20 @@ class LoginService:
 
     def start(self):
         login.ensure_secrets(login.secret_file(self.settings, self.project), self.settings.login_tls_host)
+        if self.vllm:
+            # The checkpoint that loaf download vllm fetched for the default deployment, so the case needs no network.
+            command(["docker", "run", "--rm", "--network", "none", "--entrypoint", "cp", "-v", "loaf-vllm:/from:ro",
+                     "-v", f"loaf-{self.namespace}-vllm:/vllm", "loaf/vllm:latest", "-a", "/from/models", "/vllm/"],
+                    timeout=300)
         # The WebUI alone: its chats and grants need neither Ollama nor the model router.
-        self.compose("up", "-d", "--wait", "--no-deps", "login", *(("open-webui",) if self.webui else ()))
+        self.compose("up", "-d", "--wait", "--no-deps", "login", *(("open-webui",) if self.webui else ()),
+                     *(("vllm", "inference-vllm") if self.vllm else ()))
 
     def remove(self):
         self.compose("down", "--volumes")
         command(["docker", "image", "rm", f"loaf/login:{self.namespace}",
-                 *((f"loaf/open-webui:{self.namespace}",) if self.webui else ())])
+                 *((f"loaf/open-webui:{self.namespace}",) if self.webui else ()),
+                 *((f"loaf/vllm:{self.namespace}",) if self.vllm else ())])
 
     def call(self, method, path, body=None, *, form=None, token=None):
         # Token requests carry their client in the form; the API key administers users and roles.

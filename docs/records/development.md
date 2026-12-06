@@ -7,6 +7,27 @@ Git milestones use commit timestamps. Working-tree milestones use the
 associated verification time where it was recorded.
 Earlier entries use the current names for commands, paths and artifacts.
 
+## 2026-12-06 15:35 CET — Optional vLLM backend and research grant schema
+
+- Added the optional `[vllm]` backend of P1.1. `loaf build` builds `loaf/vllm` from the digest-pinned vLLM 0.34.0
+  image, `loaf download vllm` fetches one Hugging Face checkpoint at a full commit into the new `vllm` volume
+  (safetensors, configuration, tokenizer and license only), and both serving profiles start the `vllm` service
+  offline, unprivileged and without runtime adapter changes. The author's reference, Qwen2.5-0.5B-Instruct on the
+  RTX 4070 Ti SUPER, is the default. `--cpu` and ROCm fail before any change while vLLM is enabled.
+  [vLLM](../launcher.md#vllm)
+- Open WebUI gets one OpenAI-compatible connection: direct without the login service, and with it through the new
+  `inference-vllm` router. The router takes the WebUI's signed account assertions in a new `openai` mode that
+  passes only the model listing and text completions for the exact configured name. The WebUI patch signs
+  OpenAI requests for that origin. The startup sync keeps loaf's connection current and turns off connections
+  that an inactive OpenAI API had hidden, such as the default `api.openai.com`. [vLLM access](../open-webui.md#vllm-access)
+- `loaf status` checks the vLLM image; `loaf docker` lists and removes its image and volume. Backups do not carry
+  them yet, because a new archive type needs the author's approval.
+- Research runs got a reserved grant table keyed by Rauthy group ID with the actions `use`, `submit`, `modify`,
+  `share` and `release`. Nothing reads it while group sharing is disabled. [Account API](../research.md#account-api)
+- New tests: `tests/test_vllm.py` for settings, plans, the router's OpenAI mode, the assertion origin, the
+  connection sync and the download checks; `tests/test_docker_vllm.py` for live serving on the GPU with and
+  without the login service. [Verification](verification.md)
+
 ## 2026-12-06 15:25 CET — OpenLIT qualification and chat search privacy
 
 - The CPU research gate passed against OpenLIT alone, which closes OBS.3 and OBS.5 of the checklist. The login

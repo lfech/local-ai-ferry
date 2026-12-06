@@ -164,6 +164,22 @@ both serving profiles. Change the shared model catalogue in the selected `models
 for the serving profile to apply it. Open WebUI model access grants still apply to this catalogue. Ollama
 downloads, imports and server management use the operator's `loaf` commands. [Model selection](launcher.md#select-models)
 
+### vLLM access
+
+With `[vllm] enabled = true`, loaf keeps one OpenAI-compatible connection in Open WebUI for the
+[vLLM backend](launcher.md#vllm): `http://vllm:8000/v1` without the login service, or the `inference-vllm`
+router at `http://inference-vllm:8090/v1` with it. The router works like Ollama's: Open WebUI signs each request
+with a 30-second assertion of the signed-in account, and the router refuses requests without one. It passes only
+the model listing and text completions for `[vllm] name`; vLLM's adapter, tokenizer and metrics routes stay
+unreachable, and Open WebUI has no route to vLLM itself. Accounts see the model once an administrator grants
+access to it in **Workspace → Models**, as for Ollama's models.
+
+The settings sync replaces only the address that loaf saved, keeps the saved options of loaf's connection and the
+administrator's own connections, and removes loaf's connection when vLLM is turned off. When it turns Open WebUI's
+OpenAI API on for vLLM, it turns off the connections that the API had kept inactive, such as Open WebUI's default
+`https://api.openai.com/v1`, so that none of them starts to answer. The connection follows the deployment also with
+`[webui] disable_startup_config_sync = true`.
+
 ### Account identity and revocation
 
 Ferry services accept only access tokens that the configured login issuer issued to their own client. Each
@@ -258,9 +274,9 @@ admin panel last until the next run or restart.
 
 Set `[webui] disable_startup_config_sync = true` to keep the admin panel's
 values instead. Loaf then leaves stored settings alone and Open WebUI only
-seeds missing ones. The connection keys still follow the deployment: loaf's
-MCPO connections and the bearer key of its saved terminal connection, because
-a stale key breaks those services.
+seeds missing ones. The connections still follow the deployment: loaf's
+MCPO connections, the bearer key of its saved terminal connection, because
+a stale key breaks those services, and the [vLLM connection](#vllm-access).
 
 Set up image and video connections in **Settings → Images & Videos** in
 the admin area. Select the default models and set the image dimensions and

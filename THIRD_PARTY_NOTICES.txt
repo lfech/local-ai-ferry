@@ -79,6 +79,9 @@ required notices and follow the applicable attribution and modification terms.
   https://github.com/open-webui/mcpo/blob/main/LICENSE
 - SearXNG 2026.12.1 — AGPL-3.0-or-later.
   https://github.com/searxng/searxng/blob/master/LICENSE
+- vLLM 0.34.0, the optional vLLM image with its bundled PyTorch, CUDA and
+  Python packages — Apache-2.0 for vLLM; check the image for the others.
+  https://github.com/vllm-project/vllm/blob/v0.34.0/LICENSE
 - OpenTelemetry Collector 0.166.0 (core distribution), copied into the
   loaf/research image for the telemetry collector — Apache-2.0.
   https://github.com/open-telemetry/opentelemetry-collector-releases/blob/main/LICENSE
@@ -114,6 +117,8 @@ required notices and follow the applicable attribution and modification terms.
 - Qwen3 4B and 14B GGUF examples — Apache-2.0.
   https://huggingface.co/Qwen/Qwen3-4B-GGUF/blob/main/LICENSE
   https://huggingface.co/Qwen/Qwen3-14B-GGUF/blob/main/LICENSE
+- Qwen2.5-0.5B-Instruct, the default vLLM checkpoint — Apache-2.0.
+  https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct/blob/7ae557604adf67be50417f59c2c2f167def9a775/LICENSE
 - Qwen2.5-Coder 7B and 14B Instruct GGUF examples — Apache-2.0.
   https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/blob/main/LICENSE
   https://huggingface.co/Qwen/Qwen2.5-Coder-14B-Instruct-GGUF/blob/main/LICENSE

@@ -1,4 +1,8 @@
-"""Serve the deployment's approved shared Ollama models to authenticated WebUI users."""
+"""Serve the deployment's approved shared models to authenticated WebUI users.
+
+LOAF_INFERENCE_API selects the backend's API: ollama, the default, for Ollama's own and OpenAI-compatible routes
+with Ollama's model names, or openai for vLLM's OpenAI routes with its exact served model names.
+"""
 
 from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,6 +18,9 @@ LISTS = {"/api/tags": ("models", "model"), "/api/ps": ("models", "model"), "/v1/
 READS = set(LISTS) | {"/api/version"}
 INFERENCE = {"/api/chat", "/api/generate", "/api/show", "/api/embed", "/api/embeddings",
              "/v1/chat/completions", "/v1/completions", "/v1/embeddings", "/v1/messages", "/v1/responses"}
+# vLLM: the model listing and text generation only; its adapter, tokenizer and admin routes stay unreachable.
+OPENAI_READS = {"/v1/models"}
+OPENAI_INFERENCE = {"/v1/chat/completions", "/v1/completions"}
 MAX_BODY = 32 * 1024 * 1024
 MAX_LIST = 8 * 1024 * 1024
 
@@ -25,6 +32,11 @@ def model_name(value):
     return name if ":" in name.rsplit("/", 1)[-1] else name + ":latest"
 
 
+# vLLM serves exactly its configured names; there is no tag to complete.
+def served_name(value):
+    return value if isinstance(value, str) and value else None
+
+
 class Router(BaseHTTPRequestHandler):
     # Close-delimited streaming preserves Ollama NDJSON and OpenAI SSE without emitting connection headers.
     timeout = 60
@@ -33,6 +45,7 @@ class Router(BaseHTTPRequestHandler):
     upstream_host: str
     upstream_port: int
     models: frozenset[str]
+    reads, inference, name = READS, INFERENCE, staticmethod(model_name)
 
     def reply(self, status, value):
         body = json.dumps(value).encode()
@@ -49,7 +62,7 @@ class Router(BaseHTTPRequestHandler):
         if len(tokens) != 1 or authenticate(self.key, self.audience, tokens[0], self.command, self.path) is None:
             return self.reply(401, {"error": "a current Ferry inference assertion is required"})
 
-        routes = READS if self.command == "GET" else INFERENCE
+        routes = self.reads if self.command == "GET" else self.inference
         if self.path not in routes:
             return self.reply(404, {"error": "unknown inference endpoint"})
         body = None
@@ -66,7 +79,7 @@ class Router(BaseHTTPRequestHandler):
                 return self.reply(400, {"error": "invalid inference request"})
             if not isinstance(request, dict):
                 return self.reply(400, {"error": "an inference request object is required"})
-            selected = model_name(request.get("model"))
+            selected = self.name(request.get("model"))
             if selected not in self.models:
                 return self.reply(404, {"error": "unknown inference model"})
             request["model"] = selected
@@ -89,7 +102,7 @@ class Router(BaseHTTPRequestHandler):
                 if not isinstance(listing, dict) or not isinstance(listing.get(field), list):
                     return self.reply(502, {"error": "invalid inference model listing"})
                 listing[field] = [row for row in listing[field] if isinstance(row, dict)
-                                  and model_name(row.get(identifier)) in self.models]
+                                  and self.name(row.get(identifier)) in self.models]
                 return self.reply(200, listing)
             self.send_response(response.status)
             self.send_header("Content-Type", response.getheader("Content-Type", "application/json"))
@@ -118,10 +131,15 @@ def main():
     Router.upstream_port = upstream.port or 80
     Router.audience = os.environ["LOAF_INFERENCE_ORIGIN"]
     Router.key = Path(os.environ["LOAF_INFERENCE_KEY_FILE"]).read_bytes()
+    api = os.environ.get("LOAF_INFERENCE_API", "ollama")
+    if api == "openai":
+        Router.reads, Router.inference, Router.name = OPENAI_READS, OPENAI_INFERENCE, staticmethod(served_name)
+    elif api != "ollama":
+        raise ValueError("LOAF_INFERENCE_API must be ollama or openai")
     approved = json.loads(os.environ["LOAF_INFERENCE_MODELS"])
-    if len(Router.key) < 32 or not isinstance(approved, list) or not all(model_name(name) for name in approved):
+    if len(Router.key) < 32 or not isinstance(approved, list) or not all(Router.name(name) for name in approved):
         raise ValueError("the inference router requires a signing key and approved model aliases")
-    Router.models = frozenset(map(model_name, approved))
+    Router.models = frozenset(map(Router.name, approved))
     with ThreadingHTTPServer(("0.0.0.0", 8090), Router) as server:
         server.serve_forever()
 

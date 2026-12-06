@@ -14,6 +14,8 @@ from urllib.parse import urlsplit
 HEADER = "X-Ferry-Inference-Identity"
 LIFETIME = 30
 ORIGIN = os.environ.get("LOAF_INFERENCE_ORIGIN", "").rstrip("/")
+# The [vllm] router's origin, which takes the same assertions for WebUI's OpenAI connection.
+VLLM_ORIGIN = os.environ.get("LOAF_INFERENCE_VLLM_ORIGIN", "").rstrip("/")
 ISSUER = os.environ.get("LOAF_WEBUI_LOGIN_ISSUER", "")
 KEY_FILE = os.environ.get("LOAF_INFERENCE_KEY_FILE", "")
 
@@ -54,7 +56,8 @@ def forwarded_headers(headers, url, method, request, user):
     """Strip reserved input and sign only for the exact internal origin and authenticated account."""
     headers = {name: value for name, value in headers.items() if name.lower() != HEADER.lower()}
     parts = urlsplit(url)
-    if not ORIGIN or f"{parts.scheme}://{parts.netloc}" != ORIGIN:
+    origin = f"{parts.scheme}://{parts.netloc}"
+    if not ORIGIN or origin not in (ORIGIN, VLLM_ORIGIN):
         return headers, False
 
     headers = {name: value for name, value in headers.items() if name.lower() not in ("authorization", "cookie")}
@@ -72,5 +75,5 @@ def forwarded_headers(headers, url, method, request, user):
                 target = parts.path or "/"
                 if parts.query:
                     target += "?" + parts.query
-                headers[HEADER] = sign(key, ORIGIN, account, method, target)
+                headers[HEADER] = sign(key, origin, account, method, target)
     return headers, True

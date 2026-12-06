@@ -41,6 +41,27 @@ def apply(utils):
          "            headers=headers,\n            cookies=None if gateway else cookies,\n"
          "            allow_redirects=not gateway,\n"),
     ])
+    # WebUI's OpenAI connection to the [vllm] router signs its model listing and chat completions the same way;
+    # its other OpenAI requests carry no assertion, so the router refuses them.
+    patch(utils.parent / "routers/openai.py", [
+        ("from open_webui.utils.headers import bearer_auth_header, get_headers_and_cookies, include_user_info_headers\n",
+         "from open_webui.utils.headers import bearer_auth_header, get_headers_and_cookies, include_user_info_headers\n"
+         "from open_webui.utils.inference_identity import forwarded_headers\n"),
+        ("            async with session.get(\n                url,\n                headers=headers,\n"
+         "                cookies=cookies,\n                ssl=AIOHTTP_CLIENT_SESSION_SSL,\n            ) as response:\n"
+         "                return await response.json(loads=JSONCodec.loads)\n",
+         "            headers, gateway = forwarded_headers(headers, url, 'GET', request, user)\n"
+         "            async with session.get(\n                url,\n                headers=headers,\n"
+         "                cookies=None if gateway else cookies,\n                allow_redirects=not gateway,\n"
+         "                ssl=AIOHTTP_CLIENT_SESSION_SSL,\n            ) as response:\n"
+         "                return await response.json(loads=JSONCodec.loads)\n"),
+        ("        r = await session.request(\n            method='POST',\n            url=request_url,\n"
+         "            data=payload,\n            headers=headers,\n            cookies=cookies,\n",
+         "        headers, gateway = forwarded_headers(headers, request_url, 'POST', request, user)\n"
+         "        r = await session.request(\n            method='POST',\n            url=request_url,\n"
+         "            data=payload,\n            headers=headers,\n            cookies=None if gateway else cookies,\n"
+         "            allow_redirects=not gateway,\n"),
+    ])
     patch(utils / "oauth.py", [
         ("from datetime import datetime, timedelta\n",
          "from datetime import datetime, timedelta\nfrom open_webui.utils import ferry_login\n"),

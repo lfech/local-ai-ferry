@@ -82,8 +82,12 @@ selection. [MCPO setup](mcpo.md)
 web search, its confirmation or banner disclosure, and backup selection.
 [Web search](web-search.md)
 
+`[vllm]` configures the optional vLLM backend: the pinned checkpoint, its
+model name in Open WebUI and its share of the GPU.
+[Serving and model selection](launcher.md#vllm)
+
 `[images]` holds the pinned Docker base images for Ollama, Open WebUI, Open
-Terminal and SearXNG.
+Terminal, SearXNG and vLLM.
 
 Each setting's shipped value and the reason for it are listed in
 [settings and shipped defaults](#settings-and-shipped-defaults).
@@ -261,6 +265,7 @@ describe what a setting does. Change a value in the system or project
 | `[images] webui_image` | `ghcr.io/open-webui/open-webui:v0.13.4-slim` | A pinned slim image with chat and SQLite: about 610 MB instead of 4.6 GB. |
 | `[images] terminal_server_image` | `ghcr.io/open-webui/open-terminal:0.17.20-slim` | Pinned, so that the provisioner's adaptations match its API. |
 | `[images] web_search_image` | `searxng/searxng:2026.12.1-6438ff578` | Pinned for repeatable builds. |
+| `[images] vllm_image` | `vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1` | Pinned by digest: the image carries its own CUDA runtime and Python packages. |
 | `[ollama] context_length` | `16384` | Leaves room for tool definitions and command output; a larger context uses more memory. |
 | `[ollama] startup_timeout` | `60` | Ollama's API answers within seconds; a broken start ends before imports wait on it. |
 | `[ollama] cuda_visible_devices` | blank | Ollama uses every NVIDIA GPU. |
@@ -319,6 +324,12 @@ describe what a setting does. Change a value in the system or project
 | `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
+| `[vllm] enabled` | `false` | Ollama serves every model; vLLM needs an NVIDIA GPU, its 26 GB image and a downloaded checkpoint. |
+| `[vllm] model` | `Qwen/Qwen2.5-0.5B-Instruct` | A small Apache-2.0 instruction model that fits beside Ollama on one 16 GB GPU. |
+| `[vllm] revision` | `7ae557604adf67be50417f59c2c2f167def9a775` | A full commit fetches the same files on every host; branch names can move. |
+| `[vllm] name` | `qwen2.5-0.5b-instruct` | The model's name in Open WebUI, apart from Ollama's `name:tag` models. |
+| `[vllm] gpu_memory_utilization` | `0.25` | vLLM reserves a quarter of the GPU memory; Ollama keeps the rest. |
+| `[vllm] max_model_len` | `8192` | Bounds the KV cache that each request may claim within vLLM's share. |
 | `[login] enabled` | `true` | One sign-in for Open WebUI and OpenLIT, with a research account client when enabled. Create its secrets with `loaf setup login-key` and its image with `loaf build`. [Open WebUI](open-webui.md#one-sign-in-through-the-login-service) |
 | `[login] url` | blank | `http://login.localhost:PORT`, which browsers resolve to this host without a hosts entry. `https://NAME` puts the login service behind a TLS reverse proxy. [Open WebUI](open-webui.md#one-sign-in-through-the-login-service) |
 | `[login] port` | `3100` | Next to Open WebUI's port and outside the research ports. |
