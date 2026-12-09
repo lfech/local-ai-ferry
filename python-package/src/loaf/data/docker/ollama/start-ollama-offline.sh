@@ -18,6 +18,8 @@ if [[ ! "$startup_timeout" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 mkdir -p /ollama/models /ollama/config
+# Refuse a model volume that a newer Ollama has used.
+ollama-version-guard /ollama/config
 
 # --- Supervise Ollama and forward container shutdown through EXIT cleanup ---
 ollama serve &
@@ -46,6 +48,12 @@ trap 'exit 130' INT
 # Use loopback for CLI calls while the server listens on all interfaces.
 ollama_local() {
     OLLAMA_HOST=127.0.0.1:11434 ollama "$@"
+}
+
+# The definition of a registered model, or of an exported file, in a comparable form: Ollama writes comments and may
+# reorder parameters.
+definition() {
+    grep -vE '^[[:space:]]*(#|$)' | sort
 }
 
 # --- Wait for a live API, with a bounded startup deadline ---
@@ -85,6 +93,14 @@ for modelfile in "${modelfiles[@]}"; do
     # quantization tags remain part of the registered model's original name.
     model=${modelfile#/ollama/config/}
     model=${model%.model}
+
+    # An unchanged registration needs no import. A newer Ollama may reject parameters of an older export while it
+    # still serves the model registered with them.
+    if registered=$(ollama_local show --modelfile -- "$model" 2>/dev/null) \
+        && [[ "$(definition <<< "$registered")" == "$(definition < "$modelfile")" ]]; then
+        printf 'Model %s is already registered.\n' "$model"
+        continue
+    fi
     printf 'Importing %s from %s\n' "$model" "$modelfile"
 
     # Exported FROM/ADAPTER paths still point to /ollama/models/blobs/...
@@ -101,7 +117,8 @@ fi
 # --- With [research] enabled, open the research dispatcher to the hooked runners ---
 # The runner hook itself acts on every model load; the dispatcher only serves the research controller.
 if [[ "${LOAF_RESEARCH_ENABLE:-false}" == true ]]; then
-    if ! command -v python3 >/dev/null || [[ ! -x /usr/lib/ollama/llama-server-ollama ]]; then
+    if ! command -v python3 >/dev/null || [[ ! -x /usr/lib/ollama/llama-server-ollama ]] \
+        || ! cmp -s /usr/local/lib/loaf/research-runner /usr/lib/ollama/llama-server; then
         printf 'Research is enabled, but this Ollama image has no research hook. Rebuild it with loaf build.\n' >&2
         exit 1
     fi

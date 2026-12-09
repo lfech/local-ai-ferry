@@ -9,6 +9,127 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-06 22:17 +0100 — Tool calls with vLLM
+
+- A disposable vLLM container with the Qwen 2.5 0.5B GGUF and `hermes` returned a parsed call with
+  `tool_choice: auto`, streamed and not. Unit suite: 583 tests, 75 skipped, the same three `config.ini` subtests fail.
+- Not run: a chat with tools in Open WebUI.
+
+## 2026-12-06 22:14 +0100 — Upstream dependencies and vLLM models from models.ini
+
+- Scope: the dependency fixes and the vLLM models above, on Engine 26.1.5, Compose 2.26.1 and an RTX 4070 Ti SUPER,
+  in disposable namespaces. The default deployment was not changed.
+- Unit suite: 583 tests, 75 skipped. Three subtests of `test_documentation` fail because the working `config.ini`
+  differs from the documented `[vllm] enabled`, `[login] port` and `[insight.openlit] port`.
+- Passed Docker suites: login with the OpenLIT gate (7), research on CPU (1), vLLM with a GGUF model (2), the MCPO
+  workflow (1), and the terminal server (7; one failed first because its fixture left vLLM enabled, and passed after
+  the fixture disabled it). `nvidia-smi` listed the GPU in an Ollama container with only the device reservation.
+- vLLM 0.34.0 with its GGUF plugin answered with Qwen2.5 0.5B Q4_K_M, and with a LoRA on it.
+  `loaf download vllm` staged the GGUF and the safetensors model and checked that LoRA against both. Granite 4.0 H
+  failed to load as GGUF: the plugin does not know `granitemoehybrid`.
+- Not run: Engine 29 and Compose 5, ROCm, ARM64, GPU serving with the rebuilt Ollama image, and the example models
+  other than those named here.
+
+## 2026-12-06 17:22 +0100 — Rebuilt vLLM manifest adoption and health
+
+- The default deployment's `loaf/vllm:latest` image was built at 15:20, before the `serve` entrypoint, and its
+  old script returned 0 after the download check. Compose restarted `loaf-vllm-1` (exit 0) until stopped.
+  Rebuilding the image copied the current `vllm-download.py`.
+- `loaf download vllm` completed and wrote `loaf-base.json` for the pinned Qwen commit on the existing
+  `loaf-vllm` volume; the existing files matched the pinned download. `loaf run online` started
+  `loaf-vllm-1` and `loaf-inference-vllm-1`, both `healthy`. The vLLM API listed `qwen2.5-0.5b-instruct`
+  with a 8192-token maximum. [Base manifest](../launcher.md#vllm)
+
+## 2026-12-06 17:18 +0100 — Base-checkpoint manifest unit checks
+
+- Scope was the P1.2 safetensors base manifest in `vllm-download.py`. `tests.test_vllm` passed 20 cases,
+  including the manifest's source, weight, tokenizer, chat-template and quantization fields, an identity that
+  changes with the commit or template, a changed weight file failing verification, and the deployment-pin
+  mismatch. `tests.test_documentation` passed 7 cases after the guide update.
+- Not rerun: the live `test_docker_vllm` download and serve gate and the full `loaf test` suite. The live gate's
+  checkpoint precondition now requires `loaf-base.json`, but the staged `loaf-vllm` volume predates the
+  manifest, so a fresh `loaf download vllm` is required before that gate can run.
+  [Base manifest](../launcher.md#vllm)
+
+## 2026-12-06 17:15 +0100 — OpenLIT login page loads its route-group chunks
+
+- Scope was the browser gate in `loaf-dashboard-access.js` on the running default deployment. Before the
+  change, `/login` answered `200` but its `/_next/static/chunks/app/(auth)/*.js` requests, literal and
+  `%28auth%29`, answered `302` to `/login`. The browser received the login HTML where it expected JavaScript,
+  which left the sign-in page blank. Other chunk paths answered `200 application/javascript`.
+- The rebuilt `loaf/insight-openlit:latest` image was applied by recreating only `insight-openlit` on the
+  existing `loaf-openlit-data` volume. All 40 static assets referenced by `/login` then answered `200`,
+  including the three `(auth)` chunks. `/dashboard` still answered `302 /login` and `/api/auth/session`
+  answered `200`.
+- The live research gate now asserts that the login page's route-group chunks serve JavaScript before a
+  session exists; it was not rerun for this change, and the check above used the same assertions. No serving
+  container was restarted. [Insight](../insight.md#openlit)
+
+## 2026-12-06 17:06 +0100 — Ten adapters, mixed batches and cache use
+
+- One RTX 4070 Ti SUPER ran one Qwen2.5-0.5B-Instruct base with vLLM 0.34.0 at a 22% GPU memory allocation
+  and a 512-token context. The fixture registered both approved adapters and eight distinct rank-16 weight
+  variants made by rescaling their LoRA B factors. Each of ten Rauthy accounts had a WebUI grant for one
+  alias. Each saw only that alias and received HTTP 403 for the next account's alias on the OpenAI route.
+- Four concurrent WebUI clients submitted 40 requests across the ten aliases with zero errors. Median
+  latency was 0.44 s and p95 was 0.60 s, with 8.38 requests/s and 402 output tokens/s. Device-wide peak VRAM
+  was 5,433 MiB. This was a short workload with synthetic variants and the regular Compose serving settings.
+- A disposable scheduler probe observed all ten aliases and a two-request batch with both SQL and banking.
+  The CPU cache reached its four configured slots and 70,385,664 bytes (67.13 MiB) of unique CPU tensor
+  storage for the cached LoRA factors. The probe saw 49 evictions and a later reload of an evicted adapter.
+  [Upstream LoRA cache implementation](https://docs.vllm.ai/en/v0.34.0/api/vllm/lora/worker_manager/)
+- An identical 170-token prefix registered 0 hits on its first SQL request and 128 on the repeat. Its first
+  banking request again registered 0 hits, then 128 on the repeat. This checks separation by adapter.
+  Per-account cache salting stays deferred. [Upstream prefix-cache keys](https://docs.vllm.ai/en/v0.34.0/api/vllm/v1/core/kv_cache_utils/)
+- The first fixture launch refused the unreadable synthetic weights. Repeating the test with the same
+  read-only file permissions used by production staging passed. Physical multi-GPU operation remains
+  unverified because the host has one device.
+
+## 2026-12-06 17:00 +0100 — vLLM account grants and deployment binding
+
+- The router filtered a live signed test listing to `sql` and refused a `banking` completion signed for
+  `sql`. It also refused a listing signed for a different deployment. Unit checks covered absent and
+  mismatched scope, forwarding the active pin identity, and an upstream identity mismatch.
+- The first concurrent WebUI run found that account-scoped listings could displace a different account's
+  adapter in WebUI's shared routing cache. After the fix, the two real accounts each listed their own
+  adapter and received concurrent completions. WebUI refused requests for the other account's adapter.
+- Removing the SQL account's native grant removed its model from the next listing and denied its next
+  completion. The banking account could still complete. The rebuilt vLLM backend refused a request bearing
+  a different pin identity, and WebUI had no direct route to the backend.
+- The automated suite had 503 passes and 71 skips. [Test run record](testing.md)
+
+## 2026-12-06 16:51 +0100 — Direct WebUI catalogue and separate device rendering
+
+- Started a disposable login-disabled `loaf run offline` with Qwen in vLLM and Stories in the Ollama
+  catalogue. Qwen's GGUF remained installed in Ollama. The aggregate WebUI model listing and both
+  Ollama listing formats excluded the GGUF alias and included the configured Stories alias.
+- The administrator received completions from Stories and the vLLM Qwen base. Requests for the old
+  GGUF alias were denied through generic WebUI completion and Ollama chat, generate and OpenAI-compatible
+  routes. WebUI model copy and download were also denied. Both models remained installed, and
+  `ollama ps` showed only the approved model loaded.
+- Docker Compose rendered Ollama with CUDA device `0` and vLLM with a single reservation for device `1`
+  when configured separately. The test host's single GPU allows render verification only for this case.
+- The signed-in WebUI regression passed for account grants, private chats and account removal on the rebuilt
+  image. The test namespaces were removed. The full automated run recorded 502 passes and 71 skips.
+  [Test run record](testing.md)
+
+## 2026-12-06 16:44 +0100 — Duplicate-base admission and GPU placement
+
+- Scope was the [P1.1 residency requirement](../proposals/llm-research-todo.md#p11--offline-selectable-backend).
+  Unit checks exercised same-publisher GGUF and explicit mirror lineage, `run` and `restart` before Docker mutation,
+  the opt-in path and validated device selectors.
+- A disposable `loaf run offline` rejected a catalogue with Qwen's Q4_K_M GGUF and the pinned Qwen2.5-0.5B-Instruct
+  safetensors base before the namespace had any containers. `loaf download models` then staged the public GGUF.
+  With the duplicate explicitly allowed, the normal offline launcher brought up both runtimes. Docker inspection
+  showed a single vLLM device reservation matching the configured GPU UUID.
+- Both runtimes returned completions on the RTX 4070 Ti SUPER. While vLLM served the safetensors at a 22% memory
+  allocation and a 384-token context, `ollama ps` still reported the 442 MB GGUF at 100% GPU with a 1,024-token
+  context. The fixture used login-disabled offline mode and both requests were issued to the local backend APIs.
+  Separate-device placement needs a multi-GPU host. The catalogue check has no inventory of models served by a
+  direct Ollama connection outside that catalogue. [Published GGUF](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF)
+- Removed the fixture's containers, networks, volumes and image tags. The full automated run recorded 501 passes
+  and 71 skips. [Test run record](testing.md)
+
 ## 2026-12-06 16:38 +0100 — Shared-base GPU benchmark
 
 - Each mode used a fresh network-disabled vLLM 0.34.0 process on an RTX 4070 Ti SUPER, Qwen2.5-0.5B-Instruct,

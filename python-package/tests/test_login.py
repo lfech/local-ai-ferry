@@ -51,7 +51,7 @@ class WebUIFerryLoginTests(unittest.TestCase):
                 self.assertTrue(local)
                 self.assertEqual(list(headers), [identity.HEADER])
                 token = headers[identity.HEADER]
-                self.assertEqual(identity.authenticate(key, origin, token, "POST", "/api/chat"),
+                self.assertEqual(identity.authenticate(key, origin, token, "POST", "/api/chat")["sub"],
                                  identity.sha256(f"{issuer}/\0{'A' * 24}".encode()).hexdigest())
                 for audience, method, target in ((origin + "-other", "POST", "/api/chat"),
                                                   (origin, "GET", "/api/chat"), (origin, "POST", "/api/tags")):
@@ -439,7 +439,8 @@ class LoginSecretTests(StockDefaultsTestCase):
         self.assertNotIn("secret", clients["loaf-research"])
         self.assertEqual(clients["open-webui"]["redirect_uris"], ["http://localhost:3000/oauth/oidc/callback"])
         self.assertEqual(clients["open-webui"]["challenges"], ["S256"])
-        self.assertIsNone(clients["openlit"]["challenges"])
+        self.assertEqual(clients["openlit"]["challenges"], ["S256"])
+        self.assertEqual(clients["openlit"]["redirect_uris"], ["http://localhost:3300/loaf/callback"])
         self.assertEqual(json.loads((directory / "service/bootstrap/roles.json").read_text()),
                          [{"name": "researcher"}])
         self.assertEqual(json.loads((directory / "service/bootstrap/groups.json").read_text()),

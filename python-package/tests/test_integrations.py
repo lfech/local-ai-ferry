@@ -161,9 +161,9 @@ class IntegrationTests(StockDefaultsTestCase):
     # Continue points at the WebUI URL and only the selected model IDs.
     def test_continue_uses_the_webui_url_and_selected_ollama_ids(self):
         (self.config / "models.ini").write_text(
-            "[models.chat]\nmodel = hf.co/owner/chat:Q4\nname = Chat\n"
-            "[models.edit]\nmodel = hf.co/owner/edit\n"
-            "[models.apply]\nmodel = hf.co/owner/apply:Q5\n", encoding="utf-8",
+            "[models.chat]\nmodel_gguf = hf.co/owner/chat:Q4\nname = Chat\n"
+            "[models.edit]\nmodel_gguf = hf.co/owner/edit\n"
+            "[models.apply]\nmodel_gguf = hf.co/owner/apply:Q5\n", encoding="utf-8",
         )
         yaml = self.generate("continue")
         for model_id in ("Chat:latest", "hf.co/owner/edit:latest", "hf.co/owner/apply:Q5"):
@@ -177,7 +177,7 @@ class IntegrationTests(StockDefaultsTestCase):
             self.assertNotIn(role, "".join(line for line in yaml.splitlines(True) if not line.startswith("#")))
         self.assertIn("# - autocomplete needs a code model", yaml)
         override = self.project / "override.ini"
-        override.write_text("[models.default]\nmodel = hf.co/owner/override\n", encoding="utf-8")
+        override.write_text("[models.default]\nmodel_gguf = hf.co/owner/override\n", encoding="utf-8")
         yaml = self.generate("continue", "--models-file", str(override))
         self.assertIn('model: "hf.co/owner/override:latest"', yaml)
         self.assertNotIn('model: "Chat:latest"', yaml)
@@ -185,8 +185,8 @@ class IntegrationTests(StockDefaultsTestCase):
     # Kilo config keeps the API key in the environment, never in JSON.
     def test_kilo_uses_selected_models_and_keeps_the_api_key_out_of_jsonc(self):
         (self.config / "models.ini").write_text(
-            "[models.chat]\nmodel = hf.co/owner/chat:Q4\nname = Chat\n"
-            "[models.code]\nmodel = hf.co/owner/code\n", encoding="utf-8",
+            "[models.chat]\nmodel_gguf = hf.co/owner/chat:Q4\nname = Chat\n"
+            "[models.code]\nmodel_gguf = hf.co/owner/code\n", encoding="utf-8",
         )
         with (self.config / "config.ini").open("a", encoding="utf-8") as settings:
             settings.write("\n[ollama]\ncontext_length = 8192\n")
@@ -223,7 +223,7 @@ class IntegrationTests(StockDefaultsTestCase):
             "name": "Chat", "limit": {"context": 8192, "output": 2048},
         })
         override = self.project / "override.ini"
-        override.write_text("[models.default]\nmodel = hf.co/owner/override:Q5\n", encoding="utf-8")
+        override.write_text("[models.default]\nmodel_gguf = hf.co/owner/override:Q5\n", encoding="utf-8")
         settings = parse(self.generate("kilo", "--models-file", str(override)))
         self.assertEqual(settings["model"], "loaf/hf.co/owner/override:Q5")
         self.assertEqual(list(settings["provider"]["loaf"]["models"]), ["hf.co/owner/override:Q5"])

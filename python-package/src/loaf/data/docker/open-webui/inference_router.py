@@ -9,27 +9,18 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
 from urllib.parse import urlsplit
 
+from open_webui.utils.inference_catalogue import INFERENCE, LISTS, READS, filter_listing, model_name
 from open_webui.utils.inference_identity import HEADER, authenticate
 
 
-LISTS = {"/api/tags": ("models", "model"), "/api/ps": ("models", "model"), "/v1/models": ("data", "id")}
-READS = set(LISTS) | {"/api/version"}
-INFERENCE = {"/api/chat", "/api/generate", "/api/show", "/api/embed", "/api/embeddings",
-             "/v1/chat/completions", "/v1/completions", "/v1/embeddings", "/v1/messages", "/v1/responses"}
 # vLLM: the model listing and text generation only; its adapter, tokenizer and admin routes stay unreachable.
 OPENAI_READS = {"/v1/models"}
 OPENAI_INFERENCE = {"/v1/chat/completions", "/v1/completions"}
 MAX_BODY = 32 * 1024 * 1024
 MAX_LIST = 8 * 1024 * 1024
-
-
-def model_name(value):
-    if not isinstance(value, str) or not value:
-        return None
-    name = value.lower()
-    return name if ":" in name.rsplit("/", 1)[-1] else name + ":latest"
 
 
 # vLLM serves exactly its configured names; there is no tag to complete.
@@ -45,6 +36,7 @@ class Router(BaseHTTPRequestHandler):
     upstream_host: str
     upstream_port: int
     models: frozenset[str]
+    deployment = ""
     reads, inference, name = READS, INFERENCE, staticmethod(model_name)
 
     def reply(self, status, value):
@@ -59,12 +51,22 @@ class Router(BaseHTTPRequestHandler):
         if self.command == "GET" and self.path == "/health":
             return self.reply(200, {"status": "ok"})
         tokens = self.headers.get_all(HEADER, [])
-        if len(tokens) != 1 or authenticate(self.key, self.audience, tokens[0], self.command, self.path) is None:
+        claims = authenticate(self.key, self.audience, tokens[0], self.command, self.path) \
+            if len(tokens) == 1 else None
+        if claims is None:
             return self.reply(401, {"error": "a current Ferry inference assertion is required"})
 
         routes = self.reads if self.command == "GET" else self.inference
         if self.path not in routes:
             return self.reply(404, {"error": "unknown inference endpoint"})
+        approved = self.models
+        if self.deployment:
+            grants = claims.get("models")
+            if claims.get("deployment") != self.deployment:
+                return self.reply(403, {"error": "a grant for the current vLLM deployment is required"})
+            if not isinstance(grants, list) or not all(isinstance(grant, str) for grant in grants):
+                return self.reply(403, {"error": "a vLLM model grant is required"})
+            approved = self.models.intersection(grants)
         body = None
         if self.command == "POST":
             lengths = self.headers.get_all("Content-Length", [])
@@ -80,30 +82,35 @@ class Router(BaseHTTPRequestHandler):
             if not isinstance(request, dict):
                 return self.reply(400, {"error": "an inference request object is required"})
             selected = self.name(request.get("model"))
+            if self.deployment and grants != [selected]:
+                return self.reply(403, {"error": "the model is outside the account grant"})
             if selected not in self.models:
                 return self.reply(404, {"error": "unknown inference model"})
             request["model"] = selected
             request.pop("name", None)
             request.pop("keep_alive", None)
             body = json.dumps(request).encode()
-        self.forward(body)
+        self.forward(body, approved)
 
-    def forward(self, body):
+    def forward(self, body, approved):
         connection = HTTPConnection(self.upstream_host, self.upstream_port, timeout=600)
         sent = False
         try:
-            connection.request(self.command, self.path, body, {"Content-Type": "application/json"} if body else {})
+            headers = {"Content-Type": "application/json"} if body else {}
+            if self.deployment:
+                headers["Authorization"] = f"Bearer {self.deployment}"
+            connection.request(self.command, self.path, body, headers)
             response = connection.getresponse()
+            if response.status == 401 and self.deployment:
+                return self.reply(503, {"error": "the active vLLM deployment does not match the gateway"})
             if 300 <= response.status < 400:
                 return self.reply(502, {"error": "inference backend returned a redirect"})
             if response.status == 200 and self.path in LISTS:
-                field, identifier = LISTS[self.path]
                 listing = json.loads(response.read(MAX_LIST + 1))
-                if not isinstance(listing, dict) or not isinstance(listing.get(field), list):
-                    return self.reply(502, {"error": "invalid inference model listing"})
-                listing[field] = [row for row in listing[field] if isinstance(row, dict)
-                                  and self.name(row.get(identifier)) in self.models]
-                return self.reply(200, listing)
+                try:
+                    return self.reply(200, filter_listing(self.path, listing, approved, self.name))
+                except ValueError as exc:
+                    return self.reply(502, {"error": str(exc)})
             self.send_response(response.status)
             self.send_header("Content-Type", response.getheader("Content-Type", "application/json"))
             self.end_headers()
@@ -134,6 +141,9 @@ def main():
     api = os.environ.get("LOAF_INFERENCE_API", "ollama")
     if api == "openai":
         Router.reads, Router.inference, Router.name = OPENAI_READS, OPENAI_INFERENCE, staticmethod(served_name)
+        Router.deployment = os.environ.get("LOAF_VLLM_DEPLOYMENT", "")
+        if not re.fullmatch(r"[a-f0-9]{64}", Router.deployment):
+            raise ValueError("the vLLM router requires a deployment identity")
     elif api != "ollama":
         raise ValueError("LOAF_INFERENCE_API must be ollama or openai")
     approved = json.loads(os.environ["LOAF_INFERENCE_MODELS"])

@@ -10,6 +10,8 @@ services:
         published: "${LOAF_RESEARCH_ACCOUNT_PORT:?requires research.controller account_port}"
         host_ip: 127.0.0.1
     networks: [login, research-account-publish]
+    # The published bridge must not resolve names outside the deployment; service names still resolve.
+    dns: [127.0.0.1]
     depends_on:
       login: {condition: service_healthy, required: false}
 

@@ -34,12 +34,17 @@ REVISION = "loaf.terminal.revision"
 USERS = "loaf.terminal.users"
 CONNECTED = "loaf.terminal.connected"
 HELPER = "loaf.terminal.helper"
+# The Docker Engine API version this provisioner is written for: the oldest supported Engine, 26, implements it. Without
+# a version in the path, an Engine would answer with its newest API instead.
+DOCKER_API = "http://docker/v1.45"
 NETWORK_MODES = ("isolated", "host", "local")
 HOST_ALIAS = "host.docker.internal"
 APT_REPOSITORY = "/run/loaf-apt/repository"
 # Commands run as root, or as the account's user with sudo for APT. These are the capabilities apt, dpkg and sudo
 # need; the runner also needs SETUID and SETGID to drop to the account's user.
 ROOT_CAPABILITIES = ("CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL", "SETGID", "SETUID", "SETFCAP", "AUDIT_WRITE")
+# A workspace bridge holds its chat container, the provisioner and, unless it is isolated, the host's gateway address.
+WORKSPACE_PREFIX = 29
 GATEWAY = "com.docker.network.bridge.gateway_mode_ipv4"
 INHIBIT_IPV4 = "com.docker.network.bridge.inhibit_ipv4"
 BRIDGE_NAME = "com.docker.network.bridge.name"
@@ -122,7 +127,7 @@ class Docker:
     async def call(self, method, path, *, body=None, params=None, missing=False, timeout=None, text=False):
         options = {} if timeout is None else {"timeout": ClientTimeout(total=timeout)}
 
-        async with self.session.request(method, "http://docker" + path, json=body, params=params, **options) as response:
+        async with self.session.request(method, DOCKER_API + path, json=body, params=params, **options) as response:
             if response.status == 404 and missing:
                 return None
 
@@ -280,6 +285,8 @@ class Policy:
     per_account: int = 3
     # Whether commands run as root; otherwise as the account's user with sudo for APT.
     root: bool = False
+    # Every workspace's bridge takes its own small part of this range, so Docker's address pools do not limit their number.
+    subnet: ipaddress.IPv4Network = ipaddress.IPv4Network("198.19.0.0/20")
 
     # Parse and validate the terminal server's Compose settings.
     @classmethod
@@ -319,10 +326,12 @@ class Policy:
         if root not in ("true", "false"):
             raise ValueError("LOAF_TERMINAL_ROOT must be true or false.")
 
+        subnet = ipaddress.IPv4Network(env.get("LOAF_TERMINAL_SUBNET") or "198.19.0.0/20")
+
         return cls(project, *numbers, env["LOAF_TERMINAL_VOLUME_DRIVER"], options, network=network,
                    bridge_options=bridge_options, command_wait=command_wait,
                    apt_keep_default_sources=keep_default_sources == "true", tool_palette=tool_palette,
-                   per_account=per_account, root=root == "true")
+                   per_account=per_account, root=root == "true", subnet=subnet)
 
     # Only local networks allow outbound traffic through the access bridge.
     @property
@@ -359,6 +368,15 @@ class Policy:
     @property
     def access_labels(self):
         return {PROJECT: self.project, CONNECTED: "true"}
+
+    # The parts of the range that can hold the access bridge with every running container, from the range's end, so
+    # that they stay clear of the workspace bridges.
+    def access_subnets(self):
+        prefix = 32 - (self.maximum + 2).bit_length()
+        if prefix <= self.subnet.prefixlen:
+            raise ValueError(f"[terminal_server] subnet {self.subnet} is too small for max_workspaces.")
+
+        return reversed(list(self.subnet.subnets(new_prefix=prefix)))
 
     # Labels record ownership, revision and, for chats, the chat and account.
     def container_labels(self, key, owner_key, session, revision):
@@ -540,7 +558,7 @@ class Workspaces:
         network = await self.docker.call("GET", f"/networks/{name}", missing=True)
 
         if network is None:
-            await self.docker.call("POST", "/networks/create", body={
+            await self.create_network(self.policy.access_subnets(), {
                 "Name": name, "Driver": "bridge", "Internal": internal, "EnableIPv6": False, "Labels": labels,
                 "Options": {INTER_CONTAINER: "false"},
             })
@@ -618,7 +636,7 @@ class Workspaces:
         if network and network["Labels"] != labels:
             raise RuntimeError("Workspace network ownership mismatch")
         if not network:
-            await self.docker.call("POST", "/networks/create", body={
+            await self.create_network(self.policy.subnet.subnets(new_prefix=WORKSPACE_PREFIX), {
                 "Name": name, "Driver": "bridge", "Internal": True, "EnableIPv6": False,
                 "Options": self.policy.bridge_options, "Labels": labels,
             })
@@ -626,6 +644,35 @@ class Workspaces:
         await self.connect(name, labels)
 
         return name
+
+    # The subnets that Docker's networks already use, of this and every other deployment.
+    async def used_subnets(self):
+        networks = await self.docker.call("GET", "/networks")
+        configured = [entry.get("Subnet") for network in networks
+                      for entry in (network.get("IPAM") or {}).get("Config") or ()]
+
+        return [ipaddress.ip_network(subnet, strict=False) for subnet in configured if subnet]
+
+    # Create a bridge on the first free one of the candidate subnets.
+    async def create_network(self, candidates, network):
+        used = await self.used_subnets()
+
+        for subnet in candidates:
+            if any(subnet.overlaps(other) for other in used if other.version == 4):
+                continue
+
+            try:
+                # An isolated bridge has no gateway on the host and leaves this address unused.
+                await self.docker.call("POST", "/networks/create", body={
+                    **network, "IPAM": {"Config": [{"Subnet": str(subnet), "Gateway": str(subnet[1])}]}})
+                return
+            except DockerError:
+                # Another deployment may have taken the subnet since the list; any other failure is real.
+                used = await self.used_subnets()
+                if not any(subnet.overlaps(other) for other in used if other.version == 4):
+                    raise
+
+        raise RuntimeError(f"No free subnet for the terminal server in {self.policy.subnet}")
 
     # A workspace may also join the shared access bridge.
     def expected_networks(self, network):
@@ -1026,7 +1073,7 @@ class Workspaces:
 
             if not logs:
                 return ""
-            async with self.docker.session.get(f"http://docker{path}/logs",
+            async with self.docker.session.get(f"{DOCKER_API}{path}/logs",
                                                params={"stdout": "true", "stderr": "false"}) as response:
                 return demultiplex(await response.read())
         finally:

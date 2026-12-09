@@ -27,7 +27,6 @@ x-rocdxg-mounts: &rocdxg-mounts
 # Drop NVIDIA requests and mount the ROCDXG runtime files read-only.
 services:
   ollama-offline:
-    gpus: !reset []
     deploy:
       resources:
         reservations:
@@ -36,7 +35,6 @@ services:
     volumes: *rocdxg-mounts
     environment: *rocm-environment
   ollama-connected:
-    gpus: !reset []
     deploy:
       resources:
         reservations:

@@ -6,25 +6,27 @@ design, and the [development record](../records/development.md) and
 
 ## Workflow
 
-See the [development rules](#development-rules). Skip empty steps.
+See the [development rules](#development-rules). Skip empty steps:
 
 1. If working on a non-main branch, ask the author whether to merge the main branch with the latest changes into the current branch. Always test this merges before continuing.
-2. Resolve and carry out [Problem Fixes](#issue-fixing)
-3. Implement new [Core Functionality](#core-functionality)
-4. Always skip the [Optional Functionality](#future-functionality)
-4. Execute and record a few items in traceability according to [Assessment](quality-assurance.md)
-5. Test according to [Testing](#testing)
-6. Run the additional [Audit](#audit)
-7. Update record entries as necessary in the folder [Records](../records/)
-8. If necessary, do [Archiving](#archiving)
+2. Resolve and carry out [Problem Fixes](#issue-fixing).
+3. Implement new [Core Functionality](#core-functionality).
+4. Always skip the [Optional Functionality](#future-functionality).
+4. Execute and record a few items in traceability according to [Assessment](quality-assurance.md).
+5. Test according to [Testing](#testing).
+6. Run the additional [Audit](#audit).
+7. Update record entries as necessary in the folder [Records](../records/).
+8. If necessary, do [Archiving](#archiving).
 
 Passive rules are found in [passive rules](#passive-rules).
 Backward compatibility is prohibited before version v1.0.0. Reasoning: keeping the API / CLI slim.
 
 ### Passive Rules
 Always clean up after you unless explicitly exempted therefrom:
-+ Never use the default loaf namespace for testing
-+ Clean up exited containers, dangling images and build context, unused volumes and networks
++ Settings can be patched in docker images and database values set. But never patch code by regex-matching.
++ Any patching of upstram images requires explicit author approval. Settings in the environment do not.
++ Never use the default loaf namespace for testing.
++ Clean up exited containers, dangling images and build context, unused volumes and networks.
 + No dependencies on version-changeble behavior in upstream images.
 
 ### Issue Fixing
@@ -55,7 +57,8 @@ You are an independent auditor. Forget all you know about this repository and cl
 ```
 
 ## Archiving
-Keep the `/records` documentation each between min. 500 and max. 2500 linesh, if one grows over that, write the old entries into a file `yyyymmdd-<record_name>.md` in `/records/archive.tar.gz`. Keep entry boundaries intact while archiving.
+Keep the `/records` documentation each between min. 500 and max. 1000 lines, if one grows over that, write the old entries into a file `yyyymmdd-<record_name>.md` in `/records/archive.tar.gz`. Keep entry boundaries intact while archiving.
+Keep the entries exactly as they were during the procedure.
 
 ## Development Rules
 - Explain each behavior in one place and link to it from elsewhere: commands and options in

@@ -462,7 +462,7 @@ class SetupTests(StockDefaultsTestCase):
         )
 
         self.assertEqual(set(pins), {"aiohttp", "yarl", "httpx", "open-terminal"})
-        self.assertEqual(pins["open-terminal"], cli.config.OPEN_TERMINAL_IMAGE.rsplit(":", 1)[1].removesuffix("-slim"))
+        self.assertEqual(pins["open-terminal"], cli.config.OPEN_TERMINAL_IMAGE.split("@")[0].rsplit(":", 1)[1].removesuffix("-slim"))
 
     # System test setup tries APT, then installs the pinned wheels offline.
     @unittest.skipIf(sys.version_info < (3, 11), "setup test-packages requires Python 3.11 or newer.")
@@ -645,7 +645,7 @@ class SetupTests(StockDefaultsTestCase):
             project.mkdir()
             system.mkdir()
             # The model list in effect comes from the system layer when it has one.
-            (system / "models.ini").write_text("[models.default]\nmodel = hf.co/system/selected:Q4_K_M\n")
+            (system / "models.ini").write_text("[models.default]\nmodel_gguf = hf.co/system/selected:Q4_K_M\n")
             command = ["--project-dir", str(project), "setup", "--config-dir", str(settings)]
             with (
                 patch.dict(os.environ, LOAF_SYSTEM_CONFIG_DIR=str(system)),
@@ -738,6 +738,7 @@ class SetupTests(StockDefaultsTestCase):
                     patch.object(setup, "docker_release", return_value=suite),
                     patch.object(setup, "docker_cache", return_value=cache),
                     patch.object(setup.shutil, "which", return_value=None),
+                    patch.object(setup, "installed_docker", return_value={}),
                     patch.object(setup, "download_docker_packages") as download,
                     patch.object(setup, "apt", side_effect=apt) as apt_calls,
                     redirect_stdout(StringIO()), redirect_stderr(StringIO()),
@@ -763,6 +764,8 @@ class SetupTests(StockDefaultsTestCase):
                     calls.append((command[-1] if command[-1] == "update" else "install", options, docker_list.is_file()
                                   and docker_list.read_text(encoding="utf-8")))
                     if command[-1] != "update":
+                        self.assertEqual(command[command.index("install") + 1:],
+                                         [f"{name}=5:{suite}" for name in setup.DOCKER_PACKAGES[suite]])
                         for name in setup.DOCKER_PACKAGES[suite]:
                             (Path(options["Dir::Cache::archives"]) / f"{name}_1_amd64.deb").write_bytes(b"deb")
                     return subprocess.CompletedProcess(command, 0)
@@ -774,6 +777,8 @@ class SetupTests(StockDefaultsTestCase):
                 with (
                     patch.object(setup.subprocess, "run", side_effect=run),
                     patch.object(setup.subprocess, "check_output", side_effect=control),
+                    patch.object(setup, "installed_docker",
+                                 return_value={name: f"5:{suite}" for name in setup.DOCKER_PACKAGES[suite]}),
                     patch.object(setup, "package_architecture", return_value="amd64"),
                     patch.object(setup, "urlopen", return_value=BytesIO(key)),
                     patch.object(setup, "DOCKER_KEY_SHA256", sha256(key).hexdigest()),
@@ -797,6 +802,7 @@ class SetupTests(StockDefaultsTestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(setup.subprocess, "run") as run,
+            patch.object(setup, "installed_docker", return_value={}),
             patch.object(setup, "package_architecture", return_value="amd64"),
             patch.object(setup, "urlopen", return_value=BytesIO(b"replaced key")),
             self.assertRaisesRegex(setup.SetupError, "does not match the pinned SHA-256"),
@@ -804,6 +810,47 @@ class SetupTests(StockDefaultsTestCase):
             setup.download_docker_packages(Path(directory) / "bookworm-amd64", "bookworm")
 
         run.assert_not_called()
+
+    # The host's installed Docker selects the packages and versions of the cache.
+    def test_docker_cache_follows_the_installed_docker(self):
+        listing = "".join(f"installed {name} 5:29.1\n" for name in setup.DOCKER_CE) + "not-installed docker.io \n"
+        debian = "".join(f"installed {name} 26.1\n" for name in setup.DEBIAN_DOCKER)
+        for suite, output, expected in (("trixie", listing, setup.DOCKER_CE), ("trixie", debian, setup.DEBIAN_DOCKER),
+                                        ("bookworm", listing, setup.DOCKER_CE), ("bookworm", debian, ()),
+                                        ("trixie", "", ())):
+            with self.subTest(suite=suite, output=output), patch.object(
+                    setup.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, stdout=output)):
+                installed = setup.installed_docker(suite)
+                self.assertEqual(tuple(installed), expected)
+                self.assertEqual(setup.docker_package_set(suite, installed), expected or setup.DOCKER_PACKAGES[suite])
+
+        with tempfile.TemporaryDirectory() as directory:
+            cache = Path(directory) / "trixie-amd64"
+            cache.mkdir()
+            (cache / "Packages").write_text("".join(
+                f"Package: {name}\nVersion: 26.1\nFilename: ./{name}.deb\n\n" for name in setup.DEBIAN_DOCKER))
+            self.assertEqual(setup.cached_package_set(cache, "trixie"), setup.DEBIAN_DOCKER)
+            installed = {"docker.io": "26.1"}
+
+            with (
+                patch.object(setup, "docker_release", return_value="trixie"),
+                patch.object(setup, "docker_cache", return_value=cache),
+                patch.object(setup.shutil, "which", return_value="/usr/sbin/dockerd"),
+                patch.object(setup, "command_works", return_value=True),
+                patch.object(setup, "installed_docker", side_effect=lambda _: installed),
+                patch.object(setup, "download_docker_packages", side_effect=setup.SetupError("offline")) as download,
+                redirect_stdout(StringIO()), redirect_stderr(StringIO()) as errors,
+            ):
+                setup.prepare_docker(Path(directory))
+                download.assert_not_called()
+
+                # Another installed version refreshes the cache; a disconnected host keeps the cached packages.
+                installed = {"docker.io": "29.1"}
+                setup.prepare_docker(Path(directory), allow_downloads=False)
+                download.assert_not_called()
+                setup.prepare_docker(Path(directory))
+                download.assert_called_once()
+                self.assertIn("offline", errors.getvalue())
 
     # Docker dependencies are supported on Debian 12 and 13 only.
     def test_docker_dependencies_support_debian_12_and_13_only(self):

@@ -72,12 +72,10 @@ sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin d
 sudo systemctl enable --now docker
 ```
 
-Compose **2.30.0 or newer** supports the `gpus: all` setting. Compose
-**2.26.1 through 2.29.x** can use the NVIDIA device reservation and produces a
-compatibility warning in `loaf status`. The documented Compose 2.40.3 build
+Every Compose release from **2.26.1** on requests the GPUs with an NVIDIA device
+reservation. The documented Compose 2.40.3 build
 run used Buildx 0.20.1. Complete Docker and driver setup before disconnecting.
 
-[Compose GPU setting](https://docs.docker.com/reference/compose-file/container-spec/#gpus) ·
 [Compose GPU reservations](https://docs.docker.com/compose/how-tos/gpu-support/) ·
 [Verification record](records/verification.md)
 
@@ -162,6 +160,13 @@ PYTHONPATH=python-package/src python3 -m loaf setup docker
 ```
 
 On other distributions, the default setup skips it.
+
+Setup caches the Docker packages that the host has installed, in the same
+versions, so that the destination runs the Docker that you tested. Update
+Docker on the connected host and run the part again to refresh the cache. When
+the repositories no longer have the installed version, update Docker first.
+A disconnected host keeps its cached packages. Without Docker on the host, setup
+caches the newest packages:
 
 On Debian 13, setup caches Debian's `docker.io`, `docker-cli`,
 `docker-compose`, `docker-buildx`, and their required packages. Debian 12's

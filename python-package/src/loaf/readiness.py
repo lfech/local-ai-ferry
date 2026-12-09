@@ -18,7 +18,6 @@ if TYPE_CHECKING:
 
 
 MINIMUM_COMPOSE = (2, 26, 1)
-NATIVE_GPU_COMPOSE = (2, 30, 0)
 
 
 # Run a Docker command in the deployment directory and return its trimmed stdout.
@@ -282,7 +281,7 @@ def _engine_version(compose: Compose):
 
 
 # Report Docker and Compose versions, with warnings for older-but-usable combinations.
-def _docker_report(compose: Compose, report, cpu: bool, early: dict):
+def _docker_report(compose: Compose, report, early: dict):
     # Parse the version that _check fetched, so the report can turn errors into a status line.
     def compose_version():
         version = early["compose"].result()
@@ -299,11 +298,7 @@ def _docker_report(compose: Compose, report, cpu: bool, early: dict):
 
     compose_release = report("Docker Compose", compose_version, status=None)
     if compose_release is not None:
-        release, version = compose_release
-        if release < NATIVE_GPU_COMPOSE and not cpu and compose.settings.gpu_backend == "cuda":
-            print_result("WARN", "Docker Compose", f"{version} — uses NVIDIA device reservations for GPU access")
-        else:
-            print_result("OK", "Docker Compose", version)
+        print_result("OK", "Docker Compose", compose_release[1])
 
     return engine[0] if engine is not None else 0
 
@@ -628,7 +623,7 @@ def _report(compose: Compose, cpu: bool, pool: ThreadPoolExecutor) -> bool:
     }
 
     # Versions and configuration gate the later filesystem, network and image checks.
-    docker_major = _docker_report(compose, report, cpu, early)
+    docker_major = _docker_report(compose, report, early)
     services, optional = _configuration(compose, report, cpu, early)
     if services is None:
         return False

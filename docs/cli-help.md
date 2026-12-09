@@ -278,7 +278,7 @@ Pull updated upstream base images and rebuild the same local images as
 ### download
 
 Omit parts to download the selected models, prepare tools when MCPO is enabled,
-stage recipes when research is enabled and fetch the vLLM checkpoint when vLLM
+stage recipes when research is enabled and fetch the vLLM model when vLLM
 is enabled. Use `loaf download models` to fetch
 only a custom model list that leaves out the research model.
 
@@ -296,10 +296,10 @@ only a custom model list that leaves out the research model.
   each download and prints diagnostics for the tools that fail. When both
   parts run, MCPO preparation runs first.
 - `vllm` requires `[vllm] enabled = true` and the image from `loaf build`. It
-  fetches the `[vllm] model` at its pinned `revision` into the `vllm` volume:
-  safetensors weights, configuration, tokenizer files and the license, never
-  pickled weights or remote code. A complete checkpoint is kept, and serving
-  keeps running. [vLLM](launcher.md#vllm)
+  fetches the model with `backend = vllm` in `models.ini` at its pinned commits
+  into the `vllm` volume: GGUF or safetensors weights, configuration, tokenizer
+  files and the license, never pickled weights or remote code. A complete model
+  is kept, and serving keeps running. [vLLM](launcher.md#vllm)
 
 All four parts accept `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
 The command prints how to start offline serving after the downloads.

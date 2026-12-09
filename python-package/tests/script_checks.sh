@@ -42,6 +42,7 @@ case "$1" in
     show)
         # Partial output followed by failure catches non-atomic export overwrites.
         if [[ "${FAKE_SHOW_FAIL:-0}" == 1 ]]; then printf 'partial'; exit 7; fi
+        [[ "${FAKE_UNREGISTERED:-0}" != 1 ]] || exit 1
         printf 'FROM /ollama/models/blobs/weights\nFROM /ollama/models/blobs/projector\n'
         ;;
     create)
@@ -54,6 +55,11 @@ case "$1" in
 esac
 MOCK
 chmod +x /tmp/mockbin/ollama
+sed 's/\r$//' /guard.sh > /tmp/mockbin/ollama-version-guard
+chmod +x /tmp/mockbin/ollama-version-guard
+# Set the Ollama version that the guard finds in the image.
+image_version() { mkdir -p /usr/local/lib/loaf; echo "$1" > /usr/local/lib/loaf/ollama-version; }
+image_version 0.40.18
 
 # Each invocation runs one case in a fresh container.
 mkdir -p /ollama/config
@@ -129,7 +135,7 @@ case "${1:-}" in
         ;;
     startup-import)
         /tmp/export-modelfiles >/dev/null
-        export FAKE_REQUIRE_SERVER=1
+        export FAKE_REQUIRE_SERVER=1 FAKE_UNREGISTERED=1
         /tmp/start-ollama-offline > "$FAKE_STATE/log" 2>&1 & launcher_pid=$!
         wait_ready
 
@@ -140,6 +146,41 @@ case "${1:-}" in
         touch "$FAKE_STATE/stop"
         wait "$launcher_pid"
         assert_server_stopped
+        ;;
+    startup-registered)
+        # An unchanged registration is kept, also one that this Ollama would refuse to import again.
+        /tmp/export-modelfiles >/dev/null
+        printf '# exported by an older Ollama\nFROM /ollama/models/blobs/projector\nFROM /ollama/models/blobs/weights\n' \
+            > /ollama/config/sample:latest.model
+        export FAKE_REQUIRE_SERVER=1 FAKE_FAIL_IMPORT=sample:latest
+        /tmp/start-ollama-offline > "$FAKE_STATE/log" 2>&1 & launcher_pid=$!
+        wait_ready
+        test ! -f "$FAKE_STATE/imports"
+        touch "$FAKE_STATE/stop"
+        wait "$launcher_pid"
+
+        # An edited definition is imported, and its failure still blocks readiness.
+        rm "$FAKE_STATE/stop"
+        echo 'PARAMETER typical_p 1' >> /ollama/config/sample:latest.model
+        if /tmp/start-ollama-offline > "$FAKE_STATE/log" 2>&1; then fail 'failed import accepted'; fi
+        grep -q 'Import failed for sample:latest' "$FAKE_STATE/log"
+        assert_server_stopped
+        ;;
+    ollama-downgrade)
+        guard() { ollama-version-guard /ollama/config "$@"; }
+        guard
+        test "$(cat /ollama/config/ollama-version)" = 0.40.18
+        image_version 0.40.9
+        if guard echo started > "$FAKE_STATE/log" 2>&1; then fail 'downgrade accepted'; fi
+        grep -q 'Downgrades are not allowed' "$FAKE_STATE/log"
+        if /tmp/start-ollama-offline > "$FAKE_STATE/log" 2>&1; then fail 'downgraded server started'; fi
+        test ! -f "$FAKE_STATE/server-pid"
+        test "$(cat /ollama/config/ollama-version)" = 0.40.18
+        image_version 0.100.0
+        test "$(guard echo started)" = started
+        test "$(cat /ollama/config/ollama-version)" = 0.100.0
+        echo damaged > /ollama/config/ollama-version
+        if guard > "$FAKE_STATE/log" 2>&1; then fail 'damaged version accepted'; fi
         ;;
     startup-signal)
         export FAKE_REQUIRE_SERVER=1
@@ -156,7 +197,7 @@ case "${1:-}" in
         ;;
     startup-import-failure)
         /tmp/export-modelfiles >/dev/null
-        export FAKE_REQUIRE_SERVER=1 FAKE_FAIL_IMPORT=org/assistant:tag
+        export FAKE_REQUIRE_SERVER=1 FAKE_UNREGISTERED=1 FAKE_FAIL_IMPORT=org/assistant:tag
         touch /tmp/ollama-imports-complete
 
         if /tmp/start-ollama-offline > "$FAKE_STATE/log" 2>&1; then fail 'failed import accepted'; fi

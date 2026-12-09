@@ -1,9 +1,7 @@
 # Per-user terminal server in Open WebUI
 
 The optional terminal server runs on native Debian and Debian in WSL2 with
-Docker Engine **26 or newer** and Compose **2.26.1 or newer**. Compose
-2.30 and newer support the direct GPU setting for the serving stack. On Engine 26
-and 27, each workspace uses an internal bridge with
+Docker Engine **26 or newer** and Compose **2.26.1 or newer**. On Engine 26 and 27, each workspace uses an internal bridge with
 `com.docker.network.bridge.inhibit_ipv4=true`. Engine 28 and newer use
 Docker's `isolated` gateway mode. Both keep an IPv4 address off the host
 bridge.
@@ -369,6 +367,7 @@ shipped values and the reasons for them are in
 | `cpus` | CPU limit per container. |
 | `memory_mib` | Memory limit per container. |
 | `max_workspaces` | Limit on running containers of all accounts together, one per chat or account draft. |
+| `subnet` | Address range of all chat containers. Each running container's own bridge takes eight addresses of it; `198.19.0.0/20` holds 512. Deployments can share a range. Choose one that the host's network does not use. |
 | `max_workspaces_per_account` | Limit on the running containers of one account. When it is reached, the account's next chat or draft first stops the account's least recently used container that has no request, attached terminal stream or running process, without waiting for `idle_seconds`. Only when every container still works is the request refused. |
 | `root` | `false` runs commands as the account's user with `sudo` for the APT tools; `true` runs them as root. [Install packages in a chat](#install-packages-in-a-chat) |
 | `idle_seconds` | Time without use after which the provisioner stops an idle container. An account at its own limit does not wait for it. |
@@ -387,7 +386,9 @@ further privileges. Changing `root` replaces the chat containers at their next
 start; their packages go, their folders stay. Only the provisioner has the Docker
 socket. Each container has a writable root filesystem, a bounded temporary
 filesystem at `/tmp`, its account's folder of the user volume at `/home/user`
-and an unpublished API on its own internal bridge. An idle container stops
+and an unpublished API on its own internal bridge. All these bridges share the
+address range `subnet`, so that Docker's default address pools, which hold about 30
+networks, do not limit the number of running containers. An idle container stops
 and gives up its bridge. Its next request starts it again with its files and
 packages. Volume and container storage follow the backing filesystem unless
 the operator configures quotas.

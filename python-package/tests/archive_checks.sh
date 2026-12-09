@@ -22,7 +22,7 @@ printf 'SQLite format 3\000fixture\377' > "$root/webui/webui.db"
 
 # The restored transfer tree must match the generated fixtures byte for byte.
 if [[ "$1" == verify ]]; then
-    diff -r "$root/ollama" /transfer/ollama
+    diff -r -x ollama-version "$root/ollama" /transfer/ollama
 
     diff -r "$root/webui" /transfer/webui
 fi

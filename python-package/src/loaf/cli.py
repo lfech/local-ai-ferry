@@ -21,7 +21,7 @@ import subprocess
 import sys
 import tarfile
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import Callable, Iterator, Sequence
+from typing import Callable, Iterator, Mapping, Sequence
 import zlib
 
 from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, insight, integrations, login, mcpo, readiness, research, resources, setup, statusline, testdeps, transfer, vllm, websearch
@@ -51,6 +51,8 @@ MODEL_PATTERN = re.compile(
     r"(?::[A-Za-z0-9][A-Za-z0-9._-]*)?"
 )
 DEFAULT_MODEL_SECTION = "models.default"
+MODEL_KEYS = {"backend", "name", "model_gguf", "revision_gguf", "model_safetensors", "revision_safetensors",
+              "tool_call_parser", "vllm_quantization"}
 MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,127})?")
 TESTS_DIR = Path("python-package/tests")
 # Applies the WebUI start wrapper's settings sync to a running WebUI without starting a second server.
@@ -97,10 +99,53 @@ def display_command(arguments: Sequence[str]) -> str:
 class Model:
     source: str
     name: str = ""
+    base_model: str = ""
 
 
-# Validate [models.<name>] sections and yield them in file order.
-def ini_model_entries(path: Path, source: str) -> Iterator[tuple[str, Model]]:
+def safetensors_repository(value: str) -> str:
+    """Return the OWNER/REPO of a model_safetensors link."""
+    if not value.startswith("hf.co/"):
+        raise ValueError("expected hf.co/OWNER/REPO")
+    return config.vllm_model_value(value.removeprefix("hf.co/"))
+
+
+# Validate one entry with backend = vllm, whose downloads are pinned to full commits.
+def vllm_model_entry(values: Mapping[str, str]) -> config.VllmModel:
+    """Read a vLLM entry: model_gguf selects a GGUF file based on model_safetensors, which alone is served itself."""
+    gguf = ("model_gguf", "revision_gguf") if {"model_gguf", "revision_gguf"} & set(values) else ()
+    required = ("name", *gguf, "model_safetensors", "revision_safetensors")
+    if missing := [key for key in required if key not in values]:
+        raise ValueError(f"backend = vllm also needs {', '.join(missing)}")
+    repository, _, quantization = values.get("model_gguf", "").removeprefix("hf.co/").partition(":")
+    if gguf and not (quantization and MODEL_PATTERN.fullmatch(values["model_gguf"])):
+        raise ValueError(f"invalid model_gguf {values['model_gguf']!r}. Use hf.co/owner/repository:quantization")
+
+    parsed = {}
+    for key, parse in (("name", lambda value: config.vllm_name_value(value.lower())), ("revision_gguf", config.vllm_revision_value),
+                       ("model_safetensors", safetensors_repository),
+                       ("revision_safetensors", config.vllm_revision_value)):
+        if key in required:
+            try:
+                parsed[key] = parse(values[key])
+            except ValueError as exc:
+                raise ValueError(f"{key}: {exc}") from exc
+    parser = values.get("tool_call_parser", "")
+    if "tool_call_parser" in values and not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", parser):
+        raise ValueError(f"tool_call_parser: expected the name of a vLLM tool parser such as hermes, not {parser!r}")
+    quantize = values.get("vllm_quantization", "")
+    if "vllm_quantization" in values and (quantize != "fp8" or gguf):
+        raise ValueError("vllm_quantization: expected fp8, and no model_gguf or revision_gguf, because it applies to "
+                         "safetensors weights")
+    safetensors = parsed["model_safetensors"], parsed["revision_safetensors"]
+    if not gguf:
+        return config.VllmModel(parsed["name"], *safetensors, tool_call_parser=parser, vllm_quantization=quantize,
+                                original_name=values["name"])
+    return config.VllmModel(parsed["name"], config.vllm_model_value(repository), parsed["revision_gguf"],
+                            quantization, *safetensors, tool_call_parser=parser, original_name=values["name"])
+
+
+# Validate [models.<name>] sections and yield Ollama's and vLLM's entries in file order.
+def ini_model_entries(path: Path, source: str) -> Iterator[tuple[str, Model | config.VllmModel]]:
     parser = ConfigParser(interpolation=None)
     try:
         parser.read_string(source, source=str(path))
@@ -116,20 +161,55 @@ def ini_model_entries(path: Path, source: str) -> Iterator[tuple[str, Model]]:
             raise ModelFileError(f"{path}: invalid section [{section}]. Use [models.<name>].")
 
     # [models.default] is the fallback set; named sections take precedence over it.
-    named = [section for section in sections if section != DEFAULT_MODEL_SECTION]
-    for section in named or sections:
+    # An entry for vLLM leaves the fallback set in place, because that set is Ollama's.
+    named = any(section != DEFAULT_MODEL_SECTION and parser[section].get("backend", "ollama") == "ollama"
+                for section in sections)
+    for section in sections:
         values = parser[section]
-        if "model" not in values or set(values) - {"model", "name"}:
-            raise ModelFileError(f"{path}: [{section}] requires model and accepts an optional name.")
+        backend = values.get("backend", "ollama")
+        if backend not in ("ollama", "vllm"):
+            raise ModelFileError(f"{path}: [{section}] backend: expected ollama or vllm, not {backend!r}.")
+        # Both backends accept the same keys, so that changing backend alone moves an entry.
+        if unknown := sorted(set(values) - MODEL_KEYS):
+            raise ModelFileError(f"{path}: [{section}] unknown key {', '.join(unknown)}. "
+                                 f"Use {', '.join(sorted(MODEL_KEYS))}.")
+        if backend == "vllm":
+            try:
+                yield f"[{section}]", vllm_model_entry(values)
+            except ValueError as exc:
+                raise ModelFileError(f"{path}: [{section}] {exc}.") from exc
+            continue
+        if section == DEFAULT_MODEL_SECTION and named:
+            continue
+        if "model_gguf" not in values:
+            raise ModelFileError(f"{path}: [{section}] requires model_gguf, because Ollama serves GGUF models.")
         name = values.get("name", "")
         if "name" in values and not MODEL_NAME.fullmatch(name):
             raise ModelFileError(f"{path}: [{section}] invalid Ollama name {name!r}.")
-        yield f"[{section}]", Model(values["model"], name if not name or ':' in name else f"{name}:latest")
+        # Ollama downloads only model_gguf. The original model identifies shared bases and prepares a switch to vLLM.
+        base = ""
+        if "model_safetensors" in values:
+            try:
+                base = safetensors_repository(values["model_safetensors"])
+            except ValueError as exc:
+                raise ModelFileError(f"{path}: [{section}] model_safetensors: {exc}.") from exc
+        for key in {"revision_gguf", "revision_safetensors"} & set(values):
+            try:
+                config.vllm_revision_value(values[key])
+            except ValueError as exc:
+                raise ModelFileError(f"{path}: [{section}] {key}: {exc}.") from exc
+        yield f"[{section}]", Model(values["model_gguf"], name if not name or ':' in name else f"{name}:latest", base)
 
 
 # Read the model INI and reject duplicates and malformed hf.co sources.
 def read_models(path: Path) -> list[Model]:
-    """Read the selected model INI in file order."""
+    """Read Ollama's entries of the selected model INI in file order."""
+    return read_model_file(path)[0]
+
+
+# Read both backends' entries of the model INI.
+def read_model_file(path: Path) -> tuple[list[Model], list[config.VllmModel]]:
+    """Read the selected model INI: Ollama's entries and vLLM's, each in file order."""
     if path.suffix.lower() != ".ini":
         raise ModelFileError(f"{path}: use a model INI file with [models.<name>] sections.")
     try:
@@ -138,7 +218,11 @@ def read_models(path: Path) -> list[Model]:
         raise ModelFileError(f"Cannot read model list {path}: {exc}") from exc
 
     models: dict[str, Model] = {}
+    vllm_models = []
     for location, model in ini_model_entries(path, source):
+        if isinstance(model, config.VllmModel):
+            vllm_models.append(model)
+            continue
         if not MODEL_PATTERN.fullmatch(model.source):
             raise ModelFileError(
                 f"{path}:{location}: invalid model specifier {model.source!r}. "
@@ -152,7 +236,7 @@ def read_models(path: Path) -> list[Model]:
     if not models:
         raise ModelFileError(f"{path}: no models selected; add an hf.co specifier.")
 
-    return list(models.values())
+    return list(models.values()), vllm_models
 
 
 # Prefer an explicit model file over the nearest configured layer.
@@ -475,6 +559,8 @@ class Compose:
         variables.update(login.compose_variables(self.settings, self.project_dir, self.namespace))
         if self.settings.login_enabled:
             variables["LOAF_INFERENCE_MODELS"] = json.dumps(self.inference_models, separators=(",", ":"))
+        elif self.settings.vllm_enabled:
+            variables["LOAF_WEBUI_OLLAMA_CATALOGUE"] = json.dumps(self.inference_models, separators=(",", ":"))
         if step is not None and deployment.TERMINAL_SERVICE in step.arguments:
             variables.update(self.terminal_apt_variables(step))
 
@@ -691,9 +777,12 @@ class Compose:
         wait = action == "up" and "--wait" in step.arguments
 
         # Keep the wait indicator alive while Compose waits for readiness.
+        # Without an input, Compose answers its own questions with no, above all whether to recreate a volume and lose
+        # its data. Its output goes to the log, where nobody would see the question.
         def work() -> None:
             with (wait_status("Waiting for services to become healthy") if wait else nullcontext()):
-                subprocess.run(self.command(step), cwd=self.project_dir, check=True, shell=False, env=env)
+                subprocess.run(self.command(step), cwd=self.project_dir, check=True, shell=False, env=env,
+                               stdin=subprocess.DEVNULL)
 
         # Image builds and model downloads report their progress behind [working].
         progress = action == "build" or step.arguments[-3:-1] == ("ollama", "pull")
@@ -2207,7 +2296,7 @@ def login_secrets(settings: config.Settings, project: Path) -> list[LoginSecret]
             path = insight.secret_file(settings, project, "openlit")
             password = read_secret_value(path, "LOAF_OPENLIT_ADMIN_PASSWORD")
             entries.append(LoginSecret(
-                f"OpenLIT administrator password for {login.admin_email(settings)}",
+                "OpenLIT administrator password",
                 f"{path} (LOAF_OPENLIT_ADMIN_PASSWORD)", password,
                 "" if password else "missing; run loaf setup insight-key"))
 
@@ -3029,10 +3118,27 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             return 0
 
         models = []
-        approve_inference = settings.login_enabled and args.mode in ("run", "restart") and serving != insight.PROFILE
-        if workflow_mode == "download" or editor_integration or approve_inference:
+        start_serving = args.mode in ("run", "restart") and serving != insight.PROFILE
+        approve_inference = (settings.login_enabled or settings.vllm_enabled) and start_serving
+        check_residency = settings.vllm_enabled and start_serving and not settings.vllm_allow_duplicate_base
+        if workflow_mode == "download" or editor_integration or approve_inference or "vllm" in download_parts:
             models_file = select_models_file(layer_dirs, args.models_file, settings.models_file)
-            models = read_models(models_file)
+            models, vllm_models = read_model_file(models_file)
+            if "vllm" in download_parts or (settings.vllm_enabled and start_serving):
+                # A list of Ollama models alone leaves vLLM's model to the next layer, down to the packaged list.
+                for directory in reversed(layer_dirs):
+                    lower = directory / "models.ini"
+                    if not vllm_models and lower.is_file():
+                        vllm_models, models_file = read_model_file(lower)[1], lower
+                settings = vllm.with_model(settings, vllm_models, models_file)
+                model = settings.vllm_model
+                renamed = f" ({model.original_name} in lower case)" if model.name != model.original_name else ""
+                print(f"Info: vLLM serves {model.name}{renamed}.", file=sys.stderr)
+        if check_residency and (duplicate := vllm.duplicate_base(
+                settings.vllm_model, ((model.source, model.base_model) for model in models))):
+            parser.error(f"Ollama's {duplicate} and vLLM's {settings.vllm_model.name} share a base model. "
+                         "Remove it from the serving model list or set [vllm] allow_duplicate_base = true "
+                         "and allocate GPU resources for both backends.")
         if editor_integration:
             selected_models = ((model.name, model.source) for model in models)
             webui_url = settings.webui_url()
@@ -3231,9 +3337,12 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                                                    dry_run=False, verbose=compose.verbose))
             if "vllm" in download_parts:
                 # A complete checkpoint stays; the container fetches only what is missing and is removed afterwards.
-                step = Step((vllm.DOWNLOAD_PROFILE,), ("run", "--rm", vllm.DOWNLOAD_SERVICE),
-                            f"Download {settings.vllm_model} at {settings.vllm_revision[:12]} for vLLM")
-                execute_plan(compose, [step], lock_path=lock_path, dry_run=args.dry_run)
+                with vllm.local_adapters(settings, layer_dirs) as folder:
+                    mount = ("--volume", f"{folder}:{vllm.ADAPTERS_MOUNT}:ro") if folder else ()
+                    step = Step((vllm.DOWNLOAD_PROFILE,), ("run", "--rm", *mount, vllm.DOWNLOAD_SERVICE),
+                                f"Download {settings.vllm_model.repository} at {settings.vllm_model.revision[:12]} "
+                                "for vLLM")
+                    execute_plan(compose, [step], lock_path=lock_path, dry_run=args.dry_run)
 
         if args.dry_run and args.mode in ("stop", "restart") and serving:
             if deployment.TERMINAL_SERVICE in steps[0].arguments:

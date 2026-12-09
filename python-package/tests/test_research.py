@@ -405,7 +405,9 @@ class RunnerHookTests(unittest.TestCase):
                 "/usr/lib/ollama/llama-server-ollama", str(real)).replace("/research/config", str(base / "config"))
             result = subprocess.run(["bash", "-c", script, "research-runner", *arguments], capture_output=True,
                                     text=True, env={**os.environ, "LOAF_RESEARCH_ENABLE": str(enabled).lower()},
-                                    check=True)
+                                    check=False)
+            if result.returncode:
+                raise AssertionError(result.stderr)
             return [line.replace(str(base), "BASE") for line in result.stdout.splitlines()]
 
     # Disabled research and discovery calls pass the original arguments through.
@@ -417,10 +419,27 @@ class RunnerHookTests(unittest.TestCase):
     # Enabled research preloads staged adapters at scale zero and adds metrics.
     def test_enabled_research_preloads_staged_adapters_at_scale_zero(self):
         model = ("--model", "/ollama/models/blobs/sha256-" + "1" * 64, "--port", "1")
-        output = self.run_hook(True, *model, hooks="# comment\nADAPTER\n../escape.gguf\n")
+        output = self.run_hook(True, *model, hooks="# comment\nADAPTER\n")
         self.assertEqual(output[:4], list(model))
         self.assertEqual(output[4:], ["--metrics", "--lora-scaled", "BASE/config/adapters/" + "a" * 64 + ".gguf:0"])
         self.assertEqual(self.run_hook(True, *model)[4:], ["--metrics"])
+
+    # A model that could lose an adapter does not start; discovery, which has no model, does.
+    def test_adapters_never_drop_out_silently(self):
+        blob = "/ollama/models/blobs/sha256-" + "1" * 64
+        discovery = ("--port", "1", "--host", "127.0.0.1", "--no-webui", "--offline", "--verbose")
+        self.assertEqual(self.run_hook(True, *discovery, hooks="ADAPTER\n"), list(discovery))
+        for arguments, hooks in (
+            (("--model", blob, "--port", "1"), "ADAPTER\n../escape.gguf\n"),
+            (("--model", blob, "--port", "1"), "b" * 64 + ".gguf\n"),
+            (("--model", "/elsewhere/weights.gguf", "--port", "1"), "ADAPTER\n"),
+            ((f"--model={blob}", "--port", "1"), "ADAPTER\n"),
+            (("-m", blob, "--port", "1"), "ADAPTER\n"),
+        ):
+            with self.subTest(arguments=arguments, hooks=hooks):
+                with self.assertRaisesRegex(AssertionError, "without its research adapters"):
+                    self.run_hook(True, *arguments, hooks=hooks)
+                self.run_hook(False, *arguments, hooks=hooks)
 
 
 # A stub llama-server that records completions and serves adapter props.

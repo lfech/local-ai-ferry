@@ -3,8 +3,7 @@
 [login] enabled = true starts it with the serving profile. Each application signs in through OpenID Connect at the
 issuer URL/auth/v1, where URL is [login] url, by default http://login.localhost:PORT. Browsers resolve any name
 below localhost to this host without a hosts entry and reach the published port; the containers reach the same name
-through a Compose network alias on the internal login network. That network's subnet lies outside the private
-ranges, because OpenLIT refuses an issuer whose name resolves to a private address.
+through a Compose network alias on the internal login network.
 
 An https URL puts the login service behind a reverse proxy that holds the certificate for its name: the published
 port then serves plain http for the proxy, and the containers reach Rauthy's https port under the same name. A
@@ -50,7 +49,7 @@ SECRET_NAMES = ("HQL_SECRET_RAFT", "HQL_SECRET_API", "ENC_KEY", "ADMIN_PASSWORD"
                 "OPENLIT_SECRET", "TLS_HOST", "CA_KEY", "CA_CERT", "TLS_KEY", "TLS_CERT")
 # Each application's client secret variable in [login] secret_file and the variable its container reads.
 CLIENT_SECRETS = {"open-webui": ("OPEN_WEBUI_SECRET", "OAUTH_CLIENT_SECRET"),
-                  "openlit": ("OPENLIT_SECRET", "OKTA_CLIENT_SECRET")}
+                  "openlit": ("OPENLIT_SECRET", "LOAF_OPENLIT_CLIENT_SECRET")}
 CA_DAYS = 3650
 CERTIFICATE_DAYS = 397
 VALUE = re.compile(r"[A-Za-z0-9._-]{1,40000}")
@@ -83,7 +82,7 @@ def host(settings: config.Settings) -> str:
 
 # Build the administrator address on the certificate's host.
 def admin_email(settings: config.Settings) -> str:
-    """loaf's administrator of Rauthy and OpenLIT: admin@[login] tls_host, by default
+    """loaf's administrator of Rauthy: admin@[login] tls_host, by default
     admin@<namespace>.localhost."""
     return f"admin@{settings.login_tls_host}"
 
@@ -159,7 +158,7 @@ def compose_files(settings: config.Settings) -> tuple[Path, ...]:
 
 # Provide the administrator address, and the login runtime settings when the login service is enabled.
 def compose_variables(settings: config.Settings, project: Path, namespace: str) -> dict[str, str]:
-    """Without the login service, OpenLIT keeps its own administrator account under the same address."""
+    """The administrator address, and with the login service what its containers and applications need."""
     if not settings.login_enabled:
         return {"LOAF_ADMIN_EMAIL": admin_email(settings)}
 
@@ -175,27 +174,26 @@ def compose_variables(settings: config.Settings, project: Path, namespace: str) 
     }
 
 
-# Define the bootstrap OIDC clients that each application uses, with PKCE except for OpenLIT.
+# Define the bootstrap OIDC clients that each application uses, with PKCE.
 def clients(settings: config.Settings, values: dict[str, str]) -> list[dict]:
-    """Rauthy's bootstrap clients: confidential, authorization code, RS256 ID tokens, and S256 PKCE except for
-    OpenLIT, whose OpenID provider sends no code challenge; its client secret alone protects the code exchange."""
+    """Rauthy's bootstrap clients: confidential, authorization code, RS256 ID tokens and S256 PKCE."""
 
     # Build one client record with shared flow, token and scope policy.
-    def client(identity: str, name: str, redirect: str, logout: list[str], *, pkce: bool = True) -> dict:
+    def client(identity: str, name: str, redirect: str, logout: list[str]) -> dict:
         return {
             "id": identity, "name": name, "secret": {"Plain": values[CLIENT_SECRETS[identity][0]]},
             "redirect_uris": [redirect], "post_logout_redirect_uris": logout, "enabled": True,
             "flows_enabled": ["authorization_code", "refresh_token"], "access_token_alg": "RS256",
             "id_token_alg": "RS256", "auth_code_lifetime": 60, "access_token_lifetime": 1800,
             "scopes": ["openid", "profile", "email", "groups"], "default_scopes": ["openid", "profile", "email"],
-            "challenges": ["S256"] if pkce else None, "force_mfa": False,
+            "challenges": ["S256"], "force_mfa": False,
         }
 
     webui = webui_url(settings)
     openlit = insight.dashboard_url(settings, "openlit")
 
     return [client("open-webui", "Open WebUI", f"{webui}/oauth/oidc/callback", [f"{webui}/auth"]),
-            client("openlit", "OpenLIT", f"{openlit}/api/auth/callback/okta", [openlit], pkce=False), {
+            client("openlit", "OpenLIT", f"{openlit}/loaf/callback", [openlit]), {
                 "id": "loaf-research", "name": "Ferry research API",
                 "enabled": settings.research_controller_account_port is not None,
                 "redirect_uris": ["http://127.0.0.1"],

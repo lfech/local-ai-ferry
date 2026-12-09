@@ -9,7 +9,6 @@ x-rocm-environment: &rocm-environment
 # Drop NVIDIA requests and expose the AMD device nodes instead.
 services:
   ollama-offline:
-    gpus: !reset []
     deploy:
       resources:
         reservations:
@@ -17,7 +16,6 @@ services:
     devices: [/dev/kfd, /dev/dri]
     environment: *rocm-environment
   ollama-connected:
-    gpus: !reset []
     deploy:
       resources:
         reservations:

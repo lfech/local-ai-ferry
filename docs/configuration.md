@@ -21,7 +21,8 @@ earlier ones, so the project has the final say:
 Only a project's `config.ini` can move the system layer with `[launcher]
 system_config = PATH`. Set it blank to skip the system settings. The model
 list comes from the highest layer that has `models.ini`: the project, then
-`/etc/loaf`, then the packaged list. `--config-dir PATH` selects the project's
+`/etc/loaf`, then the packaged list. If that list has no model for vLLM, vLLM's
+model comes from the next layer that has one. `--config-dir PATH` selects the project's
 settings directory. `--project-dir PATH` selects its data directory. The
 Debian launcher defaults to the installed system paths. See the
 [deployment selection options](cli-help.md#global-options) for selecting a
@@ -82,12 +83,12 @@ selection. [MCPO setup](mcpo.md)
 web search, its confirmation or banner disclosure, and backup selection.
 [Web search](web-search.md)
 
-`[vllm]` configures the optional vLLM backend: the pinned checkpoint, its
-model name in Open WebUI and its share of the GPU.
+`[vllm]` configures vLLM, the main chat engine: its GPU, its share of the GPU's
+memory and its adapters. `models.ini` selects its model.
 [Serving and model selection](launcher.md#vllm)
 
 `[images]` holds the pinned Docker base images for Ollama, Open WebUI, Open
-Terminal, SearXNG and vLLM.
+Terminal, SearXNG and vLLM. [Pin image versions](#pin-image-versions)
 
 Each setting's shipped value and the reason for it are listed in
 [settings and shipped defaults](#settings-and-shipped-defaults).
@@ -160,7 +161,7 @@ An exported `OLLAMA_IMAGE` accepts the same values and takes precedence.
 | `loaf-ollama-cuda13` | CPU and CUDA 13. GPU serving requires NVIDIA driver 580 or newer and a working container runtime. |
 | `loaf-ollama-cuda12` | CPU and CUDA 12 for NVIDIA drivers from 550 to 579. GPUs with compute capability 5.0 to 6.2 need driver 570 or newer. Debian 13's own driver package qualifies. |
 | `loaf-ollama-cpu` | CPU only. Serve with `loaf run offline --cpu` or `loaf run online --cpu`. |
-| `ollama/ollama:latest` | Full upstream Ollama image with CUDA 12 and 13 and the same driver requirements. Other image references also work. |
+| `ollama/ollama:0.40.18` | Full upstream Ollama image with CUDA 12 and 13 and the same driver requirements. Other image references also work. |
 
 The compact recipes copy runtime files from Ollama 0.40.18. The first
 build can fetch the full upstream source image. The annotated sizes in
@@ -172,6 +173,33 @@ images used by the selected recipe.
 [CUDA driver requirements](https://docs.nvidia.com/cuda/cuda-toolkit-release-notes/index.html) ·
 [Ollama NVIDIA requirements](https://docs.ollama.com/gpu) ·
 [Docker multi-stage builds](https://docs.docker.com/build/building/multi-stage/)
+
+### Pin image versions
+
+Keep every image in `[images]` pinned to a version, and preferably to its
+digest, as in `NAME:TAG@sha256:DIGEST`. Tags such as `latest` move, and loaf
+adapts to details of the upstream images that can change in any release. Change one
+version at a time, and test it in a [separate namespace](launcher.md#run-a-separate-namespace)
+before the deployment that people use.
+
+These versions were tested together:
+
+| Image | Version |
+| --- | --- |
+| Ollama | 0.40.18 |
+| Open WebUI | 0.13.4 (slim) |
+| Open Terminal | 0.17.20 (slim) |
+| SearXNG | 2026.12.1-6438ff578 |
+| vLLM | 0.34.0 with its GGUF plugin 0.0.5 |
+| MCPO | 0.0.21 on Python 3.12, with Node 24.16.0 and uv 0.13.10 |
+| Rauthy | 0.38.0 |
+| OpenLIT | 2.2.0 |
+| ClickHouse | 26.3.62.3 |
+| OpenTelemetry Collector | 0.166.0 |
+
+Ollama's store moves only to the same or a newer Ollama. A serving start, a
+download or a restore with an older Ollama than the one that last used the
+store fails before it changes any model.
 
 ### Overrides
 
@@ -262,9 +290,9 @@ describe what a setting does. Change a value in the system or project
 | `[launcher] system_config` | not set | Projects inherit the Debian system settings from `/etc/loaf`. |
 | `[launcher] docker_env_enable` | `false` | No file beside the settings changes the deployment unnoticed. |
 | `[images] ollama_image` | `loaf-ollama-cuda12` | Runs with NVIDIA drivers from 550, Debian 13's own driver package included. CUDA 13 needs driver 580. |
-| `[images] webui_image` | `ghcr.io/open-webui/open-webui:v0.13.4-slim` | A pinned slim image with chat and SQLite: about 610 MB instead of 4.6 GB. |
-| `[images] terminal_server_image` | `ghcr.io/open-webui/open-terminal:0.17.20-slim` | Pinned, so that the provisioner's adaptations match its API. |
-| `[images] web_search_image` | `searxng/searxng:2026.12.1-6438ff578` | Pinned for repeatable builds. |
+| `[images] webui_image` | `ghcr.io/open-webui/open-webui:v0.13.4-slim@sha256:0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676` | A pinned slim image with chat and SQLite: about 610 MB instead of 4.6 GB. |
+| `[images] terminal_server_image` | `ghcr.io/open-webui/open-terminal:0.17.20-slim@sha256:e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d` | Pinned, so that the provisioner's adaptations match its API. |
+| `[images] web_search_image` | `searxng/searxng:2026.12.1-6438ff578@sha256:dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a` | Pinned for repeatable builds. |
 | `[images] vllm_image` | `vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1` | Pinned by digest: the image carries its own CUDA runtime and Python packages. |
 | `[ollama] context_length` | `16384` | Leaves room for tool definitions and command output; a larger context uses more memory. |
 | `[ollama] startup_timeout` | `60` | Ollama's API answers within seconds; a broken start ends before imports wait on it. |
@@ -308,6 +336,7 @@ describe what a setting does. Change a value in the system or project
 | `[terminal_server] cpus` | `2` | Builds have room without slowing Ollama. |
 | `[terminal_server] memory_mib` | `2048` | Compilers and test suites fit; a runaway command cannot exhaust the host. |
 | `[terminal_server] max_workspaces` | `45` | Bounds the running containers of all accounts together; idle ones stop and free their slots. |
+| `[terminal_server] subnet` | `198.19.0.0/20` | One range for all chat containers, from a benchmarking range that private networks do not use. |
 | `[terminal_server] max_workspaces_per_account` | `3` | One account, or a model that a prompt steers, cannot take every slot. |
 | `[terminal_server] root` | `false` | Commands run as the account's user; `sudo` allows only `apt`, `apt-get`, `apt-cache` and `dpkg`. Packages can still change the whole container, so this prevents mistakes, not a determined model. |
 | `[terminal_server] idle_seconds` | `900` | Idle containers stop after 15 minutes and keep their files. |
@@ -324,14 +353,13 @@ describe what a setting does. Change a value in the system or project
 | `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
-| `[vllm] enabled` | `false` | Ollama serves every model; vLLM needs an NVIDIA GPU, its 26 GB image and a downloaded checkpoint. |
+| `[vllm] enabled` | `true` | vLLM is the main chat engine. It needs an NVIDIA GPU, its 26 GB image and a downloaded model; set `false` on other hosts. |
 | `[vllm] include_in_backup` | `true` | A restored host serves the same checkpoint without a download; the images type then carries the 26 GB vLLM image too. |
-| `[vllm] model` | `Qwen/Qwen2.5-0.5B-Instruct` | A small Apache-2.0 instruction model that fits beside Ollama on one 16 GB GPU. |
-| `[vllm] revision` | `7ae557604adf67be50417f59c2c2f167def9a775` | A full commit fetches the same files on every host; branch names can move. |
-| `[vllm] name` | `qwen2.5-0.5b-instruct` | The model's name in Open WebUI, apart from Ollama's `name:tag` models. |
-| `[vllm] gpu_memory_utilization` | `0.25` | vLLM reserves a quarter of the GPU memory; Ollama keeps the rest. |
+| `[vllm] cuda_device` | `0` | One NVIDIA GPU index or full GPU UUID. Docker exposes only the selected device to vLLM. |
+| `[vllm] allow_duplicate_base` | `false` | Opt into serving the same base in the Ollama model list and in vLLM. [Placement](launcher.md#place-ollama-and-vllm) |
+| `[vllm] gpu_memory_utilization` | `0.7` | The part of the selected GPU's memory that vLLM reserves: Qwen3 8B in 8 bits with its context on a 16 GB GPU, beside a small Ollama model. |
 | `[vllm] max_model_len` | `8192` | Bounds the KV cache that each request may claim within vLLM's share. |
-| `[vllm] adapters` | blank | Static LoRAs as `NAME=OWNER/REPO@COMMIT`, separated by commas or spaces. |
+| `[vllm] adapters` | blank | LoRAs as `NAME=OWNER/REPO@COMMIT` from Hugging Face or `NAME=FOLDER` of your own, separated by commas or spaces. [LoRA adapters](launcher.md#stage-static-lora-adapters) |
 | `[vllm] max_loras` | `2` | Maximum distinct LoRAs in a batch. |
 | `[vllm] max_lora_rank` | `16` | Maximum rank accepted at download and reserved by vLLM. |
 | `[vllm] max_cpu_loras` | `4` | Maximum adapters cached in CPU memory. Must be at least `max_loras`. |
@@ -339,8 +367,8 @@ describe what a setting does. Change a value in the system or project
 | `[login] url` | blank | `http://login.localhost:PORT`, which browsers resolve to this host without a hosts entry. `https://NAME` puts the login service behind a TLS reverse proxy. [Open WebUI](open-webui.md#one-sign-in-through-the-login-service) |
 | `[login] port` | `3100` | Next to Open WebUI's port and outside the research ports. |
 | `[login] bind_address` | `127.0.0.1` | The sign-in page answers only on this host. |
-| `[login] subnet` | `198.18.0.0/24` | A benchmarking range outside the private ranges that OpenLIT refuses. |
-| `[login] tls_host` | blank | The certificate host and the domain of the administrator's email, `admin@TLS_HOST`, which OpenLIT uses also without the login service. Blank is the deployment namespace plus `.localhost`: `loaf.localhost`, or `loaf-NAME.localhost` for a named namespace. Set a real domain behind a TLS reverse proxy. |
+| `[login] subnet` | `198.18.0.0/24` | A benchmarking range that does not collide with private networks. |
+| `[login] tls_host` | blank | The certificate host and the domain of the administrator's email, `admin@TLS_HOST`. Blank is the deployment namespace plus `.localhost`: `loaf.localhost`, or `loaf-NAME.localhost` for a named namespace. Set a real domain behind a TLS reverse proxy. |
 | `[login] webui_url` | blank | Open WebUI at `http://localhost:PORT` of `[webui]`. |
 | `[login] secret_file` | `config/login.env` | The login service's keys and certificates stay with the project's settings, readable by its owner only. |
 | `[login] include_in_backup` | `true` | Accounts, roles and passkeys move with the deployment. |

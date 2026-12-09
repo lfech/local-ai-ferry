@@ -181,8 +181,8 @@ class ReadinessTests(StockDefaultsTestCase):
                               *(f"{image}:v2" for image in insight.ALL_IMAGES)})
             for compose_version, expected, exit_code in (
                 ("2.26.0", "FAIL", 1),
-                ("2.26.1-4", "WARN", 0),
-                ("v2.29.7", "WARN", 0),
+                ("2.26.1-4", "OK", 0),
+                ("v2.29.7", "OK", 0),
                 ("2.30.0", "OK", 0),
             ):
                 with self.subTest(compose_version=compose_version):

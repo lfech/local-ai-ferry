@@ -4,10 +4,13 @@
 
 Run these examples from the checkout.
 
-The default `config/models.ini` selects IBM's Granite 4.0 H 350M in Q4_K_M,
+For Ollama, the default `config/models.ini` selects IBM's Granite 4.0 H 350M in Q4_K_M,
 a 223 MB chat model that can call tools. It is the smallest well-known model
 whose tool calls Ollama recognizes and returns reliably. Qwen3 0.6B in
 Q4_K_M, at 397 MB, is the next size, with more precise tool arguments.
+
+Its entry with `backend = vllm` is Qwen3 8B, the main chat model on
+[vLLM](launcher.md#vllm); Ollama leaves it alone.
 
 The [24 GB VRAM selection](examples/models/models.24gb.ini),
 [48 GB VRAM selection](examples/models/models.48gb.ini) and
@@ -37,7 +40,8 @@ Edit `config/models.ini` to change the default selection. Switching
 selection files changes future downloads. The models already in
 the shared Ollama volume stay installed. In Rauthy deployments, the router serves the selected shared
 aliases after `loaf run` applies the catalogue. Select the configured Ollama aliases in WebUI.
-[Ollama access with Rauthy](open-webui.md#ollama-access-with-rauthy)
+[Ollama access with Rauthy](open-webui.md#ollama-access-with-rauthy) ·
+[Base lineage and GPU placement with vLLM](launcher.md#place-ollama-and-vllm)
 
 The Coder entries use exact merged GGUF filename tags. In a check
 with the terminal server's tools, the 7B Coder wrote tool calls as JSON text.

@@ -7,14 +7,12 @@ x-cpu-environment: &cpu-environment
 # Override both GPU-serving profiles to run without any GPU device.
 services:
   ollama-offline:
-    gpus: !reset []
     deploy:
       resources:
         reservations:
           devices: !reset []
     environment: *cpu-environment
   ollama-connected:
-    gpus: !reset []
     deploy:
       resources:
         reservations:

@@ -21,43 +21,69 @@ def apply(utils):
     patch(utils.parent / "routers/ollama.py", [
         ("from open_webui.utils.headers import get_headers_and_cookies\n",
          "from open_webui.utils.headers import get_headers_and_cookies\n"
+         "from open_webui.utils.inference_catalogue import DIRECT_MODELS, direct_listing, direct_request\n"
          "from open_webui.utils.inference_identity import ORIGIN as FERRY_INFERENCE_ORIGIN, forwarded_headers\n"),
         ("    \"\"\"Persist updated Ollama connection settings.\"\"\"\n",
          "    \"\"\"Persist updated Ollama connection settings.\"\"\"\n"
-         "    if FERRY_INFERENCE_ORIGIN:\n"
+         "    if FERRY_INFERENCE_ORIGIN or DIRECT_MODELS is not None:\n"
          "        raise HTTPException(403, 'Ferry manages this Ollama connection.')\n"),
         ("headers, cookies = await get_headers_and_cookies(request, url, key, config, user=user)\n\n"
          "        async with session.get(\n            url,\n            headers=headers,\n            cookies=cookies,\n",
          "headers, cookies = await get_headers_and_cookies(request, url, key, config, user=user)\n"
+         "        direct_request(url, 'GET')\n"
          "        headers, gateway = forwarded_headers(headers, url, 'GET', request, user)\n\n"
          "        async with session.get(\n            url,\n            headers=headers,\n"
-         "            cookies=None if gateway else cookies,\n            allow_redirects=not gateway,\n"),
+         "            cookies=None if gateway else cookies,\n            allow_redirects=not gateway and DIRECT_MODELS is None,\n"),
         ("headers, cookies = await get_headers_and_cookies(request, url, key, api_config, metadata, user=user)\n\n"
          "        r = await session.request(\n            method,\n            url,\n            data=payload,\n"
          "            headers=headers,\n            cookies=cookies,\n",
          "headers, cookies = await get_headers_and_cookies(request, url, key, api_config, metadata, user=user)\n"
+         "        try:\n            payload = direct_request(url, method, payload)\n"
+         "        except ValueError as exc:\n            raise HTTPException(403, str(exc)) from exc\n"
          "        headers, gateway = forwarded_headers(headers, url, method, request, user)\n\n"
          "        r = await session.request(\n            method,\n            url,\n            data=payload,\n"
          "            headers=headers,\n            cookies=None if gateway else cookies,\n"
-         "            allow_redirects=not gateway,\n"),
+         "            allow_redirects=not gateway and DIRECT_MODELS is None,\n"),
+        ("        ) as r:\n            return await r.json(loads=JSONCodec.loads)\n",
+         "        ) as r:\n            return direct_listing(url, await r.json(loads=JSONCodec.loads))\n"),
+        ("                return await r.json(loads=JSONCodec.loads)\n            except Exception:\n",
+         "                return direct_listing(url, await r.json(loads=JSONCodec.loads))\n            except Exception:\n"),
+        ("    \"\"\"Download a GGUF model from HuggingFace or GitHub and register it with Ollama.\"\"\"\n",
+         "    \"\"\"Download a GGUF model from HuggingFace or GitHub and register it with Ollama.\"\"\"\n"
+         "    if DIRECT_MODELS is not None:\n        raise HTTPException(403, 'Manage Ollama models with loaf commands.')\n"),
+        ("    \"\"\"Upload a local model file, push it as a blob, and create the model in Ollama.\"\"\"\n",
+         "    \"\"\"Upload a local model file, push it as a blob, and create the model in Ollama.\"\"\"\n"
+         "    if DIRECT_MODELS is not None:\n        raise HTTPException(403, 'Manage Ollama models with loaf commands.')\n"),
     ])
-    # WebUI's OpenAI connection to the [vllm] router signs its model listing and chat completions the same way;
-    # its other OpenAI requests carry no assertion, so the router refuses them.
+    # Bind the native model grants to each request to the vLLM router.
     patch(utils.parent / "routers/openai.py", [
         ("from open_webui.utils.headers import bearer_auth_header, get_headers_and_cookies, include_user_info_headers\n",
          "from open_webui.utils.headers import bearer_auth_header, get_headers_and_cookies, include_user_info_headers\n"
-         "from open_webui.utils.inference_identity import forwarded_headers\n"),
+         "from open_webui.utils.inference_identity import vllm_forwarded_headers, vllm_routing_models\n"),
+        ("    return await send_get_request(request, f'{url}/models', key, user=user, config=config)\n",
+         "    response = await send_get_request(request, f'{url}/models', key, user=user, config=config)\n"
+         "    return vllm_routing_models(url, response)\n"),
+        ("                    async with session.get(\n                        f'{url}/models',\n"
+         "                        headers=headers,\n                        cookies=cookies,\n",
+         "                    listing_url = f'{url}/models'\n"
+         "                    headers, gateway = await vllm_forwarded_headers(\n"
+         "                        headers, listing_url, 'GET', request, user, api_config, get_filtered_models)\n"
+         "                    async with session.get(\n                        listing_url,\n"
+         "                        headers=headers,\n                        cookies=None if gateway else cookies,\n"
+         "                        allow_redirects=not gateway,\n"),
         ("            async with session.get(\n                url,\n                headers=headers,\n"
          "                cookies=cookies,\n                ssl=AIOHTTP_CLIENT_SESSION_SSL,\n            ) as response:\n"
          "                return await response.json(loads=JSONCodec.loads)\n",
-         "            headers, gateway = forwarded_headers(headers, url, 'GET', request, user)\n"
+         "            headers, gateway = await vllm_forwarded_headers(\n"
+         "                headers, url, 'GET', request, user, config, get_filtered_models)\n"
          "            async with session.get(\n                url,\n                headers=headers,\n"
          "                cookies=None if gateway else cookies,\n                allow_redirects=not gateway,\n"
          "                ssl=AIOHTTP_CLIENT_SESSION_SSL,\n            ) as response:\n"
          "                return await response.json(loads=JSONCodec.loads)\n"),
         ("        r = await session.request(\n            method='POST',\n            url=request_url,\n"
          "            data=payload,\n            headers=headers,\n            cookies=cookies,\n",
-         "        headers, gateway = forwarded_headers(headers, request_url, 'POST', request, user)\n"
+         "        headers, gateway = await vllm_forwarded_headers(\n"
+         "            headers, request_url, 'POST', request, user, api_config, get_filtered_models, payload)\n"
          "        r = await session.request(\n            method='POST',\n            url=request_url,\n"
          "            data=payload,\n            headers=headers,\n            cookies=None if gateway else cookies,\n"
          "            allow_redirects=not gateway,\n"),

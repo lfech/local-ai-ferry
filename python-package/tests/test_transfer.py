@@ -46,7 +46,8 @@ def tar_payload(name, content, **files):
 # Fake the output of `docker image save` for the given image tags.
 def image_payload(tags):
     manifest = json.dumps([{"RepoTags": tags, "Config": "platform.json"}]).encode()
-    return tar_payload("manifest.json", manifest, **{"platform.json": b'{"os":"linux","architecture":"amd64"}'})
+    return tar_payload("manifest.json", manifest, **{"platform.json": json.dumps(
+        {"os": "linux", "architecture": "amd64", "rootfs": {"diff_ids": ["sha256:" + "0" * 64]}}).encode()})
 
 
 # Read every member of a gzip archive into a name-to-bytes mapping.
@@ -542,7 +543,7 @@ class TransferTests(StockDefaultsTestCase):
     def test_config_links_stay_links_and_verify_runs_the_restore_checks(self):
         examples = self.project / "config/model-examples"
         examples.mkdir()
-        (examples / "models.8gb.ini").write_text("[models.chat]\nmodel = hf.co/a/b:Q4_K_M\n", encoding="utf-8")
+        (examples / "models.8gb.ini").write_text("[models.chat]\nmodel_gguf = hf.co/a/b:Q4_K_M\n", encoding="utf-8")
         (self.project / "config/models.ini").symlink_to("model-examples/models.8gb.ini")
         self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
         with tarfile.open(fileobj=io.BytesIO(read_members(self.archive)["config.tar"])) as settings:
@@ -561,7 +562,7 @@ class TransferTests(StockDefaultsTestCase):
                          0, self.progress.getvalue())
         restored = self.destination / "config/models.ini"
         self.assertEqual(os.readlink(restored), "model-examples/models.8gb.ini")
-        self.assertEqual(restored.read_text(encoding="utf-8"), "[models.chat]\nmodel = hf.co/a/b:Q4_K_M\n")
+        self.assertEqual(restored.read_text(encoding="utf-8"), "[models.chat]\nmodel_gguf = hf.co/a/b:Q4_K_M\n")
         # The restored settings make the directory a project that uses this loaf's Docker project, without a link.
         self.assertFalse((self.destination / "docker-project").exists())
         self.assertTrue((self.destination / "config/config.ini").is_file())
@@ -1489,6 +1490,17 @@ class TransferTests(StockDefaultsTestCase):
 
 # Model transfer accepts the selected live backend and refuses other writers.
 class ModelTransferTests(unittest.TestCase):
+    # The import script finds the images' version guard on its path; these tests accept every version.
+    def setUp(self):
+        stubs = TemporaryDirectory()
+        self.addCleanup(stubs.cleanup)
+        guard = Path(stubs.name, "ollama-version-guard")
+        guard.write_text("#!/bin/sh\n")
+        guard.chmod(0o755)
+        path = patch.dict(os.environ, PATH=f"{stubs.name}:{os.environ['PATH']}")
+        path.start()
+        self.addCleanup(path.stop)
+
     # A model export may use the live backend, but no other container may write.
     def test_transfer_accepts_selected_live_backend_and_rejects_other_writers(self):
         with TemporaryDirectory() as folder:
@@ -1897,20 +1909,21 @@ class McpoImageCheckTests(unittest.TestCase):
         # Both the checksum and the platform must match the archived tools.
         with patch.object(transfer.subprocess, "check_output", side_effect=output), \
                 patch.object(transfer, "local_image", return_value=local is not None):
-            transfer.check_mcpo_image(Path("."), "loaf", {"sha256:tools"}, saved)
+            transfer.check_mcpo_image(Path("."), "loaf", {transfer.mcpo.image_identity(["tools"])}, saved)
 
     # The archived or local MCPO image must match the tools and platform.
     def test_archived_or_local_image_must_match_the_tools_and_platform(self):
         image = transfer.mcpo.image_name("loaf")
+        tools = transfer.mcpo.image_identity(["tools"])
 
         # Archived images for a different platform or local images for other tools fail.
-        self.check({image: {"sha256:tools": "linux/amd64"}})
-        self.check({image: {"sha256:tools": "linux/amd64/v3"}})
+        self.check({image: {tools: "linux/amd64"}})
+        self.check({image: {tools: "linux/amd64/v3"}})
         with self.assertRaisesRegex(transfer.TransferError, "no MCPO image for the target Docker platform linux/arm64"):
-            self.check({image: {"sha256:tools": "linux/amd64"}}, platform="linux/arm64")
-        self.check(None, local="sha256:tools linux/amd64")
+            self.check({image: {tools: "linux/amd64"}}, platform="linux/arm64")
+        self.check(None, local='linux/amd64 ["tools"]')
         with self.assertRaisesRegex(transfer.TransferError, "does not match the backup's tools"):
-            self.check(None, local="sha256:other linux/amd64")
+            self.check(None, local='linux/amd64 ["other"]')
         with self.assertRaisesRegex(transfer.TransferError, "Restore images first"):
             self.check(None)
 

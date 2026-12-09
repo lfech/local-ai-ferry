@@ -1,12 +1,12 @@
 # Ollama downloader and serving images. BuildKit builds only the selected runtime.
 ARG OLLAMA_IMAGE=loaf-ollama-cuda13
-ARG OLLAMA_SOURCE=ollama/ollama:0.40.18
+ARG OLLAMA_SOURCE=ollama/ollama:0.40.18@sha256:1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec
 # Ollama builds its ROCm runtime separately; BuildKit pulls it only for the ROCm recipe.
-ARG OLLAMA_ROCM_SOURCE=ollama/ollama:0.40.18-rocm
+ARG OLLAMA_ROCM_SOURCE=ollama/ollama:0.40.18-rocm@sha256:ab28cc8337abd53e03d21a3d160f3fff2e798ff13d0eb6125284622f9074e5ac
 FROM ${OLLAMA_SOURCE} AS upstream
 FROM ${OLLAMA_ROCM_SOURCE} AS upstream-rocm
 
-FROM debian:13-slim AS loaf-ollama-cpu
+FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS loaf-ollama-cpu
 # The CPU stage starts from a minimal Debian base and installs only runtime libraries.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libstdc++6 \
@@ -30,7 +30,7 @@ COPY --from=upstream /usr/lib/ollama/cuda_v13 /usr/lib/ollama/cuda_v13
 
 # The ROCm build has its own executable. Keep it, the CPU and ROCm libraries and the notices on the Debian base,
 # without the upstream Ubuntu userland. The ROCm directory carries its own libdrm, libnuma and libelf.
-FROM debian:13-slim AS loaf-ollama-rocm
+FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS loaf-ollama-rocm
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
@@ -56,9 +56,17 @@ RUN apt-get update \
 
 COPY research-runner research-dispatcher.py /usr/local/lib/loaf/
 RUN sed -i 's/\r$//' /usr/local/lib/loaf/research-runner \
+    && test -x /usr/lib/ollama/llama-server && test ! -e /usr/lib/ollama/llama-server-ollama \
     && mv /usr/lib/ollama/llama-server /usr/lib/ollama/llama-server-ollama \
     && install -m 0755 /usr/local/lib/loaf/research-runner /usr/lib/ollama/llama-server \
-    && rm /usr/local/lib/loaf/research-runner
+    && test "$(find / -xdev -name llama-server)" = /usr/lib/ollama/llama-server
+
+# The Ollama version of this image. The guard refuses a model volume that a newer version has used.
+COPY ollama-version-guard.sh /usr/local/bin/ollama-version-guard
+RUN sed -i 's/\r$//' /usr/local/bin/ollama-version-guard \
+    && chmod 0755 /usr/local/bin/ollama-version-guard \
+    && ollama --version 2>&1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | tail -n 1 > /usr/local/lib/loaf/ollama-version \
+    && test -s /usr/local/lib/loaf/ollama-version
 
 FROM runtime AS ollama-online
 # The online variant keeps rsync and the export helper, and shares the runtime research hook.
@@ -71,7 +79,8 @@ RUN sed -i 's/\r$//' /usr/local/bin/export-modelfiles \
     && chmod 0755 /usr/local/bin/export-modelfiles \
     && mkdir -p /ollama/models /ollama/config
 
-# Inherit the Ollama entrypoint and keep the shared model store in the volume.
+# Check the shared model store's version, then run the Ollama command.
+ENTRYPOINT ["/usr/local/bin/ollama-version-guard", "/ollama/config", "/usr/bin/ollama"]
 CMD ["serve"]
 
 # The offline variant imports exported Modelfiles and never downloads models.

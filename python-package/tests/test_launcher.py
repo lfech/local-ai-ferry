@@ -51,17 +51,17 @@ class ModelListTests(unittest.TestCase):
 
     # The default list accepts a UTF-8 BOM and CRLF line endings.
     def test_ini_default_accepts_utf8_bom_and_crlf(self):
-        data = b"\xef\xbb\xbf# Windows editor\r\n[models.default]\r\nmodel = hf.co/test/default:Q4_K_M\r\n"
+        data = b"\xef\xbb\xbf# Windows editor\r\n[models.default]\r\nmodel_gguf = hf.co/test/default:Q4_K_M\r\n"
 
         self.assertEqual(self.read(data, "models.ini"), [cli.Model("hf.co/test/default:Q4_K_M")])
 
     # Named models replace the default and the first occurrence wins.
     def test_named_models_replace_default_and_keep_first_occurrence(self):
         data = (
-            b"[models.default]\nmodel = hf.co/test/default\n"
-            b"[models.chat]\nmodel = hf.co/test/chat\n"
-            b"[models.coder-2.5]\nmodel = hf.co/test/coder:coder-q4_k_m.gguf\n"
-            b"[models.chat-copy]\nmodel = hf.co/test/chat\n"
+            b"[models.default]\nmodel_gguf = hf.co/test/default\n"
+            b"[models.chat]\nmodel_gguf = hf.co/test/chat\n"
+            b"[models.coder-2.5]\nmodel_gguf = hf.co/test/coder:coder-q4_k_m.gguf\n"
+            b"[models.chat-copy]\nmodel_gguf = hf.co/test/chat\n"
         )
 
         self.assertEqual(self.read(data, "models.ini"), [cli.Model("hf.co/test/chat"), cli.Model("hf.co/test/coder:coder-q4_k_m.gguf")])
@@ -70,11 +70,11 @@ class ModelListTests(unittest.TestCase):
     def test_invalid_ini_entries_are_reported(self):
         for data, message in (
             (b"# no entries\n", "no models selected"),
-            (b"[DEFAULT]\nmodel = hf.co/test/implicit\n[models.chat]\n", r"use \[models\.default\]"),
-            (b"[model.chat]\nmodel = hf.co/test/chat\n", "invalid section"),
-            (b"[models.chat]\nref = hf.co/test/chat\n", "requires model"),
-            (b"[models.chat]\nmodel = https://hf.co/test/chat\n", r"\[models.chat\]: invalid model specifier"),
-            (b"[models.chat]\nmodel = hf.co/test/chat\nmodel = hf.co/test/again\n", "already exists"),
+            (b"[DEFAULT]\nmodel_gguf = hf.co/test/implicit\n[models.chat]\n", r"use \[models\.default\]"),
+            (b"[model.chat]\nmodel_gguf = hf.co/test/chat\n", "invalid section"),
+            (b"[models.chat]\nref = hf.co/test/chat\n", "unknown key ref"),
+            (b"[models.chat]\nmodel_gguf = https://hf.co/test/chat\n", r"\[models.chat\]: invalid model specifier"),
+            (b"[models.chat]\nmodel_gguf = hf.co/test/chat\nmodel_gguf = hf.co/test/again\n", "already exists"),
         ):
             with self.subTest(data=data), self.assertRaisesRegex(cli.ModelFileError, message):
                 self.read(data, "models.ini")
@@ -90,7 +90,7 @@ class ModelListTests(unittest.TestCase):
     # An alias downloads under its source name and is then renamed.
     def test_alias_is_exported_under_its_ollama_name(self):
         source = "hf.co/test/chat:Q4_K_M"
-        model, = self.read(f"[models.chat]\nmodel = {source}\nname = Friendly-Chat\n".encode())
+        model, = self.read(f"[models.chat]\nmodel_gguf = {source}\nname = Friendly-Chat\n".encode())
         self.assertEqual(model.name, "Friendly-Chat:latest")
         # Only the display name stays visible after download.
 
@@ -122,8 +122,8 @@ class ModelListTests(unittest.TestCase):
     # Alias collisions are rejected case-insensitively.
     def test_alias_collision_is_rejected_case_insensitively(self):
         with self.assertRaisesRegex(cli.ModelFileError, "duplicate model name"):
-            self.read(b"[models.a]\nmodel = hf.co/test/a\nname = Chat\n"
-                      b"[models.b]\nmodel = hf.co/test/b\nname = chat:latest\n")
+            self.read(b"[models.a]\nmodel_gguf = hf.co/test/a\nname = Chat\n"
+                      b"[models.b]\nmodel_gguf = hf.co/test/b\nname = chat:latest\n")
 
 # --- Ordering, failure boundaries and explicit Compose arguments ---
 # Plan construction for mode transitions, ordering and failure boundaries.
@@ -976,7 +976,7 @@ class CliTests(StockDefaultsTestCase):
     def test_download_names_the_namespace_only_when_the_settings_select_another(self):
         (self.project / 'config').mkdir(exist_ok=True)
         (self.project / 'config/config.ini').write_text('[launcher]\nnamespace = v3\n', encoding='utf-8')
-        (self.project / 'config/models.ini').write_text('[models.example]\nmodel = hf.co/owner/example:Q4_K_M\n',
+        (self.project / 'config/models.ini').write_text('[models.example]\nmodel_gguf = hf.co/owner/example:Q4_K_M\n',
                                                          encoding='utf-8')
 
         for options, named in (((), False), (('--namespace', 'v4'), True)):
@@ -992,7 +992,7 @@ class CliTests(StockDefaultsTestCase):
     def test_download_suggests_offline_with_project_path_and_version(self):
         with tempfile.TemporaryDirectory(prefix='models with spaces ') as folder:
             selected = Path(folder).resolve() / 'my models.ini'
-            selected.write_text('[models.example]\nmodel = hf.co/owner/example:Q4_K_M\n', encoding='utf-8')
+            selected.write_text('[models.example]\nmodel_gguf = hf.co/owner/example:Q4_K_M\n', encoding='utf-8')
 
             with patch('loaf.cli.execute_plan') as run, redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(self.invoke('download', '--namespace', 'v2', '--models-file', str(selected)), 0)
@@ -1049,7 +1049,7 @@ class CliTests(StockDefaultsTestCase):
     def test_invalid_file_is_rejected_before_docker(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'invalid.ini'
-            path.write_text('[models.bad]\nmodel = hf.co/../invalid\n')
+            path.write_text('[models.bad]\nmodel_gguf = hf.co/../invalid\n')
 
             with patch('loaf.cli.execute_plan') as mocked, redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as exc:
@@ -1295,7 +1295,7 @@ class CliTests(StockDefaultsTestCase):
     # Help and dry run work from another directory.
     def test_help_and_dry_run_work_from_another_directory(self):
         (self.project / "config").mkdir(exist_ok=True)
-        (self.project / "config/models.ini").write_text("[models.default]\nmodel = hf.co/example/default:Q4_K_M\n", encoding="utf-8")
+        (self.project / "config/models.ini").write_text("[models.default]\nmodel_gguf = hf.co/example/default:Q4_K_M\n", encoding="utf-8")
 
         with tempfile.TemporaryDirectory() as folder:
             child = subprocess.run([

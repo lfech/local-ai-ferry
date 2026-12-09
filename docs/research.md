@@ -29,7 +29,8 @@ generation fails, so a reload or restart always ends the run that used it.
 ## Enable research
 
 `[research] enabled = true`, the shipped setting, starts the dispatcher with Ollama and lets the research hook
-load staged adapters. With the master switch off, the hook passes the runner through and loaf stops the
+load staged adapters. A runner whose adapters cannot be determined or read does not start, so Ollama reports an error
+instead of serving the model without them. With the master switch off, the hook passes the runner through and loaf stops the
 controller on the next serving start.
 
 The master switch and `[research.controller]` accept three startup modes, like the
@@ -92,7 +93,7 @@ experiment ships for it. To use it, add the model and select the recipe:
 # models.ini
 [models.qwen-styles]
 name = Qwen2.5-7B-Instruct
-model = hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M
+model_gguf = hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M
 
 # config.ini
 [research]

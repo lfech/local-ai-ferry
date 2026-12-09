@@ -395,6 +395,8 @@ def environment_json(environ, key, default):
 # Apply all startup settings, reconciling stored rows with Compose values.
 def apply_settings(environ, desired, db=None, marker=None):
     origin = environ.get("LOAF_INFERENCE_ORIGIN")
+    if not origin and environ.get("LOAF_WEBUI_OLLAMA_CATALOGUE"):
+        origin = environ.get("OLLAMA_BASE_URL")
     if origin:
         environ = {**environ, "OLLAMA_BASE_URLS": origin}
         update_setting(db, OLLAMA_BASE_URLS_KEY, [origin], lambda _: [origin])

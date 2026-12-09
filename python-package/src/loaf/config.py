@@ -3,6 +3,7 @@
 from configparser import ConfigParser, Error as INIError
 import dataclasses
 from dataclasses import dataclass
+from hashlib import sha256
 from ipaddress import ip_address, ip_network
 import json
 from math import isfinite
@@ -26,9 +27,13 @@ DEFAULT_COMPRESSION_LEVEL = 4
 # The archive format this release writes; [transfer] backup_version_min can raise the oldest accepted one.
 # Format 3 stores the terminal type as one user volume. Releases before v1.0.0 read only their own format.
 ARCHIVE_VERSION = 3
-OPEN_TERMINAL_IMAGE = "ghcr.io/open-webui/open-terminal:0.17.20-slim"
+WEBUI_IMAGE = ("ghcr.io/open-webui/open-webui:v0.13.4-slim"
+               "@sha256:0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676")
+OPEN_TERMINAL_IMAGE = ("ghcr.io/open-webui/open-terminal:0.17.20-slim"
+                       "@sha256:e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d")
 # SearXNG is the optional keyless web search backend for Open WebUI.
-WEB_SEARCH_IMAGE = "searxng/searxng:2026.12.1-6438ff578"
+WEB_SEARCH_IMAGE = ("searxng/searxng:2026.12.1-6438ff578"
+                    "@sha256:dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a")
 # vLLM serves the optional shared base model; the digest pins the CUDA build for x86_64.
 VLLM_IMAGE = "vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
 TERMINAL_SECRET = Path("config/terminal-server.key")
@@ -123,6 +128,12 @@ def vllm_model_value(value: str) -> str:
     return value
 
 
+def cuda_device_value(value: str) -> str:
+    if not re.fullmatch(r"[0-9]+|GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value):
+        raise ValueError("expected one NVIDIA GPU index or full GPU UUID")
+    return value
+
+
 # A full commit, so a download always fetches the same files; branch and tag names can move.
 def vllm_revision_value(value: str) -> str:
     if not re.fullmatch(r"[0-9a-f]{40}", value):
@@ -139,17 +150,39 @@ def vllm_name_value(value: str) -> str:
     return value
 
 
+@dataclasses.dataclass(frozen=True)
+class VllmModel:
+    """vLLM's model from models.ini: a pinned GGUF file, or a safetensors repository without a quantization."""
+
+    name: str
+    repository: str
+    revision: str
+    # The quantization selects the GGUF file; its configuration and tokenizer come from the base model.
+    quantization: str = ""
+    base_model: str = ""
+    base_revision: str = ""
+    # vLLM's parser for the model's tool calls; without one it refuses requests that offer tools.
+    tool_call_parser: str = ""
+    # fp8 stores safetensors weights in 8 bits while vLLM loads them.
+    vllm_quantization: str = ""
+    # The name as models.ini spells it; name is its lowercase form.
+    original_name: str = ""
+
+
 def vllm_adapters_value(value: str) -> tuple[tuple[str, str, str], ...]:
     adapters = {}
     for entry in value.replace(",", " ").split():
         name, separator, source = entry.partition("=")
         repository, pin, revision = source.partition("@")
-        if not separator or not pin:
-            raise ValueError("expected NAME=OWNER/REPO@COMMIT for each adapter")
+        # A plain folder name is an adapter of one's own; it has no revision.
+        local = re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", source)
+        if not separator or not (pin or local):
+            raise ValueError("expected NAME=OWNER/REPO@COMMIT or NAME=FOLDER for each adapter")
         vllm_name_value(name)
         if name in adapters:
             raise ValueError(f"duplicate vLLM adapter name {name!r}")
-        adapters[name] = (name, vllm_model_value(repository), vllm_revision_value(revision))
+        adapters[name] = (name, source, "") if local else (name, vllm_model_value(repository),
+                                                           vllm_revision_value(revision))
     return tuple(adapters.values())
 
 
@@ -421,8 +454,7 @@ def retry_seconds_value(value: str) -> int:
     return seconds
 
 
-# OpenLIT accepts an OpenID issuer only when its host name resolves outside these networks, so the login network
-# that Compose gives the login service's alias must avoid them too.
+# The login network must not take addresses that the host's networks may use.
 LOGIN_REFUSED_NETWORKS = tuple(map(ip_network, ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
                                                 "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3")))
 LOGIN_HOST = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?")
@@ -464,7 +496,7 @@ def public_url_value(value: str) -> str | None:
     return url
 
 
-# Keep the login network outside ranges that OpenLIT refuses as issuer addresses.
+# Keep the login network outside the ranges of ordinary networks.
 def login_subnet_value(value: str) -> str:
     try:
         network = ip_network(value.strip())
@@ -475,7 +507,20 @@ def login_subnet_value(value: str) -> str:
         raise ValueError("expected an IPv4 network with at least 16 addresses, such as 198.18.0.0/24")
     if any(network.overlaps(refused) for refused in LOGIN_REFUSED_NETWORKS):
         raise ValueError("expected a network outside the private, loopback, link-local, shared and multicast "
-                         "ranges, which OpenLIT refuses for its sign-in; 198.18.0.0/15 is reserved for such uses")
+                         "ranges, which the host may use; 198.18.0.0/15 is reserved for such uses")
+
+    return str(network)
+
+
+# The range that chat containers' bridges share.
+def terminal_subnet_value(value: str) -> str:
+    try:
+        network = ip_network(value.strip())
+    except ValueError as exc:
+        raise ValueError("expected an IPv4 network in CIDR notation, such as 198.19.0.0/20") from exc
+
+    if network.version != 4 or not 12 <= network.prefixlen <= 24:
+        raise ValueError("expected an IPv4 network from /12 to /24, such as 198.19.0.0/20")
 
     return str(network)
 
@@ -565,8 +610,7 @@ class Settings:
     docker_env_enable: bool = setting("launcher", boolean_value, False)
 
     ollama_image: str = setting("images", image_value, "loaf-ollama-cuda13", env="LOAF_INI_OLLAMA_IMAGE")
-    webui_image: str = setting("images", image_value, "ghcr.io/open-webui/open-webui:v0.13.4-slim",
-                               env="LOAF_INI_WEBUI_IMAGE")
+    webui_image: str = setting("images", image_value, WEBUI_IMAGE, env="LOAF_INI_WEBUI_IMAGE")
     terminal_server_image: str = setting("images", image_value, OPEN_TERMINAL_IMAGE, env="LOAF_TERMINAL_BASE_IMAGE")
 
     context_length: int = setting("ollama", positive_int, 16384, env="LOAF_INI_CONTEXT_LENGTH")
@@ -623,6 +667,9 @@ class Settings:
                                                   env="LOAF_TERMINAL_MAX_WORKSPACES")
     terminal_server_max_workspaces_per_account: int = setting("terminal_server", positive_int, 3,
                                                               env="LOAF_TERMINAL_MAX_WORKSPACES_PER_ACCOUNT")
+    # One range for all chat containers; each container's own bridge takes eight addresses of it.
+    terminal_server_subnet: str = setting("terminal_server", terminal_subnet_value, "198.19.0.0/20",
+                                          env="LOAF_TERMINAL_SUBNET")
     # Whether model commands run as root in chat containers; otherwise as the account's user with sudo for APT.
     terminal_server_root: bool = setting("terminal_server", boolean_value, False, env="LOAF_TERMINAL_ROOT")
     terminal_server_idle_seconds: int = setting("terminal_server", positive_int, 900, env="LOAF_TERMINAL_IDLE_SECONDS")
@@ -649,14 +696,14 @@ class Settings:
     web_search_result_count: int = setting("web_search", web_search_result_count_value, 5,
                                            env="LOAF_WEB_SEARCH_RESULT_COUNT")
 
-    # The optional vLLM backend serves one pinned checkpoint beside Ollama, on the same GPU.
+    # The optional vLLM backend serves one pinned checkpoint on one NVIDIA GPU.
     vllm_enabled: bool = setting("vllm", boolean_value, False, env="LOAF_VLLM_ENABLE")
     vllm_include_in_backup: bool = setting("vllm", boolean_value, True)
     vllm_image: str = setting("images", image_value, VLLM_IMAGE, env="LOAF_VLLM_BASE_IMAGE")
-    vllm_model: str = setting("vllm", vllm_model_value, "Qwen/Qwen2.5-0.5B-Instruct", env="LOAF_VLLM_MODEL")
-    vllm_revision: str = setting("vllm", vllm_revision_value, "7ae557604adf67be50417f59c2c2f167def9a775",
-                                 env="LOAF_VLLM_REVISION")
-    vllm_name: str = setting("vllm", vllm_name_value, "qwen2.5-0.5b-instruct", env="LOAF_VLLM_NAME")
+    # The models.ini entry with backend = vllm, set by the commands that download or serve it.
+    vllm_model: VllmModel | None = None
+    vllm_cuda_device: str = setting("vllm", cuda_device_value, "0", env="LOAF_VLLM_CUDA_DEVICE")
+    vllm_allow_duplicate_base: bool = setting("vllm", boolean_value, False)
     vllm_gpu_memory_utilization: float = setting("vllm", gpu_share_value, 0.25,
                                                  env="LOAF_VLLM_GPU_MEMORY_UTILIZATION")
     vllm_max_model_len: int = setting("vllm", positive_int, 8192, env="LOAF_VLLM_MAX_MODEL_LEN")
@@ -742,7 +789,17 @@ class Settings:
             values["LOAF_RESEARCH_ACCOUNT_PORT"] = str(self.research_controller_account_port)
         # Model pins for the container, approved names for the router and the connection Open WebUI keeps.
         values["LOAF_VLLM_ADAPTERS"] = json.dumps(self.vllm_adapters)
-        values["LOAF_VLLM_NAMES"] = json.dumps([self.vllm_name, *(adapter[0] for adapter in self.vllm_adapters)])
+        if self.vllm_enabled and self.vllm_model:
+            model = self.vllm_model
+            source = (model.repository, model.revision, model.quantization, model.base_model, model.base_revision)
+            values.update(zip(("LOAF_VLLM_MODEL", "LOAF_VLLM_REVISION", "LOAF_VLLM_QUANTIZATION",
+                               "LOAF_VLLM_BASE_MODEL", "LOAF_VLLM_BASE_REVISION"), source))
+            values["LOAF_VLLM_NAME"] = model.name
+            values["LOAF_VLLM_TOOL_CALL_PARSER"] = model.tool_call_parser
+            values["LOAF_VLLM_LOAD_QUANTIZATION"] = model.vllm_quantization
+            values["LOAF_VLLM_NAMES"] = json.dumps([model.name, *(adapter[0] for adapter in self.vllm_adapters)])
+            pins = (*source, model.name, sorted(self.vllm_adapters))
+            values["LOAF_VLLM_DEPLOYMENT"] = sha256(json.dumps(pins).encode()).hexdigest()
         values["LOAF_WEBUI_VLLM_URL"] = "" if not self.vllm_enabled else \
             "http://inference-vllm:8090/v1" if self.login_enabled else "http://vllm:8000/v1"
 
@@ -787,6 +844,9 @@ def setting_tables() -> tuple[dict[str, dict], dict[tuple[str, str], str]]:
     """The parser of each config.ini key by section, and the Settings field of each (section, key)."""
     sections, fields = {}, {}
     for field in dataclasses.fields(Settings):
+        # Fields without a section have no config.ini key.
+        if "section" not in field.metadata:
+            continue
         section = field.metadata["section"]
         prefix = section.replace(".", "_") + "_" if section in PREFIXED_SECTIONS else ""
         if not field.name.startswith(prefix):
@@ -889,8 +949,6 @@ def load(*directories: Path, system: bool = False, namespace_name: str | None = 
         selected = values.get("namespace_name", "") if namespace_name is None else namespace_name
         values["login_tls_host"] = f"{namespace(selected)}.localhost"
     settings = Settings(**values)
-    if any(name == settings.vllm_name for name, _, _ in settings.vllm_adapters):
-        raise ConfigError("[vllm] adapter names must differ from the base model name.")
     if settings.vllm_max_cpu_loras < settings.vllm_max_loras:
         raise ConfigError("[vllm] max_cpu_loras must be at least max_loras.")
     try:

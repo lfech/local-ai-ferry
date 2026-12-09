@@ -136,7 +136,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
 
     # Offline preparation without a generation fails before any Docker write.
     def test_offline_missing_generation_blocks_without_docker_writes(self):
-        with patch("loaf.mcpo.subprocess.check_output", side_effect=["1.45", "sha256:fixture", ""]), \
+        with patch("loaf.mcpo.subprocess.check_output", side_effect=["1.45", 'sha256:fixture ["sha256:layer"]', ""]), \
                 patch("loaf.mcpo.subprocess.run") as run:
             with self.assertRaisesRegex(config.ConfigError, "no prepared tools"):
                 mcpo.prepare(ROOT, "loaf", example(), config.NPM_REGISTRY, online=False)
@@ -185,7 +185,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
     def test_failed_download_or_probe_does_not_publish(self):
         for phase in ("prepare", "probe"):
             with (self.subTest(phase=phase),
-                  patch.object(mcpo.subprocess, "check_output", side_effect=["1.45", "sha256:fixture", ""]),
+                  patch.object(mcpo.subprocess, "check_output", side_effect=["1.45", 'sha256:fixture ["sha256:layer"]', ""]),
                   patch.object(mcpo.subprocess, "run") as run, patch.object(mcpo, "docker_run") as docker):
                 docker.side_effect = [subprocess.CalledProcessError(1, ["docker"])] if phase == "prepare" else [
                     None, subprocess.CalledProcessError(1, ["docker"]),

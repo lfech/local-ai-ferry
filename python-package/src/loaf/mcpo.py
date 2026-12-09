@@ -128,9 +128,15 @@ def json_bytes(value) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
-# Key a prepared definition by its content and the image id that prepared it.
-def generation(definition: dict, image_id: str) -> str:
-    return sha256(json_bytes({"definition": definition, "image": image_id})).hexdigest()
+# Name an image by its file system layers. Docker's own image ID depends on the host's image store: the classic store
+# uses the digest of the image's configuration and the containerd store that of its manifest.
+def image_identity(layers: list[str]) -> str:
+    return "sha256:" + sha256(json_bytes(layers)).hexdigest()
+
+
+# Key a prepared definition by its content and the identity of the image that prepared it.
+def generation(definition: dict, image: str) -> str:
+    return sha256(json_bytes({"definition": definition, "image": image})).hexdigest()
 
 
 # Run the MCPO helper image inside a hardened, read-only sandbox.
@@ -164,11 +170,14 @@ def prepare(project: Path, namespace: str, definition: dict, registry: str, *, o
         raise config.ConfigError("MCPO needs Docker Engine 26 or newer with API 1.45 for volume subpaths.")
 
     image = image_name(namespace)
-    image_id = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}", image],
-                                       cwd=project, text=True).strip()
+    # The ID selects the image on this host; the identity stays the same on every host.
+    image_id, layers = subprocess.check_output(
+        ["docker", "image", "inspect", "--format", "{{.Id}} {{json .RootFS.Layers}}", image],
+        cwd=project, text=True).split(maxsplit=1)
+    identity = image_identity(json.loads(layers))
 
-    request = {"definition": definition, "image": image_id}
-    key = generation(definition, image_id)
+    request = {"definition": definition, "image": identity}
+    key = generation(definition, identity)
     request.update(generation=key, registry=registry)
     volume = volume_name(namespace)
 

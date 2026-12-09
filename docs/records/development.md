@@ -9,6 +9,93 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-06 22:31 CET — Backend switch in models.ini
+
+- `backend = ollama`, the default, or `backend = vllm` selects the engine of a `models.ini` entry. Both accept the same
+  keys, so the one word moves an entry. [vLLM](../launcher.md#vllm)
+- vLLM's model name is put in lower case, and loaf prints the name that vLLM serves. All shipped lists gained
+  `revision_gguf` and, except Stories15M, `tool_call_parser`.
+
+## 2026-12-06 22:25 CET — Author approvals
+
+- The author approved the architecture change to the GPU device reservation alone (D10), now in the
+  [architecture](../specification/architecture.md), and vLLM's GGUF plugin in the vLLM image.
+
+## 2026-12-06 22:17 CET — Tool calls with vLLM
+
+- Open WebUI chats with tools failed on vLLM, which had no tool parser. The vLLM entry in `models.ini` now takes
+  `tool_call_parser`; the shipped Qwen 2.5 entry uses `hermes`. [vLLM](../launcher.md#vllm)
+
+## 2026-12-06 22:14 CET — Upstream dependencies and vLLM models from models.ini
+
+- Fixed upstream dependencies: prepared MCPO tools are bound to the image's layers (D1). OpenLIT, Rauthy and the
+  research account port resolve no external names (D2). `loaf setup docker` downloads the host's Docker version (D3).
+  Chat networks and the terminal access network share `[terminal_server] subnet` (D4). Unchanged Modelfiles are not
+  imported again (D8). The research runner fails instead of dropping adapters (D9). Compose uses only the GPU device
+  reservation (D10). Compose gets no input, so it never recreates volumes (D14). OpenLIT runs unpatched behind a gate
+  (D15). An older Ollama refuses a newer store (D18). The provisioner calls Docker API 1.45 (D20). Build inputs are
+  pinned by digest or hash, except Debian's APT packages (D23).
+- The author deferred D5, D6, D7, D11, D16 and D17; only these stay in the
+  [dependency list](../issues/dependencies.md).
+- `models.ini` now selects vLLM's model with `backend = vllm`, as GGUF unless it names only safetensors. Its keys are
+  `model_gguf`, `revision_gguf`, `model_safetensors` and `revision_safetensors`; all shipped lists name their
+  safetensors originals. The vLLM image adds vLLM's GGUF plugin 0.0.5. [vLLM](../launcher.md#vllm)
+
+## 2026-12-06 17:22 CET — vLLM health after the manifest change
+
+- The running `loaf/vllm:latest` image predated the `serve` entrypoint and exited after its download check, so
+  Compose restarted it indefinitely. Rebuilt the image from the current `vllm-download.py`.
+- `loaf download vllm` adopted the existing checkpoint by matching the pinned download and wrote
+  `loaf-base.json`; `loaf run online` then started vLLM and its router healthy. The API listed the configured
+  alias. An image rebuild and one download are required after upgrading to the manifest change.
+  [Base manifest](../launcher.md#vllm) · [Verification record](verification.md)
+
+## 2026-12-06 17:15 CET — OpenLIT sign-in page
+
+- The OpenLIT browser gate treated published Next.js chunks under route groups such as `(auth)` as protected
+  pages and redirected them to `/login`. The blank sign-in page was the login HTML loaded where the browser
+  expected JavaScript.
+- The static-asset rule now accepts parentheses and their `%28`/`%29` escapes under `/_next/static/`; application
+  pages and APIs keep the session gate. The live research gate checks the login page's route-group chunks.
+  [Insight](../insight.md#openlit) · [Verification record](verification.md)
+
+## 2026-12-06 17:08 CET — Base-checkpoint manifest for vLLM
+
+- `loaf download vllm` now writes `loaf-base.json` beside a staged safetensors base. It records the pinned
+  repository and commit, every file's size and SHA-256 digest, the weight shards, tokenizer files,
+  chat-template digest, quantization settings and one identity digest over them.
+- Later downloads and `vllm serve` verify the checkpoint against the manifest and fail closed. The live vLLM
+  precondition requires it. [Base manifest](../launcher.md#vllm) · [Verification record](verification.md)
+
+## 2026-12-06 17:06 CET — Ten-account shared-vLLM qualification
+
+- Exercised ten individual grants on one base with two GPU LoRA slots and four CPU cache slots. Qualified
+  mixed scheduler batches, CPU cache eviction and reload, adapter-specific prefix reuse and the four-client
+  workload. [Verification record](verification.md)
+
+## 2026-12-06 17:00 CET — Per-account grants at the vLLM gateway
+
+- Bound WebUI's current native model grants to the signed vLLM request. The router filters listings by those
+  grants and requires one exact alias on completions. A fingerprint derived from the base and adapter pins
+  identifies the deployment at both hops. The vLLM entrypoint verifies it before startup.
+- Kept a shared internal routing catalogue of the configured aliases so one account's scoped listing cannot
+  displace another account's model. WebUI applies native access grants to the account-facing listings.
+  [vLLM access](../open-webui.md#vllm-access)
+
+## 2026-12-06 16:51 CET — Managed catalogue on the direct Ollama connection
+
+- Applied the selected Ollama catalogue to direct WebUI connections while vLLM is enabled. Listings, metadata and
+  completion requests use the same normalized model names as the signed router. Operators prepare or change models
+  through the launcher and Ollama CLI. [Placement](../launcher.md#place-ollama-and-vllm) · [Verification record](verification.md)
+
+## 2026-12-06 16:44 CET — vLLM device placement and duplicate-base selection
+
+- Give vLLM one Docker GPU reservation by index or full UUID. Use the existing Ollama CUDA visibility setting and
+  vLLM memory share to configure simultaneous serving on separate devices or one shared GPU. [Placement](../launcher.md#place-ollama-and-vllm)
+- Check the configured Ollama catalogue before `run` or `restart` selects the same base for vLLM. Recognize the
+  same repository, a matching publisher `-GGUF` repository and a mirror's declared `base_model`. An operator can
+  opt into serving both representations with `allow_duplicate_base`. [Verification record](verification.md)
+
 ## 2026-12-06 16:38 CET — Shared vLLM verification
 
 - Qualified per-account adapter grants, concurrent streaming, restart, one-slot cache turnover and static pin

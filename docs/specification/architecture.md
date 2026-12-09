@@ -159,8 +159,8 @@ Changing the selection leaves existing exports and registrations in place.
 Both serving profiles use the same Ollama image and startup wrapper.
 NVIDIA GPU inference is the default and requires a compatible host driver
 and container runtime. The default CUDA 13 recipe needs driver 580 or newer,
-and the CUDA 12 recipe needs 550 or newer. The Compose service definition supplies `gpus: all`
-for Compose 2.30 and newer and a device reservation for 2.26.1 through 2.29.x.
+and the CUDA 12 recipe needs 550 or newer. The Compose service definition requests
+the GPUs through a device reservation.
 With `--cpu`, the launcher applies `compose.cpu.yml` to remove the GPU
 requests and hide GPU devices from Ollama. CPU serving uses the same image,
 volumes and startup wrapper.

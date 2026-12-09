@@ -72,6 +72,7 @@ class ConfigTests(StockDefaultsTestCase):
              str(defaults.terminal_server_max_workspaces)),
             (assets.DATA_DIR / "compose.yml", r"LOAF_TERMINAL_MAX_WORKSPACES_PER_ACCOUNT:-([^}]+)\}",
              str(defaults.terminal_server_max_workspaces_per_account)),
+            (assets.DATA_DIR / "compose.yml", r"LOAF_TERMINAL_SUBNET:-([^}]+)\}", defaults.terminal_server_subnet),
             (assets.DATA_DIR / "compose.yml", r"LOAF_TERMINAL_ROOT:-([^}]+)\}",
              str(defaults.terminal_server_root).lower()),
             (assets.DATA_DIR / "compose.yml", r"LOAF_WEB_SEARCH_BASE_IMAGE:-([^}]+)\}", defaults.web_search_image),
@@ -415,8 +416,8 @@ class ConfigTests(StockDefaultsTestCase):
         packaged.start()
         self.addCleanup(packaged.stop)
         (defaults / "config.ini").write_text("[launcher]\nwait_timeout = 480\n", encoding="utf-8")
-        (defaults / "models.ini").write_text("[models.default]\nmodel = hf.co/example/bundled\n", encoding="utf-8")
-        (defaults / "example.ini").write_text("[models.example]\nmodel = hf.co/example/example\n", encoding="utf-8")
+        (defaults / "models.ini").write_text("[models.default]\nmodel_gguf = hf.co/example/bundled\n", encoding="utf-8")
+        (defaults / "example.ini").write_text("[models.example]\nmodel_gguf = hf.co/example/example\n", encoding="utf-8")
         args = ["--project-dir", str(self.project), "download", "--dry-run"]
 
         with redirect_stdout(io.StringIO()) as output:
@@ -430,7 +431,7 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertIn("wait up to 480s", output.getvalue())
         self.assertNotIn("hf.co/example/bundled", output.getvalue())
 
-        (self.config_dir / "example.ini").write_text("[models.local]\nmodel = hf.co/example/local\n", encoding="utf-8")
+        (self.config_dir / "example.ini").write_text("[models.local]\nmodel_gguf = hf.co/example/local\n", encoding="utf-8")
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(args), 0)
         self.assertIn("hf.co/example/local", output.getvalue())
@@ -484,10 +485,10 @@ class ConfigTests(StockDefaultsTestCase):
             "[launcher]\nnamespace = v2\nmodels_file = model list.ini\nwait_timeout = 420\n",
             encoding="utf-8",
         )
-        (self.config_dir / "models.ini").write_text("[models.default]\nmodel = hf.co/example/default\n", encoding="utf-8")
-        (self.config_dir / "model list.ini").write_text("[models.custom]\nmodel = hf.co/example/configured\n", encoding="utf-8")
+        (self.config_dir / "models.ini").write_text("[models.default]\nmodel_gguf = hf.co/example/default\n", encoding="utf-8")
+        (self.config_dir / "model list.ini").write_text("[models.custom]\nmodel_gguf = hf.co/example/configured\n", encoding="utf-8")
         override = self.project / "override.ini"
-        override.write_text("[models.override]\nmodel = hf.co/example/override\n", encoding="utf-8")
+        override.write_text("[models.override]\nmodel_gguf = hf.co/example/override\n", encoding="utf-8")
         args = ["--project-dir", str(self.project), "download", "--dry-run"]
         with patch("loaf.cli.subprocess.run") as run, redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(args), 0)

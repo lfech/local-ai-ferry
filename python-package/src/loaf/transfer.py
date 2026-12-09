@@ -662,8 +662,8 @@ def check_member(name: str, stream):
     """
     try:
         if name == "images.tar":
-            image_ids = {}
-            return saved_image_tags(stream, name, image_ids=image_ids), image_ids
+            identities = {}
+            return saved_image_tags(stream, name, identities=identities), identities
         if name == "models.tar":
             validate_model_archive(stream, name)
         elif name == "webui.tar":
@@ -1606,8 +1606,9 @@ def check_backup_modelfiles(project: Path, models: Path, staging: Path, namespac
 
 
 # Read a docker image save archive once and collect tags by platform.
-def saved_image_tags(source, label: str | None = None, *, image_ids: dict | None = None) -> dict[str, set[str]]:
-    """Return each image tag in a docker image save archive with its platforms, reading the archive once.
+def saved_image_tags(source, label: str | None = None, *, identities: dict | None = None) -> dict[str, set[str]]:
+    """Return each image tag in a docker image save archive with its platforms, reading the archive once. identities
+    also receives each tag's image identities with their platforms.
 
     docker image save writes manifest.json after the blobs it names, so small files stay in memory.
     """
@@ -1630,8 +1631,9 @@ def saved_image_tags(source, label: str | None = None, *, image_ids: dict | None
             for tag in image["RepoTags"] or ():
                 target = "/".join(fields)
                 platforms.setdefault(tag, set()).add(target)
-                if image_ids is not None:
-                    image_ids.setdefault(tag, {})["sha256:" + sha256(packed_config).hexdigest()] = target
+                if identities is not None:
+                    identity = mcpo.image_identity(platform["rootfs"]["diff_ids"])
+                    identities.setdefault(tag, {})[identity] = target
     except (AttributeError, KeyError, ValueError, TypeError) as exc:
         raise TransferError(f"Invalid Docker image manifest in {label}.") from exc
 
@@ -1747,10 +1749,10 @@ def validate_mcpo_payload(source) -> dict[str, str]:
         # Each generation must match its definition, image and prepared tools.
         verified = {}
         for identity, details in metadata.items():
-            image_id = details["image"]
+            image = details["image"]
             definition = definitions[identity]
-            if (details["generation"] != identity or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id)
-                    or mcpo.generation(definition, image_id) != identity):
+            if (details["generation"] != identity or not re.fullmatch(r"sha256:[0-9a-f]{64}", image)
+                    or mcpo.generation(definition, image) != identity):
                 raise ValueError("generation identity does not match its definition and image")
             root = PurePosixPath("mcpo", "prepared", identity)
             for alias, server in definition["mcpServers"].items():
@@ -1764,7 +1766,7 @@ def validate_mcpo_payload(source) -> dict[str, str]:
                     script = root / executables.get((identity, alias), "")
                     if not script.is_relative_to(tool / "node_modules") or script not in entries:
                         raise ValueError(f"missing or invalid prepared executable for {alias}")
-            verified[identity] = image_id
+            verified[identity] = image
 
         return verified
     except (ValueError, TypeError, KeyError) as exc:
@@ -1808,7 +1810,10 @@ fi
 # second copy. Existing blobs are content-addressed and stay. --delete-delay mirrors the archive.
 IMPORT_MODELS = """\
 set -eu
-command -v rsync >/dev/null || { echo 'Run loaf build to add rsync to the transfer image.' >&2; exit 1; }
+command -v rsync >/dev/null && command -v ollama-version-guard >/dev/null || {
+    echo 'Run loaf build to update the transfer image.' >&2
+    exit 1
+}
 mkdir -p /ollama/models/blobs /ollama/config
 scratch=$(mktemp -d /ollama/.loaf-transfer.XXXXXX)
 trap 'rm -rf -- "$scratch"' EXIT
@@ -1816,13 +1821,16 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 tar -xpf - -C "$scratch"
 mkdir -p "$scratch/models/blobs" "$scratch/config"
+# Refuse models of a newer Ollama before they reach the volume.
+ollama-version-guard "$scratch/config"
+ollama-version-guard /ollama/config
 find "$scratch/models/blobs" -maxdepth 1 -type f ! -name '*-partial*' -exec basename -a -- {} + > "$scratch/blobs.list"
 find "$scratch/models/blobs" -maxdepth 1 -type f ! -name '*-partial*' -exec sh -c '
     for blob do
         target=/ollama/models/blobs/${blob##*/}
         [ -e "$target" ] || mv -- "$blob" "$target"
     done' loaf-move-blobs {} +
-rsync -a --checksum "$@" --temp-dir="$scratch" -- "$scratch/config/" /ollama/config/
+rsync -a --checksum "$@" --temp-dir="$scratch" --exclude=ollama-version -- "$scratch/config/" /ollama/config/
 # Publish complete manifests before deleting any blobs that old manifests use.
 rsync -a --checksum "$@" --temp-dir="$scratch" --exclude=/blobs/ -- "$scratch/models/" /ollama/models/
 if [ "$#" -gt 0 ]; then
@@ -2510,23 +2518,23 @@ def requested_types(archive: Archive, types) -> tuple[str, ...]:
 # Ensure an MCPO image can run the prepared tools on this platform.
 def check_mcpo_image(project: Path, namespace: str, mcpo_images: set[str], saved_images: dict | None) -> None:
     """Require an MCPO image that built the backup's tools for this Docker platform: the archived one when
-    saved_images, the platforms by image ID of images.tar, is given, else the local one."""
+    saved_images, the platforms by image identity of images.tar, is given, else the local one."""
     restored_image = mcpo.image_name(namespace)
     platform = subprocess.check_output(["docker", "version", "--format", "{{.Server.Os}}/{{.Server.Arch}}"],
                                        cwd=project, text=True).strip()
 
-    # Archived image IDs must include a platform matching the local engine.
+    # Archived images must include a platform matching the local engine.
     if saved_images is not None:
         saved = saved_images.get(restored_image, {})
-        candidates = {saved[image] for image in mcpo_images}
+        candidates = {saved[image] for image in mcpo_images if image in saved}
     else:
         if not local_image(project, restored_image):
             raise TransferError(f"Restore requires the MCPO image {restored_image}. Restore images first.")
-        image_id, local_platform = subprocess.check_output([
-            "docker", "image", "inspect", "--format", "{{.Id}} {{.Os}}/{{.Architecture}}", restored_image,
-        ], cwd=project, text=True).split()
+        local_platform, layers = subprocess.check_output([
+            "docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}} {{json .RootFS.Layers}}", restored_image,
+        ], cwd=project, text=True).split(maxsplit=1)
 
-        if image_id not in mcpo_images:
+        if mcpo.image_identity(json.loads(layers)) not in mcpo_images:
             raise TransferError(f"The local MCPO image {restored_image} does not match the backup's tools.")
         candidates = {local_platform}
 

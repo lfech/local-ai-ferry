@@ -2,7 +2,7 @@
 # Application data persists at /app/backend/data through the Compose volume.
 
 # --- Upstream application and local-backend defaults ---
-ARG OPEN_WEBUI_IMAGE=ghcr.io/open-webui/open-webui:v0.13.4-slim
+ARG OPEN_WEBUI_IMAGE=ghcr.io/open-webui/open-webui:v0.13.4-slim@sha256:0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676
 FROM ${OPEN_WEBUI_IMAGE}
 
 # Disable the unused API backend, automatic online fetches and telemetry.
@@ -26,7 +26,7 @@ COPY mcpo_connections.py /usr/local/lib/loaf/mcpo_connections.py
 # The chat trace filter that the startup sync installs while [insight.telemetry] is enabled.
 COPY otel_chat_traces.py /usr/local/lib/loaf/otel_chat_traces.py
 COPY ferry_login.py inference_identity.py patch_webui_login.py /tmp/loaf-webui/
-COPY inference_router.py /app/backend/open_webui/utils/inference_router.py
+COPY inference_router.py inference_catalogue.py /app/backend/open_webui/utils/
 RUN python3 /tmp/loaf-webui/patch_webui_login.py /app/backend/open_webui/utils \
         && rm -r /tmp/loaf-webui
 # The upstream image ships almost no bytecode, so each new container compiled Open WebUI and its packages again.

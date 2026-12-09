@@ -10,6 +10,8 @@ x-login-webui: &login-webui
     LOAF_LOGIN_CA_FILE: /run/loaf-login/ca.crt
     LOAF_INFERENCE_KEY_FILE: /run/loaf-login/inference.key
     LOAF_INFERENCE_VLLM_ORIGIN: http://inference-vllm:8090
+    LOAF_VLLM_NAMES: "${LOAF_VLLM_NAMES:-[]}"
+    LOAF_VLLM_DEPLOYMENT: "${LOAF_VLLM_DEPLOYMENT:-}"
     LOAF_WEBUI_LOGIN_ISSUER: "${LOAF_LOGIN_ISSUER:-http://login.localhost:3100/auth/v1}"
     WEBUI_URL: "${LOAF_LOGIN_WEBUI_URL:-http://localhost:3000}"
     OPENID_PROVIDER_URL: "${LOAF_LOGIN_ISSUER:-http://login.localhost:3100/auth/v1}/.well-known/openid-configuration"
@@ -97,6 +99,10 @@ services:
     networks: [connected, inference-gateway]
 
   # [vllm] behind the same signed account assertions: only its configured model, on its OpenAI routes.
+  vllm:
+    environment:
+      VLLM_API_KEY: "${LOAF_VLLM_DEPLOYMENT:-}"
+
   inference-vllm:
     <<: *inference-router
     profiles: [vllm]
@@ -106,6 +112,7 @@ services:
       LOAF_INFERENCE_API: openai
       LOAF_INFERENCE_KEY_FILE: /run/loaf-login/inference.key
       LOAF_INFERENCE_MODELS: "${LOAF_VLLM_NAMES:-[\"vllm\"]}"
+      LOAF_VLLM_DEPLOYMENT: "${LOAF_VLLM_DEPLOYMENT:-}"
     networks: [inference, inference-gateway]
     depends_on:
       vllm: {condition: service_healthy}
@@ -118,12 +125,8 @@ services:
         required: false
     environment:
       <<: *login-node
-      # OpenLIT's OpenID sign-in is its Okta provider. It refuses http, names below localhost and names that resolve
-      # to private addresses: loaf's image accepts exactly LOAF_OPENLIT_ISSUER, and the login network's subnet gives
-      # the alias a public address.
-      OKTA_ISSUER: "${LOAF_LOGIN_ISSUER:-http://login.localhost:3100/auth/v1}"
+      # The gate in front of OpenLIT signs in with this issuer.
       LOAF_OPENLIT_ISSUER: "${LOAF_LOGIN_ISSUER:-http://login.localhost:3100/auth/v1}"
-      OKTA_CLIENT_ID: openlit
     volumes:
       - "${LOAF_LOGIN_DIR:-/dev/null}/ca.crt:/run/loaf-login/ca.crt:ro"
     networks: [login]

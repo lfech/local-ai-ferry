@@ -15,7 +15,7 @@ x-ollama-gpu: &ollama-gpu
     OLLAMA_STARTUP_TIMEOUT: ${OLLAMA_STARTUP_TIMEOUT:-${LOAF_INI_STARTUP_TIMEOUT:-60}}
     CUDA_VISIBLE_DEVICES:
   # The NVIDIA driver and runtime belong on the Docker host.
-  gpus: all
+  # Every supported Compose release reserves devices this way; `gpus: all` beside it would request them twice.
   deploy:
     resources:
       reservations:
@@ -81,6 +81,7 @@ x-webui: &webui
     WEBUI_BANNERS: "${LOAF_WEBUI_BANNERS:-[]}"
     # The OpenAI-compatible address of [vllm] that the startup sync keeps as loaf's connection; blank removes it.
     LOAF_WEBUI_VLLM_URL: "${LOAF_WEBUI_VLLM_URL:-}"
+    LOAF_WEBUI_OLLAMA_CATALOGUE: "${LOAF_WEBUI_OLLAMA_CATALOGUE:-}"
     # true while [insight.telemetry] is enabled: the startup sync installs loaf's chat trace filter, global and
     # active, and removes it again with false.
     LOAF_CHAT_TRACES: "${LOAF_CHAT_TRACES:-false}"
@@ -178,7 +179,7 @@ services:
     build:
       context: ${LOAF_DOCKER_DIR:-./docker}/open-webui
       args:
-        OPEN_WEBUI_IMAGE: ${OPEN_WEBUI_IMAGE:-${LOAF_INI_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v0.13.4-slim}}
+        OPEN_WEBUI_IMAGE: ${OPEN_WEBUI_IMAGE:-${LOAF_INI_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v0.13.4-slim@sha256:0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676}}
     depends_on:
       ollama-offline:
         condition: service_healthy
@@ -217,7 +218,7 @@ services:
     build:
       context: ${LOAF_DOCKER_DIR:-./docker}/terminal-server
       args:
-        OPEN_TERMINAL_IMAGE: ${LOAF_TERMINAL_BASE_IMAGE:-ghcr.io/open-webui/open-terminal:0.17.20-slim}
+        OPEN_TERMINAL_IMAGE: ${LOAF_TERMINAL_BASE_IMAGE:-ghcr.io/open-webui/open-terminal:0.17.20-slim@sha256:e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d}
         # loaf build --with-apt-repos sets these; otherwise the build uses the base image's APT sources.
         TERMINAL_APT_SOURCE_FORMAT: ${LOAF_TERMINAL_BUILD_APT_SOURCE_FORMAT:-}
         TERMINAL_APT_SOURCE_HASH: ${LOAF_TERMINAL_BUILD_APT_SOURCE_HASH:-}
@@ -242,6 +243,7 @@ services:
       LOAF_TERMINAL_MEMORY_MIB: ${LOAF_TERMINAL_MEMORY_MIB:-2048}
       LOAF_TERMINAL_MAX_WORKSPACES: ${LOAF_TERMINAL_MAX_WORKSPACES:-45}
       LOAF_TERMINAL_MAX_WORKSPACES_PER_ACCOUNT: ${LOAF_TERMINAL_MAX_WORKSPACES_PER_ACCOUNT:-3}
+      LOAF_TERMINAL_SUBNET: ${LOAF_TERMINAL_SUBNET:-198.19.0.0/20}
       LOAF_TERMINAL_ROOT: "${LOAF_TERMINAL_ROOT:-false}"
       LOAF_TERMINAL_IDLE_SECONDS: ${LOAF_TERMINAL_IDLE_SECONDS:-900}
       LOAF_TERMINAL_COMMAND_SECONDS: ${LOAF_TERMINAL_COMMAND_SECONDS:-900}
@@ -275,7 +277,7 @@ services:
     build:
       context: ${LOAF_DOCKER_DIR:-./docker}/searxng
       args:
-        SEARXNG_IMAGE: ${LOAF_WEB_SEARCH_BASE_IMAGE:-searxng/searxng:2026.12.1-6438ff578}
+        SEARXNG_IMAGE: ${LOAF_WEB_SEARCH_BASE_IMAGE:-searxng/searxng:2026.12.1-6438ff578@sha256:dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a}
     init: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
@@ -298,7 +300,7 @@ services:
       start_interval: 1s
     restart: unless-stopped
 
-  # --- [vllm]: the optional shared-base backend. vllm-download fetches the pinned checkpoint with loaf download
+  # --- [vllm]: the optional shared-base backend. vllm-download fetches the pinned model with loaf download
   # vllm; vllm serves it offline on the internal inference network with an OpenAI-compatible API. Without the
   # login service Open WebUI connects to it directly; compose.login.yml routes it through inference-vllm instead.
   vllm-download:
@@ -310,6 +312,9 @@ services:
     environment:
       LOAF_VLLM_MODEL: "${LOAF_VLLM_MODEL:-}"
       LOAF_VLLM_REVISION: "${LOAF_VLLM_REVISION:-}"
+      LOAF_VLLM_QUANTIZATION: "${LOAF_VLLM_QUANTIZATION:-}"
+      LOAF_VLLM_BASE_MODEL: "${LOAF_VLLM_BASE_MODEL:-}"
+      LOAF_VLLM_BASE_REVISION: "${LOAF_VLLM_BASE_REVISION:-}"
       LOAF_VLLM_ADAPTERS: "${LOAF_VLLM_ADAPTERS:-[]}"
       LOAF_VLLM_MAX_LORA_RANK: "${LOAF_VLLM_MAX_LORA_RANK:-16}"
       HF_HUB_DISABLE_TELEMETRY: "1"
@@ -354,7 +359,12 @@ services:
       VLLM_ALLOW_RUNTIME_LORA_UPDATING: "false"
       LOAF_VLLM_MODEL: "${LOAF_VLLM_MODEL:-}"
       LOAF_VLLM_REVISION: "${LOAF_VLLM_REVISION:-}"
+      LOAF_VLLM_QUANTIZATION: "${LOAF_VLLM_QUANTIZATION:-}"
+      LOAF_VLLM_BASE_MODEL: "${LOAF_VLLM_BASE_MODEL:-}"
+      LOAF_VLLM_BASE_REVISION: "${LOAF_VLLM_BASE_REVISION:-}"
       LOAF_VLLM_NAME: "${LOAF_VLLM_NAME:-vllm}"
+      LOAF_VLLM_TOOL_CALL_PARSER: "${LOAF_VLLM_TOOL_CALL_PARSER:-}"
+      LOAF_VLLM_LOAD_QUANTIZATION: "${LOAF_VLLM_LOAD_QUANTIZATION:-}"
       LOAF_VLLM_ADAPTERS: "${LOAF_VLLM_ADAPTERS:-[]}"
       LOAF_VLLM_MAX_LORAS: "${LOAF_VLLM_MAX_LORAS:-2}"
       LOAF_VLLM_MAX_LORA_RANK: "${LOAF_VLLM_MAX_LORA_RANK:-16}"
@@ -368,13 +378,12 @@ services:
     shm_size: 2g
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    gpus: all
     deploy:
       resources:
         reservations:
           devices:
             - driver: nvidia
-              count: all
+              device_ids: ["${LOAF_VLLM_CUDA_DEVICE:-0}"]
               capabilities: [gpu]
     networks: [inference]
     healthcheck:
@@ -505,14 +514,14 @@ services:
       # The browser address: [insight.openlit] url behind a reverse proxy, else the published port.
       NEXTAUTH_URL: "${LOAF_INSIGHT_OPENLIT_URL:-http://localhost:3300}"
       INIT_DB_HOST: insight-openlit-clickhouse
-      # loaf's administrator, admin@[login] tls_host, owns the seeded first account.
-      LOAF_OPENLIT_ADMIN_EMAIL: "${LOAF_ADMIN_EMAIL:-admin@loaf.localhost}"
       INIT_DB_PORT: "8123"
       INIT_DB_DATABASE: openlit
       INIT_DB_USERNAME: default
       SQLITE_DATABASE_URL: file:/app/client/data/data.db
       # No realtime signals: they need a NATS server.
       NATS_URL: ""
+      # OpenLIT itself listens only on the container's loopback; loaf's gate answers on port 3000.
+      HOSTNAME: 127.0.0.1
       DOCKER_PORT: "3010"
     depends_on:
       insight-openlit-clickhouse: {condition: service_healthy}
@@ -522,8 +531,10 @@ services:
         published: "${LOAF_INSIGHT_OPENLIT_PORT:-3300}"
         host_ip: "${LOAF_INSIGHT_OPENLIT_BIND_ADDRESS:-127.0.0.1}"
     networks: [insight-openlit, insight-ui, telemetry]
+    # The published bridge must not resolve names outside the deployment; service names still resolve.
+    dns: [127.0.0.1]
     healthcheck:
-      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/loaf/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
       interval: 2s
       timeout: 5s
       retries: 40
@@ -587,6 +598,8 @@ services:
       login:
         aliases: ["${LOAF_LOGIN_HOST:-login.localhost}"]
       login-publish: {}
+    # The published bridge must not resolve names outside the deployment; service names still resolve.
+    dns: [127.0.0.1]
     healthcheck:
       # Rauthy's database answers on loopback, and its plain http port serves the sign-in page.
       test: [CMD, /loaf/busybox, sh, -c, '/loaf/busybox wget -q -O /dev/null http://127.0.0.1:8200/health && /loaf/busybox wget -q -O /dev/null "http://127.0.0.1:$$LISTEN_PORT_HTTP/auth/v1/health"']
@@ -659,8 +672,7 @@ networks:
   inference:
     # Local container communication, with no external network route.
     internal: true
-  # The login service and its applications. OpenLIT refuses an issuer that resolves to a private address, so the
-  # subnet is [login] subnet, outside the private ranges; the network stays internal.
+  # The login service and its applications, on [login] subnet; the network stays internal.
   login:
     internal: true
     ipam:

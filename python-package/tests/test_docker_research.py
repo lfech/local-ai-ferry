@@ -122,6 +122,8 @@ class Deployment:
             enabled = false
             [login]
             enabled = false
+            [vllm]
+            enabled = false
             [research]
             enabled = true
             recipes = stories15m-moe-shakespeare
@@ -134,7 +136,7 @@ class Deployment:
             enabled = {"manual" if openlit else "false"}
             retry_seconds = 5
             """))
-        (self.root / "config/models.ini").write_text(f"[models.stories15m-moe]\nname = stories15m-moe\nmodel = {MODEL}\n")
+        (self.root / "config/models.ini").write_text(f"[models.stories15m-moe]\nname = stories15m-moe\nmodel_gguf = {MODEL}\n")
         for image in IMAGES:
             command(["docker", "image", "tag", f"{image}:{SOURCE_TAG}", f"{image}:{namespace}"])
 
@@ -221,29 +223,25 @@ class Deployment:
             raise AssertionError("Open WebUI did not complete the traced chat.")
         return chat_id
 
-    # Exercise the public listener, including the seeded administrator's local login.
+    # Open the dashboard with the deployment's password, and report what a browser without it gets.
     def openlit_access(self):
         browser = build_opener(ProxyHandler({}), HTTPCookieProcessor(CookieJar()))
         url = f"http://localhost:{self.openlit_port}"
 
-        def json_request(path, data=None):
-            with browser.open(url + path, data=data, timeout=30) as response:
-                return json.load(response)
+        def status(path):
+            try:
+                with browser.open(url + path, timeout=30) as response:
+                    return response.status
+            except HTTPError as error:
+                with error:
+                    return error.code
 
-        providers = json_request("/api/auth/providers")
-        try:
-            json_request("/api/research-private")
-        except HTTPError as error:
-            anonymous_status = error.code
-        else:
-            anonymous_status = 200
-        form = urlencode({"csrfToken": json_request("/api/auth/csrf")["csrfToken"],
-                          "email": f"admin@loaf-{self.namespace}.localhost",
-                          "password": insight.read_secrets(self.root / "config/insight-openlit.env",
-                                                           "openlit")["LOAF_OPENLIT_ADMIN_PASSWORD"],
-                          "callbackUrl": url, "json": "true"}).encode()
-        json_request("/api/auth/callback/login", form)
-        return set(providers), anonymous_status, json_request("/api/auth/session")
+        anonymous = {status(path) for path in ("/", "/login", "/api/auth/session", "/api/research-private")}
+        password = insight.read_secrets(self.root / "config/insight-openlit.env", "openlit")["LOAF_OPENLIT_ADMIN_PASSWORD"]
+        with browser.open(f"{url}/loaf/sign-in", data=urlencode({"password": password}).encode(), timeout=30):
+            pass
+        with browser.open(f"{url}/api/auth/session", timeout=30) as response:
+            return anonymous, json.load(response)
 
     # Stop the deployment and remove its namespaced resources.
     def remove(self):
@@ -351,10 +349,9 @@ class ResearchGateTests(unittest.TestCase):
         self.assertFalse(any(first.container(service) for service in insight.ALL_SERVICES))
         first.loaf("run", "insight")
         self.assertEqual({service: first.container(service) for service in serving}, serving)
-        providers, anonymous_status, dashboard_session = first.openlit_access()
-        self.assertEqual(providers, {"login"})
-        self.assertEqual(anonymous_status, 401)
-        self.assertTrue(dashboard_session.get("loafDashboardAuthorized"))
+        anonymous, dashboard_session = first.openlit_access()
+        self.assertEqual(anonymous, {401})
+        self.assertTrue(dashboard_session["user"]["email"])
 
         # The conformance sweep runs while ordinary requests stream through the same runner.
         run_id = first.submit("submit", "adapter-margin")

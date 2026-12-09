@@ -381,6 +381,9 @@ This step leaves WebUI stopped. Run
 place. Fix the problem and start the desired serving mode. Use `--no-import`
 to skip a configured import.
 
+Restoring `models` refuses an archive whose Ollama store a newer Ollama used than the one in this deployment's image.
+[Pin image versions](configuration.md#pin-image-versions)
+
 Keep model files in Linux named volumes. Paths can include colons.
 
 ## Archive contents

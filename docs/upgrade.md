@@ -21,6 +21,16 @@ deleting a role removes that grant from every account. [Login roles](open-webui.
 Run `loaf setup insight-key` and `loaf restart` to replace OpenLIT's published default password in an existing
 deployment. [OpenLIT sign-in](insight.md#openlit)
 
+Run `loaf build`, `loaf download mcpo` and `loaf restart` after upgrading to a release with these changes:
+
+- MCPO's prepared tools are bound to the image's content instead of its Docker ID.
+- OpenLIT runs behind a sign-in gate. [OpenLIT sign-in](insight.md#openlit)
+- In `models.ini`, `model` is now `model_gguf` and `base_model` is `model_safetensors`.
+- vLLM is the main chat engine, with Qwen3 8B. It downloads 16 GB and reserves 70% of the GPU.
+  [vLLM](launcher.md#vllm)
+- `models.ini` selects vLLM's model instead of `[vllm] model`, `revision` and `name`. Remove these three settings from
+  `config.ini`, or move them to an entry with `backend = vllm`, and run `loaf download vllm`. [vLLM](launcher.md#vllm)
+
 ## Upgrade a source checkout
 
 After updating an older checkout, run the source setup command to install

@@ -38,21 +38,17 @@ profile with the research dispatcher.
 
 | Destination | Data | First sign-in |
 | --- | --- | --- |
-| OpenLIT | Chat and research traces, and with research on the llama.cpp runner metrics. | Open `http://localhost:3300`. With the [login service](open-webui.md#one-sign-in-through-the-login-service), choose **Local AI Ferry**. For local sign-in, use `admin@[login] tls_host`, `admin@loaf.localhost` by default, and its password from `LOAF_OPENLIT_ADMIN_PASSWORD` in `[insight.openlit] secret_file`. |
+| OpenLIT | Chat and research traces, and with research on the llama.cpp runner metrics. | Open `http://localhost:3300`. With the [login service](open-webui.md#one-sign-in-through-the-login-service), sign in there with an account that has the `admin` role. Without it, enter the password from `LOAF_OPENLIT_ADMIN_PASSWORD` in `[insight.openlit] secret_file`. |
 
-OpenLIT and the login service share the seeded administrator address `admin@[login] tls_host`. A blank
-`tls_host` uses the deployment namespace below `localhost`. OpenLIT protects its browser pages and APIs with
-an administrator session. With the login service, OpenLIT checks the current Ferry `admin` grant with Rauthy.
-Sign in again when the login token expires. With `[login] enabled = false`, only the seeded administrator can
-sign in with a local password. The collector keeps its separate OTLP connection.
+OpenLIT itself runs unchanged and listens only inside its container. A small gate in front of it is the one address
+that browsers reach. It lets nobody through without a sign-in, and with the login service it checks the account's
+current `admin` role with Rauthy on every request. Sign in again when the login token expires. The collector keeps its
+separate OTLP connection.
 
-OpenLIT's upstream seed gives its first account a published default password. Each OpenLIT start replaces that
-default with `LOAF_OPENLIT_ADMIN_PASSWORD` before the dashboard accepts sign-ins. A password changed in OpenLIT
-stays. For a secret file created before this setting existed, run `loaf setup insight-key` to add the password
-and `loaf restart` to apply it.
-
-OpenLIT uses pinned images with build-time patches. Rebuild and recheck sign-in when changing the pinned image
-versions.
+Everyone who passes the gate shares OpenLIT's one administrator account, so OpenLIT does not tell administrators
+apart. The gate replaces the published default password of that account with a random one at each start and signs in
+with it. Passwords set inside OpenLIT therefore do not last; change `LOAF_OPENLIT_ADMIN_PASSWORD` instead and run
+`loaf restart`. For a secret file without this setting, run `loaf setup insight-key` first.
 
 The browser port and bind address are configurable in `[insight.openlit]`. Set the bind addresses to
 loopback for local access. The collector, stores, and OTLP receiver use internal Docker networks and have no

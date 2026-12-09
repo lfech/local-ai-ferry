@@ -36,13 +36,11 @@ DOCKER_DEB_DIR = INSTALL_CACHE / "deb/docker"
 TEST_REPOSITORY_DIR = INSTALL_CACHE / "deb/test-repository"
 # The Debian packages that give the host Python its venv support, for setting up a copied checkout offline.
 PYTHON_VENV_DEB_DIR = INSTALL_CACHE / "deb/python"
-DOCKER_PACKAGES = {
-    # Debian 13 packages Docker Engine 26, Compose 2.26 and Buildx itself.
-    "trixie": ("docker-cli", "docker-compose", "docker.io", "docker-buildx"),
-    # Debian 12's own Docker is too old, so these come from Docker's repository.
-    "bookworm": ("docker-ce", "docker-ce-cli", "containerd.io", "docker-compose-plugin", "docker-buildx-plugin"),
-}
-DOCKER_REPOSITORY_SUITES = {"bookworm"}
+DEBIAN_DOCKER = ("docker-cli", "docker-compose", "docker.io", "docker-buildx")
+DOCKER_CE = ("docker-ce", "docker-ce-cli", "containerd.io", "docker-compose-plugin", "docker-buildx-plugin")
+# The packages of a host without Docker. Debian 13 packages Docker Engine 26, Compose 2.26 and Buildx itself;
+# Debian 12's own Docker is too old, so its packages come from Docker's repository.
+DOCKER_PACKAGES = {"trixie": DEBIAN_DOCKER, "bookworm": DOCKER_CE}
 DOCKER_REPOSITORY = "https://download.docker.com/linux/debian"
 DOCKER_KEY_URL = f"{DOCKER_REPOSITORY}/gpg"
 # Docker's release key, fingerprint 9DC8 5822 9FC7 DD38 854A E2D8 8D81 803C 0EBF CD88.
@@ -724,20 +722,58 @@ def private_apt_sources(staging: Path, host: str | None = None, key_url: str = "
     ]
 
 
-# Debian 12 needs Docker's repository; Debian 13's own packages suffice.
-def docker_sources(staging: Path, suite: str) -> list[str]:
-    """Docker's repository with its pinned key for Debian 12; Debian 13 has its own Docker packages."""
-    if suite not in DOCKER_REPOSITORY_SUITES:
+# Ask dpkg which Docker packages this host runs.
+def installed_docker(suite: str) -> dict[str, str]:
+    """The versions of the host's installed Docker packages, from Docker's repository or Debian's own; empty without
+    Docker."""
+    result = subprocess.run(["dpkg-query", "--show", "--showformat=${db:Status-Status} ${Package} ${Version}\n",
+                             *DOCKER_CE, *DEBIAN_DOCKER], capture_output=True, text=True, check=False)
+    installed = {words[1]: words[2] for words in map(str.split, result.stdout.splitlines())
+                 if len(words) == 3 and words[0] == "installed"}
+
+    # The engine's package tells the two sets apart; a host has one of them.
+    for engine, packages in (("docker-ce", DOCKER_CE), ("docker.io", DEBIAN_DOCKER)):
+        if engine in installed and (packages is DOCKER_CE or suite == "trixie"):
+            return {name: installed[name] for name in packages if name in installed}
+
+    return {}
+
+
+# The package set that the host uses, or the release's default without an installed Docker.
+def docker_package_set(suite: str, installed: dict[str, str]) -> tuple[str, ...]:
+    if "docker-ce" in installed:
+        return DOCKER_CE
+
+    return DEBIAN_DOCKER if "docker.io" in installed else DOCKER_PACKAGES[suite]
+
+
+# Read the package versions from a Docker installer cache.
+def cached_docker(cache: Path) -> dict[str, set[str]]:
+    versions = {}
+    for stanza in (cache / "Packages").read_text(encoding="utf-8").split("\n\n"):
+        fields = dict(re.findall(r"(?m)^(Package|Version): (\S+)$", stanza))
+        if len(fields) == 2:
+            versions.setdefault(fields["Package"], set()).add(fields["Version"])
+
+    return versions
+
+
+# Docker's own packages need its repository; Debian's are in the host's sources.
+def docker_sources(staging: Path, suite: str, packages: tuple[str, ...]) -> list[str]:
+    """Docker's repository with its pinned key for its own packages; Debian 13 also has Docker packages."""
+    if packages is not DOCKER_CE:
         return private_apt_sources(staging)
     return private_apt_sources(
         staging, "download.docker.com", DOCKER_KEY_URL, DOCKER_KEY_SHA256, "Docker",
         f"deb [arch={package_architecture()} signed-by={{key}}] {DOCKER_REPOSITORY} {suite} stable")
 
 
-# Download Docker with an empty dpkg status so the result does not depend on the preparation host.
+# Download the host's Docker version, with every dependency, so the destination runs the Docker that was tested here.
 def download_docker_packages(cache: Path, suite: str) -> None:
-    """Resolve the package dependencies independently of the preparation host's installed packages."""
-    wanted = DOCKER_PACKAGES[suite]
+    """Download the Docker packages in the versions installed on this host, or the newest ones without Docker here,
+    and replace the cache. An empty dpkg status makes APT include the dependencies that this host has already."""
+    installed = installed_docker(suite)
+    wanted = docker_package_set(suite, installed)
     make_directory(cache.parent)
     with TemporaryDirectory(prefix=".loaf-docker-", dir=cache.parent) as folder:
         staging = Path(folder)
@@ -745,14 +781,21 @@ def download_docker_packages(cache: Path, suite: str) -> None:
         status.touch()
         packages = staging / "packages"
         packages.mkdir()
-        options = [*docker_sources(staging, suite), "-o", f"Dir::State::status={status}",
+        options = [*docker_sources(staging, suite, wanted), "-o", f"Dir::State::status={status}",
                    "-o", f"Dir::Cache::archives={packages}"]
 
         subprocess.run(["apt-get", *options, "update"], check=True)
-        subprocess.run([
-            "apt-get", "--yes", "--no-remove", "--no-install-recommends", "--download-only", *options,
-            "install", *wanted,
-        ], check=True)
+        requested = [f"{name}={installed[name]}" if name in installed else name for name in wanted]
+        try:
+            subprocess.run([
+                "apt-get", "--yes", "--no-remove", "--no-install-recommends", "--download-only", *options,
+                "install", *requested,
+            ], check=True)
+        except subprocess.CalledProcessError as exc:
+            if not installed:
+                raise
+            raise SetupError(f"APT could not download this host's Docker packages: {' '.join(requested)}. If the "
+                             "repositories no longer have these versions, update Docker on this host and retry.") from exc
 
         # Write a local Packages index so the download can be installed later without a repository.
         with (packages / "Packages").open("w", encoding="utf-8") as index:
@@ -767,6 +810,8 @@ def download_docker_packages(cache: Path, suite: str) -> None:
         partial = packages / "partial"
         if partial.is_dir():
             partial.rmdir()
+        if cache.exists():
+            cache.rename(staging / "replaced")
         packages.rename(cache)
 
     if locks.shared_directory(cache.parent):
@@ -789,6 +834,21 @@ def install_docker_packages(cache: Path, packages: tuple[str, ...]) -> None:
         apt("install", "--no-install-recommends", *options, *packages)
 
 
+# Whether the cache holds the Docker version that this host runs; a host without Docker accepts any.
+def cached_docker_matches(cache: Path, suite: str) -> bool:
+    cached = cached_docker(cache)
+
+    return all(version in cached.get(name, ()) for name, version in installed_docker(suite).items())
+
+
+# The Docker packages of a cache, which its preparation host's Docker selected.
+def cached_package_set(cache: Path, suite: str) -> tuple[str, ...]:
+    cached = cached_docker(cache)
+
+    return next((packages for packages in (DOCKER_CE, DEBIAN_DOCKER) if cached.keys() >= set(packages)),
+                DOCKER_PACKAGES[suite])
+
+
 # Prepare the Docker installer cache, then install Docker only when a command is missing.
 def prepare_docker(project: Path, *, allow_downloads: bool = True) -> None:
     suite = docker_release()
@@ -799,6 +859,13 @@ def prepare_docker(project: Path, *, allow_downloads: bool = True) -> None:
             raise PartUnavailable(f"Docker installers for this host are missing from the backup: {cache}.")
         print("Download Debian Docker packages and their dependencies…", file=sys.stderr, flush=True)
         download_docker_packages(cache, suite)
+    elif allow_downloads and (cache / "Packages").is_file() and not cached_docker_matches(cache, suite):
+        # The host's Docker changed since the download. A disconnected host keeps what it has.
+        print("Download the Docker packages that this host has installed…", file=sys.stderr, flush=True)
+        try:
+            download_docker_packages(cache, suite)
+        except (SetupError, subprocess.CalledProcessError) as exc:
+            print(f"The cached Docker packages differ from the installed Docker and stay: {exc}", file=sys.stderr)
 
     if not (cache / "Packages").is_file() or (cache / "Packages").is_symlink():
         raise SetupError(f"Incomplete Docker installer cache at {cache}.")
@@ -811,7 +878,7 @@ def prepare_docker(project: Path, *, allow_downloads: bool = True) -> None:
         print("Docker Engine, Compose and Buildx are already installed.")
     else:
         print("Install Debian Docker packages from the local cache…", file=sys.stderr, flush=True)
-        install_docker_packages(cache, DOCKER_PACKAGES[suite])
+        install_docker_packages(cache, cached_package_set(cache, suite))
 
 
 # Yield the backup files of every complete suite cache, skipping links.

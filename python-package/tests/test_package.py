@@ -47,7 +47,7 @@ class PackageTests(unittest.TestCase):
         root = Path(folder)
         (root / 'config').mkdir()
         (root / 'config/config.ini').write_bytes((TESTS_DIR / 'fixtures/defaults/config.ini').read_bytes())
-        (root / 'config/models.ini').write_text('[models.default]\nmodel = hf.co/test/cwd-selected:Q4_K_M\n', encoding='utf-8')
+        (root / 'config/models.ini').write_text('[models.default]\nmodel_gguf = hf.co/test/cwd-selected:Q4_K_M\n', encoding='utf-8')
         return root
 
     # Write a tiny unittest package so discovery stays isolated.
@@ -190,8 +190,8 @@ class PackageTests(unittest.TestCase):
     def test_explicit_model_ini_replaces_the_project_default(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
-            (root / 'config/models.ini').write_text('[models.default]\nmodel = hf.co/test/default\n', encoding='utf-8')
-            (root / 'other models.ini').write_text('[models.chat]\nmodel = hf.co/test/alternate\n', encoding='utf-8')
+            (root / 'config/models.ini').write_text('[models.default]\nmodel_gguf = hf.co/test/default\n', encoding='utf-8')
+            (root / 'other models.ini').write_text('[models.chat]\nmodel_gguf = hf.co/test/alternate\n', encoding='utf-8')
             default = self.invoke_project(folder, 'download', '--dry-run')
             self.assertEqual(default.returncode, 0, default.stderr)
             self.assertIn(b'hf.co/test/default', default.stdout)
@@ -206,7 +206,7 @@ class PackageTests(unittest.TestCase):
     def test_unusable_ini_fails_before_any_steps(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
-            (root / 'config/models.ini').write_text('[models.default]\nmodel =\n', encoding='utf-8')
+            (root / 'config/models.ini').write_text('[models.default]\nmodel_gguf =\n', encoding='utf-8')
             for options, message in (
                 ((), b'invalid model specifier'),
                 (('--models-file', 'missing.ini'), b'Cannot read model list'),
@@ -225,7 +225,7 @@ class PackageTests(unittest.TestCase):
             alternate = root / "custom config"
             alternate.mkdir()
             (alternate / "config.ini").write_text("[launcher]\nmodels_file = small.ini\n")
-            (alternate / "small.ini").write_text("[models.test]\nmodel = hf.co/test/small\nname = Small-Chat\n")
+            (alternate / "small.ini").write_text("[models.test]\nmodel_gguf = hf.co/test/small\nname = Small-Chat\n")
             result = self.invoke(folder, '--config-dir', alternate.name, 'download', '--dry-run')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b'Tag hf.co/test/small as Small-Chat:latest', result.stdout)

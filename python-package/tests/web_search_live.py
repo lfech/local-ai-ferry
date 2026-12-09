@@ -17,7 +17,7 @@ import urllib.request
 DATA = Path(__file__).resolve().parents[1] / "src/loaf/data"
 CONTEXT = DATA / "docker/searxng"
 IMAGE = "loaf/searxng:live-test"
-BASE = os.environ.get("LOAF_WEB_SEARCH_IMAGE", "searxng/searxng:2026.12.1-6438ff578")
+BASE = os.environ.get("LOAF_WEB_SEARCH_IMAGE", "searxng/searxng:2026.12.1-6438ff578@sha256:dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a")
 
 
 # Small wrapper that shells out to the Docker CLI for the live check.

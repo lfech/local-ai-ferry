@@ -122,8 +122,6 @@ Deleting a role in Rauthy removes that grant from every account, including when 
 | `researcher` alone | No WebUI grant | No dashboard grant |
 | none | No WebUI grant | No dashboard grant |
 
-OpenLIT seeds `admin@[login] tls_host` as its instance administrator.
-
 The login service also records each account's consent to training use as a group under **Users**. Only the
 Rauthy administrator assigns these groups. Give each account one of them; an account with more than one counts
 as not released:
@@ -146,7 +144,7 @@ the required grant, losing WebUI admin privileges, revoking the OAuth session or
 ends access through the current session on the next protected request. Rebuild the WebUI image when applying
 this policy and sign in again to issue a session under it. Setting `enabled = false`
 stops the login service at the next `loaf run` and restores Open WebUI's
-password sign-in and sign-up. Standalone OpenLIT uses the local administrator `admin@[login] tls_host`.
+password sign-in and sign-up. OpenLIT then asks for its [local password](insight.md#openlit).
 
 With the default `[login] url`, an SSH forward also needs
 `-L 3100:127.0.0.1:3100`, and the browser opens `http://login.localhost:3100`.
@@ -166,13 +164,18 @@ downloads, imports and server management use the operator's `loaf` commands. [Mo
 
 ### vLLM access
 
+When vLLM is enabled, Ferry's WebUI connection to Ollama lists and serves only
+the configured Ollama catalogue, including when the login service is disabled.
+[Catalogue and GPU placement](launcher.md#place-ollama-and-vllm)
+
 With `[vllm] enabled = true`, loaf keeps one OpenAI-compatible connection in Open WebUI for the
 [vLLM backend](launcher.md#vllm): `http://vllm:8000/v1` without the login service, or the `inference-vllm`
-router at `http://inference-vllm:8090/v1` with it. The router works like Ollama's: Open WebUI signs each request
-with a 30-second assertion of the signed-in account, and the router refuses requests without one. It passes only
-the model listing and text completions for the base name and the configured static adapter names. vLLM's
-adapter-management, tokenizer and metrics routes stay unreachable, and Open WebUI has no route to vLLM itself.
-An administrator grants access to each model name in **Workspace → Models**, as for Ollama's models.
+router at `http://inference-vllm:8090/v1` with it. An administrator grants access to each model name in
+**Workspace → Models**, as for Ollama's models. WebUI looks up the current grants and signs a 30-second
+assertion for the account and deployed pins. The router filters model listings to the signed grants and
+requires the exact granted alias on each completion. vLLM accepts these requests only from a router using
+the current base and adapter pins. Its adapter-management, tokenizer and metrics routes stay unreachable,
+and Open WebUI has no direct route to vLLM with Rauthy. [vLLM API-key scope](https://docs.vllm.ai/en/v0.34.0/usage/security/)
 
 The settings sync replaces only the address that loaf saved, keeps the saved options of loaf's connection and the
 administrator's own connections, and removes loaf's connection when vLLM is turned off. When it turns Open WebUI's

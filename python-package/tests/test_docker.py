@@ -435,6 +435,7 @@ class ShellHelperTests(unittest.TestCase):
             "--env", "DISPOSABLE_SCRIPT_TEST=1",
             "--mount", f"type=bind,source={DOCKER_DIR / 'ollama/export-modelfiles.sh'},target=/export.sh,readonly",
             "--mount", f"type=bind,source={DOCKER_DIR / 'ollama/start-ollama-offline.sh'},target=/start.sh,readonly",
+            "--mount", f"type=bind,source={DOCKER_DIR / 'ollama/ollama-version-guard.sh'},target=/guard.sh,readonly",
             "--entrypoint", "bash", DEFAULT_IMAGES[0], "-s", "--", case,
         ], input=(TESTS_DIR / "script_checks.sh").read_text(encoding="utf-8"), timeout=90)
 
@@ -465,6 +466,14 @@ class ShellHelperTests(unittest.TestCase):
     # Startup imports nested definitions and reaps its server on exit.
     def test_startup_recursively_imports_models_and_reaps_server(self):
         self.check_script("startup-import")
+
+    # An unchanged registration is kept instead of imported again.
+    def test_startup_keeps_unchanged_registrations(self):
+        self.check_script("startup-registered")
+
+    # A model store that a newer Ollama has used is refused.
+    def test_ollama_downgrade_is_refused(self):
+        self.check_script("ollama-downgrade")
 
     # With no exports, a signal is forwarded to the server.
     def test_startup_with_no_exports_propagates_sigterm(self):

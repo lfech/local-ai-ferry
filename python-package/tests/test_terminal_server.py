@@ -9,6 +9,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from importlib.metadata import PackageNotFoundError, version
 import importlib.util
 import io
+import ipaddress
 import json
 import lzma
 import os
@@ -978,6 +979,7 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
         started = {**stopped, "NetworkSettings": {"Networks": {name: {"IPAddress": "10.1.0.2"}}}}
         docker.responses = {
             ("GET", f"/containers/{name}/json"): stopped, ("GET", f"/networks/{name}"): [None, network],
+            ("GET", "/networks"): [[], []],
             ("GET", "/containers/stopped/json"): started,
         }
 
@@ -1020,6 +1022,47 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(helper["HostConfig"]["NetworkMode"], "none")
         self.assertIn(("DELETE", "/containers/folder-helper", None), docker.calls)
         self.assertEqual(manager.user_folders, {owner_key})
+
+    # Every workspace bridge takes the first free part of one range, and only a lost race is retried.
+    async def test_workspace_bridges_share_one_range(self):
+        module = self.module
+        policy = module.Policy("test-project", 1, 256, 2, 5, 1, "local", {}, "isolated",
+                               subnet=ipaddress.IPv4Network("198.19.0.0/28"))
+        manager = module.Workspaces(policy, FakeDocker(), None, "provisioner", "image", None)
+        subnets = []
+
+        # Docker that holds the given subnets and refuses to create an overlapping network.
+        async def call(method, path, *, body=None, **_):
+            if method == "GET":
+                return [{"IPAM": {"Config": [{"Subnet": value}]}} for value in subnets] + [
+                    {"IPAM": {"Config": None}}, {"IPAM": {"Config": [{"Subnet": "fd00::/64"}]}}]
+            [entry] = body["IPAM"]["Config"]
+            if refuse:
+                subnets.extend(refuse.pop())
+                raise module.DockerError(403, "POST networks")
+            subnets.append(entry["Subnet"])
+
+        manager.docker.call = call
+        refuse = []
+
+        # Create a bridge like a workspace's.
+        async def create():
+            await manager.create_network(policy.subnet.subnets(new_prefix=module.WORKSPACE_PREFIX), {"Name": "bridge"})
+
+        await create()
+        self.assertEqual(subnets, ["198.19.0.0/29"])
+        self.assertEqual([str(part) for part in policy.access_subnets()][:2], ["198.19.0.8/29", "198.19.0.0/29"])
+
+        # Another deployment takes the second part between the list and the creation: none is left.
+        refuse = [["198.19.0.8/29"]]
+        with self.assertRaisesRegex(RuntimeError, "No free subnet"):
+            await create()
+
+        # A failure that no overlap explains is reported.
+        subnets.pop()
+        refuse = [[]]
+        with self.assertRaises(module.DockerError):
+            await create()
 
     # Startup recovers running containers, stops saved ones and removes temporary or outdated ones.
     async def test_initialize_recovers_running_stops_saved_and_removes_temporary_containers(self):
@@ -1128,12 +1171,12 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
                 network = {"Labels": policy.access_labels, "Driver": "bridge", "Internal": internal,
                            "EnableIPv6": False, "Options": options, "IPAM": {"Config": [{"Gateway": "10.9.0.1"}]}}
                 query = ("GET", f"/networks/{policy.access_network}")
-                docker.responses = {query: [None, network]}
+                docker.responses = {query: [None, network], ("GET", "/networks"): [[]]}
                 manager = module.Workspaces(policy, docker, None, "provisioner", "image", None)
                 await manager.ensure_access_network()
 
                 # The created network carries the expected isolation and labels.
-                _, _, body = docker.calls[1]
+                _, _, body = docker.calls[2]
                 self.assertEqual((body["Internal"], body["Options"], body["Labels"]),
                                  (internal, options, policy.access_labels))
                 if internal:
@@ -1529,7 +1572,8 @@ with urlopen(request, timeout=45) as response:
                     f"[webui]\nport = {port}\n[terminal_server]\nenabled = true\nnetwork = {network}\n"
                     f"apt_source_file = {source}\napt_repository_dir = {repository}\napt_keep_default_sources = false\n"
                     "[mcpo]\nenabled = false\n[web_search]\nenabled = false\n[research]\nenabled = false\n"
-                    "[login]\nenabled = false\n"
+                    "[login]\nenabled = false\n[vllm]\nenabled = false\n"
+                    "[insight.telemetry]\nenabled = false\n[insight.openlit]\nenabled = false\n"
                 )
 
             # Inspect a new workspace's read-only mounts and generated APT source.
@@ -1937,7 +1981,7 @@ for target in sys.argv[1:]:
 
 # The runner API test needs the pinned Open Terminal package and httpx.
 def check_runner_api_dependencies():
-    expected = config.OPEN_TERMINAL_IMAGE.rsplit(":", 1)[1].removesuffix("-slim")
+    expected = config.OPEN_TERMINAL_IMAGE.split("@")[0].rsplit(":", 1)[1].removesuffix("-slim")
     try:
         installed = version("open-terminal")
     except PackageNotFoundError:
