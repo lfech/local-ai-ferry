@@ -25,19 +25,15 @@ MODEL_DEFAULTS_KEY = "models.default_metadata"
 API_KEYS_KEY = "auth.enable_api_keys"
 OLLAMA_BASE_URLS_KEY = "ollama.base_urls"
 OLLAMA_API_CONFIGS_KEY = "ollama.api_configs"
-FERRY_ROUTER_URLS = {"http://inference-offline:8090", "http://inference-online:8090"}
 OPENAI_ENABLE_KEY = "openai.enable"
 OPENAI_BASE_URLS_KEY = "openai.api_base_urls"
 OPENAI_API_KEYS_KEY = "openai.api_keys"
 OPENAI_API_CONFIGS_KEY = "openai.api_configs"
-# The [vllm] addresses that loaf may have saved: direct without the login service, the router with it.
-VLLM_URLS = {"http://vllm:8000/v1", "http://inference-vllm:8090/v1"}
 TERMINAL_CONNECTIONS_KEY = "terminal_server.connections"
 BANNERS_KEY = "ui.banners"
-# With the login service, Open WebUI offers no password form or sign-up; without it the form must come back.
 LOGIN_FORM_KEY = "ui.enable_login_form"
 SIGNUP_KEY = "ui.enable_signup"
-LOGIN_MARKER = ".loaf-login"
+FORMER_LOGIN_MARKER = ".loaf-login"
 BANNER_ID = "loaf-web-search-notice"
 BANNER_CONTENT = "Your query will be sent to the configured web search provider."
 PREFIX = "loaf-mcpo-"
@@ -284,24 +280,6 @@ def select_banner(current, banner):
     return kept
 
 
-# Always align the login form with the login service, remembering loaf's own changes.
-def sync_login(environ, db, marker):
-    """Always applied, because a stored login form or sign-up would bypass the login service.
-
-    The marker file in the data volume records that loaf turned them off, so that only then turning [login] off
-    brings the login form and sign-up back; an administrator's own choice stays.
-    """
-
-    if environ.get("LOAF_LOGIN_CA_FILE"):
-        update_setting(db, LOGIN_FORM_KEY, False, lambda _: False)
-        update_setting(db, SIGNUP_KEY, False, lambda _: False)
-        marker.touch()
-    elif marker.exists():
-        update_setting(db, LOGIN_FORM_KEY, True, lambda _: True)
-        update_setting(db, SIGNUP_KEY, True, lambda _: True)
-        marker.unlink()
-
-
 # Read the "key: value" lines of a function's leading docstring, as Open WebUI shows them.
 def frontmatter(content):
     lines = content.split('"""', 2)[1].splitlines() if content.startswith('"""') else []
@@ -337,50 +315,6 @@ def sync_chat_traces(environ, db):
                    (content, meta, now, CHAT_TRACES_ID))
 
 
-# Keep loaf's [vllm] connection in Open WebUI's OpenAI connections: the address of LOAF_WEBUI_VLLM_URL, or none.
-def sync_vllm(environ, db):
-    """Replace any [vllm] address that loaf saved with the current one, keeping the administrator's connections and
-    the saved settings of loaf's connection. Open WebUI keys each connection's settings by its list position, so
-    the settings move with their address. Turning the OpenAI API on for vLLM turns the connections that it kept
-    inactive off one by one, so that none of them, such as Open WebUI's default api.openai.com, starts to answer.
-    Return the seeding environment for a database without the rows."""
-    desired = environ.get("LOAF_WEBUI_VLLM_URL", "")
-    row = db.execute("SELECT value FROM config WHERE key = ?", (OPENAI_BASE_URLS_KEY,)).fetchone() \
-        if db is not None else None
-    if row is None:
-        # Open WebUI seeds the rows from these variables when it first starts, with no other connection.
-        return {"ENABLE_OPENAI_API": "true", "OPENAI_API_BASE_URLS": desired, "OPENAI_API_KEYS": ""} if desired else {}
-
-    urls, _ = update_setting(db, OPENAI_BASE_URLS_KEY, [], lambda value: value)
-    keys, _ = update_setting(db, OPENAI_API_KEYS_KEY, [], lambda value: value)
-    configs, _ = update_setting(db, OPENAI_API_CONFIGS_KEY, {}, lambda value: value)
-    enabled, unsaved = update_setting(db, OPENAI_ENABLE_KEY, False, lambda value: value)
-    if not isinstance(urls, list) or not isinstance(keys, list) or not isinstance(configs, dict):
-        return {}
-
-    entries, saved = [], {}
-    for index, url in enumerate(urls):
-        config = configs.get(str(index), {})
-        config = config if isinstance(config, dict) else {}
-        if url in VLLM_URLS:
-            saved = config
-        else:
-            entries.append((url, keys[index] if index < len(keys) else "", config))
-    if desired:
-        if enabled is not True:
-            entries = [(url, key, {**config, "enable": False}) for url, key, config in entries]
-        entries.append((desired, "", {**saved, "enable": saved.get("enable", True)}))
-
-    new_keys = [key for _, key, _ in entries]
-    new_configs = {str(index): config for index, (_, _, config) in enumerate(entries)}
-    update_setting(db, OPENAI_BASE_URLS_KEY, [], lambda _: [url for url, _, _ in entries])
-    update_setting(db, OPENAI_API_KEYS_KEY, [], lambda _: new_keys)
-    update_setting(db, OPENAI_API_CONFIGS_KEY, {}, lambda _: new_configs)
-    if desired:
-        update_setting(db, OPENAI_ENABLE_KEY, True, lambda _: True)
-    return {"ENABLE_OPENAI_API": "true"} if desired and unsaved else {}
-
-
 # Open WebUI treats absent or malformed environment JSON as unset.
 def environment_json(environ, key, default):
     # Open WebUI treats absent or malformed environment JSON as unset.
@@ -393,19 +327,7 @@ def environment_json(environ, key, default):
 
 
 # Apply all startup settings, reconciling stored rows with Compose values.
-def apply_settings(environ, desired, db=None, marker=None):
-    origin = environ.get("LOAF_INFERENCE_ORIGIN")
-    if not origin and environ.get("LOAF_WEBUI_OLLAMA_CATALOGUE"):
-        origin = environ.get("OLLAMA_BASE_URL")
-    if origin:
-        environ = {**environ, "OLLAMA_BASE_URLS": origin}
-        update_setting(db, OLLAMA_BASE_URLS_KEY, [origin], lambda _: [origin])
-        update_setting(db, OLLAMA_API_CONFIGS_KEY, {}, lambda _: {})
-    else:
-        update_setting(db, OLLAMA_BASE_URLS_KEY, [], lambda urls:
-                       [environ["OLLAMA_BASE_URL"]] if environ.get("OLLAMA_BASE_URL")
-                       and isinstance(urls, list) and FERRY_ROUTER_URLS.intersection(urls) else urls)
-
+def apply_settings(environ, desired, db=None):
     initial_servers = environment_json(environ, "TOOL_SERVER_CONNECTIONS", [])
     servers, seed_servers = update_setting(db, CONFIG_KEY, initial_servers, lambda current: merge(current, desired))
 
@@ -414,12 +336,8 @@ def apply_settings(environ, desired, db=None, marker=None):
         # Open WebUI seeds the terminal connection once; keep its key and loaf's name current on every start.
         sync_terminal_connection(environ, db)
 
-    if db is not None and marker is not None:
-        sync_login(environ, db, marker)
-
     if db is not None:
         sync_chat_traces(environ, db)
-    vllm_seed = sync_vllm(environ, db)
 
     # Only sync catalogue values when startup sync is enabled.
     sync = config_sync_enabled(environ)
@@ -469,7 +387,7 @@ def apply_settings(environ, desired, db=None, marker=None):
         update_setting(db, BANNERS_KEY, [], lambda current: select_banner(current or [], banner))
         select_model_tools(db, tool_ids)
     # New volumes get these values through Open WebUI's normal seeding.
-    updated_environ = {**environ, **vllm_seed}
+    updated_environ = dict(environ)
     if seed_servers and servers != initial_servers:
         updated_environ["TOOL_SERVER_CONNECTIONS"] = json.dumps(servers)
     if seed_metadata and metadata != initial_metadata:
@@ -558,8 +476,17 @@ def sync_database(desired, database=DATABASE, *, environ=None):
     db = open_settings(database)
     if db is None:
         return apply_settings(environ, desired)
+    marker = database.parent / FORMER_LOGIN_MARKER
     with closing(db), db:
-        return apply_settings(environ, desired, db, database.parent / LOGIN_MARKER)
+        migrate = marker.is_file()
+        if migrate:
+            # Former shared-login deployments need their password form restored. The administrator adds users.
+            update_setting(db, LOGIN_FORM_KEY, True, lambda _: True)
+            update_setting(db, SIGNUP_KEY, False, lambda _: False)
+        updated = apply_settings(environ, desired, db)
+    if migrate:
+        marker.unlink(missing_ok=True)
+    return updated
 
 
 # Describe each prepared MCPO server as an Open WebUI OpenAPI connection.

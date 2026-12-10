@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import argparse
-from configparser import ConfigParser, Error as INIError
 from contextlib import nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
@@ -21,10 +20,10 @@ import subprocess
 import sys
 import tarfile
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import Callable, Iterator, Mapping, Sequence
+from typing import Callable, Sequence
 import zlib
 
-from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, insight, integrations, login, mcpo, readiness, research, resources, setup, statusline, testdeps, transfer, vllm, websearch
+from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, insight, integrations, mcpo, readiness, models, research, resources, setup, statusline, testdeps, training, transfer, websearch
 from .locks import AlreadyRunningError, PROJECT_LOCK, project_lock
 from .progress import wait_status
 from .selection import Selection
@@ -36,24 +35,15 @@ PROFILES = deployment.PROFILES
 SERVING = deployment.SERVING
 MODES = ("build", "upgrade", "download", "online", "offline", "status", "stop", "restart")
 # The commands that run Compose; run selects a serving profile, the plan's mode.
-COMPOSE_COMMANDS = ("build", "upgrade", "download", "run", "restart", "status", "stop")
+COMPOSE_COMMANDS = ("build", "upgrade", "run", "restart", "status", "stop")
 TRANSFER_MODES = ("backup", "restore")
 INSTALL_MODES = ("setup", "install")
 # The checkout's release builder writes both package targets to dist/.
 DIST_DIR = setup.RELEASE_DIR
 PACKAGE_SCRIPT = Path("scripts/build-release.sh")
 PACKAGE_TARGETS = ("binary", "debian")
-DOWNLOAD_PARTS = ("models", "mcpo", "research", "vllm")
-# Tags may be quantization names or complete GGUF filenames. This conservative
-# grammar checks syntax locally; repository/tag availability is a separate check.
-MODEL_PATTERN = re.compile(
-    r"hf\.co/[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*"
-    r"(?::[A-Za-z0-9][A-Za-z0-9._-]*)?"
-)
-DEFAULT_MODEL_SECTION = "models.default"
-MODEL_KEYS = {"backend", "name", "model_gguf", "revision_gguf", "model_safetensors", "revision_safetensors",
-              "tool_call_parser", "vllm_quantization"}
-MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,127})?")
+DOWNLOAD_PARTS = ("models", "mcpo", "research")
+IMPORT_PARTS = ("models",)
 TESTS_DIR = Path("python-package/tests")
 # Applies the WebUI start wrapper's settings sync to a running WebUI without starting a second server.
 # It uses only functions that every loaf WebUI image has, so images restored from older backups work too.
@@ -79,10 +69,6 @@ sys.exit(run(sys.argv[2], verbose=int(sys.argv[3]), write_badges=sys.argv[4] == 
 """
 
 
-# Raised when a model list cannot be read or has an invalid specifier.
-class ModelFileError(ValueError):
-    """A model list could not be read or contains an invalid specifier."""
-
 # --- Input parsing and human-readable command output ---
 # Render commands for the user's shell so they can be copied and rerun.
 def display_command(arguments: Sequence[str]) -> str:
@@ -92,151 +78,6 @@ def display_command(arguments: Sequence[str]) -> str:
         # expansion; doubling an apostrophe preserves it inside a literal string.
         return "& " + " ".join("'" + argument.replace("'", "''") + "'" for argument in arguments)
     return shlex.join(arguments)
-
-
-# A model source plus the optional Ollama name it is tagged as.
-@dataclass(frozen=True)
-class Model:
-    source: str
-    name: str = ""
-    base_model: str = ""
-
-
-def safetensors_repository(value: str) -> str:
-    """Return the OWNER/REPO of a model_safetensors link."""
-    if not value.startswith("hf.co/"):
-        raise ValueError("expected hf.co/OWNER/REPO")
-    return config.vllm_model_value(value.removeprefix("hf.co/"))
-
-
-# Validate one entry with backend = vllm, whose downloads are pinned to full commits.
-def vllm_model_entry(values: Mapping[str, str]) -> config.VllmModel:
-    """Read a vLLM entry: model_gguf selects a GGUF file based on model_safetensors, which alone is served itself."""
-    gguf = ("model_gguf", "revision_gguf") if {"model_gguf", "revision_gguf"} & set(values) else ()
-    required = ("name", *gguf, "model_safetensors", "revision_safetensors")
-    if missing := [key for key in required if key not in values]:
-        raise ValueError(f"backend = vllm also needs {', '.join(missing)}")
-    repository, _, quantization = values.get("model_gguf", "").removeprefix("hf.co/").partition(":")
-    if gguf and not (quantization and MODEL_PATTERN.fullmatch(values["model_gguf"])):
-        raise ValueError(f"invalid model_gguf {values['model_gguf']!r}. Use hf.co/owner/repository:quantization")
-
-    parsed = {}
-    for key, parse in (("name", lambda value: config.vllm_name_value(value.lower())), ("revision_gguf", config.vllm_revision_value),
-                       ("model_safetensors", safetensors_repository),
-                       ("revision_safetensors", config.vllm_revision_value)):
-        if key in required:
-            try:
-                parsed[key] = parse(values[key])
-            except ValueError as exc:
-                raise ValueError(f"{key}: {exc}") from exc
-    parser = values.get("tool_call_parser", "")
-    if "tool_call_parser" in values and not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", parser):
-        raise ValueError(f"tool_call_parser: expected the name of a vLLM tool parser such as hermes, not {parser!r}")
-    quantize = values.get("vllm_quantization", "")
-    if "vllm_quantization" in values and (quantize != "fp8" or gguf):
-        raise ValueError("vllm_quantization: expected fp8, and no model_gguf or revision_gguf, because it applies to "
-                         "safetensors weights")
-    safetensors = parsed["model_safetensors"], parsed["revision_safetensors"]
-    if not gguf:
-        return config.VllmModel(parsed["name"], *safetensors, tool_call_parser=parser, vllm_quantization=quantize,
-                                original_name=values["name"])
-    return config.VllmModel(parsed["name"], config.vllm_model_value(repository), parsed["revision_gguf"],
-                            quantization, *safetensors, tool_call_parser=parser, original_name=values["name"])
-
-
-# Validate [models.<name>] sections and yield Ollama's and vLLM's entries in file order.
-def ini_model_entries(path: Path, source: str) -> Iterator[tuple[str, Model | config.VllmModel]]:
-    parser = ConfigParser(interpolation=None)
-    try:
-        parser.read_string(source, source=str(path))
-    except INIError as exc:
-        raise ModelFileError(f"Cannot parse model configuration {path}: {exc}") from exc
-    if parser.defaults():
-        raise ModelFileError(f"{path}: use [models.default] in place of [DEFAULT].")
-
-    sections = parser.sections()
-    for section in sections:
-        prefix, _, name = section.partition(".")
-        if prefix != "models" or not name.strip():
-            raise ModelFileError(f"{path}: invalid section [{section}]. Use [models.<name>].")
-
-    # [models.default] is the fallback set; named sections take precedence over it.
-    # An entry for vLLM leaves the fallback set in place, because that set is Ollama's.
-    named = any(section != DEFAULT_MODEL_SECTION and parser[section].get("backend", "ollama") == "ollama"
-                for section in sections)
-    for section in sections:
-        values = parser[section]
-        backend = values.get("backend", "ollama")
-        if backend not in ("ollama", "vllm"):
-            raise ModelFileError(f"{path}: [{section}] backend: expected ollama or vllm, not {backend!r}.")
-        # Both backends accept the same keys, so that changing backend alone moves an entry.
-        if unknown := sorted(set(values) - MODEL_KEYS):
-            raise ModelFileError(f"{path}: [{section}] unknown key {', '.join(unknown)}. "
-                                 f"Use {', '.join(sorted(MODEL_KEYS))}.")
-        if backend == "vllm":
-            try:
-                yield f"[{section}]", vllm_model_entry(values)
-            except ValueError as exc:
-                raise ModelFileError(f"{path}: [{section}] {exc}.") from exc
-            continue
-        if section == DEFAULT_MODEL_SECTION and named:
-            continue
-        if "model_gguf" not in values:
-            raise ModelFileError(f"{path}: [{section}] requires model_gguf, because Ollama serves GGUF models.")
-        name = values.get("name", "")
-        if "name" in values and not MODEL_NAME.fullmatch(name):
-            raise ModelFileError(f"{path}: [{section}] invalid Ollama name {name!r}.")
-        # Ollama downloads only model_gguf. The original model identifies shared bases and prepares a switch to vLLM.
-        base = ""
-        if "model_safetensors" in values:
-            try:
-                base = safetensors_repository(values["model_safetensors"])
-            except ValueError as exc:
-                raise ModelFileError(f"{path}: [{section}] model_safetensors: {exc}.") from exc
-        for key in {"revision_gguf", "revision_safetensors"} & set(values):
-            try:
-                config.vllm_revision_value(values[key])
-            except ValueError as exc:
-                raise ModelFileError(f"{path}: [{section}] {key}: {exc}.") from exc
-        yield f"[{section}]", Model(values["model_gguf"], name if not name or ':' in name else f"{name}:latest", base)
-
-
-# Read the model INI and reject duplicates and malformed hf.co sources.
-def read_models(path: Path) -> list[Model]:
-    """Read Ollama's entries of the selected model INI in file order."""
-    return read_model_file(path)[0]
-
-
-# Read both backends' entries of the model INI.
-def read_model_file(path: Path) -> tuple[list[Model], list[config.VllmModel]]:
-    """Read the selected model INI: Ollama's entries and vLLM's, each in file order."""
-    if path.suffix.lower() != ".ini":
-        raise ModelFileError(f"{path}: use a model INI file with [models.<name>] sections.")
-    try:
-        source = path.read_text(encoding="utf-8-sig")
-    except (OSError, UnicodeError) as exc:
-        raise ModelFileError(f"Cannot read model list {path}: {exc}") from exc
-
-    models: dict[str, Model] = {}
-    vllm_models = []
-    for location, model in ini_model_entries(path, source):
-        if isinstance(model, config.VllmModel):
-            vllm_models.append(model)
-            continue
-        if not MODEL_PATTERN.fullmatch(model.source):
-            raise ModelFileError(
-                f"{path}:{location}: invalid model specifier {model.source!r}. "
-                "Use hf.co/owner/repository[:quantization]."
-            )
-        key = (model.name or model.source).lower()
-        # Reject one display name that points at two different sources.
-        if key in models and models[key] != model:
-            raise ModelFileError(f"{path}:{location}: duplicate model name {model.name or model.source!r}.")
-        models[key] = model
-    if not models:
-        raise ModelFileError(f"{path}: no models selected; add an hf.co specifier.")
-
-    return list(models.values()), vllm_models
 
 
 # Prefer an explicit model file over the nearest configured layer.
@@ -252,20 +93,19 @@ Step = deployment.Step
 
 STOP_ALL = Step(PROFILES, ("stop",), "Stop all deployment services")
 STOP_WITH_TERMINAL = Step((*PROFILES, deployment.TERMINAL_PROFILE), STOP_ALL.arguments, STOP_ALL.description)
-STOP_DEPLOYMENT = Step((*STOP_WITH_TERMINAL.profiles, mcpo.PROFILE, insight.PROFILE), STOP_ALL.arguments,
-                       STOP_ALL.description)
+STOP_DEPLOYMENT = Step((*STOP_WITH_TERMINAL.profiles, mcpo.PROFILE, *insight.PROFILES),
+                       STOP_ALL.arguments, STOP_ALL.description)
 STOP_DOWNLOADER = Step(("download",), ("stop", *SERVICES["download"]), "Stop the model downloader")
 
 
 # Build an ordered Compose plan without touching Docker or the filesystem.
 def plan(
-    mode: str, models: Sequence[Model] = (), *, wait_timeout: int = config.DEFAULT_WAIT_TIMEOUT,
-    export_definitions: bool = False, import_definitions: bool = False,
+    mode: str, models: Sequence[models.ChatModel] = (), *, wait_timeout: int = config.DEFAULT_WAIT_TIMEOUT,
+    import_definitions: bool = False,
     terminal_server: bool | None = None, remove_containers: bool = True, cpu: bool = False,
     serving: str | None = None, stop_terminal: bool = True, mcpo_server: bool | None = None,
     web_search: bool | None = None, recreate: bool = False, insight_server: bool | None = None,
     insight_start: Sequence[str] = (), insight_build: Sequence[str] = (), insight_off: Sequence[str] = (),
-    login_server: bool | None = None, vllm_server: bool | None = None,
 ) -> list[Step]:
     """Return a deterministic plan; all validation happens before Docker runs.
 
@@ -274,16 +114,14 @@ def plan(
     for the other running profile. insight_server tells whether loaf manages the insight profile: research is on or
     an insight service is enabled. Its services stop with a stopped or restarted serving profile; insight_start
     names those that start with a serving profile, the ones whose mode is true. insight_build names the image
-    builders and insight_off the services whose settings have turned them off. login_server is [login] enabled: the
-    login service starts and stops with the serving profiles, like the terminal server. vllm_server is [vllm]
-    enabled: vLLM, and its inference router with the login service, serve with the serving profiles.
+    builders and insight_off the services whose settings have turned them off.
     """
     if mode not in MODES:
         raise ValueError(f"Unknown mode: {mode}")
     if wait_timeout < 0:
         raise ValueError("The wait timeout must be 0, for no limit, or a positive number of seconds.")
     if mode == "download" and not models:
-        raise ValueError("Select at least one model for download or Modelfile export.")
+        raise ValueError("Select at least one chat model for the Modelfile export.")
 
     profiles = PROFILES if terminal_server is None else (*PROFILES, deployment.TERMINAL_PROFILE)
     if mcpo_server is not None:
@@ -291,12 +129,7 @@ def plan(
     if web_search is not None:
         profiles += (websearch.PROFILE,)
     if insight_server is not None:
-        profiles += (insight.PROFILE,)
-    if login_server is not None:
-        profiles += (login.PROFILE,)
-    if vllm_server is not None:
-        profiles += (vllm.PROFILE,)
-    vllm_services = (vllm.SERVICE, *((vllm.ROUTER,) if login_server else ()))
+        profiles += insight.PROFILES
 
     # The first Compose command loads every selected profile, so an invalid configuration fails before any change.
     steps: list[Step] = []
@@ -312,10 +145,6 @@ def plan(
             builders += (websearch.SERVICE,)
         if insight_server:
             builders += tuple(insight_build)
-        if login_server:
-            builders += (login.SERVICE,)
-        if vllm_server:
-            builders += (vllm.SERVICE,)
         description = "Refresh base images and rebuild the local images" if options else "Build the local images"
         return steps + [Step(profiles, ("build", *options, *builders), description)]
 
@@ -330,18 +159,12 @@ def plan(
 
     if mode == "stop":
         services = (*SERVICES[serving], *((deployment.TERMINAL_SERVICE,) if terminal_server and stop_terminal else ()))
-        if login_server:
-            services += (login.INFERENCE_SERVICES[serving],)
         if mcpo_server is False or (mcpo_server and stop_terminal):
             services += (mcpo.SERVICE,)
         if web_search is False or (web_search and stop_terminal):
             services += (websearch.SERVICE,)
         if insight_server is False or (insight_server and stop_terminal):
             services += insight.ALL_SERVICES
-        if login_server is False or (login_server and stop_terminal):
-            services += (login.SERVICE,)
-        if vllm_server is False or (vllm_server and stop_terminal):
-            services += vllm_services
         # Compose down removes each container without the separate "Going to remove" list.
         if remove_containers:
             steps.append(Step(profiles, ("down", *services), f"Stop and remove the {serving} containers"))
@@ -357,15 +180,11 @@ def plan(
         terminal = terminal_server if stop_terminal else None
         return plan(serving, wait_timeout=wait_timeout, terminal_server=terminal, cpu=cpu,
                     mcpo_server=mcpo_server, web_search=web_search, recreate=True, insight_server=insight_server,
-                    insight_start=insight_start, insight_off=insight_off, login_server=login_server,
-                    vllm_server=vllm_server)
+                    insight_start=insight_start, insight_off=insight_off)
 
     profile = mode
     targets = ("ollama-offline",) if import_definitions else SERVICES[profile]
     others = tuple(service for name in PROFILES if name != profile for service in SERVICES[name])
-    if login_server:
-        others += tuple(service for name, service in login.INFERENCE_SERVICES.items()
-                        if name != profile or import_definitions)
     start_terminal = terminal_server and profile in ("online", "offline") and not import_definitions
     if terminal_server is not None and not start_terminal:
         others += (deployment.TERMINAL_SERVICE,)
@@ -375,12 +194,6 @@ def plan(
     start_web_search = web_search and profile in SERVING and not import_definitions
     if web_search is not None and not start_web_search:
         others += (websearch.SERVICE,)
-    start_login = login_server and profile in SERVING and not import_definitions
-    if login_server is not None and not start_login:
-        others += (login.SERVICE,)
-    start_vllm = vllm_server and profile in SERVING and not import_definitions
-    if vllm_server is not None and not start_vllm:
-        others += vllm_services
     # A restart replaces the runners that the controller's runs use, so the controller stops with it; a plain run
     # keeps it, and Compose recreates Ollama only when its settings changed.
     if insight_server is False or (insight_server and (recreate or profile not in SERVING or import_definitions)):
@@ -399,7 +212,7 @@ def plan(
     wait = f"wait up to {wait_timeout}s for readiness" if wait_timeout else "wait for readiness"
     backend = "Ollama on CPU" if cpu else "Ollama"
     description = {
-        "download": "Start the model downloader",
+        "download": "Start Ollama to export Modelfiles",
         "online": f"Start {backend} and Open WebUI with internet access",
         "offline": f"Start offline {backend} and Open WebUI",
     }[profile]
@@ -410,23 +223,17 @@ def plan(
     # One Compose invocation starts the serving services and optional dependencies in order.
     serving_profiles = (profile,)
     serving_targets = list(targets)
-    if start_login:
-        serving_profiles += (login.PROFILE,)
-        serving_targets.append(login.SERVICE)
     if start_mcpo:
         serving_profiles += (mcpo.PROFILE,)
         serving_targets.append(mcpo.SERVICE)
     if start_web_search:
         serving_profiles += (websearch.PROFILE,)
         serving_targets.append(websearch.SERVICE)
-    if start_vllm:
-        serving_profiles += (vllm.PROFILE,)
-        serving_targets.extend(vllm_services)
     if start_terminal:
         serving_profiles += (deployment.TERMINAL_PROFILE,)
         serving_targets.append(deployment.TERMINAL_SERVICE)
     if insight_server and insight_start and profile in SERVING and not import_definitions:
-        serving_profiles += (insight.PROFILE,)
+        serving_profiles += insight.PROFILES
         serving_targets.extend(insight_start)
     steps.append(Step(serving_profiles, startup + tuple(serving_targets), f"{description} and {wait}"))
 
@@ -439,26 +246,9 @@ def plan(
 
     if mode == "download":
         exec_args = ("exec", "-T", *targets)
-        pulled = set()
-        # A display name replaces the long source name unless another entry selects the source unnamed.
-        renamed = {model.source for model in models if model.name} - {model.source for model in models if not model.name}
         for model in models:
-            if not export_definitions and model.source not in pulled:
-                steps.append(Step((profile,), (*exec_args, "ollama", "pull", model.source), f"Download {model.source}"))
-                pulled.add(model.source)
-            # Download already gave a renamed source its display name; its long name is gone.
-            if model.name and not (export_definitions and model.source in renamed):
-                steps.append(Step(
-                    (profile,), (*exec_args, "ollama", "cp", model.source, model.name),
-                    f"Tag {model.source} as {model.name}",
-                ))
-            if export_definitions:
-                name = model.name or model.source
-                steps.append(Step((profile,), (*exec_args, "export-modelfiles", name), f"Export the Modelfile for {name}"))
-        if not export_definitions:
-            for source in dict.fromkeys(model.source for model in models if model.source in renamed):
-                steps.append(Step((profile,), (*exec_args, "ollama", "rm", source),
-                                  f"Remove the long name {source}; its display name keeps the model"))
+            steps.append(Step((profile,), (*exec_args, "export-modelfiles", model.ollama_name),
+                              f"Export the Modelfile for {model.ollama_name}"))
 
     return steps
 
@@ -500,7 +290,6 @@ class Compose:
         # loaf build --with-apt-repos: the [terminal_server] APT settings also serve the terminal image's build.
         self.build_apt_sources = build_apt_sources
         self.mcpo_generation = ""
-        self.inference_models: tuple[str, ...] = ()
 
     # Assemble the Compose command line for a planned step and its profiles.
     def command(self, step: Step) -> list[str]:
@@ -512,7 +301,7 @@ class Compose:
             # An empty env file replaces the project's .env, whose variables would override the settings.
             command += ["--env-file", os.devnull]
 
-        files = self.files + login.compose_files(self.settings)
+        files = self.files
         # Mount the WebUI overlays for services that the settings enable.
         if self.settings.terminal_server_enabled:
             # Open WebUI receives the bearer key to preset its terminal connection.
@@ -556,11 +345,6 @@ class Compose:
         if research.active(self.settings):
             variables["LOAF_RESEARCH_SECRET_FILE"] = str(self.research_secret_file())
         variables.update(insight.compose_variables(self.settings, self.project_dir))
-        variables.update(login.compose_variables(self.settings, self.project_dir, self.namespace))
-        if self.settings.login_enabled:
-            variables["LOAF_INFERENCE_MODELS"] = json.dumps(self.inference_models, separators=(",", ":"))
-        elif self.settings.vllm_enabled:
-            variables["LOAF_WEBUI_OLLAMA_CATALOGUE"] = json.dumps(self.inference_models, separators=(",", ":"))
         if step is not None and deployment.TERMINAL_SERVICE in step.arguments:
             variables.update(self.terminal_apt_variables(step))
 
@@ -610,10 +394,6 @@ class Compose:
     # Resolve a step's variables and write any generated files it needs first.
     def prepare_step(self, step: Step) -> dict[str, str]:
         variables = self.variables(step)
-
-        if self.settings.login_enabled and step.arguments[:1] == ("up",):
-            # The login service and its applications read the files that [login] secret_file and the settings give.
-            login.write_runtime(self.settings, self.project_dir, self.namespace)
 
         # Replace the APT list atomically so a failed write never leaves a partial file.
         if "LOAF_TERMINAL_APT_REPOSITORY_FILE" in variables:
@@ -943,12 +723,7 @@ def serving_notes(settings: config.Settings, mode: str) -> list[tuple[str, str]]
     if settings.web_search_enabled:
         notes.append(("SearXNG sends search queries to third-party search engines.", "[web_search] enabled = true"))
     notes += root_terminal_notes(settings)
-    if settings.login_enabled and login.behind_proxy(settings):
-        notes.append((f"A reverse proxy must serve {login.url(settings)} from "
-                      f"http://{settings.login_bind_address}:{settings.login_port}.", "[login] url"))
-    if not settings.auth:
-        notes.append((f"Everyone who reaches {settings.webui_url()} is Open WebUI's administrator.",
-                      "[webui] auth = false"))
+
 
     return notes
 
@@ -971,14 +746,6 @@ def follow_logs(compose: Compose, mode: str, *, dry_run: bool, import_definition
         profiles += (websearch.PROFILE,)
         if mode in SERVING:
             targets += (websearch.SERVICE,)
-    if compose.settings.login_enabled and not import_definitions and mode != "download":
-        profiles += (login.PROFILE,)
-        if mode in SERVING:
-            targets += (login.SERVICE,)
-    if compose.settings.vllm_enabled and not import_definitions and mode != "download":
-        profiles += (vllm.PROFILE,)
-        if mode in SERVING:
-            targets += vllm.services(compose.settings)
 
     step = Step(profiles, ("logs", "--follow", "--tail", "0", *targets), "Follow live Compose logs")
     # Following output does not change services. Give up the project lock first
@@ -1004,20 +771,20 @@ PROJECTLESS_COMMANDS = ("version", "docs", "completion")
 DEPLOYMENT_OPTIONS = ("--config-dir", "--namespace", "--dry-run")
 COMPOSE_OPTIONS = (*DEPLOYMENT_OPTIONS, "--attach")
 START_OPTIONS = (*COMPOSE_OPTIONS, "--wait-timeout")
-DOWNLOAD_MODEL_OPTIONS = ("--attach", "--wait-timeout", "--models-file")
+DOWNLOAD_MODEL_OPTIONS = ("--models-file",)
 TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--backup-dir", "--archive")
 SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--force", "--repository-dir")
 # Setup parts in the order they run.
 SETUP_PARTS = ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "docs",
-               "terminal-server-key", "research-key", "insight-key", "login-key", "apt-repository", "signature-key")
+               "terminal-server-key", "research-key", "insight-key", "apt-repository", "signature-key")
 # The parts that apply to each installation. all, the default, selects every one of them.
 INSTALLATION_PARTS = {
     "checkout": ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "terminal-server-key",
-                 "research-key", "insight-key", "login-key", "apt-repository"),
+                 "research-key", "insight-key", "apt-repository"),
     "standalone": ("docker", "toolkit", "test-packages", "config", "docs", "terminal-server-key", "research-key",
-                   "insight-key", "login-key", "apt-repository"),
+                   "insight-key", "apt-repository"),
     "system": ("docker", "toolkit", "venv", "test-packages", "terminal-server-key", "research-key", "insight-key",
-               "login-key", "apt-repository"),
+               "apt-repository"),
 }
 INSTALLATION_NAMES = {"checkout": "a source checkout", "standalone": "a standalone or wheel deployment",
                       "system": "the Debian system deployment"}
@@ -1038,7 +805,6 @@ SETUP_DESCRIPTIONS = {
     "terminal-server-key": "Create the terminal server key",
     "research-key": "Create the research key",
     "insight-key": "Create the insight secrets",
-    "login-key": "Create the login secrets",
     "apt-repository": "Build the test APT repository",
     "signature-key": "Pin the release signing key",
 }
@@ -1050,6 +816,7 @@ SELECTABLE_PARTS = {
     **{command: ("all", *SETUP_PARTS) for command in INSTALL_MODES},
     "package": PACKAGE_TARGETS,
     "download": DOWNLOAD_PARTS,
+    "import": IMPORT_PARTS,
     **{command: (*transfer.TYPES, *transfer.ALIASES) for command in TRANSFER_MODES},
     "docker rm": resources.SELECTABLE,
 }
@@ -1082,7 +849,7 @@ RENAMED_OPTIONS = {
 ADOPT_NOTE = "Run inside a copied backup folder to make it the project. The backup moves to backup/.\n"
 SETUP_NOTES = (
     "Parts are all, docker, toolkit, venv, wheels, editable, test-packages, config, docs,\n"
-    "terminal-server-key, research-key, insight-key, login-key, apt-repository and signature-key. all is the\n"
+    "terminal-server-key, research-key, insight-key, apt-repository and signature-key. all is the\n"
     "default and runs every part that applies to the installation except signature-key; setup skips a default\n"
     "part that the host cannot use yet. Use --force to replace existing files for the selected parts.\n"
     "Each part shows one status line. The full output goes to a log whose path setup prints at the end;\n"
@@ -1091,8 +858,6 @@ SETUP_NOTES = (
     "add the line 'system_config =' under [launcher] in the project's config.ini.\n"
     "'setup apt-repository' names the guide that explains the repository's settings.\n"
     "'setup signature-key' pins the release signing key of the Debian package or executable.\n"
-    "'setup login-key' creates the login service's secrets and certificate once; --force issues a new\n"
-    "certificate and keeps the other secrets, which the login service's data depends on.\n"
     + ADOPT_NOTE.rstrip("\n")
 )
 COMMAND_HELP = {
@@ -1125,12 +890,21 @@ COMMAND_HELP = {
     ),
     "upgrade": CommandHelp("Pull updated base images and rebuild local images.", (*COMPOSE_OPTIONS, "--with-apt-repos")),
     "download": CommandHelp(
-        "Download selected Ollama models, prepare enabled MCPO tools, stage research recipes and fetch the vLLM "
-        "checkpoint.",
+        "Download the pinned Hugging Face models, prepare enabled MCPO tools and stage research recipes.",
         (*DEPLOYMENT_OPTIONS, *DOWNLOAD_MODEL_OPTIONS),
-        "Parts are models, mcpo, research and vllm. Omit the parts to download models, and to prepare tools, stage\n"
-        "research recipes and fetch the vLLM checkpoint when MCPO, research and vLLM are enabled. If a custom model\n"
-        "list leaves out a research recipe's model, run 'loaf download models' to download just that list.",
+        "Parts are models, mcpo and research. Omit the parts to download the models, and to prepare tools and\n"
+        "stage research recipes when MCPO and research are enabled. models fetches the [models.chat.<name>] and\n"
+        "[models.research.<name>] entries that name a Hugging Face commit, checks them against the checksums that\n"
+        "Hugging Face publishes and imports them into the Ollama and research-models volumes. Entries with a path\n"
+        "are left to 'loaf import models'.",
+    ),
+    "import": CommandHelp(
+        "Import local model files into the Ollama and research-models volumes, without network access.",
+        (*DEPLOYMENT_OPTIONS, *DOWNLOAD_MODEL_OPTIONS),
+        "The part is models. It imports the entries of the model list that have a path: a GGUF file becomes a chat\n"
+        "model that 'ollama create' registers in Ollama, a folder in Hugging Face layout becomes a research model\n"
+        "in its own folder of the research-models volume. A different research model of the same name is refused.\n"
+        "Entries that name a Hugging Face commit are left to 'loaf download models'.",
     ),
     "run": CommandHelp(
         "Start Ollama and WebUI: offline for disconnected use, online with internet access.",
@@ -1156,8 +930,8 @@ COMMAND_HELP = {
         "Save the deployment in a portable backup folder.",
         (*TRANSFER_OPTIONS, "--verify", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--export",
          "--models-file", "--wait-timeout", "--attach"),
-        "Types are source, config, installers, images, models, webui, terminal, mcpo, research, research-runs,\n"
-        "insight-openlit, login and vllm. project means config and installers; volumes groups the\n"
+        "Types are source, config, installers, images, models, research-models, webui, terminal, mcpo, research,\n"
+        "research-runs and insight-openlit. project means config and installers; volumes groups the\n"
         "deployment's data volumes except research-runs. terminal adds webui. When omitted, backup types follow\n"
         "the enabled services and their include_in_backup settings. Set include_runs_in_backup in\n"
         "[research.controller] to include run records by default. Use --archive with --verify.",
@@ -1172,7 +946,7 @@ COMMAND_HELP = {
         + ADOPT_NOTE.rstrip("\n"),
     ),
     "integration": CommandHelp("Print a host integration."),
-    "secrets": CommandHelp("Show where the login secrets are, and with -v their values.",
+    "secrets": CommandHelp("Show where the service credentials are, and with -v their values.",
                            ("--config-dir", "--allow-secrets-printing")),
     "test": CommandHelp(
         "Run the verification suite from the checkout or Debian package.",
@@ -1190,8 +964,8 @@ INTEGRATION_HELP = {
         "Set OPEN_WEBUI_API_KEY in VS Code's environment. See 'loaf docs integrations'.",
     ),
     "tether": CommandHelp("Print Open WebUI Tether installation instructions."),
-    **{server: CommandHelp(f"Print a reverse proxy configuration for {server}: Open WebUI, and the login service and "
-                           "insight dashboards that have an https url.", ("--config-dir",))
+    **{server: CommandHelp(f"Print a reverse proxy configuration for {server}: Open WebUI and insight "
+                           "dashboards that have an https url.", ("--config-dir",))
        for server in integrations.REVERSE_PROXIES},
 }
 DOCKER_HELP = {
@@ -1237,6 +1011,36 @@ RESEARCH_HELP = {
         "A conformance experiment, such as adapter-margin, qualifies its operations on the runner's build and device.",
     ),
 }
+TRAINING_OPTIONS = (*RESEARCH_OPTIONS, "--dry-run", "--name")
+RESEARCH_HELP.update({
+    "train": CommandHelp(
+        "Train a LoRA adapter on a research model with MS-SWIFT, in a disposable worker without a network.",
+        (*TRAINING_OPTIONS, "--epochs", "--learning-rate", "--rank", "--max-steps", "--seed", "--template"),
+        "MODEL is a folder of the research models volume. DATASET is a research/datasets/NAME.jsonl file of the settings\n"
+        "layers, one {\"messages\": [...]} per line. The run is named by --name, else train-TIMESTAMP.",
+    ),
+    "evaluate": CommandHelp(
+        "Answer a prompt file with a research model, with the adapter of a training run when --adapter names one.",
+        (*TRAINING_OPTIONS, "--adapter", "--template"),
+        "PROMPTS is a research/datasets/NAME.jsonl file whose lines hold {\"messages\": [...]}. The evaluation is named\n"
+        "by --name, else evaluate-TIMESTAMP.",
+    ),
+    "export-model": CommandHelp(
+        "Merge a training run into a GGUF file and import it into Ollama as a chat model.",
+        (*TRAINING_OPTIONS, "--as", "--quantization", "--template"),
+        "RUN is a training run. --as names the new chat model; an existing Ollama model is never replaced. Serving\n"
+        "stops during the import, like loaf import models. Quantizations: " + ", ".join(training.QUANTIZATIONS)
+        + " (default Q8_0).",
+    ),
+    "compare": CommandHelp(
+        "Answer an evaluation's prompts with an Ollama chat model and record both answers side by side.",
+        (*RESEARCH_OPTIONS, "--dry-run"),
+        "The record lets loaf research outputs mark the export of that chat model as releasable.",
+    ),
+    "outputs": CommandHelp("List the training runs, evaluations and exports of the research training volume.",
+                           RESEARCH_OPTIONS),
+})
+RESEARCH_OPERANDS = {**research.COMMANDS, **training.COMMANDS}
 SUBCOMMAND_HELP = {"integration": INTEGRATION_HELP, "docker": DOCKER_HELP, "completion": COMPLETION_HELP,
                    "research": RESEARCH_HELP}
 CLI_USAGE = "%(prog)s [GLOBAL OPTIONS] COMMAND [OPTIONS]"
@@ -1324,6 +1128,17 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--wait", action="store_true", help="Wait for the research run and print its result.")
     add("--output", type=Path, metavar="PATH", help="Write the research export to PATH (default: RUN.tar.gz).")
     add("--with-raw", action="store_true", help="Include the raw runner responses in the research export.")
+    add("--name", metavar="NAME", help="Name the new run, evaluation or export (default: KIND-TIMESTAMP).")
+    add("--epochs", type=int, metavar="N", help="Training epochs (worker default 1).")
+    add("--learning-rate", type=float, metavar="RATE", help="Training learning rate (worker default 1e-4).")
+    add("--rank", type=int, metavar="N", help="LoRA rank (worker default 8).")
+    add("--max-steps", type=int, metavar="N", help="Stop training after N steps (default: after the epochs).")
+    add("--seed", type=int, metavar="N", help="Training seed (worker default 42).")
+    add("--template", metavar="NAME", help="MS-SWIFT chat template in place of the one it knows for the model.")
+    add("--adapter", metavar="RUN", help="Apply the adapter of this training run.")
+    add("--as", dest="as_name", metavar="CHAT", help="Name of the Ollama chat model that the export becomes.")
+    add("--quantization", choices=training.QUANTIZATIONS, metavar="TYPE",
+        help="GGUF type of the export: " + ", ".join(training.QUANTIZATIONS) + " (default Q8_0).")
     if selected is None:
         # Former options only point to their new form.
         for flag in (*RENAMED_OPTIONS, "--link-docker-project"):
@@ -1343,14 +1158,14 @@ def command_arguments(command: str, subcommand: str | None = None) -> str:
     """The arguments that a command or a subcommand takes after its name, for its usage line."""
     if command in TRANSFER_MODES:
         return "[OPTIONS] [TYPE ...]"
-    if command in (*INSTALL_MODES, "download"):
+    if command in (*INSTALL_MODES, "download", "import"):
         return "[OPTIONS] [PART ...]"
     if command == "package":
         return "[OPTIONS] [TARGET ...]"
     if command == "run":
         return "[OPTIONS] PROFILE"
     if command == "research" and subcommand is not None:
-        operand = research.COMMANDS[subcommand]
+        operand = RESEARCH_OPERANDS[subcommand]
         return f"{operand} [OPTIONS]" if operand else "[OPTIONS]"
     if command in ("stop", "restart"):
         return "[OPTIONS] [PROFILE]"
@@ -1770,11 +1585,6 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
             elif part == "insight-key":
                 for name, path in insight.secret_files(settings, project).items():
                     print(f"Create the {insight.COMPONENT[name].label} secrets at {path} if missing.")
-            elif part == "login-key":
-                print(f"Create the login service's secrets and certificate for {settings.login_tls_host} at "
-                      f"{login.secret_file(settings, project)} if missing"
-                      + ("; issue a new certificate otherwise." if force else
-                         "; issue a new certificate when [login] tls_host changed."))
             elif part == "terminal-server-key":
                 from_backup = archive is not None and "terminal" in archive.items
                 print(f"{'Replace' if force and key_path.exists() else 'Create'} the terminal server key at {key_path}"
@@ -1813,15 +1623,6 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
                    for name, path in files.items()}
         return "kept" if results == {"kept"} else None
 
-    # Create or renew the login service's secrets and certificate.
-    def login_key():
-        if not settings.login_enabled and "login-key" not in named:
-            raise setup.PartUnavailable("The login service is disabled.")
-
-        path = login.secret_file(settings, project)
-        return login.ensure_secrets(path, settings.login_tls_host, group=setup.SYSTEM_GROUP if system else None,
-                                    renew=force)
-
     # Build or refresh the local APT test repository.
     def apt_repository():
         if not settings.terminal_server_enabled and "apt-repository" not in named:
@@ -1843,7 +1644,6 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         "terminal-server-key": terminal_key,
         "research-key": research_key,
         "insight-key": insight_key,
-        "login-key": login_key,
         "apt-repository": apt_repository,
         "signature-key": lambda: setup.pin_signature_key(
             config_dir / config.CONFIG_NAME, settings.package_code_signature_key_url,
@@ -2080,10 +1880,7 @@ def backup_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
                 skip_mcpo=skip_mcpo,
                 skip_web_search=skip_web_search,
                 include_mcpo_image=scope.settings.mcpo_enabled,
-                managed_images=(*insight.images(scope.settings, scope.namespace),
-                                *((login.image_name(scope.namespace),) if scope.settings.login_enabled else ()),
-                                # The vLLM image is large, so it comes along only with the vllm type.
-                                *((vllm.image_name(scope.namespace),) if "vllm" in selected else ())),
+                managed_images=insight.images(scope.settings, scope.namespace),
                 secret_settings=scope.settings,
                 mcpo_definition=mcpo_path,
                 mcpo_registry=scope.settings.mcpo_npm_registry,
@@ -2107,6 +1904,49 @@ def backup_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
         follow_logs(compose, "download" if export_models else "backup", dry_run=args.dry_run)
 
     return 0
+
+
+# --- Models: loaf download models and loaf import models ---
+# The services that write or read the model volumes; they stop before the import container writes them.
+MODEL_VOLUME_SERVICES = tuple(service for name in PROFILES for service in SERVICES[name])
+
+
+# Fetch or read the selected models, then copy them into their volumes with one disposable container.
+def models_command(compose: Compose, model_set: models.ModelSet, models_file: Path, *, download: bool,
+                   lock_path: Path, dry_run: bool) -> None:
+    """Download the Hugging Face entries or import the path entries of the model INI.
+
+    Every file is fetched or read and checked before Docker changes anything. The import container then verifies
+    each file again while it copies it.
+    """
+    selected = model_set.hugging_face() if download else model_set.local()
+    kind = "Hugging Face" if download else "path"
+    if not selected:
+        print(f"{models_file} has no {kind} entries to {'download' if download else 'import'}.", flush=True)
+        return
+    stop = Step(PROFILES, ("stop", *MODEL_VOLUME_SERVICES), "Stop the services that use the model volumes")
+    if dry_run:
+        execute_plan(compose, [stop], lock_path=None, dry_run=True)
+        for line in models.describe(selected, download=download):
+            print(line)
+        print(f"Import them into {compose.namespace}-ollama and {compose.namespace}-research-models "
+              f"with {models.image_name(compose.namespace)}, without a network.")
+        return
+
+    # The status line of each model; its work returns the prepared model, which the line's state cannot carry.
+    def step(label: str, work):
+        result = []
+        compose.status.run(label, lambda: result.append(work()), show_progress=True)
+        return result[0]
+
+    with project_lock(lock_path), models.scratch_folder() as folder:
+        scratch = Path(folder)
+        prepared = models.prepare(selected, scratch, download=download, step=step)
+        compose.execute(stop)
+        compose.status.run(
+            f"Import {len(prepared.chat)} chat and {len(prepared.research)} research models",
+            lambda: models.import_models(compose.project_dir, compose.namespace, scratch, prepared.chat,
+                                         prepared.research, verbose=compose.verbose))
 
 
 # Describe a restore without opening the archive payload.
@@ -2200,13 +2040,16 @@ def restore_command(args, scope: Scope, *, archive: transfer.Archive, components
         # Name the namespace only when the project's settings would select another one.
         followup_name = None if scope.namespace_name == compose.settings.namespace_name else scope.namespace_name
         key = config.terminal_secret_path(scope.project_dir, compose.settings.terminal_server_secret_file)
+        missing_keys = []
         if compose.settings.terminal_server_enabled and not key.exists():
-            # offline would stop at the missing terminal key, which setup creates on request.
-            followup = next_command(scope.project_dir, scope.override_dir, None, "setup", "terminal-server-key",
+            missing_keys.append("terminal-server-key")
+        if missing_keys:
+            followup = next_command(scope.project_dir, scope.override_dir, None, "setup", *missing_keys,
                                     system=scope.system_mode)
         else:
+            cpu_option = ("--cpu",) if args.cpu else ()
             followup = next_command(scope.project_dir, scope.override_dir, followup_name, "run", "offline",
-                                    *(("--cpu",) if args.cpu else ()), system=scope.system_mode)
+                                    *cpu_option, system=scope.system_mode)
 
         print(f"\nNext step\n  {followup}", flush=True)
         if adopted is not None and assets.system_deployment_installed():
@@ -2249,7 +2092,7 @@ def status_command(args, scope: Scope, *, compose: Compose, steps: Sequence[Step
 
 # One credential, where it lives, its value and any caveat.
 @dataclass(frozen=True)
-class LoginSecret:
+class ServiceCredential:
     label: str
     where: str
     value: str | None
@@ -2276,33 +2119,23 @@ def read_secret_value(path: Path, key: str | None) -> str | None:
 
 
 # Collect the credentials a person needs to sign in.
-def login_secrets(settings: config.Settings, project: Path) -> list[LoginSecret]:
+def service_credentials(settings: config.Settings, project: Path) -> list[ServiceCredential]:
     """The secrets a person needs to sign in, with the file and key that hold each one."""
     entries = []
 
-    if settings.login_enabled:
-        path = login.secret_file(settings, project)
-        missing = "" if path.is_file() else "missing; run loaf setup login-key"
-        for label, key in (
-            ("Rauthy administrator password", "ADMIN_PASSWORD"),
-            ("Open WebUI OIDC client secret", "OPEN_WEBUI_SECRET"),
-            ("OpenLIT OIDC client secret", "OPENLIT_SECRET"),
-        ):
-            entries.append(LoginSecret(label, f"{path} ({key})", read_secret_value(path, key), missing))
-    else:
-        entries.append(LoginSecret("Open WebUI administrator", "Open WebUI at the first sign-up", None,
-                                   "Open WebUI creates its administrator at the first sign-up."))
-        if insight.enabled(settings, "openlit"):
-            path = insight.secret_file(settings, project, "openlit")
-            password = read_secret_value(path, "LOAF_OPENLIT_ADMIN_PASSWORD")
-            entries.append(LoginSecret(
-                "OpenLIT administrator password",
-                f"{path} (LOAF_OPENLIT_ADMIN_PASSWORD)", password,
-                "" if password else "missing; run loaf setup insight-key"))
+    entries.append(ServiceCredential("Open WebUI administrator", "Open WebUI at the first sign-up", None,
+                                     "Open WebUI creates its administrator at the first sign-up."))
+    if insight.enabled(settings, "openlit"):
+        path = insight.secret_file(settings, project, "openlit")
+        password = read_secret_value(path, "LOAF_OPENLIT_ADMIN_PASSWORD")
+        entries.append(ServiceCredential(
+            "OpenLIT initial administrator password",
+            f"{path} (LOAF_OPENLIT_ADMIN_PASSWORD)", password,
+            "" if password else "missing; run loaf setup insight-key"))
 
     if settings.terminal_server_enabled:
         path = config.terminal_secret_path(project, settings.terminal_server_secret_file)
-        entries.append(LoginSecret("Terminal server key", str(path), read_secret_value(path, None),
+        entries.append(ServiceCredential("Terminal server key", str(path), read_secret_value(path, None),
                                    "" if path.is_file() else "missing; run loaf setup terminal-server-key"))
 
     return entries
@@ -2310,13 +2143,13 @@ def login_secrets(settings: config.Settings, project: Path) -> list[LoginSecret]
 
 # Show secret locations, and values only after explicit consent.
 def secrets_command(args, scope: Scope) -> int:
-    """Show where the login secrets are; with -v, print their values after confirmation."""
+    """Show where the service credentials are; with -v, print their values after confirmation."""
     settings = scope.settings
     show_values = args.verbose >= 1
     if args.allow_secrets_printing and not show_values:
         raise config.ConfigError("--allow-secrets-printing needs -v to print secret values.")
 
-    entries = login_secrets(settings, scope.project_dir)
+    entries = service_credentials(settings, scope.project_dir)
 
     if show_values and not args.allow_secrets_printing:
         if not sys.stdin.isatty():
@@ -2329,8 +2162,6 @@ def secrets_command(args, scope: Scope) -> int:
             show_values = False
 
     print(f"Deployment  {scope.namespace}", flush=True)
-    if settings.login_enabled:
-        print(f"Login       {login.url(settings)} ({login.admin_email(settings)})", flush=True)
 
     width = max((len(entry.label) for entry in entries), default=0)
     if show_values:
@@ -2351,17 +2182,15 @@ def secrets_command(args, scope: Scope) -> int:
     return 0
 
 
-# Collect every profile that the insight lifecycle may load.
+# Collect every profile that the insight and research lifecycles may load.
 def insight_profiles(settings: config.Settings) -> tuple[str, ...]:
-    profiles = (*PROFILES, insight.PROFILE)
+    profiles = (*PROFILES, *insight.PROFILES)
     if settings.terminal_server_enabled:
         profiles += (deployment.TERMINAL_PROFILE,)
     if settings.mcpo_enabled:
         profiles += (mcpo.PROFILE,)
     if settings.web_search_enabled:
         profiles += (websearch.PROFILE,)
-    if settings.login_enabled:
-        profiles += (login.PROFILE,)
 
     return profiles
 
@@ -2397,7 +2226,7 @@ def check_profile_files(compose: Compose, setup_hint: Callable[[str], str], *mod
 
 # Whether the research controller container is running.
 def controller_running(compose: Compose) -> bool:
-    step = Step((insight.PROFILE,), ("ps", "--status", "running", "--services", research.SERVICE))
+    step = Step((deployment.RESEARCH_PROFILE,), ("ps", "--status", "running", "--services", research.SERVICE))
     environment = compose.environment(compose.variables(step))
 
     return research.SERVICE in docker_query(compose.command(step), environment, compose.project_dir).split()
@@ -2431,55 +2260,169 @@ def require_dispatcher(scope: Scope, compose: Compose) -> None:
             f"{serving}.") from exc
 
 
-# Start, recreate or stop the insight profile without touching serving.
-def insight_lifecycle(args, scope: Scope, compose: Compose, action: str, *, timeout: int,
+# The settings that start the services of each profile manually, for the message of an empty selection.
+MANUAL_SETTINGS = {insight.PROFILE: "[insight.openlit] or [insight.telemetry]",
+                   deployment.RESEARCH_PROFILE: "[research.ui], or [research.controller] with [research] enabled = true "
+                                                "or manual"}
+
+
+# Start, recreate or stop the insight or the research profile without touching serving.
+def insight_lifecycle(args, scope: Scope, compose: Compose, action: str, *, profile: str, timeout: int,
                       remove_containers: bool) -> int:
-    """Start, recreate or stop only the insight profile; the serving containers stay as they are. With research on,
-    the controller and the collector need the research dispatcher of a running serving profile."""
+    """Start, recreate or stop only the insight or the research profile; the serving containers stay as they are.
+    The research controller needs the research dispatcher of a running serving profile."""
     lock_path = scope.project_dir / PROJECT_LOCK
-    start = insight.services(scope.settings, "true", "manual")
-    with_research = research.active(scope.settings)
+    start = insight.services(scope.settings, "true", "manual", profile=profile)
+    with_controller = research.SERVICE in start
 
     if action != "stop" and not start:
-        raise research.ResearchError(
-            "No insight service is enabled. Set enabled = manual in [insight.openlit] or "
-            "[insight.telemetry], or in [research.controller] with [research] enabled = true or manual.")
+        raise research.ResearchError(f"No {profile} service is enabled. Set enabled = manual in "
+                                     f"{MANUAL_SETTINGS[profile]}.")
 
-    steps = insight.lifecycle_steps(action, wait_timeout=timeout, remove_containers=remove_containers, start=start)
+    steps = insight.lifecycle_steps(action, wait_timeout=timeout, remove_containers=remove_containers, start=start,
+                                    profile=profile)
     # The first step loads every profile of the deployment, so an invalid configuration fails before any change.
     steps[0] = Step(insight_profiles(scope.settings), steps[0].arguments, steps[0].description)
 
     if action == "stop":
         execute_plan(compose, steps, lock_path=lock_path, dry_run=args.dry_run)
         if not args.dry_run:
-            print("The insight services are stopped" + ("; active research runs were cancelled." if with_research
-                                                         else "."), flush=True)
+            print(f"The {profile} services are stopped"
+                  + ("; active research runs were cancelled." if profile == deployment.RESEARCH_PROFILE else "."),
+                  flush=True)
         return 0
 
     check_profile_files(compose, setup_hint(scope))
 
     if args.dry_run:
-        if with_research:
+        if with_controller:
             print("A real run first checks that a serving profile runs with the research dispatcher.")
         execute_plan(compose, steps, lock_path=lock_path, dry_run=True)
         return 0
 
     with project_lock(lock_path):
-        if with_research:
+        if with_controller:
             require_dispatcher(scope, compose)
         execute_plan(compose, steps, lock_path=None)
 
-    print_ready("Insight is ready", insight.ready_entries(scope.settings, "true", "manual"))
-    print_notes(insight.dashboards_notes(scope.settings))
+    print_ready(f"{profile.capitalize()} is ready", insight.ready_entries(scope.settings, "true", "manual",
+                                                                       profile=profile))
+    if profile == insight.PROFILE:
+        print_notes(insight.dashboards_notes(scope.settings))
 
-    if research.SERVICE in start:
+    if with_controller:
         print("Next: " + next_command(scope.project_dir, scope.override_dir, None, "research", "submit",
                                       "adapter-margin", "--wait", system=scope.system_mode), flush=True)
 
     if args.attach:
-        compose.execute(Step((insight.PROFILE,), ("logs", "--follow", "--tail", "0", *start)))
+        compose.execute(Step((profile,), ("logs", "--follow", "--tail", "0", *start)))
 
     return 0
+
+
+# Start the research controller for a command that needs it, unless it already runs.
+def ensure_controller(scope: Scope, compose: Compose) -> None:
+    """Start only the controller; a serving profile with the research dispatcher must already run."""
+    if controller_running(compose):
+        return
+    if insight.mode(scope.settings, "controller") == "false":
+        raise research.ResearchError("The research controller is off. Set [research.controller] enabled = true or "
+                                     "manual in config.ini.")
+
+    check_profile_files(compose, setup_hint(scope))
+    with project_lock(scope.project_dir / PROJECT_LOCK):
+        require_dispatcher(scope, compose)
+        step = insight.start_step((research.SERVICE,), deployment.RESEARCH_PROFILE,
+                                  wait_timeout=scope.settings.wait_timeout)
+        step = Step(insight_profiles(scope.settings), step.arguments, step.description)
+        execute_plan(compose, [step], lock_path=None)
+
+
+# --- Research training: loaf research train, evaluate, export-model, compare and outputs ---
+# The options that each training command accepts, by the name of their argparse destination.
+TRAINING_OPTION_NAMES = {
+    "train": {"name", "epochs", "learning_rate", "rank", "max_steps", "seed", "template"},
+    "evaluate": {"name", "adapter", "template"},
+    "export-model": {"name", "as_name", "quantization", "template"},
+    "compare": set(),
+    "outputs": set(),
+}
+EVERY_TRAINING_OPTION = set().union(*TRAINING_OPTION_NAMES.values())
+
+
+# Refuse the training options that the selected research command does not use, and a missing --as.
+def check_training_options(parser, args, command: str | None) -> None:
+    given = {name for name in EVERY_TRAINING_OPTION if getattr(args, name) is not None}
+    allowed = TRAINING_OPTION_NAMES.get(command, set())
+    if extra := given - allowed:
+        flags = ", ".join("--" + ("as" if name == "as_name" else name.replace("_", "-")) for name in sorted(extra))
+        parser.error(f"{flags} {'is' if len(extra) == 1 else 'are'} not supported by research {command}.")
+    if command == "export-model" and args.as_name is None and not args.help:
+        parser.error("research export-model requires --as CHAT, the name of the new Ollama chat model.")
+
+
+# Run one training command: the worker containers, the volume listing or the Ollama comparison.
+def training_command(args, scope: Scope, compose: Compose, command: str, operands: Sequence[str]) -> int:
+    settings, project, namespace = scope.settings, scope.project_dir, scope.namespace
+    training.require_enabled(settings)
+    options = {name: getattr(args, name) for name in EVERY_TRAINING_OPTION}
+    common = dict(dry_run=args.dry_run, verbose=args.verbose)
+
+    if command == "train":
+        name = training.train(project, namespace, settings, scope.layer_dirs, *operands, args.name, options, **common)
+        if not args.dry_run:
+            print(f"Training run {name} is in {training.volume_name(namespace)}. Next: " + next_command(
+                project, scope.override_dir, None, "research", "export-model", name, "--as", "CHAT",
+                system=scope.system_mode), flush=True)
+    elif command == "evaluate":
+        name = training.evaluate(project, namespace, settings, scope.layer_dirs, *operands, args.name, options,
+                                 **common)
+        if not args.dry_run:
+            print(f"Evaluation {name} is in {training.volume_name(namespace)}.", flush=True)
+    elif command == "export-model":
+        export_model(args, scope, compose, operands[0], options)
+    elif command == "compare":
+        record = training.compare(project, namespace, settings, *operands, **common)
+        if record:
+            print(f"{record['exact_matches']} of {record['prompts']} answers of {record['chat']} match "
+                  f"{record['evaluation']} exactly; {record['differences']} differ. The record is "
+                  f"{record['evaluation']}/{training.COMPARISON_RECORD} in {training.volume_name(namespace)}.",
+                  flush=True)
+    else:
+        entries = training.outputs(project, namespace, verbose=args.verbose)
+        lines = training.describe_outputs(entries)
+        print("\n".join(lines) if lines else f"{training.volume_name(namespace)} has no outputs.", flush=True)
+
+    return 0
+
+
+# Merge a training run into a GGUF file and import it as an Ollama chat model.
+def export_model(args, scope: Scope, compose: Compose, run: str, options: dict) -> None:
+    project, namespace = scope.project_dir, scope.namespace
+    ollama_name = training.chat_name(args.as_name)
+    name, _ = training.export_gguf(project, namespace, scope.settings, run, args.name, options, ollama_name,
+                                   dry_run=args.dry_run, verbose=args.verbose)
+    if args.dry_run:
+        print(f"Then copy {name}/model.gguf out of {training.volume_name(namespace)} and import it as {ollama_name}; "
+              "serving stops during the import.")
+        return
+
+    try:
+        with models.scratch_folder() as folder:
+            gguf = Path(folder) / "model.gguf"
+            compose.status.run(f"Copy {name}/model.gguf", lambda: training.download_output(
+                project, namespace, f"{name}/model.gguf", gguf, verbose=args.verbose), show_progress=True)
+            chat = models.ChatModel(args.as_name, ollama_name, path=gguf)
+            models_command(compose, models.ModelSet(chat=(chat,)), gguf, download=False,
+                           lock_path=project / PROJECT_LOCK, dry_run=False)
+    finally:
+        training.remove_output(project, namespace, f"{name}/merged", verbose=args.verbose)
+    training.record_import(project, namespace, name, ollama_name, verbose=args.verbose)
+    print(f"Export {name} is imported as {ollama_name}. It is releasable after loaf research compare shows its "
+          f"answers against an evaluation. Next: " + next_command(
+              project, scope.override_dir, None, "research", "compare", "EVALUATION", ollama_name,
+              system=scope.system_mode) + "\nResume serving with: " + next_command(
+              project, scope.override_dir, None, "run", "offline", system=scope.system_mode), flush=True)
 
 
 # Proxy one research command into the controller container.
@@ -2487,9 +2430,7 @@ def research_client(args, scope: Scope, compose: Compose, command: str, operand:
     """Run one research command in the controller; manifests travel on standard input, exports on output."""
     require_research(scope)
 
-    if not controller_running(compose):
-        raise research.ResearchError("The research controller is not running. Start it with: " + next_command(
-            scope.project_dir, scope.override_dir, None, "run", "insight", system=scope.system_mode))
+    ensure_controller(scope, compose)
 
     arguments, stdin = [], None
     if command == "submit":
@@ -2574,6 +2515,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     completion_command = None
     research_command = None
     research_operand = None
+    research_operands: list[str] = []
     targets = ()
     components = None
     setup_selection = None
@@ -2618,18 +2560,18 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             parser.error("invalid completion command. Use install, remove or print.")
         completion_command = args.arguments[0]
     elif args.mode in ("run", "stop", "restart") and args.arguments:
-        if len(args.arguments) != 1 or args.arguments[0] not in (*SERVING, insight.PROFILE):
-            parser.error(f"{args.mode} takes one profile: offline, online or insight.")
+        if len(args.arguments) != 1 or args.arguments[0] not in (*SERVING, *insight.PROFILES):
+            parser.error(f"{args.mode} takes one profile: offline, online, insight or research.")
         serving = args.arguments[0]
     elif args.mode == "research" and args.arguments:
-        research_command, *operands = args.arguments
+        research_command, *research_operands = args.arguments
         if research_command not in RESEARCH_HELP:
             parser.error(f"invalid research command. Use {', '.join(RESEARCH_HELP)}.")
-        if not args.help and len(operands) != (1 if research.COMMANDS[research_command] else 0):
+        if not args.help and len(research_operands) != len(RESEARCH_OPERANDS[research_command].split()):
             parser.error(f"research {research_command} takes "
-                         + (research.COMMANDS[research_command] if research.COMMANDS[research_command] else "no arguments")
+                         + (RESEARCH_OPERANDS[research_command] or "no arguments")
                          + f". See 'loaf research {research_command} --help'.")
-        research_operand = operands[0] if operands else None
+        research_operand = research_operands[0] if research_operands else None
     elif args.mode == "package":
         if args.reset_version_counter:
             if args.arguments or args.full_licenses or args.default_config_dir is not None:
@@ -2638,11 +2580,11 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             targets = selection(args.arguments, PACKAGE_TARGETS, "package target").resolve(PACKAGE_TARGETS)
             if not targets:
                 parser.error("No package targets selected.")
-    elif args.mode == "download":
-        download_selection = selection(args.arguments, DOWNLOAD_PARTS, "download part")
-        if "models" not in download_selection.resolve(DOWNLOAD_PARTS) and (
-                args.models_file is not None or args.wait_timeout is not None or args.attach):
-            parser.error("--models-file, --wait-timeout and --attach require the models part of download.")
+    elif args.mode in ("download", "import"):
+        parts = DOWNLOAD_PARTS if args.mode == "download" else IMPORT_PARTS
+        download_selection = selection(args.arguments, parts, f"{args.mode} part")
+        if "models" not in download_selection.resolve(parts) and args.models_file is not None:
+            parser.error(f"--models-file requires the models part of {args.mode}.")
     elif components is None and args.arguments and args.mode not in INSTALL_MODES and docs_name is None:
         if args.arguments[0] in INTEGRATION_HELP:
             parser.error("Use the integration name with loaf integration.")
@@ -2680,8 +2622,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error("--wait is only supported by research submit and research reproduce.")
     if (args.output is not None or args.with_raw) and research_command != "export":
         parser.error("--output and --with-raw are only supported by research export.")
-    if args.mode == "research" and args.dry_run:
+    if args.mode == "research" and args.dry_run and research_command not in training.COMMANDS:
         parser.error("research commands talk to the running controller. Omit --dry-run.")
+    if args.mode == "research":
+        check_training_options(parser, args, research_command)
 
     if docker_command == "rm" and not docker_types:
         parser.error("docker rm requires one or more types: all, containers, images, volumes or networks.")
@@ -2693,7 +2637,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
     editor_integration = integration in ("continue", "kilo")
     named = (transfer.expand_types(components, mcpo_available=True, research_available=True, insight_available=True,
-                                   login_available=True, defaults=transfer.TYPES)
+                                   training_available=True,
+                                   defaults=transfer.TYPES)
              if components is not None and args.arguments else ())
 
     # Named types decide these options before any backup is searched; the defaults are checked later.
@@ -2868,7 +2813,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     archive = None
     try:
         layer_dirs = layer_dirs or config.layers(defaults_dir, config_dir)
-        settings = config.load(*layer_dirs, system=system_mode, namespace_name=args.namespace_name)
+        settings = config.load(*layer_dirs, system=system_mode)
         namespace_name = settings.namespace_name if args.namespace_name is None else args.namespace_name
         namespace = config.namespace(namespace_name)
         if args.mode == "restore" or args.verify or standalone_setup or "terminal-server-key" in setup_parts:
@@ -2904,16 +2849,16 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             defaults = (transfer.default_backup_types(
                 project_dir, terminal=terminal and settings.terminal_server_include_in_backup,
                 mcpo_enabled=mcpo_available and settings.mcpo_include_in_backup,
-                managed=(*research.backup_types(settings), *insight.backup_types(settings)),
-                login_enabled=settings.login_enabled and settings.login_include_in_backup,
-                vllm_enabled=settings.vllm_enabled and settings.vllm_include_in_backup)
+                managed=(*research.backup_types(settings), *insight.backup_types(settings),
+                         *training.backup_types(settings)),
+                )
                 if not components.operations or not components.operations[0][0] else ())
             selected = transfer.expand_types(components, terminal_available=terminal,
                                              mcpo_available=mcpo_available,
                                              research_available=research.active(settings),
+                                             training_available=training.enabled(settings),
                                              insight_available=any(insight.enabled(settings, name) for name in insight.DASHBOARDS),
-                                             login_available=settings.login_enabled,
-                                             vllm_available=settings.vllm_enabled, defaults=defaults)
+                                             defaults=defaults)
             if args.no_terminal_server and "terminal" in selected:
                 parser.error("--no-terminal-server leaves out the terminal type. Omit one of them.")
             if args.no_mcpo and "mcpo" in selected:
@@ -2956,30 +2901,30 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     # run and restart plan against the named serving profile.
     workflow_mode = serving if args.mode in ("run", "restart") else args.mode
     download_parts = ()
-    if args.mode == "download":
-        defaults = ("models", *(("mcpo",) if settings.mcpo_enabled else ()),
-                    *(("research",) if research.active(settings) else ()),
-                    *(("vllm",) if settings.vllm_enabled else ()))
+    if args.mode in ("download", "import"):
+        defaults = ("models", *(("mcpo",) if settings.mcpo_enabled and args.mode == "download" else ()),
+                    *(("research",) if research.active(settings) and args.mode == "download" else ()))
         download_parts = download_selection.resolve(defaults)
         if not download_parts:
-            parser.error("No enabled download parts selected.")
-        if "models" not in download_parts:
-            workflow_mode = None
+            parser.error(f"No enabled {args.mode} parts selected.")
+        # The models of both commands are fetched or copied on the host and imported by one container; no
+        # Compose profile starts for them.
+        workflow_mode = None
         if "mcpo" in download_parts and not settings.mcpo_enabled:
             parser.error("The mcpo download part requires [mcpo] enabled = true in config.ini.")
         if "research" in download_parts and not research.active(settings):
             parser.error("The research download part requires [research] enabled = true or manual in config.ini.")
-        if "vllm" in download_parts and not settings.vllm_enabled:
-            parser.error("The vllm download part requires [vllm] enabled = true in config.ini.")
     if export_models:
         workflow_mode = "download"
     elif import_models:
         workflow_mode = "offline"
 
-    if args.models_file is not None and not export_models and args.mode != "download" and not editor_integration:
-        parser.error("--models-file is supported by download, backup --export, integration continue and integration kilo.")
+    if args.models_file is not None and not export_models and args.mode not in ("download", "import") \
+            and not editor_integration:
+        parser.error("--models-file is supported by download, import, backup --export, integration continue and "
+                     "integration kilo.")
     if args.wait_timeout is not None and workflow_mode not in SERVICES and args.mode != "restart" \
-            and not (args.mode == "run" and serving == insight.PROFILE):
+            and not (args.mode == "run" and serving in insight.PROFILES):
         parser.error("--wait-timeout is only supported by commands that start services.")
 
     if args.with_apt_repos and not settings.terminal_server_enabled:
@@ -3049,7 +2994,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         if args.dry_run or args.namespace_name is not None:
             parser.error(f"integration {integration} prints a configuration. Omit --dry-run and --namespace.")
         dashboards, notes = insight.proxy_sites(settings)
-        print(integrations.reverse_proxy_config(integration, [*login.proxy_sites(settings), *dashboards], notes),
+        print(integrations.reverse_proxy_config(integration, [(None, settings.webui_url(numeric_loopback=True), 443), *dashboards], notes),
               end="")
         return 0
 
@@ -3067,10 +3012,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
     # restart, and stop PROFILE with the terminal server, ask Docker what runs. A real run asks and plans under the
     # project lock, so that a concurrent loaf command cannot change the answer before the steps run.
-    ask_docker = not args.dry_run and serving != insight.PROFILE and (args.mode == "restart" or (
+    ask_docker = not args.dry_run and serving not in insight.PROFILES and (args.mode == "restart" or (
         args.mode == "stop" and serving is not None
         and (settings.terminal_server_enabled or settings.mcpo_enabled or settings.web_search_enabled
-             or insight.active(settings) or settings.login_enabled or settings.vllm_enabled)))
+             or insight.active(settings))))
 
     cpu_file = assets.DATA_DIR / "compose.cpu.yml"
     if (args.cpu or args.mode == "restart") and not cpu_file.is_file():
@@ -3089,9 +3034,6 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     # Refuse ROCm serving when the host lacks required device files.
     def check_gpu_host(on_cpu: bool) -> None:
         """Name the device nodes and WSL libraries that ROCm serving maps and the host lacks, before any change."""
-        if args.mode in ("run", "restart") and serving != insight.PROFILE \
-                and (problem := vllm.serving_problem(settings, cpu=on_cpu)):
-            raise acceleration.AccelerationError(problem)
         if args.mode in ("run", "restart") and acceleration.overlay(settings, cpu=on_cpu):
             if missing := acceleration.missing_host_files(settings):
                 raise acceleration.AccelerationError(
@@ -3117,30 +3059,15 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                   end="")
             return 0
 
-        models = []
-        start_serving = args.mode in ("run", "restart") and serving != insight.PROFILE
-        approve_inference = (settings.login_enabled or settings.vllm_enabled) and start_serving
-        check_residency = settings.vllm_enabled and start_serving and not settings.vllm_allow_duplicate_base
-        if workflow_mode == "download" or editor_integration or approve_inference or "vllm" in download_parts:
+        model_set = models.ModelSet()
+        models_file = None
+        if workflow_mode == "download" or editor_integration or "models" in download_parts:
             models_file = select_models_file(layer_dirs, args.models_file, settings.models_file)
-            models, vllm_models = read_model_file(models_file)
-            if "vllm" in download_parts or (settings.vllm_enabled and start_serving):
-                # A list of Ollama models alone leaves vLLM's model to the next layer, down to the packaged list.
-                for directory in reversed(layer_dirs):
-                    lower = directory / "models.ini"
-                    if not vllm_models and lower.is_file():
-                        vllm_models, models_file = read_model_file(lower)[1], lower
-                settings = vllm.with_model(settings, vllm_models, models_file)
-                model = settings.vllm_model
-                renamed = f" ({model.original_name} in lower case)" if model.name != model.original_name else ""
-                print(f"Info: vLLM serves {model.name}{renamed}.", file=sys.stderr)
-        if check_residency and (duplicate := vllm.duplicate_base(
-                settings.vllm_model, ((model.source, model.base_model) for model in models))):
-            parser.error(f"Ollama's {duplicate} and vLLM's {settings.vllm_model.name} share a base model. "
-                         "Remove it from the serving model list or set [vllm] allow_duplicate_base = true "
-                         "and allocate GPU resources for both backends.")
+            model_set = models.read(models_file)
         if editor_integration:
-            selected_models = ((model.name, model.source) for model in models)
+            if not model_set.chat:
+                parser.error(f"{models_file} has no [models.chat.<name>] entry to configure.")
+            selected_models = ((model.ollama_name, model.ollama_name) for model in model_set.chat)
             webui_url = settings.webui_url()
             editor_config = (integrations.continue_config(webui_url, selected_models) if integration == "continue"
                              else integrations.kilo_config(webui_url, selected_models, settings.context_length))
@@ -3149,10 +3076,6 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
         if settings.terminal_server_enabled and args.mode in ("run", "restart") and not settings.auth:
             parser.error("The terminal server requires [webui] auth = true.")
-        # restart also checks the CPU serving that it finds running, under the lock.
-        if args.mode in ("run", "restart") and serving != insight.PROFILE \
-                and (problem := vllm.serving_problem(settings, cpu=args.cpu)):
-            parser.error(problem)
         mcpo_download = settings.mcpo_enabled and "mcpo" in download_parts
         mcpo_serving = settings.mcpo_enabled and args.mode in ("run", "restart")
         if mcpo_serving and not settings.auth:
@@ -3166,17 +3089,16 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
         terminal = settings.terminal_server_enabled
         if workflow_mode in MODES and (args.mode != "restore" or args.dry_run) and not ask_docker \
-                and serving != insight.PROFILE:
+                and serving not in insight.PROFILES:
             steps = plan(
-                "restart" if args.mode == "restart" else workflow_mode, models, wait_timeout=timeout,
-                export_definitions=export_models, import_definitions=import_models,
+                "restart" if args.mode == "restart" else workflow_mode, model_set.chat, wait_timeout=timeout,
+                import_definitions=import_models,
                 terminal_server=terminal, remove_containers=remove_containers, cpu=cpu,
                 serving=serving if args.mode in ("stop", "restart") else None,
                 mcpo_server=settings.mcpo_enabled, web_search=settings.web_search_enabled,
                 insight_server=insight.active(settings), insight_start=insight.services(settings, "true"),
                 insight_build=insight.builders(settings),
-                insight_off=insight.services(settings, "false"), login_server=settings.login_enabled,
-                vllm_server=settings.vllm_enabled,
+                insight_off=insight.services(settings, "false"),
             )
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
@@ -3217,12 +3139,12 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
         compose = Compose(project_dir, files=compose_files, namespace=namespace, settings=settings, verbose=args.verbose,
                           build_apt_sources=args.with_apt_repos, log_name=args.mode)
-        if approve_inference:
-            compose.inference_models = tuple(model.name or model.source for model in models)
         # The insight profile has its own lifecycle and does not use the serving plan.
-        if serving == insight.PROFILE:
-            return insight_lifecycle(args, scope, compose, args.mode, timeout=timeout,
+        if serving in insight.PROFILES:
+            return insight_lifecycle(args, scope, compose, args.mode, profile=serving, timeout=timeout,
                                      remove_containers=remove_containers)
+        if args.mode == "research" and research_command in training.COMMANDS:
+            return training_command(args, scope, compose, research_command, research_operands)
         if args.mode == "research":
             return research_client(args, scope, compose, research_command, research_operand)
 
@@ -3284,8 +3206,6 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 cpu = args.cpu or (args.mode == "restart" and state.cpu)
                 compose = Compose(project_dir, files=serving_files(cpu), namespace=namespace,
                                   settings=settings, verbose=args.verbose, log_name=args.mode)
-                if approve_inference:
-                    compose.inference_models = tuple(model.name or model.source for model in models)
                 # The terminal server serves both profiles, so stopping one keeps it while the other one serves.
                 other = next(profile for profile in SERVING if profile != serving)
                 steps = plan(args.mode, wait_timeout=timeout, terminal_server=terminal,
@@ -3293,8 +3213,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                              stop_terminal=other not in state.profiles, mcpo_server=settings.mcpo_enabled,
                              web_search=settings.web_search_enabled, insight_server=insight.active(settings),
                              insight_start=insight.services(settings, "true"),
-                             insight_off=insight.services(settings, "false"), login_server=settings.login_enabled,
-                             vllm_server=settings.vllm_enabled)
+                             insight_off=insight.services(settings, "false"))
                 if mcpo_definition is not None:
                     compose.mcpo_generation = mcpo.prepare(
                         project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry, online=False,
@@ -3307,6 +3226,9 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 print_notes(serving_notes(settings, args.mode))
             else:
                 check_gpu_host(cpu)
+            if args.mode == "import" or "models" in download_parts:
+                models_command(compose, model_set, models_file, download=args.mode == "download",
+                               lock_path=lock_path, dry_run=args.dry_run)
             if mcpo_definition is not None:
                 if args.dry_run:
                     action = "Prepare missing" if mcpo_download else "Check prepared"
@@ -3335,14 +3257,6 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                             f"Stage research recipes {recipes}",
                             lambda: research.stage(project_dir, namespace, settings, layer_dirs,
                                                    dry_run=False, verbose=compose.verbose))
-            if "vllm" in download_parts:
-                # A complete checkpoint stays; the container fetches only what is missing and is removed afterwards.
-                with vllm.local_adapters(settings, layer_dirs) as folder:
-                    mount = ("--volume", f"{folder}:{vllm.ADAPTERS_MOUNT}:ro") if folder else ()
-                    step = Step((vllm.DOWNLOAD_PROFILE,), ("run", "--rm", *mount, vllm.DOWNLOAD_SERVICE),
-                                f"Download {settings.vllm_model.repository} at {settings.vllm_model.revision[:12]} "
-                                "for vLLM")
-                    execute_plan(compose, [step], lock_path=lock_path, dry_run=args.dry_run)
 
         if args.dry_run and args.mode in ("stop", "restart") and serving:
             if deployment.TERMINAL_SERVICE in steps[0].arguments:
@@ -3363,8 +3277,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                         compose.environment(compose.variables())))
                 compute = " on CPU" if cpu else " on an AMD GPU" if acceleration.overlay(settings, cpu=cpu) else ""
                 print_ready(f"{serving.capitalize()} Ollama{compute} and Open WebUI are ready",
-                            [("Open WebUI", login.webui_url(settings)),
-                             *(login.ready_entries(settings) if settings.login_enabled else []),
+                            [("Open WebUI", settings.webui_url()),
                              *insight.ready_entries(settings, "true")])
                 print_notes(serving_notes(settings, args.mode))
             elif args.mode in ("build", "upgrade"):
@@ -3374,15 +3287,15 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 message = (f"{scope} services are stopped and their containers removed." if remove_containers
                            else f"{scope} services are stopped.")
                 print(message, flush=True)
-            elif args.mode == "download":
-                print("Downloads complete. Next: " + next_command(
+            elif args.mode in ("download", "import"):
+                print(f"{args.mode.capitalize()}s complete. Next: " + next_command(
                     project_dir, override_dir, followup_name, "run", "offline", system=system_mode), flush=True)
         if args.attach:
             follow_logs(compose, workflow_mode, dry_run=args.dry_run)
     except subprocess.CalledProcessError as exc:
         return command_failure(exc)
     except (OSError, config.ConfigError, AlreadyRunningError, setup.SetupError, transfer.TransferError,
-            DockerQueryError, acceleration.AccelerationError, research.ResearchError, tarfile.TarError, EOFError,
+            DockerQueryError, acceleration.AccelerationError, research.ResearchError, models.ModelError, training.TrainingError, tarfile.TarError, EOFError,
             zlib.error) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

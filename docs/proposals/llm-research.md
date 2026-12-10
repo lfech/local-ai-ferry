@@ -3,13 +3,13 @@
 **Status:** Proposed architecture / not implemented  
 **Target:** `llm-research` branch → incremental integration into main  
 **Date:** 2026-12-05  
-**Decision:** MS-SWIFT as the sole primary research platform; optional vLLM inference; consolidate observability on OpenLIT.
+**Decision:** MS-SWIFT as the sole primary research platform; Ollama serves GGUF chat models and vLLM serves only research (revised 2026-12-10); consolidate observability on OpenLIT.
 
 ## 1. Executive decision
 
 Local AI Ferry should remain the offline-capable deployment and integration layer, not a bespoke ML training framework. Retain the existing Ollama/llama.cpp research path and introduce **MS-SWIFT** as the single upstream research platform. Its Gradio UI, CLI, training and evaluation pipeline cover a broad set of PEFT, preference optimization, reinforcement learning and representation adaptation methods directly. Use its upstream evaluation integration (EvalScope) and local training logs; avoid building a second research GUI or training orchestrator. Run specialist algorithms only as optional isolated jobs when there is a concrete experiment to justify them. They are libraries or research code, not additional permanent platforms.
 
-Add **vLLM as a second inference backend**, selectable alongside Ollama. On supported hardware it can serve distinct conventional LoRA adapters for different accounts against one resident base model. Preserve the existing request-scoped scale experiments in llama.cpp; multi-tenant serving is not the same capability as composing or scaling several adapters per request.
+**Revised 2026-12-10:** Ollama is the only chat engine and serves GGUF models to Open WebUI. vLLM runs inside the MS-SWIFT research worker on safetensors research models. A research result reaches users by export to GGUF, re-evaluation in Ollama and import as a chat model. Shared-base multi-LoRA serving in vLLM for chat accounts is withdrawn. Preserve the existing request-scoped scale experiments in llama.cpp. [Chat and research models](../specification/architecture.md#chat-and-research-models)
 
 **Keep OpenLIT; retire Langfuse from the default stack after migration qualification.** OpenLIT's current upstream documentation covers OTLP traces, metrics, GPU monitoring, prompt versioning, model comparison, online evaluation and programmatic evaluation. The branch currently uses Langfuse for structured experiment runs/items and scores; these are not guaranteed to have a drop-in replacement. The authoritative run files must survive independently of either dashboard. Keep an export/rollback path during migration. Do not equate role mapping or user filtering with data isolation.
 
@@ -24,12 +24,13 @@ Add **vLLM as a second inference backend**, selectable alongside Ollama. On supp
 
 ## 2. Current baseline and architectural delta
 
-The branch documentation describes a llama.cpp hook loading conventional staged LoRAs at zero scale, a dispatcher allowing controlled requests (not global changes), and a controller that records repeatable new-request experiments against a resident Ollama runner. It identifies weights/adapters by digest and runner generations; it refuses cached prompt results and invalid global scales. This is worth retaining. Existing data are local run artifacts plus telemetry. OpenLIT receives runner metrics; Langfuse receives experiment scores. Both dashboards currently have independent startup modes, with account provisioning tied to the login service. These are documented behaviors, not independently executed tests [1–3].
+The branch documentation describes a llama.cpp hook loading conventional staged LoRAs at zero scale, a dispatcher allowing controlled requests (not global changes), and a controller that records repeatable new-request experiments against a resident Ollama runner. It identifies weights/adapters by digest and runner generations; it refuses cached prompt results and invalid global scales. This is worth retaining. Existing data are local run artifacts plus telemetry. OpenLIT receives runner metrics; Langfuse receives experiment scores. The earlier branch coupled dashboard sign-in to a shared login service. The proposed deployment uses separately managed accounts. These are documented behaviors, not independently executed tests [1–3].
 
 | Existing component | Proposed disposition |
 |---|---|
 | `loaf`, configuration layers, offline setup/download/build/backup/restore | Keep and extend for research artifacts and backend profiles |
-| Rauthy / Open WebUI | Keep; enforce roles plus resource ownership |
+| Login service (Rauthy) | Remove from the managed deployment |
+| Open WebUI | Keep native sign-in and enforce resource ownership |
 | Ollama + llama.cpp hook/dispatcher | Keep standard serving and qualified live scale experiments |
 | Research controller + manifests + runs volume | Keep as stable job/verification facade; extend, not rewrite |
 | OpenTelemetry Collector | Keep vendor-neutral OTLP and existing retry/delivery reporting |
@@ -40,14 +41,13 @@ The branch documentation describes a llama.cpp hook loading conventional staged 
 
 ```mermaid
 flowchart TD
-  ID[Rauthy] --> UI[Open WebUI]
-  ID --> AUTH[Research access proxy]
-  ID --> O[OpenLIT admin / tenant access]
+  ADMIN[Loaf administrator] -->|Manually manages accounts| UI[Open WebUI]
+  ADMIN -->|Manually manages accounts| O[OpenLIT administrators]
+  ADMIN -->|Manually manages accounts| SW[MS-SWIFT Web UI / CLI worker]
   UI --> GW[Trusted inference router / ownership check]
   GW --> OL[Ollama + existing llama.cpp hook]
   GW --> VL[vLLM shared base + per-user LoRA]
-  AUTH --> SW[MS-SWIFT Web UI / CLI worker]
-  AUTH --> RC[Ferry research controller]
+  ADMIN --> RC[Ferry research controller]
   RC --> SW
   RC --> EXT[Optional isolated specialist jobs]
   RC --> OL
@@ -236,46 +236,18 @@ Use representative local engineering tasks first; evaluate the exact served arti
 
 ## 5. Inference backend and adapter lifecycle
 
-### 5.1 Backend profiles
+### 5.1 Engines and model stores
 
-- Default `ollama`: current lightweight CPU/NVIDIA/experimental AMD support; keep current model catalog, startup semantics and hook conformance.
-- Optional `vllm`: separate container, local HF/safetensors checkpoint, CUDA first; qualify ROCm/CPU separately. Keep the OpenAI-compatible endpoint private. On one GPU, default to selecting one resident backend for a given model rather than loading it twice. Both services may be configured but not necessarily started together. On multi-GPU deployments assign devices explicitly.
-- Optional `research-training`: isolated MS-SWIFT image, manual job startup; no default GPU contention. Explicit maintenance window, separate GPU or admission control for training and evaluation. Do not reuse the production inference worker as a training process.
+Superseded on 2026-12-10 by [Chat and research models](../specification/architecture.md#chat-and-research-models):
 
-Example settings (proposed syntax, not existing `loaf` flags):
+- `ollama`: the only chat engine, serving GGUF chat models from `NAMESPACE-ollama` on CPU, NVIDIA and experimental AMD.
+- `loaf/swift`: the optional, manually started research worker with MS-SWIFT, vLLM, vLLM's GGUF plugin and the
+  llama.cpp converter. It reads safetensors research models from `NAMESPACE-research-models`, trains and evaluates
+  them, and exports merged GGUF chat models. No compatibility between these tools is guaranteed. It never serves
+  Open WebUI and does not compete with chat serving for the GPU without an explicit maintenance window.
 
-```ini
-[inference]
-backend = ollama
-
-[inference.vllm]
-enabled = manual
-max_loras = 4
-max_cpu_loras = 16
-max_lora_rank = 64
-allow_runtime_adapter_updates = false
-
-[research.training]
-enabled = manual
-engine = ms-swift
-max_concurrent_jobs = 1
-
-[insight.openlit]
-enabled = manual
-
-[insight.langfuse]
-enabled = false
-```
-
-Illustrative vLLM command (verify against selected image/model):
-
-```bash
-vllm serve /models/base-hf --enable-lora \
-  --max-loras 4 --max-cpu-loras 16 --max-lora-rank 64 \
-  --lora-modules account-a-v003=/adapters/a/v003 account-b-v001=/adapters/b/v001
-```
-
-`max_loras` is the maximum distinct adapters per batch, not the number of registered accounts. CPU cache capacity and rank limits also affect GPU scheduling and memory. Expose only alias IDs authorized by the router; never treat adapter names as secrets. Do not expose `/v1/load_lora_adapter`, `/v1/unload_lora_adapter`, arbitrary local paths or remote resolvers to users. Initially use static approved adapters and maintenance-window reload; later enable trusted controller-only runtime changes if the pinned backend supports safe activation and rollback [9–10].
+The earlier vLLM serving profile, its signed inference routers, alias grants and static multi-LoRA serving are
+withdrawn. Their verification records remain historical evidence.
 
 ### 5.2 Model and adapter storage
 
@@ -301,13 +273,24 @@ For N adapters, weight-only memory changes from approximately `N × W` for N sep
 
 ## 6. Identity, authorization and tenant privacy
 
-Rauthy authenticates accounts. Ferry enforces resource ownership using the stable `(issuer, sub)` pair mapped to a local account ID. The additive application roles are `user`, `researcher` and `admin`. The IdP administration role is `rauthy_admin`. A researcher who chats holds both `user` and `researcher`. Optional organization groups can grant specific actions on shared resources. Private chat, artifacts and research data keep their owners. [Permission matrix and access checks](llm-research-todo.md#p02--canonical-roles-and-trusted-identity)
+**Author decision, 2026-12-10.** Remove the shared login service to simplify the deployment. The loaf
+administrator manually creates, grants access to, and revokes accounts in Open WebUI, OpenLIT and MS-SWIFT.
+Each application has its own sign-in and account lifecycle. Qualify the pinned application's local account
+mechanism before publishing its UI. Keep MS-SWIFT restricted to trusted operators in an isolated environment
+until its local account mechanism and execution boundary are qualified.
 
-Bootstrap roles and OIDC clients idempotently. Verify signatures, issuer, audience, expiry and token type at the trusted ingress. Reject absent or invalid grants and strip client-supplied identity headers. Test that Open WebUI forwards authenticated identity on the server-to-server path to the inference gateway.
+Keep ownership tied to stable application-local account IDs. Any cross-application ownership mapping needs
+an explicit, reviewed migration or assignment. Matching email addresses alone grant no access. Keep the
+operator research API internal. Keep account-facing research access disabled until its replacement
+authentication and ownership checks are qualified. Where Open WebUI forwards account identity to the
+inference gateway, verify the server-to-server identity and current model grants. Strip client-supplied
+identity headers and keep backend endpoints internal.
 
-The branch documents automatically provisioning separate OpenLIT organizations. That alone does not ensure the collector sends each account's trace to the correct store or that API access is isolated. Current upstream advertises advanced RBAC/scoped keys as Enterprise features [11–12]. **Safe community default:** raw OpenLIT dashboard admin-only behind trusted auth; users see their private Open WebUI history and, if needed, a narrow Ferry read-only endpoint serving own metrics with ownership checked server-side. Do not build that endpoint if private telemetry is not yet required. Later enable direct user OpenLIT access only after demonstrating per-organization routing, membership and API enforcement in the pinned community release; otherwise keep it admin-only. Filters, pseudonymous trace IDs and a reverse proxy alone do not provide row-level authorization.
-
-Test two users plus admin: trace/session lookup by guessed ID, API/export/search, dashboard queries, experiment datasets, artifacts, direct backend access, adapter aliases, and revoked/changed roles. All cross-tenant access must fail by default. Keep raw prompts/results opt-in or purpose-limited; minimize/redact secrets and personal information before export, apply retention and deletion across traces and derived datasets, keep user-trained artifacts private by default. Review local backup/export access separately. [2, 11–13]
+Keep raw OpenLIT telemetry administrator-only. Verify private chat and artifact access, model grants,
+account revocation, and backup and restore with each application's accounts. Preserve existing content
+and ownership through the login-service migration. Keep training export denied until an explicit, current
+consent record can be verified without the login service. Keep any future resource sharing behind its
+own authorization checks. [Implementation to-do](llm-research-todo.md#p02--local-accounts-and-ownership)
 
 ## 7. Observability consolidation: OpenLIT only
 

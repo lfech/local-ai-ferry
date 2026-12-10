@@ -3,7 +3,6 @@
 from configparser import ConfigParser, Error as INIError
 import dataclasses
 from dataclasses import dataclass
-from hashlib import sha256
 from ipaddress import ip_address, ip_network
 import json
 from math import isfinite
@@ -34,12 +33,10 @@ OPEN_TERMINAL_IMAGE = ("ghcr.io/open-webui/open-terminal:0.17.20-slim"
 # SearXNG is the optional keyless web search backend for Open WebUI.
 WEB_SEARCH_IMAGE = ("searxng/searxng:2026.12.1-6438ff578"
                     "@sha256:dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a")
-# vLLM serves the optional shared base model; the digest pins the CUDA build for x86_64.
-VLLM_IMAGE = "vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
 TERMINAL_SECRET = Path("config/terminal-server.key")
 # The bearer key that the research controller and the dispatcher in the Ollama container share.
 RESEARCH_SECRET = Path("config/research.key")
-# A service's enabled value: never, with the serving profile, or with loaf run insight.
+# A service's enabled value: never, with the serving profile, or with loaf run insight or loaf run research.
 SERVICE_MODES = ("false", "true", "manual")
 # Open WebUI's terminal proxy gives a request 300 seconds; the command wait leaves time for the rest.
 COMMAND_WAIT_MAX = 240
@@ -64,8 +61,9 @@ class ConfigError(ValueError):
 
 
 # The Settings fields of these sections carry the section name: [mcpo] enabled is mcpo_enabled.
-PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "vllm", "research", "research.controller",
-                     "insight.telemetry", "insight.openlit", "login", "package")
+PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "research", "research.controller", "research.training",
+                     "research.ui",
+                     "insight.telemetry", "insight.openlit", "package")
 
 
 # Attach the section, parser, key and Compose variable to a dataclass field.
@@ -116,88 +114,6 @@ def positive_float(value: str) -> float:
     number = float(value)
     if not isfinite(number) or number <= 0:
         raise ValueError("expected a finite positive number")
-
-    return number
-
-
-# A Hugging Face repository, OWNER/NAME, which also names the checkpoint's directory in the vllm volume.
-def vllm_model_value(value: str) -> str:
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}", value):
-        raise ValueError("expected a Hugging Face repository OWNER/NAME")
-
-    return value
-
-
-def cuda_device_value(value: str) -> str:
-    if not re.fullmatch(r"[0-9]+|GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", value):
-        raise ValueError("expected one NVIDIA GPU index or full GPU UUID")
-    return value
-
-
-# A full commit, so a download always fetches the same files; branch and tag names can move.
-def vllm_revision_value(value: str) -> str:
-    if not re.fullmatch(r"[0-9a-f]{40}", value):
-        raise ValueError("expected the repository's full 40-character lowercase commit")
-
-    return value
-
-
-# The model name that Open WebUI shows and that requests select; Ollama's names keep their colon tag.
-def vllm_name_value(value: str) -> str:
-    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", value):
-        raise ValueError("expected a lowercase name of letters, digits, dots, dashes and underscores")
-
-    return value
-
-
-@dataclasses.dataclass(frozen=True)
-class VllmModel:
-    """vLLM's model from models.ini: a pinned GGUF file, or a safetensors repository without a quantization."""
-
-    name: str
-    repository: str
-    revision: str
-    # The quantization selects the GGUF file; its configuration and tokenizer come from the base model.
-    quantization: str = ""
-    base_model: str = ""
-    base_revision: str = ""
-    # vLLM's parser for the model's tool calls; without one it refuses requests that offer tools.
-    tool_call_parser: str = ""
-    # fp8 stores safetensors weights in 8 bits while vLLM loads them.
-    vllm_quantization: str = ""
-    # The name as models.ini spells it; name is its lowercase form.
-    original_name: str = ""
-
-
-def vllm_adapters_value(value: str) -> tuple[tuple[str, str, str], ...]:
-    adapters = {}
-    for entry in value.replace(",", " ").split():
-        name, separator, source = entry.partition("=")
-        repository, pin, revision = source.partition("@")
-        # A plain folder name is an adapter of one's own; it has no revision.
-        local = re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", source)
-        if not separator or not (pin or local):
-            raise ValueError("expected NAME=OWNER/REPO@COMMIT or NAME=FOLDER for each adapter")
-        vllm_name_value(name)
-        if name in adapters:
-            raise ValueError(f"duplicate vLLM adapter name {name!r}")
-        adapters[name] = (name, source, "") if local else (name, vllm_model_value(repository),
-                                                           vllm_revision_value(revision))
-    return tuple(adapters.values())
-
-
-def vllm_rank_value(value: str) -> int:
-    rank = positive_int(value)
-    if rank not in (1, 8, 16, 32, 64, 128, 256, 320, 512):
-        raise ValueError("expected a vLLM LoRA rank of 1, 8, 16, 32, 64, 128, 256, 320 or 512")
-    return rank
-
-
-# vLLM reserves this share of the GPU's memory for the weights and the KV cache; Ollama uses the rest.
-def gpu_share_value(value: str) -> float:
-    number = positive_float(value)
-    if number >= 1:
-        raise ValueError("expected a share of the GPU memory between 0 and 1")
 
     return number
 
@@ -432,11 +348,6 @@ def research_recipes_value(value: str) -> tuple[str, ...]:
     return names
 
 
-# Allow blank to mean the service is not published.
-def optional_port_value(value: str) -> int | None:
-    return port_value(value) if value else None
-
-
 # Normalize the tri-state service switch so comparisons stay case-insensitive.
 def service_mode_value(value: str) -> str:
     if value.lower() not in SERVICE_MODES:
@@ -454,62 +365,28 @@ def retry_seconds_value(value: str) -> int:
     return seconds
 
 
-# The login network must not take addresses that the host's networks may use.
-LOGIN_REFUSED_NETWORKS = tuple(map(ip_network, ("0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
-                                                "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3")))
-LOGIN_HOST = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?")
+PUBLIC_HOST = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?")
 
 
-# Validate the browser-facing login address and drop any path or default port.
-def login_url_value(value: str) -> str | None:
-    """The address that browsers use for the login service, as scheme://host[:port] without a path."""
+# Validate a dashboard's HTTPS address behind a TLS reverse proxy.
+def public_url_value(value: str) -> str | None:
     if not value.strip():
         return None
 
-    parts = urlsplit(value.strip())
+    problem = ("expected https://NAME with a DNS name that has a dot and no path, "
+               "such as https://openlit.example.org")
     try:
-        parts.port
+        parts = urlsplit(value.strip())
+        port = parts.port
     except ValueError as exc:
-        raise ValueError("expected an http or https URL with a valid port") from exc
+        raise ValueError(problem) from exc
 
-    # The certificate and OpenID issuer need a dotted DNS name, never an IP or local alias.
-    host = (parts.hostname or "").lower()
-    if (parts.scheme not in ("http", "https") or not LOGIN_HOST.fullmatch(host) or parts.username or parts.password
-            or parts.path not in ("", "/") or parts.query or parts.fragment):
-        raise ValueError("expected http://NAME:PORT or https://NAME with a DNS name that has a dot and no path, "
-                         "such as http://login.localhost:3100 or https://login.example.org")
+    host = parts.hostname or ""
+    if (parts.scheme != "https" or not PUBLIC_HOST.fullmatch(host) or parts.username is not None
+            or parts.path not in ("", "/") or parts.query or parts.fragment or port == 0):
+        raise ValueError(problem)
 
-    return f"{parts.scheme}://{host}" + (f":{parts.port}" if parts.port else "")
-
-
-# Validate a dashboard's public address behind a TLS reverse proxy.
-def public_url_value(value: str) -> str | None:
-    """The https address that browsers use for a dashboard behind a reverse proxy, as https://host[:port]."""
-    try:
-        url = login_url_value(value)
-    except ValueError:
-        url = ""
-    if url is not None and not url.startswith("https://"):
-        raise ValueError("expected https://NAME with a DNS name that has a dot and no path, such as "
-                         "https://openlit.example.org")
-
-    return url
-
-
-# Keep the login network outside the ranges of ordinary networks.
-def login_subnet_value(value: str) -> str:
-    try:
-        network = ip_network(value.strip())
-    except ValueError as exc:
-        raise ValueError("expected an IPv4 network in CIDR notation, such as 198.18.0.0/24") from exc
-
-    if network.version != 4 or network.prefixlen > 28:
-        raise ValueError("expected an IPv4 network with at least 16 addresses, such as 198.18.0.0/24")
-    if any(network.overlaps(refused) for refused in LOGIN_REFUSED_NETWORKS):
-        raise ValueError("expected a network outside the private, loopback, link-local, shared and multicast "
-                         "ranges, which the host may use; 198.18.0.0/15 is reserved for such uses")
-
-    return str(network)
+    return f"https://{host}" + (f":{port}" if port else "")
 
 
 # The range that chat containers' bridges share.
@@ -523,38 +400,6 @@ def terminal_subnet_value(value: str) -> str:
         raise ValueError("expected an IPv4 network from /12 to /24, such as 198.19.0.0/20")
 
     return str(network)
-
-
-# Require a real DNS name or localhost so the login certificate can be verified.
-def login_tls_host_value(value: str) -> str:
-    """The certificate host and the administrator's email domain, admin@TLS_HOST; blank for the deployment
-    namespace below localhost, which loading fills in."""
-    host = value.strip().lower()
-
-    if host and host != "localhost" and (not LOGIN_HOST.fullmatch(host) or
-                                host.endswith((".local", ".internal", ".localdomain"))):
-        raise ValueError("expected <namespace>.localhost, localhost or a real DNS name with a dot, such as "
-                         "loaf.localhost")
-
-    return host
-
-
-# Normalize an optional HTTP(S) URL, dropping a trailing slash for stable comparisons.
-def optional_url_value(value: str) -> str | None:
-    if not value:
-        return None
-
-    parts = urlsplit(value)
-    try:
-        parts.port
-    except ValueError as exc:
-        raise ValueError("expected an http or https URL with a valid port") from exc
-
-    if (parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password
-            or parts.query or parts.fragment or any(character.isspace() for character in value)):
-        raise ValueError("expected an http or https URL without credentials, query or fragment")
-
-    return value.rstrip("/")
 
 
 # Restrict the terminal network to the modes the Compose file defines.
@@ -611,6 +456,8 @@ class Settings:
 
     ollama_image: str = setting("images", image_value, "loaf-ollama-cuda13", env="LOAF_INI_OLLAMA_IMAGE")
     webui_image: str = setting("images", image_value, WEBUI_IMAGE, env="LOAF_INI_WEBUI_IMAGE")
+    # The build target of the research worker image: loaf-swift-cuda, or loaf-swift-cpu without vLLM.
+    swift_image: str = setting("images", image_value, "loaf-swift-cuda", env="LOAF_INI_SWIFT_IMAGE")
     terminal_server_image: str = setting("images", image_value, OPEN_TERMINAL_IMAGE, env="LOAF_TERMINAL_BASE_IMAGE")
 
     context_length: int = setting("ollama", positive_int, 16384, env="LOAF_INI_CONTEXT_LENGTH")
@@ -696,33 +543,23 @@ class Settings:
     web_search_result_count: int = setting("web_search", web_search_result_count_value, 5,
                                            env="LOAF_WEB_SEARCH_RESULT_COUNT")
 
-    # The optional vLLM backend serves one pinned checkpoint on one NVIDIA GPU.
-    vllm_enabled: bool = setting("vllm", boolean_value, False, env="LOAF_VLLM_ENABLE")
-    vllm_include_in_backup: bool = setting("vllm", boolean_value, True)
-    vllm_image: str = setting("images", image_value, VLLM_IMAGE, env="LOAF_VLLM_BASE_IMAGE")
-    # The models.ini entry with backend = vllm, set by the commands that download or serve it.
-    vllm_model: VllmModel | None = None
-    vllm_cuda_device: str = setting("vllm", cuda_device_value, "0", env="LOAF_VLLM_CUDA_DEVICE")
-    vllm_allow_duplicate_base: bool = setting("vllm", boolean_value, False)
-    vllm_gpu_memory_utilization: float = setting("vllm", gpu_share_value, 0.25,
-                                                 env="LOAF_VLLM_GPU_MEMORY_UTILIZATION")
-    vllm_max_model_len: int = setting("vllm", positive_int, 8192, env="LOAF_VLLM_MAX_MODEL_LEN")
-    vllm_adapters: tuple[tuple[str, str, str], ...] = setting("vllm", vllm_adapters_value, ())
-    vllm_max_loras: int = setting("vllm", positive_int, 2, env="LOAF_VLLM_MAX_LORAS")
-    vllm_max_lora_rank: int = setting("vllm", vllm_rank_value, 16, env="LOAF_VLLM_MAX_LORA_RANK")
-    vllm_max_cpu_loras: int = setting("vllm", positive_int, 4, env="LOAF_VLLM_MAX_CPU_LORAS")
 
     # [research] enabled is the master switch of research: false keeps Ollama's research hook passing runners
     # through, and the controller does not run. true starts the controller with the serving profile when
-    # [research.controller] is true; manual starts it only with loaf run insight. Each [insight.<service>] section
+    # [research.controller] is true; manual starts it with loaf run research or the first controller command. Each [insight.<service>] section
     # decides its own service alone: false, true (it starts with the serving profile) or manual (loaf run insight).
     research_enabled: str = setting("research", service_mode_value, "false", env="LOAF_RESEARCH_ENABLE")
     research_secret_file: Path = setting("research", path_value, RESEARCH_SECRET)
     research_recipes: tuple[str, ...] = setting("research", research_recipes_value, ("stories15m-moe-shakespeare",))
     research_include_in_backup: bool = setting("research", boolean_value, True)
 
+    # [research.training] enabled builds the MS-SWIFT worker image and turns on loaf research train, evaluate and
+    # export-model. [research.ui] starts the worker's MS-SWIFT web interface, bound to this host only.
+    research_training_enabled: bool = setting("research.training", boolean_value, False)
+    research_ui_enabled: str = setting("research.ui", service_mode_value, "false")
+    research_ui_port: int = setting("research.ui", port_value, 7861, env="LOAF_RESEARCH_UI_PORT")
+
     research_controller_enabled: str = setting("research.controller", service_mode_value, "manual")
-    research_controller_account_port: int | None = setting("research.controller", optional_port_value, None)
     research_controller_include_runs_in_backup: bool = setting("research.controller", boolean_value, False)
 
     # The OpenTelemetry Collector that forwards the controller's traces, the runners' metrics and Open WebUI's chat
@@ -738,21 +575,6 @@ class Settings:
     insight_openlit_url: str | None = setting("insight.openlit", public_url_value, None)
     insight_openlit_secret_file: Path = setting("insight.openlit", path_value, Path("config/insight-openlit.env"))
     insight_openlit_include_in_backup: bool = setting("insight.openlit", boolean_value, True)
-
-    # Rauthy signs in Open WebUI, OpenLIT and the research account client.
-    login_enabled: bool = setting("login", boolean_value, False)
-    login_port: int = setting("login", port_value, 3100, env="LOAF_LOGIN_PORT")
-    login_url: str | None = setting("login", login_url_value, None)
-    login_bind_address: str = setting("login", address_value, "127.0.0.1", env="LOAF_LOGIN_BIND_ADDRESS")
-    login_subnet: str = setting("login", login_subnet_value, "198.18.0.0/24", env="LOAF_LOGIN_SUBNET")
-    # The certificate host and the domain of the administrator's email, admin@TLS_HOST. Blank in config.ini means
-    # the deployment namespace plus .localhost, such as loaf.localhost or loaf-NAME.localhost; a real domain
-    # belongs behind a TLS reverse proxy.
-    login_tls_host: str = setting("login", login_tls_host_value, "loaf.localhost")
-    # The address that browsers use for Open WebUI when it is not [webui] bind_address and port.
-    login_webui_url: str | None = setting("login", optional_url_value, None)
-    login_secret_file: Path = setting("login", path_value, Path("config/login.env"))
-    login_include_in_backup: bool = setting("login", boolean_value, True)
 
     run_docker_tests: bool = setting("tests", boolean_value, False)
     run_gpu_tests: bool = setting("tests", boolean_value, False)
@@ -785,24 +607,6 @@ class Settings:
 
         # The Ollama hook and dispatcher run for both true and manual; only false turns them off.
         values["LOAF_RESEARCH_ENABLE"] = "false" if self.research_enabled == "false" else "true"
-        if self.research_controller_account_port is not None:
-            values["LOAF_RESEARCH_ACCOUNT_PORT"] = str(self.research_controller_account_port)
-        # Model pins for the container, approved names for the router and the connection Open WebUI keeps.
-        values["LOAF_VLLM_ADAPTERS"] = json.dumps(self.vllm_adapters)
-        if self.vllm_enabled and self.vllm_model:
-            model = self.vllm_model
-            source = (model.repository, model.revision, model.quantization, model.base_model, model.base_revision)
-            values.update(zip(("LOAF_VLLM_MODEL", "LOAF_VLLM_REVISION", "LOAF_VLLM_QUANTIZATION",
-                               "LOAF_VLLM_BASE_MODEL", "LOAF_VLLM_BASE_REVISION"), source))
-            values["LOAF_VLLM_NAME"] = model.name
-            values["LOAF_VLLM_TOOL_CALL_PARSER"] = model.tool_call_parser
-            values["LOAF_VLLM_LOAD_QUANTIZATION"] = model.vllm_quantization
-            values["LOAF_VLLM_NAMES"] = json.dumps([model.name, *(adapter[0] for adapter in self.vllm_adapters)])
-            pins = (*source, model.name, sorted(self.vllm_adapters))
-            values["LOAF_VLLM_DEPLOYMENT"] = sha256(json.dumps(pins).encode()).hexdigest()
-        values["LOAF_WEBUI_VLLM_URL"] = "" if not self.vllm_enabled else \
-            "http://inference-vllm:8090/v1" if self.login_enabled else "http://vllm:8000/v1"
-
         # The banner timestamp makes Open WebUI refresh the notice on each start.
         return {
             **values,
@@ -932,9 +736,8 @@ def select_file(directories: Sequence[Path], name: str | Path) -> Path:
 
 
 # Merge layers in order and run the cross-setting checks that need the final values.
-def load(*directories: Path, system: bool = False, namespace_name: str | None = None) -> Settings:
-    """Apply settings from each directory in order, starting with the built-ins. namespace_name is a deployment
-    selected on the command line instead of [launcher] namespace, for the default [login] tls_host."""
+def load(*directories: Path, system: bool = False) -> Settings:
+    """Apply settings from each directory in order, starting with the built-ins."""
     values = {}
     for directory in dict.fromkeys(directories):
         if (system and directory == directories[-1]
@@ -944,36 +747,11 @@ def load(*directories: Path, system: bool = False, namespace_name: str | None = 
 
     # system_config selects a layer and is not a deployment setting.
     values.pop("system_config", None)
-    # A blank [login] tls_host is the deployment namespace below localhost.
-    if not values.get("login_tls_host"):
-        selected = values.get("namespace_name", "") if namespace_name is None else namespace_name
-        values["login_tls_host"] = f"{namespace(selected)}.localhost"
     settings = Settings(**values)
-    if settings.vllm_max_cpu_loras < settings.vllm_max_loras:
-        raise ConfigError("[vllm] max_cpu_loras must be at least max_loras.")
     try:
         acceleration.check_image(settings.gpu_backend, settings.ollama_image)
     except acceleration.AccelerationError as exc:
         raise ConfigError(str(exc)) from exc
-
-    # Login needs WebUI authentication, and its URL must agree with the published port and TLS host.
-    if settings.research_controller_account_port is not None and (
-            not settings.login_enabled or settings.research_enabled == "false"
-            or settings.research_controller_enabled == "false"):
-        raise ConfigError("[research.controller] account_port requires login, research and the research controller.")
-    if settings.login_enabled and not settings.auth:
-        raise ConfigError("[login] enabled = true signs in to Open WebUI through the login service, which needs "
-                          "[webui] auth = true.")
-    if settings.login_url and settings.login_url.startswith("http://"):
-        url_port = urlsplit(settings.login_url).port or 80
-        if url_port != settings.login_port:
-            raise ConfigError(f"[login] url names port {url_port}, but [login] port is {settings.login_port}. "
-                              "A plain http login service publishes [login] port; name the same port in both.")
-    if settings.login_url and settings.login_url.startswith("https://"):
-        url_host = urlsplit(settings.login_url).hostname
-        if settings.login_tls_host != url_host:
-            raise ConfigError(f"[login] tls_host must be {url_host}, the host of the https [login] url, so that "
-                              "the applications can verify the login certificate.")
 
     return settings
 
@@ -1056,12 +834,17 @@ def _read_values(path: Path) -> dict:
     values = {}
 
     for section in parser.sections():
+        if section == "login":
+            raise ConfigError(f"{path}: [login] has been removed. See the account migration in 'loaf docs upgrade'.")
         if section not in SECTIONS:
             raise ConfigError(f"{path}: unknown section [{section}].")
         for key, value in parser[section].items():
             try:
                 convert = SECTIONS[section][key]
             except KeyError as exc:
+                if (section, key) == ("research.controller", "account_port"):
+                    raise ConfigError(f"{path}: [research.controller] account_port has been removed. "
+                                      "See 'loaf docs upgrade'.") from exc
                 if renamed := RENAMED_SETTINGS.get((section, key)):
                     raise ConfigError(f"{path}: [{section}] {key} is now [{section}] {renamed}.") from exc
                 raise ConfigError(f"{path}: unknown setting [{section}] {key}.") from exc

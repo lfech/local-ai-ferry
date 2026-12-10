@@ -78,7 +78,7 @@ WEBUI_PLACEHOLDER = "webui.example.invalid"
 def reverse_proxy_config(server: str, sites: Sequence[tuple[str | None, str, int]], notes: Sequence[str] = ()) -> str:
     """One TLS site per (public host name, published backend, listening port), and a comment line per note.
 
-    A site without a host name, Open WebUI without an https [login] webui_url, keeps a placeholder to replace.
+    A site without a host name, such as Open WebUI, keeps a placeholder to replace.
     """
     header, site = REVERSE_PROXIES[server]
     replace = ("Replace webui.example.invalid with the public hostname and the TLS paths with your PEM files."

@@ -1,10 +1,10 @@
-"""Insight: OpenLIT and the telemetry collector, and the lifecycle of the insight profile.
+"""Insight and research services: OpenLIT, the telemetry collector, the research controller and the MS-SWIFT web UI.
 
-Each insight service has its own [insight.<service>] section, whose enabled value is false, true or manual: true
-starts the service with the serving profile, manual with loaf run insight. The insight profile also holds the
-research controller, which follows [research.controller] under the [research] master switch. The collector
-forwards Open WebUI's chat traces and, with research on, the controller's traces and the runners' metrics to
-OpenLIT.
+Each service has its own section, whose enabled value is false, true or manual: true starts the service with the
+serving profile, manual with loaf run insight for OpenLIT and the telemetry collector, or with loaf run research for
+the research controller and the web UI. The controller follows [research.controller] under the [research] master
+switch; the web UI follows [research.ui]. The collector forwards Open WebUI's chat traces and, with research on, the
+controller's traces and the runners' metrics to OpenLIT.
 """
 
 from __future__ import annotations
@@ -16,10 +16,12 @@ import secrets
 from typing import Sequence
 from urllib.parse import urlsplit
 
-from . import assets, config, research
-from .deployment import INSIGHT_PROFILE, Step
+from . import assets, config, research, training
+from .deployment import INSIGHT_PROFILE, RESEARCH_PROFILE, Step
 
 PROFILE = INSIGHT_PROFILE
+# Both profiles that this module manages, each with its own run and stop command.
+PROFILES = (INSIGHT_PROFILE, RESEARCH_PROFILE)
 COLLECTOR = "insight-telemetry"
 COLLECTOR_URL = f"http://{COLLECTOR}:4318"
 DASHBOARDS = ("openlit",)
@@ -38,6 +40,7 @@ class Component:
     images: tuple[str, ...]
     # Volumes by Compose key, with the directory of each in a backup archive.
     volumes: tuple[str, ...] = ()
+    profile: str = INSIGHT_PROFILE
 
     # The prefix of the section's Settings fields, such as insight_openlit.
     @property
@@ -54,17 +57,21 @@ COMPONENTS = (
     # The collector runs in the research image, which the controller's build produces.
     Component("telemetry", "insight.telemetry", "Telemetry collector", (COLLECTOR,), (), (research.IMAGE,)),
     Component("controller", "research.controller", "Research controller", (research.SERVICE,), (research.SERVICE,),
-              (research.IMAGE,)),
+              (research.IMAGE,), profile=RESEARCH_PROFILE),
+    Component("ui", "research.ui", "MS-SWIFT web UI", (training.UI_SERVICE,), (training.UI_SERVICE,),
+              (training.IMAGE,), profile=RESEARCH_PROFILE),
 )
 COMPONENT = {component.name: component for component in COMPONENTS}
 ALL_IMAGES = tuple(dict.fromkeys(image for component in COMPONENTS for image in component.images))
 ALL_SERVICES = tuple(service for component in COMPONENTS for service in component.services)
+PROFILE_SERVICES = {profile: tuple(service for component in COMPONENTS if component.profile == profile
+                                   for service in component.services) for profile in PROFILES}
 
 
 # Resolve a component's effective mode: the controller's under the research master switch, the others' alone.
 def mode(settings: config.Settings, name: str) -> str:
     """false, true or manual. The controller is off while [research] enabled is false, and [research] enabled =
-    manual starts it only with loaf run insight; each insight service follows its own section."""
+    manual starts it with loaf run research or the first controller command; each insight service follows its own section."""
     own = getattr(settings, f"{COMPONENT[name].prefix}_enabled")
     if name != "controller" or settings.research_enabled == "true":
         return own
@@ -79,15 +86,18 @@ def enabled(settings: config.Settings, name: str) -> bool:
 
 # Whether loaf manages the insight profile at all.
 def active(settings: config.Settings) -> bool:
-    """Whether research is on or an insight service is enabled; otherwise no service of the profile may run."""
-    return research.active(settings) or any(enabled(settings, component.name) for component in COMPONENTS)
+    """Whether research is on, an insight or research service is enabled, or the training worker is built;
+    otherwise no service of these profiles may run."""
+    return (research.active(settings) or training.enabled(settings)
+            or any(enabled(settings, component.name) for component in COMPONENTS))
 
 
 # Expand the selected component modes into their Compose services in dependency order.
-def services(settings: config.Settings, *modes: str) -> tuple[str, ...]:
-    """The Compose services of the components whose mode is one of modes, in start order."""
+def services(settings: config.Settings, *modes: str, profile: str | None = None) -> tuple[str, ...]:
+    """The Compose services of the components whose mode is one of modes, in start order; profile limits them to
+    the insight or the research profile."""
     return tuple(service for component in COMPONENTS if mode(settings, component.name) in modes
-                 for service in component.services)
+                 and profile in (None, component.profile) for service in component.services)
 
 
 # Whether the research image is needed: research stages recipes with it, and the collector runs in it.
@@ -101,6 +111,7 @@ def images(settings: config.Settings, namespace: str) -> tuple[str, ...]:
     tag = config.namespace_name(namespace) or "latest"
     names = [research.IMAGE] if research_image_needed(settings) else []
     names += [image for component in COMPONENTS if enabled(settings, component.name) for image in component.images]
+    names += [training.IMAGE] if training.enabled(settings) else []
 
     return tuple(f"{name}:{tag}" for name in dict.fromkeys(names))
 
@@ -112,6 +123,9 @@ def builders(settings: config.Settings) -> tuple[str, ...]:
     builds = [research.SERVICE] if research_image_needed(settings) else []
     builds += [service for component in COMPONENTS if component.name != "controller"
                and enabled(settings, component.name) for service in component.builds]
+    # The worker image comes from the web UI's build, also when only the training commands need it.
+    if training.enabled(settings) and training.UI_SERVICE not in builds:
+        builds.append(training.UI_SERVICE)
 
     return tuple(builds)
 
@@ -169,7 +183,7 @@ def web_url(address: str, port: int) -> str:
 
 # The address that browsers use for a dashboard: its https url behind a reverse proxy, else its published port.
 def dashboard_url(settings: config.Settings, name: str) -> str:
-    """OpenLIT's browser address, which its sign-in redirects and the login service's client use."""
+    """OpenLIT's browser address, used for its native sign-in redirects."""
     return getattr(settings, f"insight_{name}_url") or web_url(getattr(settings, f"insight_{name}_bind_address"),
                                                                getattr(settings, f"insight_{name}_port"))
 
@@ -231,14 +245,16 @@ def describe_modes(settings: config.Settings) -> str:
         f"{component.name} {mode(settings, component.name)}" for component in reversed(COMPONENTS))
 
 
-# Build ready-service entries with browser addresses for the dashboards.
-def ready_entries(settings: config.Settings, *modes: str) -> list[tuple[str, str]]:
-    """The started services of the insight profile, with the address of each browser interface."""
-    entries = [(component.label, dashboard_url(settings, component.name) if component.name in DASHBOARDS else "running")
-               for component in COMPONENTS if mode(settings, component.name) in modes]
-    if settings.research_controller_account_port is not None and mode(settings, "controller") in modes:
-        entries.append(("Research account API", f"http://127.0.0.1:{settings.research_controller_account_port}"))
-    return entries
+# Build ready-service entries with browser addresses for the dashboards and the web UI.
+def ready_entries(settings: config.Settings, *modes: str, profile: str | None = None) -> list[tuple[str, str]]:
+    """The started services of the insight or research profile, with the address of each browser interface."""
+    def address(name: str) -> str:
+        if name in DASHBOARDS:
+            return dashboard_url(settings, name)
+        return web_url("127.0.0.1", settings.research_ui_port) if name == "ui" else "running"
+
+    return [(component.label, address(component.name)) for component in COMPONENTS
+            if mode(settings, component.name) in modes and profile in (None, component.profile)]
 
 
 # The reverse proxy's sites of the enabled dashboards, which need their public address in their own settings.
@@ -293,31 +309,35 @@ def compose_files(settings: config.Settings) -> tuple[Path, ...]:
     return (assets.DATA_DIR / "compose.insight-telemetry.yml",) if enabled(settings, "telemetry") else ()
 
 
-# Build the Compose steps that start, recreate or stop only the services of the insight profile.
+# Build the Compose steps that start, recreate or stop only the services of one profile.
 def lifecycle_steps(action: str, *, wait_timeout: int, remove_containers: bool = True,
-                    start: Sequence[str] = ()) -> list[Step]:
-    """Start, restart or stop only the insight profile; the serving containers stay as they are.
+                    start: Sequence[str] = (), profile: str = PROFILE) -> list[Step]:
+    """Start, restart or stop only the insight or the research profile; the serving containers stay as they are.
 
-    run and restart start the given services, those whose mode is true or manual, and remove the others, which
-    may still run after their section was turned off. --no-deps keeps Compose from recreating a changed Ollama;
-    the started services name their own dependencies. A stop stops every service of the profile.
+    run and restart start the given services, those whose mode is true or manual, and remove the others of the
+    profile, which may still run after their section was turned off. --no-deps keeps Compose from recreating a
+    changed Ollama; the started services name their own dependencies. A stop stops every service of the profile.
     """
+    members = PROFILE_SERVICES[profile]
     if action == "stop":
-        arguments = ("down", *ALL_SERVICES) if remove_containers else ("stop", *ALL_SERVICES)
-        return [Step((PROFILE,), arguments, "Stop the insight services")]
+        arguments = ("down", *members) if remove_containers else ("stop", *members)
+        return [Step((profile,), arguments, f"Stop the {profile} services")]
 
-    # Starting must not recreate the serving Ollama, so dependencies are handled by Compose itself.
-    startup = ("up", "-d", "--no-build", "--pull", "never", "--no-deps", "--remove-orphans",
-               *(("--force-recreate",) if action == "restart" else ()), "--wait",
-               *(("--wait-timeout", str(wait_timeout)) if wait_timeout else ()), *start)
-    verb = "Recreate" if action == "restart" else "Start"
-    steps = [Step((PROFILE,), startup, f"{verb} the insight services")]
+    steps = [start_step(start, profile, wait_timeout=wait_timeout, recreate=action == "restart")]
 
     # Remove services that are no longer selected before starting the chosen ones.
-    if off := tuple(service for service in ALL_SERVICES if service not in start):
-        steps.insert(0, Step((PROFILE,), ("down", *off), "Remove the insight services that are turned off"))
+    if off := tuple(service for service in members if service not in start):
+        steps.insert(0, Step((profile,), ("down", *off), f"Remove the {profile} services that are turned off"))
 
     return steps
+
+
+# One Compose invocation that starts the given services of a profile without recreating the serving Ollama.
+def start_step(start: Sequence[str], profile: str, *, wait_timeout: int, recreate: bool = False) -> Step:
+    startup = ("up", "-d", "--no-build", "--pull", "never", "--no-deps", "--remove-orphans",
+               *(("--force-recreate",) if recreate else ()), "--wait",
+               *(("--wait-timeout", str(wait_timeout)) if wait_timeout else ()), *start)
+    return Step((profile,), startup, f"{'Recreate' if recreate else 'Start'} the {profile} services")
 
 
 # Reads the collector's own metrics inside its container and prints what each destination got and lost.

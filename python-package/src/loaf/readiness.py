@@ -10,7 +10,7 @@ import socket
 import subprocess
 from typing import TYPE_CHECKING
 
-from . import acceleration, assets, config, insight, login, mcpo, research, statusline, testdeps, transfer, vllm, websearch
+from . import acceleration, assets, config, insight, mcpo, research, statusline, testdeps, transfer, websearch
 from .deployment import PROFILES, SERVING_OLLAMA, SERVING_WEBUI, TERMINAL_PROFILE, Step
 
 if TYPE_CHECKING:
@@ -53,11 +53,7 @@ def compose_output(compose: Compose, *arguments: str) -> str:
     if compose.settings.web_search_enabled:
         profiles += (websearch.PROFILE,)
     if insight.active(compose.settings):
-        profiles += (insight.PROFILE,)
-    if compose.settings.login_enabled:
-        profiles += (login.PROFILE,)
-    if compose.settings.vllm_enabled:
-        profiles += (vllm.PROFILE,)
+        profiles += insight.PROFILES
 
     step = Step(profiles, arguments)
     if compose.verbose >= 2:
@@ -338,37 +334,19 @@ def _configuration(compose: Compose, report, cpu: bool, early: dict):
 
             report("Terminal server APT configuration", terminal_apt)
 
-    # Behind a proxy, also verify that the certificate names the configured host.
-    if compose.settings.login_enabled:
-        # Check the secret and certificate host, reporting the expected sign-in URL.
-        def login_secret():
-            values = login.read_secrets(login.secret_file(compose.settings, compose.project_dir))
-            if not login.behind_proxy(compose.settings):
-                return f"valid; browsers sign in at {login.url(compose.settings)}"
-            if values["TLS_HOST"] != compose.settings.login_tls_host:
-                raise ValueError(f"the certificate names {values['TLS_HOST']}, not [login] tls_host, "
-                                 f"{compose.settings.login_tls_host}. Run 'loaf setup login-key'.")
-            end = login.certificate_end(values)
-            return (f"valid; certificate for {values['TLS_HOST']}" + (f" until {end}" if end else "")
-                    + f"; a reverse proxy serves {login.url(compose.settings)}")
-
-        report("Login secret file", login_secret)
-
     # Optional services are reported even when disabled, so stale images never go unnoticed.
     terminal_image = transfer.image_names(compose.namespace, include_terminal=True)[-1]
     optional = (
         (compose.settings.terminal_server_enabled, terminal_image, "terminal server"),
         (compose.settings.mcpo_enabled, mcpo.image_name(compose.namespace), "MCPO"),
         (compose.settings.web_search_enabled, websearch.image_name(compose.namespace), "web search"),
-        (compose.settings.login_enabled, login.image_name(compose.namespace), "login"),
-        (compose.settings.vllm_enabled, vllm.image_name(compose.namespace), "vLLM"),
     )
     # Every image of the insight profile, enabled when research or its service needs it.
     needed = insight.images(compose.settings, compose.namespace)
     tag = config.namespace_name(compose.namespace) or "latest"
     optional += tuple((f"{image}:{tag}" in needed, f"{image}:{tag}", "insight") for image in insight.ALL_IMAGES)
 
-    for enabled, _, label in optional[:5]:
+    for enabled, _, label in optional[:4]:
         print_result("OK" if enabled else "SKIP", f"Optional service {label}", "enabled" if enabled else "disabled")
     print_result("OK" if insight.active(compose.settings) else "SKIP", "Optional services research and insight",
                  insight.describe_modes(compose.settings))
@@ -570,12 +548,12 @@ def _insight_report(compose: Compose, reporter: _Reporter, staged, containers) -
 
             up = [service for service in component.services if service in running]
             if not up:
-                starts = "the serving profile" if selected == "true" else "loaf run insight"
+                starts = "the serving profile" if selected == "true" else f"loaf run {component.profile}"
                 print_result("SKIP", component.label, f"stopped; it starts with {starts}")
                 continue
             if len(up) < len(component.services):
                 missing = ", ".join(service for service in component.services if service not in up)
-                reporter.fail(component.label, f"{missing} not running; run loaf run insight")
+                reporter.fail(component.label, f"{missing} not running; run loaf run {component.profile}")
                 continue
             if health := [f"{service} {running[service]}" for service in up
                           if running[service] not in (None, "", "healthy")]:

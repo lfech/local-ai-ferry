@@ -42,9 +42,10 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
         **{command: ["all", *cli.SETUP_PARTS] for command in cli.INSTALL_MODES},
         "package": list(cli.PACKAGE_TARGETS),
         "download": list(cli.DOWNLOAD_PARTS),
+        "import": list(cli.IMPORT_PARTS),
         "backup": [*transfer.TYPES, *transfer.ALIASES], "restore": [*transfer.TYPES, *transfer.ALIASES],
         "docs": [*docs.guides(), docs.MANUAL],
-        **{command: [*cli.SERVING, insight.PROFILE] for command in ("run", "stop", "restart")},
+        **{command: [*cli.SERVING, *insight.PROFILES] for command in ("run", "stop", "restart")},
         "docker rm": list(resources.SELECTABLE),
     }
     arguments["download mcpo"] = arguments["download"]

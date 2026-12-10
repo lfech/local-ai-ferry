@@ -114,13 +114,15 @@ seconds; `0` waits without a limit. Option names are not abbreviated.
 | Compose profile | Services | Networks |
 | --- | --- | --- |
 | `download` | `ollama-download` | Outbound `download` bridge. |
-| `online` | `ollama-connected`, `open-webui-online` | Outbound `connected` bridge. WebUI also joins the internal `terminal-control` and `search-control` networks, and without the login service the internal `inference` network, where it reaches vLLM. |
-| `offline` | `ollama-offline`, `open-webui` | Internal `inference` network. WebUI also joins the regular `web` bridge and the internal `terminal-control` and `search-control` networks. |
+| `online` | `ollama-connected`, `open-webui-online` | Ollama uses the outbound `connected` bridge. |
+| `offline` | `ollama-offline`, `open-webui` | Ollama uses the internal `inference` network. WebUI also joins `web`, `terminal-control` and `search-control`. |
 | `terminal` | `terminal-server` | Internal `terminal-control` network. Compose starts the provisioner as a dependency of the serving WebUI when enabled. |
 | `mcpo` | `mcpo` | Internal `mcpo-control` network shared with WebUI when enabled. |
 | `web-search` | `searxng` | Internal `search-control` network shared with WebUI, plus the regular `web` bridge for outbound search-engine access. |
-| `vllm` | `vllm`, and `inference-vllm` with the login service | Internal `inference` network. The router also joins `inference-gateway`, the WebUI's only route to vLLM with the login service. |
-| `vllm-download` | `vllm-download` | Outbound `download` bridge. `loaf download vllm` runs it once and removes it. |
+
+The loaf administrator manages accounts independently in Open WebUI and OpenLIT,
+and in MS-SWIFT when it is deployed. Open WebUI reaches only Ollama. The operator
+research API listens on container loopback and requires its own bearer key.
 
 Open WebUI depends on MCPO and SearXNG only when their profiles are active
 (`required: false`), and the terminal server depends on the serving WebUI. One
@@ -137,9 +139,9 @@ also the Compose project: `loaf` by default and `loaf-NAME` for a deployment
 selected with `--namespace NAME` or `[launcher] namespace`. Compose prefixes
 container and network names with it,
 and the volumes are `NAMESPACE-ollama` and `NAMESPACE-open-webui`, plus
-`NAMESPACE-vllm` for the vLLM checkpoints and adapters. The
+`NAMESPACE-research-models` for the research models. The
 images are `loaf/ollama-online`, `loaf/ollama-offline`, `loaf/open-webui`,
-`loaf/open-terminal`, `loaf/mcpo`, `loaf/searxng` and `loaf/vllm`, tagged `latest` or the
+`loaf/open-terminal`, `loaf/mcpo`, `loaf/searxng` and the optional research worker `loaf/swift`, tagged `latest` or the
 namespace name. The terminal
 provisioner names its chat containers, bridges and user volume
 `NAMESPACE-terminal-…` and labels them `loaf.terminal.*`. The transfer
@@ -201,6 +203,73 @@ suppress automatic WebUI downloads. Both WebUI profiles opt out of telemetry.
 Offline WebUI's regular bridge can still provide outbound access while the
 host is connected. Physical disconnection isolates the host from external
 networks.
+
+### Chat and research models
+
+Loaf keeps two model stores with one format and one engine each:
+
+| Store | Volume | Format | Engine | `models.ini` section |
+| --- | --- | --- | --- | --- |
+| Chat models | `NAMESPACE-ollama` | GGUF | Ollama for Open WebUI | `[models.chat.<name>]` |
+| Research models | `NAMESPACE-research-models` | Safetensors | MS-SWIFT with vLLM | `[models.research.<name>]` |
+
+Each section names one model by exactly one source:
+
+| Section | Hugging Face source | Local source |
+| --- | --- | --- |
+| `[models.chat.<name>]` | `model_gguf = hf.co/OWNER/REPO:QUANTIZATION` with `revision_gguf`, a full 40-character commit. The quantization selects exactly one `.gguf` file of that commit. | `path` to one GGUF file. |
+| `[models.research.<name>]` | `model_safetensors = hf.co/OWNER/REPO` with `revision_safetensors`, a full commit. | `path` to a folder in Hugging Face layout with `config.json`, tokenizer files and `*.safetensors` weights. |
+
+A relative `path` is resolved against the folder of the `models.ini` that names it. The
+optional chat key `name` sets the Ollama name, by default `<name>:latest`; a research model's
+folder is its section name. Other keys, an unpinned or abbreviated revision, both sources or none
+are configuration errors. Loaf never downloads an unpinned model.
+
+`loaf download models` fetches the Hugging Face entries on a connected host and imports them;
+`loaf import models` imports the `path` entries without network access. Importing a chat
+model registers the GGUF with `ollama create` in a network-disabled Ollama container, so the
+volume keeps Ollama's own layout. Importing a research model copies its files into
+`<name>/` of the research volume with `loaf-model.json`, which records the source, the
+revision or local origin, and every file's size and SHA-256. A different existing folder
+of that name is refused. Both stores are backed up, so imported models move with
+the backup like downloaded ones.
+
+The two supported workflows are:
+
+1. Chat directly with a chat model in Open WebUI and Ollama.
+2. Train and evaluate a research model with MS-SWIFT and vLLM, export the result as a GGUF
+   chat model, and use it as in workflow 1.
+
+Workflow 2 always builds the GGUF from the research model's own safetensors, merged with
+its trained adapter, with the llama.cpp converter in `loaf/swift`; it never combines an
+adapter with an independently downloaded GGUF. An exported model is identified by its
+GGUF SHA-256 and the research run that produced it, which the research records keep in
+place of a Hugging Face revision. Quantization changes the model's behavior, so an exported
+model must be re-evaluated in Ollama, and compared with its research result, before it is
+released to other accounts.
+
+The research worker image `loaf/swift` has two build targets, selected by `[images] swift_image` like the
+Ollama recipes: `loaf-swift-cuda`, the default, with MS-SWIFT, vLLM and its GGUF plugin for NVIDIA GPUs, and
+`loaf-swift-cpu`, a slim CPU-only build without vLLM that the automated tests use. Both carry the llama.cpp
+converter and `llama-quantize` of one pinned commit. `loaf build` builds it only when research training is enabled.
+`loaf research train`, `evaluate` and `export-model` run it as disposable, network-disabled containers with the research
+models read-only, the datasets of `config/research/datasets/` read-only and `NAMESPACE-research-training`, which
+keeps adapters, evaluations, exports and web UI outputs. `export-model` imports the GGUF as a chat model.
+`loaf research compare` re-evaluates an evaluation's prompts with that chat model in a network-disabled Ollama
+container and records the answers beside the MS-SWIFT ones; only an export with such a record for its GGUF is
+releasable, as `loaf research outputs` shows.
+
+The MS-SWIFT web UI runs from the same image and follows `[research.ui] enabled = true | manual | false`. It listens
+only on the host's loopback address. It has no separate researcher workspaces and can run arbitrary commands, so it
+is an operator tool. `loaf run insight` starts the insight services set to `manual`, and `loaf run research` the
+research controller and the web UI set to `manual`; `loaf stop insight` and `loaf stop research` stop them while
+serving continues. A research command that needs a research service starts it.
+
+MS-SWIFT and vLLM use the safetensors weights; the worker image also carries vLLM's GGUF
+plugin for experiments. Loaf guarantees no compatibility between these tools: a research
+model works only where MS-SWIFT, vLLM, the llama.cpp converter and Ollama all support its
+architecture, and an unsupported combination fails in the tool that lacks support. vLLM serves
+only the research worker. It has no Compose serving profile and Open WebUI never reaches it.
 
 [Compose definition](../../python-package/src/loaf/data/compose.yml) ·
 [Separate namespaces](../launcher.md#run-a-separate-namespace) ·
@@ -434,12 +503,13 @@ comparison over another channel; `restore --sha256` and `backup --verify
 | `source` | Git history and working files of a source checkout, without settings, installer caches or the virtualenv. | Into the project directory, replacing archived files and keeping others. |
 | `config` | Settings, saved Modelfiles and APT source files, without the terminal key. Links stay links and must point to another archived configuration file. | Into the configuration directory by single-line edits, keeping the backup's namespace and, in the system deployment, its terminal key path. |
 | `installers` | Python wheels for the launcher and its tests, the pinned test requirements, NVIDIA and Docker Debian packages, and the standalone Python runtime downloads of a source checkout's executable builds, the same for every channel. | Into `data/install-cache/` in a checkout or `dist/install-cache/` in other deployments. |
-| `images` | The three core Docker images, the matching Open Terminal and MCPO images, the SearXNG image when enabled and available locally, and the vLLM image with the `vllm` type. | `docker image load`. |
+| `images` | The three core Docker images, the matching Open Terminal and MCPO images, the SearXNG image when enabled and available locally, and the research worker image when research training is enabled. | `docker image load`. |
 | `models` | The Ollama manifests and saved Modelfiles, streamed before the blobs they name. | Unpacked inside the volume, new blobs renamed into place, the rest merged by `rsync`; `--delete` mirrors. |
 | `webui` | The Open WebUI volume. | Into a new or empty volume. |
 | `terminal` | The user volume with each account's `/home/user` folder and the terminal bearer key. Chat containers stay behind. | A new or empty user volume with its ownership labels, and the key. Implies `webui`. |
 | `mcpo` | The selected definition and the MCPO volume with installed tools, locks, state and the bearer key. | A new or empty MCPO volume and the recovered definition. |
-| `vllm` | The vLLM volume with the downloaded checkpoints and adapters. | A new or empty vLLM volume. |
+| `research-models` | The research model volume with each model folder and its `loaf-model.json`. | A new or empty research model volume. |
+| `research-training` | The research training volume with adapters, evaluations, exports and their manifests. | A new or empty research training volume. |
 
 The aliases are `project` for `config` and `installers`, and `volumes` for
 `models`, `webui` and, with the terminal server enabled, `terminal`. Without
@@ -474,7 +544,7 @@ inside their type: `config` links point to archived configuration files,
 in an account's home, absolute links keep their meaning inside the chat
 container, while an account folder itself may not be a link. Backup refuses
 others. Only `source`,
-`installers`, `models`, `research` and `vllm` restore into another namespace. Restore starts services only when
+`installers`, `models`, `research`, `research-models` and `research-training` restore into another namespace. Restore starts services only when
 Modelfile replay is enabled. After restoring `models`, `--import` starts
 offline Ollama alone and applies saved Modelfiles. Add `--cpu` to run the
 replay on CPU. The optional backup `--export` step refreshes selected cached

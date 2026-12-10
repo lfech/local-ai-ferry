@@ -28,7 +28,6 @@ Risk is likelihood × impact. **Breaks** tells what triggers it:
 | --- | --- | --- | --- | --- | --- | --- |
 | [D5](#d5-open-webui-stored-settings) | Open WebUI's `config` rows keep their names | Terminal key sync and restore cleanup: [mcpo_connections.py](../../python-package/src/loaf/data/docker/open-webui/mcpo_connections.py) | Image update | 5 | 3 | **15** |
 | [D6](#d6-internal-networks) | `internal`, `inhibit_ipv4`, `isolated` and `enable_icc` isolate containers | Every internal network and the chat containers: [compose.yml](../../python-package/src/loaf/data/compose.yml), [provisioner.py](../../python-package/src/loaf/data/docker/terminal-server/provisioner.py) | Any time | 3 | 5 | **15** |
-| [D7](#d7-open-webui-source-patches) | The patched Open WebUI functions are the only way to sign in and to reach models | Login and signed inference: [patch_webui_login.py](../../python-package/src/loaf/data/docker/open-webui/patch_webui_login.py) | Image update | 3 | 5 | **15** |
 | [D11](#d11-open-webui-environment-settings) | Open WebUI still reads each environment setting | Chat privacy, password sign-in and offline mode in [compose.yml](../../python-package/src/loaf/data/compose.yml) | Image update | 3 | 4 | **12** |
 | [D16](#d16-open-webui-tables) | Open WebUI's SQLite tables `chat`, `user`, `function` and `model` keep their columns | Terminal workspaces, chat traces, model tools | Image update | 3 | 3 | **9** |
 | [D17](#d17-open-terminal-internals) | Open Terminal's Python functions and API paths stay | Command time limit, idle stop and folders: [runner.py](../../python-package/src/loaf/data/docker/terminal-server/runner.py) | Image update | 3 | 3 | **9** |
@@ -62,13 +61,8 @@ loaf already switches between `inhibit_ipv4` and `isolated` at Engine 28. `mcpo-
 
 ### D7 Open WebUI source patches
 
-The build stops when one of the 25 patched texts is missing, which is safe. It cannot notice a new sign-in method or
-model route beside the patched ones.
-
-**History:** one text differs in each checked release before 0.13.4. Open WebUI published six releases in November
-2026.
-
-**Checked:** all 25 texts match 0.13.4 and 0.13.5; 24 match 0.12.0, 0.12.3, 0.12.5 and 0.13.0 to 0.13.3.
+Resolved on 2026-12-10: the Open WebUI image no longer patches upstream source. The login patch went with the
+shared login service, and the inference patch with vLLM chat serving.
 
 ### D11 Open WebUI environment settings
 

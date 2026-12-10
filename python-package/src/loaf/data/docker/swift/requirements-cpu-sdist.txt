@@ -1,0 +1,10 @@
+# Source-only releases of the CPU worker; the Dockerfile builds their wheels with a compiler that the final image lacks.
+crcmod==1.7 \
+    --hash=sha256:50586ab48981f11e5b117523d97bb70864a2a1af246cf6e4f5c4a21ef4611cd1 \
+    --hash=sha256:69a2e5c6c36d0f096a7beb4cd34e5f882ec5fd232efb710cdb85d4ff196bd52e \
+    --hash=sha256:737fb308fa2ce9aed2e29075f0d5980d4a89bfbec48a368c607c5c63b3efb90e \
+    --hash=sha256:dc7051a0db5f2bd48665a990d3ec1cc305a466a77358ca4492826f41f283601e
+oss2==2.19.1 \
+    --hash=sha256:a8ab9ee7eb99e88a7e1382edc6ea641d219d585a7e074e3776e9dec9473e59c1
+transformers-stream-generator==0.0.5 \
+    --hash=sha256:271deace0abf9c0f83b36db472c8ba61fdc7b04d1bf89d845644acac2795ed57

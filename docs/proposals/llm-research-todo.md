@@ -1,8 +1,8 @@
 # LLM research implementation to-do
 
-Status: implementation started · 2026-12-06
+Status: implementation started · account changes revised 2026-12-10, pending author review
 
-**Target:** vLLM is the main chat engine on NVIDIA GPUs and serves one shared safetensors base with its LoRAs; MS-SWIFT trains on the same files. Ollama stays for other models and other hosts (author decision, 2026-12-06). MS-SWIFT is the sole primary research platform. OpenLIT is the sole supported observability dashboard. Ferry owns identity, authorization, offline deployment, experiment orchestration, artifact provenance, promotion and rollback; upstream tools own the learning algorithms.
+**Target:** Ollama serves GGUF chat models to Open WebUI. MS-SWIFT with vLLM trains and evaluates safetensors research models, whose results are exported as GGUF chat models and re-evaluated in Ollama before release (author decision, 2026-12-10). MS-SWIFT is the sole primary research platform. OpenLIT is the sole supported observability dashboard. Ferry owns offline deployment, experiment orchestration, artifact provenance, promotion and rollback; upstream tools own the learning algorithms. A working prototype (M0) comes first; all other milestones follow it.
 
 [Research proposal](llm-research.md) · [Development workflow](../specification/development.md#workflow) · [Current research workflow](../research.md)
 
@@ -13,9 +13,43 @@ This revision incorporates the architecture review into the existing P0–P4 bac
 - [x] Start from research baseline `df639c0`. The author directed that `main` stay unmerged.
 - [x] The author approved breaking changes. Existing experiment v1/v2 contracts, clients and deployment components may be changed or rebuilt without compatibility shims.
 - [ ] Update callers and documentation together when contracts change. Request separate approval for specification changes, including architecture, archive types and release gates.
-- [ ] Reconcile `llm-research.md` with this TODO: canonical additive roles `user`, `researcher`, `admin`; optional organizational groups; researcher workflow and execution isolation; static vLLM adapters initially and qualified dynamic lifecycle later; repeated, approval-gated learning.
+- [ ] Reconcile `llm-research.md` with this TODO: manual application-local account administration; optional resource sharing; researcher workflow and execution isolation; static vLLM adapters initially and qualified dynamic lifecycle later; repeated, approval-gated learning.
 - [ ] Agree on the first supported model/device/quantization combination, an available training GPU budget, and acceptance fixtures. Treat unsupported combinations and unverified research techniques as experimental, not advertised capabilities. Progress: the author chose Qwen2.5-0.5B-Instruct on an NVIDIA RTX 4070 Ti SUPER as the first P1 vLLM reference; quantization, training budget and fixtures remain open.
 - [ ] Keep P0/P1 independently mergeable once their gates pass; P2 is the minimum usable research workbench, not a prerequisite for completing earlier qualified milestones. P3/P4 are incremental and optional.
+
+## M0 — Working prototype
+
+Quick prototyping first: these items make both workflows usable end to end. Everything after this section
+extends the prototype. [Chat and research models](../specification/architecture.md#chat-and-research-models)
+
+- [x] **M0.1 · Two model stores.** `[models.chat.<name>]` takes a revision-pinned GGUF or a local GGUF `path`;
+  `[models.research.<name>]` takes a revision-pinned safetensors repository or a local folder `path`.
+  `loaf download models` fetches and imports the Hugging Face entries, `loaf import models` the local ones.
+  Chat models go to `NAMESPACE-ollama` with `ollama create`, research models to `NAMESPACE-research-models`
+  with `loaf-model.json`. The `research-models` backup type replaces `vllm`. Small defaults in
+  `config/models.ini`; larger setups in `docs/examples/models/`.
+- [x] **M0.2 · Ollama only for chat.** Remove vLLM serving for Open WebUI: the `[vllm]` settings, the `vllm` and
+  `vllm-download` profiles, the inference routers, their signing key, alias grants and deployment pins.
+- [x] **M0.3 · Research worker.** Build `loaf/swift` with pinned MS-SWIFT, vLLM, vLLM's GGUF plugin and the
+  llama.cpp converter. `loaf research train` runs a LoRA SFT of a research model on a JSONL dataset offline
+  and stores the adapter with its manifest.
+- [x] **M0.4 · Export.** `loaf research export` merges the adapter into the research model's safetensors,
+  converts and quantizes it to GGUF and imports it as a chat model. The research records keep the GGUF
+  SHA-256 and the producing run.
+- [x] **M0.5 · Re-evaluate in Ollama.** Run the training evaluation prompts against the exported chat model in
+  Ollama and record both results side by side. An export without that record is not releasable.
+- [ ] **M0.6 · Tests.** Progress: CPU worker test and unit tests pass; the GPU case is written but not run. A CPU end-to-end test with a tiny model: download, train, export, import and chat. If
+  MS-SWIFT cannot run on CPU, a GPU test that is code-checked here. Unit tests for parsing, import and backup.
+- [ ] **M0.7 · Guides and records.** Models, research, transfer and upgrade guides; development, testing and
+  verification records.
+
+**M0 gate:** On one host, a chat model answers in Open WebUI, and a research model is trained, exported,
+re-evaluated in Ollama and used in Open WebUI, offline after preparation, and both stores survive backup and restore.
+
+## Later milestones
+
+The following milestones build on M0. vLLM chat serving was removed by the 2026-12-10 decision, so its
+completed P1.1 items are historical and its open ones are superseded.
 
 ## P0 — Preserve live research and enforce ownership
 
@@ -27,55 +61,39 @@ This revision incorporates the architecture review into the existing P0–P4 bac
 - [x] Keep the operator API and its research key internal. Removed the published controller port and bound the operator API to container loopback. `loaf research` uses Docker exec.
 - [x] Verified concurrent ordinary streams, state protection and restored reproduction on CPU and NVIDIA with the reference fixture. Added account-scoped retry tests. [Verification record](../records/verification.md)
 
-### P0.2 · Canonical roles and trusted identity
+<a id="p02--canonical-roles-and-trusted-identity"></a>
 
-- [x] Provision the three Ferry application roles `user`, `researcher` and `admin` in Rauthy's bootstrap. Rauthy retains its separate `rauthy_admin` role for IdP administration.
-- [x] Add an opt-in researcher API for operator-staged experiments. Rauthy verifies live grants, and the controller scopes listings, writes, retries, cancellation and exports to the token issuer and subject. Historical runs remain under operator access. [Research account API](../research.md#account-api)
-- [x] Keep runner loading, reloading and shared operation qualifications under operator control. Account experiments measure an already loaded runner and export only their own manifest, recipe, environment and results.
-- [x] Complete Rauthy device authorization and polling for `user`, `researcher`, and `user` + `researcher`. Only the tokens carrying `researcher` passed the controller's account authorization.
-- [x] Qualify token claims, scopes and role synchronization on restored deployments and verify live Open WebUI sign-in for overlapping grants. A cold `loaf` restore of login data kept accounts, grants and opaque owners, and issued tokens stayed valid. `tests/test_docker_login.py` covers overlapping WebUI grants. [Verification record](../records/verification.md)
-- [x] Apply additive grants at sign-in to the current WebUI, OpenLIT and research services. WebUI requires `user` from the first sign-in and grants native administration to `user` + `admin`. OpenLIT requires `admin`. The research account API requires `researcher`. [WebUI role mapping](../open-webui.md#one-sign-in-through-the-login-service)
-- [x] Validate access tokens at the authorization boundary: trusted issuer/discovery/JWKS, signature, audience, expiry and expected token type. Fail closed on ambiguous, absent or invalid grants. Map `(issuer, sub)` to an opaque local tenant identifier; email is not the ownership key. Define revocation/refresh behavior for both active sessions and queued jobs. Each service checks issuer, client audience, token type and expiry, then validates the token and current grants through Rauthy's user-info endpoint. The research API and router share one opaque account ID. [Account identity and revocation](../open-webui.md#account-identity-and-revocation)
-- [x] Qualify the pinned Open WebUI OAuth role mapping with Rauthy. Tested first sign-in, overlapping grants, denied research-only and admin-only grants, private chat IDs and listing, denied global export, live revocation, login outage and cold restore. Sessions have a 30-minute upper bound.
-- [x] Qualify standalone login modes against the complete ownership boundary. Without Rauthy, WebUI accounts keep private chats from administrators, and sign-up closes after the first administrator. The account API and router require the login service. Single-user mode (`[webui] auth = false`) remains an explicitly unprotected local mode. [Accounts and private chats](../open-webui.md#accounts-and-private-chats)
-- [x] Verify Open WebUI's signed inference identity handoff with two Rauthy accounts through model listing and streaming. Derive the opaque identity from the authenticated issuer and subject. Reserve the identity header and scope assertions to the internal origin, method and request target.
-- [x] Route login-enabled WebUI access to the bundled Ollama service through the authenticated router. Keep WebUI off the Ollama networks and filter listing and inference to the shared aliases selected in `models.ini`. [Verification record](../records/verification.md)
-- [ ] Enforce private alias ownership as those aliases are introduced. Apply the same authenticated ownership boundary to datasets, downloads, exports and promotion.
-- [x] Migrate verified legacy `ferry_`-prefixed assignments under backup, if present, then remove them. Align claims, bootstrap, configuration, Compose, tests, client mappings, proposal and operator documentation. Reject obsolete grants at runtime after migration. No Ferry release provisioned prefixed roles: the baseline bootstrap already used `admin` and `user`, and Rauthy reconciles the bootstrap roles on start. Prefixed grants confer nothing.
-- [x] Remove or protect direct routes, local passwords and shared service credentials that would otherwise bypass application authorization. Published ports each enforce their own sign-in, Ollama stays unpublished and, with Rauthy, reachable only through the router and the trusted research controller. OpenLIT's published default password is replaced by a generated deployment password. [Verification record](../records/verification.md)
+### P0.2 · Local accounts and ownership
 
-| Permission | `user` | `researcher` | `admin` |
-| --- | --- | --- | --- |
-| Ordinary chat / approved model selection | Own and authorized shared aliases | — | — |
-| Submit opt-in learning feedback | Own | — | — |
-| Select an already approved personal adapter | Own | — | — |
-| Execute approved experiments / train candidates | — | Own or ACL-authorized scope | — |
-| Inspect research results / propose a release | — | Own or ACL-authorized scope | Release review within authorized scope |
-| Approve, publish or roll back production artifacts | — | — | Explicit, audited release action |
-| Manage infrastructure and policy | — | — | Explicit service-specific administration |
-| Raw OpenLIT dashboard and deployment telemetry | — | — | Explicit privileged access, audited |
-| Scoped personal metrics, if exposed | Own | Own/authorized research summaries | Authorized operational aggregates |
+The loaf administrator manually sets up all accounts in Open WebUI, OpenLIT and MS-SWIFT. The earlier
+Rauthy sign-in, device grants and cold restore checks are historical evidence. [Verification record](../records/verification.md)
 
-A dash means no grant from that role alone. Roles combine by union of permitted actions, subject to resource ACLs, security gates and explicit denials. Admin is not a blanket grant to every private dataset or chat; privileged incident investigation is a separate audited operational action. Where practical, production release approval is performed by a different account from the submitter; an explicitly documented single-operator exception must remain auditable.
+- [x] Remove the login service, image, Compose configuration, automatic provisioning, shared sign-in and dedicated CLI, backup and proxy integration. Recover old archives with the previous release. [Deployment upgrade](../upgrade.md#switch-to-native-application-accounts)
+- [x] Document manual account administration and recovery in Open WebUI and keep the OpenLIT dashboard limited to its native instance administrator. [Open WebUI](../open-webui.md#accounts-and-private-chats) · [OpenLIT](../insight.md#openlit)
+- [x] Keep the operator research API internal and remove account-facing access. The signed inference handoff uses authenticated native Open WebUI accounts and current vLLM grants. [Research API](../research.md#reachability) · vLLM access
+- [x] Verify two native WebUI users and an administrator, public registration denial, and private chat ownership through a simulated old-login configuration cutover. [Verification record](../records/verification.md)
+- [ ] Rehearse a complete upgrade and cold restore with one fixture carrying legacy sign-in records, WebUI chats, OpenLIT telemetry and research runs. The WebUI configuration migration and OpenLIT account checks have separate verification evidence.
+- [x] ~~Qualify grant revocation and direct backend denial on the pinned live vLLM deployment.~~ Superseded: Open WebUI no longer reaches vLLM (2026-12-10). The unit checks exercise rejected signatures and grant changes. [P1.1](#p11--offline-selectable-backend)
+- [ ] Verify manual MS-SWIFT account provisioning and recovery before publishing its UI. [P2.2](#p22--research-execution-and-webui-isolation)
 
 ### P0.3 · Prove the privacy boundary
 
 - [x] Restrict the OpenLIT dashboard and APIs to authorized administrators. Keep the telemetry stores on internal networks. [Insight setup](../insight.md#openlit)
 - [ ] Deny direct untrusted access to MS-SWIFT and its job and artifact interfaces when the P2 execution boundary is added.
-- [x] Preserve own-chat access through Open WebUI. Provide a narrow owner-scoped metrics endpoint only if required. Do not expose OpenLIT directly to ordinary users until organization membership, ingestion routing, storage, queries and exports have been qualified on the exact deployed edition. Accounts open and list only their own chats with and without Rauthy. OpenLIT stays limited to `admin`, and no owner-scoped metrics endpoint is currently required. [Verification record](../records/verification.md)
-- [ ] Test two separate users, a researcher, an admin without IdP administration privileges, and overlapping role combinations. Cover guessed IDs, listing/search, chat history, traces/sessions, datasets, runs, downloads, aliases, direct backends, cancellation and exports; test missing, forged, expired, wrong-issuer and wrong-audience credentials and revoked roles. Verify forbidden objects are not enumerated or disclosed in errors. Progress: `tests/test_docker_login.py` covers WebUI and research API grants, private chats by ID, listing and search, refusals that do not disclose titles, grant removal and invalid tokens; unit tests cover expired, wrong-issuer and wrong-audience tokens and guessed run IDs; traces, datasets, aliases and downloads follow their owners' features.
+- [x] Preserve own-chat access through Open WebUI. Provide a narrow owner-scoped metrics endpoint only if required. Do not expose OpenLIT directly to ordinary users until organization membership, ingestion routing, storage, queries and exports have been qualified on the exact deployed edition. Accounts open and list only their own chats in the previously qualified native sign-in mode. OpenLIT stays limited to `admin`, and no owner-scoped metrics endpoint is currently required. [Verification record](../records/verification.md)
+- [ ] Qualify the local account boundary across chats, traces, datasets, runs, downloads, aliases, cancellation and exports. Check guessed IDs, private listings, direct backend access and revoked sessions as each surface becomes available.
 - [x] Limit Ferry's WebUI chat traces to operational metadata and pseudonymous account IDs. Remove the global switches that exported prompts, answers or raw account IDs. [Chat traces](../insight.md#chat-traces)
-- [ ] Define separate consent for learning and redact secrets and personal data before training export. Define access, retention, deletion and backup handling for chats, feedback, traces, datasets and derived adapters. Explain that removing a training example requires revocation or retraining when policy requires removal of its influence from existing weights. Progress: the author defined consent as the Rauthy groups `consent-awaiting`, `consent-given` and `consent-denied`, assigned by Rauthy administrators; only `consent-given` releases chats, and an account without exactly that group counts as denied. The login service bootstraps the groups; training export must read the current group when it exports. [Login roles](../open-webui.md#one-sign-in-through-the-login-service)
+- [ ] Define separate consent for learning and redact secrets and personal data before training export. Define access, retention, deletion and backup handling for chats, feedback, traces, datasets and derived adapters. Explain that removing a training example requires revocation or retraining when policy requires removal of its influence from existing weights. Define a local consent record tied to the owning account and verify current consent at export. Deny export if consent is missing, ambiguous or withdrawn.
 
 ### P0.4 · Organizational groups and resource ACLs
 
-- [ ] Prepare the ownership schema now for optional group ACLs on approved model aliases, adapters, datasets, knowledge bases, experiments and reports. Default to private owner access. Do not duplicate the three roles as groups. Progress: research runs have an owner and a reserved, unread grant table keyed by Rauthy group ID with the actions `use`, `submit`, `modify`, `share` and `release`. The other resource kinds take the same shape when they are introduced. [Account API](../research.md#account-api)
-- [ ] Use Rauthy groups for company organization and collaboration, e.g. `dept-engineering`, `team-embedded`, `team-ml`, `project-avionics`. Group names and memberships are deployment-defined, not fixed Ferry roles. Prefer stable identifiers or an explicit mapping to ACL IDs; renames must not accidentally transfer privileges.
+- [ ] Prepare the ownership schema now for optional group ACLs on approved model aliases, adapters, datasets, knowledge bases, experiments and reports. Default to private owner access. Do not duplicate the three roles as groups. Review the reserved research grants schema before using it with local account and group IDs.
+- [ ] Define how the loaf administrator assigns groups for optional collaboration. Use stable application-local or Ferry resource group IDs and verify that renames and membership changes preserve authorization.
 - [ ] Define actions such as read/use, submit, modify, share and release; require both an appropriate role and resource authorization. A project group never implicitly grants access to members' private chat histories, raw telemetry or feedback. Preserve private ownership even for employees sharing multiple groups.
-- [ ] Qualify group-claim mapping from Rauthy and, if required, an upstream corporate IdP. If the pinned upstream app cannot represent overlapping groups faithfully, enforce the authoritative ACLs in Ferry rather than silently broadening access.
+- [ ] Qualify each pinned application’s local group enforcement before using it for shared resources. Keep sharing disabled where equivalent enforcement cannot be verified.
 - [ ] Before enabling shared resources, implement and test group ACLs on list/read/write/export/inference and queued jobs, including overlapping membership, revocation, unauthorized sharing and backup/restore. P0/P1 can operate with private resources while group sharing is disabled; the group data model must be ready before artifact contracts stabilize.
 
-**P0 gate:** Existing research baseline remains valid; all identity and privacy tests pass; no unprotected backend path; canonical roles and ownership contract documented. Group sharing remains disabled until its own tests pass.
+**P0 gate:** Existing research baseline remains valid; all identity and privacy tests pass; no unprotected backend path; application-local accounts and ownership contract documented. Group sharing remains disabled until its own tests pass.
 
 ## P0–P1 — Retire Langfuse and qualify OpenLIT
 
@@ -96,18 +114,18 @@ A dash means no grant from that role alone. Roles combine by union of permitted 
 
 ### P1.1 · Offline-selectable backend
 
-- [x] Add optional vLLM deployment using current CLI/configuration/lifecycle patterns. Keep Ollama default, including CPU, NVIDIA and the existing AMD support status. Pin CUDA-first vLLM image and local HF/safetensors checkpoint; qualify ROCm/CPU separately. Fail early for unsupported device, representation or adapter combinations. Done: `[vllm]`, `loaf download vllm` and the `vllm` service serve the digest-pinned vLLM 0.34.0 image with a commit-pinned safetensors checkpoint; `--cpu` and ROCm are refused before any change, and a checkpoint without safetensors fails its download. Adapter checks follow with the static adapters. The `vllm` archive type backs up the checkpoints, with the vLLM image in `images`. [vLLM](../launcher.md#vllm) · [Verification record](../records/verification.md)
-- [x] Serve only configured static adapter pins from read-only mounts and activate changes through a controlled restart. Expose the per-batch LoRA limit, CPU adapter cache size and rank. `loaf download vllm` validates the PEFT configuration and weights against the staged base and records their SHA-256 digests. The server verifies those digests at startup. Runtime adapter updates are disabled and the signed router exposes only model listing and completions. [Static adapters](../launcher.md#stage-static-lora-adapters)
-- [x] Default to one backend per recognized base in the managed Ollama and vLLM catalogue. `run` and `restart` deny duplicate selections unless an administrator opts in. Allow operators to select the vLLM device and memory share explicitly. The default denial and simultaneous GPU residency of Qwen GGUF in Ollama and Qwen safetensors in vLLM passed on one GPU. [Placement](../launcher.md#place-ollama-and-vllm) · [Verification record](../records/verification.md)
+- [x] Add optional vLLM deployment using current CLI/configuration/lifecycle patterns. Keep Ollama default, including CPU, NVIDIA and the existing AMD support status. Pin CUDA-first vLLM image and local HF/safetensors checkpoint; qualify ROCm/CPU separately. Fail early for unsupported device, representation or adapter combinations. Done: `[vllm]`, `loaf download vllm` and the `vllm` service serve the digest-pinned vLLM 0.34.0 image with a commit-pinned safetensors checkpoint; `--cpu` and ROCm are refused before any change, and a checkpoint without safetensors fails its download. Adapter checks follow with the static adapters. The `vllm` archive type backs up the checkpoints, with the vLLM image in `images`. vLLM · [Verification record](../records/verification.md)
+- [x] Serve only configured static adapter pins from read-only mounts and activate changes through a controlled restart. Expose the per-batch LoRA limit, CPU adapter cache size and rank. `loaf download vllm` validates the PEFT configuration and weights against the staged base and records their SHA-256 digests. The server verifies those digests at startup. Runtime adapter updates are disabled and the signed router exposes only model listing and completions. Static adapters
+- [x] Default to one backend per recognized base in the managed Ollama and vLLM catalogue. `run` and `restart` deny duplicate selections unless an administrator opts in. Allow operators to select the vLLM device and memory share explicitly. The default denial and simultaneous GPU residency of Qwen GGUF in Ollama and Qwen safetensors in vLLM passed on one GPU. Placement · [Verification record](../records/verification.md)
 - [x] Apply the configured Ollama catalogue to the direct WebUI connection when vLLM is enabled. Verified that the former Qwen Ollama model stayed installed while WebUI lists and generation exposed only the configured Ollama model and the separate vLLM checkpoint. [Verification record](../records/verification.md)
-- [ ] Qualify separate device placement on a multi-GPU host. Compose renders separate CUDA assignments, and physical dual-device operation is still unverified. Mirrored GGUF lineage currently comes from the operator's model entry.
-- [x] Route only authorized vLLM aliases through the signed gateway. WebUI checks current model grants, the gateway filters listings and requires the exact granted alias on completions, and the router and backend match the active base and adapter pins at dispatch. Missing scopes, ungranted aliases and mismatched pins fail closed. Verified concurrent accounts and grant revocation. [Verification record](../records/verification.md)
+- [x] ~~Qualify separate device placement on a multi-GPU host.~~ Superseded 2026-12-10. Compose renders separate CUDA assignments, and physical dual-device operation is still unverified. Mirrored GGUF lineage currently comes from the operator's model entry.
+- [x] ~~Requalify the signed gateway and exact vLLM alias grants with native Open WebUI accounts.~~ Superseded 2026-12-10. Verify denied requests, grant revocation and deployment pin checks. The previous qualification used the shared login service. [Verification record](../records/verification.md)
 - Gateway-controlled prefix-cache salting is reserved for [future functionality](../specification/todo.md#future-functionality).
 - [x] Demonstrate two accounts using distinct conventional LoRAs on one base, then qualify ten registered aliases. The signed gateway denied cross-account requests. Streaming, restart, pin rollback, mixed scheduler batches, bounded CPU eviction/reload, and adapter-specific prefix reuse passed. The three-mode CUDA benchmark and the ten-account workload recorded timing, errors and memory. The ten-account fixture used the two approved adapters and eight distinct weight variants, with four concurrent requests. Arbitrary simultaneous adapter composition remains a separate llama.cpp research workflow. [Verification record](../records/verification.md)
 
 ### P1.2 · Validate and publish versioned artifacts
 
-- [ ] Define canonical base manifests with HF revision, shard hashes, config, tokenizer, chat template and quantization lineage. Distinguish GGUF from safetensors digests; record conversion tool/version and qualification. Cache only required representations. Progress: `loaf download vllm` writes `loaf-base.json` with the pinned repository and commit, per-file sizes and SHA-256 digests, weight shards, tokenizer files, chat-template digest, quantization settings and one identity digest; every download and `vllm serve` verifies it. GGUF lineage still comes from the Ollama catalogue's `base_model`; conversion tool/version recording and cross-runtime qualification remain. [Base manifest](../launcher.md#vllm)
+- [ ] Define canonical base manifests with HF revision, shard hashes, config, tokenizer, chat template and quantization lineage. Distinguish GGUF from safetensors digests; record conversion tool/version and qualification. Cache only required representations. Progress: `loaf download vllm` writes `loaf-base.json` with the pinned repository and commit, per-file sizes and SHA-256 digests, weight shards, tokenizer files, chat-template digest, quantization settings and one identity digest; every download and `vllm serve` verifies it. GGUF lineage still comes from the Ollama catalogue's `base_model`; conversion tool/version recording and cross-runtime qualification remain. Base manifest
 - [ ] Use content-addressed, versioned models, adapters, datasets and runs with owner, optional ACL and provenance. For conventional PEFT LoRA validate safetensors, base revision, target modules, tensor names/shapes/dtypes, finite values, rank/alpha, resource limits, licensing and digests before staging. Reject arbitrary paths, Python/pickle artifacts and unreviewed remote code. Reuse GGUF validation and record cross-runtime margin comparisons for converted compatible adapters.
 - [ ] Mount bases/approved artifacts read-only for serving; give candidate workers only scoped inputs and output storage. Journal promotion, atomically update tenant/base active-version pointers and retain last-known-good. Prevent deletion of referenced artifacts. Verify interrupted publication and rollback. Maintain a capability registry keyed by backend/model/device/version and consult it for jobs and publishing. Distinguish conventional LoRA, other adapters, full checkpoints, prompt artifacts and memory changes; not all can share a vLLM base.
 - [ ] Provide opt-in tenant-scoped personal memory/RAG for preferences and changing facts via existing paths where possible; exercise retrieval isolation and deletion. Use it as a cheaper baseline before weight adaptation.
@@ -128,7 +146,7 @@ A dash means no grant from that role alone. Roles combine by union of permitted 
 
 ### P2.2 · Research execution and WebUI isolation
 
-- [ ] Review the pinned upstream WebUI and its arbitrary-command execution warning. Treat the native Gradio interface as a code-capable environment, not a safe shared multi-tenant form. Rauthy authentication is necessary but does not sandbox commands. Never expose an unrestricted shared MS-SWIFT process to the company network.
+- [ ] Review the pinned upstream WebUI and its arbitrary-command execution warning. Treat the native Gradio interface as a code-capable environment, not a safe shared multi-tenant form. Verify manually administered accounts and qualify execution isolation separately. Never expose an unrestricted shared MS-SWIFT process to the company network.
 - [ ] Prefer controlled recipes executed through the managed job API for ordinary researchers. If the full native UI is offered, provide on-demand isolated workspaces per researcher (or explicitly approved collaboration trust boundary) with an authenticated access proxy; otherwise limit it to trusted operators in an isolated environment. No requirement for a permanently loaded model per workspace.
 - [ ] Restrict workspace mounts to approved read-only bases, authorized datasets and scoped scratch/output; deny other tenants' paths, production credentials, active-adapter write access, host devices beyond assigned GPU, container runtime socket and unrestricted network. Use non-root workers, dropped capabilities, appropriate sandboxing and quotas. Document the isolation threat model; use stronger isolation if researchers are not mutually trusted or container boundaries are insufficient.
 - [ ] Apply GPU/time/disk/CPU/RAM quotas and admission control to UI-launched work as well as controller jobs. A Gradio launch must not bypass job limits or obtain release privileges. Direct UI jobs remain experimental until imported through a scoped path with equivalent provenance, validation, evaluation and approval. Do not allow direct artifact activation from UI.
@@ -236,5 +254,5 @@ Specialist tools remain isolated job integrations, not competing primary researc
 ## Reference and scope
 
 - Upstream [MS-SWIFT WebUI documentation](https://swift.readthedocs.io/en/latest/GetStarted/Web-UI.html), [MS-SWIFT source](https://github.com/modelscope/ms-swift) and [vLLM LoRA documentation](https://docs.vllm.ai/en/latest/features/lora.html): recheck against pinned versions during qualification.
-- [Rauthy](https://github.com/sebadob/rauthy), [Open WebUI](https://github.com/open-webui/open-webui), [OpenLIT](https://github.com/openlit/openlit): qualify actual claim mapping, access enforcement and available features in the selected editions.
+- [Open WebUI](https://github.com/open-webui/open-webui), [OpenLIT](https://github.com/openlit/openlit) and [MS-SWIFT](https://github.com/modelscope/ms-swift): qualify manual account lifecycle and access enforcement in the pinned editions.
 - Revised from the [branch TODO](https://github.com/lfech/local-ai-ferry/blob/llm-research/docs/proposals/llm-research-todo.md) retrieved on 2026-12-05 and the subsequent architecture review. The [verification record](../records/verification.md) holds implementation evidence for completed checks.

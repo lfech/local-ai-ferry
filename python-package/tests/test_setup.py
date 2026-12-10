@@ -97,8 +97,8 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertNotIn("Debian 12", output.getvalue())
                 self.assertIn("Skip: The Docker packages need Debian 12",
                               setup.data_path(project, cli.SETUP_LOG).read_text())
-                self.assertIn("Skipped docker, terminal-server-key, research-key, insight-key, login-key. Run loaf setup "
-                              "docker terminal-server-key research-key insight-key login-key after resolving the reasons "
+                self.assertIn("Skipped docker, terminal-server-key, research-key, insight-key. Run loaf setup "
+                              "docker terminal-server-key research-key insight-key after resolving the reasons "
                               "that loaf --verbose setup shows.", output.getvalue())
                 actions["install_toolkit"].assert_called_once()
                 actions["create_test_repository"].assert_not_called()
@@ -160,7 +160,7 @@ class SetupTests(StockDefaultsTestCase):
                 (("setup", "docs"), None, "setup docs does not apply to a source checkout. It carries its own guides"),
                 (("setup", "venv"), Path(directory) / "runtime",
                  "setup venv does not apply to a standalone or wheel deployment. Its parts are docker, toolkit, "
-                 "test-packages, config, terminal-server-key, research-key, insight-key, login-key, apt-repository, signature-key."),
+                 "test-packages, config, terminal-server-key, research-key, insight-key, apt-repository, signature-key."),
             ):
                 with (self.subTest(arguments=arguments), patch.object(setup, "bundled_release", return_value=bundled),
                       redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit)):
@@ -231,7 +231,7 @@ class SetupTests(StockDefaultsTestCase):
                 actions[name].assert_called_once()
             # The fixture defaults disable the terminal server, so its key and repository wait until it is enabled.
             actions["create_test_repository"].assert_not_called()
-            self.assertIn("Skipped terminal-server-key, research-key, insight-key, login-key, apt-repository.", log.getvalue())
+            self.assertIn("Skipped terminal-server-key, research-key, insight-key, apt-repository.", log.getvalue())
             self.assertIn("Deployment ready", log.getvalue())
             self.assertTrue((project / "config/config.ini").is_file())
             self.assertTrue((project / "config/models.ini").is_file())
@@ -645,7 +645,7 @@ class SetupTests(StockDefaultsTestCase):
             project.mkdir()
             system.mkdir()
             # The model list in effect comes from the system layer when it has one.
-            (system / "models.ini").write_text("[models.default]\nmodel_gguf = hf.co/system/selected:Q4_K_M\n")
+            (system / "models.ini").write_text("[models.chat.selected]\nmodel_gguf = hf.co/system/selected:Q4_K_M\nrevision_gguf = " + "a" * 40 + "\n")
             command = ["--project-dir", str(project), "setup", "--config-dir", str(settings)]
             with (
                 patch.dict(os.environ, LOAF_SYSTEM_CONFIG_DIR=str(system)),

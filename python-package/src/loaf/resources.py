@@ -115,7 +115,7 @@ def containers(namespace: str) -> list[Resource]:
 # List the expected images of this deployment that are present locally.
 def images(namespace: str) -> list[Resource]:
     expected = transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True,
-                                    include_insight=True, include_login=True, include_vllm=True)
+                                    include_insight=True)
     listed = {}
 
     for line in docker_output(["image", "ls", "--format", "{{json .}}"]).splitlines():
@@ -134,9 +134,9 @@ def volumes(namespace: str) -> list[Resource]:
     expected[f"{namespace}-mcpo"] = "MCPO tools and state"
     for kind, keys in transfer.MANAGED_VOLUMES.items():
         for key in keys:
-            expected[f"{namespace}-{key}"] = ("Login service accounts" if kind == "login" else
-                                              "vLLM checkpoints and adapters" if kind == "vllm" else
-                                              f"Research data ({kind})")
+            expected[f"{namespace}-{key}"] = {"research-models": "Research models",
+                                              "research-training": "Research training outputs"}.get(
+                kind, f"Research data ({kind})")
     listed = {}
 
     for line in docker_output(["volume", "ls", "--format", "{{json .}}"]).splitlines():
@@ -204,7 +204,7 @@ def plan(namespace: str, kinds: Sequence[str]) -> list[str]:
              *(f"{namespace}-{key}" for keys in transfer.MANAGED_VOLUMES.values() for key in keys)]),
         "images": "Remove the images " + ", ".join(
             transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True,
-                                 include_insight=True, include_login=True, include_vllm=True)),
+                                 include_insight=True)),
     }
     check = [] if "containers" in kinds else [f"Require that deployment {namespace} has no containers"]
 

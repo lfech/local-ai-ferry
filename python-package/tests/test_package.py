@@ -19,8 +19,10 @@ from textwrap import dedent
 import unittest
 from unittest.mock import patch
 
-from loaf import assets, badges, cli, testing, transfer
+from loaf import assets, badges, cli, models, testing, transfer
 from tests import DATA, ROOT, TESTS_DIR
+
+PIN = 'a' * 40
 
 
 # --- The installed command must belong to the interpreter running these tests ---
@@ -47,7 +49,7 @@ class PackageTests(unittest.TestCase):
         root = Path(folder)
         (root / 'config').mkdir()
         (root / 'config/config.ini').write_bytes((TESTS_DIR / 'fixtures/defaults/config.ini').read_bytes())
-        (root / 'config/models.ini').write_text('[models.default]\nmodel_gguf = hf.co/test/cwd-selected:Q4_K_M\n', encoding='utf-8')
+        (root / 'config/models.ini').write_text('[models.chat.cwd-selected]\nmodel_gguf = hf.co/test/cwd-selected:Q4_K_M\nrevision_gguf = ' + PIN + '\n', encoding='utf-8')
         return root
 
     # Write a tiny unittest package so discovery stays isolated.
@@ -190,8 +192,8 @@ class PackageTests(unittest.TestCase):
     def test_explicit_model_ini_replaces_the_project_default(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
-            (root / 'config/models.ini').write_text('[models.default]\nmodel_gguf = hf.co/test/default\n', encoding='utf-8')
-            (root / 'other models.ini').write_text('[models.chat]\nmodel_gguf = hf.co/test/alternate\n', encoding='utf-8')
+            (root / 'config/models.ini').write_text('[models.chat.default]\nmodel_gguf = hf.co/test/default:Q4_K_M\nrevision_gguf = ' + PIN + '\n', encoding='utf-8')
+            (root / 'other models.ini').write_text('[models.chat.alternate]\nmodel_gguf = hf.co/test/alternate:Q4_K_M\nrevision_gguf = ' + PIN + '\n', encoding='utf-8')
             default = self.invoke_project(folder, 'download', '--dry-run')
             self.assertEqual(default.returncode, 0, default.stderr)
             self.assertIn(b'hf.co/test/default', default.stdout)
@@ -206,9 +208,9 @@ class PackageTests(unittest.TestCase):
     def test_unusable_ini_fails_before_any_steps(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
-            (root / 'config/models.ini').write_text('[models.default]\nmodel_gguf =\n', encoding='utf-8')
+            (root / 'config/models.ini').write_text('[models.chat.default]\nmodel_gguf =\n', encoding='utf-8')
             for options, message in (
-                ((), b'invalid model specifier'),
+                ((), b'belong together'),
                 (('--models-file', 'missing.ini'), b'Cannot read model list'),
             ):
                 with self.subTest(options=options):
@@ -225,10 +227,10 @@ class PackageTests(unittest.TestCase):
             alternate = root / "custom config"
             alternate.mkdir()
             (alternate / "config.ini").write_text("[launcher]\nmodels_file = small.ini\n")
-            (alternate / "small.ini").write_text("[models.test]\nmodel_gguf = hf.co/test/small\nname = Small-Chat\n")
+            (alternate / "small.ini").write_text("[models.chat.small]\nmodel_gguf = hf.co/test/small:Q4_K_M\nrevision_gguf = " + PIN + "\nname = Small-Chat\n")
             result = self.invoke(folder, '--config-dir', alternate.name, 'download', '--dry-run')
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(b'Tag hf.co/test/small as Small-Chat:latest', result.stdout)
+            self.assertIn(b'Download chat model Small-Chat:latest from hf.co/test/small:Q4_K_M at aaaaaaaaaaaa', result.stdout)
             self.assertNotIn(b'cwd-selected', result.stdout)
 
     # A missing Compose file fails before Docker is touched.
@@ -251,7 +253,7 @@ class PackageTests(unittest.TestCase):
             result = self.invoke(folder, '--project-dir', '.', '-vv', 'download', '--dry-run')
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(f"--file {DATA / 'compose.yml'}".encode(), result.stdout)
-            self.assertIn(cli.read_models(DATA / 'config/models.ini')[0].source.encode(), result.stdout)
+            self.assertIn(models.read(DATA / 'config/models.ini').chat[0].source.encode(), result.stdout)
 
     # The old Docker project link command no longer exists.
     def test_there_is_no_docker_project_link_to_create(self):

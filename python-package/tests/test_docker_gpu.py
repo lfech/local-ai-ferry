@@ -1,6 +1,7 @@
 """Exercise model deployment and transfer with isolated Compose projects."""
 
 from copy import deepcopy
+import dataclasses
 import json
 from math import ceil
 import os
@@ -15,7 +16,7 @@ import urllib.request
 from unittest.mock import patch
 from uuid import uuid4
 
-from loaf import acceleration, cli, config, readiness, transfer
+from loaf import acceleration, cli, config, models, readiness, transfer
 from loaf.testing import Precondition
 from tests import ROOT
 from tests.docker_support import (
@@ -27,7 +28,10 @@ from tests.webui_chat import WebUIChat
 
 CACHED_MODEL = "hf.co/ibm-granite/granite-4.0-h-350m-GGUF:Q4_K_M"
 DISPLAY_NAME = "Granite-4.0-H-350M:latest"
-SELECTION = (cli.Model(CACHED_MODEL), cli.Model(CACHED_MODEL, DISPLAY_NAME))
+GRANITE = models.ChatModel("granite", DISPLAY_NAME, "ibm-granite/granite-4.0-h-350m-GGUF", "Q4_K_M",
+                           "ddc201ef6faff3b04a26f28055fe61cba9a8f9e7")
+# The model is registered under its source name and its display name, as the workflows below expect.
+SELECTION = (models.ChatModel("granite-source", CACHED_MODEL), GRANITE)
 MIB = 1024 ** 2
 # The 223 MB model can be staged beside its archive during backup and restore.
 MODEL_WORKFLOW_SPACE = 1024 * MIB
@@ -122,8 +126,12 @@ class ModelWorkflow:
         # Download once. Each workflow gets its own copy of the stopped model store.
         seed = cls.create_project(cls.addClassCleanup)
         cls.seed_volume = cls.model_volume(seed)
+        with models.scratch_folder() as folder:
+            downloaded = models.download_chat(GRANITE, Path(folder))
+            models.import_models(ROOT, seed.project_name, Path(folder),
+                                 [dataclasses.replace(downloaded, name=model.ollama_name) for model in SELECTION], [],
+                                 image=DEFAULT_IMAGES[1])
         cls.workflow(seed, "download", SELECTION)
-        cls.workflow(seed, "download", SELECTION, export_definitions=True)
         compose_command(seed, cli.STOP_DOWNLOADER)
 
     # Clone the Compose template into a uniquely named project and seed its model volume.

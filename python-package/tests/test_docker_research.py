@@ -22,7 +22,7 @@ import tempfile
 from textwrap import dedent
 from urllib.error import HTTPError
 from urllib.parse import urlencode
-from urllib.request import HTTPCookieProcessor, ProxyHandler, build_opener
+from urllib.request import HTTPCookieProcessor, ProxyHandler, Request, build_opener
 import time
 import unittest
 from uuid import uuid4
@@ -38,11 +38,12 @@ SERVING_OPTIONS = () if os.environ.get("RUN_GPU_TESTS") == "1" else ("--cpu",)
 # The tag of the locally built images to test, such as a disposable build's; the default deployment's by default.
 SOURCE_TAG = os.environ.get("LOAF_TEST_RESEARCH_TAG", "latest")
 MODEL = "hf.co/ggml-org/stories15M_MOE:F16"
+MODEL_REVISION = "b6dd737497465570b5f5e962dbc9d9454ed1e0eb"
 # The images whose research scripts must match the checkout; the test tags them into its namespaces.
 IMAGES = {"loaf/ollama-offline": {"/usr/local/lib/loaf/research-dispatcher.py": "docker/ollama/research-dispatcher.py",
                                   "/usr/lib/ollama/llama-server": "docker/ollama/research-runner"},
           "loaf/research": {f"/opt/loaf-research/{name}": f"docker/research/{name}"
-                            for name in ("controller.py", "client.py", "collector.py", "gguf.py", "otlp.py", "account.py")},
+                            for name in ("controller.py", "client.py", "collector.py", "gguf.py", "otlp.py")},
           # The downloader, and the WebUI that streams the ordinary requests.
           "loaf/ollama-online": {}, "loaf/open-webui": {},
           **{name: {} for name in insight.ALL_IMAGES if name != research.IMAGE}}
@@ -120,10 +121,6 @@ class Deployment:
             enabled = false
             [web_search]
             enabled = false
-            [login]
-            enabled = false
-            [vllm]
-            enabled = false
             [research]
             enabled = true
             recipes = stories15m-moe-shakespeare
@@ -136,7 +133,7 @@ class Deployment:
             enabled = {"manual" if openlit else "false"}
             retry_seconds = 5
             """))
-        (self.root / "config/models.ini").write_text(f"[models.stories15m-moe]\nname = stories15m-moe\nmodel_gguf = {MODEL}\n")
+        (self.root / "config/models.ini").write_text(f"[models.chat.stories15m-moe]\nmodel_gguf = {MODEL}\nrevision_gguf = {MODEL_REVISION}\n")
         for image in IMAGES:
             command(["docker", "image", "tag", f"{image}:{SOURCE_TAG}", f"{image}:{namespace}"])
 
@@ -236,10 +233,17 @@ class Deployment:
                 with error:
                     return error.code
 
-        anonymous = {status(path) for path in ("/", "/login", "/api/auth/session", "/api/research-private")}
+        anonymous = {path: status(path) for path in
+                     ("/login", "/api/auth/session", "/api/user/profile", "/api/telemetry/summary/trace", "/register")}
         password = insight.read_secrets(self.root / "config/insight-openlit.env", "openlit")["LOAF_OPENLIT_ADMIN_PASSWORD"]
-        with browser.open(f"{url}/loaf/sign-in", data=urlencode({"password": password}).encode(), timeout=30):
-            pass
+        with browser.open(f"{url}/api/auth/csrf", timeout=30) as csrf:
+            csrf_token = json.load(csrf)["csrfToken"]
+        form = {"csrfToken": csrf_token, "email": "user@openlit.io", "password": password, "json": "true"}
+        request = Request(f"{url}/api/auth/callback/login", data=urlencode(form).encode("ascii"),
+                          headers={"Origin": url})
+        with browser.open(request, timeout=30) as signed_in:
+            if signed_in.status != 200:
+                raise AssertionError(f"OpenLIT sign-in returned HTTP {signed_in.status}")
         with browser.open(f"{url}/api/auth/session", timeout=30) as response:
             return anonymous, json.load(response)
 
@@ -350,8 +354,9 @@ class ResearchGateTests(unittest.TestCase):
         first.loaf("run", "insight")
         self.assertEqual({service: first.container(service) for service in serving}, serving)
         anonymous, dashboard_session = first.openlit_access()
-        self.assertEqual(anonymous, {401})
-        self.assertTrue(dashboard_session["user"]["email"])
+        self.assertEqual(anonymous, {"/login": 200, "/api/auth/session": 200, "/api/user/profile": 401,
+                                     "/api/telemetry/summary/trace": 401, "/register": 404})
+        self.assertIs(dashboard_session["user"]["isInstanceAdmin"], True)
 
         # The conformance sweep runs while ordinary requests stream through the same runner.
         run_id = first.submit("submit", "adapter-margin")

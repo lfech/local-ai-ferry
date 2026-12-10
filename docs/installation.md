@@ -11,6 +11,13 @@ driver.
 
 [Debian host setup](debian.md)
 
+After the first start, create the Open WebUI administrator and add accounts within each
+application. For a deployment upgrading from the retired login service, back up and
+stop it with the previous release before installing the new one.
+[Open WebUI accounts](open-webui.md#accounts-and-private-chats) ·
+[OpenLIT administrator access](insight.md#openlit) ·
+[Upgrade existing accounts](upgrade.md#switch-to-native-application-accounts)
+
 ## Source checkout
 
 The installable project is [python-package](../python-package/pyproject.toml),

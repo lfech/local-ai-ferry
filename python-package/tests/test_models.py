@@ -1,0 +1,506 @@
+"""Exercise the model INI, the Hugging Face resolution, the import plan and the research-models backup type."""
+
+from contextlib import redirect_stderr, redirect_stdout
+from hashlib import sha1, sha256
+import importlib.util
+import io
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from loaf import cli, models, transfer
+from tests import DATA, ROOT, StockDefaultsTestCase
+
+REV = "a" * 40
+OTHER = "b" * 40
+CHAT = f"[models.chat.small]\nmodel_gguf = hf.co/owner/repo-GGUF:Q4_K_M\nrevision_gguf = {REV}\n"
+RESEARCH = f"[models.research.tiny]\nmodel_safetensors = hf.co/owner/tiny\nrevision_safetensors = {REV}\n"
+
+
+# Parse one model INI text through a temporary file.
+def read(text, name="models.ini"):
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / name
+        path.write_text(text, encoding="utf-8")
+        return models.read(path)
+
+
+# --- The model INI: two section kinds, exactly one pinned or local source each ---
+class ModelFileTests(unittest.TestCase):
+    # Both section kinds parse, with dots in names and defaults for the Ollama name.
+    def test_chat_and_research_sections_parse(self):
+        found = read(CHAT + "[models.chat.qwen2.5-0.5b]\nname = Tiny:q4\nmodel_gguf = hf.co/a/b:Q8_0\n"
+                     f"revision_gguf = {OTHER}\n" + RESEARCH + "[models.research.qwen2.5-0.5b-instruct]\n"
+                     f"model_safetensors = hf.co/Qwen/Qwen2.5-0.5B-Instruct\nrevision_safetensors = {OTHER}\n")
+        self.assertEqual([m.ollama_name for m in found.chat], ["small:latest", "Tiny:q4"])
+        self.assertEqual(found.chat[0], models.ChatModel("small", "small:latest", "owner/repo-GGUF", "Q4_K_M", REV))
+        self.assertEqual(found.chat[1].section, "qwen2.5-0.5b")
+        self.assertEqual([m.name for m in found.research], ["tiny", "qwen2.5-0.5b-instruct"])
+        self.assertEqual(found.research[0], models.ResearchModel("tiny", "owner/tiny", REV))
+
+    # A relative path resolves against the folder of the INI, and path entries are the local ones.
+    def test_relative_paths_resolve_against_the_ini_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ini = Path(folder) / "lists/models.ini"
+            ini.parent.mkdir()
+            ini.write_text("[models.chat.own]\npath = ../files/own.gguf\n[models.research.mine]\npath = /abs/mine\n"
+                           + CHAT)
+            found = models.read(ini)
+        self.assertEqual(found.chat[0].path, Path(folder) / "files/own.gguf")
+        self.assertEqual(found.research[0].path, Path("/abs/mine"))
+        self.assertEqual([m.section for m in found.local().chat], ["own"])
+        self.assertEqual([m.section for m in found.hugging_face().chat], ["small"])
+        self.assertEqual(found.hugging_face().research, ())
+
+    # Every malformed entry is refused with a message that names the section and the problem.
+    def test_invalid_entries_are_reported(self):
+        for text, message in (
+            ("# nothing\n", "no models selected"),
+            ("[models.default]\nmodel_gguf = hf.co/a/b:Q4\n", r"invalid section \[models.default\]"),
+            ("[models.small]\nmodel_gguf = hf.co/a/b:Q4\n", r"invalid section \[models.small\]"),
+            ("[models.vllm.x]\nmodel_gguf = hf.co/a/b:Q4\n", "invalid section"),
+            ("[DEFAULT]\nmodel_gguf = x\n" + CHAT, r"\[DEFAULT\] is not supported"),
+            (CHAT.replace(REV, REV[:12]), "full 40-character lowercase commit"),
+            (CHAT.replace(REV, REV.upper()), "full 40-character lowercase commit"),
+            (CHAT.replace(f"revision_gguf = {REV}\n", ""), "model_gguf and revision_gguf belong together"),
+            (f"[models.chat.x]\nrevision_gguf = {REV}\n", "belong together"),
+            ("[models.chat.x]\n", "set model_gguf with revision_gguf, or path"),
+            (CHAT + "path = /a.gguf\n", "either model_gguf with revision_gguf, or path, not both"),
+            (CHAT + "backend = ollama\n", "unknown key backend"),
+            (CHAT + "tool_call_parser = hermes\n", "unknown key tool_call_parser"),
+            (CHAT.replace(":Q4_K_M", ""), "needs a quantization"),
+            (CHAT.replace("hf.co/", "https://hf.co/"), "expected hf.co/OWNER/REPO"),
+            (CHAT + "name = bad name\n", "invalid Ollama name"),
+            ("[models.chat.bad/name]\npath = /a.gguf\n", "invalid section|must start with a letter"),
+            ("[models.chat..x]\npath = /a.gguf\n", "must start with a letter"),
+            (RESEARCH.replace("hf.co/owner/tiny", "hf.co/owner/tiny:Q4"), "expected hf.co/OWNER/REPO"),
+            (RESEARCH + "name = x\n", "unknown key name"),
+            (RESEARCH + "model_gguf = hf.co/a/b:Q4\n", "unknown key model_gguf"),
+            (RESEARCH.replace("[models.research.tiny]", "[models.research.-bad]"), "must start with a letter"),
+            (CHAT + CHAT.replace("[models.chat.small]", "[models.chat.small2]") + "name = SMALL:latest\n",
+             "duplicate Ollama name"),
+            (CHAT + "[models.chat.small]\npath = /a.gguf\n", "already exists"),
+            (RESEARCH + RESEARCH.replace("tiny", "TINY"), "duplicate research model name"),
+        ):
+            with self.subTest(text=text), self.assertRaisesRegex(models.ModelFileError, message):
+                read(text)
+
+    # Only .ini files are model lists, and unreadable ones name the failure.
+    def test_files_must_be_readable_ini_files(self):
+        with self.assertRaisesRegex(models.ModelFileError, "use a model INI"):
+            read(CHAT, "models.txt")
+        with self.assertRaisesRegex(models.ModelFileError, "Cannot read"):
+            models.read(Path("/nonexistent/models.ini"))
+        with tempfile.TemporaryDirectory() as folder, self.assertRaises(models.ModelFileError):
+            (Path(folder) / "models.ini").write_bytes(b"\xff\xfe")
+            models.read(Path(folder) / "models.ini")
+
+    # A UTF-8 BOM and CRLF line endings are accepted.
+    def test_accepts_a_byte_order_mark_and_crlf(self):
+        found = read("﻿" + CHAT.replace("\n", "\r\n"))
+        self.assertEqual(found.chat[0].repository, "owner/repo-GGUF")
+
+    # Every shipped list parses and pins its commits.
+    def test_all_supplied_lists_parse(self):
+        for path in (DATA / "config/models.ini", *ROOT.glob("docs/examples/models/*.ini")):
+            with self.subTest(path=path.name):
+                found = models.read(path)
+                self.assertTrue(found)
+                for entry in (*found.chat, *found.research):
+                    self.assertRegex(entry.revision, "[0-9a-f]{40}")
+
+
+# --- Hugging Face resolution against canned listings ---
+class FakeResponse(io.BytesIO):
+    headers = {}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+
+# A canned Hugging Face: file bytes by (repository, path), listings derived from them.
+class FakeHub:
+    def __init__(self, repositories):
+        self.repositories = repositories
+        self.requests = []
+
+    def open(self, url):
+        self.requests.append(url)
+        for repository, files in self.repositories.items():
+            tree = f"{models.HUGGING_FACE}/api/models/{repository}/tree/{REV}?recursive=true"
+            if url == tree:
+                entries = [{"type": "directory", "path": "sub", "oid": "x"}]
+                for name, data in files.items():
+                    entry = {"type": "file", "path": name, "size": len(data), "oid": self.blob(data)}
+                    if name.endswith((".gguf", ".safetensors")):
+                        entry["lfs"] = {"oid": sha256(data).hexdigest(), "size": len(data)}
+                    entries.append(entry)
+                return FakeResponse(json.dumps(entries).encode())
+            for name, data in files.items():
+                if url == f"{models.HUGGING_FACE}/{repository}/resolve/{REV}/{name}":
+                    return FakeResponse(data)
+        raise AssertionError(f"unexpected request {url}")
+
+    @staticmethod
+    def blob(data):
+        return sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+GGUF_FILES = {"small-Q4_K_M.gguf": b"GGUF" + b"q4" * 50, "small-Q8_0.gguf": b"GGUF8", "small-Q2_K-00001-of-00002.gguf": b"G",
+              "small-Q2_K-00002-of-00002.gguf": b"G", "mmproj-Q4_K_M.gguf": b"GGUFmm", "README.md": b"# hi"}
+RESEARCH_FILES = {"config.json": b"{}", "model.safetensors": b"weights" * 20, "tokenizer.json": b"{}", "README.md": b"x",
+                  "LICENSE": b"MIT", "pytorch_model.bin": b"no"}
+
+
+class HubTests(unittest.TestCase):
+    def setUp(self):
+        self.hub = FakeHub({"owner/repo-GGUF": GGUF_FILES, "owner/tiny": RESEARCH_FILES})
+        for patcher in (patch.object(models, "open_url", self.hub.open), redirect_stdout(io.StringIO())):
+            patcher.__enter__()
+            self.addCleanup(patcher.__exit__, None, None, None)
+
+    # Exactly one non-shard GGUF file matches a quantization; projectors and shards never do.
+    def test_the_quantization_selects_exactly_one_gguf_file(self):
+        names = list(GGUF_FILES)
+        self.assertEqual(models.gguf_file(names, "Q4_K_M"), "small-Q4_K_M.gguf")
+        self.assertEqual(models.gguf_file(names, "q8_0"), "small-Q8_0.gguf")
+        self.assertEqual(models.gguf_file(["a/model-q4_k_m.gguf", "model-q4_k_m-00001-of-00002.gguf"], "Q4_K_M"),
+                         "a/model-q4_k_m.gguf")
+        with self.assertRaisesRegex(models.ModelError, "only split into several files"):
+            models.gguf_file(names, "Q2_K")
+        with self.assertRaisesRegex(models.ModelError, "found none"):
+            models.gguf_file(names, "Q5_K_M")
+        with self.assertRaisesRegex(models.ModelError, "found a-Q4_K_M.gguf, b-Q4_K_M.gguf"):
+            models.gguf_file(["a-Q4_K_M.gguf", "b-Q4_K_M.gguf"], "Q4_K_M")
+        # A longer quantization name never matches by its tail.
+        with self.assertRaisesRegex(models.ModelError, "found none"):
+            models.gguf_file(["small-IQ4_XS.gguf"], "Q4_XS")
+
+    # The chat download fetches the one file and verifies its LFS size and SHA-256.
+    def test_chat_download_verifies_the_lfs_checksum(self):
+        with tempfile.TemporaryDirectory() as folder:
+            item = models.download_chat(read(CHAT).chat[0], Path(folder))
+            data = GGUF_FILES["small-Q4_K_M.gguf"]
+            self.assertEqual((item.name, item.sha256, item.size), ("small:latest", sha256(data).hexdigest(), len(data)))
+            self.assertEqual(item.file.read_bytes(), data)
+            self.assertEqual(item.file, Path(folder) / "chat/small.gguf")
+        self.assertIn(f"{models.HUGGING_FACE}/owner/repo-GGUF/resolve/{REV}/small-Q4_K_M.gguf", self.hub.requests)
+
+    # A truncated or altered file is refused, whatever the server sent.
+    def test_a_corrupt_download_is_refused(self):
+        original = GGUF_FILES["small-Q4_K_M.gguf"]
+        for data in (original[:-1], original + b"x", b"GGUF" + b"zz" * 50):
+            GGUF_FILES["small-Q4_K_M.gguf"] = original
+            hub = FakeHub({"owner/repo-GGUF": dict(GGUF_FILES)})
+            real_open = hub.open
+
+            def tampered(url, data=data, real_open=real_open):
+                response = real_open(url)
+                return FakeResponse(data) if "resolve" in url else response
+
+            with self.subTest(length=len(data)), patch.object(models, "open_url", tampered), \
+                    tempfile.TemporaryDirectory() as folder, self.assertRaises(models.ModelError):
+                models.download_chat(read(CHAT).chat[0], Path(folder))
+
+    # HTTP failures explain the cause instead of showing a traceback.
+    def test_http_errors_are_explained(self):
+        import urllib.error
+
+        def missing(url):
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+
+        with patch.object(models, "open_url", missing), self.assertRaisesRegex(models.ModelError, "does not exist"):
+            models.repository_files("a/b", REV)
+
+        def offline(url):
+            raise urllib.error.URLError("no route")
+
+        with patch.object(models, "open_url", offline), self.assertRaisesRegex(models.ModelError, "internet access"):
+            models.repository_files("a/b", REV)
+
+    # The research download keeps weights, configuration, tokenizer and license files, and records every hash.
+    def test_research_download_writes_files_and_a_manifest_input(self):
+        with tempfile.TemporaryDirectory() as folder:
+            item = models.download_research(read(RESEARCH).research[0], Path(folder))
+            self.assertEqual(sorted(path.name for path in item.folder.iterdir()),
+                             ["LICENSE", "config.json", "model.safetensors", "tokenizer.json"])
+        manifest = item.manifest
+        self.assertEqual((manifest["format"], manifest["name"], manifest["source"], manifest["revision"]),
+                         (1, "tiny", "hf.co/owner/tiny", REV))
+        self.assertEqual(manifest["files"]["model.safetensors"],
+                         {"size": 140, "sha256": sha256(RESEARCH_FILES["model.safetensors"]).hexdigest()})
+        self.assertNotIn("pytorch_model.bin", manifest["files"])
+        self.assertNotIn("README.md", manifest["files"])
+
+    # A snapshot without weights or configuration is no research model.
+    def test_a_repository_without_weights_is_refused(self):
+        hub = FakeHub({"owner/tiny": {"config.json": b"{}", "README.md": b"x"}})
+        with patch.object(models, "open_url", hub.open), tempfile.TemporaryDirectory() as folder, \
+                self.assertRaisesRegex(models.ModelError, "needs the Hugging Face layout"):
+            models.download_research(read(RESEARCH).research[0], Path(folder))
+
+
+# --- Local entries and the import plan ---
+class ImportTests(unittest.TestCase):
+    # A local GGUF file is hashed and checked for its magic bytes.
+    def test_local_chat_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            good = Path(folder) / "own.gguf"
+            good.write_bytes(b"GGUF1234")
+            item = models.local_chat(models.ChatModel("own", "own:latest", path=good))
+            self.assertEqual((item.sha256, item.size, item.mounted), (sha256(b"GGUF1234").hexdigest(), 8, True))
+            for name, data, message in (("bad.gguf", b"nope", "not a GGUF file"), ("bad.bin", b"GGUF", "one .gguf file")):
+                (Path(folder) / name).write_bytes(data)
+                with self.subTest(name=name), self.assertRaisesRegex(models.ModelError, message):
+                    models.local_chat(models.ChatModel("x", "x:latest", path=Path(folder) / name))
+            link = Path(folder) / "link.gguf"
+            link.symlink_to(good)
+            with self.assertRaisesRegex(models.ModelError, "regular file"):
+                models.local_chat(models.ChatModel("x", "x:latest", path=link))
+            with self.assertRaisesRegex(models.ModelError, "colon or comma"):
+                models.local_chat(models.ChatModel("x", "x:latest", path=Path(folder) / "a,b.gguf"))
+
+    # A local research folder yields the manifest of its research files only.
+    def test_local_research_folders_record_origin_and_hashes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder) / "mine"
+            root.mkdir()
+            for name, data in (("config.json", b"{}"), ("w.safetensors", b"abc"), ("notes.md", b"x"), ("opt.pt", b"y")):
+                (root / name).write_bytes(data)
+            item = models.local_research(models.ResearchModel("mine", path=root))
+            self.assertEqual(sorted(item.manifest["files"]), ["config.json", "w.safetensors"])
+            self.assertEqual((item.manifest["source"], item.manifest["origin"]), ("path", str(root)))
+            self.assertNotIn("revision", item.manifest)
+            (root / "w.safetensors").unlink()
+            with self.assertRaisesRegex(models.ModelError, "needs the Hugging Face layout"):
+                models.local_research(models.ResearchModel("mine", path=root))
+            with self.assertRaisesRegex(models.ModelError, "not a folder"):
+                models.local_research(models.ResearchModel("gone", path=Path(folder) / "gone"))
+
+    # The container runs without a network, mounts local files read-only and receives every checksum in its plan.
+    def test_the_import_command_mounts_only_what_it_needs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            scratch = Path(folder)
+            downloaded = models.ChatImport("dl:latest", scratch / "chat/dl.gguf", "1" * 64, 3)
+            local = models.ChatImport("own:latest", Path("/data/own.gguf"), "2" * 64, 4, mounted=True)
+            tree = models.ResearchImport("mine", Path("/data/mine"), {"files": {}}, mounted=True)
+            fetched = models.ResearchImport("tiny", scratch / "research/tiny", {"files": {}})
+            command, plan = models.import_command("loaf-v2", scratch, [downloaded, local], [tree, fetched])
+        self.assertEqual(command[:10], ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--user", "0:0",
+                                        "--read-only"])
+        self.assertIn("loaf-v2-ollama:/ollama", command)
+        self.assertIn("loaf-v2-research-models:/research-models", command)
+        self.assertIn("/data/own.gguf:/local/chat/1.gguf:ro", command)
+        self.assertIn("/data/mine:/local/research/mine:ro", command)
+        self.assertIn(f"{scratch}:/import:ro", command)
+        self.assertEqual(command[-3:], ["loaf/ollama-offline:v2", models.IMPORT_SCRIPT, "/import/plan.json"])
+        self.assertEqual([(item["name"], item["path"]) for item in plan["chat"]],
+                         [("dl:latest", "/import/chat/dl.gguf"), ("own:latest", "/local/chat/1.gguf")])
+        self.assertEqual([item["path"] for item in plan["research"]], ["/local/research/mine", "/import/research/tiny"])
+
+    # A missing image is reported before the volumes are touched.
+    def test_a_missing_image_stops_the_import_before_any_volume_work(self):
+        with tempfile.TemporaryDirectory() as folder, patch("loaf.models.subprocess.run") as run:
+            run.return_value.returncode = 1
+            with self.assertRaisesRegex(models.ModelError, "Build it with loaf build"):
+                models.import_models(Path(folder), "loaf-v2", Path(folder), [], [])
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][:3], ["docker", "image", "inspect"])
+
+    # The preparation fetches every entry before the caller changes Docker; one failure ends it.
+    def test_prepare_reads_all_entries_and_stops_at_the_first_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            good = Path(folder) / "ok.gguf"
+            good.write_bytes(b"GGUFok")
+            found = models.ModelSet((models.ChatModel("ok", "ok:latest", path=good),
+                                     models.ChatModel("gone", "gone:latest", path=Path(folder) / "gone.gguf")))
+            seen = []
+            with self.assertRaisesRegex(models.ModelError, "regular file"):
+                models.prepare(found, Path(folder), download=False, step=lambda label, work: (seen.append(label), work())[1])
+        self.assertEqual(len(seen), 2)
+
+
+# The container script, run against temporary folders instead of the volumes.
+def load_script():
+    spec = importlib.util.spec_from_file_location("import_models", DATA / "docker/ollama/import-models.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class ScriptTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.script = load_script()
+        self.script.RESEARCH_VOLUME = self.root / "volume"
+        self.script.RESEARCH_VOLUME.mkdir()
+        self.source = self.root / "source"
+        self.source.mkdir()
+
+    def item(self, data=b"abc", name="tiny"):
+        (self.source / "w.safetensors").write_bytes(data)
+        manifest = {"files": {"w.safetensors": {"size": len(data), "sha256": sha256(data).hexdigest()}}}
+        return {"name": name, "path": str(self.source), "manifest": manifest}
+
+    # A copy lands in its own folder with the manifest, and an identical second import changes nothing.
+    def test_copy_writes_the_manifest_and_an_identical_import_is_a_noop(self):
+        item = self.item()
+        with redirect_stdout(io.StringIO()):
+            self.assertTrue(self.script.check_research(item))
+            self.script.import_research(item)
+        target = self.script.RESEARCH_VOLUME / "tiny"
+        self.assertEqual((target / "w.safetensors").read_bytes(), b"abc")
+        self.assertEqual(json.loads((target / "loaf-model.json").read_text())["files"], item["manifest"]["files"])
+        self.assertFalse(self.script.check_research(item))
+        self.assertEqual(sorted(path.name for path in self.script.RESEARCH_VOLUME.iterdir()), ["tiny"])
+
+    # A different folder of that name is refused and nothing else changes.
+    def test_a_different_existing_folder_is_refused(self):
+        with redirect_stdout(io.StringIO()):
+            self.script.import_research(self.item())
+        before = (self.script.RESEARCH_VOLUME / "tiny/w.safetensors").read_bytes()
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()) as errors:
+            self.script.check_research(self.item(b"different"))
+        self.assertIn("already holds a different research model", errors.getvalue())
+        self.assertEqual((self.script.RESEARCH_VOLUME / "tiny/w.safetensors").read_bytes(), before)
+
+    # A file that changed after the host hashed it aborts the copy and leaves no folder behind.
+    def test_a_changed_file_leaves_no_partial_folder(self):
+        item = self.item()
+        (self.source / "w.safetensors").write_bytes(b"changed")
+        with self.assertRaises(SystemExit), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.script.import_research(item)
+        self.assertEqual(list(self.script.RESEARCH_VOLUME.iterdir()), [])
+
+    # Names that could leave the volume are refused.
+    def test_unsafe_names_are_refused(self):
+        for name in ("../x", "a/b", ".hidden", ""):
+            with self.subTest(name=name), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+                self.script.check_research({**self.item(), "name": name})
+
+
+# --- The command: dry runs change nothing, and a failed preparation never reaches Docker ---
+class CommandTests(StockDefaultsTestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.project = Path(folder.name).resolve()
+        (self.project / "config").mkdir()
+        (self.project / "config/config.ini").write_text("[launcher]\nnamespace = v2\n", encoding="utf-8")
+
+    def invoke(self, *arguments):
+        output, errors = io.StringIO(), io.StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
+            try:
+                code = cli.main(["--project-dir", str(self.project), *arguments])
+            except SystemExit as exc:
+                code = exc.code
+        return code, output.getvalue(), errors.getvalue()
+
+    def write(self, text):
+        path = self.project / "mixed.ini"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    # The two commands split the file: Hugging Face entries download, path entries import.
+    def test_dry_runs_list_their_own_entries_and_start_no_docker(self):
+        path = self.write(CHAT + RESEARCH + "[models.chat.own]\npath = files/own.gguf\n"
+                          "[models.research.mine]\npath = files/mine\n")
+        with patch("loaf.cli.subprocess.run") as run, patch("loaf.models.subprocess.run") as models_run:
+            code, output, _ = self.invoke("download", "models", "--models-file", str(path), "--dry-run")
+            self.assertEqual(code, 0)
+            self.assertIn("Download chat model small:latest from hf.co/owner/repo-GGUF:Q4_K_M at aaaaaaaaaaaa", output)
+            self.assertIn("Download research model tiny from hf.co/owner/tiny at aaaaaaaaaaaa", output)
+            self.assertNotIn("own.gguf", output)
+            self.assertIn("loaf-v2-research-models with loaf/ollama-offline:v2, without a network", output)
+            code, output, _ = self.invoke("import", "models", "--models-file", str(path), "--dry-run")
+            self.assertEqual(code, 0)
+            self.assertIn(f"Import chat model own:latest from {self.project}/files/own.gguf", output)
+            self.assertIn(f"Import research model mine from {self.project}/files/mine", output)
+            self.assertNotIn("hf.co/owner", output)
+        run.assert_not_called()
+        models_run.assert_not_called()
+        self.assertFalse((self.project / ".run.lock").exists())
+
+    # Entries of the other command are not an error, only a message.
+    def test_a_list_without_matching_entries_says_so(self):
+        path = self.write(CHAT)
+        code, output, _ = self.invoke("import", "models", "--models-file", str(path))
+        self.assertEqual((code, "has no path entries to import" in output), (0, True))
+
+    # Invalid lists stop before Docker; --models-file needs the models part.
+    def test_invalid_lists_and_misplaced_options_stop_before_docker(self):
+        path = self.write(CHAT.replace(REV, "main"))
+        with patch("loaf.cli.models_command") as command:
+            code, _, errors = self.invoke("import", "models", "--models-file", str(path))
+            self.assertEqual(code, 2)
+            self.assertIn("full 40-character lowercase commit", errors)
+            code, _, errors = self.invoke("download", "mcpo", "--models-file", str(path))
+            self.assertEqual(code, 2)
+            self.assertIn("--models-file requires the models part of download", errors)
+        command.assert_not_called()
+
+    # A failed local import fails before the stop step, so the running services keep running.
+    def test_a_missing_local_file_fails_before_services_stop(self):
+        path = self.write("[models.chat.own]\npath = missing.gguf\n")
+        with patch("loaf.cli.subprocess.run") as run, patch("loaf.models.subprocess.run") as models_run, \
+                patch("loaf.cli.Compose.execute") as execute:
+            code, _, errors = self.invoke("import", "models", "--models-file", str(path))
+        self.assertEqual(code, 1)
+        self.assertIn("regular file", errors)
+        execute.assert_not_called()
+        run.assert_not_called()
+        models_run.assert_not_called()
+
+
+# --- The research-models backup type replaces vllm ---
+class BackupTypeTests(unittest.TestCase):
+    # The type is portable, backed up with the other volumes and named in the resource lists.
+    def test_research_models_is_a_portable_volume_type(self):
+        self.assertIn("research-models", transfer.TYPES)
+        self.assertIn("research-models", transfer.PORTABLE_TYPES)
+        self.assertIn("research-models", transfer.ALIASES["volumes"])
+        self.assertEqual(transfer.MANAGED_VOLUMES["research-models"], {"research-models": "data"})
+        self.assertNotIn("vllm", transfer.TYPES)
+        self.assertIn("research-models", transfer.default_backup_types(Path("/nonexistent"), terminal=False))
+        self.assertEqual(transfer.type_selection(["research-models"]).operations, [(True, "research-models")])
+
+    # The retired vllm type is an unknown type, not a silent alias.
+    def test_the_vllm_type_is_unknown(self):
+        with self.assertRaisesRegex(transfer.TransferError, "Unknown archive type vllm"):
+            transfer.type_selection(["vllm"])
+
+    # An archive of the earlier release is refused with a pointer to that release, before anything changes.
+    def test_old_archives_with_a_vllm_type_are_refused(self):
+        manifest = {"format": transfer.ARCHIVE_FORMAT, "version": transfer.ARCHIVE_VERSION, "deployment": "",
+                    "items": [{"type": "vllm", "members": [{"path": "vllm.tar", "size": 1, "sha256": "0" * 64}]}]}
+        with self.assertRaisesRegex(transfer.TransferError, "retired vllm type.*release that created"):
+            transfer.validate_manifest(manifest, transfer.ARCHIVE_VERSION, "old.tar.gz")
+        manifest["items"][0]["type"] = "login"
+        with self.assertRaisesRegex(transfer.TransferError, "retired login type"):
+            transfer.validate_manifest(manifest, transfer.ARCHIVE_VERSION, "old.tar.gz")
+        self.assertIn("loaf/vllm", transfer.RETIRED_IMAGES)
+
+    # A vllm image in an archive's images.tar is refused the same way.
+    def test_old_archives_with_the_vllm_image_are_refused(self):
+        stream = io.BytesIO()
+        with patch.object(transfer, "saved_image_tags", return_value={"loaf/vllm:latest": {"linux/amd64"}}):
+            with self.assertRaisesRegex(transfer.TransferError, "retired image loaf/vllm:latest"):
+                transfer.check_member("images.tar", stream)
+
+    # No image list names the vLLM image any more.
+    def test_image_lists_have_no_vllm_image(self):
+        self.assertFalse([name for name in transfer.image_names("loaf-v2", include_terminal=True, include_mcpo=True,
+                                                                 include_web_search=True, include_insight=True)
+                          if "vllm" in name])
+
+
+if __name__ == "__main__":
+    unittest.main()

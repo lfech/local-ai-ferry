@@ -21,8 +21,7 @@ earlier ones, so the project has the final say:
 Only a project's `config.ini` can move the system layer with `[launcher]
 system_config = PATH`. Set it blank to skip the system settings. The model
 list comes from the highest layer that has `models.ini`: the project, then
-`/etc/loaf`, then the packaged list. If that list has no model for vLLM, vLLM's
-model comes from the next layer that has one. `--config-dir PATH` selects the project's
+`/etc/loaf`, then the packaged list. `--config-dir PATH` selects the project's
 settings directory. `--project-dir PATH` selects its data directory. The
 Debian launcher defaults to the installed system paths. See the
 [deployment selection options](cli-help.md#global-options) for selecting a
@@ -83,12 +82,8 @@ selection. [MCPO setup](mcpo.md)
 web search, its confirmation or banner disclosure, and backup selection.
 [Web search](web-search.md)
 
-`[vllm]` configures vLLM, the main chat engine: its GPU, its share of the GPU's
-memory and its adapters. `models.ini` selects its model.
-[Serving and model selection](launcher.md#vllm)
-
 `[images]` holds the pinned Docker base images for Ollama, Open WebUI, Open
-Terminal, SearXNG and vLLM. [Pin image versions](#pin-image-versions)
+Terminal and SearXNG. [Pin image versions](#pin-image-versions)
 
 Each setting's shipped value and the reason for it are listed in
 [settings and shipped defaults](#settings-and-shipped-defaults).
@@ -190,9 +185,7 @@ These versions were tested together:
 | Open WebUI | 0.13.4 (slim) |
 | Open Terminal | 0.17.20 (slim) |
 | SearXNG | 2026.12.1-6438ff578 |
-| vLLM | 0.34.0 with its GGUF plugin 0.0.5 |
 | MCPO | 0.0.21 on Python 3.12, with Node 24.16.0 and uv 0.13.10 |
-| Rauthy | 0.38.0 |
 | OpenLIT | 2.2.0 |
 | ClickHouse | 26.3.62.3 |
 | OpenTelemetry Collector | 0.166.0 |
@@ -290,10 +283,10 @@ describe what a setting does. Change a value in the system or project
 | `[launcher] system_config` | not set | Projects inherit the Debian system settings from `/etc/loaf`. |
 | `[launcher] docker_env_enable` | `false` | No file beside the settings changes the deployment unnoticed. |
 | `[images] ollama_image` | `loaf-ollama-cuda12` | Runs with NVIDIA drivers from 550, Debian 13's own driver package included. CUDA 13 needs driver 580. |
+| `[images] swift_image` | `loaf-swift-cuda` | The MS-SWIFT research worker, built only with `[research.training]` or `[research.ui]`: `loaf-swift-cuda` has vLLM and uses the GPUs (26.4 GB); `loaf-swift-cpu` has no vLLM and takes 2.31 GB, for hosts without a GPU. [Research](research.md#train-and-export-with-ms-swift) |
 | `[images] webui_image` | `ghcr.io/open-webui/open-webui:v0.13.4-slim@sha256:0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676` | A pinned slim image with chat and SQLite: about 610 MB instead of 4.6 GB. |
 | `[images] terminal_server_image` | `ghcr.io/open-webui/open-terminal:0.17.20-slim@sha256:e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d` | Pinned, so that the provisioner's adaptations match its API. |
 | `[images] web_search_image` | `searxng/searxng:2026.12.1-6438ff578@sha256:dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a` | Pinned for repeatable builds. |
-| `[images] vllm_image` | `vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1` | Pinned by digest: the image carries its own CUDA runtime and Python packages. |
 | `[ollama] context_length` | `16384` | Leaves room for tool definitions and command output; a larger context uses more memory. |
 | `[ollama] startup_timeout` | `60` | Ollama's API answers within seconds; a broken start ends before imports wait on it. |
 | `[ollama] cuda_visible_devices` | blank | Ollama uses every NVIDIA GPU. |
@@ -304,7 +297,7 @@ describe what a setting does. Change a value in the system or project
 | `[webui] bind_address` | `127.0.0.1` | Only this host reaches Open WebUI. Another address needs `auth = true`. |
 | `[webui] port` | `3000` | Open WebUI's usual port. |
 | `[webui] auth` | `true` | Accounts keep chats and terminal folders apart. The terminal server, MCPO and any non-loopback address require sign-in. |
-| `[webui] api_keys_enable` | `true` | Editor integrations use personal API keys with standalone WebUI sign-in. [Rauthy mode](open-webui.md#one-sign-in-through-the-login-service) requires a Ferry session. |
+| `[webui] api_keys_enable` | `true` | Editor integrations use personal Open WebUI API keys. |
 | `[webui] mcpo_tools` | `all` | Models use every prepared tool without per-model setup. |
 | `[webui] subagents` | `true` | Models can hand self-contained parts of a long task to subagents. |
 | `[webui] subagents_max_concurrent` | `2` | Keeps one GPU responsive for the main chat. |
@@ -353,36 +346,19 @@ describe what a setting does. Change a value in the system or project
 | `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
-| `[vllm] enabled` | `true` | vLLM is the main chat engine. It needs an NVIDIA GPU, its 26 GB image and a downloaded model; set `false` on other hosts. |
-| `[vllm] include_in_backup` | `true` | A restored host serves the same checkpoint without a download; the images type then carries the 26 GB vLLM image too. |
-| `[vllm] cuda_device` | `0` | One NVIDIA GPU index or full GPU UUID. Docker exposes only the selected device to vLLM. |
-| `[vllm] allow_duplicate_base` | `false` | Opt into serving the same base in the Ollama model list and in vLLM. [Placement](launcher.md#place-ollama-and-vllm) |
-| `[vllm] gpu_memory_utilization` | `0.7` | The part of the selected GPU's memory that vLLM reserves: Qwen3 8B in 8 bits with its context on a 16 GB GPU, beside a small Ollama model. |
-| `[vllm] max_model_len` | `8192` | Bounds the KV cache that each request may claim within vLLM's share. |
-| `[vllm] adapters` | blank | LoRAs as `NAME=OWNER/REPO@COMMIT` from Hugging Face or `NAME=FOLDER` of your own, separated by commas or spaces. [LoRA adapters](launcher.md#stage-static-lora-adapters) |
-| `[vllm] max_loras` | `2` | Maximum distinct LoRAs in a batch. |
-| `[vllm] max_lora_rank` | `16` | Maximum rank accepted at download and reserved by vLLM. |
-| `[vllm] max_cpu_loras` | `4` | Maximum adapters cached in CPU memory. Must be at least `max_loras`. |
-| `[login] enabled` | `true` | One sign-in for Open WebUI and OpenLIT, with a research account client when enabled. Create its secrets with `loaf setup login-key` and its image with `loaf build`. [Open WebUI](open-webui.md#one-sign-in-through-the-login-service) |
-| `[login] url` | blank | `http://login.localhost:PORT`, which browsers resolve to this host without a hosts entry. `https://NAME` puts the login service behind a TLS reverse proxy. [Open WebUI](open-webui.md#one-sign-in-through-the-login-service) |
-| `[login] port` | `3100` | Next to Open WebUI's port and outside the research ports. |
-| `[login] bind_address` | `127.0.0.1` | The sign-in page answers only on this host. |
-| `[login] subnet` | `198.18.0.0/24` | A benchmarking range that does not collide with private networks. |
-| `[login] tls_host` | blank | The certificate host and the domain of the administrator's email, `admin@TLS_HOST`. Blank is the deployment namespace plus `.localhost`: `loaf.localhost`, or `loaf-NAME.localhost` for a named namespace. Set a real domain behind a TLS reverse proxy. |
-| `[login] webui_url` | blank | Open WebUI at `http://localhost:PORT` of `[webui]`. |
-| `[login] secret_file` | `config/login.env` | The login service's keys and certificates stay with the project's settings, readable by its owner only. |
-| `[login] include_in_backup` | `true` | Accounts, roles and passkeys move with the deployment. |
 | `[research] enabled` | `true` | The master switch. Ollama starts its runners through the research hook, which keeps ordinary chats on the base model, and runs the research dispatcher. `true` follows `[research.controller]`; `manual` starts the controller only with `loaf run insight`; `false` turns research off. The insight services follow only their own sections. [Research](research.md) |
 | `[research] secret_file` | `config/research.key` | The bearer key of the dispatcher, the controller and the collector's runner metrics scrape stays with the project's settings. |
 | `[research] recipes` | `stories15m-moe-shakespeare` | The CPU reference recipe, whose 73 MB model and 16 MB adapter suit any host. |
 | `[research] include_in_backup` | `true` | Recipes, adapters and manifests move with the deployment. |
-| `[research.controller] enabled` | `true` | Starts with the serving profile; `manual` starts it only with `loaf run insight`. |
-| `[research.controller] account_port` | blank | Optional loopback port for the researcher API. Requires the login service and research controller. [Research API accounts](research.md#account-api) |
+| `[research.controller] enabled` | `true` | Starts with the serving profile; `manual` starts it with `loaf run research` or with the first research command that needs it. |
 | `[research.controller] include_runs_in_backup` | `false` | Raw runner responses can be large and hold the prompts' token IDs. |
+| `[research.training] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_image` with `loaf build` and turns on `loaf research train`, `evaluate`, `export-model`, `compare` and `outputs`. Backups without types then save the research training volume and the worker image. Serving-only deployments stay light. [Research](research.md#train-and-export-with-ms-swift) |
+| `[research.ui] enabled` | `false` | The MS-SWIFT web interface for the operator: `true` starts it with the serving profile, `manual` with `loaf run research`. It builds the worker image too. |
+| `[research.ui] port` | `7861` | Host port of the web interface, which listens on `127.0.0.1` only. |
 | `[insight.telemetry] enabled` | `true` | Forwards chat traces, and with research on the research traces and runner metrics, to OpenLIT. [Insight](insight.md) |
 | `[insight.telemetry] retry_seconds` | `120` | How long the OTLP exporter retries a failed request, from 5 to 3600 seconds. |
 | `[insight.openlit] enabled` | `true` | Starts OpenLIT and its ClickHouse database with the serving profile; `manual` starts them with `loaf run insight`. |
-| `[insight.openlit] port` | `3300` | Host port for the OpenLIT UI. |
+| `[insight.openlit] port` | `3002` | Host port for the OpenLIT UI. |
 | `[insight.openlit] bind_address` | `127.0.0.1` | The UI answers only on this host. |
 | `[insight.openlit] url` | blank | OpenLIT at `bind_address:port`. `https://NAME` puts it behind a TLS reverse proxy: its sign-in redirects there, and `loaf integration nginx` or `apache2` prints its site. [Insight](insight.md#dashboards-behind-a-reverse-proxy) |
 | `[insight.openlit] secret_file` | `config/insight-openlit.env` | OpenLIT's database and local administrator passwords stay with the project's settings. |
@@ -433,7 +409,7 @@ connects to Open WebUI through the internal `terminal-control` network.
 
 | Service | Image directory | Runtime role |
 | --- | --- | --- |
-| `ollama-download` | [ollama](../python-package/src/loaf/data/docker/ollama/), stage `ollama-online` | Model downloads and exports in the download profile |
+| `ollama-download` | [ollama](../python-package/src/loaf/data/docker/ollama/), stage `ollama-online` | Modelfile exports in the download profile |
 | `ollama-offline` | [ollama](../python-package/src/loaf/data/docker/ollama/), stage `ollama-offline` | Startup imports and inference in the offline profile |
 | `open-webui` | [open-webui](../python-package/src/loaf/data/docker/open-webui/Dockerfile) | Browser interface; offline profile |
 | `ollama-connected` | Same image as `ollama-offline` | Startup imports and inference with outbound internet access |
@@ -448,7 +424,9 @@ The `loaf-open-webui` volume mounts at `/app/backend/data` for accounts, chats,
 settings, caches and the key that signs sign-in sessions. Stopping containers
 preserves both volumes. The `loaf-terminal-users` volume holds each account's
 `/home/user` folder of the [terminal server](terminal-server.md#offline-transfer-and-shutdown).
-Separate namespaces use separate volume names such as `loaf-v1-2-3-ollama`
-with the same mount paths.
+The `loaf-research-models` volume holds the safetensors research models, one folder per
+model with its `loaf-model.json`. Only the disposable import container of `loaf download models` and
+`loaf import models` mounts it now, and the research worker reads it. Separate namespaces use
+separate volume names such as `loaf-v1-2-3-ollama` with the same mount paths.
 
 [Separate namespaces](launcher.md#run-a-separate-namespace) · [Docker resources](cli-help.md#docker)

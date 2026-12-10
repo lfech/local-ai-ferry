@@ -11,7 +11,7 @@ RUN install -d /research/runs /research/config /opt/loaf-research
 
 # Reuse the collector binary and copy the standard-library modules.
 COPY --from=collector /otelcol /usr/local/bin/otelcol
-COPY controller.py client.py collector.py gguf.py otlp.py account.py /opt/loaf-research/
+COPY controller.py client.py collector.py gguf.py otlp.py /opt/loaf-research/
 
 # Run without bytecode and with a writable HOME under /tmp.
 ENV PYTHONDONTWRITEBYTECODE=1 HOME=/tmp

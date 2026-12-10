@@ -30,7 +30,7 @@ from .statusline import shorten
 TEST_GROUPS = (
     # Standard groups.
     ("Acceleration", ("test_acceleration.AccelerationTests",)),
-    ("Login service", ("test_login",)),
+    ("Service credentials", ("test_secrets",)),
     ("Setup and deployment", ("test_deployment", "test_setup", "test_cleanup", "test_testdeps")),
     ("WebUI, Open Terminal and MCPO unit tests", (
         "test_open_webui_filter", "test_terminal_server.TerminalServerSettingsTests",
@@ -38,7 +38,7 @@ TEST_GROUPS = (
         "test_mcpo.McpoDefinitionTests",
     )),
     ("Configuration and CLI", (
-        "test_config", "test_launcher.ModelListTests", "test_launcher.CommandDisplayTests",
+        "test_config", "test_models", "test_launcher.CommandDisplayTests",
         "test_launcher.LockTests", "test_launcher.PlanTests", "test_launcher.HelpTests",
         "test_launcher.CliTests", "test_readiness", "test_integrations", "test_completion",
         "test_docker.CommandRunnerTests", "test_docker.ModelScratchTests",
@@ -48,7 +48,7 @@ TEST_GROUPS = (
         "test_transfer.ModelTransferTests", "test_transfer.VolumeRestoreTests", "test_transfer",
     )),
     ("Packaging and documentation", ("test_documentation", "test_release", "test_signing", "test_package")),
-    ("Research", ("test_research",)),
+    ("Research", ("test_research", "test_training")),
     ("Other checkout tests", ()),
     # Opt-in groups.
     ("Model catalog", ("test_catalog",)),
@@ -57,7 +57,7 @@ TEST_GROUPS = (
         "test_docker.BuiltImageTests", "test_docker.ShellHelperTests", "test_docker.DockerTests", "test_debian",
     )),
     ("Open Terminal and MCPO workflows", ("test_terminal_server.TerminalServerDockerTests", "test_mcpo.McpoWorkflowTests")),
-    ("Login service workflow", ("test_docker_login",)),
+    ("Native account workflow", ("test_docker_native_accounts",)),
     ("Research workflow", ("test_docker_research",)),
     ("Model serving and transfer on CPU", ("test_docker_gpu.CpuModelWorkflowTests",)),
     ("Model serving and transfer on GPU", ("test_docker_gpu.GpuModelWorkflowTests",)),

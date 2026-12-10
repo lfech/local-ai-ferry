@@ -79,19 +79,20 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             (project / "config/mcpo.json").write_bytes(mcpo.json_bytes(example()))
             for arguments, prepares, modes in (
                 (["download", "mcpo"], True, ()),
-                (["download", "models"], None, ("ollama-download",)),
-                (["download"], True, ("ollama-download",)),
+                (["download", "models"], None, ()),
+                (["download"], True, ()),
                 (["run", "online"], False, ("mcpo", "open-webui-online")),
                 (["run", "offline"], False, ("mcpo", "open-webui")),
             ):
                 with (self.subTest(arguments=arguments), patch.object(mcpo, "prepare") as prepare,
-                      patch.object(cli, "execute_plan") as execute, redirect_stdout(StringIO())):
+                      patch.object(cli, "execute_plan") as execute, patch.object(cli, "models_command"), redirect_stdout(StringIO())):
                     self.assertEqual(cli.main(["--project-dir", folder, *arguments]), 0)
                     if prepares is None:
                         prepare.assert_not_called()
                     else:
                         self.assertIs(prepare.call_args.kwargs["online"], prepares)
-                    started = [step.arguments for step in execute.call_args.args[1] if step.arguments[0] == "up"]
+                    steps = execute.call_args.args[1] if execute.call_args else ()
+                    started = [step.arguments for step in steps if step.arguments[0] == "up"]
                     if modes:
                         self.assertEqual(len(started), 1)
                         for service in modes:

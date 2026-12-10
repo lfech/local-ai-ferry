@@ -12,31 +12,67 @@ The [README's Quick Setup](../README.md#quick-setup) lists the steps.
 
 ## Select models
 
-The editable [config/models.ini](../config/models.ini) gives Qwen3 8B to
-[vLLM](#vllm) as the main chat model, and Granite and Stories15M_MOE for the research fixture to Ollama. A `[models.default]` entry
-applies when a model file contains no other sections. Define one section per model.
+Loaf keeps two model stores. Chat models are single GGUF files that Ollama serves to
+Open WebUI; research models are safetensors folders that MS-SWIFT trains and vLLM
+evaluates in the research worker. The editable [config/models.ini](../config/models.ini)
+selects both with one section per model.
 
 ```ini
-[models.chat]
-name = Qwen3-4B-Chat
-model_gguf = hf.co/Qwen/Qwen3-4B-GGUF:Q5_K_M
+[models.chat.granite]
+name          = granite-4.0-h-350m
+model_gguf    = hf.co/ibm-granite/granite-4.0-h-350m-GGUF:Q4_K_M
+revision_gguf = ddc201ef6faff3b04a26f28055fe61cba9a8f9e7
+
+[models.research.qwen2.5-0.5b-instruct]
+model_safetensors    = hf.co/Qwen/Qwen2.5-0.5B-Instruct
+revision_safetensors = 7ae557604adf67be50417f59c2c2f167def9a775
+
+[models.chat.own]
+path = files/own.gguf
 ```
 
-The optional `name` sets the name that Ollama and WebUI show. Use
-letters, digits, dots, underscores or hyphens, plus an optional tag such as
-`:latest`. Download pulls the source, creates the name and removes the long
-`hf.co/...` name, so WebUI lists the model once. The model data stays with the
-new name. To keep the long name too, add another entry for the same `model_gguf`
-without `name`. Export saves the Modelfile of each selected name for offline
-import. Run download again after adding a `name` to an already cached model.
+| Section | Hugging Face source | Local source |
+| --- | --- | --- |
+| `[models.chat.NAME]` | `model_gguf = hf.co/OWNER/REPO:QUANTIZATION` with `revision_gguf`. The quantization selects the one `.gguf` file of that commit whose name ends in it, ignoring case. Split files and vision projectors are not supported. | `path` to one GGUF file |
+| `[models.research.NAME]` | `model_safetensors = hf.co/OWNER/REPO` with `revision_safetensors` | `path` to a folder with `config.json`, tokenizer files and `*.safetensors` weights |
+
+Every revision is a full 40-character commit; loaf never downloads an unpinned model. A
+section names exactly one source, and other keys are errors. A relative `path` is
+resolved against the folder of the INI file. The optional chat key `name` sets the
+Ollama name, by default `NAME:latest`; use letters, digits, dots, underscores or
+hyphens, plus an optional tag. A research model's folder in the volume is its
+section name.
 
 Set `[launcher] models_file` in a [local `config.ini`](configuration.md#project-configuration) for a persistent selection,
 or pass `--models-file PATH` for one run. The selected INI supplies the entire
-selection. Entries use `hf.co/owner/repository[:tag]`, where the tag can be a
-quantization or an exact GGUF filename. Invalid or empty selections fail
-before Docker starts.
+selection. Invalid or empty selections fail before Docker starts.
 
-[Example selections](models.md)
+[Example selections](models.md) · [Research models](research.md)
+
+### Download and import models
+
+`loaf download models` runs on a connected host. It fetches each Hugging Face entry
+from `https://huggingface.co/OWNER/REPO/resolve/REVISION/FILE` with Python's own HTTPS
+client, so no extra image or network container is needed, and it checks every file's size
+and checksum against the repository metadata of the pinned commit (the LFS SHA-256 for
+GGUF and safetensors files, the git blob id for small files). Then one disposable
+container without a network registers each chat model with `ollama create` from a
+Modelfile `FROM <file>` in `NAMESPACE-ollama`, so Ollama keeps its own layout, and copies
+each research model into its own folder of `NAMESPACE-research-models`, next to
+`loaf-model.json`, which records the source, the revision or local origin and every
+file's size and SHA-256. The container verifies every checksum again while it copies.
+A different folder of that name is refused, an identical one is left alone, and a
+rejected import changes nothing. Both serving profiles stop first, because the import
+writes their volumes.
+
+`loaf import models` does the same offline for the entries with a `path`: a GGUF file
+becomes a chat model, and a folder becomes a research model. Use it on a host without
+internet access, or for files that you trained or converted yourself. Neither command
+touches the other command's entries. Vision projectors are not part of the file
+import.
+
+[Command reference](cli-help.md#download) · [Import](cli-help.md#import) ·
+[Storage layout](configuration.md#services-and-storage)
 
 ## Modes
 
@@ -46,12 +82,12 @@ apply the rebuild.
 
 ```bash
 loaf build
-loaf download --models-file docs/examples/models/models.16gb.ini
+loaf download models --models-file docs/examples/models/models.16gb.ini
 loaf status
 loaf run offline
 ```
 
-The downloader pulls each selected model. Both serving modes apply saved
+The model download registers each selected chat model in Ollama. Both serving modes apply saved
 `.model` files under `/ollama/config` at backend startup and skip those that
 Ollama already has unchanged. To apply manually
 edited definitions, run `loaf restart`, which stops the serving profile and
@@ -137,149 +173,6 @@ combination outside them may not work.
 [AMD GPU proposal](proposals/done/amd-gpu-support.md) ·
 [Ollama GPU support](https://docs.ollama.com/gpu) ·
 [ROCDXG](https://github.com/ROCm/librocdxg)
-
-### vLLM
-
-vLLM is the main chat engine on NVIDIA GPUs. It serves one pinned Hugging Face
-model, and LoRA adapters on it, to many people at once. The shipped model is
-Qwen3 8B. Its safetensors weights are also what adapters are trained on, so
-one download serves both. Ollama stays available for other models and for
-hosts without an NVIDIA GPU, where `[vllm] enabled = false` is needed. Open
-WebUI lists the models of both.
-
-`models.ini` selects the model: the entry with `backend = vllm`, which Ollama
-leaves alone. Build vLLM's image, fetch the model and serve as usual:
-
-```bash
-loaf build
-loaf download vllm
-loaf run offline
-```
-
-`loaf build` builds `loaf/vllm` from the pinned `[images] vllm_image`, about
-26 GB on disk after a 9.5 GB download. `loaf download vllm` runs the one-off
-`vllm-download` container, the only vLLM container with an outbound network.
-It fetches the model at its pinned commits into the `vllm` volume: the weights,
-configuration, tokenizer files and the license, never pickled weights or
-remote code. A complete model is kept.
-
-`model_gguf` selects a GGUF file, as for Ollama:
-
-```ini
-[models.vllm]
-backend = vllm
-name = qwen2.5-0.5b-instruct
-model_gguf = hf.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF:Q4_K_M
-revision_gguf = 9217f5db79a29953eb74d5343926648285ec7e67
-model_safetensors = hf.co/Qwen/Qwen2.5-0.5B-Instruct
-revision_safetensors = 7ae557604adf67be50417f59c2c2f167def9a775
-tool_call_parser = hermes
-```
-
-| Key | Value |
-| --- | --- |
-| `name` | The model name in Open WebUI. vLLM uses it in lower case, and loaf prints the name that it serves. |
-| `model_gguf`, `revision_gguf` | The GGUF repository with its quantization, and the repository's full 40-character commit. |
-| `model_safetensors`, `revision_safetensors` | The original repository, `hf.co/OWNER/REPO`, and its full commit. A GGUF model takes its configuration and tokenizer from there. |
-| `vllm_quantization` | Optional: `fp8` stores safetensors weights in 8 bits on the GPU, about half their size. Adapters work with it. |
-| `tool_call_parser` | Optional: vLLM's parser for the model's tool calls, such as `hermes` for Qwen 2.5 and Qwen 3. Without it, vLLM refuses chats with tools. [Parsers](https://docs.vllm.ai/en/v0.34.0/features/tool_calling/) |
-
-To serve the safetensors weights instead, omit `model_gguf` and
-`revision_gguf`.
-
-Both backends accept the same keys, so `backend` alone moves an entry between
-them. `backend = ollama` is the default and can be omitted. Ollama downloads
-the current `model_gguf` and ignores the revisions and `tool_call_parser`.
-vLLM needs the keys in the table and takes exactly one entry. If no entry is
-left for vLLM, set `[vllm] enabled = false`. Run
-`loaf download` and `loaf restart` after a change.
-
-Repositories that need an accepted license, such as
-Llama 3.3's, cannot be downloaded this way.
-
-vLLM reads GGUF through its project's plugin, which calls this support
-experimental and knows fewer architectures than Ollama. Qwen 2.5 is tested here.
-Granite 4.0 H fails to load, so use its safetensors weights. A quantization
-split into several files is refused.
-[Tested architectures](https://github.com/vllm-project/vllm-gguf-plugin)
-
-It writes `loaf-base.json` beside that checkpoint: the pinned repository and
-commit, every staged file's size and SHA-256 digest, the weight files, the
-tokenizer files, the chat-template digest, the quantization settings and one
-identity digest over them. Every later download and `vllm serve` verifies the
-files against it and fails closed. A checkpoint staged before this manifest
-was added is adopted only when its files match the pinned download. Run
-`loaf download vllm` once after upgrading such a deployment, because
-`vllm serve` refuses a checkpoint without the manifest.
-
-Both serving profiles start the `vllm` service. It runs as an unprivileged
-user on an internal network, with Hugging Face's offline switches and no
-usage statistics, reads the checkpoint read-only and disables runtime adapter
-updates. The first start compiles kernels and captures CUDA graphs:
-the Qwen2.5-0.5B-Instruct default is ready in about a minute on an RTX 4070
-Ti SUPER. `loaf stop` and `loaf restart` treat it like the other optional
-services, and serving with `[vllm] enabled = false` stops it again.
-
-`--cpu` and `[ollama] gpu_backend = rocm` fail before any change while vLLM
-is enabled, because its image needs NVIDIA's CUDA runtime. Backups carry the
-`vllm` volume in the `vllm` archive type, and with it the image.
-[Archive types](transfer.md#select-archive-types) With the login service, Open WebUI
-reaches vLLM only through a signed router.
-[vLLM access](open-webui.md#vllm-access) · [vLLM](https://docs.vllm.ai/)
-
-#### Place Ollama and vLLM
-
-vLLM reserves one GPU through Docker. Set `[vllm] cuda_device` to an index or full
-UUID from `nvidia-smi -L`. On multiple GPUs, set `[ollama] cuda_visible_devices`
-to the devices for Ollama. On a shared GPU, set `[vllm] gpu_memory_utilization`
-to the share needed for its weights and KV cache, leaving room for the planned
-Ollama models and contexts.
-
-`loaf run` and `loaf restart` check the selected Ollama model INI before changing
-services. They recognize the same repository and the same publisher's matching
-`-GGUF` repository, and compare each entry's `model_safetensors`. Declare
-`model_safetensors = hf.co/OWNER/REPO` in the Ollama entry for a GGUF mirror with a different repository name. Set `[vllm] allow_duplicate_base = true`
-when you intend to run both representations and have allocated GPU resources for
-both. Existing Ollama downloads stay on disk. While vLLM is enabled, both the
-direct and Rauthy WebUI connections serve the configured Ollama catalogue.
-Use `loaf download models` or the Ollama CLI inside the container to prepare
-models. Rebuild the Ferry WebUI image with `loaf build` when upgrading to this
-catalogue policy.
-
-#### Stage static LoRA adapters
-
-Set `[vllm] adapters` to one or more entries. The name is the model ID shown
-in Open WebUI. Use a unique lowercase name for each adapter.
-
-| Entry | Adapter |
-| --- | --- |
-| `NAME=OWNER/REPO@COMMIT` | From Hugging Face, at its full 40-character commit |
-| `NAME=FOLDER` | Your own, from `vllm/adapters/FOLDER` in the settings directory |
-
-```ini
-[vllm]
-enabled = true
-adapters = sql=vindows/qwen2.5-0.5b-text-to-sql@427e5eda47e6f5752fab024e54da34ab08d27a13, banking=Kishorekumar32/qwen2.5-0.5b-banking77-intent-lora@ccd13613b295aa45aa7e00cfd8bc1a73dd04f05f
-max_loras = 2
-max_lora_rank = 16
-max_cpu_loras = 4
-```
-
-For an adapter that you trained, copy its `adapter_config.json` and `adapter_model.safetensors` into, for example,
-`config/vllm/adapters/support-v1/` and add `support=support-v1`. A folder name always means the same files: give
-each new version another name, such as `support-v2`, and point the entry at it. To take a version back, point the
-entry at the old folder name again. Staged adapters stay in the `vllm` volume, so a restored deployment does not need
-the folder.
-
-Run `loaf download vllm` after changing the pins, then restart the serving profile to activate the
-configured set. Download accepts conventional PEFT LoRAs with safetensors weights. It checks the declared
-base repository and any declared base revision, checks rank and finite weights, and matches target names
-and tensor shapes against the staged model. For a GGUF model, the base is its `model_safetensors`. It records file digests alongside the base and adapter
-pins. Startup checks the staged files again. The vLLM archive carries staged adapters
-with the base checkpoint. Grant model access in Open WebUI when using separate accounts.
-[Text-to-SQL adapter](https://huggingface.co/vindows/qwen2.5-0.5b-text-to-sql) ·
-[Banking77 adapter](https://huggingface.co/Kishorekumar32/qwen2.5-0.5b-banking77-intent-lora) ·
-[Static LoRA parameters](https://docs.vllm.ai/en/v0.34.0/features/lora/)
 
 ### Stop and inspect the deployment
 

@@ -190,4 +190,7 @@ and give your login [Docker access](#docker-access).
 Run the [Debian smoke checks](specification/testing.md#debian-smoke-checks).
 Then [open Open WebUI](open-webui.md#webui-settings) from the host or
 [forward its browser port over SSH](open-webui.md#ssh-forwarding) from another
-computer.
+computer. On a fresh deployment, create the first Open WebUI administrator in the browser.
+Create further accounts in each application using its own administration interface.
+[Open WebUI accounts](open-webui.md#accounts-and-private-chats) ·
+[OpenLIT administrator access](insight.md#openlit)

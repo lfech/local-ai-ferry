@@ -2,7 +2,7 @@
   "model": "opus",
   "effortLevel": "medium",
   "permissions": {
-    "defaultMode": "bypassPermissions"
+    "defaultMode": "auto"
   },
   "env": {
     "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",

@@ -74,7 +74,7 @@ class SettingsLayerTests(unittest.TestCase):
 
     # Precedence is project over system over packaged defaults.
     def test_project_settings_override_system_settings_which_override_defaults(self):
-        self.write(self.system, "[webui]\nport = 3100\nauth = false\n[login]\nenabled = false\n"
+        self.write(self.system, "[webui]\nport = 3100\nauth = false\n"
                                  "[launcher]\nwait_timeout = 400\n")
         self.write(self.project / "config", "[webui]\nport = 3200\n")
         layers = config.layers(assets.DATA_DIR / "config", self.project / "config")

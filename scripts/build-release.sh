@@ -160,7 +160,7 @@ import sys
 
 src, selected = map(Path, sys.argv[1:])
 sys.path.insert(0, str(src))
-from loaf import cli, config, mcpo
+from loaf import cli, config, mcpo, models
 
 defaults = src / "loaf/data/config"
 ini = selected / config.CONFIG_NAME
@@ -186,7 +186,7 @@ target = defaults / config.CONFIG_NAME
 target.unlink(missing_ok=True)
 target.write_text(config.edit_text(text, values), encoding="utf-8")
 config.load(defaults)
-for name, validate in (("models.ini", cli.read_models), (mcpo.DEFINITION, mcpo.read)):
+for name, validate in (("models.ini", models.read), (mcpo.DEFINITION, mcpo.read)):
     target = defaults / name
     target.unlink(missing_ok=True)
     target.write_bytes((selected / name).read_bytes())

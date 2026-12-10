@@ -49,9 +49,11 @@ class FakeDocker:
             "n4": {"Name": "loaf-v2_inference", "Internal": True,
                    "Labels": {"com.docker.compose.project": "loaf-v2", "com.docker.compose.network": "inference"}},
         }
-        self.volumes = [f"{namespace}-ollama", f"{namespace}-terminal-users", "ollama", "loaf-v2-ollama"]
+        self.volumes = [f"{namespace}-ollama", f"{namespace}-terminal-users", f"{namespace}-login",
+                        "ollama", "loaf-v2-ollama"]
         tag = "latest" if namespace == "loaf" else namespace.removeprefix("loaf-")
-        self.images = [f"loaf/open-webui:{tag}", "loaf/open-webui:v2", "local/open-webui:latest", "<none>:<none>"]
+        self.images = [f"loaf/open-webui:{tag}", f"loaf/login:{tag}", "loaf/open-webui:v2",
+                       "local/open-webui:latest", "<none>:<none>"]
         self.calls = []
 
     # Construct one container record in the shape Docker inspect returns.
@@ -193,8 +195,9 @@ Networks (3)
         # The stopped provisioner removed a bridge after the listing; only existing networks are removed.
         self.assertIn(["docker", "network", "rm", "loaf_inference", "loaf-terminal-connected"], self.docker.calls)
         self.assertEqual(sorted(self.docker.containers), ["c5", "c6"])
-        self.assertEqual(self.docker.volumes, ["ollama", "loaf-v2-ollama"])
-        self.assertEqual(self.docker.images, ["loaf/open-webui:v2", "local/open-webui:latest", "<none>:<none>"])
+        self.assertEqual(self.docker.volumes, ["loaf-login", "ollama", "loaf-v2-ollama"])
+        self.assertEqual(self.docker.images, ["loaf/login:latest", "loaf/open-webui:v2",
+                                             "local/open-webui:latest", "<none>:<none>"])
         self.assertIn("Removed 9 Docker resources of deployment loaf.", output)
         self.assertIn("Stop 1 service container: [ok]\n", output)
 
@@ -242,10 +245,9 @@ Networks (3)
 Plan for deployment loaf-v2
   Require that deployment loaf-v2 has no containers
   Remove the volumes loaf-v2-ollama, loaf-v2-open-webui, loaf-v2-terminal-users, loaf-v2-mcpo, loaf-v2-research, \
-loaf-v2-research-runs, loaf-v2-openlit-clickhouse, loaf-v2-openlit-data, loaf-v2-login, loaf-v2-vllm
+loaf-v2-research-runs, loaf-v2-openlit-clickhouse, loaf-v2-openlit-data, loaf-v2-research-models, loaf-v2-research-training
   Remove the images loaf/ollama-online:v2, loaf/ollama-offline:v2, loaf/open-webui:v2, loaf/open-terminal:v2, \
-loaf/mcpo:v2, loaf/searxng:v2, loaf/insight-openlit-clickhouse:v2, loaf/insight-openlit:v2, loaf/research:v2, loaf/login:v2, \
-loaf/vllm:v2
+loaf/mcpo:v2, loaf/searxng:v2, loaf/insight-openlit-clickhouse:v2, loaf/insight-openlit:v2, loaf/research:v2, loaf/swift:v2
 """)
 
     # Bad command shapes fail before any Docker call or prompt.

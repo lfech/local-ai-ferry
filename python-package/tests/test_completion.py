@@ -58,7 +58,7 @@ class CompletionScriptTests(unittest.TestCase):
     def test_candidates_follow_the_help_order(self):
         _, options, _ = completion.words()
         # Subcommands or positional words first, then the command's options, then the global options.
-        self.assertEqual(self.complete("run", ""), ["offline", "online", "insight", *options["run"]])
+        self.assertEqual(self.complete("run", ""), ["offline", "online", "insight", "research", *options["run"]])
         self.assertLess(options["run"].index("--cpu"), options["run"].index("--project-dir"))
         self.assertEqual(self.complete("docker", ""), ["ps", "rm", *options["docker"]])
         self.assertEqual(self.complete(""), [*cli.COMMAND_HELP, *options["."]])
@@ -94,9 +94,10 @@ class CompletionScriptTests(unittest.TestCase):
             (("completion", ""), ["install", "remove", "print"]),
             (("docs", "rea"), ["readme"]),
             (("package", ""), ["binary", "debian"]),
-            (("download", ""), ["models", "mcpo", "research", "vllm"]),
-            (("download", "mcpo", ""), ["models", "research", "vllm"]),
-            (("run", ""), ["offline", "online", "insight"]),
+            (("download", ""), ["models", "mcpo", "research"]),
+            (("download", "mcpo", ""), ["models", "research"]),
+            (("import", ""), ["models"]),
+            (("run", ""), ["offline", "online", "insight", "research"]),
             (("research", ""), list(cli.RESEARCH_HELP)),
             (("setup", ""), ["all", *cli.SETUP_PARTS]),
             (("install", ""), ["all", *cli.SETUP_PARTS]),
@@ -104,8 +105,7 @@ class CompletionScriptTests(unittest.TestCase):
             (("install", "link"), []),
             (("setup", "t"), ["toolkit", "test-packages", "terminal-server-key"]),
             (("setup", "r"), ["research-key"]),
-            (("setup", "l"), ["login-key"]),
-            (("backup", "models", "lo"), ["login"]),
+            (("backup", "models", "res"), ["research-models", "research", "research-runs", "research-training"]),
             (("setup", "-do"), ["-docker", "-docs"]),
             (("setup", "tests"), []),
             (("backup", "models", "vo"), ["volumes"]),
@@ -122,10 +122,11 @@ class CompletionScriptTests(unittest.TestCase):
                           "--verbose", "--allow-root"])
         self.assertIn("--no-remove-containers", self.complete("stop", "-"))
         self.assertNotIn("-n", self.complete("stop", "-"))
-        self.assertIn("--wait-timeout", self.complete("download", "--"))
-        self.assertEqual(self.positionals("run", ""), ["offline", "online", "insight"])
+        self.assertIn("--models-file", self.complete("download", "--"))
+        self.assertIn("--models-file", self.complete("import", "--"))
+        self.assertEqual(self.positionals("run", ""), ["offline", "online", "insight", "research"])
         self.assertEqual(self.complete("stop", "on"), ["online"])
-        self.assertEqual(self.positionals("restart", ""), ["offline", "online", "insight"])
+        self.assertEqual(self.positionals("restart", ""), ["offline", "online", "insight", "research"])
         self.assertIn("--cpu", self.complete("run", "offline", "--c"))
         self.assertEqual(self.complete("--project-dir", "/tmp", "restore", "mo"), ["models"])
         self.assertEqual(self.complete("backup", "--namespace", "=", "v1", "vol"), ["volumes"])
@@ -162,7 +163,7 @@ class CompletionScriptTests(unittest.TestCase):
     def test_empty_namespace_leaves_the_next_word_available(self):
         self.assertIn("volumes", self.complete("--namespace", "=", "backup", "", line="loaf --namespace= backup "))
         self.assertEqual(self.complete("backup", "--namespace", "=", "v", line="loaf backup --namespace= v"),
-                         ["vllm", "volumes"])
+                         ["volumes"])
         self.assertEqual(self.complete("backup", "--namespace", "=", "v", line="loaf backup --namespace=v"), [])
 
     # Path options complete directories, files, or nothing according to their type.

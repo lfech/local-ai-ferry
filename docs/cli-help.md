@@ -113,7 +113,6 @@ its password on a line of its own.
 | `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with a backup folder, it takes the backup's key, which the backup's Open WebUI data uses. Without the part name, setup skips it while the terminal server is disabled. [Terminal server key](terminal-server.md#enable-and-connect) | Yes | Yes | Yes |
 | `research-key` | Creates the research key of the dispatcher, the controller and the collector's runner metrics scrape. Without the part name, setup skips it while research is disabled. [Research](research.md) | Yes | Yes | Yes |
 | `insight-key` | Creates the passwords and keys of the enabled OpenLIT once and never replaces them, because its database keeps the first ones. Adds entries introduced by later versions to an existing file. With OpenLIT disabled there is nothing to create. [Insight](insight.md#enable-insight) | Yes | Yes | Yes |
-| `login-key` | Creates the login service's secrets, certificate authority and a certificate for `[login] tls_host` in `[login] secret_file`. It keeps an existing file and issues a new certificate when `[login] tls_host` changed; `--force` renews the certificate. Without the part name, setup skips it while the login service is disabled. [Login service](open-webui.md#one-sign-in-through-the-login-service) | Yes | Yes | Yes |
 | `apt-repository` | Builds the local APT test repository from the built terminal image in the installer cache's `deb/test-repository/`, which backups carry, and names the guide that explains its settings. It needs network access. Without the part name, setup skips it while the terminal server is disabled or its image is missing. [APT file repository test](terminal-server.md#apt-file-repository-test) | Yes | Yes | Yes |
 | `signature-key` | Downloads the release's public signing key from `[package] code_signature_key_url`, prints its SHA-256, and pins it with `code_signature = authentication` in the deployment's `config.ini`. It refuses a key that did not sign the running installation, and replaces a different pinned key only with `--force`. A wheel deployment has no signature. [Code signature checks](configuration.md#code-signature-checks) | No | Named | Named |
 
@@ -277,15 +276,15 @@ Pull updated upstream base images and rebuild the same local images as
 
 ### download
 
-Omit parts to download the selected models, prepare tools when MCPO is enabled,
-stage recipes when research is enabled and fetch the vLLM model when vLLM
-is enabled. Use `loaf download models` to fetch
-only a custom model list that leaves out the research model.
+Omit parts to download the selected chat and research models, prepare tools
+when MCPO is enabled and stage recipes when research is enabled.
 
-- `models` stops serving, starts the downloader and pulls into the shared
-  Ollama store. A model with a `name` gets that name and its long
-  `hf.co/…` name is removed. This part accepts `--models-file PATH`,
-  `--wait-timeout SECONDS` and `-a` or `--attach`.
+- `models` fetches the entries of `models.ini` that name a Hugging Face model at
+  their pinned commit and imports them with the `path` entries: chat GGUF files
+  into the Ollama store, research folders into the research models volume. It
+  stops serving, downloads and verifies on the host, then imports in one
+  disposable container without a network. This part accepts `--models-file PATH`.
+  [Select models](launcher.md#select-models)
 - `research` requires `[research] enabled = true` or `manual` and runs after `models`. It
   downloads the adapters of the `[research] recipes` that the research volume
   lacks, checks their size, SHA-256 and fit to the model's weights in the
@@ -295,16 +294,20 @@ only a custom model list that leaves out the research model.
   selected definition and image without switching serving profiles. It shows
   each download and prints diagnostics for the tools that fail. When both
   parts run, MCPO preparation runs first.
-- `vllm` requires `[vllm] enabled = true` and the image from `loaf build`. It
-  fetches the model with `backend = vllm` in `models.ini` at its pinned commits
-  into the `vllm` volume: GGUF or safetensors weights, configuration, tokenizer
-  files and the license, never pickled weights or remote code. A complete model
-  is kept, and serving keeps running. [vLLM](launcher.md#vllm)
 
-All four parts accept `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
+All three parts accept `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
 The command prints how to start offline serving after the downloads.
 
 [Model selection](launcher.md#select-models) · [MCPO setup](mcpo.md)
+
+### import
+
+Import the `path` entries of `models.ini` without a network: chat GGUF files
+into the Ollama store and research folders into the research models volume.
+A research folder of that name that differs is refused; an identical one is kept.
+Hugging Face entries are skipped, so a disconnected host needs no download.
+Use `--models-file PATH`, `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
+[Select models](launcher.md#select-models)
 
 ### run
 
@@ -312,10 +315,12 @@ The command prints how to start offline serving after the downloads.
 saved model store, and the terminal server when enabled. Starting one profile
 stops the other, because both use the same volumes. One Compose `up` starts the
 serving services; MCPO, web search and the terminal server start as Compose
-dependencies in the same pass. Insight services and the research controller set to `true` start with serving.
+dependencies in the same pass. Insight services, the research controller and the MS-SWIFT web UI set to `true` start with serving.
 
-`loaf run insight` starts the insight services and the research controller set to `true` or `manual`, and keeps
-the serving containers running. With research on, it checks for a running dispatcher first.
+`loaf run insight` starts the insight services (OpenLIT and the telemetry collector) set to `true` or `manual`, and
+`loaf run research` the research services set to `true` or `manual`: the research controller and the MS-SWIFT web UI.
+Both keep the serving containers running; the controller needs a serving profile with the research dispatcher, which
+a real run checks first. The research commands start the controller themselves when it is not running.
 [Insight](insight.md) · [Research](research.md)
 
 - `offline` puts Ollama on an internal network and gives WebUI its offline
@@ -420,9 +425,9 @@ Compose commands and the AMD details.
 
 Stop the selected deployment's services and remove their Compose containers.
 `loaf stop offline` or `loaf stop online` stops only that profile's Ollama and
-WebUI. The terminal server and insight services also stop if the other profile
-is idle. `loaf stop insight` stops the insight services and the research controller, which
-cancels active runs at their next request. Without a profile, `stop` stops every service, the downloader and the
+WebUI. The terminal server, insight and research services also stop if the other profile
+is idle. `loaf stop insight` stops the insight services; `loaf stop research` stops the research controller, which
+cancels active runs at their next request, and the web UI. Without a profile, `stop` stops every service, the downloader and the
 terminal server included. Compose removes the containers and any project
 network that no kept service still uses; a network used by the other profile
 stays. Named volumes, bind-mounted files, images, container logs and files in a
@@ -439,7 +444,8 @@ how a real run decides.
 
 Submit, inspect and export experiments on the models that Ollama serves.
 `[research] enabled = true` or `manual` lets Ollama start each model runner through
-the research hook; `loaf run insight` starts the controller. The commands reach the
+the research hook. The controller commands start the controller when it is not running and a serving profile with
+the dispatcher runs; `loaf run research` starts it ahead of time. The commands reach the
 controller with `docker compose exec`, so its API needs no host port. Each uses
 `--config-dir PATH` and `--namespace NAME`. [Research](research.md)
 
@@ -453,6 +459,21 @@ controller with `docker compose exec`, so its API needs no host port. Each uses
 | `research reproduce RUN` | Runs a completed run's manifest again and compares each arm within the tolerance. Takes `--wait`. |
 | `research runners` | Lists the model runners that Ollama loaded through the research hook, with their device. |
 | `research capabilities` | Shows the operations that the controller offers, the runner builds and devices where a conformance experiment qualified them, and each staged experiment's manifest digest. [Capabilities](research.md#capabilities-and-api-v2) |
+
+The training commands need `[research.training] enabled = true` and the worker image from `loaf build`. Each runs
+one disposable MS-SWIFT worker container without a network, which reads the research models volume and one
+dataset file read-only and writes the research training volume. They take `--dry-run`, `--config-dir PATH` and
+`--namespace NAME`; `--name NAME` names the new run (default `train-`, `evaluate-` or `export-` and a timestamp).
+Datasets and prompt files are `research/datasets/NAME.jsonl` files of the settings layers.
+[Train and export with MS-SWIFT](research.md#train-and-export-with-ms-swift)
+
+| Command | Effect |
+| --- | --- |
+| `research train MODEL DATASET` | Trains a LoRA adapter on the research model MODEL. Takes `--epochs`, `--learning-rate`, `--rank`, `--max-steps`, `--seed` and `--template`. |
+| `research evaluate MODEL PROMPTS` | Answers a prompt file with MODEL, with the adapter of the run that `--adapter RUN` names. Takes `--template`. |
+| `research export-model RUN --as CHAT` | Merges the run into a GGUF file (`--quantization`, default `Q8_0`) and imports it as the Ollama chat model CHAT; an existing model is never replaced. Serving stops during the import, like `loaf import models`. |
+| `research compare EVAL_RUN CHAT` | Answers the evaluation's prompts with the Ollama model CHAT in a disposable container without a network, and records both answers side by side with the exact-match counts. |
+| `research outputs` | Lists the runs, evaluations and exports with their records; an export is releasable once `compare` ran on its chat model. |
 
 See [run](#run), [restart](#restart) and [stop](#stop) for the controller's
 lifecycle. [Insight](insight.md)
@@ -502,7 +523,7 @@ to record apart from the transfer media.
 
 Name the types `source`, `config`, `installers`, `images`, `models`, `webui`,
 `terminal`, `mcpo`, `research`, `research-runs`,
-`insight-openlit`, `login` and `vllm`, or the aliases `project` and
+`research-training`, `insight-openlit` and `research-models`, or the aliases `project` and
 `volumes`, or omit them to save every available type. `source` is available in a
 source checkout; `terminal` adds `webui`. Without type names, `terminal` is
 included when the terminal server is enabled and `[terminal_server]
@@ -510,11 +531,10 @@ include_in_backup` is true, the default; `research`, the recipes, adapters and
 manifests, when research is enabled and `[research] include_in_backup` is true;
 and `research-runs` only with `[research.controller] include_runs_in_backup = true`.
 Each enabled telemetry destination is included according to its `include_in_backup`
-setting. `login` is included when the login service is enabled and `[login]
-include_in_backup` is true, and `vllm`, with the vLLM image in `images`, when vLLM is
-enabled and `[vllm] include_in_backup` is true. `volumes` includes staged research
-artifacts, the login service's accounts and the vLLM checkpoints when enabled. The
-research runs, destination, login and vllm types stop serving to capture consistent data.
+setting. Backup includes `research-models`, the safetensors research models. `research-training`, the MS-SWIFT worker's outputs, joins them while `[research.training]` is enabled, and
+`volumes` includes
+staged research artifacts, the research models and the training outputs. The research runs and OpenLIT
+types stop serving to capture consistent data.
 [Archive contents](transfer.md#select-archive-types)
 
 A source checkout builds the executable from its working files first. Other
@@ -581,7 +601,7 @@ data. **Next step** shows `setup terminal-server-key` when the terminal
 server is enabled and its key is missing. Otherwise it shows `run offline`,
 with `--cpu` after a CPU replay. A note follows when the settings let models
 run chat container commands as root. A selected backup supplies its saved
-namespace. Only `source`, `installers`, `models`, `research` and `vllm` restore
+namespace. Only `source`, `installers`, `models`, `research`, `research-models` and `research-training` restore
 into another `--namespace`.
 
 Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, and `-a` or
@@ -640,7 +660,7 @@ Print Open WebUI Tether installation instructions. Takes the global options.
 #### integration nginx
 
 Print an nginx HTTPS reverse proxy configuration for the selected Open WebUI
-address, with a site for the login service and each enabled insight dashboard
+address, with a site for each enabled insight dashboard
 that has an https `url`. Uses `--config-dir PATH`.
 
 [Reverse proxy setup](open-webui.md#reverse-proxy-for-open-webui)
@@ -648,24 +668,20 @@ that has an https `url`. Uses `--config-dir PATH`.
 #### integration apache2
 
 Print an Apache HTTPS reverse proxy configuration for the selected Open WebUI
-address, with a site for the login service and each enabled insight dashboard
+address, with a site for each enabled insight dashboard
 that has an https `url`. Uses `--config-dir PATH`.
 
 [Reverse proxy setup](open-webui.md#reverse-proxy-for-open-webui)
 
 ### secrets
 
-List the Rauthy administrator password, Open WebUI and OpenLIT OIDC client secrets
-and the terminal server key. Without `-v` it prints
-only the names and locations.
-
-`-v` also prints the secret values. It asks first; `--allow-secrets-printing`
-skips the question for non-interactive use. Certificates, CA keys and the
-service database passwords are never printed.
-
+List the Open WebUI administrator sign-up, the initial OpenLIT administrator
+password and the terminal server key. By default, the command prints the
+names and locations. Use `-v` to print the values after confirmation.
+`--allow-secrets-printing` skips the question for non-interactive use.
 Uses `--config-dir PATH`.
 
-[Login service](open-webui.md#one-sign-in-through-the-login-service)
+[OpenLIT sign-in](insight.md#openlit)
 
 ### test
 

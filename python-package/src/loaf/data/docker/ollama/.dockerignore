@@ -1,7 +1,9 @@
-# The Dockerfile copies only the export helper, the startup wrapper, the version guard and the research hook.
+# The Dockerfile copies only the export helper, the startup wrapper, the version guard, the research hook and the model import.
 *
 !export-modelfiles.sh
 !start-ollama-offline.sh
 !research-runner
 !ollama-version-guard.sh
 !research-dispatcher.py
+!import-models.py
+!compare-chat.py

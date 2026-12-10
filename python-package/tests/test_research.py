@@ -2,7 +2,6 @@
 """Fast checks of the research hook, dispatcher, controller and launcher integration without Docker."""
 
 from contextlib import redirect_stderr, redirect_stdout
-import base64
 import gzip
 from hashlib import sha256
 import importlib.util
@@ -15,7 +14,6 @@ import sqlite3
 import struct
 import subprocess
 import sys
-import tarfile
 import tempfile
 import threading
 import time
@@ -25,7 +23,7 @@ from unittest.mock import patch
 import urllib.error
 import urllib.request
 
-from loaf import cli, config, insight, research
+from loaf import cli, config, insight, research, training
 from tests import DATA, ROOT, StockDefaultsTestCase
 
 RESEARCH = DATA / "docker/research"
@@ -45,10 +43,9 @@ def load(name: str, path: Path):
 gguf = load("gguf", RESEARCH / "gguf.py")
 collector = load("loaf_research_collector_test", RESEARCH / "collector.py")
 otlp = load("otlp", RESEARCH / "otlp.py")
-account = load("account", RESEARCH / "account.py")
 controller = load("controller", RESEARCH / "controller.py")
 client = load("client", RESEARCH / "client.py")
-for _name in ("gguf", "otlp", "account", "controller", "client"):
+for _name in ("gguf", "otlp", "controller", "client"):
     sys.modules.pop(_name)
 dispatcher = load("loaf_research_dispatcher_test", OLLAMA / "research-dispatcher.py")
 
@@ -153,7 +150,7 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertEqual(research.backup_types(settings), ("research",))
         self.assertEqual(insight.backup_types(settings), ("insight-openlit",))
         self.assertEqual(insight.describe_modes(settings),
-                         "research true; controller true, telemetry manual, openlit manual")
+                         "research true; ui false, controller true, telemetry manual, openlit manual")
         self.assertIsNone(insight.problem(settings))
 
         lonely = dataclasses.replace(settings, insight_openlit_enabled="false")
@@ -169,7 +166,7 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertEqual(insight.mode(settings, "openlit"), "true")
         self.assertEqual(insight.services(settings, "manual"), insight.COMPONENT["controller"].services)
         self.assertEqual(insight.describe_modes(settings),
-                         "research manual; controller manual, telemetry false, openlit true")
+                         "research manual; ui false, controller manual, telemetry false, openlit true")
 
         # The Ollama hook and dispatcher stay on, so loaf run research can reach them.
         self.assertEqual(settings.compose_variables()["LOAF_RESEARCH_ENABLE"], "true")
@@ -265,20 +262,22 @@ class PlanTests(unittest.TestCase):
 
     # The insight lifecycle never touches unrelated serving containers.
     def test_the_insight_lifecycle_never_touches_other_services(self):
-        leftover, start = insight.lifecycle_steps("run", wait_timeout=60, start=(research.SERVICE,))
-        self.assertEqual(leftover.arguments, ("down", *insight.ALL_SERVICES[:-1]))
-        self.assertEqual(start.profiles, (insight.PROFILE,))
+        leftover, start = insight.lifecycle_steps("run", wait_timeout=60, start=(research.SERVICE,),
+                                                  profile="research")
+        self.assertEqual(leftover.arguments, ("down", training.UI_SERVICE))
+        self.assertEqual(start.profiles, ("research",))
         self.assertIn("--no-deps", start.arguments)
         self.assertEqual(start.arguments[-1], research.SERVICE)
-        self.assertIn("--force-recreate", insight.lifecycle_steps("restart", wait_timeout=0,
+        self.assertIn("--force-recreate", insight.lifecycle_steps("restart", wait_timeout=0, profile="research",
                                                                   start=(research.SERVICE,))[-1].arguments)
-        everything, = insight.lifecycle_steps("run", wait_timeout=0, start=insight.ALL_SERVICES)
-        self.assertEqual(everything.arguments[-len(insight.ALL_SERVICES):], insight.ALL_SERVICES)
+        members = insight.PROFILE_SERVICES["insight"]
+        everything, = insight.lifecycle_steps("run", wait_timeout=0, start=members)
+        self.assertEqual(everything.arguments[-len(members):], members)
         # A stop removes every service of the profile, also those whose section was turned off meanwhile.
-        self.assertEqual(insight.lifecycle_steps("stop", wait_timeout=0)[0].arguments,
-                         ("down", *insight.ALL_SERVICES))
-        self.assertEqual(insight.lifecycle_steps("stop", wait_timeout=0, remove_containers=False)[0].arguments,
-                         ("stop", *insight.ALL_SERVICES))
+        self.assertEqual(insight.lifecycle_steps("stop", wait_timeout=0)[0].arguments, ("down", *members))
+        self.assertEqual(insight.lifecycle_steps("stop", wait_timeout=0, remove_containers=False,
+                                                 profile="research")[0].arguments,
+                         ("stop", *insight.PROFILE_SERVICES["research"]))
 
         check = research.dispatcher_check("online")
         self.assertEqual(check.profiles, ("online",))
@@ -299,6 +298,16 @@ class CliTests(StockDefaultsTestCase):
     def invoke(self, *arguments):
         return cli.main(["--project-dir", str(self.project), *arguments])
 
+    # The dry run of research evaluate passes --adapter on to the worker as its training run.
+    def test_evaluate_dry_run_applies_the_adapter(self):
+        (self.project / "config/config.ini").write_text("[research]\nenabled = true\n[research.training]\nenabled = true\n")
+        (self.project / "config/research/datasets").mkdir(parents=True)
+        (self.project / "config/research/datasets/prompts.jsonl").write_text('{"messages": []}\n')
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.invoke("research", "evaluate", "tiny", "prompts", "--adapter", "run1", "--name", "ev1",
+                                         "--dry-run"), 0)
+        self.assertIn("evaluate.py tiny prompts.jsonl ev1 --run run1", output.getvalue())
+
     # Argument errors are reported before any Docker command runs.
     def test_commands_and_options_are_checked_before_docker(self):
         for arguments, message in (
@@ -309,18 +318,18 @@ class CliTests(StockDefaultsTestCase):
             (("research", "list", "--wait"), "--wait is only supported"),
             (("research", "show", "x", "--output", "a"), "--output and --with-raw"),
             (("research", "list", "--dry-run"), "Omit --dry-run"),
-            (("run", "elsewhere"), "offline, online or insight"),
+            (("run", "elsewhere"), "offline, online, insight or research"),
         ):
             with self.subTest(arguments=arguments), redirect_stderr(io.StringIO()) as errors, \
                     self.assertRaises(SystemExit):
                 self.invoke(*arguments)
             self.assertIn(message, errors.getvalue())
 
-    # Dry runs preview only the controller and the full stop set.
-    def test_run_insight_previews_only_the_controller(self):
+    # Dry runs preview only the research services and each profile's full stop set.
+    def test_run_research_previews_only_the_controller(self):
         (self.project / "config/research.key").write_text("k" * 64)
         with redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(self.invoke("run", "insight", "--dry-run", "-vv"), 0)
+            self.assertEqual(self.invoke("run", "research", "--dry-run", "-vv"), 0)
         text = output.getvalue()
         self.assertIn("--no-deps", text)
         self.assertIn("compose.research.yml", text)
@@ -328,7 +337,11 @@ class CliTests(StockDefaultsTestCase):
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(self.invoke("stop", "insight", "--dry-run", "-vv"), 0)
         down = next(line for line in output.getvalue().splitlines() if " down " in line)
-        self.assertTrue(down.endswith(" down " + " ".join(insight.ALL_SERVICES)), down)
+        self.assertTrue(down.endswith(" down " + " ".join(insight.PROFILE_SERVICES["insight"])), down)
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.invoke("stop", "research", "--dry-run", "-vv"), 0)
+        down = next(line for line in output.getvalue().splitlines() if " down " in line)
+        self.assertTrue(down.endswith(" down " + " ".join(insight.PROFILE_SERVICES["research"])), down)
 
     # Staging output is hidden unless verbose; the stage step itself stays visible.
     def test_download_hides_research_staging_output_without_verbose(self):
@@ -357,8 +370,7 @@ class CliTests(StockDefaultsTestCase):
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(self.invoke("run", "insight", "--dry-run", "-vv"), 0)
         up = next(line for line in output.getvalue().splitlines() if " up " in line)
-        self.assertTrue(up.endswith("insight-openlit-clickhouse insight-openlit insight-telemetry "
-                                    "research-controller"), up)
+        self.assertTrue(up.endswith("insight-openlit-clickhouse insight-openlit insight-telemetry"), up)
         self.assertIn("compose.insight-telemetry.yml", up)
         (self.project / "config/config.ini").write_text("[research]\nenabled = true\n[insight.telemetry]\n"
                                                          "enabled = manual\n")
@@ -370,7 +382,7 @@ class CliTests(StockDefaultsTestCase):
     def test_disabled_research_names_the_setting(self):
         (self.project / "config/config.ini").write_text("")
         with redirect_stderr(io.StringIO()) as errors:
-            self.assertEqual(self.invoke("run", "insight", "--dry-run"), 1)
+            self.assertEqual(self.invoke("run", "research", "--dry-run"), 1)
         self.assertIn("[research] enabled = true", errors.getvalue())
         with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
             self.invoke("download", "research", "--dry-run")
@@ -379,7 +391,7 @@ class CliTests(StockDefaultsTestCase):
     # A missing research key stops the controller start with setup guidance.
     def test_a_missing_key_stops_the_controller_start(self):
         with redirect_stderr(io.StringIO()) as errors:
-            self.assertEqual(self.invoke("run", "insight", "--dry-run"), 1)
+            self.assertEqual(self.invoke("run", "research", "--dry-run"), 1)
         self.assertIn("Research key file is missing", errors.getvalue())
         self.assertIn("setup research-key", errors.getvalue())
 
@@ -651,30 +663,15 @@ class ControllerTests(unittest.TestCase):
         prompt = self.manifest["examples"][0]["prompt"]
         return [token(f"{prompt}{text}".split(" ")[-1]) for text in self.manifest["examples"][0]["candidates"]]
 
-    def test_account_api_scopes_runs_exports_and_cancellation(self):
+    def test_operator_api_preserves_historical_owners(self):
         store = controller.Store(self.root / "runs")
         self.addCleanup(store.db.close)
         mine, theirs, historical = (f"20261206-001530-00000{i}" for i in range(3))
         for run, owner in ((mine, "me"), (theirs, "them"), (historical, None)):
             store.add(run, "experiment", None, owner=owner)
             (store.root / run).mkdir()
-        (store.root / theirs / "result.json").write_text('{"private":"other researcher"}')
-        directory = store.root / mine
-        (directory / "manifest.json").write_text("{}")
-        (directory / "result.json").symlink_to(store.root / theirs / "result.json")
-        os.link(store.root / theirs / "result.json", directory / "environment.json")
-        (directory / "raw").mkdir()
-        (directory / "raw/response.json").write_text("{}")
-        (directory / "backup-note.txt").write_text("operator note")
 
-        class FixtureAuth:
-            def owner(self, authorization):
-                if authorization == "Bearer my-token":
-                    return "me"
-                raise account.Rejected(controller.HTTPStatus.UNAUTHORIZED, "token required")
-
-        class IsolatedHandler(controller.AccountHandler):
-            account_auth = FixtureAuth()
+        class IsolatedHandler(controller.Handler):
             key = b"operator-key"
 
         IsolatedHandler.store = store
@@ -685,74 +682,17 @@ class ControllerTests(unittest.TestCase):
         self.addCleanup(thread.join)
         self.addCleanup(server.shutdown)
 
-        def request(path, authorization="Bearer my-token", method="GET"):
+        def request(authorization):
             return urllib.request.urlopen(urllib.request.Request(
-                f"http://127.0.0.1:{server.server_port}{path}", method=method,
+                f"http://127.0.0.1:{server.server_port}/v2/runs",
                 headers={"Authorization": authorization}), timeout=3)
 
-        with request("/v2/runs") as response:
-            self.assertEqual([run["id"] for run in json.load(response)["runs"]], [mine])
-        with request(f"/v2/runs/{mine}") as response:
-            result = json.load(response)
-            self.assertEqual(result["id"], mine)
-            self.assertIsNone(result["result"])
-        with request(f"/v2/runs/{mine}/export") as response:
-            with tarfile.open(fileobj=io.BytesIO(response.read()), mode="r:gz") as archive:
-                self.assertEqual(archive.getnames(), [f"{mine}/manifest.json"])
+        with request("Bearer operator-key") as response:
+            self.assertCountEqual([run["id"] for run in json.load(response)["runs"]], [mine, theirs, historical])
         with self.assertRaises(urllib.error.HTTPError) as found:
-            request(f"/v2/runs/{mine}/export?raw=1")
-        self.assertEqual(found.exception.code, 403)
-        (directory / "result.json").unlink()
-        (directory / "result.json").write_text('{"observations": []}')
-        with request(f"/v2/runs/{mine}/export") as response:
-            with tarfile.open(fileobj=io.BytesIO(response.read()), mode="r:gz") as archive:
-                self.assertEqual(archive.getnames(), [f"{mine}/manifest.json", f"{mine}/result.json"])
-        # Group sharing stays off: a stored grant gives no other account access, and only known actions store.
-        store.execute("INSERT INTO run_grants VALUES (?, ?, ?)", theirs, "g" * 24, "use")
-        with self.assertRaises(sqlite3.IntegrityError):
-            store.execute("INSERT INTO run_grants VALUES (?, ?, ?)", theirs, "g" * 24, "read-all")
-        for run in (theirs, historical):
-            for suffix, method in (("", "GET"), ("/export", "GET"), ("/cancel", "POST")):
-                with self.subTest(run=run, suffix=suffix), self.assertRaises(urllib.error.HTTPError) as found:
-                    request(f"/v2/runs/{run}{suffix}", method=method)
-                self.assertEqual(found.exception.code, 404)
-        with self.assertRaises(urllib.error.HTTPError) as found:
-            request("/v1/runs", authorization="Bearer operator-key")
+            request("Bearer account-token")
         self.assertEqual(found.exception.code, 401)
-        self.assertEqual(len(store.runs()), 3)
-
-    def test_account_verification_uses_current_provider_roles(self):
-        auth = account.AccountAuth("http://login.example.test/auth/v1", "unused")
-        subject = "s" * 24
-        claims = {"typ": "Bearer", "aud": "loaf-research", "azp": "loaf-research", "iss": auth.issuer,
-                  "sub": subject, "exp": int(time.time()) + 600}
-
-        def bearer(payload):
-            data = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode().rstrip("=")
-            return f"Bearer header.{data}.signature"
-
-        with patch.object(auth.http, "open", return_value=io.BytesIO(json.dumps(
-                {"sub": subject, "roles": ["researcher"]}).encode())) as lookup:
-            owner = auth.owner(bearer(claims))
-            # The same opaque account as the WebUI's inference identity (inference_identity.py) for this subject.
-            self.assertEqual(owner, sha256(f"http://login.example.test/auth/v1/\0{subject}".encode()).hexdigest())
-            for overrides in ({"aud": "openlit"}, {"iss": "http://wrong.example.test/"},
-                              {"typ": "ID"}, {"azp": "open-webui"}, {"exp": 1}, {"sub": ""}):
-                with self.subTest(overrides=overrides), self.assertRaises(account.Rejected) as rejected:
-                    auth.owner(bearer({**claims, **overrides}))
-                self.assertEqual(rejected.exception.status, 401)
-            lookup.assert_called_once()
-        invalid = urllib.error.HTTPError(auth.issuer, 401, "Invalid signature", None, None)
-        with patch.object(auth.http, "open", side_effect=invalid):
-            with self.assertRaises(account.Rejected) as rejected:
-                auth.owner(bearer(claims))
-            self.assertEqual(rejected.exception.status, 401)
-        for roles in (["admin", "rauthy_admin"], ["user", "ferry_researcher"], "researcher"):
-            with patch.object(auth.http, "open", return_value=io.BytesIO(json.dumps(
-                    {"sub": subject, "roles": roles}).encode())), self.subTest(roles=roles):
-                with self.assertRaises(account.Rejected) as rejected:
-                    auth.owner(bearer(claims))
-                self.assertEqual(rejected.exception.status, 403)
+        self.assertEqual([run["id"] for run in store.runs("me")], [mine])
 
     def test_account_retries_and_queued_authorization_are_scoped(self):
         folder = self.root / "config/experiments"

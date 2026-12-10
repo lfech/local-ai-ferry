@@ -16,7 +16,9 @@ from webui_chat import WebUIChat
 
 
 FIXTURES = Path(__file__).resolve().parent
-MODEL = "hf.co/bartowski/SmolLM2-135M-Instruct-GGUF:Q2_K"
+SOURCE = "hf.co/bartowski/SmolLM2-135M-Instruct-GGUF:Q2_K"
+REVISION = "09816acd5d99df7be770d85ea30822623dab342c"
+MODEL = "test:latest"
 WEBUI_IMAGE = "ghcr.io/open-webui/open-webui:v0.13.4-slim@sha256:0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676"
 OLLAMA_IMAGE = "loaf-ollama-cpu"
 CUDA_IMAGE = "loaf-ollama-cuda13"
@@ -164,7 +166,7 @@ def rehearse(executable, root, compression, retain, *, chat_only, ollama_image, 
     )
     settings += f"[transfer]\ncompression_level = {compression}\n"
     (source / "config/config.ini").write_text(settings, encoding="utf-8")
-    (source / "config/models.ini").write_text(f"[models.default]\nmodel_gguf = {MODEL}\n", encoding="utf-8")
+    (source / "config/models.ini").write_text(f"[models.chat.test]\nmodel_gguf = {SOURCE}\nrevision_gguf = {REVISION}\n", encoding="utf-8")
 
     try:
         if not chat_only:

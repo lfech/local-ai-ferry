@@ -40,11 +40,14 @@ The `webui` backup type carries the key and the account data to another host.
 
 ### Accounts and private chats
 
-Open WebUI closes sign-up after the first account becomes its administrator. The administrator adds further
-accounts under **Admin Panel → Users**. If sign-up is reopened in the admin settings, new accounts wait as
-pending until an administrator approves them. With the login service, Rauthy decides who can sign in instead.
+On a fresh WebUI volume, create the first administrator from the sign-in page. Open WebUI then closes sign-up.
+Create each additional account under **Admin Panel → Users**, choose its role, and deliver its initial password
+privately. Keep sign-up closed for manual account administration. Use the user's edit dialog to change roles,
+reset a password, or sign out all devices when revoking access.
+[Open WebUI roles](https://docs.openwebui.com/features/authentication-access/rbac/roles/) ·
+[Recover an existing account after upgrade](upgrade.md#switch-to-native-application-accounts)
 
-Each account's chats stay private in every sign-in mode. Loaf sets `ENABLE_ADMIN_CHAT_ACCESS` and
+Each account's chats stay private. Loaf sets `ENABLE_ADMIN_CHAT_ACCESS` and
 `ENABLE_ADMIN_EXPORT` to `false`, so WebUI administrators can neither open other accounts' chats nor download
 the chat database or all chats. Move WebUI data with the `webui` backup type.
 [Open WebUI environment variables](https://docs.openwebui.com/getting-started/env-configuration/)
@@ -55,7 +58,6 @@ Loaf enables API keys by default in both serving profiles. Set
 `[webui] api_keys_enable = false` in `config.ini` and run `loaf run` or
 `loaf restart` to disable them. The [settings sync](#settings-sync) applies
 the value even when the WebUI database already has a different one saved.
-With [Rauthy sign-in](#one-sign-in-through-the-login-service), WebUI requires a Ferry session and rejects API keys.
 
 Create a key in **Settings → Account** under **Secrets**. An administrator
 must grant the **API Keys** feature permission before a non-admin account
@@ -76,131 +78,12 @@ this mode on a connected host.
 [Open WebUI single-user mode](https://docs.openwebui.com/getting-started/quick-start/#single-user-mode-no-login) ·
 [Docker loopback publishing](local-network.md#remove-local-network-publishing)
 
-### One sign-in through the login service
+### Ollama access
 
-The login service runs Rauthy as the source of accounts for Open WebUI and
-OpenLIT. Both applications send their users to Rauthy for sign-in.
-
-1. Set `[login] enabled = true` in `config.ini`. A blank `[login] tls_host`
-   is the deployment namespace below `localhost`, `loaf.localhost` or
-   `loaf-NAME.localhost`; set a real domain only behind a TLS reverse proxy.
-   `[webui] auth` must stay `true`.
-2. Run `loaf setup login-key` and `loaf build`. The setup step writes the
-   service's secrets, its certificate authority and a certificate for
-   `[login] tls_host` to `[login] secret_file`.
-3. Leave `[login] url` blank for plain HTTP. The login service then answers at
-   `http://login.localhost:PORT` (`http://login.localhost:3100` by default).
-   Browsers resolve every name below `localhost` to this machine, so this needs
-   neither a hosts entry nor a trusted certificate.
-4. To put the login service behind a TLS reverse proxy, set
-   `[login] url = https://login.example.org` and
-   `[login] tls_host = login.example.org`, run `loaf setup login-key` again to
-   issue its certificate, and print the proxy's sites with
-   `loaf integration nginx` or `loaf integration apache2`. The proxy forwards
-   the login name to `[login] bind_address:[login] port`; the applications
-   reach the name on the internal login network.
-5. Run `loaf run offline` or `loaf run online`. The ready message names the
-   login service's account page.
-
-Sign in as `admin@[login] tls_host` with `ADMIN_PASSWORD` from the secret file
-and change the password on the account page. The administrator's own
-administration at `/auth/v1/admin` needs no second factor. MFA stays optional:
-an account can register a passkey, or email OTP, which Rauthy offers as its
-only OTP provider and which needs an SMTP server that loaf does not configure.
-
-The Rauthy administrator manages accounts, passwords and Ferry grants under **Users**. Assign `user` to
-anyone who needs WebUI chat, including researchers who chat. Assign both `user` and `admin` to administrators
-who need the native WebUI admin panel. Apply these grants to the initial Rauthy account too if it needs WebUI
-access. The WebUI grants apply from the first sign-in. `rauthy_admin` grants Rauthy's own administration.
-Deleting a role in Rauthy removes that grant from every account, including when another role has the same name.
-
-| Role in the login service | Open WebUI | OpenLIT |
-| --- | --- | --- |
-| `user` and `admin` | Administrator | Dashboard access |
-| `admin` alone | No WebUI grant | Dashboard access |
-| `user` | User | No dashboard grant |
-| `researcher` alone | No WebUI grant | No dashboard grant |
-| none | No WebUI grant | No dashboard grant |
-
-The login service also records each account's consent to training use as a group under **Users**. Only the
-Rauthy administrator assigns these groups. Give each account one of them; an account with more than one counts
-as not released:
-
-| Group | Chats as training data |
-| --- | --- |
-| `consent-given` | Released |
-| `consent-awaiting` | Not released; the account has not decided yet |
-| `consent-denied` | Not released |
-| none | Not released, as for `consent-awaiting` |
-
-Change the group whenever the account holder gives or withdraws consent. A change applies to training data
-exported afterwards. It does not remove what an earlier export already used: removing that influence needs
-a revoked or retrained adapter. Ferry does not export training data yet, so these groups have no effect so far.
-
-Open WebUI uses the linked OIDC subject for sign-in. Existing password accounts with the same email
-need an explicit account migration to retain their chats under Rauthy sign-in. Ferry WebUI sessions expire
-30 minutes after sign-in. Protected requests also check the session's current grants with Rauthy. Losing
-the required grant, losing WebUI admin privileges, revoking the OAuth session or losing contact with Rauthy
-ends access through the current session on the next protected request. Rebuild the WebUI image when applying
-this policy and sign in again to issue a session under it. Setting `enabled = false`
-stops the login service at the next `loaf run` and restores Open WebUI's
-password sign-in and sign-up. OpenLIT then asks for its [local password](insight.md#openlit).
-
-With the default `[login] url`, an SSH forward also needs
-`-L 3100:127.0.0.1:3100`, and the browser opens `http://login.localhost:3100`.
-Behind a reverse proxy, set `[login] webui_url` to the address that users visit,
-because the login service accepts sign-ins only for that address.
-
-[Login settings](configuration.md#settings-and-shipped-defaults) ·
-[Login data in backups](transfer.md#select-archive-types) ·
-[Rauthy documentation](https://sebadob.github.io/rauthy/)
-
-### Ollama access with Rauthy
-
-In login-enabled deployments, the inference router connects Open WebUI to the bundled Ollama service in
-both serving profiles. Change the shared model catalogue in the selected `models.ini` and run `loaf run`
-for the serving profile to apply it. Open WebUI model access grants still apply to this catalogue. Ollama
-downloads, imports and server management use the operator's `loaf` commands. [Model selection](launcher.md#select-models)
-
-### vLLM access
-
-When vLLM is enabled, Ferry's WebUI connection to Ollama lists and serves only
-the configured Ollama catalogue, including when the login service is disabled.
-[Catalogue and GPU placement](launcher.md#place-ollama-and-vllm)
-
-With `[vllm] enabled = true`, loaf keeps one OpenAI-compatible connection in Open WebUI for the
-[vLLM backend](launcher.md#vllm): `http://vllm:8000/v1` without the login service, or the `inference-vllm`
-router at `http://inference-vllm:8090/v1` with it. An administrator grants access to each model name in
-**Workspace → Models**, as for Ollama's models. WebUI looks up the current grants and signs a 30-second
-assertion for the account and deployed pins. The router filters model listings to the signed grants and
-requires the exact granted alias on each completion. vLLM accepts these requests only from a router using
-the current base and adapter pins. Its adapter-management, tokenizer and metrics routes stay unreachable,
-and Open WebUI has no direct route to vLLM with Rauthy. [vLLM API-key scope](https://docs.vllm.ai/en/v0.34.0/usage/security/)
-
-The settings sync replaces only the address that loaf saved, keeps the saved options of loaf's connection and the
-administrator's own connections, and removes loaf's connection when vLLM is turned off. When it turns Open WebUI's
-OpenAI API on for vLLM, it turns off the connections that the API had kept inactive, such as Open WebUI's default
-`https://api.openai.com/v1`, so that none of them starts to answer. The connection follows the deployment also with
-`[webui] disable_startup_config_sync = true`.
-
-### Account identity and revocation
-
-Ferry services accept only access tokens that the configured login issuer issued to their own client. Each
-service sends the token to Rauthy's user-info endpoint, so Rauthy verifies the signature, expiry and enabled
-account and returns the current grants. A missing grant, an unexpected subject or an unreachable login service
-denies access. Ferry identifies an account by the issuer and Rauthy subject, never by email.
-The research API and model routing derive the same opaque account ID from these values. Keep `[login] tls_host`
-and `[login] url` when restoring a deployment so that its accounts keep their resources.
-
-| Service | Grant checked | When a grant is removed or the account is disabled |
-| --- | --- | --- |
-| Open WebUI | `user`, and `admin` for administration | The next protected request ends the session. Every session ends 30 minutes after sign-in. |
-| Model routing | WebUI session | Each request carries a 30-second assertion from the current WebUI session. |
-| OpenLIT | `admin` | The next page or API request needs a new sign-in. |
-| Research account API | `researcher` | The next request is refused. A queued run fails at its start, and a running run finishes. Its results remain visible after the grant is restored. |
-
-The research controller keeps a submitted token in memory until the run starts and does not refresh it, so a
-queued run needs a token that is still valid at its start.
+Change the model catalogue in the selected `models.ini` and run `loaf run` for the serving profile to
+apply it.
+Manage model access in Open WebUI, and use `loaf` commands to download, import or manage models.
+[Model selection](launcher.md#select-models)
 
 ## Image and features
 
@@ -213,6 +96,7 @@ the bundled runtimes for embeddings, speech and document extraction. Knowledge
 search on slim needs external embeddings and a PostgreSQL server with
 pgvector for vector storage. Document extraction and voice likewise need
 compatible services for the features you use.
+
 
 For local processing inside the WebUI container, set `webui_image` to a
 standard image such as `ghcr.io/open-webui/open-webui:v0.13.4` and run
@@ -279,7 +163,7 @@ Set `[webui] disable_startup_config_sync = true` to keep the admin panel's
 values instead. Loaf then leaves stored settings alone and Open WebUI only
 seeds missing ones. The connections still follow the deployment: loaf's
 MCPO connections, the bearer key of its saved terminal connection, because
-a stale key breaks those services, and the [vLLM connection](#vllm-access).
+a stale key breaks those services.
 
 Set up image and video connections in **Settings → Images & Videos** in
 the admin area. Select the default models and set the image dimensions and
@@ -407,9 +291,9 @@ loaf integration apache2 > loaf-apache2.conf
 
 Choose one template. Replace `webui.example.invalid` with the hostname users
 will visit, and replace both TLS paths with the certificate chain and private
-key for that hostname. The configuration also has a site for the login service
-with an https `[login] url`, and for each enabled insight dashboard with an
-https `url` ([OpenLIT behind a reverse proxy](insight.md#dashboards-behind-a-reverse-proxy)). Keep WebUI sign-in enabled when serving other users.
+key for that hostname. The configuration also includes a site for OpenLIT if its HTTPS URL is set.
+Keep WebUI sign-in enabled when serving other users.
+[OpenLIT behind a reverse proxy](insight.md#dashboards-behind-a-reverse-proxy)
 Both configurations forward WebSocket upgrades and allow long-running
 responses. The nginx template sets a 100 MiB upload limit.
 
@@ -540,8 +424,8 @@ Use the URL printed by the serving command. Run `loaf status` and check the
 WebUI container if the page fails to load. On another computer, verify the
 [SSH forward](#ssh-forwarding) or [LAN settings](local-network.md).
 If the page loads with an empty model list, check that the chosen model
-is installed and that the saved Ollama connection uses
-`http://ollama-offline:11434`. The saved URL can override the default.
+is installed and check the Ollama connection. In the offline profile the direct Ollama address is
+`http://ollama-offline:11434`.
 
 [Inspect containers and logs](launcher.md#inspect-the-containers)
 

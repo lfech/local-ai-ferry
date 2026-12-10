@@ -67,4 +67,4 @@ OpenLIT still shows its password form with the login service, although it refuse
 ## 5. AGENTS.md
 
 The documentation map has no row for the login service. Proposed row: *Login service: one sign-in for Open
-WebUI, Langfuse and OpenLIT* → [Open WebUI](../../open-webui.md#one-sign-in-through-the-login-service).
+WebUI, Langfuse and OpenLIT* → [Migration from the login service](../../upgrade.md).

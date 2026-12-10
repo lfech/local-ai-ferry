@@ -4,7 +4,7 @@
 
 ### Deferred items
 
-+ [Deferred Ministral tool calls](../records/development.md#deferred-ministral-3b-tool-calls)
++ [Deferred Ministral tool calls](../records/archive.tar.gz)
 
 ### Static analysis warnings
 

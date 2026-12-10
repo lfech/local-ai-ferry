@@ -1,54 +1,35 @@
-# test_catalog.py - Opt-in checks that public example specifiers resolve at HF.
-# Registry metadata validates names/tags, not hardware fit or inference quality.
+# test_catalog.py - Opt-in checks that the pinned example models exist at Hugging Face.
+# The checks read repository listings only; they never download model weights.
 # Set RUN_CATALOG_TESTS=1 before discovery; default tests perform no network I/O.
-"""Small optional registry-manifest requests; never downloads model weights."""
+"""Small optional Hugging Face listing requests for every shipped model list."""
 from concurrent.futures import ThreadPoolExecutor
-import json
 import os
 import unittest
-import urllib.error
-import urllib.request
 
-from loaf import cli
+from loaf import models
 from tests import DATA, ROOT
 
 
-# Fetch the OCI manifest for one registry specifier without pulling layers.
-def fetch_manifest(model):
-    repository, separator, tag = model.removeprefix('hf.co/').partition(':')
-    # HF's /v2 endpoint resolves quantization/filename tags; untagged models resolve as latest.
-    url = f'https://hf.co/v2/{repository}/manifests/{tag if separator else "latest"}'
-    request = urllib.request.Request(url, headers={
-        'Accept': 'application/vnd.docker.distribution.manifest.v2+json',
-        'User-Agent': 'offline-ollama-project-tests',
-    })
-    with urllib.request.urlopen(request, timeout=60) as response:
-        return json.load(response)
-
-
-# --- Public Ollama-compatible registry manifests, without fetching layer blobs ---
-@unittest.skipUnless(os.environ.get('RUN_CATALOG_TESTS') == '1', 'Set RUN_CATALOG_TESTS=1 for public Hugging Face manifest checks.')
+# --- Pinned commits of the public example lists ---
+@unittest.skipUnless(os.environ.get('RUN_CATALOG_TESTS') == '1', 'Set RUN_CATALOG_TESTS=1 for public Hugging Face listing checks.')
 class CatalogTests(unittest.TestCase):
-    # Every documented example must point at a real, well-formed Ollama manifest.
-    def test_every_example_resolves_to_an_ollama_model_manifest(self):
+    # Every pinned chat model has exactly one GGUF file with an LFS checksum, and every research model its weights.
+    def test_every_example_resolves_to_pinned_files(self):
         paths = [
             *sorted((DATA / 'config').glob('model*.ini')),
             *sorted((ROOT / 'docs/examples/models').glob('*.ini')),
         ]
+        entries = [entry for path in paths for entries in vars(models.read(path)).values() for entry in entries]
         # dict preserves first occurrence, so a shared model gets one request.
-        models = dict.fromkeys(model.source for path in paths for model in cli.read_models(path))
+        repositories = dict.fromkeys((entry.repository, entry.revision) for entry in entries if entry.repository)
         with ThreadPoolExecutor(max_workers=4) as workers:
-            requests = {model: workers.submit(fetch_manifest, model) for model in models}
-            for model, request in requests.items():
-                with self.subTest(model=model):
-                    try:
-                        manifest = request.result()
-                    except urllib.error.HTTPError as exc:
-                        with exc:
-                            self.fail(f'{model}: HTTP {exc.code}: {exc.read(400).decode(errors="replace")}')
-                    self.assertEqual(manifest['schemaVersion'], 2)
-                    self.assertTrue(manifest['layers'])
-                    # Reject an implausible metadata-only manifest. Size alone cannot estimate VRAM.
-                    self.assertTrue(any(layer.get('size', 0) > 1_000_000 for layer in manifest['layers']))
-                    for layer in manifest['layers']:
-                        self.assertRegex(layer['digest'], r'^sha256:[0-9a-f]{64}$')
+            listings = {key: workers.submit(models.repository_files, *key) for key in repositories}
+            for entry in entries:
+                with self.subTest(model=entry.source, revision=entry.revision):
+                    files = listings[(entry.repository, entry.revision)].result()
+                    if isinstance(entry, models.ChatModel):
+                        name = models.gguf_file(list(files), entry.quantization)
+                        self.assertTrue(files[name].sha256)
+                    else:
+                        research = [name for name in files if models.research_member(name)]
+                        models.check_research_files(entry, research)

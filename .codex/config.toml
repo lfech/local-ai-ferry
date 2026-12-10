@@ -3,8 +3,9 @@ model_reasoning_effort = "high"
 model_reasoning_summary = "concise"
 review_model = "gpt-6.2-astra"
 
-approval_policy = "never"
-sandbox_mode = "danger-full-access"
+approval_policy = "on-request"
+approvals_reviewer = "auto_review"
+sandbox_mode = "workspace-write"
 web_search = "live"
 
 [agents]
@@ -12,3 +13,6 @@ enabled = true
 max_concurrent_threads_per_session = 4
 default_subagent_model = "gpt-6.2-sol"
 default_subagent_reasoning_effort = "medium"
+
+[sandbox_workspace_write]
+network_access = true

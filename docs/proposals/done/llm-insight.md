@@ -104,7 +104,7 @@ research runs are observable in browser dashboards.
 - **Specification.** `architecture.md` has no research or insight section yet: hook, dispatcher, controller,
   insight and login profiles, `loaf/research` image, archive types `research`, `research-runs`,
   `insight-langfuse`, `insight-openlit` and `login`; `testing.md` lacks the research gate. Needs the author's
-  edit; the login part is drafted in the [login service proposal](login-service.md).
+  edit; the login part is drafted in the [login service proposal](../rejected/login-service.md).
 - **AGENTS.md documentation map** has no rows for [research](../../research.md) and [insight](../../insight.md).
 - **Dashboard access.** Restrict Langfuse, and OpenLIT if chosen, to administrators, for example through a
   Rauthy group on their clients. Today every login account is a Langfuse viewer of all traces.

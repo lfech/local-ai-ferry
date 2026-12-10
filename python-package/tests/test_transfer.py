@@ -315,12 +315,12 @@ class TransferTests(StockDefaultsTestCase):
         # The archive layout and every manifest hash must match the written members.
         members = read_members(self.archive)
         self.assertEqual(list(members), [transfer.MANIFEST, "source.tar", "config.tar", "installers.tar",
-                                         "images.tar", "models.tar", "webui.tar"])
+                                         "images.tar", "models.tar", "webui.tar", "research-models.tar"])
         manifest = self.manifest()
         self.assertEqual((manifest["format"], manifest["version"], manifest["deployment"]),
                          (transfer.ARCHIVE_FORMAT, transfer.ARCHIVE_VERSION, ""))
         self.assertEqual([item["type"] for item in manifest["items"]],
-                         ["source", "config", "installers", "images", "models", "webui"])
+                         ["source", "config", "installers", "images", "models", "webui", "research-models"])
         for item in manifest["items"]:
             for member in item["members"]:
                 self.assertEqual((member["size"], member["sha256"]),
@@ -367,9 +367,11 @@ class TransferTests(StockDefaultsTestCase):
         self.docker_calls.clear()
         self.assertEqual(self.invoke("restore", "--archive", str(self.bundle), custom=False, project=self.destination),
                          0, self.progress.getvalue())
-        self.assertEqual(self.received_payloads(), [
+        received = self.received_payloads()
+        self.assertEqual(received[:3], [
             ("load", self.images), ("restore models", self.models), ("restore webui", self.webui),
         ])
+        self.assertEqual([label for label, _ in received[3:]], ["restore data"])
         self.assertEqual((self.destination / "compose.yml").read_bytes(), b"name: edited\nservices: {}\n")
         self.assertEqual(os.readlink(self.destination / "docs/guide-link.md"), "guide.md")
         self.assertEqual((self.destination / ".git/HEAD").read_bytes(), (self.project / ".git/HEAD").read_bytes())
@@ -382,7 +384,8 @@ class TransferTests(StockDefaultsTestCase):
         self.assertFalse((self.destination / config.TERMINAL_SECRET).exists())
         self.assertFalse(list(self.destination.glob(".loaf-restore-*")))
         self.assertIn("\nRestore complete\n", self.output.getvalue())
-        self.assertIn("  Contents    source, config, installers, images, models, webui", self.output.getvalue())
+        self.assertIn("  Contents    source, config, installers, images, models, research-models, webui",
+                      self.output.getvalue())
         progress = self.progress.getvalue()
         phases = ("Check backup archive\n", "\n  Unpack source.tar:", "\nRestore project files\n",
                   "\nLoad Docker images\n", "\n  Load images.tar:", "\nRestore volumes and runtime data\n",
@@ -394,7 +397,7 @@ class TransferTests(StockDefaultsTestCase):
     def test_types_and_aliases_select_members_and_terminal_adds_webui(self):
         for arguments, members, docker in (
             (("project",), ["config.tar", "installers.tar"], False),
-            (("volumes",), ["models.tar", "webui.tar"], True),
+            (("volumes",), ["models.tar", "webui.tar", "research-models.tar"], True),
             # Without a user volume yet, only the key is saved.
             (("terminal",), ["webui.tar", "terminal/terminal-server.key"], True),
             (("config", "images"), ["config.tar", "images.tar"], True),
@@ -410,7 +413,7 @@ class TransferTests(StockDefaultsTestCase):
         self.add_terminal_volume()
         shutil.rmtree(self.backup_dir)
         self.assertEqual(self.invoke("backup", "volumes"), 0, self.progress.getvalue())
-        self.assertEqual([item["type"] for item in self.manifest()["items"]], ["models", "webui", "terminal"])
+        self.assertEqual([item["type"] for item in self.manifest()["items"]], ["models", "webui", "terminal", "research-models"])
 
         # Unknown, repeated and verify-only members are usage errors.
         for arguments in (("unknown",), ("config", "config"), ("--verify", "config")):
@@ -543,7 +546,7 @@ class TransferTests(StockDefaultsTestCase):
     def test_config_links_stay_links_and_verify_runs_the_restore_checks(self):
         examples = self.project / "config/model-examples"
         examples.mkdir()
-        (examples / "models.8gb.ini").write_text("[models.chat]\nmodel_gguf = hf.co/a/b:Q4_K_M\n", encoding="utf-8")
+        (examples / "models.8gb.ini").write_text("[models.chat.b]\nmodel_gguf = hf.co/a/b:Q4_K_M\n", encoding="utf-8")
         (self.project / "config/models.ini").symlink_to("model-examples/models.8gb.ini")
         self.assertEqual(self.invoke("backup", "config"), 0, self.progress.getvalue())
         with tarfile.open(fileobj=io.BytesIO(read_members(self.archive)["config.tar"])) as settings:
@@ -562,7 +565,7 @@ class TransferTests(StockDefaultsTestCase):
                          0, self.progress.getvalue())
         restored = self.destination / "config/models.ini"
         self.assertEqual(os.readlink(restored), "model-examples/models.8gb.ini")
-        self.assertEqual(restored.read_text(encoding="utf-8"), "[models.chat]\nmodel_gguf = hf.co/a/b:Q4_K_M\n")
+        self.assertEqual(restored.read_text(encoding="utf-8"), "[models.chat.b]\nmodel_gguf = hf.co/a/b:Q4_K_M\n")
         # The restored settings make the directory a project that uses this loaf's Docker project, without a link.
         self.assertFalse((self.destination / "docker-project").exists())
         self.assertTrue((self.destination / "config/config.ini").is_file())
@@ -1321,7 +1324,8 @@ class TransferTests(StockDefaultsTestCase):
     def test_verify_lists_types_and_dry_runs_change_nothing(self):
         self.assertEqual(self.invoke("backup", "--dry-run"), 0)
         self.assertTrue(self.output.getvalue().startswith("Backup preview\n"))
-        self.assertIn("  Contents    source, config, installers, images, models, webui\n", self.output.getvalue())
+        self.assertIn("  Contents    source, config, installers, images, models, research-models, webui\n",
+                      self.output.getvalue())
         self.assertFalse(self.backup_dir.exists())
         self.assertEqual(self.invoke("backup", "project", "images"), 0, self.progress.getvalue())
         created = self.output.getvalue()
@@ -1818,6 +1822,8 @@ class ArchiveValidationTests(unittest.TestCase):
         for label, change, message in (
             ("not loaf", {"format": "other"}, "not a loaf archive"),
             ("older format", {"version": 1}, "uses archive format 1"),
+            ("retired login type", {"items": [{"type": "login", "members": [{**member, "path": "login.tar"}]}]},
+             "Restore it with the loaf release that created the backup"),
             ("member outside its type", {"items": [{"type": "config", "members": [{**member, "path": "images.tar"}]}]},
              "unexpected member"),
             ("negative size", {"items": [{"type": "config", "members": [{**member, "size": -1}]}]}, "unexpected member"),
@@ -1827,6 +1833,12 @@ class ArchiveValidationTests(unittest.TestCase):
                 write_archive(archive, [(transfer.MANIFEST, json.dumps({**manifest, **change}).encode())])
                 with self.assertRaisesRegex(transfer.TransferError, message):
                     transfer.open_archive(archive)
+
+    # Older images-only archives may still carry the retired login image.
+    def test_archive_rejects_retired_login_image(self):
+        payload = image_payload([*transfer.image_names("loaf-recovery"), "loaf/login:recovery"])
+        with self.assertRaisesRegex(transfer.TransferError, "Restore it with the loaf release that created the backup"):
+            transfer.check_member("images.tar", io.BytesIO(payload))
 
     # Terminal volume names and ownership labels derive from the deployment namespace.
     def test_terminal_volume_name_and_labels_follow_the_deployment(self):

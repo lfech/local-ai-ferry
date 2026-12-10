@@ -40,11 +40,13 @@ The master switch and `[research.controller]` accept three startup modes, like t
 | --- | --- |
 | `false` | Off. |
 | `true` | Starts with `loaf run offline` or `loaf run online`. |
-| `manual` | Starts with `loaf run insight` after a serving profile is running. |
+| `manual` | Starts with `loaf run research` after a serving profile is running, or with the first research command that needs it. |
 
 The master switch decides how the controller starts. `true` follows `[research.controller]`: `true` starts it
-with the serving profile, `manual` with `loaf run insight`. `manual` keeps the hook and dispatcher on but holds the
-controller back until `loaf run insight`. `false` turns all of it off. The controller defaults to `manual`.
+with the serving profile, `manual` with `loaf run research`. `manual` keeps the hook and dispatcher on but holds the
+controller back until `loaf run research` or until a research command needs it. `false` turns all of it off. The
+controller defaults to `manual`. The [MS-SWIFT web UI](#the-ms-swift-web-ui) uses the same three modes in
+`[research.ui]`.
 
 1. Run `loaf setup research-key`, then `loaf build` on the connected preparation host. The setup part creates
    the key of the dispatcher, the controller and the collector's runner metrics scrape.
@@ -52,11 +54,55 @@ controller back until `loaf run insight`. `false` turns all of it off. The contr
    `loaf download models --models-file model-examples/models.research.ini`.
 3. Stage the recipes with `loaf download research`.
 4. Start serving with `loaf run offline`. Use `--cpu` on a CPU-only host.
-5. Start the controller, and the enabled insight services set to `manual`, with `loaf run insight`.
-   `loaf stop insight` stops them while serving continues. A serving restart stops them first and starts the
-   services set to `true` again.
+5. Start the research services set to `manual`, the controller and the web UI, with `loaf run research`.
+   Research commands such as `loaf research submit` start the controller themselves while a serving profile with the
+   dispatcher runs. `loaf stop research` stops them while serving continues. The insight services follow
+   `loaf run insight` and `loaf stop insight`. A serving restart stops all of them first and starts the services
+   set to `true` again.
 
 `loaf status` reports the staged adapters, the dispatcher and the controller with the insight services.
+
+## Train and export with MS-SWIFT
+
+`[research.training] enabled = true` and `loaf build` build the `loaf/swift` worker image, which carries MS-SWIFT,
+and, in the CUDA variant, vLLM, plus the llama.cpp converter. `[images] swift_image` selects the variant:
+`loaf-swift-cuda` (default, about 26 GB, uses the GPUs) or `loaf-swift-cpu` (2.31 GB, without vLLM, for hosts without a GPU
+and for tests). Serving-only deployments never build it. Each command below runs one disposable worker container
+without a network, as the image's unprivileged user. It reads the research models volume and one dataset file
+read-only and writes only the `NAMESPACE-research-training` volume, which backups save as `research-training` with the
+worker image. [Configuration](configuration.md#settings-and-shipped-defaults)
+
+```bash
+# config/research/datasets/styles.jsonl holds one {"messages": [...]} per line; prompts.jsonl the prompts.
+loaf research train qwen2.5-0.5b-instruct styles --name styles-1 --max-steps 50
+loaf research evaluate qwen2.5-0.5b-instruct prompts --adapter styles-1 --name styles-eval
+loaf research export-model styles-1 --as qwen-styles
+loaf research compare styles-eval qwen-styles
+loaf research outputs
+```
+
+The model is a folder of the research models volume, which `loaf download models` or `loaf import models` fills from a
+`[models.research.NAME]` entry. A run, evaluation or export that already exists is refused, and each manifest records
+the base model, the dataset or adapter and the tool versions. `export-model` merges the adapter into the model,
+converts it to GGUF with the pinned llama.cpp commit, imports the file as the Ollama chat model after `--as` (the same
+way as `loaf import models`, so serving stops during the import) and removes the merged folder. It writes
+`chat-import.json` with the chat name and the GGUF's SHA-256 next to the export manifest. An existing chat model is never
+replaced.
+
+The same prompts then run on the real serving stack. `research compare` answers an evaluation's prompts with the
+chat model in a disposable Ollama container without a network and writes `ollama-answers.jsonl` and
+`comparison.json` into the evaluation folder: both answers per prompt, whether they match exactly, and the counts.
+`research outputs` calls an export releasable once such a record exists for its chat model and GGUF. Differences are
+expected between MS-SWIFT's inference and Ollama's; the record shows them instead of hiding them.
+
+### The MS-SWIFT web UI
+
+`[research.ui] enabled = true` starts `swift web-ui` from the worker image with the same mounts and an offline
+environment, published only on `127.0.0.1` at `[research.ui] port` (default 7861). `manual` starts it with
+`loaf run research`; `loaf stop research` stops it. The UI is for the operator alone. It has no accounts and no
+separate researcher workspaces, can start training and run arbitrary commands inside its container, and must not
+be exposed through a reverse proxy, an SSH forward to other people or a changed bind address. It sees the research
+models volume read-only and writes its outputs next to those of the commands, in the training volume.
 
 ## Prepare a recipe
 
@@ -91,9 +137,9 @@ experiment ships for it. To use it, add the model and select the recipe:
 
 ```ini
 # models.ini
-[models.qwen-styles]
-name = Qwen2.5-7B-Instruct
+[models.chat.qwen2.5-7b-instruct]
 model_gguf = hf.co/bartowski/Qwen2.5-7B-Instruct-GGUF:Q4_K_M
+revision_gguf = 8911e8a47f92bac19d6f5c64a2e2095bd2f7d031
 
 # config.ini
 [research]
@@ -179,50 +225,11 @@ on the selected runner also fails before measurement.
 ## Reachability
 
 The operator API listens on loopback inside the controller container. `loaf research` reaches it with
-`docker compose exec` and authenticates with the research key.
+`docker compose exec` and authenticates with the research key. This is the supported path for inspecting
+and exporting existing runs, including runs submitted through the retired account API.
 
-## Account API
-
-Set `[research.controller] account_port` to publish an account API on `127.0.0.1`. Enable the login service and
-the research controller, rebuild the research image, and stop and start the deployment to apply the client and
-listener settings. Start `loaf run insight` if the controller is set to `manual`. The ready message shows the
-API address. For access from another machine, use an SSH port forward to that address. Forward the login port
-as well when the login URL is on `localhost`.
-
-1. Use the `device_authorization_endpoint` and `token_endpoint` in the login issuer's `/.well-known/openid-configuration`.
-2. Send form fields `client_id=loaf-research` and `scope=openid` to the device authorization endpoint. Open the
-   returned `verification_uri` and enter the returned `user_code` to sign in and approve the request.
-3. Poll the token endpoint at the returned interval with `client_id=loaf-research`, the returned `device_code`,
-   and `grant_type=urn:ietf:params:oauth:grant-type:device_code`. Send the returned access token with API requests
-   in `Authorization: Bearer TOKEN`. [Rauthy device authorization](https://sebadob.github.io/rauthy/intro.html)
-
-The API requires the `researcher` role and checks the account's current grants with Rauthy on each request and
-before a queued run starts. [Account identity and revocation](open-webui.md#account-identity-and-revocation) A researcher can have one queued or running experiment at a time. Account access
-uses the token issuer and subject, so keep the login issuer URL when restoring access to a deployment's runs.
-Account experiments use an active runner with the staged adapters. When the runner is absent or needs an
-adapter reload, the run fails with a reason for the operator. Passing account conformance measurements stay
-with the run. Only operator runs can qualify operations for a runner build and device. An operator can rerun
-conformance if an earlier account experiment supplied the stored qualification.
-
-| Request | Result |
-| --- | --- |
-| `GET /v2/experiments` | Experiment names and digests staged by the operator. |
-| `POST /v2/runs` | Submit a staged experiment by `manifest_digest`. Retry the request with the same `Idempotency-Key` to recover its run ID. |
-| `GET /v2/runs` | The caller's runs. |
-| `GET /v2/runs/RUN` | State and results for a run belonging to the caller. |
-| `POST /v2/runs/RUN/cancel` | Cancel a run belonging to the caller. |
-| `GET /v2/runs/RUN/export` | Download the caller's run archive. |
-
-The account API returns `404` for other accounts' runs and for historical operator runs. Operators can still
-read those runs through `loaf research`. The account download contains the available manifest, recipe,
-environment and result files. Raw runner responses are available through the operator export. Account run
-measurements stay in the local runs volume.
-
-Each account run belongs to the opaque account ID of the researcher who submitted it. Group sharing is off: no
-group, role or administrator grant opens another account's run through the API. The run store reserves a
-grant table for later sharing. A grant will name a Rauthy group by its ID, not its name, so that renaming a group
-cannot pass access on. It will allow one of the actions `use`, `submit`, `modify`, `share` or `release`, and
-only together with the role that the action needs.
+The loaf administrator will provision MS-SWIFT accounts manually once the pinned deployment is qualified.
+[Research proposal](proposals/llm-research.md)
 
 ## Backups
 
@@ -234,7 +241,7 @@ types carry staged artifacts and run records; the dashboards' types are describe
 ## Acceptance check
 
 The research gate runs the reference fixture with the locally built images in two disposable namespaces. It
-downloads the 73 MB reference model, so it needs Hugging Face access once. Enable both insight dashboards
+downloads the 73 MB reference model, so it needs Hugging Face access once. Enable OpenLIT and the telemetry collector
 before building the images. [Enable research](#enable-research)
 
 ```bash

@@ -2,10 +2,10 @@
 
 > ℹ️ [AI and Development Disclosure](#development-disclosure)&nbsp;&nbsp;-&nbsp;&nbsp;Read before use
 
-[![CLI baseline · 2026-12-06 16:58 — 482/482 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-06-165833-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
+[![CLI baseline · 2026-12-10 16:36 — 481/481 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-10-163656-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
 
 [![Docker · 2026-12-05 16:24 — 42/43 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-12-05-162401-0100--test-badge-run)
-[![Open Terminal · 2026-12-06 16:58 — 20/20 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-06-165833-0100--test-badge-run)
+[![Open Terminal · 2026-12-10 16:36 — 21/21 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-10-163656-0100--test-badge-run)
 [![GPU inference · 2026-12-05 16:24 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-12-05-162401-0100--test-badge-run)
 [![Model catalog · 2026-12-05 11:02 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-12-05-110210-0100--test-badge-run)
 
@@ -209,7 +209,7 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [Agent settings proposal](docs/proposals/done/open-webui-agent-settings.md) | Proposed agent-capable Open WebUI defaults for local models |
 | [AMD GPU proposal](docs/proposals/done/amd-gpu-support.md) | ROCm and ROCDXG acceleration for native Debian and WSL2; implemented, ⚠️ untested on AMD hardware |
 | [Live model research and insight](docs/proposals/done/llm-insight.md) | Summary of the research workbench and the insight dashboards: decisions, evidence, gates and open items |
-| [Login service proposal](docs/proposals/done/login-service.md) | Specification changes for the login service and setting renames that await the author's decision |
+| [Login service proposal](docs/proposals/rejected/login-service.md) | Historical design of the retired shared sign-in service |
 | [Research and adaptation platform proposal](docs/proposals/llm-research.md) | Proposed next research slice: MS-SWIFT, optional vLLM and OpenLIT as the one dashboard; not implemented |
 | [LLM research implementation to-do](docs/proposals/llm-research-todo.md) | Requirements, implementation steps and acceptance checks awaiting approval |
 

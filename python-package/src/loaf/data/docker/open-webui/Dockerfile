@@ -25,10 +25,6 @@ COPY start-webui.py /usr/local/lib/loaf/start-webui.py
 COPY mcpo_connections.py /usr/local/lib/loaf/mcpo_connections.py
 # The chat trace filter that the startup sync installs while [insight.telemetry] is enabled.
 COPY otel_chat_traces.py /usr/local/lib/loaf/otel_chat_traces.py
-COPY ferry_login.py inference_identity.py patch_webui_login.py /tmp/loaf-webui/
-COPY inference_router.py inference_catalogue.py /app/backend/open_webui/utils/
-RUN python3 /tmp/loaf-webui/patch_webui_login.py /app/backend/open_webui/utils \
-        && rm -r /tmp/loaf-webui
 # The upstream image ships almost no bytecode, so each new container compiled Open WebUI and its packages again.
 # Compiling them here starts a new container about a third faster, for about 110 MB of image.
 RUN python3 -m compileall -q -j 0 "$(python3 -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')" \

@@ -9,10 +9,53 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-10 16:37 CET — MS-SWIFT worker in the loaf CLI
+
+- Author decisions: GPU worker by default with a CPU build for tests; the MS-SWIFT web UI as an operator tool without
+  researcher workspaces; `loaf run insight` for OpenLIT and `loaf run research` for the research services, which
+  research commands start themselves.
+- `[images] swift_image` selects the `loaf-swift-cuda` (26.6 GB) or `loaf-swift-cpu` (2.5 GB) target; both carry
+  gradio 5.32.1 for the web UI and a static `llama-quantize`. `[research.training]` enables the build and the
+  commands, `[research.ui]` the web UI.
+- New `loaf research train`, `evaluate`, `export-model`, `compare` and `outputs`, the
+  `NAMESPACE-research-training` volume and the `research-training` backup type. MS-SWIFT's model type and template
+  come from its registry for the pinned repository.
+
+## 2026-12-10 15:10 CET — Chat and research model stores, MS-SWIFT worker prototype
+
+- Author decision: Ollama serves GGUF chat models, MS-SWIFT with vLLM trains safetensors research models, and
+  results return to chat as exported GGUF models. Approved architecture section
+  [Chat and research models](../specification/architecture.md#chat-and-research-models); M0 prototype milestone
+  added at the top of the [research backlog](../proposals/llm-research-todo.md#m0--working-prototype).
+- `models.ini` takes `[models.chat.<name>]` and `[models.research.<name>]`, each with one revision-pinned Hugging
+  Face source or a local `path`. `loaf download models` fetches and verifies the files on the host and imports them
+  in a network-disabled Ollama container; `loaf import models` imports local entries. Research models land in
+  `NAMESPACE-research-models` with `loaf-model.json`; the `research-models` backup type replaces `vllm`.
+- Removed vLLM chat serving: `[vllm]`, its profiles, inference routers, signing key, grants and pins. Open WebUI
+  no longer carries source patches (dependency D7 resolved).
+- New worker image `loaf/swift` (MS-SWIFT 4.6.2, vLLM 0.34.0, vLLM GGUF plugin 0.0.5, llama.cpp converter
+  `f7c9e79`) with `train.py`, `evaluate.py` and `export.py`; `tests/test_docker_swift.py` is opt-in.
+  Not yet wired into the CLI.
+
+## 2026-12-10 12:31 CET — Native research deployment accounts
+
+- Removed Rauthy, the published research account endpoint, and the retired image, archive, CLI and reverse-proxy
+  entry points. The existing operator API still uses its loopback listener and research key.
+- Open WebUI uses manually administered accounts and preserves existing account IDs. With vLLM enabled, the
+  WebUI signs requests using the current native account and model grants. Dedicated gateways route Ollama and
+  vLLM, and a separate internal bridge connects vLLM to its gateway.
+- The pinned OpenLIT dashboard checks its one native instance administrator. The initial local credential is
+  installed once and changes in the application's profile persist.
+- Documented recovery using the previous release before cutover, migration of verified existing accounts, and
+  configuration and legacy archive diagnostics. The MS-SWIFT deployment and account checks remain in P2.
+  [Deployment upgrade](../upgrade.md#switch-to-native-application-accounts) ·
+  [Research backlog](../proposals/llm-research-todo.md#p02--local-accounts-and-ownership)
+- Moved older records to the [record archive](archive.tar.gz) at entry boundaries.
+
 ## 2026-12-06 22:31 CET — Backend switch in models.ini
 
 - `backend = ollama`, the default, or `backend = vllm` selects the engine of a `models.ini` entry. Both accept the same
-  keys, so the one word moves an entry. [vLLM](../launcher.md#vllm)
+  keys, so the one word moves an entry. vLLM
 - vLLM's model name is put in lower case, and loaf prints the name that vLLM serves. All shipped lists gained
   `revision_gguf` and, except Stories15M, `tool_call_parser`.
 
@@ -24,7 +67,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 ## 2026-12-06 22:17 CET — Tool calls with vLLM
 
 - Open WebUI chats with tools failed on vLLM, which had no tool parser. The vLLM entry in `models.ini` now takes
-  `tool_call_parser`; the shipped Qwen 2.5 entry uses `hermes`. [vLLM](../launcher.md#vllm)
+  `tool_call_parser`; the shipped Qwen 2.5 entry uses `hermes`. vLLM
 
 ## 2026-12-06 22:14 CET — Upstream dependencies and vLLM models from models.ini
 
@@ -39,7 +82,7 @@ Earlier entries use the current names for commands, paths and artifacts.
   [dependency list](../issues/dependencies.md).
 - `models.ini` now selects vLLM's model with `backend = vllm`, as GGUF unless it names only safetensors. Its keys are
   `model_gguf`, `revision_gguf`, `model_safetensors` and `revision_safetensors`; all shipped lists name their
-  safetensors originals. The vLLM image adds vLLM's GGUF plugin 0.0.5. [vLLM](../launcher.md#vllm)
+  safetensors originals. The vLLM image adds vLLM's GGUF plugin 0.0.5. vLLM
 
 ## 2026-12-06 17:22 CET — vLLM health after the manifest change
 
@@ -48,7 +91,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 - `loaf download vllm` adopted the existing checkpoint by matching the pinned download and wrote
   `loaf-base.json`; `loaf run online` then started vLLM and its router healthy. The API listed the configured
   alias. An image rebuild and one download are required after upgrading to the manifest change.
-  [Base manifest](../launcher.md#vllm) · [Verification record](verification.md)
+  Base manifest · [Verification record](verification.md)
 
 ## 2026-12-06 17:15 CET — OpenLIT sign-in page
 
@@ -65,7 +108,7 @@ Earlier entries use the current names for commands, paths and artifacts.
   repository and commit, every file's size and SHA-256 digest, the weight shards, tokenizer files,
   chat-template digest, quantization settings and one identity digest over them.
 - Later downloads and `vllm serve` verify the checkpoint against the manifest and fail closed. The live vLLM
-  precondition requires it. [Base manifest](../launcher.md#vllm) · [Verification record](verification.md)
+  precondition requires it. Base manifest · [Verification record](verification.md)
 
 ## 2026-12-06 17:06 CET — Ten-account shared-vLLM qualification
 
@@ -80,18 +123,18 @@ Earlier entries use the current names for commands, paths and artifacts.
   identifies the deployment at both hops. The vLLM entrypoint verifies it before startup.
 - Kept a shared internal routing catalogue of the configured aliases so one account's scoped listing cannot
   displace another account's model. WebUI applies native access grants to the account-facing listings.
-  [vLLM access](../open-webui.md#vllm-access)
+  vLLM access
 
 ## 2026-12-06 16:51 CET — Managed catalogue on the direct Ollama connection
 
 - Applied the selected Ollama catalogue to direct WebUI connections while vLLM is enabled. Listings, metadata and
   completion requests use the same normalized model names as the signed router. Operators prepare or change models
-  through the launcher and Ollama CLI. [Placement](../launcher.md#place-ollama-and-vllm) · [Verification record](verification.md)
+  through the launcher and Ollama CLI. Placement · [Verification record](verification.md)
 
 ## 2026-12-06 16:44 CET — vLLM device placement and duplicate-base selection
 
 - Give vLLM one Docker GPU reservation by index or full UUID. Use the existing Ollama CUDA visibility setting and
-  vLLM memory share to configure simultaneous serving on separate devices or one shared GPU. [Placement](../launcher.md#place-ollama-and-vllm)
+  vLLM memory share to configure simultaneous serving on separate devices or one shared GPU. Placement
 - Check the configured Ollama catalogue before `run` or `restart` selects the same base for vLLM. Recognize the
   same repository, a matching publisher `-GGUF` repository and a mirror's declared `base_model`. An operator can
   opt into serving both representations with `allow_duplicate_base`. [Verification record](verification.md)
@@ -108,10 +151,10 @@ Earlier entries use the current names for commands, paths and artifacts.
 - Added `[vllm] adapters` for named Hugging Face commit pins and settings for the per-batch LoRA limit, CPU adapter
   cache and maximum rank. `loaf download vllm` stages conventional PEFT safetensors against the pinned base and
   records the adapter configuration and weights' SHA-256 digests. The unprivileged server checks the files again
-  and serves approved local adapter paths from the read-only volume. [Static adapters](../launcher.md#stage-static-lora-adapters)
+  and serves approved local adapter paths from the read-only volume. Static adapters
 - The signed inference router recognizes the configured base and adapter names. Open WebUI uses its existing
   model grants for each name. The SQL and Banking77 example pins are documented for the two-account demo.
-  [vLLM access](../open-webui.md#vllm-access)
+  vLLM access
 
 ## 2026-12-06 16:15 CET — vLLM backups and specification
 
@@ -132,16 +175,16 @@ Earlier entries use the current names for commands, paths and artifacts.
   (safetensors, configuration, tokenizer and license only), and both serving profiles start the `vllm` service
   offline, unprivileged and without runtime adapter changes. The author's reference, Qwen2.5-0.5B-Instruct on the
   RTX 4070 Ti SUPER, is the default. `--cpu` and ROCm fail before any change while vLLM is enabled.
-  [vLLM](../launcher.md#vllm)
+  vLLM
 - Open WebUI gets one OpenAI-compatible connection: direct without the login service, and with it through the new
   `inference-vllm` router. The router takes the WebUI's signed account assertions in a new `openai` mode that
   passes only the model listing and text completions for the exact configured name. The WebUI patch signs
   OpenAI requests for that origin. The startup sync keeps loaf's connection current and turns off connections
-  that an inactive OpenAI API had hidden, such as the default `api.openai.com`. [vLLM access](../open-webui.md#vllm-access)
+  that an inactive OpenAI API had hidden, such as the default `api.openai.com`. vLLM access
 - `loaf status` checks the vLLM image; `loaf docker` lists and removes its image and volume. Backups do not carry
   them yet, because a new archive type needs the author's approval.
 - Research runs got a reserved grant table keyed by Rauthy group ID with the actions `use`, `submit`, `modify`,
-  `share` and `release`. Nothing reads it while group sharing is disabled. [Account API](../research.md#account-api)
+  `share` and `release`. Nothing reads it while group sharing is disabled. [Account API](../proposals/rejected/login-service.md)
 - New tests: `tests/test_vllm.py` for settings, plans, the router's OpenAI mode, the assertion origin, the
   connection sync and the download checks; `tests/test_docker_vllm.py` for live serving on the GPU with and
   without the login service. [Verification](verification.md)
@@ -157,7 +200,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 - The login service bootstraps the Rauthy groups `consent-awaiting`, `consent-given` and `consent-denied`.
   Rauthy administrators assign them; only `consent-given` releases an account's chats as training data.
   No consumer exists yet, so the export of P2/P3 must read the account's current group.
-  [Login roles](../open-webui.md#one-sign-in-through-the-login-service)
+  [Login roles](../proposals/rejected/login-service.md)
 - The specification's example of a failed start now names OpenLIT's ClickHouse, with the author's approval.
 
 ## 2026-12-06 14:10 CET — Langfuse removed
@@ -190,7 +233,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 - Documented how each Ferry service validates tokens and derives the opaque account ID. The guide also says
   what happens to sessions, queued runs and running runs when a grant is removed.
-  [Account identity and revocation](../open-webui.md#account-identity-and-revocation)
+  [Account identity and revocation](../proposals/rejected/login-service.md)
 - Closed the legacy role migration without code changes. No Ferry release provisioned `ferry_`-prefixed roles,
   and Rauthy reconciles the bootstrap roles on start.
 
@@ -207,14 +250,14 @@ Earlier entries use the current names for commands, paths and artifacts.
   OpenLIT. `loaf setup insight-key` adds the entry to an older secret file without touching its database
   passwords. `loaf secrets` lists it in place of the default. [Langfuse and OpenLIT](../insight.md#openlit)
 - Reviewed the remaining direct routes and service credentials for the research checklist.
-  [Checklist](../proposals/llm-research-todo.md#p02--canonical-roles-and-trusted-identity)
+  [Checklist](../proposals/llm-research-todo.md#p02--local-accounts-and-ownership)
 
 ## 2026-12-06 11:51 CET — Route authenticated Ollama requests
 
 - Connected login-enabled WebUI to the bundled Ollama backend through an internal router in both serving
   profiles. The router uses the WebUI image and a deployment-specific signing key file. It filters model
   listings and inference to the shared aliases selected in `models.ini` and reserves backend management for
-  the operator. [Ollama access with Rauthy](../open-webui.md#ollama-access-with-rauthy)
+  the operator. [Ollama access with Rauthy](../proposals/rejected/login-service.md)
 - Reconciled saved WebUI connection state when switching profiles. The CLI stops the corresponding router
   when it stops or switches serving profiles.
 
@@ -224,7 +267,7 @@ Earlier entries use the current names for commands, paths and artifacts.
   a separate key and an exact internal origin. An assertion identifies an opaque Ferry account and expires
   after 30 seconds. It binds to the request method and target. The WebUI drops supplied identity headers
   and sends its assertion without cookies or redirects. Production routing and alias authorization remain
-  open in the [research checklist](../proposals/llm-research-todo.md#p02--canonical-roles-and-trusted-identity).
+  open in the [research checklist](../proposals/llm-research-todo.md#p02--local-accounts-and-ownership).
 
 ## 2026-12-06 11:34 CET — Research account execution and downloads
 
@@ -233,7 +276,7 @@ Earlier entries use the current names for commands, paths and artifacts.
   supplied by earlier private runs and keeps those runs and their measurements.
 - Restricted account downloads to the controller's manifest, recipe, environment and result files, with
   linked files excluded. Published result JSON atomically so concurrent readers see a complete document.
-  The operator can still export raw responses. [Account API](../research.md#account-api)
+  The operator can still export raw responses. [Account API](../proposals/rejected/login-service.md)
 
 ## 2026-12-06 11:24 CET — Chat telemetry and migration access
 
@@ -247,7 +290,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 - Bypassed first-account promotion for Rauthy sign-in. Open WebUI requires `user` and grants native admin
   privileges only with both `user` and `admin`. Sessions bind to the configured issuer, assigned native
   role and server-side OAuth session. The app checks current grants on protected requests and caps access at
-  30 minutes per sign-in. Rauthy mode rejects local credentials and API keys. [Open WebUI sign-in](../open-webui.md#one-sign-in-through-the-login-service)
+  30 minutes per sign-in. Rauthy mode rejects local credentials and API keys. [Open WebUI sign-in](../proposals/rejected/login-service.md)
 - Made the full research reference gate selectable on NVIDIA and added build, runner, model and deviation
   details to its output. [Research acceptance check](../research.md#acceptance-check)
 
@@ -256,7 +299,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 - Added an opt-in loopback API for staged experiments. The dedicated Rauthy device client issues access tokens,
   and the API checks the live `researcher` grant at request time and when a queued run starts. Run ownership is
   stored with the result and retry keys are scoped to the requester. Historical runs remain under operator
-  access. Account run measurements stay local. [Research account API](../research.md#account-api)
+  access. Account run measurements stay local. [Research account API](../proposals/rejected/login-service.md)
 
 ## 2026-12-06 00:30 CET — Research P0 access and telemetry cutover
 
@@ -540,7 +583,7 @@ Earlier entries use the current names for commands, paths and artifacts.
   ToDo's plan with Open WebUI. `[login] enabled = true` starts it with the serving profile; the default is off.
   `loaf setup login-key` creates its secrets, a certificate authority limited to `[login] host` and the service
   certificate. Roles `admin` and `user` decide the Open WebUI role; accounts without one stay pending.
-  [Open WebUI](../open-webui.md#one-sign-in-through-the-login-service)
+  [Open WebUI](../proposals/rejected/login-service.md)
 - OpenLIT has no login plugins. It accepts only an Okta provider whose issuer resolves to a public address, so
   the service gets a Compose network alias on an internal network in 198.18.0.0/24, and two build-time patches
   turn off OpenLIT's password provider and give the seeded administrator `[login] admin_email`. The build fails
@@ -550,7 +593,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 - New archive type `login`, login rows in status, the login image in `build`, `docker rm` and backups.
 - Settings review: `[research.controller] api_port` and `api_bind_address` are now `port` and `bind_address`;
   the old keys fail with a hint. Renames of released settings and the architecture changes went to the author
-  as a [proposal](../proposals/done/login-service.md).
+  as a [proposal](../proposals/rejected/login-service.md).
 - A multi-LoRA research request was stopped by a safeguard; no proposal was written.
 
 ## 2026-12-05 13:10 CET — Development workflow: partial research restore
@@ -617,7 +660,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 - Set the reference experiment's conformance tolerance to `0.02` nats and the pinned CPU gate's
   reference check to `0.001` nats. The same-backend reproduction limit remains `0.0001` nats.
 - Verified the research branch selected by the author against the `v0.11.0` tag and recorded deployment,
-  packaging, telemetry and restore results. [Verification](verification.md#2026-12-05-0953-0100--verify-the-research-branch-since-v0110)
+  packaging, telemetry and restore results. [Verification](archive.tar.gz)
 - Repointed two earlier research reports to the Git revision that preserves the author's original decisions.
 
 ## 2026-12-04 15:01 CET — Managed research telemetry and transfer on llm-research
@@ -636,7 +679,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 ## 2026-12-04 13:26 CET — Telemetry collector for Langfuse and OpenLIT, gate 2 (branch llm-research)
 
 Gate 2 of the [research to-do](../proposals/done/llm-insight.md#acceptance-gates). See the
-[Gate 2 verification](verification.md#2026-12-04-132631-0100--verify-gate-2-the-telemetry-collector-with-langfuse-and-openlit-branch-llm-research) for measurements.
+[Gate 2 verification](archive.tar.gz) for measurements.
 
 - New `[telemetry]` section: `enabled`, `network`, `langfuse_endpoint`, `langfuse_key_file`, `openlit_endpoint`,
   `retry_seconds`, with cross-checks before Docker runs.
@@ -827,1371 +870,3 @@ local APT case now uses `sudo apt`).
   container and adds an [untrusted input](../terminal-server.md#untrusted-input) section.
 - [Upgrade](../upgrade.md) notes that existing chat containers switch to the account user.
 - Rebuild `loaf/open-terminal` (`loaf build`) to get the new runner and provisioner.
-
-## 2026-12-02 16:20 CET — Package the committed config defaults and mark defaults in the Debian template
-
-- `loaf package` and `scripts/build-release.sh` now embed `config.ini`, `models.ini` and `mcpo.json` as
-  committed in `config/` at build time (`git show HEAD:config/…`), not the working files.
-  - The build and its dry run name the commit, and say when uncommitted changes in `config/` are left out.
-  - `--default-config-dir` still selects a directory as it is.
-  - Without Git tracking, the working `config/` remains the source.
-  - Release tag builds already used the tag's files.
-- The commented template (`setup.config_template`) is generated from the embedded defaults. It serves the
-  Debian `/etc/loaf/config.ini` and `loaf setup config`.
-  - It lists every setting with its default, so new keys such as `gpu_backend`, `gpu_platform`,
-    `rocr_visible_devices`, `rocdxg_dir` and `disable_startup_config_sync` appear automatically.
-  - Where the defaults list commented alternatives of a key (`ollama_image`, `webui_image`,
-    `apt_source_file`), a `# Packaged default; the other KEY lines are alternatives:` line marks the
-    default, which was indistinguishable before.
-  - The Debian template shows the system path of the APT test repository when the package includes it.
-- A test checks that every setting loaf reads appears in the shipped `config/config.ini`, except the
-  project-only `system_config`. A setting added in code but missing from the defaults would otherwise
-  never reach the commented templates.
-
-## 2026-12-02 16:03 CET — AMD readiness in loaf status, faster status, AMD-capable GPU tests
-
-- `loaf status` has an **AMD GPU (ROCm)** section with `gpu_backend = rocm`.
-  - It always shows the platform, whether the host has the device nodes and WSL libraries, and the GPUs
-    that Ollama discovered in the probe container, or what it found instead.
-  - `-v` adds each host file, the visible-GPU setting, the image's ROCm runtime directory and Ollama's
-    discovery log lines.
-  - The probe container now also reports the image's ROCm runtime, so a CUDA image configured for ROCm is
-    named as such.
-- Status runtime:
-  - The independent image inspections and volume probes run at the same time; the report keeps its order.
-  - The ROCm probe polls Ollama's log every 0.1 s with a 0.3 s grace period instead of 0.5 s and 1 s.
-  - The compose calls, the NVIDIA probe and the port check stay sequential.
-- `RUN_GPU_TESTS` follows `[ollama] gpu_backend`.
-  - `loaf test` passes `GPU_BACKEND`, `GPU_PLATFORM` and `ROCDXG_DIR`.
-  - The model workflow fixture then renders the ROCm overlay of the platform, and its precondition uses the
-    host check and the ROCm discovery probe instead of `nvidia-smi`. The `100% GPU` placement assertion
-    applies to both backends.
-- The **Test suites** table names the GPU backend ("GPU inference (AMD ROCm)").
-  - For ROCm it lists missing host files.
-  - In `loaf status` it takes the AMD probe's result.
-  - NVIDIA keeps its checks.
-
-## 2026-12-02 15:17 CET — Specify ROCm and mark it untested on AMD hardware
-
-- The author approved the specification change: [architecture](../specification/architecture.md) now
-  describes the ROCm recipe, the backend and platform selection, the two overlays, the host check and the
-  discovery check. It states that Vulkan is not implemented.
-- AMD serving carries a visible ⚠️ "experimental and not yet tested on AMD hardware" warning in the README,
-  [Serve on AMD GPUs](../launcher.md#serve-on-amd-gpus), the CLI and configuration references, and a
-  WARNING line in `config.ini`.
-- GitHub Verify (Python 3.13, Debian package job) failed in
-  `test_setup_writes_the_default_configuration_into_the_selected_directory`. The test ran the real default
-  `docker` part, which tried to install Docker from a just-cached APT index in the package container. The
-  fix, which mocks the host parts in that test, came with the ROCm work.
-
-## 2026-12-02 15:05 CET — Serve on AMD GPUs with ROCm, natively and in WSL2 (experimental)
-
-The [AMD GPU proposal](../proposals/done/amd-gpu-support.md#implementation-status) was implemented in a plain copy
-of the checkout and merged after verification. The user guide is
-[Serve on AMD GPUs](../launcher.md#serve-on-amd-gpus).
-
-**Development and test strategy.** The development host has an Intel HD Graphics 630 under WSL2: `/dev/dxg`
-and DXCore exist, but there is neither an AMD GPU, KFD nor ROCDXG. So the work was split into what can be
-proven here and what only hardware proves:
-
-- Real here: the upstream ROCm image and its layout, the recipe build, Compose rendering of the overlays,
-  device and library passthrough of `/dev/dxg` and DXCore, Ollama's discovery log format, CPU inference with
-  the ROCm image, and every failure path.
-- Faked: an empty `librocdxg.so` and `dids.conf` in a scratch `rocdxg_dir`, so that the WSL2 overlay
-  starts. HIP discovery then crashes inside Ollama and Ollama falls back to `library=cpu`, which is exactly
-  the silent fallback that loaf must refuse.
-- Mocked in unit tests: platform detection, missing device nodes, the ROCm `inference compute` log line
-  with illustrative GPU fields, and Docker.
-- Not provable here: discovery and offload on a real AMD GPU (proposal T04, T05, T09, T10).
-
-**Iterations.**
-
-1. Feasibility: pulled `ollama/ollama:0.40.18-rocm` (Ubuntu 24.04, 3.3 GB). Its ROCm 7.2 runtime is
-   self-contained in `/usr/lib/ollama/rocm_v7_2`, including libdrm, libnuma and libelf. Its `ollama`
-   binary differs from the CUDA image's binary. Ollama logs each device as `msg="inference compute" …
-   library=…`.
-2. Recipe `loaf-ollama-rocm`: the ROCm build on `debian:13-slim`, 2.97 GB.
-3. Settings: `[ollama] gpu_backend`, `gpu_platform`, `rocr_visible_devices`, `rocdxg_dir`. Loading
-   refuses a bundled recipe that does not match the backend.
-4. `acceleration.py`: platform detection from the kernel release, overlay selection and the host check.
-5. Overlays `compose.rocm.yml` and `compose.rocm-wsl.yml`. They reset the NVIDIA request like
-   `compose.cpu.yml`; WSL binds use `create_host_path: false`.
-6. CLI: Compose file selection for `run`, `restart` and `status`, `ROCR_VISIBLE_DEVICES` passed only when
-   set, a host check before any change, and after the start a check of Ollama's discovery that fails
-   without a ROCm GPU. Checkpoint A: the suite and the dry-run Compose files per platform.
-7. `loaf status` probe: Ollama's discovery in a read-only, network-disabled container with the same
-   devices and mounts.
-8. Live fake tests in the namespace `loaf-amdtest`. They found that the read-only probe needs a tmpfs
-   `/ollama`, and that the error buried the discovery lines in health-check logs, so the error now shows
-   only discovery lines without ANSI codes.
-9. CPU inference with the slim ROCm image (`Granite-4.0-H-350M` answered, `100% CPU`) and `restart`
-   keeping CPU. Checkpoint B.
-10. Docs, notices, packaging of the overlays and focused tests (`test_acceleration.py`, 10 cases, 2 of them
-    opt-in Docker), then merge into the checkout.
-
-**Size of the ROCm change (added non-blank, non-comment lines):** Python 176 (`acceleration.py` 99,
-`config.py` 27, `cli.py` 26, `readiness.py` 22, packaging 2), Compose and Dockerfile 71, tests 189, guides,
-notices and settings about 65.
-
-**Effort estimates.**
-
-- AMD ROCm: done here at about 250 lines of code, 190 lines of tests and 65 lines of documentation. To
-  complete the proposal:
-  - hardware qualification on one native and one WSL2 AMD system: days of testing, little code;
-  - the archive runtime manifest: about 60 lines;
-  - Radeon-only rocBLAS pruning: about 15 lines plus a build setting;
-  - bundling ROCDXG in a WSL image: about 40 lines, after AMD's packaging is checked.
-- Vulkan, on top of this work: about 200 lines in total.
-  - About 10 lines for a `loaf-ollama-vulkan` recipe: the CPU stage plus `/usr/lib/ollama/vulkan`, which
-    the standard Ollama image ships, and `libvulkan1` with Mesa's Vulkan drivers.
-  - About 20 lines for a `compose.vulkan.yml` overlay with `/dev/dri`, `OLLAMA_VULKAN=1` and
-    `GGML_VK_VISIBLE_DEVICES`.
-  - About 40 lines to generalize `acceleration.py` from ROCm to a backend table (library name, devices,
-    recipe) and about 10 lines of settings and status.
-  - About 60 lines of tests and 40 lines of documentation.
-  - Without the ROCm groundwork, Vulkan alone would be about 370 lines. Vulkan in WSL2 (Mesa `dzn` over
-    `/dev/dxg`) needs a separate feasibility test first.
-
-## 2026-12-02 14:37 CET — Apply the loaf settings to Open WebUI on every run and restart
-
-Open WebUI seeds most settings from its environment only when they are
-missing from its database. Before this change, the `[webui]` subagent, code
-and media keys reached only new volumes, and the startup sync ran only when
-Compose (re)created the container.
-
-- The startup sync (`mcpo_connections.py`) now also writes the stored
-  `[webui]` feature settings and the web search confirmation switch, next to
-  the settings it already synced. Missing rows are still left to Open WebUI's
-  seeding.
-- `loaf run online|offline` and `loaf restart` end with a step that runs the
-  same sync inside the running WebUI (`compose exec`). Open WebUI v0.13.4
-  reads its configuration from the database on each request, so the values
-  apply without a container restart. The step only uses functions every loaf
-  WebUI image has, so images restored from older backups keep working (with
-  their older sync).
-- `[webui] disable_startup_config_sync = true` keeps the admin panel's stored
-  settings. Loaf then still updates its MCPO connections and the saved
-  terminal connection's bearer key, because stale keys break those services.
-- Docs: [Settings sync](../open-webui.md#settings-sync), the run reference and
-  the web search guide.
-
-## 2026-12-02 14:17 CET — Propose agent-capable Open WebUI defaults
-
-The [agent settings proposal](../proposals/done/open-webui-agent-settings.md) covers
-ToDo item 2. Most agent features are already on, so the proposal focuses on
-context and loop limits for small local models. It proposes native calling
-as an explicit default, local BM25 tool search, lazy skill loading, chart
-rendering, tool-call and subagent round limits, and tool creation off by
-default. It also lists the opt-in permissive keys and the settings to keep
-off because they send data off the host. The defaults were checked against
-the source of the pinned v0.13.4 image. Nothing is implemented yet; the
-author decides.
-
-## 2026-12-02 14:15 CET — Setup runs every applicable part by default
-
-ToDo item 1. `loaf setup` without part names now runs every part that applies
-to the installation type. A default part that the host cannot use yet prints
-its reason and is skipped; a named part fails with that reason. The parts are
-`docker`, `toolkit`, `venv`, `wheels`, `editable`, `test-packages`,
-`config`, `docs`, `terminal-server-key` and `apt-repository`:
-
-- `docker-deps` became `docker` and `create-file-repository` became
-  `apt-repository`. `setup tests` became `test-packages`, which joins the
-  ordinary part selection. Old names say what replaced them.
-- The former checkout `venv` part was split into `venv` (the virtualenv,
-  plus caching the host's Debian venv packages in `deb/python/` for offline
-  copies), `wheels` (the launcher wheel cache) and `editable` (the editable
-  install from the cache only).
-- In the Debian system deployment, `venv` creates the user's test virtualenv
-  in `/var/lib/loaf`. `config` and `docs` run there only when named, because
-  the package prepares them.
-- `apt-repository` now writes to the installer cache's `deb/test-repository/`
-  instead of a new temporary directory, so backups carry it.
-  `terminal-server-key` and `apt-repository` are skipped while the terminal
-  server is disabled.
-- `test-packages` installs into the virtualenv that runs loaf, else into the
-  checkout's `.venv`. It no longer needs the Debian launcher to hand off to
-  the checkout.
-- In a backup folder, `docker`, `toolkit` and `test-packages` use the
-  backup's installers; missing installers skip the part.
-- The release build, the release handoff source and the Verify wheel smoke
-  test run `setup config docs`, so CI never installs host packages.
-- Documentation moved to the new parts. The proposal links were fixed after
-  the web search proposal moved to `docs/proposals/done/`.
-
-## 2026-12-03 00:29 CET — Make the signing tests Python 3.10-compatible
-
-GitHub's Python 3.10 Verify job failed because `unittest.TestCase.enterContext`
-was added in 3.11. `SigningTests` now creates its temporary directory and
-patches through an `ExitStack`, so the signing coverage runs on 3.10. The
-release-helper tests still skip below 3.11 as intended.
-
-## 2026-12-02 04:52 CET — Reject empty MCPO configs and ship the time tool by default
-
-MCPO still requires 1 to 16 servers, so `{"mcpServers": {}}` is rejected. The
-shipped `config/mcpo.json` now contains only the **Time and Date** tool
-(`mcp-server-time==2026.11.27`), the simplest everyday tool for small models
-with basic tool calling. The code, hardware and Python examples keep the larger
-sets.
-
-## 2026-12-02 04:45 CET — Drop seconds from the badge timestamp
-
-Badges now show `YYYY-MM-DD HH:MM` without seconds. Existing SVG and README
-displays were shortened, and the same-minute test now uses distinct minutes so
-the `#2` suffix still proves repeated runs.
-
-## 2026-12-02 04:42 CET — Validate the Debian package tests and fix the test-environment probe
-
-Built and installed the current Debian package (0.10.0+build.16) in a clean
-Debian 12 container. All opt-in test modules are present and discoverable
-without running them (Docker 43, GPU 6, Open Terminal 32, catalog 1, MCPO 18),
-`loaf setup tests` prepared the system test virtualenv, and the normal suite
-passed 416 cases with 54 opt-in skips. `loaf test --check-deps` initially
-checked the launcher's Python because `Path.resolve()` followed the venv
-symlink to `/usr/bin/python3`; comparing the literal paths fixes the report, so
-Open Terminal now only reports missing Docker and images.
-
-## 2026-12-02 04:33 CET — Separate the CPU and GPU opt-in runs
-
-The combined opt-in command set both `RUN_CPU_TESTS` and `RUN_GPU_TESTS`, but
-the model workflow gives CPU precedence, so the GPU tests and badge were
-silently skipped. The testing guide now shows one command per mode. A GPU-only
-`loaf test --badges` run refreshed the GPU badge (6/6). Its Debian setUp error
-was a concurrent package-build race; the Debian test passed when rerun alone.
-
-## 2026-12-02 04:06 CET — Stop with Compose down and verify the CI workflows
-
-`loaf stop` now uses `docker compose down` in one pass, which removes the
-"Going to remove ..." line that `rm --force --stop` printed; project networks
-stay when a kept profile still uses them. The release handoff fixture disables
-web search, which the packaged defaults now enable. Real regressions from the
-recent work were fixed: the release build called the removed
-`migrate_install_cache`, and optional cross-profile `depends_on` entries made
-Compose reject runs for inactive profiles. Other failures were stale test
-fixtures or over-broad assertions. The Verify workflow was reproduced (suite,
-Debian package, working-tree wheel smoke) and the Release workflow was
-reproduced from a temporary tagged snapshot (full build and handoff), both
-passing.
-
-## 2026-12-02 03:47 CET — Fix opt-in regressions from optional dependencies and the pre-1.0 cleanup
-
-The running opt-in suite exposed three regressions. Compose rejects a
-`depends_on` to a service whose profile is inactive, even with
-`required: false`, so the optional MCPO, SearXNG and terminal dependencies are
-removed again; the single `up` still lists every enabled service and waits for
-health. `scripts/build-release.sh` no longer calls the removed
-`setup.migrate_install_cache`. The terminal APT restart test disables web search
-in its fixture because the packaged default now enables it and that test does
-not build the SearXNG image. Targeted checks replaced a concurrent full run.
-
-## 2026-12-02 03:39 CET — Report which test suites can run
-
-`loaf test --check-deps` reports every suite's prerequisites without running
-it: tools, the extended Python packages (`aiohttp`, `httpx`, `open_terminal`,
-`yarl`), Docker and Compose, GPU access, network reachability and the local
-images a suite needs. It exits nonzero only when the default CLI baseline is
-incomplete. `loaf status` prints the same **Test suites** table after storage.
-The checks are cached per process, and a missing optional suite is a `SKIP`.
-
-## 2026-12-02 03:31 CET — Drop pre-1.0 compatibility and condense status and service names
-
-Pre-1.0.0 deployments are no longer supported. Removed `LEGACY_INSTALL_CACHE`
-and its migration, the `docker-project` cleanup link and retired launcher
-handling, `config.RENAMED`, and the `internet` terminal-network alias, with
-their tests and documentation. `readiness.check` is split into Docker,
-configuration, image and storage helpers; the dead `compose_down` parameter and
-unused `setup` `docs` import are gone; service and profile names moved to
-`deployment.py`, so readiness no longer imports `PROFILES` from `cli` at
-runtime. `[tests] allow_legacy_terminal_bridge` was rechecked: `loaf test`
-exports it and the terminal bridge comparison reads it, so it stays.
-
-## 2026-12-02 03:23 CET — Refresh the opt-in command and architecture notes
-
-The "Run all opt-in checks together" command now includes `RUN_CPU_TESTS`. The
-architecture specification records the `web-search` profile and `search-control`
-network, the single dependency-ordered `up`, the `--force-recreate` restart and
-`rm --force --stop` stop, the per-start terminal key sync, the SearXNG settings
-and banner behavior, the new images, the test requirements in `installers`, and
-MCPO being off by default.
-
-## 2026-12-02 03:17 CET — Offer a banner instead of repeated web search confirmations
-
-`[web_search] confirmation` keeps Open WebUI's per-request disclosure by
-default. Setting it to false sets `ENABLE_WEB_SEARCH_CONFIRMATION=false` and the
-startup sync keeps a dismissible **Web search** banner with the same "query will
-be sent to the configured provider" text. Administrator banners are preserved;
-the loaf banner is removed when confirmation returns or web search is disabled.
-
-## 2026-12-02 03:09 CET — Add workstation model profiles and capacity boundaries
-
-Added 24 GB, 48 GB and 80 GB model selections (Qwen3-30B-A3B, Qwen3-32B,
-Qwen2.5-Coder-32B, Llama-3.3-70B) and kept the existing 6/8/16 GB profiles. The
-model guide now derives weights and KV cache conservatively, tabulates the
-capacity of 6 GB up to a DGX B300, and explains why 8× H100 and B300 work on one
-host as layer-split Ollama while loaf does not span hosts. The large-system rows
-stay calculations rather than shipped model lists.
-
-## 2026-12-02 03:05 CET — Group the MCPO examples in their own folder
-
-The three MCPO definition examples moved to `docs/examples/mcpo/`:
-`mcpo.code.json`, `mcpo.hardware.json` and `mcpo.python.json`. The guide links,
-the live-test loader and the schema validation test use the new folder.
-
-## 2026-12-02 03:04 CET — Start dependent services in one Compose pass
-
-Optional services are now declared as Compose dependencies: Open WebUI depends
-on MCPO and SearXNG with `required: false`, and the terminal server depends on
-the serving WebUI. `loaf run` therefore starts the serving services, MCPO, web
-search and terminal with one `up`, so Compose reports one ordered block and
-loaf's own text stays around it. `loaf restart` uses one
-`up --force-recreate` after stopping the other profile; `loaf stop` still uses
-the single `rm --force --stop` pass. The separate profiles and compose files
-remain. `--force-recreate` re-runs the WebUI entrypoint, so settings and the
-terminal key are injected again on every restart.
-
-## 2026-12-02 02:57 CET — Recreate restart containers in one pass and rename the code example
-
-`loaf restart` now stops and removes the current profile with a single
-`docker compose down [SERVICES]` before it starts the fresh containers. Compose
-reports each container once instead of a separate stop and remove pass. Plain
-`loaf stop` keeps `rm --force --stop` so network resources stay in place.
-
-The research pass tested `mcp-server-code-runner@0.1.8` as a coding tool, but it
-writes a banner to stdout and breaks the MCP JSON-RPC handshake, so the verified
-SQLite results tool stayed. The general example is now
-`docs/examples/mcpo/mcpo.code.json`; the hardware and Python examples keep their
-names.
-
-## 2026-12-02 02:52 CET — Stop and remove containers in one Compose pass
-
-`loaf stop` no longer runs `stop` and then `rm`, which repeated every container
-line. It uses `docker compose rm --force --stop` for the selected services (or
-all services), so Compose stops and removes them in one pass. Networks and
-volumes are still kept, and `--no-remove-containers` still uses `stop` alone.
-`loaf restart` uses the same single stop-and-remove step.
-
-## 2026-12-02 02:48 CET — Update the saved terminal key on every WebUI start
-
-The Open WebUI startup sync now rewrites the `key` of the saved `loaf-terminal`
-connection from the current bearer key each time WebUI starts. Names, enabled
-state, access grants and other saved fields stay as the administrator set them.
-A replaced key no longer needs a manual edit in Open WebUI's admin settings.
-
-## 2026-12-02 02:43 CET — Collect all pinned image declarations in `[images]`
-
-The SearXNG base image moved from `[web_search] image` to
-`[images] web_search_image`, matching the Ollama, Open WebUI and Open Terminal
-declarations. `[web_search]` now holds only its behaviour settings. The config
-loader maps `web_search_image` in the `[images]` section, so the packaged
-default with that key is honoured rather than ignored.
-
-## 2026-12-02 02:36 CET — Align the `loaf version` field labels
-
-The version report's five labels were ragged. They now share one width so the
-values start in the same column. The Debian and standalone checks that matched
-the old exact lines accept the padding. Other CLI output was already aligned
-and was not changed.
-
-## 2026-12-02 02:33 CET — Report data and configuration paths and format the status warning
-
-`loaf version` now prints the deployment data path and the configuration path
-for the active installation type: the checkout's `data/` and `config/`, a
-portable deployment's `dist/` and `config/`, or the Debian system data and
-configuration directories. The shared-namespace warning in `loaf status` is a
-header with indented lines instead of one long sentence.
-
-## 2026-12-02 02:30 CET — Turn MCPO off by default and replace the example set
-
-The shipped `[mcpo] enabled` default is now false in both `config.ini` files, so
-no default MCP servers run. `docs/examples/mcpo/mcpo.code.json` is now a general coding
-and long-reasoning set (sequential thinking, memory, tasks, scratch files,
-SQLite results and time). The previous hardware set moved to
-`docs/examples/mcpo/mcpo.hardware.json`, and `docs/examples/mcpo/mcpo.python.json` shows
-both supported Python launcher forms. A test validates every example against
-the definition schema; all three examples prepared and probed every server
-successfully with the MCPO pipeline.
-
-## 2026-12-02 02:25 CET — Show optional services and images in loaf status
-
-`loaf status` now reports the terminal server, MCPO and web search states under
-**Configuration** and checks their images even when the service is disabled. A
-missing disabled image is `SKIP`; a locally built one is `OK … optional`. When
-a service is enabled, its missing image still fails the preflight, so a stale or
-missing optional image is always visible.
-
-## 2026-12-02 02:17 CET — Warn that a backup must be handled securely
-
-`loaf backup` now prints a short reminder after the file hashes and before the
-next-step suggestions: the backup folder contains credentials and WebUI data,
-so access must be restricted and transfers must use an encrypted channel. The
-transfer guide repeats the reminder.
-
-## 2026-12-02 02:07 CET — Harden parsers and annotate static-analysis warnings
-
-Reviewed the 11 Code Scanning alerts in `findings.json` and added a rationale
-comment at every affected code site. The APT source filter now parses URI hosts
-instead of matching a substring, readiness probes wildcard binds on loopback,
-backup warns when the test-wheel cache is stale for `tests/requirements.txt`,
-and the standalone test target is cleared before installing. Test-only secret
-writes are annotated as fixtures. Author decisions are recorded in the
-resolutions list. [Warnings](../issues/issues.md) ·
-[Resolutions](../issues/resolutions.md)
-
-## 2026-12-02 01:42 CET — Verify test dependencies in backups and fix shared web search stops
-
-Backups already carry the cached test wheels and `.loaf-test-wheel-cache.json`
-through the `installers` type, because `loaf setup tests` writes them into the
-same wheel cache. A regression test now checks the archive and restore staging
-for both the checkout (`data/install-cache`) and the standalone or system
-(`dist/install-cache`) layouts, including the pinned requirements file. The
-audit fixes also keep SearXNG running when only the other serving profile
-stops, follow its logs with `--attach`, include it in the shared stop decision,
-add a `websearch.image_name` helper, and add `python3-venv` to the Debian
-dependencies so the offline test virtualenv can be created.
-
-The standalone runtime already ships pip but not ensurepip. `loaf setup tests`
-now installs the pinned wheels offline with that pip into a private
-`dist/tests/packages` target, and the test runner adds it to its import path.
-This adds only the 329-byte requirements file to the runtime payload instead
-of restoring ensurepip (about 1.9 MB compressed).
-[ToDo item](../specification/todo.md)
-
-## 2026-12-01 22:04 CET — Implement the optional SearXNG web search backend
-
-The `[web_search]` settings add a keyless SearXNG service in the `web-search`
-Compose profile. loaf builds `loaf/searxng` from a pinned dated upstream tag.
-The service joins the internal `search-control` network and the `web` egress
-bridge, binds its settings read-only and keeps a tmpfs cache, so it creates no
-persistent volume. WebUI receives the `searxng` engine settings and the startup
-sync keeps Open WebUI's stored web search rows and the global web search
-capability in step with `enabled`. Disabling web search is the air-gapped mode.
-Backup includes the image with the `images` type; `--no-web-search` leaves it
-out and restore disables web search. The proposal's network-choice question is
-settled on the fixed `web` bridge. [Web search](../web-search.md) ·
-[Proposal](../proposals/done/web-search-engine.md)
-
-## 2026-12-01 21:32 CET — Propose a keyless web search engine for Open WebUI
-
-The web search proposal recommends a pinned SearXNG service, the only mature
-keyless self-hosted option that Open WebUI speaks to natively and that restores
-web search with the slim image's missing DuckDuckGo. It covers a `[web_search]`
-setting, the `web-search` Compose profile and internal network, WebUI's
-`searxng` env wiring, the global model capability through the startup sync, and
-the online/offline transfer type. Author decisions are listed in the proposal.
-[Proposal](../proposals/done/web-search-engine.md)
-
-## 2026-12-01 20:59 CET — Make Open Terminal the default machine for every model
-
-While the terminal server is enabled, the WebUI startup sync writes loaf's
-terminal connection id into Open WebUI's global model defaults and sets the
-terminal capability there. Tool-capable models then reach the terminal without
-per-model setup; a model's own machine or capability still overrides the
-default. Without the preset connection the sync removes loaf's default machine
-again, so a disabled terminal server leaves no dangling reference.
-
-## 2026-12-01 20:54 CET — Align the Kilo integration test with the simplified permissions
-
-The Kilo config commit kept only the nested `bash` permissions and added the
-schema, indexing and experimental blocks. The integration test still asserted
-the previous flat permission layout. The test now checks the `bash` map and its
-allow-listed status command, matching the generated config.
-
-## 2026-11-30 21:28 CET — Exclude the duplicate standalone launcher from Debian verification sources
-
-The Debian build skips the generated standalone launcher when copying the
-verification sources. The launcher installed from the wheel remains available
-for backups.
-
-## 2026-11-30 21:07 CET — Handle stdout indentation in the subtest log check
-
-The Docker-free regression checks for captured stdout under its log heading
-and accepts the indentation Python adds when the output is inside a traceback.
-
-## 2026-11-30 20:55 CET — Make the test log path configurable
-
-`[tests] log_file` selects the non-verbose test log. Relative paths start
-at the project directory or the Debian system data directory. A blank
-setting uses the default under `tests/` in the deployment data directory.
-
-## 2026-11-30 20:47 CET — Save detailed test logs
-
-Non-verbose test runs write `test.log` in the Debian system data directory
-or in `data/tests/` for a checkout. The log records case results, buffered
-test output, and tracebacks. The terminal prints the path and shows progress.
-Each run replaces the previous log under a file lock.
-
-## 2026-11-30 20:37 CET — Require complete timings for test estimates
-
-Each group shows an ETA when every enabled case has a recorded runtime.
-The total requires timings for every enabled case in the run. Tests disabled
-for that run contribute zero. A non-verbose run records timings for later runs.
-
-## 2026-11-30 20:27 CET — Select the Debian deployment by launcher
-
-The Debian launcher uses the system deployment by default, including from
-a directory with project configuration. The same selection controls the
-code-signature policy. `loaf test` uses the bundled suite by default. Local
-deployments use `--project-dir`, `--config-dir`, or `restore --with-project`,
-and package builds use a source checkout.
-
-## 2026-11-30 20:09 CET — Keep the package reset test quiet
-
-The reset test captures the real command's output and checks the success
-message there. This keeps the test subprocess from writing over the
-progress bar.
-
-## 2026-11-30 20:05 CET — Select test setup by launcher installation
-
-`loaf setup tests` uses the installation reported by `loaf version`. The
-Debian launcher prepares the system test environment through APT and the
-pinned wheel cache, including in a configured checkout. The checkout launcher
-uses its own virtualenv. A checkout selected explicitly with `--project-dir`
-uses that checkout's editable virtualenv.
-
-## 2026-11-30 19:51 CET — Number local package builds
-
-Local package builds reserve a checkout-specific number and append
-`+build.N` to the version in the staged metadata. The standalone executable,
-wheel, and Debian package from the same run share the version. Tagged
-releases use the tag version, and guide links use the base release version.
-`loaf package --reset-version-counter` restarts numbering at `1`, with a
-preview under `--dry-run`. Local builds and resets share a lock.
-
-## 2026-11-30 19:38 CET — Prepare system test dependencies with APT
-
-On a Debian system deployment, `loaf setup tests` tries to install
-`python3-aiohttp`, `python3-httpx`, and `python3-yarl` through APT. The per-user
-test virtualenv can use matching system packages and installs the remaining
-pins from the wheel cache. APT errors lead to the same wheel installation
-path. The setup preview lists the APT packages for a system deployment.
-
-## 2026-11-30 19:31 CET — Check test prerequisites first
-
-`loaf test` now runs a `Test Precondition` group when enabled cases declare
-prerequisites. It reports failed checks with their diagnostics and stops before
-the remaining suites. Shared checks run once, and checks that depend on a
-failed prerequisite are skipped. The Docker workflows declare their required
-tools, local images, and model resources. The Open Terminal runner test checks
-its pinned API dependency. Badges count the suite cases that ran.
-
-## 2026-11-30 19:13 CET — Show overall test progress
-
-The non-verbose test runner shows an overall bar with the total count and
-ETA. It uses a second line when both bars would exceed the terminal width.
-
-## 2026-11-30 19:07 CET — Keep test failure diagnostics together
-
-The test runner pauses progress updates while it prints a failure or
-fixture error and its traceback. The CLI assertion follows the current
-progress format.
-
-## 2026-11-30 19:01 CET — Keep successful GPG verification quiet
-
-The signed-tag smoke test captures Git and GPG output and reports it when
-signature verification fails.
-
-## 2026-11-30 18:59 CET — Isolate signing in test fixtures
-
-Temporary Git repositories use isolated Git settings. The signed release
-smoke test creates and verifies a tag with a disposable GPG key and keyring.
-Debian package smoke builds generate their own signing key.
-[Release signatures](../releases.md#release-signatures)
-
-## 2026-11-30 18:45 CET — Complete the Debian, CLI and release development cycle
-
-Debian builds accept configurable system directories and can include a
-local APT test repository. Installed packages run the bundled verification
-suite, and installers and the test repository transfer through backups.
-System and virtualenv restores save a replaced terminal server key as
-`terminal-server.key.old`. [Debian build settings](../configuration.md#debian-package-build-settings) ·
-[Restore behavior](../transfer.md#restore-behavior)
-
-Commands that select parts accept ordered additions and removals.
-The quiet runner saves per-case runtime estimates and uses them to show
-section progress and an overall ETA. Checkout caches and timing history
-now live under `data/`, with release artifacts under `data/dist/`.
-[Part selection](../cli-help.md#select-command-parts) · [Test command](../cli-help.md#test)
-
-The Kilo Code integration emits workspace permissions for the Code agent.
-Standalone and Debian builds validate signed files at startup. The GitHub
-release workflow attaches provenance for both artifact formats.
-[Kilo Code](../integrations.md#kilo-code-for-vs-code) · [Release signatures](../releases.md#release-signatures)
-
-## 2026-11-30 13:59 CET — Enable Open WebUI API keys and preselect MCPO tools
-
-Both serving profiles apply `[webui] api_keys_enable` on startup. With MCPO
-enabled, `[webui] mcpo_tools` selects all enabled Loaf MCPO connections or
-clears their default selection using `none`. Startup updates the global
-model defaults and explicit saved tool lists while respecting connection
-access grants. [API keys](../open-webui.md#api-keys) ·
-[Default MCPO tools](../mcpo.md#default-tools-in-new-chats)
-
-## 2026-11-30 13:52 CET — Generate Kilo Code configuration for VS Code
-
-`loaf integration kilo` prints JSONC and a short setup note. It uses the
-selected Open WebUI address and Ollama model IDs, with token limits based
-on the configured context. It routes the default and small-model requests
-to the first selected model and references the API key in the VS Code
-environment. [Kilo Code setup](../integrations.md#kilo-code-for-vs-code)
-
-## 2026-11-30 13:37 CET — Document missing systemd terminal authentication
-
-The host integration guide explains how to start the packaged offline
-service with `sudo` when `systemctl` cannot find `pkttyagent` and how to
-read the unit's journal. [Missing `pkttyagent`](../integrations.md#missing-pkttyagent)
-
-## 2026-11-30 13:28 CET — Restore into the current directory explicitly
-
-`loaf restore --with-project` selects the current directory as the project.
-It uses the same archive selection and backup-folder adoption as
-`--project-dir .`. It cannot be combined with another destination option.
-[Restore command](../cli-help.md#restore)
-
-## 2026-11-30 13:18 CET — Run checkout tests in the virtualenv from the Debian launcher
-
-The Debian launcher delegates `loaf test` to the selected checkout's
-editable `.venv` and preserves the original options and exit status. A
-missing virtualenv prompts for source setup. The command requires a checkout
-and reports how to select one when invoked with `--system` or outside the
-source tree. [Test command](../cli-help.md#test)
-
-## 2026-11-30 00:02 CET — Publish Open Terminal's standard tool palette
-
-The provisioner publishes the bundled Open Terminal tools at their upstream
-workspace routes, including file reads, writes, targeted edits, directory and
-content search, and process control. Under `[terminal_server]`,
-`tool_palette = reduced` restores the previous five model tools. The terminal
-prompt names the file and shell tools for the selected palette.
-[Terminal tools](../terminal-server.md#terminal-tools)
-
-## 2026-11-29 23:41 CET — Prefer local settings in the Debian launcher
-
-The Debian launcher selects the current project when it has `config/config.ini`
-and otherwise uses `/etc/loaf` and `/var/lib/loaf`. `--system` explicitly selects
-the system deployment. The launcher loads Debian's packaged Python modules,
-and package setup and generated systemd units use its absolute path. When a
-source or wheel launcher cannot find local settings, it points to the installed
-Debian launcher. Updated the deployment specification and Debian commands in
-the guides. [Debian package](../installation.md#debian-package)
-
-## 2026-11-29 23:16 CET — Create the terminal key in the GitHub wheel smoke test
-
-The Verify workflow runs `loaf setup terminal-server-key` before previewing
-offline CPU serving from the installed wheel. This exercises the packaged
-defaults, which enable Open Terminal.
-[GitHub Verify workflow](../../.github/workflows/verify.yml)
-
-## 2026-11-29 22:53 CET — Keep virtualenv rollback staging on the project filesystem
-
-Virtualenv rebuilds try disk-backed temporary storage and then the system
-temporary directory before staging in the project. The selected path must
-share the project's filesystem for atomic moves. A failed rebuild restores
-the previous environment without creating an empty installer cache for rollback.
-
-## 2026-11-29 22:45 CET — Keep automated test reports in the test run record
-
-`loaf test --badges` writes its suite report to `docs/records/testing.md`
-and points refreshed README badges at that entry. The verification record
-holds verification scope, findings and follow-up checks. Updated the CLI
-reference, contributor guidance and record links.
-[Test run record](testing.md) · [Verification record](verification.md)
-
-## 2026-11-29 22:38 CET — Keep MCPO downloads quiet and report failed tools
-
-MCPO preparation prints each alias and pinned package. It captures installer
-and offline probe diagnostics and shows them for failed tools. Both stages
-continue through their remaining tools and report failed aliases together.
-Only a complete, verified generation is published. [MCPO setup](../mcpo.md)
-
-## 2026-11-29 22:30 CET — Group backup and restore output by stage
-
-Backup and restore previews and results use aligned summaries. Backup
-verification groups archive contents, image platforms and checksums.
-Transfer progress groups project files, Docker images and volumes, archive
-writing and checks, and Modelfile import. Short file operations produce one
-line in redirected logs. Follow-up commands have their own section.
-[Backup and restore commands](../cli-help.md#backup)
-
-## 2026-11-29 22:22 CET — Make the APT test repository temporary by default
-
-`loaf setup create-file-repository` writes the packages, index and optional
-source file to a new temporary folder or the directory selected by
-`--repository-dir`. It prints their paths and the settings file to edit.
-The Debian system deployment supports the same command. Terminal image
-builds with `--with-apt-repos` honor `apt_keep_default_sources` when both
-custom source settings are blank. [APT file repository test](../terminal-server.md#apt-file-repository-test)
-
-## 2026-11-29 22:13 CET — Move Debian build files into the Python source tree
-
-Moved the Debian templates, service unit and maintainer scripts into
-`python-package/src/loaf/data/packaging/debian/`. The build script reads the
-moved files from the source tree. Updated the systemd integration test and
-the source links. [Release builds](../releases.md#build-and-check-locally)
-
-## 2026-11-29 22:10 CET — Move the installer cache and retire the checkout launcher link
-
-Setup and package builds use `dist/install-cache/` and migrate an existing
-root cache when the new location is absent. Tagged source archives exclude
-both cache paths. `loaf clean --full` asks before deleting the cache even
-when it removes other build output. Existing installer archives restore into
-the new location with their original archive layout.
-
-Source setup installs its launcher in `.venv/bin/loaf`. Backups carry the
-standalone fallback, and restore guidance uses `/usr/bin/loaf` when the
-Debian package is installed. Updated the architecture, testing and
-installation guides. [Release builds](../releases.md) · [Backup restore](../transfer.md#debian-restore)
-
-## 2026-11-29 21:54 CET — Move temporary setup and transfer files out of the checkout
-
-Removed the retired path and adjacent INI backup ignore rules. Forced setup
-prints the path to each previous settings file in a private temporary directory.
-Backup, restore and Toolkit staging use the system temporary filesystem.
-Virtualenv rollback and badge staging use it when atomic moves can stay on one
-filesystem. `loaf clean --full` recognizes untracked legacy deployment links
-and protects tracked ones. [Temporary transfer space](../transfer.md)
-
-## 2026-11-29 21:43 CET — Share package metadata and refresh third-party notices
-
-Linked the Python package README and third-party notices to the repository
-copies. The notices now follow the license generator's commercial review
-and permissive groups and distinguish bundled material from components
-acquired separately. [Third-party notices](../../THIRD_PARTY_NOTICES.txt)
-
-## 2026-11-29 21:39 CET — Use the checkout configuration as package defaults
-
-Linked the package data to `config.ini`, `models.ini` and `mcpo.json` in
-`config/`. The builder embeds only those three configuration files from
-the selected directory. Documented saving a `default-config/` snapshot
-and using it with `--default-config-dir`. Updated the architecture and
-setup guides for the enabled terminal server and gave deployment tests
-fixed configuration fixtures.
-[Build with packaged defaults](../releases.md#build-with-packaged-defaults)
-
-## 2026-11-29 21:15 CET — Install editable model and MCPO defaults on Debian
-
-The Debian package copies the bundled model list and, when present, the
-bundled MCPO definition to `/etc/loaf`. Debian tracks both as configuration
-files alongside the commented `config.ini` template.
-[Build with packaged defaults](../releases.md#build-with-packaged-defaults)
-
-## 2026-11-29 21:07 CET — Embed defaults across local package builds
-
-Working-file package builds use the three defaults in `conf/` or the
-directory selected by `--default-config-dir`. The combined build publishes
-the wheel, standalone and Debian package with the same values. Debian's
-override file is fully commented. Model and MCPO definitions fall back to
-the embedded files, and system key setup uses the system directory.
-Updated packaging links for the model examples moved to `docs/examples/models/`.
-[Build with packaged defaults](../releases.md#build-with-packaged-defaults)
-
-## 2026-11-29 20:43 CET — Select Debian configuration with a package flag
-
-`loaf package debian --deb-conf-dir` selects the checkout's `config/`. The
-flag accepts an explicit directory and is included in help and Bash
-completion. The Debian builder applies the active INI values to the system
-template and ships the selected MCPO definition.
-[Package command](../cli-help.md#package)
-
-## 2026-11-29 20:38 CET — Build Debian packages with project settings
-
-`LOAF_DEB_CONFIG_DIR` selects `config.ini` and `mcpo.json` as Debian
-configuration files. The build updates the file references for the system
-deployment. Installation still generates the terminal server key when needed.
-The standalone build check uses a fresh deployment with system settings disabled.
-[Build with packaged defaults](../releases.md#build-with-packaged-defaults)
-
-## 2026-11-29 19:55 CET — Restore the dedicated LAN guide
-
-Moved the LAN publishing warning, setup and removal instructions back into
-their own guide. README Quick Setup and the WebUI guide link there.
-[Local network access](../local-network.md)
-
-## 2026-11-29 19:54 CET — Surface LAN access and trim checkout ignores
-
-- Linked the Debian and WSL2 LAN instructions from README Quick Setup and
-  the Open WebUI guide navigation. Restored the operator warning and made
-  the former guide path link to the consolidated instructions.
-  [Local network access](../local-network.md)
-- Dropped ignore rules for obsolete staging paths, broad test names and
-  local agent notes. Covered the two INI copies written by forced setup
-  and kept the retired paths still handled by `loaf clean`.
-
-## 2026-11-29 18:18 CET — Restore the setup tests spelling
-
-`loaf setup tests` is again the test package setup part. Help and Bash
-completion use it. The installation guide now explains that a default
-backup includes the installer cache with any cached test wheels.
-[Test packages](../installation.md#test-packages)
-
-## 2026-11-29 18:15 CET — Name the test dependency setup command
-
-`loaf setup test-dependencies` is the name shown in help, user guides,
-and Bash completion. The former `setup tests` spelling remains accepted.
-The command reuses the same test wheel cache that installer backups carry.
-[Test packages](../installation.md#test-packages)
-
-## 2026-11-29 18:05 CET — Group and color verification output
-
-`loaf test` runs local configuration, deployment, and unit checks before
-the catalog and live Docker workflows. It prints a heading before each
-group's fixtures run. The verbose report shows each case once with a
-colored terminal status, including a single result for cases with
-subtests. Captured diagnostics appear with their case.
-[Test command](../cli-help.md#test)
-
-## 2026-11-29 17:54 CET — Select scratch space for model workflow tests
-
-`[tests] use_memory_tmp` selects `/tmp` when enabled and `/var/tmp` by
-default. The CPU and GPU fixtures check for about 1 GiB free before
-starting and print the estimated tmpfs remount size if needed.
-[Model test scratch space](../configuration.md#model-test-scratch-space)
-
-## 2026-11-29 17:39 CET — Document commercial license review
-
-Documented the conditions for company-internal production and the
-checks needed before commercial redistribution. Recorded the scope of
-the optional Tether integration and the source, attribution, and image
-review items. [Commercial use and redistribution](../commercial-use.md)
-
-## 2026-11-29 17:29 CET — Align Bash completion with the current CLI
-
-Kept the retired Docker project link spelling out of suggestions and
-added regression coverage. Completion follows the available options for
-`setup tests`, MCPO-only downloads, and backup verification. The
-standalone generator includes `--license`. Updated the refresh instructions
-for each local installation channel.
-[Bash completion](../launcher.md#bash-completion)
-
-## 2026-11-29 17:25 CET — Group package licenses by commercial terms
-
-The generated guide and notice index put commercial review first and
-permissive terms second. The guide distinguishes bundled components
-from deployment choices within each group. New or changed notice texts
-go into the review group until checked.
-[Standalone license](../releases.md#standalone-license)
-
-## 2026-11-29 17:19 CET — Restore Debian package build inputs
-
-Restored the seven tracked Debian packaging files from Git after
-`loaf package` stopped at the missing `loaf.service` file. Rebuilt
-the Debian package, standalone executable, and license from the checkout.
-[Local package builds](../releases.md#build-and-check-locally)
-
-## 2026-11-29 17:08 CET — Package licensing and Open WebUI documentation
-
-- The generated license starts with the project's BSD 3-Clause terms.
-  It then summarizes commercial use and redistribution, includes a human
-  review notice, and groups the source locations and bundled notices.
-  Removed six notices for dependencies absent from the pinned Linux
-  runtime. Added missed vendored notices, the GPL text incorporated by
-  the LGPL, and the shipped functions' MIT notice.
-  [Standalone license](../releases.md#standalone-license)
-- Consolidated Open WebUI settings, functions, LAN and SSH access, proxies,
-  integrations and browser troubleshooting into one guide. Added local
-  and URL-based function installation steps and model assignment.
-  [Open WebUI guide](../open-webui.md)
-
-## 2026-11-29 12:12 CET — Recover terminal startup after an image upgrade
-
-Rebuilt the default Open Terminal image from the current Compose context.
-The previous image required the host-staged runtime for local networking.
-Added that startup symptom and its recovery to the troubleshooting guide.
-[Terminal connection](../troubleshooting.md#terminal-connection)
-
-## 2026-11-29 12:08 CET — MCP tools and Open WebUI function examples
-
-- Added pinned Sequential Thinking and SQLite tools to both MCPO
-  definitions. They support planning terminal checks and sharing bench
-  measurements across chats. The default deployment prepared the new
-  generation. [MCPO examples](../mcpo.md#example-definitions)
-- Downloaded Markdown Normalizer and Metadata ID Debug with their MIT
-  license and moved the Ollama tool-history filter into the same folder.
-  The Python wheel and exported guides include the function files.
-  [Open WebUI examples](../open-webui.md#open-webui-example-functions)
-
-## 2026-11-29 11:55 CET — Detect older MCPO images
-
-`loaf download mcpo` checks for Python tool support in a network-disabled
-container before preparing a definition that uses `uvx`. Older npm-only
-images now produce a rebuild or restore hint. The default MCPO image was
-rebuilt and the checkout's configured tools were prepared.
-[MCPO setup](../mcpo.md)
-
-## 2026-11-29 11:45 CET — MCPO examples and display names
-
-- Added pinned Review Tasks and Time Zones entries alongside Design
-  Traceability. The examples pair terminal work with a review queue shared
-  across chats and offline time-zone conversion.
-  [MCPO examples](../mcpo.md#example-definitions)
-- Added the optional `displayName` field for Open WebUI labels. A configured
-  label updates the existing connection identified by its alias.
-  [Definition fields](../mcpo.md#definition-fields)
-
-## 2026-11-29 — Explicit downloads, local packages and terminal startup
-
-- Added `models` and `mcpo` download parts. A default download prepares models
-  and enabled MCPO tools. Both serving profiles require prepared tools.
-  MCPO accepts pinned Python wheels alongside npm packages, with a separate
-  environment per Python tool and support for console scripts and modules.
-  [Download command](../cli-help.md#download) · [MCPO definitions](../mcpo.md)
-- Made the default `loaf package` build both artifacts under `dist/`. The
-  Debian package embeds the same standalone executable.
-  [Local package builds](../releases.md#build-and-check-locally)
-- Removed terminal script staging and moved the test APT repository under
-  `install-cache/`. During audit, upgrading with old mounts would have
-  erased chat workspaces, and refreshing generated APT contents would have
-  replaced new ones. The provisioner now keeps old workspaces stopped for
-  recovery and uses a stable read-only path for the generated APT source.
-  [Terminal upgrade](../upgrade.md#upgrade-an-existing-terminal-deployment) ·
-  [APT source refresh](../terminal-server.md#edit-an-apt-source-on-the-offline-host)
-- Reduced fixture startup overhead in the Docker stop checks and terminal
-  APT checks. The terminal probes use the already running provisioner and
-  check readiness every second in the disposable Compose fixtures.
-  [Verification](verification.md)
-
-## 2026-11-28 23:28 CET — MCPO and documentation layout
-
-- Added the optional MCPO Compose service and deployment volume. An online
-  start prepares pinned npm tools. Both serving profiles use an internal
-  network and a read-only prepared generation. Open WebUI registers the
-  connections with administrator-only access until an administrator grants
-  broader access. [MCPO guide](../mcpo.md)
-- Added MCPO image and state transfer with an exclusion flag, validation of
-  the prepared generation and its image, and recovery of definitions from
-  custom paths. Added an opt-in Docker workflow and a design-traceability
-  example for board, VHDL and firmware relationships.
-  [Transfer](../transfer.md#select-archive-types) ·
-  [MCPO tests](../specification/testing.md#mcpo-checks)
-- Updated repository navigation, bundled guides, test badges and historical
-  links for the author’s layout under `docs/specification`, `docs/issues`
-  and `docs/records`. The `loaf docs verification` entry opens the renamed
-  testing guide. [Development workflow](../specification/development.md)
-
-## 2026-11-28 22:14 CET — CLI integrations, licensing and WebUI settings
-
-- Bash completion follows positive and negative CLI options, skips selected
-  positionals and handles explicit empty namespaces. Added nginx and Apache
-  HTTPS templates that use the configured WebUI backend address.
-  [CLI reference](../cli-help.md) · [Reverse proxies](../open-webui.md#reverse-proxy-for-open-webui)
-- The standalone build defaults to a license index. GitHub and Gitea
-  builds use `--full-licenses`. Both formats carry the original notices
-  in the executable payload. [Standalone license](../releases.md#standalone-license)
-- Open WebUI starts with foreground subagents and Pyodide enabled, with
-  two foreground slots and background delegation disabled. The background
-  slot limit defaults to one. Added image and video feature settings for
-  both profiles. Upstream keeps settings already saved through its admin
-  panel. Enabling images starts with administrator-configured connections.
-  [WebUI settings](../open-webui.md#subagents-python-and-media-generation)
-- Confirmed the existing WebUI backup includes the database that holds
-  saved filters, pipes and actions. Proposed optional MCPO preparation,
-  serving, backup and restore for pinned npm tools.
-  [Transfer](../transfer.md#select-archive-types) · MCPO proposal
-
-### Deferred Ministral 3B tool calls
-
-The previous Ministral 3B Reasoning run saw tool calls on 8 of 24 ordinary
-questions before direct-answer guidance and 3 of 24 after it. All 8 explicit
-terminal requests still called tools. These counts remain the baseline for
-any future change. [Previous verification](verification.md#2026-11-28-181055-0100--verify-terminal-network-and-audit-fixes)
-
-The Berkeley benchmark scores whether models refrain from calling an
-irrelevant function. When2Tool tested small models including Qwen3-1.7B
-and 4B and found that stronger prompting could also reduce accuracy on
-tasks that needed tools. Its stronger mitigation uses access to model
-internals. SMART reports gains after supervised training. Taken together,
-the evidence supports treating the Ministral observation as a tool-selection
-tradeoff. The reviewed work offers no validated drop-in mitigation for this
-Ministral, Ollama and Open WebUI workflow. The item is deferred and the
-active problem list is empty.
-[Berkeley evaluation](https://huggingface.co/datasets/gorilla-llm/Berkeley-Function-Calling-Leaderboard/blob/main/README.md) ·
-[When2Tool](https://lilywenglab.github.io/when2tool/) ·
-[SMART](https://aclanthology.org/2025.findings-acl.239/)
-
-## 2026-11-28 18:18 CET — Reconcile the audit backlog
-
-The ToDo list and problems register now reflect the verified audit fixes.
-Items 1–3 and 5–10 are resolved or accepted. Item 4 remains open because
-Ministral still called a tool for three of 24 ordinary questions after the
-prompt change. The problem numbers carry over from the audit.
-[Problems](../issues/issues.md) ·
-[Verification](verification.md#2026-11-28-181819-0100--reconcile-the-audit-backlog)
-
-## 2026-11-28 18:09 CET — Terminal network, tool and APT audit fixes
-
-- **Model selection and tools (1, 5).** Added an opt-in Ministral 3B terminal
-  model list and documented the per-model Terminal switch in Open WebUI.
-  The provisioner publishes command execution and status, file display,
-  and shared interactive terminal input and output. The Files tab and
-  command streams still use their workspace APIs.
-- **GPU test directory (2).** The author repaired the checkout's artifact
-  directory ownership.
-- **Docker access (3).** A failed Compose operation checks daemon access
-  while keeping Compose output live. Daemon failures point to the Docker
-  access guide.
-- **Plain questions (4).** Added explicit guidance to answer general
-  questions directly. In the larger sample, Ministral used a tool for three
-  of 24 plain questions with the guidance and eight of 24 before it. It
-  called tools for all eight terminal requests in both cases.
-- **Network and APT sources (6, 7, 10).** The author chose `host` for mirrors
-  on the Docker host and retired the `connected` value. `isolated` accepts
-  mounted file repositories. `local` disables inherited Debian sources.
-  The launcher uses APT's parser to check UTF-8 source files without fetching
-  indexes. Enabled binary entries cover matching suites and components.
-- **Build trace and provisioner updates (8, 9).** Verbose traces omit the APT
-  secret values. The Compose service carries the provisioner digest, so a
-  new script triggers service recreation during `loaf run`.
-
-## 2026-11-28 17:10 CET — Deep verification of the working tree
-
-The author requested an independent audit, checks for coverage gaps and a
-focused comparison with related projects. The audit used a fresh copy of the
-working files and isolated Docker projects. It covered the launcher, Open
-Terminal, packaging, public model catalog, GPU workflows and cold handoff.
-
-The audit confirmed workspace preservation for the `connected` alias and
-found an upgrade gap for configurations that had relied on the old implicit
-network mode. It also exercised a signed APT repository offline, reproduced
-APT source selection and build trace issues, and checked two open problems
-from the previous audit against the current working tree. The findings and
-proposed resolutions are merged under the existing problem numbers.
-[Problems](../issues/issues.md) ·
-[Verification](verification.md#2026-11-28-171032-0100--deep-verification-of-the-working-tree)
-
-## 2026-11-28 17:01 CET — Terminal network modes and APT defaults
-
-The author approved `internet` as the default terminal network mode and
-`local` as a mode with the same outbound bridge and the image's default APT
-sources disabled. Explicit APT sources and mounted repositories still apply.
-`isolated` retains its internal-only bridge.
-
-`connected` is read as `internet` in existing settings, including restored
-ones. The launcher keeps the existing bridge and workspace revision for
-that rename. It starts the current provisioner from the project's runtime
-directory so loaded terminal images can use the new policy.
-
-## 2026-11-28 16:51 CET — Apply chat APT settings on restart
-
-`loaf restart` reads the project's current `[terminal_server]` settings and
-starts the provisioner with the runtime mounts. A full CLI regression changes
-both APT paths and checks the mounts and package index update in a fresh chat
-created after the restart.
-
-The launcher generates a local APT source when the custom source merely
-mentions the repository in a comment, a signing key path or a disabled entry.
-An active repository URI still takes precedence. Source validation uses the
-configured `.list` or `.sources` extension, which also names the mount when
-the configured path is a symlink.
-
-## 2026-11-28 16:14 CET — Smaller standalone executable
-
-The author asked for a smaller standalone executable with all its
-functionality, using tricks from the internet.
-
-- **Bytecode.** The build's own import checks ran without `-B` and wrote
-  536 bytecode files, about 9 MB, into the runtime before it was packed. The
-  checks now run with `-B`, the build removes every `__pycache__` before
-  packing, and the launcher starts Python without `-B`, so the unpacked
-  runtime writes the bytecode of the modules it imports into its cache on
-  first use. Later starts take as long as before; the first start after
-  unpacking takes about half a second longer.
-- **Symbol table.** Python Build Standalone's "stripped" interpreter keeps its
-  symbol table. The build strips it with `strip --strip-all` when binutils is
-  available; extension modules and `ctypes` use the dynamic symbols, which
-  stay. The import check now also covers `dbm.ndbm` and `ctypes`.
-- **Result.** The executable shrinks from 22.55 MB to 17.72 MB.
-- **Not taken.** xz would reach about 12.4 MB, but minimal Debian systems lack
-  `xz`, and loaf recognizes its executables by their gzip payload; `dpkg-deb`
-  could unpack xz there, but not on other systems. Zopfli, which keeps the
-  gzip format, would save about 0.6 MB at about a minute more for every
-  build, including the offline build that a checkout backup runs. A
-  UPX-packed interpreter is a pattern that malware scanners flag.
-  [releases.md](../releases.md#executable-size) lists them with their sizes.
-
-## 2026-11-28 16:02 CET — Live command output in the Terminal pane
-
-The author asked for the stdout and stderr of a model's command to stream
-live into its **Ran command** entry in the chat, which now shows a spinner
-while the command runs and its output only at the end.
-
-- **Finding.** Open WebUI v0.13.4 builds the entry from the finished tool
-  result: its frontend reads the output from the result, and its backend
-  passes a terminal tool's result on only when the call has returned. Live
-  output in the entry would need a patch of Open WebUI, which loaf runs
-  unmodified and which another `[images] webui_image` would not carry.
-- **Decision.** The author chose Open WebUI's own place for it: every command
-  that the model starts gets a tab in the **Sessions** strip below the chat's
-  file browser, which follows its output as it arrives. The terminal server
-  already relays these streams to the chat's container.
-- **Guides and test.** `terminal-server.md` and the troubleshooting guide
-  say where to follow a running command. The live Open Terminal check
-  through Open WebUI now starts a command without a wait, as a model's call
-  does, and requires its stdout and stderr on the Terminal pane's command
-  stream before the call returns.
-
-## 2026-11-28 15:30 CET — Audit of the fixes and core tasks
-
-The author asked for an independent audit after the implementation: to fill
-gaps in testing and verification and to propose resolutions for problems. The
-open problems with their proposals are in [Problems](../issues/issues.md);
-the implemented decisions and core tasks left
-[Development](../specification/development.md).
-
-- **Command wait limit.** Open WebUI's terminal proxy, which its file browser
-  uses for `git clone`, gives a request 300 seconds. A command wait of 300
-  could reach that limit for a request without a wait, so
-  `command_wait_seconds` and the published `wait` description stop at 240.
-- **System deployment.** The refusal of `setup --force` without part names
-  names `setup terminal-server-key --force` there, a part that the system
-  deployment accepts, instead of `setup config --force`.
-- **Guides.** The terminal guide said that the `run_command` description
-  names the apt update step, which the system prompt does now, and called
-  Open WebUI's Legacy mode removed instead of unsupported.
-- **Tool calls measured.** A script sent eight terminal requests and two plain
-  questions to Ollama with the published tool definitions, in the form that
-  Open WebUI gives them, with the old and the new guidance. Qwen2.5 7B
-  Instruct and Qwen3 4B called a tool for every terminal request in every
-  variant. Ministral 3B Reasoning answered 20 of 24 with a call without a
-  system prompt and 24 of 24 with the old or the new one, and Granite 4.0 H
-  350M 14 and 17 of 24. Qwen2.5-Coder 7B, the coding model of the 8 GB lists,
-  wrote every call as JSON text that Ollama does not run. The terminal and
-  model guides now say so.
-- **Tests.** A test ties the CPU marker that restart reads to
-  `compose.cpu.yml`; the live Open Terminal checks through Open WebUI now also
-  cover the system prompt, the `run_command` description and a command's
-  output in the same call.
-
-## 2026-11-28 14:55 CET — Fixes for the audit of commit efc1df5, one tool call per command and small models
-
-The author decided how to resolve the problems of the audit of commit efc1df5
-in [Problems](../issues/issues.md) in [Development](../specification/development.md),
-asked for them to be fixed with the audit's proposals where no decision was
-given, and for the three core tasks there. The numbers are those of the
-problem list.
-
-- **setup --force (1).** `--force` applies only to parts named on the command
-  line; `setup --force` without part names or with `all` is refused and names
-  `loaf setup config --force`. A replaced `config.ini` or `models.ini` stays
-  beside the new one as `NAME.old`, which replaces an earlier copy and is
-  never written through a link. `setup docs --force` still replaces the
-  guides as a whole, as decided.
-- **restart remembers --cpu (2).** Without `--cpu`, restart serves on CPU when
-  the running Ollama serves on CPU, which it reads from the container's
-  `NVIDIA_VISIBLE_DEVICES=void` that `compose.cpu.yml` sets; this also covers
-  containers of earlier releases. A dry run says so. `loaf run` without
-  `--cpu` returns to the GPU.
-- **Compose .env (3).** Compose commands pass `--env-file /dev/null`, so a
-  project's `.env` no longer overrides settings. `[launcher]
-  docker_env_enable = true`, `false` by default as decided, lets Compose read
-  it again, and `status` then lists it among the settings files.
-- **Docker errors (4).** `restart` without a profile, and `stop PROFILE` with
-  the terminal server, report Docker's own message when Docker cannot say
-  which services run, with a pointer to `docker version` and the Docker access
-  guide, and change nothing, instead of "No serving profile of loaf runs".
-- **Smaller items (5).** `restart` and `stop PROFILE` ask Docker what serves
-  while holding the project lock and plan there; one `docker compose ps`
-  answers for both profiles. Setup and restore create a missing project
-  directory only after every check, so a mistyped `--project-dir` changes
-  nothing. In the Verify workflow, the installation is its own step and the
-  Debian package and wheel checks run after a failed step, while the job still
-  fails. The comments in `cleanup.py` name 0.5.0.
-- **Architecture.** `architecture.md` now names the shell and `.env`
-  overrides, the parts that `--force` applies to, CPU inference on restart,
-  the questions to Docker under the lock, the Debian package upgrade, and the
-  terminal server's system prompt and command wait.
-- **Manual page.** Commands list their usage and the names of their options;
-  a new OPTIONS section describes each command option once, before GLOBAL
-  OPTIONS. `loaf COMMAND --help` and the manual page share the usage line.
-- **One tool call per command.** Open WebUI shows `run_command` and
-  `get_process_status` as separate entries, and Open Terminal returns a
-  command ID at once unless the call names a wait. `[terminal_server]
-  command_wait_seconds`, 120 by default and at most 300, is the wait that the
-  terminal server adds to command calls without one, as Open Terminal's own
-  `execute_timeout` does; applied by the terminal server, a change reaches
-  existing chat containers without replacing them. Merging two entries in
-  Open WebUI's chat would need a change of Open WebUI itself.
-- **Tool calls of small models.** Research and the Open WebUI v0.13.4 source
-  showed that Open WebUI fetches the terminal's system prompt with a 3-second
-  limit, which a starting chat container could miss, so the first message of a
-  chat lacked it, and that the published `run_command` description named the
-  image build host, user `unknown` and a background start. The terminal server
-  now answers `/system` itself with short instructions that name the requests
-  to act on and the tool for each, and replaces the `run_command` description
-  with one that says that it returns output and exit code. Tool names stay,
-  because Open WebUI renders the Open Terminal tools by name. A SKILL.md needs
-  a `view_skill` call before it helps, so it was not used. The strategy, with
-  the model settings an administrator can change, is in
-  [terminal-server.md](../terminal-server.md#help-small-models-call-the-tools).
-- **Proposals left to the author.** Publishing fewer terminal tools to the
-  model, for example without the four search tools that `run_command` covers,
-  would follow the studies of tool selection but removes functionality for
-  larger models; it is not implemented.
-
-## 2026-11-28 12:22 CET — Audit of commit efc1df5: test isolation and documentation layout
-
-An independent audit of commit efc1df5. The author asked for two test
-failures to be fixed, for guides that read without detours, and approved the
-documentation layout that the audit proposed in
-[Development](../specification/development.md).
-
-- **CI failure.** `test_offline_with_a_connected_terminal_network_notes_the_access`
-  enabled the terminal server without a key. Since dry runs refuse a missing
-  key, it passed only in a checkout with the Git-ignored
-  `config/terminal-server.key`, and failed in the Verify workflow. The test now
-  writes its own key into its configuration directory.
-- **Activated virtualenv.** In a shell with the checkout's virtualenv
-  activated, follow-up commands use the short `loaf` form, so
-  `test_restore_inside_a_backup_folder_restores_into_it_or_changes_nothing`
-  failed. `tests/__init__.py` removes `VIRTUAL_ENV` like the host's `/etc/loaf`;
-  the test of the short form sets it itself.
-- **Reading order.** Each guide starts with the task that a reader comes for,
-  and rare tasks and reference material come last. `installation.md` covers
-  the source checkout, the standalone executable, the Debian package and the
-  disconnected installation, with the source sections of `launcher.md` and
-  *Run the executable* from `releases.md`. The new `upgrade.md` takes the
-  upgrade sections of `launcher.md` and `terminal-server.md` and adds the
-  upgrade of a source checkout and of the Debian package. The new
-  `integrations.md` takes the host integrations from `installation.md` and
-  replaces `tether.md`. `launcher.md` became "Serving and model selection".
-  `debian.md` lost the three sections that only pointed elsewhere.
-  `transfer.md`, `configuration.md`, `terminal-server.md` and
-  `verification.md` put their everyday sections first.
-- **Links.** Links that stood between sentences moved to one line at the end of
-  their section, in the guides, the README and the architecture; links that
-  a sentence needs stayed. The README's development disclosure moved before
-  *Support and licensing*, its 17 command links became one link to the command
-  reference, and its guide table follows the reading order. The documentation
-  map in `AGENTS.md` names the new owners, and older record entries link to
-  the current locations.
-- **Corrections.** The configuration guide said that the checkout's
-  `config.ini` enables the terminal server; it leaves it disabled. Changed
-  Modelfiles apply with `loaf restart`. The `clean --full` reference names the
-  `docker-project` link of an earlier release instead of a "packaged Docker
-  link". Two remarks about direct Compose use, which loaf no longer offers,
-  are gone. The `[terminal_server]` paragraph of the configuration guide
-  repeated the terminal server guide and became a pointer to it. Examples name
-  version 0.5.0, and the wheel cache error names `docs/installation.md`.
-
-## 2026-11-28 11:55 CET — Own deployment files and loaf restart
-
-The author asked whether users need access to the Docker project at all, and
-decided that loaf works only with the deployment files of its installation,
-without the project-root Compose file either. The author also asked for
-`loaf restart`, restarting the profile that serves when none is named.
-
-- **Own deployment files.** Every installation runs Compose with its own
-  `loaf/data`: the source checkout's, the standalone executable's runtime, the
-  wheel's or the Debian package's. A project holds only settings and data: a
-  source checkout is one, and elsewhere the settings in the configuration
-  directory make one; other directories get a pointer to `loaf setup`. A
-  `compose.yml` in the project, a checkout of another release and a
-  `docker-project` link no longer change the files, so the warning for mixed
-  releases and the terminal check for custom Compose projects are gone.
-- **No docker-project link.** The `link-docker-project` part and
-  `--link-docker-project` explain that loaf needs no link and how to reach the
-  containers. `clean --full` still removes a link of an earlier release. The
-  guides reach containers by their fixed names with `docker logs` and
-  `docker exec`, and exported guides link deployment files to the release in
-  the repository. The release handoff test cleans up with `loaf docker rm all`;
-  the Verify workflow checks the packaged files after `loaf setup`.
-- **loaf restart.** `loaf restart PROFILE` is `loaf stop PROFILE` followed by
-  `loaf run PROFILE` in one plan under one lock, so every service of the
-  profile starts with a new container. The terminal server follows the
-  `stop PROFILE` rule. Without a profile, restart asks Compose which profile
-  serves and refuses when none or both do, and in a dry run. It takes the
-  options of `run`, and completion offers the profiles.
-- **Tests.** The Docker stop tests run the packaged downloader in their own
-  namespace instead of a custom Compose file, and the fixtures that used a
-  project-root `compose.yml` as a project marker use settings.
-
-## 2026-11-28 11:35 CET — Fixes for the audit of commit c223ab7
-
-The author decided how to resolve the problems of the audit of commit c223ab7
-in [Problems](../issues/issues.md) in [Development](../specification/development.md)
-and asked for them to be fixed, with the audit's proposals where no decision
-was given. The numbers are those of the problem list; both lists are cleared.
-
-- **Setup parts (1).** `loaf setup [PART ...]` selects parts like the types of
-  `loaf backup`: `docker-deps`, `venv`, `toolkit`, `config`, `docs`,
-  `link-docker-project`, `terminal-server-key`, `create-file-repository` and,
-  alone, `tests`. `all`, the default, is `venv`, `toolkit` and `config` in a
-  source checkout and `config` and `docs` elsewhere; the others run only when
-  named. The four former setup options name their part. A part keeps existing
-  settings, guides, a key, a link to another release or a test repository and
-  names `--force`, which replaces them. `--force` also replaces `--yes` in
-  `clean --full` and `docker rm`; `--yes` names it. A custom `docker-project`
-  path stays even with `--force`.
-- **Guides (1, 8).** `docs` refuses a source checkout, which has its own
-  guides, so setup by a standalone executable no longer replaces them; another
-  release's exported guides stay until `--force`. Restoring `source` over
-  exported guides replaces them with the checkout's `docs/` as a whole, so no
-  exported file stays behind untracked.
-- **No default link.** Since plain setup creates no `docker-project` link, a
-  project with `config/config.ini`, or the `--config-dir` one, uses the
-  running loaf's deployment files. Restore creates the default settings in a
-  project without them instead of linking. `loaf clean` recognizes such a
-  project. Exported guides still link into `docker-project/`, which
-  `setup link-docker-project` creates.
-- **Backup hashes (2).** `backup` and `backup --verify` end with the SHA-256
-  of the archive and the launcher in `sha256sum` format and say that
-  `loaf.json` reveals damage, not deliberate changes. The archive's hash is
-  computed while it is written or read, without another pass.
-  [transfer.md](../transfer.md#check-a-copied-backup) describes the check.
-- **Terminal server (3, 6).** The checkout's `config/config.ini` leaves the
-  terminal server disabled; `network = connected` stays and has no effect
-  until it is enabled. `status` warns about Docker Engine 26 and 27's legacy
-  bridge isolation only for an enabled terminal server. The terminal server
-  restarts with Docker unless loaf stopped it, like Ollama and Open WebUI.
-- **Dry runs and hints (4, 5).** `run --dry-run` refuses a missing terminal
-  key and APT files like a real run. The missing-key error names
-  `setup terminal-server-key` with `--config-dir`. Follow-up commands use
-  `./loaf` in a checkout whose `./loaf` links to its virtualenv and `loaf` in
-  an activated virtualenv. Source setup ends with the command that activates
-  the virtualenv.
-- **Mixed releases (7).** When a checkout of another release supplies the
-  Compose file, loaf warns that it supplies the overrides and terminal
-  scripts itself.
-- **Smaller items (8).** `status` names `loaf build` and `loaf restore images`
-  for a missing image. The generated systemd unit's description is "Local AI
-  Ferry offline deployment"; the guide names its file `local-ai-ferry.service`.
-  `docker-deps` works on Debian 12 and 13, as `DOCKER_PACKAGES` holds both
-  suites; the README says so. The verification guide names the Verify
-  workflow's Python 3.11 and Debian package jobs. The backup resume hint and
-  the pinned GitHub source archive stay as they are.
-- **GPU test space.** The question was what the GPU transfer test keeps in
-  `/tmp`: its Compose project, where backup stages the uncompressed 2.8 GB
-  model store beside its compressed archive and restore stages the store
-  again, about 6 GB at the peak. Less data would need a second, smaller model
-  for that test, or a backup without staging, which the manifest-first format
-  rules out. The test projects now live in `.test-artifacts/` on disk, which
-  `loaf clean` removes.
-
-## 2026-11-28 04:15 CET — loaf run, profile stops and compressed documentation
-
-The author asked for the core task in [Development](../specification/development.md),
-for documentation that states each fact once and matches the current
-behavior, and for a shorter `AGENTS.md` with an unchanged development style.
-
-- **loaf run.** `loaf run offline` and `loaf run online` replace the
-  top-level `offline` and `online` commands; the old names fail with a
-  pointer to the new one. Starting one profile still stops the other. The
-  systemd units, the follow-up hints, completion and the build checks use the
-  new form.
-- **loaf stop PROFILE.** `loaf stop offline` or `loaf stop online` stops and
-  removes only that profile's Ollama and WebUI. The terminal server serves
-  both profiles, so it stops with them only when Compose reports no running
-  container of the other profile; a dry run cannot ask Docker and says so.
-  Without a profile, `stop` stops every service as before.
-- **Documentation.** The guides use `loaf run`. The installation, Debian,
-  release and terminal guides link to the restore flow in
-  [Debian restore](../transfer.md#debian-restore) instead of repeating it, and
-  the README links to the model guide instead of repeating its tables.
-  `docs/instructions/architecture.md` now matches the implementation: the
-  release wheel and package carry the executable, backup folders without
-  `SHA256SUMS`, model transfer without a staging copy, chat containers at
-  stable runtime paths, the explicit key step, and a link to the command
-  reference in place of its command table. The implemented decisions and the
-  core task left `development.md`; `issues.md` keeps only the README badges.
-- **AGENTS.md.** The development style stays word for word. The rest became
-  one list of working rules, with the rule to read `cli.py` only in parts and
-  the rule to explain each behavior in one place, and a shorter map that names
-  the owner of each topic. `CLAUDE.md` imports `AGENTS.md`.

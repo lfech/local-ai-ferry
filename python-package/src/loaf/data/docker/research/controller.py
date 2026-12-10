@@ -27,7 +27,6 @@ import re
 import secrets
 import signal
 import sqlite3
-import stat
 import sys
 import tarfile
 import threading
@@ -36,7 +35,6 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 
-from account import AccountAuth, Rejected
 import otlp
 
 # Container paths and endpoints: staged config, run records, key and dispatcher.
@@ -965,28 +963,13 @@ def submission(body: dict, dispatcher: Dispatcher) -> tuple[dict, tuple[str, ...
     return manifest, tuple(dict.fromkeys(requires))
 
 
-# Account reads and downloads use the files produced by the controller for that run.
-def account_artifact(path: Path) -> bool:
-    if path.parent.is_symlink():
-        return False
-    try:
-        entry = path.stat(follow_symlinks=False)
-    except FileNotFoundError:
-        return False
-    return stat.S_ISREG(entry.st_mode) and entry.st_nlink == 1
-
-
 # Archive a run directory in memory; raw responses are opt-in for operators.
-def export_tar(run_id: str, raw: bool, *, account: bool = False) -> bytes:
+def export_tar(run_id: str, raw: bool) -> bytes:
     directory = RUNS / run_id
     buffer = io.BytesIO()
 
-    if account:
-        files = [directory / name for name in ("manifest.json", "recipe.json", "environment.json", "result.json")]
-        files = [path for path in files if account_artifact(path)]
-    else:
-        files = [path for path in sorted(directory.rglob("*"))
-                 if path.is_file() and (raw or path.relative_to(directory).parts[0] != "raw")]
+    files = [path for path in sorted(directory.rglob("*"))
+             if path.is_file() and (raw or path.relative_to(directory).parts[0] != "raw")]
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         for path in files:
             relative = path.relative_to(directory)
@@ -1001,7 +984,6 @@ class Handler(BaseHTTPRequestHandler):
     key = b""
     jobs: Jobs
     store: Store
-    account_auth: AccountAuth | None = None
 
     # Route BaseHTTPRequestHandler logs through the controller logger.
     def log_message(self, format, *args):  # noqa: A002
@@ -1039,19 +1021,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             return self.reply(HTTPStatus.OK, {"status": "ok"})
         try:
-            owner = None
-            auth = self.account_auth
-            authorization = self.headers.get("Authorization", "")
-            if auth is not None:
-                owner = auth.owner(authorization)
-            elif not self.authorized():
+            if not self.authorized():
                 return self.reply(HTTPStatus.UNAUTHORIZED, {"error": "missing or wrong research key"})
 
             parts = path.split("/")
-            api = ("v2",) if auth is not None else ("v1", "v2")
+            api = ("v1", "v2")
             if method == "GET" and len(parts) == 3 and parts[1] in api and parts[2] == "runs":
-                return self.reply(HTTPStatus.OK, {"runs": self.store.runs(owner)})
-            if method == "POST" and path == "/v1/runs" and auth is None:
+                return self.reply(HTTPStatus.OK, {"runs": self.store.runs()})
+            if method == "POST" and path == "/v1/runs":
                 body = self.request_body()
                 reproduces = body.get("reproduces")
                 if reproduces is not None:
@@ -1062,9 +1039,9 @@ class Handler(BaseHTTPRequestHandler):
                     manifest = body.get("manifest")
                     require(isinstance(manifest, dict), "request: expected a manifest object")
                 return self.reply(HTTPStatus.ACCEPTED, {"id": self.jobs.submit(manifest, reproduces)})
-            if method == "GET" and path == "/v1/runners" and auth is None:
+            if method == "GET" and path == "/v1/runners":
                 return self.reply(HTTPStatus.OK, self.jobs.dispatcher.call("GET", "/v1/runners"))
-            if method == "GET" and path == "/v2/capabilities" and auth is None:
+            if method == "GET" and path == "/v2/capabilities":
                 return self.reply(HTTPStatus.OK, capabilities(self.jobs.dispatcher, self.store))
             if method == "GET" and path == "/v2/experiments":
                 return self.reply(HTTPStatus.OK, {"experiments": [
@@ -1073,33 +1050,20 @@ class Handler(BaseHTTPRequestHandler):
                 ]})
             if method == "POST" and path == "/v2/runs":
                 body = self.request_body()
-                if auth is not None:
-                    fields(body, "request", {"manifest_digest"})
                 key = self.headers.get("Idempotency-Key")
                 require(key is None or IDEMPOTENCY_KEY.fullmatch(key) is not None,
                         "Idempotency-Key: 1 to 128 letters, digits and . _ : -")
-                def still_authorized() -> bool:
-                    try:
-                        return auth.owner(authorization) == owner
-                    except Rejected:
-                        return False
-
-                run_id, replayed = self.jobs.submit_staged(body, key, owner,
-                                                           still_authorized if auth is not None else None)
+                run_id, replayed = self.jobs.submit_staged(body, key)
                 return self.reply(HTTPStatus.ACCEPTED, {"id": run_id, "status_url": f"/v2/runs/{run_id}",
                                                         "replayed": replayed})
             if len(parts) >= 4 and parts[1] in api and parts[2] == "runs" and RUN_ID.fullmatch(parts[3]):
                 run_id = parts[3]
-                record = self.store.run(run_id, owner)
+                record = self.store.run(run_id)
                 if record is None:
                     return self.reply(HTTPStatus.NOT_FOUND, {"error": "unknown run"})
                 if method == "GET" and len(parts) == 4:
                     result = RUNS / run_id / "result.json"
                     reproduction = RUNS / run_id / "reproduction.json"
-                    if auth is not None:
-                        return self.reply(HTTPStatus.OK, {**record,
-                            "result": json.loads(result.read_text()) if account_artifact(result) else None,
-                            "reproduction": None})
                     return self.reply(HTTPStatus.OK, {
                         **record, "result": json.loads(result.read_text()) if result.is_file() else None,
                         "reproduction": json.loads(reproduction.read_text()) if reproduction.is_file() else None})
@@ -1107,13 +1071,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(HTTPStatus.OK, {"cancelled": self.jobs.cancel(run_id)})
                 if method == "GET" and parts[4:] == ["export"]:
                     raw = "raw=1" in query
-                    if raw and auth is not None:
-                        return self.reply(HTTPStatus.FORBIDDEN, {"error": "raw export requires operator access"})
-                    return self.reply(HTTPStatus.OK, raw=export_tar(run_id, raw, account=auth is not None),
+                    return self.reply(HTTPStatus.OK, raw=export_tar(run_id, raw),
                                       content_type="application/gzip")
             return self.reply(HTTPStatus.NOT_FOUND, {"error": f"no route {method} {path}"})
-        except Rejected as exc:
-            self.reply(exc.status, {"error": str(exc)})
         except Conflict as exc:
             self.reply(HTTPStatus.CONFLICT, {"error": str(exc)})
         except Unsupported as exc:
@@ -1128,14 +1088,6 @@ class Handler(BaseHTTPRequestHandler):
     # Handle run submission and cancellation.
     def do_POST(self):  # noqa: N802
         self.handle_method("POST")
-
-
-class AccountHandler(Handler):
-    timeout = 15
-
-    def log_request(self, code="-", size="-"):
-        # Account credentials belong in Authorization, but even accidental query parameters stay out of logs.
-        log(f"account API: {self.command} {code}")
 
 
 # Read the key, reconcile interrupted runs, and serve until SIGTERM.
@@ -1158,18 +1110,10 @@ def main() -> int:
     Handler.jobs = Jobs(store, Dispatcher(DISPATCHER, key), exporter)
     server = ThreadingHTTPServer((API_HOST, API_PORT), Handler)
     server.daemon_threads = True
-    accounts = None
-    if issuer := os.environ.get("LOAF_RESEARCH_ACCOUNT_ISSUER"):
-        AccountHandler.account_auth = AccountAuth(issuer, "/run/loaf-login/ca.crt")
-        accounts = ThreadingHTTPServer(("0.0.0.0", 8091), AccountHandler)
-        threading.Thread(target=accounts.serve_forever, daemon=True).start()
-
     # Cancel at the next request boundary and record runs before shutdown.
     def stop(*_):
         # Cancel at the next request boundary and record the runs, then end the server.
         log("stopping: cancelling active runs")
-        if accounts is not None:
-            accounts.shutdown()
         Handler.jobs.stop()
         threading.Thread(target=server.shutdown, daemon=True).start()
 

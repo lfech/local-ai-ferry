@@ -6,8 +6,3 @@
 !start-webui.py
 !mcpo_connections.py
 !otel_chat_traces.py
-!ferry_login.py
-!inference_identity.py
-!inference_catalogue.py
-!inference_router.py
-!patch_webui_login.py

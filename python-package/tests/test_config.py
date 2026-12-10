@@ -14,6 +14,8 @@ from unittest.mock import patch
 from loaf import assets, cli, config, setup
 from tests import ROOT, StockDefaultsTestCase
 
+PIN = "a" * 40
+
 
 class ConfigTests(StockDefaultsTestCase):
     # Start from an empty project config so each test controls the INI content.
@@ -416,8 +418,8 @@ class ConfigTests(StockDefaultsTestCase):
         packaged.start()
         self.addCleanup(packaged.stop)
         (defaults / "config.ini").write_text("[launcher]\nwait_timeout = 480\n", encoding="utf-8")
-        (defaults / "models.ini").write_text("[models.default]\nmodel_gguf = hf.co/example/bundled\n", encoding="utf-8")
-        (defaults / "example.ini").write_text("[models.example]\nmodel_gguf = hf.co/example/example\n", encoding="utf-8")
+        (defaults / "models.ini").write_text(f"[models.chat.bundled]\nmodel_gguf = hf.co/example/bundled:Q4\nrevision_gguf = {PIN}\n", encoding="utf-8")
+        (defaults / "example.ini").write_text(f"[models.chat.example]\nmodel_gguf = hf.co/example/example:Q4\nrevision_gguf = {PIN}\n", encoding="utf-8")
         args = ["--project-dir", str(self.project), "download", "--dry-run"]
 
         with redirect_stdout(io.StringIO()) as output:
@@ -428,10 +430,9 @@ class ConfigTests(StockDefaultsTestCase):
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(args), 0)
         self.assertIn("hf.co/example/example", output.getvalue())
-        self.assertIn("wait up to 480s", output.getvalue())
         self.assertNotIn("hf.co/example/bundled", output.getvalue())
 
-        (self.config_dir / "example.ini").write_text("[models.local]\nmodel_gguf = hf.co/example/local\n", encoding="utf-8")
+        (self.config_dir / "example.ini").write_text(f"[models.chat.local]\nmodel_gguf = hf.co/example/local:Q4\nrevision_gguf = {PIN}\n", encoding="utf-8")
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(args), 0)
         self.assertIn("hf.co/example/local", output.getvalue())
@@ -485,21 +486,21 @@ class ConfigTests(StockDefaultsTestCase):
             "[launcher]\nnamespace = v2\nmodels_file = model list.ini\nwait_timeout = 420\n",
             encoding="utf-8",
         )
-        (self.config_dir / "models.ini").write_text("[models.default]\nmodel_gguf = hf.co/example/default\n", encoding="utf-8")
-        (self.config_dir / "model list.ini").write_text("[models.custom]\nmodel_gguf = hf.co/example/configured\n", encoding="utf-8")
+        (self.config_dir / "models.ini").write_text(f"[models.chat.default]\nmodel_gguf = hf.co/example/default:Q4\nrevision_gguf = {PIN}\n", encoding="utf-8")
+        (self.config_dir / "model list.ini").write_text(f"[models.chat.custom]\nmodel_gguf = hf.co/example/configured:Q4\nrevision_gguf = {PIN}\n", encoding="utf-8")
         override = self.project / "override.ini"
-        override.write_text("[models.override]\nmodel_gguf = hf.co/example/override\n", encoding="utf-8")
+        override.write_text(f"[models.chat.override]\nmodel_gguf = hf.co/example/override:Q4\nrevision_gguf = {PIN}\n", encoding="utf-8")
         args = ["--project-dir", str(self.project), "download", "--dry-run"]
         with patch("loaf.cli.subprocess.run") as run, redirect_stdout(io.StringIO()) as output:
             self.assertEqual(cli.main(args), 0)
         plan = output.getvalue()
-        for value in ("(loaf-v2)", "hf.co/example/configured", "420"):
+        for value in ("(loaf-v2)", "hf.co/example/configured"):
             self.assertIn(value, plan)
         self.assertNotIn("hf.co/example/default", plan)
         with patch("loaf.cli.subprocess.run") as override_run, redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(cli.main([*args, "--namespace=", "--models-file", str(override), "--wait-timeout", "50"]), 0)
+            self.assertEqual(cli.main([*args, "--namespace=", "--models-file", str(override)]), 0)
         plan = output.getvalue()
-        for value in ("(loaf)", "hf.co/example/override", "wait up to 50s"):
+        for value in ("(loaf)", "hf.co/example/override"):
             self.assertIn(value, plan)
         self.assertNotIn("loaf-v2", plan)
         self.assertNotIn("hf.co/example/configured", plan)

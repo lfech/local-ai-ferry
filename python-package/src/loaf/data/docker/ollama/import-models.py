@@ -1,0 +1,145 @@
+"""Import prepared models into the Ollama and research-models volumes. Runs in a container without a network.
+
+loaf mounts a plan.json that names each chat model's GGUF file and each research model's folder, with the
+SHA-256 of every file that loaf computed on the host. This script checks every file again after it copied it:
+chat models are registered with `ollama create` from a Modelfile `FROM <file>`, so Ollama keeps its own layout;
+research models are copied into /research-models/<name>/ together with loaf-model.json.
+"""
+
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+RESEARCH_VOLUME = Path("/research-models")
+MANIFEST = "loaf-model.json"
+CHUNK = 1024 * 1024
+SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+OLLAMA = {**os.environ, "OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_MODELS": "/ollama/models",
+          "OLLAMA_NO_CLOUD": "1", "OLLAMA_NOPRUNE": "true"}
+
+
+# Stop with a message; nothing after a failed check is imported.
+def fail(message: str) -> None:
+    print(f"Error: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def digest(path: Path) -> str:
+    checksum = sha256()
+    with path.open("rb") as source:
+        for block in iter(lambda: source.read(CHUNK), b""):
+            checksum.update(block)
+    return checksum.hexdigest()
+
+
+# Run ollama's client against the local server.
+def ollama(*arguments: str, check: bool = True) -> subprocess.CompletedProcess:
+    return subprocess.run(["ollama", *arguments], env=OLLAMA, check=check, capture_output=not check, text=True)
+
+
+# Start a private server on the loopback and wait until it answers.
+def start_server() -> subprocess.Popen:
+    Path("/ollama/models").mkdir(parents=True, exist_ok=True)
+    Path("/ollama/config").mkdir(parents=True, exist_ok=True)
+    # Refuse a model volume that a newer Ollama has used, like the serving container does.
+    subprocess.run(["ollama-version-guard", "/ollama/config"], check=True)
+    server = subprocess.Popen(["ollama", "serve"], env=OLLAMA)
+    for _ in range(120):
+        if server.poll() is not None:
+            fail("Ollama exited before it was ready.")
+        if subprocess.run(["ollama", "list"], env=OLLAMA, capture_output=True).returncode == 0:
+            return server
+        time.sleep(1)
+    server.terminate()
+    fail("Ollama was not ready after 120 seconds.")
+
+
+# Register a GGUF file as a chat model, unless the same file is registered under that name already.
+def import_chat(item: dict) -> None:
+    path = Path(item["path"])
+    if digest(path) != item["sha256"]:
+        fail(f"{path.name} changed after loaf checked it; nothing was imported for {item['name']}.")
+    shown = ollama("show", "--modelfile", item["name"], check=False)
+    if shown.returncode == 0 and f"sha256-{item['sha256']}" in shown.stdout:
+        print(f"Chat model {item['name']} is already registered.", flush=True)
+        return
+    Path("/tmp/Modelfile").write_text(f"FROM {path}\n", encoding="utf-8")
+    print(f"Register chat model {item['name']}", flush=True)
+    ollama("create", "--file", "/tmp/Modelfile", item["name"])
+
+
+# The files of an existing folder, for the comparison with a new import.
+def present(folder: Path) -> dict | None:
+    try:
+        return json.loads((folder / MANIFEST).read_text(encoding="utf-8")).get("files")
+    except (OSError, ValueError):
+        return None
+
+
+# Refuse an unsafe name or a different folder of that name; return whether the folder is new.
+def check_research(item: dict) -> bool:
+    name, manifest = item["name"], item["manifest"]
+    if not SAFE.fullmatch(name) or not all(SAFE.fullmatch(file) for file in manifest["files"]):
+        fail(f"unsafe research model or file name in {name}.")
+    target = RESEARCH_VOLUME / name
+    if not (target.exists() or target.is_symlink()):
+        return True
+    if present(target) != manifest["files"]:
+        fail(f"{target} already holds a different research model. Remove it before importing {name}.")
+    return False
+
+
+# Copy a research model into its own folder.
+def import_research(item: dict) -> None:
+    name, source, manifest = item["name"], Path(item["path"]), item["manifest"]
+    target = RESEARCH_VOLUME / name
+    staging = RESEARCH_VOLUME / f".importing-{name}"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    print(f"Copy research model {name}", flush=True)
+    try:
+        for file, expected in manifest["files"].items():
+            copy = staging / file
+            shutil.copyfile(source / file, copy)
+            if copy.stat().st_size != expected["size"] or digest(copy) != expected["sha256"]:
+                fail(f"{file} of {name} changed after loaf checked it; nothing was imported for {name}.")
+            copy.chmod(0o644)
+        (staging / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        (staging / MANIFEST).chmod(0o644)
+        staging.chmod(0o755)
+        staging.rename(target)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+
+
+def main(plan_file: str) -> None:
+    plan = json.loads(Path(plan_file).read_text(encoding="utf-8"))
+    RESEARCH_VOLUME.mkdir(exist_ok=True)
+    # Check everything that can be refused before the first copy, so a rejected import changes nothing.
+    new = [item for item in plan["research"] if check_research(item)]
+    for item in plan["research"]:
+        if item not in new:
+            print(f"Research model {item['name']} is already imported.", flush=True)
+    for item in plan["chat"]:
+        if digest(Path(item["path"])) != item["sha256"]:
+            fail(f"{Path(item['path']).name} changed after loaf checked it; nothing was imported.")
+    for item in new:
+        import_research(item)
+    if plan["chat"]:
+        server = start_server()
+        try:
+            for item in plan["chat"]:
+                import_chat(item)
+        finally:
+            server.terminate()
+            server.wait()
+
+
+if __name__ == "__main__":
+    main(sys.argv[1])

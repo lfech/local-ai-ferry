@@ -48,7 +48,7 @@ Moved installer caches under `dist/`, grouped backup and restore progress,
 and made MCPO downloads continue after reporting individual failures.
 Added configurable temporary APT test repositories and restored the LAN guide.
 The full GPU-enabled checkout run passed all 376 tests.
-[Test run](testing.md#2026-11-29-230306-0100--test-badge-run)
+[Test run](archive.tar.gz)
 
 ## 2026-11-29 — Local AI Ferry v0.7.0
 

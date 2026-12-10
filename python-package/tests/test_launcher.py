@@ -14,139 +14,28 @@ import shutil
 import unittest
 from unittest.mock import patch
 
-from loaf import cli, config, transfer, websearch
+from loaf import cli, config, models, transfer, websearch
 from tests import DATA, ROOT, StockDefaultsTestCase, git_fixture_environment
 
+PINNED = '[models.chat.example]\nmodel_gguf = hf.co/owner/example:Q4_K_M\nrevision_gguf = ' + 'a' * 40 + '\n'
 
-# --- Model-list grammar and Windows-compatible text encodings ---
-# Model list parsing and the encodings editors produce.
-class ModelListTests(unittest.TestCase):
-    # Parse one in-memory model list through a temporary file.
-    def read(self, data, filename="models.ini"):
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / filename
-            path.write_bytes(data)
-            return cli.read_models(path)
-
-    # A plain text model list is refused with a pointer to the INI format.
-    def test_plain_text_lists_are_rejected(self):
-        with self.assertRaisesRegex(cli.ModelFileError, "use a model INI"):
-            self.read(b"hf.co/test/chat\n", "models.txt")
-
-    # A list with no models fails.
-    def test_empty_file_fails(self):
-        with self.assertRaisesRegex(cli.ModelFileError, 'no models selected'):
-            self.read(b'# only a comment\n\n')
-
-    # Bytes that are not UTF-8 fail instead of being guessed.
-    def test_non_utf8_file_fails(self):
-        with self.assertRaises(cli.ModelFileError):
-            self.read(b'\xff\xfe')
-
-    # A missing model file names the read failure.
-    def test_missing_file_fails(self):
-        with tempfile.TemporaryDirectory() as folder:
-            with self.assertRaisesRegex(cli.ModelFileError, 'Cannot read'):
-                cli.read_models(Path(folder) / 'missing.ini')
-
-    # The default list accepts a UTF-8 BOM and CRLF line endings.
-    def test_ini_default_accepts_utf8_bom_and_crlf(self):
-        data = b"\xef\xbb\xbf# Windows editor\r\n[models.default]\r\nmodel_gguf = hf.co/test/default:Q4_K_M\r\n"
-
-        self.assertEqual(self.read(data, "models.ini"), [cli.Model("hf.co/test/default:Q4_K_M")])
-
-    # Named models replace the default and the first occurrence wins.
-    def test_named_models_replace_default_and_keep_first_occurrence(self):
-        data = (
-            b"[models.default]\nmodel_gguf = hf.co/test/default\n"
-            b"[models.chat]\nmodel_gguf = hf.co/test/chat\n"
-            b"[models.coder-2.5]\nmodel_gguf = hf.co/test/coder:coder-q4_k_m.gguf\n"
-            b"[models.chat-copy]\nmodel_gguf = hf.co/test/chat\n"
-        )
-
-        self.assertEqual(self.read(data, "models.ini"), [cli.Model("hf.co/test/chat"), cli.Model("hf.co/test/coder:coder-q4_k_m.gguf")])
-
-    # Invalid entries are reported with a message that names the problem.
-    def test_invalid_ini_entries_are_reported(self):
-        for data, message in (
-            (b"# no entries\n", "no models selected"),
-            (b"[DEFAULT]\nmodel_gguf = hf.co/test/implicit\n[models.chat]\n", r"use \[models\.default\]"),
-            (b"[model.chat]\nmodel_gguf = hf.co/test/chat\n", "invalid section"),
-            (b"[models.chat]\nref = hf.co/test/chat\n", "unknown key ref"),
-            (b"[models.chat]\nmodel_gguf = https://hf.co/test/chat\n", r"\[models.chat\]: invalid model specifier"),
-            (b"[models.chat]\nmodel_gguf = hf.co/test/chat\nmodel_gguf = hf.co/test/again\n", "already exists"),
-        ):
-            with self.subTest(data=data), self.assertRaisesRegex(cli.ModelFileError, message):
-                self.read(data, "models.ini")
-
-    # Every shipped model list parses.
-    def test_all_supplied_lists_parse(self):
-        lists = [DATA / 'config/models.ini', *ROOT.glob('docs/examples/models/*.ini')]
-
-        for path in lists:
-            with self.subTest(path=path):
-                self.assertTrue(cli.read_models(path))
-
-    # An alias downloads under its source name and is then renamed.
-    def test_alias_is_exported_under_its_ollama_name(self):
-        source = "hf.co/test/chat:Q4_K_M"
-        model, = self.read(f"[models.chat]\nmodel_gguf = {source}\nname = Friendly-Chat\n".encode())
-        self.assertEqual(model.name, "Friendly-Chat:latest")
-        # Only the display name stays visible after download.
-
-        self.assertEqual([step.arguments[-4:] for step in cli.plan("download", [model])[2:]], [
-            ("ollama-download", "ollama", "pull", source),
-            ("ollama", "cp", source, model.name),
-            ("ollama-download", "ollama", "rm", source),
-        ])
-        self.assertEqual([step.arguments[-2:] for step in cli.plan("download", [model], export_definitions=True)[2:]],
-                         [("export-modelfiles", model.name)])
-
-    # A source also selected unnamed keeps its long name.
-    def test_a_source_also_selected_unnamed_keeps_its_long_name(self):
-        source = "hf.co/test/chat:Q4_K_M"
-        models = [cli.Model(source), cli.Model(source, "Friendly-Chat:latest")]
-        steps = cli.plan("download", models)
-
-        self.assertFalse(any("rm" in step.arguments for step in steps))
-        self.assertEqual([step.arguments[-4:] for step in steps[2:]], [
-            ("ollama-download", "ollama", "pull", source), ("ollama", "cp", source, "Friendly-Chat:latest"),
-        ])
-
-        exported = [step.arguments[-4:] for step in cli.plan("download", models, export_definitions=True)[2:]]
-        self.assertEqual(exported, [
-            ("-T", "ollama-download", "export-modelfiles", source), ("ollama", "cp", source, "Friendly-Chat:latest"),
-            ("-T", "ollama-download", "export-modelfiles", "Friendly-Chat:latest"),
-        ])
-
-    # Alias collisions are rejected case-insensitively.
-    def test_alias_collision_is_rejected_case_insensitively(self):
-        with self.assertRaisesRegex(cli.ModelFileError, "duplicate model name"):
-            self.read(b"[models.a]\nmodel_gguf = hf.co/test/a\nname = Chat\n"
-                      b"[models.b]\nmodel_gguf = hf.co/test/b\nname = chat:latest\n")
 
 # --- Ordering, failure boundaries and explicit Compose arguments ---
 # Plan construction for mode transitions, ordering and failure boundaries.
 class PlanTests(unittest.TestCase):
-    models = ['hf.co/a/one:Q4_K_M', 'hf.co/b/two:Q8_0']
+    models = [models.ChatModel('one', 'one:latest'), models.ChatModel('two', 'two:latest')]
 
-    # Download stops both serving profiles, then pulls in file order.
-    def test_download_stops_both_serving_profiles_then_pulls_in_file_order(self):
-        steps = cli.plan('download', [cli.Model(model) for model in self.models])
+    # Download starts only the downloader to export Modelfiles, after stopping the other services.
+    def test_download_stops_both_serving_profiles_then_exports_in_file_order(self):
+        steps = cli.plan('download', self.models)
 
         self.assertEqual(steps[0].arguments,
                          ('stop', 'ollama-connected', 'open-webui-online', 'ollama-offline', 'open-webui'))
         self.assertEqual(steps[1].profiles, ('download',))
         self.assertEqual(steps[1].arguments[-1], 'ollama-download')
-        self.assertEqual([s.arguments[-1] for s in steps[2:]], self.models)
-        self.assertTrue(all(s.arguments[3:5] == ('ollama', 'pull') for s in steps[2:]))
-
-    # Export only exports the selected models, without pulls or builds.
-    def test_export_only_exports_selected_models_without_pulls_or_builds(self):
-        steps = cli.plan('download', [cli.Model(model) for model in self.models], export_definitions=True)
-
         self.assertTrue(all(s.arguments[0] != 'build' for s in steps))
-        self.assertEqual([s.arguments[3:] for s in steps[2:]], [('export-modelfiles', m) for m in self.models])
+        self.assertEqual([s.arguments[3:] for s in steps[2:]], [('export-modelfiles', m.ollama_name) for m in self.models])
+        self.assertFalse(any('pull' in s.arguments for s in steps))
 
     # Offline has no download, export or build step.
     def test_offline_has_no_download_export_or_build_step(self):
@@ -200,7 +89,7 @@ class PlanTests(unittest.TestCase):
 
     # Invalid modes, timeouts and empty model lists fail early.
     def test_invalid_modes_timeouts_and_empty_model_lists_fail(self):
-        for args in [('bad', self.models), ('download', []), ('export', [])]:
+        for args in [('bad', self.models), ('download', [])]:
             with self.subTest(args=args), self.assertRaises(ValueError):
                 cli.plan(*args)
         for mode in cli.MODES:
@@ -251,13 +140,13 @@ class PlanTests(unittest.TestCase):
     # Subprocesses receive an argument list and never a shell string.
     def test_subprocess_uses_argument_list_without_shell(self):
         compose = cli.Compose()
-        step = cli.plan('download', [cli.Model(model) for model in self.models])[-1]
+        step = cli.plan('download', self.models)[-1]
 
         with patch('loaf.cli.subprocess.run') as mocked, redirect_stderr(io.StringIO()):
             compose.execute(step)
 
         args, kwargs = mocked.call_args
-        self.assertEqual(args[0][-1], self.models[-1])
+        self.assertEqual(args[0][-1], self.models[-1].ollama_name)
         self.assertFalse(kwargs['shell'])
         self.assertTrue(kwargs['check'])
         self.assertEqual(kwargs['env']['LOAF_NAMESPACE'], '')
@@ -283,7 +172,7 @@ class PlanTests(unittest.TestCase):
             compose = cli.Compose()
             with patch.object(compose, 'execute', side_effect=[None, subprocess.CalledProcessError(5, 'docker')]) as mocked:
                 with self.assertRaises(subprocess.CalledProcessError):
-                    cli.execute_plan(compose, cli.plan('download', [cli.Model(model) for model in self.models]), lock_path=Path(folder)/'lock')
+                    cli.execute_plan(compose, cli.plan('download', self.models), lock_path=Path(folder)/'lock')
 
                 self.assertEqual(mocked.call_count, 2)
 
@@ -298,16 +187,16 @@ class PlanTests(unittest.TestCase):
 
                 self.assertEqual([call.args[0].arguments[0] for call in mocked.call_args_list], ['build'])
 
-    # A failed pull does not attempt the next model.
-    def test_failed_pull_does_not_attempt_the_next_model(self):
+    # A failed export does not attempt the next model.
+    def test_failed_export_does_not_attempt_the_next_model(self):
         with tempfile.TemporaryDirectory() as folder:
             compose = cli.Compose()
             with patch.object(compose, 'execute', side_effect=[None, None, subprocess.CalledProcessError(4, 'docker')]) as mocked:
                 with self.assertRaises(subprocess.CalledProcessError):
-                    cli.execute_plan(compose, cli.plan('download', [cli.Model(model) for model in self.models]), lock_path=Path(folder)/'lock')
+                    cli.execute_plan(compose, cli.plan('download', self.models), lock_path=Path(folder)/'lock')
 
                 self.assertEqual(mocked.call_count, 3)
-                self.assertEqual(mocked.call_args.args[0].arguments[-1], self.models[0])
+                self.assertEqual(mocked.call_args.args[0].arguments[-1], self.models[0].ollama_name)
 
     # A dry run neither runs Docker nor creates the lock.
     def test_dry_run_does_not_run_docker_or_create_lock(self):
@@ -750,33 +639,10 @@ class CliTests(StockDefaultsTestCase):
                 self.assertIn('Stop services from other profiles: [ok]\n', output.getvalue())
                 self.assertIn('Start offline Ollama and Open WebUI', output.getvalue())
 
-    # Attach follows the downloader after models and releases the lock.
-    def test_attach_follows_the_downloader_after_models_and_releases_the_lock(self):
-        output = io.StringIO()
-
-        # Emulate the follow-up logs call and interrupt the attach.
-        def run(arguments, **kwargs):
-            if 'logs' in arguments:
-                with cli.project_lock(self.project / '.run.lock'):
-                    self.assertIn('Downloads complete.', output.getvalue())
-                raise KeyboardInterrupt
-
-        with (
-            patch('loaf.cli.subprocess.run', side_effect=run) as mocked,
-            redirect_stdout(output), redirect_stderr(io.StringIO()),
-        ):
-            self.assertEqual(self.invoke('-a', 'download'), 130)
-
-        self.assertIn('pull', mocked.call_args_list[2].args[0])
-        self.assertEqual(mocked.call_args.args[0][-7:], [
-            '--profile', 'download', 'logs', '--follow', '--tail', '0', 'ollama-download',
-        ])
-
     # Attach previews the matching services without running Compose.
     def test_attach_previews_the_matching_services_without_running_compose(self):
         scopes = {
             'offline': ('ollama-offline', 'open-webui'), 'online': ('ollama-connected', 'open-webui-online'),
-            'download': ('ollama-download',),
         }
         # Restore previews need a backup; the transfer tests cover them. Backup needs a deployment and the
         # standalone executable that its folder carries.
@@ -976,11 +842,10 @@ class CliTests(StockDefaultsTestCase):
     def test_download_names_the_namespace_only_when_the_settings_select_another(self):
         (self.project / 'config').mkdir(exist_ok=True)
         (self.project / 'config/config.ini').write_text('[launcher]\nnamespace = v3\n', encoding='utf-8')
-        (self.project / 'config/models.ini').write_text('[models.example]\nmodel_gguf = hf.co/owner/example:Q4_K_M\n',
-                                                         encoding='utf-8')
+        (self.project / 'config/models.ini').write_text(PINNED, encoding='utf-8')
 
         for options, named in (((), False), (('--namespace', 'v4'), True)):
-            with self.subTest(options=options), patch('loaf.cli.execute_plan'), \
+            with self.subTest(options=options), patch('loaf.cli.models_command'), \
                     redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(self.invoke('download', *options), 0)
 
@@ -992,12 +857,13 @@ class CliTests(StockDefaultsTestCase):
     def test_download_suggests_offline_with_project_path_and_version(self):
         with tempfile.TemporaryDirectory(prefix='models with spaces ') as folder:
             selected = Path(folder).resolve() / 'my models.ini'
-            selected.write_text('[models.example]\nmodel_gguf = hf.co/owner/example:Q4_K_M\n', encoding='utf-8')
+            selected.write_text(PINNED, encoding='utf-8')
 
-            with patch('loaf.cli.execute_plan') as run, redirect_stdout(io.StringIO()) as output:
+            with patch('loaf.cli.models_command') as run, redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(self.invoke('download', '--namespace', 'v2', '--models-file', str(selected)), 0)
 
             self.assertEqual(run.call_args.args[0].project_name, 'loaf-v2')
+            self.assertEqual(run.call_args.args[1].chat[0].repository, 'owner/example')
             self.assertIn('--namespace',output.getvalue())
             self.assertIn('v2',output.getvalue())
             self.assertNotIn('--models-file', output.getvalue())
@@ -1049,9 +915,9 @@ class CliTests(StockDefaultsTestCase):
     def test_invalid_file_is_rejected_before_docker(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'invalid.ini'
-            path.write_text('[models.bad]\nmodel_gguf = hf.co/../invalid\n')
+            path.write_text('[models.chat.bad]\nmodel_gguf = hf.co/../invalid:Q4\nrevision_gguf = ' + 'a' * 40 + '\n')
 
-            with patch('loaf.cli.execute_plan') as mocked, redirect_stderr(io.StringIO()):
+            with patch('loaf.cli.models_command') as mocked, redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit) as exc:
                     self.invoke('download', '--models-file', str(path))
 
@@ -1108,15 +974,14 @@ class CliTests(StockDefaultsTestCase):
             self.assertEqual(self.invoke('run', 'offline', '--dry-run'), 0)
 
         self.assertEqual(mocked.call_args.args[1], cli.plan('offline', terminal_server=False, mcpo_server=False,
-                                                            web_search=False, insight_server=False,
-                                                            login_server=False, vllm_server=False))
+                                                            web_search=False, insight_server=False))
 
         # offline reads no model list, so it refuses the option instead of ignoring it.
         with patch('loaf.cli.execute_plan') as mocked, redirect_stderr(io.StringIO()) as errors, \
                 self.assertRaises(SystemExit):
             self.invoke('run', 'offline', '--models-file', 'not-present', '--dry-run')
 
-        self.assertIn('--models-file is supported by download', errors.getvalue())
+        self.assertIn('--models-file is supported by download, import', errors.getvalue())
         mocked.assert_not_called()
 
     # Web search starts with serving and can be omitted.
@@ -1295,7 +1160,9 @@ class CliTests(StockDefaultsTestCase):
     # Help and dry run work from another directory.
     def test_help_and_dry_run_work_from_another_directory(self):
         (self.project / "config").mkdir(exist_ok=True)
-        (self.project / "config/models.ini").write_text("[models.default]\nmodel_gguf = hf.co/example/default:Q4_K_M\n", encoding="utf-8")
+        (self.project / "config/models.ini").write_text(
+            "[models.chat.default]\nmodel_gguf = hf.co/example/default:Q4_K_M\nrevision_gguf = " + "a" * 40 + "\n",
+            encoding="utf-8")
 
         with tempfile.TemporaryDirectory() as folder:
             child = subprocess.run([

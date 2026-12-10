@@ -35,7 +35,7 @@ x-ollama-gpu: &ollama-gpu
   stop_grace_period: 30s
   restart: unless-stopped
 
-# Shared Open WebUI settings; the online profile and login overlay adjust them.
+# Shared Open WebUI settings; the online profile adjusts them.
 x-webui: &webui
   scale: 1
   image: loaf/open-webui:${LOAF_NAMESPACE:-latest}
@@ -45,9 +45,9 @@ x-webui: &webui
   environment: &webui-settings
     OLLAMA_BASE_URL: http://ollama-offline:11434
     WEBUI_AUTH: "${LOAF_WEBUI_AUTH:-true}"
-    # Without the login service, password sign-in and sign-up are the defaults; compose.login.yml overrides both.
+    # Use Open WebUI native password sign-in.
     ENABLE_LOGIN_FORM: "true"
-    ENABLE_SIGNUP: "true"
+    ENABLE_SIGNUP: "false"
     ENABLE_API_KEYS: "${LOAF_WEBUI_API_KEYS_ENABLE:-true}"
     # Accounts own their chats in every sign-in mode: WebUI administrators can neither open other accounts'
     # chats nor download the chat database or every account's chats.
@@ -79,9 +79,6 @@ x-webui: &webui
     SEARXNG_LANGUAGE: "${LOAF_WEB_SEARCH_LANGUAGE:-all}"
     WEB_SEARCH_RESULT_COUNT: "${LOAF_WEB_SEARCH_RESULT_COUNT:-5}"
     WEBUI_BANNERS: "${LOAF_WEBUI_BANNERS:-[]}"
-    # The OpenAI-compatible address of [vllm] that the startup sync keeps as loaf's connection; blank removes it.
-    LOAF_WEBUI_VLLM_URL: "${LOAF_WEBUI_VLLM_URL:-}"
-    LOAF_WEBUI_OLLAMA_CATALOGUE: "${LOAF_WEBUI_OLLAMA_CATALOGUE:-}"
     # true while [insight.telemetry] is enabled: the startup sync installs loaf's chat trace filter, global and
     # active, and removes it again with false.
     LOAF_CHAT_TRACES: "${LOAF_CHAT_TRACES:-false}"
@@ -101,7 +98,6 @@ x-webui: &webui
     start_interval: 1s
   restart: unless-stopped
 
-# Each service is gated by a profile that loaf selects from config.ini.
 services:
   mcpo:
     scale: 1
@@ -207,8 +203,7 @@ services:
       <<: *webui-settings
       OFFLINE_MODE: "${LOAF_ONLINE_OFFLINE_MODE:-false}"
       HF_HUB_OFFLINE: "${LOAF_ONLINE_HF_HUB_OFFLINE:-0}"
-    # The internal inference network reaches only [vllm]; Ollama serves on the connected network.
-    networks: [connected, inference, terminal-control, search-control]
+    networks: [connected, terminal-control, search-control]
 
   terminal-server:
     scale: 1
@@ -300,110 +295,14 @@ services:
       start_interval: 1s
     restart: unless-stopped
 
-  # --- [vllm]: the optional shared-base backend. vllm-download fetches the pinned model with loaf download
-  # vllm; vllm serves it offline on the internal inference network with an OpenAI-compatible API. Without the
-  # login service Open WebUI connects to it directly; compose.login.yml routes it through inference-vllm instead.
-  vllm-download:
-    scale: 1
-    profiles: [vllm-download]
-    image: loaf/vllm:${LOAF_NAMESPACE:-latest}
-    pull_policy: never
-    entrypoint: [python3, /usr/local/lib/loaf/vllm-download.py]
-    environment:
-      LOAF_VLLM_MODEL: "${LOAF_VLLM_MODEL:-}"
-      LOAF_VLLM_REVISION: "${LOAF_VLLM_REVISION:-}"
-      LOAF_VLLM_QUANTIZATION: "${LOAF_VLLM_QUANTIZATION:-}"
-      LOAF_VLLM_BASE_MODEL: "${LOAF_VLLM_BASE_MODEL:-}"
-      LOAF_VLLM_BASE_REVISION: "${LOAF_VLLM_BASE_REVISION:-}"
-      LOAF_VLLM_ADAPTERS: "${LOAF_VLLM_ADAPTERS:-[]}"
-      LOAF_VLLM_MAX_LORA_RANK: "${LOAF_VLLM_MAX_LORA_RANK:-16}"
-      HF_HUB_DISABLE_TELEMETRY: "1"
-      HF_HOME: /tmp/huggingface
-    volumes:
-      - vllm:/vllm
-    security_opt: [no-new-privileges:true]
-    cap_drop: [ALL]
-    networks: [download]
-    restart: "no"
-
-  vllm:
-    scale: 1
-    profiles: [vllm]
-    image: loaf/vllm:${LOAF_NAMESPACE:-latest}
-    pull_policy: never
-    build:
-      context: ${LOAF_DOCKER_DIR:-./docker}/vllm
-      args:
-        VLLM_IMAGE: ${LOAF_VLLM_BASE_IMAGE:-vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1}
-    # Only the configured checkpoint, by its fixed path; no runtime adapter changes and no remote resolvers.
-    entrypoint: [python3, /usr/local/lib/loaf/vllm-download.py, serve]
-    command:
-      - --served-model-name
-      - "${LOAF_VLLM_NAME:-vllm}"
-      - --host
-      - 0.0.0.0
-      - --port
-      - "8000"
-      - --gpu-memory-utilization
-      - "${LOAF_VLLM_GPU_MEMORY_UTILIZATION:-0.25}"
-      - --max-model-len
-      - "${LOAF_VLLM_MAX_MODEL_LEN:-8192}"
-    user: "65534:65534"
-    environment:
-      HOME: /tmp
-      VLLM_CACHE_ROOT: /tmp/vllm
-      HF_HUB_OFFLINE: "1"
-      TRANSFORMERS_OFFLINE: "1"
-      VLLM_NO_USAGE_STATS: "1"
-      DO_NOT_TRACK: "1"
-      VLLM_ALLOW_RUNTIME_LORA_UPDATING: "false"
-      LOAF_VLLM_MODEL: "${LOAF_VLLM_MODEL:-}"
-      LOAF_VLLM_REVISION: "${LOAF_VLLM_REVISION:-}"
-      LOAF_VLLM_QUANTIZATION: "${LOAF_VLLM_QUANTIZATION:-}"
-      LOAF_VLLM_BASE_MODEL: "${LOAF_VLLM_BASE_MODEL:-}"
-      LOAF_VLLM_BASE_REVISION: "${LOAF_VLLM_BASE_REVISION:-}"
-      LOAF_VLLM_NAME: "${LOAF_VLLM_NAME:-vllm}"
-      LOAF_VLLM_TOOL_CALL_PARSER: "${LOAF_VLLM_TOOL_CALL_PARSER:-}"
-      LOAF_VLLM_LOAD_QUANTIZATION: "${LOAF_VLLM_LOAD_QUANTIZATION:-}"
-      LOAF_VLLM_ADAPTERS: "${LOAF_VLLM_ADAPTERS:-[]}"
-      LOAF_VLLM_MAX_LORAS: "${LOAF_VLLM_MAX_LORAS:-2}"
-      LOAF_VLLM_MAX_LORA_RANK: "${LOAF_VLLM_MAX_LORA_RANK:-16}"
-      LOAF_VLLM_MAX_CPU_LORAS: "${LOAF_VLLM_MAX_CPU_LORAS:-4}"
-    volumes:
-      - vllm:/vllm:ro
-    # torch.compile and Triton load the kernels that they compile from their caches here, so the scratch space must
-    # allow execution; it disappears with the container.
-    tmpfs:
-      - /tmp:rw,exec,nosuid,nodev,size=4g
-    shm_size: 2g
-    security_opt: [no-new-privileges:true]
-    cap_drop: [ALL]
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              device_ids: ["${LOAF_VLLM_CUDA_DEVICE:-0}"]
-              capabilities: [gpu]
-    networks: [inference]
-    healthcheck:
-      test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
-      interval: 5s
-      timeout: 5s
-      retries: 6
-      # Loading the checkpoint and capturing CUDA graphs take minutes on the first start.
-      start_period: 15m
-      start_interval: 2s
-    stop_grace_period: 30s
-    restart: unless-stopped
-
-  # --- Insight profile: the research controller and the insight services. Each one's enabled = true starts it
-  # with the serving profile, manual with loaf run insight; loaf stop insight and a stop or restart of the serving
+  # --- Research and insight profiles: the research controller and web UI, and the insight services. Each one's
+  # enabled = true starts it with the serving profile, manual with loaf run research for the controller and the web
+  # UI, or loaf run insight for the others; loaf stop research or insight and a stop or restart of the serving
   # profile stop them. They are defined here, also when turned off, so that a stop or restart can remove them.
   # compose.research.yml connects the Ollama serving containers to the controller when [research] is enabled.
   research-controller:
     scale: 1
-    profiles: [insight]
+    profiles: [research]
     image: loaf/research:${LOAF_NAMESPACE:-latest}
     pull_policy: never
     build:
@@ -542,72 +441,48 @@ services:
       start_interval: 1s
     restart: unless-stopped
 
-  # Rauthy serves Open WebUI, OpenLIT and the research account client. Loaf adds the enabled services' login
-  # overlays and writes the files under LOAF_LOGIN_DIR before each start.
-  login:
+  # [research.ui]: the MS-SWIFT web interface of the research worker, for the operator only. It runs offline, reads
+  # the research models and writes the research training volume, and it is published on this host's loopback.
+  research-ui:
     scale: 1
-    profiles: [login]
-    image: loaf/login:${LOAF_NAMESPACE:-latest}
+    profiles: [research]
+    image: loaf/swift:${LOAF_NAMESPACE:-latest}
     pull_policy: never
     build:
-      context: ${LOAF_DOCKER_DIR:-./docker}/login
-    env_file:
-      - path: "${LOAF_LOGIN_RAUTHY_ENV:-/dev/null}"
-        required: false
-    environment:
-      # Browsers and the applications use the same issuer, [login] url/auth/v1. Rauthy listens on the URL's port,
-      # where the applications reach the URL's name through this service's alias on the login network. With an
-      # http URL, that port is also the published one. With an https URL, a reverse proxy holds the browsers'
-      # certificate and forwards to the published plain http port; Rauthy's https port has loaf's certificate.
-      LISTEN_SCHEME: "${LOAF_LOGIN_SCHEME:-http}"
-      LISTEN_PORT_HTTP: "${LOAF_LOGIN_HTTP_PORT:-3100}"
-      LISTEN_PORT_HTTPS: "${LOAF_LOGIN_HTTPS_PORT:-8443}"
-      PUB_URL: "${LOAF_LOGIN_PUB_URL:-login.localhost:3100}"
-      TLS_CERT: /run/loaf-login/tls.crt
-      TLS_KEY: /run/loaf-login/tls.key
-      RP_ID: "${LOAF_LOGIN_HOST:-login.localhost}"
-      RP_ORIGIN: "${LOAF_LOGIN_ORIGIN:-http://login.localhost:3100}"
-      # Plain http cannot set the default __Host- cookies outside a browser's localhost exception.
-      COOKIE_MODE: "${LOAF_LOGIN_COOKIE_MODE:-danger-insecure}"
-      # One node with its database and cluster ports on loopback only.
-      HQL_NODE_ID: "1"
-      HQL_NODES: "1 localhost:8100 localhost:8200"
-      HQL_LISTEN_ADDR_API: 127.0.0.1
-      HQL_LISTEN_ADDR_RAFT: 127.0.0.1
-      ENC_KEY_ACTIVE: loaf
-      BOOTSTRAP_ADMIN_EMAIL: "${LOAF_ADMIN_EMAIL:-admin@loaf.localhost}"
-      EVENT_EMAIL: "${LOAF_ADMIN_EMAIL:-admin@loaf.localhost}"
-      # The administrator signs in with a password; MFA stays optional for every account.
-      ADMIN_FORCE_MFA: "false"
-      # Email OTP is Rauthy's only OTP provider; it needs an SMTP server that loaf does not configure.
-      OTP_ENABLE: "true"
-      OTP_EMAIL_ENABLE: "true"
-      # The applications' clients and the user role; each start applies changed redirect addresses and secrets.
-      BOOTSTRAP_DIR: /run/loaf-login/bootstrap
-      BOOTSTRAP_RECONCILE: "true"
-      # No outbound connection: no release check; SMTP, geolocation and upstream providers stay unset.
-      DISABLE_APP_VERSION_CHECK: "true"
+      context: ${LOAF_DOCKER_DIR:-./docker}/swift
+      # loaf-swift-cuda or loaf-swift-cpu: [images] swift_image.
+      target: ${LOAF_INI_SWIFT_IMAGE:-loaf-swift-cuda}
+    init: true
+    user: "1000:1000"
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    working_dir: /runs
+    command: [swift, web-ui, --server_name, 0.0.0.0, --server_port, "7860", --lang, en]
+    tmpfs:
+      - /tmp:rw,exec,nosuid,nodev,size=4g
+    labels:
+      loaf.research.worker: "1"
     volumes:
-      - login:/app/data
-      - "${LOAF_LOGIN_DIR:-/dev/null}/service:/run/loaf-login:ro"
+      - type: volume
+        source: research-models
+        target: /models
+        read_only: true
+      - research-training:/runs
     ports:
-      - target: "${LOAF_LOGIN_HTTP_PORT:-3100}"
-        published: "${LOAF_LOGIN_PORT:-3100}"
-        host_ip: "${LOAF_LOGIN_BIND_ADDRESS:-127.0.0.1}"
-    networks:
-      login:
-        aliases: ["${LOAF_LOGIN_HOST:-login.localhost}"]
-      login-publish: {}
-    # The published bridge must not resolve names outside the deployment; service names still resolve.
+      - target: 7860
+        published: "${LOAF_RESEARCH_UI_PORT:-7861}"
+        host_ip: 127.0.0.1
+    networks: [research-ui]
+    # The published bridge must not resolve names outside the deployment.
     dns: [127.0.0.1]
     healthcheck:
-      # Rauthy's database answers on loopback, and its plain http port serves the sign-in page.
-      test: [CMD, /loaf/busybox, sh, -c, '/loaf/busybox wget -q -O /dev/null http://127.0.0.1:8200/health && /loaf/busybox wget -q -O /dev/null "http://127.0.0.1:$$LISTEN_PORT_HTTP/auth/v1/health"']
-      interval: 2s
-      timeout: 5s
-      retries: 30
-      start_period: 20s
-      start_interval: 1s
+      test: [CMD, python3, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:7860/', timeout=4)"]
+      interval: 5s
+      timeout: 6s
+      retries: 40
+      start_period: 60s
+      start_interval: 2s
     restart: unless-stopped
 
 # Secret files are read by Compose; /dev/null keeps optional secrets unset.
@@ -640,10 +515,10 @@ volumes:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-openlit-clickhouse"
   openlit-data:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-openlit-data"
-  login:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-login"
-  vllm:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-vllm"
+  research-models:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-models"
+  research-training:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-training"
 
 # --- Routing: downloader access and browser publishing are separate from Ollama ---
 networks:
@@ -669,16 +544,10 @@ networks:
   insight-ui:
     driver_opts:
       com.docker.network.bridge.enable_ip_masquerade: "false"
+  # The published MS-SWIFT web UI, without IP masquerading: the worker gets no outbound connections.
+  research-ui:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
   inference:
     # Local container communication, with no external network route.
     internal: true
-  # The login service and its applications, on [login] subnet; the network stays internal.
-  login:
-    internal: true
-    ipam:
-      config:
-        - subnet: "${LOAF_LOGIN_SUBNET:-198.18.0.0/24}"
-  # The login service's published port, without IP masquerading: Rauthy gets no outbound connections.
-  login-publish:
-    driver_opts:
-      com.docker.network.bridge.enable_ip_masquerade: "false"

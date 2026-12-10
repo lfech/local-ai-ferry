@@ -1,12 +1,13 @@
 # Agent instructions from system engineering
 
 This checkout packages Local AI Ferry: its Python CLI `loaf` prepares, serves and transfers
-Ollama models and Open WebUI with Docker Compose. Start with [README.md](README.md).
+Ollama models and Open WebUI with Docker Compose. Start with [README.md](README.md). It can also fine tune models.
 
 ## Project life-cycle specification
 
-The authors are to be considered the system engineer and project manager who decide all relevant architectural decisions.
-The agents are the knowledgeable developers who shall lay focus on the following development
+The human authors are to be considered the system engineer and project manager who decide all relevant architectural decisions.
+The main agents are the development team leads and steer the development and verification work.
+The subagents are knowledgeable developers who shall lay focus on the following development
 goals before any functionality:
 - no confusing or misleading CLI -> intuitive design and naming
 - correctness and safety of code regarding sensitive offline environments

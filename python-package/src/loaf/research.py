@@ -1,7 +1,7 @@
 """Live model research: the research master switch, the controller's commands and the staging of recipes.
 
 [research] enabled = true or manual makes the Ollama serving containers start every model runner through the
-research hook and run the research dispatcher. The research controller belongs to the insight profile, whose
+research hook and run the research dispatcher. The research controller belongs to the research profile, whose
 lifecycle insight.py plans; it reaches Ollama's runners only through the dispatcher, and the insight telemetry
 collector forwards its traces to the loaf-managed OpenLIT.
 """
@@ -19,7 +19,7 @@ from typing import Sequence
 import urllib.request
 
 from . import assets, config
-from .deployment import INSIGHT_PROFILE, SERVICES, Step
+from .deployment import RESEARCH_PROFILE, SERVICES, Step
 
 IMAGE = "loaf/research"
 SERVICE = "research-controller"
@@ -73,8 +73,6 @@ def compose_files(settings: config.Settings) -> tuple[Path, ...]:
     if not active(settings):
         return ()
     files = (assets.DATA_DIR / "compose.research.yml",)
-    if settings.research_controller_account_port is not None:
-        files += (assets.DATA_DIR / "compose.research-accounts.yml",)
     return files
 
 
@@ -88,7 +86,7 @@ def dispatcher_check(serving: str) -> Step:
 
 # Wrap a controller client subcommand as a Compose exec step.
 def client_step(command: str, *arguments: str) -> Step:
-    return Step((INSIGHT_PROFILE,), ("exec", "-T", SERVICE, *CLIENT, command, *arguments),
+    return Step((RESEARCH_PROFILE,), ("exec", "-T", SERVICE, *CLIENT, command, *arguments),
                 f"Run research {command} in the controller")
 
 
@@ -252,8 +250,6 @@ def stage(project: Path, namespace: str, settings: config.Settings, layer_dirs: 
 # Describe the configured recipes and how the controller API is reachable.
 def describe(settings: config.Settings) -> str:
     description = f"recipes {', '.join(settings.research_recipes)}; operator API reachable through loaf research"
-    if settings.research_controller_account_port is not None:
-        description += f"; account API at 127.0.0.1:{settings.research_controller_account_port}"
     return description
 
 

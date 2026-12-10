@@ -1,6 +1,6 @@
 # Dockerfile - OpenLIT 2.2.0, unchanged, behind loaf's gate.
 # OpenLIT runs with its own code and entrypoint, and settings let it listen only on the container's loopback. The gate
-# is the only listener for browsers. It decides who may use the dashboard and signs them in to OpenLIT.
+# exposes OpenLIT's native sign-in and restricts raw telemetry to its instance administrator.
 FROM ghcr.io/openlit/openlit:2.2.0@sha256:ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e
 
 COPY gate.js start.sh /opt/loaf/

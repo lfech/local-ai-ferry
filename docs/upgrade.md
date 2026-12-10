@@ -16,8 +16,6 @@ The model downloader's Compose service is now `ollama-download`; its image stays
 before upgrading so that no downloader container keeps the old name `NAMESPACE-ollama-online-1`. To remove
 one left over, run `docker stop NAMESPACE-ollama-online-1` and `docker rm NAMESPACE-ollama-online-1`.
 
-Login data created by earlier releases lists Rauthy's `user` and `admin` roles twice. Keep both entries, because
-deleting a role removes that grant from every account. [Login roles](open-webui.md#one-sign-in-through-the-login-service)
 Run `loaf setup insight-key` and `loaf restart` to replace OpenLIT's published default password in an existing
 deployment. [OpenLIT sign-in](insight.md#openlit)
 
@@ -26,10 +24,48 @@ Run `loaf build`, `loaf download mcpo` and `loaf restart` after upgrading to a r
 - MCPO's prepared tools are bound to the image's content instead of its Docker ID.
 - OpenLIT runs behind a sign-in gate. [OpenLIT sign-in](insight.md#openlit)
 - In `models.ini`, `model` is now `model_gguf` and `base_model` is `model_safetensors`.
-- vLLM is the main chat engine, with Qwen3 8B. It downloads 16 GB and reserves 70% of the GPU.
-  [vLLM](launcher.md#vllm)
-- `models.ini` selects vLLM's model instead of `[vllm] model`, `revision` and `name`. Remove these three settings from
-  `config.ini`, or move them to an entry with `backend = vllm`, and run `loaf download vllm`. [vLLM](launcher.md#vllm)
+- Ollama is the only chat engine. Remove the `[vllm]` section from `config.ini`; vLLM serving, `loaf download vllm`,
+  `loaf setup inference-key` and the `vllm` backup type are gone, and archives with `vllm` are refused.
+- `models.ini` has two section kinds, `[models.chat.NAME]` with `model_gguf` and `revision_gguf`, and
+  `[models.research.NAME]` with `model_safetensors` and `revision_safetensors`; either takes `path` instead.
+  Run `loaf download models` to import again. [Select models](launcher.md#select-models)
+
+## Switch to native application accounts
+
+Use the previous release for the backup and stop commands. Keep the existing deployment namespace and data volumes
+for the cutover.
+
+1. In the previous deployment, verify which people own the existing Open WebUI accounts and confirm an authorized
+   administrator has an existing WebUI administrator record. Record the expected native roles for those accounts.
+2. With the previous release, back up the deployment, including `webui`, the enabled `insight-openlit` and
+   `research-runs` types, and the legacy `login` type when enabled. Select the latter explicitly if the old
+   configuration excludes it from default backups. Keep the previous launcher and its settings for recovery, then
+   run `loaf stop` with that release so the old services release their ports and volumes.
+   Keep the WebUI stopped for 30 minutes before starting the new image so all
+   legacy Open WebUI sessions expire.
+3. Remove the `[login]` section and `[research.controller] account_port` from active settings, including any
+   overrides. Keep the archived configuration with the recovery backup. Remove the former login hostname from
+   the reverse proxy and regenerate the WebUI and OpenLIT sites if you use a proxy. Drop SSH forwarding for the
+   former login and research account ports.
+4. Install and build the new release. Set `[webui] api_keys_enable = false` for the cutover so keys
+   created before shared sign-in stay inactive. Start the new WebUI with access
+   limited to the administrators doing the cutover.
+5. Sign in with an existing WebUI administrator password. If necessary, recover the verified existing administrator
+   account using Open WebUI's password-reset procedure for the deployment database. In **Admin Panel → Users**,
+   edit each verified existing account and use **New Password** to enable native sign-in on that record. This
+   keeps its WebUI account ID and the chats attached to it. Resolve ambiguous ownership before resetting a
+   password. Review roles and revoke any old API keys before enabling that setting
+   again. Create fresh accounts only for people without an existing account.
+
+   [Open WebUI administrator recovery](https://docs.openwebui.com/troubleshooting/password-reset/) ·
+   [Open WebUI v0.13.4 account update source](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/routers/users.py#L878-L950)
+
+Set up OpenLIT access separately through its local administration workflow. Use `loaf research` for existing
+research runs. Historical login-backed run ownership stays in the stored records. Verify that people can sign in
+and reach their own existing data before retiring the recovery deployment. Keep the old login data and credentials
+for as long as recovery is required.
+[OpenLIT sign-in](insight.md#openlit) · [Research API](research.md#reachability) ·
+[Recover a legacy archive](transfer.md#select-archive-types)
 
 ## Upgrade a source checkout
 
@@ -56,7 +92,7 @@ terminal server key. Build the images while connected with
 OpenLIT and the telemetry collector are the insight services now: rename their sections from
 `[research.openlit]` and `[research.telemetry]` to `[insight.openlit]` and `[insight.telemetry]`, and the secret
 file from `research-openlit.env` to `insight-openlit.env`, so that OpenLIT's database keeps its passwords. Their
-sections no longer follow `[research] enabled`. `loaf run insight` replaces `loaf run research`, and the archive
+sections no longer follow `[research] enabled`. `loaf run insight` replaced `loaf run research`, which now starts the research controller and the web UI, and the archive
 type `insight-openlit` replaces `research-openlit`.
 Run `loaf --system setup research-key insight-key` and `loaf --system build` before starting the upgraded
 deployment; the next `loaf run` removes the containers that still carry the old service names, so that they

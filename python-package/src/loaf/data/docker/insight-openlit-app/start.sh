@@ -2,8 +2,8 @@
 # start.sh - Run OpenLIT's own entrypoint beside loaf's gate; the container ends when either of them ends.
 set -u
 
-# OpenLIT needs neither of the gate's credentials.
-env -u LOAF_OPENLIT_ADMIN_PASSWORD -u LOAF_OPENLIT_CLIENT_SECRET /app/client/scripts/entrypoint.sh &
+# The wrapper uses the bootstrap password before opening the native sign-in.
+env -u LOAF_OPENLIT_ADMIN_PASSWORD HOSTNAME=127.0.0.1 /app/client/scripts/entrypoint.sh &
 openlit=$!
 node /opt/loaf/gate.js &
 gate=$!

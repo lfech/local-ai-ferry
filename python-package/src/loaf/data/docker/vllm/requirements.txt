@@ -1,3 +1,0 @@
-# vLLM's own plugin for GGUF models; the upstream image has everything that it depends on.
-vllm-gguf-plugin==0.0.5 \
-    --hash=sha256:e795779830ad8907cb0e51bf661dd7784ebaf244b0b324af07a8d3925b6a9739

@@ -54,7 +54,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY research-runner research-dispatcher.py /usr/local/lib/loaf/
+COPY research-runner research-dispatcher.py import-models.py compare-chat.py /usr/local/lib/loaf/
 RUN sed -i 's/\r$//' /usr/local/lib/loaf/research-runner \
     && test -x /usr/lib/ollama/llama-server && test ! -e /usr/lib/ollama/llama-server-ollama \
     && mv /usr/lib/ollama/llama-server /usr/lib/ollama/llama-server-ollama \

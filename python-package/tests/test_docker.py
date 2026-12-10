@@ -117,7 +117,7 @@ class ComposeContractTests(unittest.TestCase):
                     self.assertEqual(service["scale"], 1)
                     self.assertEqual(service["pull_policy"], "never")
 
-    # Accounts own their chats without the login service too: no admin chat access or chat export.
+    # Accounts own their chats. Administrators cannot read or export other accounts’ chats.
     def test_webui_admins_cannot_open_or_export_other_accounts_chats(self):
         for name in ("open-webui", "open-webui-online"):
             environment = self.services[name]["environment"]

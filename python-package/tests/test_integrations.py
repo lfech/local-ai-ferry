@@ -13,6 +13,8 @@ from unittest.mock import patch
 from loaf import cli, config
 from tests import ROOT, StockDefaultsTestCase
 
+PIN = "a" * 40
+
 
 class IntegrationTests(StockDefaultsTestCase):
     # Isolate a project whose paths contain characters that need quoting.
@@ -65,32 +67,6 @@ class IntegrationTests(StockDefaultsTestCase):
         self.assertIn("proxy_pass http://127.0.0.1:3000;", self.generate("nginx"))
         self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", self.generate("nginx"))
         self.assertIn("RequestHeader unset X-Forwarded-For", self.generate("apache2"))
-
-    # An HTTPS login URL gets its own proxy site, including a custom port.
-    def test_reverse_proxies_add_the_login_site_for_an_https_login_url(self):
-        (self.config / "config.ini").write_text(
-            "[webui]\nauth = true\n[login]\nenabled = true\nport = 3200\nurl = https://login.example.org\n"
-            "tls_host = login.example.org\n"
-            "webui_url = https://chat.example.org\n", encoding="utf-8")
-        site = self.generate("nginx")
-        self.assertIn("server_name chat.example.org;", site)
-        self.assertIn("server_name login.example.org;\n", site)
-        self.assertIn("proxy_pass http://127.0.0.1:3200;", site)
-        self.assertNotIn("webui.example.invalid", site)
-        site = self.generate("apache2")
-        self.assertIn("ServerName login.example.org\n", site)
-        self.assertIn('ProxyPass "/" "http://127.0.0.1:3200/"', site)
-        # A nonstandard https port is the proxy's listening port for that site.
-        (self.config / "config.ini").write_text(
-            "[webui]\nauth = true\n[login]\nenabled = true\nurl = https://login.example.org:8443\n"
-            "tls_host = login.example.org\n",
-            encoding="utf-8")
-        site = self.generate("nginx")
-        self.assertIn("listen 8443 ssl;\n    server_name login.example.org;\n", site)
-        self.assertIn("<VirtualHost *:8443>\n    ServerName login.example.org\n", self.generate("apache2"))
-        # The default http://login.localhost URL needs no proxy site.
-        (self.config / "config.ini").write_text("[webui]\nauth = true\n[login]\nenabled = true\n", encoding="utf-8")
-        self.assertNotIn("login", self.generate("nginx").split("map $http_upgrade")[1])
 
     # Enabled dashboards with an https url get their own site; without one, a comment names the setting.
     def test_reverse_proxies_add_the_enabled_research_dashboards(self):
@@ -161,12 +137,12 @@ class IntegrationTests(StockDefaultsTestCase):
     # Continue points at the WebUI URL and only the selected model IDs.
     def test_continue_uses_the_webui_url_and_selected_ollama_ids(self):
         (self.config / "models.ini").write_text(
-            "[models.chat]\nmodel_gguf = hf.co/owner/chat:Q4\nname = Chat\n"
-            "[models.edit]\nmodel_gguf = hf.co/owner/edit\n"
-            "[models.apply]\nmodel_gguf = hf.co/owner/apply:Q5\n", encoding="utf-8",
+            f"[models.chat.chat]\nmodel_gguf = hf.co/owner/chat:Q4\nrevision_gguf = {PIN}\nname = Chat\n"
+            f"[models.chat.edit]\nmodel_gguf = hf.co/owner/edit:Q4\nrevision_gguf = {PIN}\n"
+            f"[models.chat.apply]\nmodel_gguf = hf.co/owner/apply:Q5\nrevision_gguf = {PIN}\n", encoding="utf-8",
         )
         yaml = self.generate("continue")
-        for model_id in ("Chat:latest", "hf.co/owner/edit:latest", "hf.co/owner/apply:Q5"):
+        for model_id in ("Chat:latest", "edit:latest", "apply:latest"):
             self.assertIn(f'model: "{model_id}"', yaml)
         self.assertEqual(yaml.count('apiBase: "http://[::1]:3100/api"'), 3)
         self.assertEqual(yaml.count("apiKey: REPLACE_WITH_OPEN_WEBUI_API_KEY"), 3)
@@ -177,16 +153,17 @@ class IntegrationTests(StockDefaultsTestCase):
             self.assertNotIn(role, "".join(line for line in yaml.splitlines(True) if not line.startswith("#")))
         self.assertIn("# - autocomplete needs a code model", yaml)
         override = self.project / "override.ini"
-        override.write_text("[models.default]\nmodel_gguf = hf.co/owner/override\n", encoding="utf-8")
+        override.write_text(f"[models.chat.override]\nmodel_gguf = hf.co/owner/override:Q4\nrevision_gguf = {PIN}\n",
+                            encoding="utf-8")
         yaml = self.generate("continue", "--models-file", str(override))
-        self.assertIn('model: "hf.co/owner/override:latest"', yaml)
+        self.assertIn('model: "override:latest"', yaml)
         self.assertNotIn('model: "Chat:latest"', yaml)
 
     # Kilo config keeps the API key in the environment, never in JSON.
     def test_kilo_uses_selected_models_and_keeps_the_api_key_out_of_jsonc(self):
         (self.config / "models.ini").write_text(
-            "[models.chat]\nmodel_gguf = hf.co/owner/chat:Q4\nname = Chat\n"
-            "[models.code]\nmodel_gguf = hf.co/owner/code\n", encoding="utf-8",
+            f"[models.chat.chat]\nmodel_gguf = hf.co/owner/chat:Q4\nrevision_gguf = {PIN}\nname = Chat\n"
+            f"[models.chat.code]\nmodel_gguf = hf.co/owner/code:Q4\nrevision_gguf = {PIN}\n", encoding="utf-8",
         )
         with (self.config / "config.ini").open("a", encoding="utf-8") as settings:
             settings.write("\n[ollama]\ncontext_length = 8192\n")
@@ -218,12 +195,13 @@ class IntegrationTests(StockDefaultsTestCase):
         self.assertEqual(provider["options"], {
             "baseURL": "http://[::1]:3100/api", "apiKey": "{env:OPEN_WEBUI_API_KEY}",
         })
-        self.assertEqual(list(provider["models"]), ["Chat:latest", "hf.co/owner/code:latest"])
+        self.assertEqual(list(provider["models"]), ["Chat:latest", "code:latest"])
         self.assertEqual(provider["models"]["Chat:latest"], {
             "name": "Chat", "limit": {"context": 8192, "output": 2048},
         })
         override = self.project / "override.ini"
-        override.write_text("[models.default]\nmodel_gguf = hf.co/owner/override:Q5\n", encoding="utf-8")
+        override.write_text(f"[models.chat.override]\nmodel_gguf = hf.co/owner/override:Q5\nrevision_gguf = {PIN}\n",
+                            encoding="utf-8")
         settings = parse(self.generate("kilo", "--models-file", str(override)))
-        self.assertEqual(settings["model"], "loaf/hf.co/owner/override:Q5")
-        self.assertEqual(list(settings["provider"]["loaf"]["models"]), ["hf.co/owner/override:Q5"])
+        self.assertEqual(settings["model"], "loaf/override:latest")
+        self.assertEqual(list(settings["provider"]["loaf"]["models"]), ["override:latest"])

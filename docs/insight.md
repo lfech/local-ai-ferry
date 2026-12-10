@@ -19,17 +19,15 @@ Each insight section has its own startup mode, independent of `[research] enable
 | --- | --- |
 | `false` | Off. |
 | `true` | Starts with `loaf run offline` or `loaf run online`. |
-| `manual` | Starts with `loaf run insight`. |
+| `manual` | Starts with `loaf run insight`, which starts only the insight services. |
 
-The telemetry collector needs OpenLIT. `loaf run insight` also starts the research
-controller when research is on and `[research.controller]` is `true` or `manual`; it then needs a running serving
-profile with the research dispatcher.
+The telemetry collector needs OpenLIT. The research controller and the MS-SWIFT web UI are research
+services: `loaf run research` starts them, see [Research](research.md#enable-research).
 
 1. Set `enabled` in the sections, then run `loaf setup insight-key` and `loaf build` on the connected preparation
    host. The setup part creates OpenLIT's passwords and keys once.
 2. Start serving with `loaf run offline` or `loaf run online`; the services set to `true` start with it.
-3. Start the services set to `manual` with `loaf run insight`. `loaf stop insight` stops them, and with them the
-   research controller, while serving continues. A serving restart stops them first and starts the services set
+3. Start the services set to `manual` with `loaf run insight`. `loaf stop insight` stops them while serving continues. A serving restart stops them first and starts the services set
    to `true` again.
 
 `loaf status` reports each service's state, the dashboard addresses and the collector's delivery counts.
@@ -38,17 +36,14 @@ profile with the research dispatcher.
 
 | Destination | Data | First sign-in |
 | --- | --- | --- |
-| OpenLIT | Chat and research traces, and with research on the llama.cpp runner metrics. | Open `http://localhost:3300`. With the [login service](open-webui.md#one-sign-in-through-the-login-service), sign in there with an account that has the `admin` role. Without it, enter the password from `LOAF_OPENLIT_ADMIN_PASSWORD` in `[insight.openlit] secret_file`. |
+| OpenLIT | Chat and research traces and llama.cpp runner metrics | Open `http://localhost:3002` and use the native OpenLIT sign-in. For a fresh deployment, the account is `user@openlit.io` and its initial password is `LOAF_OPENLIT_ADMIN_PASSWORD` in the OpenLIT secret file. Use `loaf setup insight-key` to create that file. |
 
-OpenLIT itself runs unchanged and listens only inside its container. A small gate in front of it is the one address
-that browsers reach. It lets nobody through without a sign-in, and with the login service it checks the account's
-current `admin` role with Rauthy on every request. Sign in again when the login token expires. The collector keeps its
-separate OTLP connection.
-
-Everyone who passes the gate shares OpenLIT's one administrator account, so OpenLIT does not tell administrators
-apart. The gate replaces the published default password of that account with a random one at each start and signs in
-with it. Passwords set inside OpenLIT therefore do not last; change `LOAF_OPENLIT_ADMIN_PASSWORD` instead and run
-`loaf restart`. For a secret file without this setting, run `loaf setup insight-key` first.
+The loaf administrator maintains the OpenLIT account in the application.
+The pinned OpenLIT release supports one instance administrator. The dashboard
+gate checks that role on each protected request and blocks public registration.
+The initial password applies once per database. Subsequent password changes use
+OpenLIT's account settings and survive restart. The collector uses a separate
+OTLP connection.
 
 The browser port and bind address are configurable in `[insight.openlit]`. Set the bind addresses to
 loopback for local access. The collector, stores, and OTLP receiver use internal Docker networks and have no
@@ -75,8 +70,7 @@ url = https://dashboards.example.org
 Run `loaf restart`, then print the proxy's sites with `loaf integration nginx` or `loaf integration apache2`
 as for [Open WebUI](open-webui.md#reverse-proxy-for-open-webui). The configuration gets a site for an enabled
 OpenLIT with an https `url`, forwarded to its `bind_address:port`; an enabled OpenLIT without one is named in a
-comment at the top instead. Sign-in then works only at the https address; with the login service, the
-dashboard's login client names it as its redirect address.
+comment at the top instead. Sign in at the configured HTTPS address.
 
 ## OpenLIT research dashboard
 
