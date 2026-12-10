@@ -66,7 +66,7 @@ class CompletionScriptTests(unittest.TestCase):
         # The options appear as in the command's help.
         from contextlib import redirect_stdout
         import io
-        for command in ("run", "backup", "research submit"):
+        for command in ("run", "backup", "research train"):
             with self.subTest(command=command), redirect_stdout(io.StringIO()) as output, \
                     self.assertRaises(SystemExit):
                 cli.main([*command.split(), "--help"])
@@ -94,8 +94,8 @@ class CompletionScriptTests(unittest.TestCase):
             (("completion", ""), ["install", "remove", "print"]),
             (("docs", "rea"), ["readme"]),
             (("package", ""), ["binary", "debian"]),
-            (("download", ""), ["models", "mcpo", "research"]),
-            (("download", "mcpo", ""), ["models", "research"]),
+            (("download", ""), ["models", "mcpo"]),
+            (("download", "mcpo", ""), ["models"]),
             (("import", ""), ["models"]),
             (("run", ""), ["offline", "online", "insight", "research"]),
             (("research", ""), list(cli.RESEARCH_HELP)),
@@ -104,8 +104,8 @@ class CompletionScriptTests(unittest.TestCase):
             (("setup", "link"), []),
             (("install", "link"), []),
             (("setup", "t"), ["toolkit", "test-packages", "terminal-server-key"]),
-            (("setup", "r"), ["research-key"]),
-            (("backup", "models", "res"), ["research-models", "research", "research-runs", "research-training"]),
+            (("setup", "i"), ["insight-key"]),
+            (("backup", "models", "res"), ["research-models", "research-training"]),
             (("setup", "-do"), ["-docker", "-docs"]),
             (("setup", "tests"), []),
             (("backup", "models", "vo"), ["volumes"]),

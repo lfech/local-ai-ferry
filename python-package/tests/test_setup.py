@@ -92,13 +92,13 @@ class SetupTests(StockDefaultsTestCase):
                 # Without --verbose, each part is one bare status line; the log keeps the skip reasons.
                 self.assertIn("Cache and install Docker: [skip]\n", output.getvalue())
                 self.assertIn("Create the terminal server key: [skip]\n", output.getvalue())
-                self.assertIn("Create the research key: [skip]\nCreate the insight secrets: [skip]\n", output.getvalue())
+                self.assertIn("Create the terminal server key: [skip]\nCreate the insight secrets: [skip]\n", output.getvalue())
                 self.assertIn("Cache and install the NVIDIA toolkit: [ok]\n", output.getvalue())
                 self.assertNotIn("Debian 12", output.getvalue())
                 self.assertIn("Skip: The Docker packages need Debian 12",
                               setup.data_path(project, cli.SETUP_LOG).read_text())
-                self.assertIn("Skipped docker, terminal-server-key, research-key, insight-key. Run loaf setup "
-                              "docker terminal-server-key research-key insight-key after resolving the reasons "
+                self.assertIn("Skipped docker, terminal-server-key, insight-key. Run loaf setup "
+                              "docker terminal-server-key insight-key after resolving the reasons "
                               "that loaf --verbose setup shows.", output.getvalue())
                 actions["install_toolkit"].assert_called_once()
                 actions["create_test_repository"].assert_not_called()
@@ -160,7 +160,7 @@ class SetupTests(StockDefaultsTestCase):
                 (("setup", "docs"), None, "setup docs does not apply to a source checkout. It carries its own guides"),
                 (("setup", "venv"), Path(directory) / "runtime",
                  "setup venv does not apply to a standalone or wheel deployment. Its parts are docker, toolkit, "
-                 "test-packages, config, terminal-server-key, research-key, insight-key, apt-repository, signature-key."),
+                 "test-packages, config, terminal-server-key, insight-key, apt-repository, signature-key."),
             ):
                 with (self.subTest(arguments=arguments), patch.object(setup, "bundled_release", return_value=bundled),
                       redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit)):
@@ -231,7 +231,7 @@ class SetupTests(StockDefaultsTestCase):
                 actions[name].assert_called_once()
             # The fixture defaults disable the terminal server, so its key and repository wait until it is enabled.
             actions["create_test_repository"].assert_not_called()
-            self.assertIn("Skipped terminal-server-key, research-key, insight-key, apt-repository.", log.getvalue())
+            self.assertIn("Skipped terminal-server-key, insight-key, apt-repository.", log.getvalue())
             self.assertIn("Deployment ready", log.getvalue())
             self.assertTrue((project / "config/config.ini").is_file())
             self.assertTrue((project / "config/models.ini").is_file())

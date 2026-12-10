@@ -2,8 +2,8 @@
 
 Open WebUI's web search is optional and needs a search backend. loaf can run a
 small, keyless **SearXNG** service and make it the backend for every model, so
-web search works with the `open-webui:main-slim` image that no longer ships its
-own DuckDuckGo search.
+web search works with the slim Open WebUI image, which no longer ships its own
+DuckDuckGo search.
 
 [Open WebUI models](open-webui.md) · [Configuration](configuration.md) ·
 [Backup and transfer](transfer.md) · [Troubleshooting](troubleshooting.md)

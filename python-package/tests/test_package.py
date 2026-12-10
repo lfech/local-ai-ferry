@@ -695,3 +695,31 @@ class PackageTests(unittest.TestCase):
             result = self.invoke(folder, 'test', '--dry-run')
         self.assertEqual(result.returncode, 2)
         self.assertIn(b'test supports', result.stderr)
+
+
+class PackageDataTests(unittest.TestCase):
+    # A wheel or Debian install has only what package-data names: every deployment file must be among it.
+    def test_package_data_names_every_deployment_file(self):
+        import fnmatch
+        import tomllib
+
+        patterns = tomllib.loads((ROOT / "python-package/pyproject.toml").read_text())["tool"]["setuptools"][
+            "package-data"]["loaf"]
+        import os
+
+        package = DATA.parent
+
+        # The checkout links data/config to config/, so the walk follows links.
+        def walk(folder):
+            return [Path(root) / name for root, _, names in os.walk(folder, followlinks=True) for name in names
+                    if "__pycache__" not in Path(root).parts]
+
+        files = [*DATA.glob("compose*.yml"), *walk(DATA / "config/research"), *walk(DATA / "docker")]
+        missing = [path.relative_to(package).as_posix() for path in files if path.is_file() and not any(
+            fnmatch.fnmatchcase(path.relative_to(package).as_posix(), pattern) for pattern in patterns)]
+        self.assertEqual(missing, [])
+        # Every pattern still names something, so stale entries do not hide a renamed file.
+        stale = [pattern for pattern in patterns if not pattern.startswith(("data/standalone/", "data/docs/"))
+                 and not any(fnmatch.fnmatchcase(path.relative_to(package).as_posix(), pattern)
+                             for path in walk(DATA))]
+        self.assertEqual(stale, [])

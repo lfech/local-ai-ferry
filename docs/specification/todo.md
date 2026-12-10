@@ -2,7 +2,6 @@
 
 ## Core functionality
 
-+ Document all the external configuration item version dependent scripts, hooks, initialization behavior in issues under `dependencies.md`.
 + llm-research.md proposal
 
 ## Future functionality

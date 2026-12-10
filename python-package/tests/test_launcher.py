@@ -101,11 +101,11 @@ class PlanTests(unittest.TestCase):
         stopped = cli.plan('stop', serving='offline', terminal_server=True)
 
         self.assertEqual([step.arguments for step in stopped],
-                         [('down', 'ollama-offline', 'open-webui', 'terminal-server')])
+                         [('rm', '--stop', '--force', 'ollama-offline', 'open-webui', 'terminal-server')])
         kept = cli.plan('stop', serving='online', terminal_server=True, stop_terminal=False, remove_containers=False)
         self.assertEqual([step.arguments for step in kept], [('stop', 'ollama-connected', 'open-webui-online')])
         self.assertEqual(cli.plan('stop', serving='offline')[0].arguments,
-                         ('down', 'ollama-offline', 'open-webui'))
+                         ('rm', '--stop', '--force', 'ollama-offline', 'open-webui'))
         with self.assertRaises(ValueError):
             cli.plan('stop', serving='download')
 
@@ -406,8 +406,8 @@ class HelpTests(unittest.TestCase):
         self.assertLess(research.index("\nCommands\n"), research.index("\nGlobal options:\n"))
         # A subcommand that needs an operand still shows its help without one.
 
-        submit = self.read_help("research", "submit", "--help")
-        self.assertLess(submit.index("With --wait"), submit.index("\nOptions:\n"))
+        export = self.read_help("research", "export", "--help")
+        self.assertLess(export.index("RUN is a training run"), export.index("\nOptions:\n"))
 
     # Integration help lists names and each integration has its own flags.
     def test_integration_help_lists_names_and_each_integration_has_its_own_flags(self):

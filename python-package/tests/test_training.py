@@ -96,25 +96,33 @@ class SettingsTests(StockDefaultsTestCase):
         # The UI alone needs the image too, and is a research service in manual mode.
         ui = dataclasses.replace(off, research_ui_enabled="manual")
         self.assertIn("loaf/swift:latest", insight.images(ui, "loaf"))
-        self.assertEqual(insight.services(ui, "manual", profile="research"), (training.UI_SERVICE,))
+        self.assertEqual(insight.services(ui, "manual", profile="research"), (training.UI_SERVICE, training.GATE_SERVICE))
         self.assertEqual(insight.services(ui, "manual", profile="insight"), ())
         self.assertEqual(insight.ready_entries(ui, "manual", profile="research"),
                          [("MS-SWIFT web UI", "http://localhost:7861")])
 
-    # The controller moved to the research profile; OpenLIT and the collector stay in the insight profile.
+    # The web UI and its gate form the research profile; OpenLIT and the collector the insight profile.
     def test_profiles_hold_their_services(self):
-        self.assertEqual(insight.PROFILE_SERVICES["research"], ("research-controller", "research-ui"))
+        self.assertEqual(insight.PROFILE_SERVICES["research"], ("research-ui", "research-ui-gate"))
         self.assertEqual(insight.PROFILE_SERVICES["insight"],
                          ("insight-openlit-clickhouse", "insight-openlit", "insight-telemetry"))
         compose = (DATA / "compose.yml").read_text()
-        controller = compose.split("  research-controller:\n")[1].split("\n  # ")[0]
-        self.assertIn("profiles: [research]", controller)
-        ui = compose.split("  research-ui:\n")[1].split("\n# Secret files")[0]
-        for expected in ("profiles: [research]", "host_ip: 127.0.0.1", "read_only: true", "user: \"1000:1000\"",
-                         "swift, web-ui", "target: ${LOAF_INI_SWIFT_IMAGE:-loaf-swift-cuda}",
-                         "research-models\n        target: /models\n        read_only: true"):
+        self.assertNotIn("research-controller", compose)
+        ui, gate = compose.split("  research-ui:\n")[1].split("\n# Secret files")[0].split("  research-ui-gate:\n")
+        for expected in ("profiles: [research]", "read_only: true", "user: \"1000:1000\"",
+                         "swift, web-ui, --server_name, research-ui", "target: ${LOAF_INI_SWIFT_IMAGE:-loaf-swift-cuda}",
+                         "research-models\n        target: /models\n        read_only: true",
+                         "networks: [research-ui-backend]"):
             self.assertIn(expected, ui)
-        self.assertNotIn("ollama", ui)
+        # The UI is never published and never sees the accounts; only the gate is, on loopback.
+        for unexpected in ("ollama", "ports:", "secrets:", "0.0.0.0"):
+            self.assertNotIn(unexpected, ui)
+        for expected in ("profiles: [research]", "host_ip: 127.0.0.1", "secrets: [research-ui-accounts]",
+                         "cap_drop: [ALL]", "cap_add: [DAC_READ_SEARCH]", "networks: [research-ui, research-ui-backend]",
+                         "/opt/loaf-swift/gate.py"):
+            self.assertIn(expected, gate)
+        self.assertNotIn("volumes:", gate)
+        self.assertIn("  research-ui-backend:\n    internal: true", compose)
 
 
 class NameTests(unittest.TestCase):
@@ -142,6 +150,38 @@ class NameTests(unittest.TestCase):
                 with self.subTest(bad=bad), self.assertRaisesRegex(training.TrainingError, "No settings layer"):
                     training.dataset_file([low, high], bad)
 
+    def test_dataset_check_names_the_line(self):
+        user = {"role": "user", "content": "Q"}
+        answer = {"role": "assistant", "content": "A"}
+        cases = (
+            ('{"messages": [USER, ANSWER]}\n\n', True, None),
+            ('{"messages": [USER]}\n', False, None),
+            ('{"messages": [USER, ANSWER]}\n', False, None),
+            ('{"messages": [USER]}\n', True, "line 1 must end with an assistant"),
+            ('{"messages": [ANSWER]}\n', False, "line 1 must end with a user turn"),
+            ('{"messages": [USER, ANSWER]}\nnot json\n', True, "line 2 is not JSON"),
+            ('{"messages": []}\n', True, "non-empty"),
+            ('[1]\n', True, "non-empty"),
+            ('{"messages": [{"role": "bot", "content": "x"}]}\n', True, "role"),
+            ('{"messages": [{"role": "user", "content": 1}]}\n', True, "content"),
+            ("\n", True, "no records"),
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "set.jsonl")
+            for text, train, error in cases:
+                path.write_text(text.replace("USER", json.dumps(user)).replace("ANSWER", json.dumps(answer)))
+                with self.subTest(text=text, train=train):
+                    if error is None:
+                        self.assertEqual(training.check_dataset(path, training=train), 1)
+                    else:
+                        with self.assertRaisesRegex(training.TrainingError, error):
+                            training.check_dataset(path, training=train)
+
+    def test_shipped_datasets_pass_the_check(self):
+        shipped = Path(__file__).resolve().parents[2] / "config/research/datasets"
+        self.assertEqual(training.check_dataset(shipped / "ferry-facts.jsonl", training=True), 30)
+        self.assertEqual(training.check_dataset(shipped / "ferry-prompts.jsonl", training=False), 5)
+
 
 class WorkerTests(StockDefaultsTestCase):
     def setUp(self):
@@ -149,7 +189,7 @@ class WorkerTests(StockDefaultsTestCase):
         self.addCleanup(folder.cleanup)
         self.root = Path(folder.name).resolve()
         (self.root / "research/datasets").mkdir(parents=True)
-        (self.root / "research/datasets/data.jsonl").write_text('{"messages": []}\n')
+        (self.root / "research/datasets/data.jsonl").write_text('{"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A"}]}\n')
         self.layers = [self.root]
         self.cuda = config.Settings(research_training_enabled=True)
         self.cpu = dataclasses.replace(self.cuda, swift_image="loaf-swift-cpu")
@@ -369,7 +409,7 @@ class CommandLineTests(StockDefaultsTestCase):
         self.addCleanup(folder.cleanup)
         self.project = Path(folder.name).resolve()
         (self.project / "config/research/datasets").mkdir(parents=True)
-        (self.project / "config/research/datasets/data.jsonl").write_text('{"messages": []}\n')
+        (self.project / "config/research/datasets/data.jsonl").write_text('{"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A"}]}\n')
         self.write("[research.training]\nenabled = true\n[images]\nswift_image = loaf-swift-cpu\n")
 
     def write(self, text):
@@ -396,7 +436,7 @@ class CommandLineTests(StockDefaultsTestCase):
             (("research", "evaluate", "tiny", "data", "--epochs", "2"), "--epochs is not supported"),
             (("research", "list", "--rank", "2"), "--rank is not supported by research list"),
             (("research", "export", "r", "--as", "x", "--quantization", "Q3"), "invalid choice"),
-            (("research", "list", "--output", "x"), "only supported by research archive"),
+            (("research", "list", "--output", "x"), "unrecognized arguments: --output"),
         ):
             with self.subTest(arguments=arguments), patch("loaf.training.subprocess.run") as run:
                 code, _, errors = self.invoke(*arguments)
@@ -404,7 +444,7 @@ class CommandLineTests(StockDefaultsTestCase):
                 self.assertIn(message, errors)
                 run.assert_not_called()
 
-    # The dry runs print the worker commands and need neither Docker nor the research controller.
+    # The dry runs print the worker commands and need no Docker.
     def test_dry_runs_print_the_commands(self):
         with patch("loaf.training.subprocess.run") as run:
             code, output, _ = self.invoke("research", "train", "tiny", "data", "--name", "r1", "--epochs", "3",
@@ -439,13 +479,18 @@ class CommandLineTests(StockDefaultsTestCase):
     # loaf run research needs a research service set to manual or true, and the UI is one.
     def test_run_research_starts_the_manual_ui_only(self):
         self.write("[research.ui]\nenabled = manual\nport = 7900\n")
+        code, _, errors = self.invoke("run", "research", "--dry-run")
+        self.assertEqual(code, 1)
+        self.assertIn("has no accounts", errors)
+        self.assertEqual(self.invoke("research", "ui-account", "operator")[0], 0)
         code, output, _ = self.invoke("run", "research", "--dry-run", "-vv")
         self.assertEqual(code, 0)
         up = next(line for line in output.splitlines() if " up " in line)
-        self.assertTrue(up.endswith("research-ui"), up)
+        self.assertTrue(up.endswith("research-ui research-ui-gate"), up)
         self.assertIn("LOAF_RESEARCH_UI_PORT", output)
+        self.assertIn(f"LOAF_RESEARCH_UI_ACCOUNTS_FILE={self.project}/config/research-ui.accounts", output)
         self.assertNotIn("require a serving profile", output)
-        self.write("[research.ui]\nenabled = false\n[research]\nenabled = false\n")
+        self.write("[research.ui]\nenabled = false\n")
         code, _, errors = self.invoke("run", "research", "--dry-run")
         self.assertEqual(code, 1)
         self.assertIn("No research service is enabled", errors)
@@ -455,8 +500,132 @@ class CommandLineTests(StockDefaultsTestCase):
     def test_stop_research_removes_only_research_services(self):
         code, output, _ = self.invoke("stop", "research", "--dry-run", "-vv")
         self.assertEqual(code, 0)
-        down = next(line for line in output.splitlines() if " down " in line)
-        self.assertTrue(down.endswith(" down research-controller research-ui"), down)
+        down = next(line for line in output.splitlines() if " rm --stop --force " in line)
+        self.assertTrue(down.endswith(" rm --stop --force research-ui research-ui-gate"), down)
+
+
+    # research ui-account manages the gate's accounts file and restarts only a running gate.
+    def test_ui_accounts_are_created_reset_and_removed(self):
+        accounts = self.project / "config/research-ui.accounts"
+        with patch("loaf.cli.docker_query", return_value="") as query, patch("loaf.cli.Compose.execute") as execute:
+            code, output, _ = self.invoke("research", "ui-account", "alice")
+            self.assertEqual(code, 0)
+            first = output.split("Password: ")[1].split()[0]
+            self.assertEqual(accounts.stat().st_mode & 0o777, 0o600)
+            gate = training.gate_module()
+            self.assertTrue(gate.verify_password(first, training.read_accounts(accounts)["alice"]))
+            code, output, _ = self.invoke("research", "ui-account", "alice")
+            self.assertIn("Replaced the password of the web UI account alice", output)
+            self.assertFalse(gate.verify_password(first, training.read_accounts(accounts)["alice"]))
+            self.assertEqual(self.invoke("research", "ui-account", "bob")[0], 0)
+            self.assertEqual(self.invoke("research", "ui-account", "alice", "--remove")[0], 0)
+            self.assertEqual(list(training.read_accounts(accounts)), ["bob"])
+            code, _, errors = self.invoke("research", "ui-account", "alice", "--remove")
+            self.assertEqual((code, "no account alice" in errors), (1, True))
+            execute.assert_not_called()
+            query.return_value = "research-ui-gate\n"
+            self.assertEqual(self.invoke("research", "ui-account", "carol")[0], 0)
+            step = execute.call_args.args[0]
+            self.assertEqual(step.arguments[-1], "research-ui-gate")
+            self.assertIn("--force-recreate", step.arguments)
+            # The password is shown before the restart, so a failing restart cannot lose it.
+            execute.side_effect = subprocess.CalledProcessError(1, "docker")
+            code, output, _ = self.invoke("research", "ui-account", "dave")
+            self.assertNotEqual(code, 0)
+            self.assertIn("Password: ", output)
+            execute.side_effect = None
+            # A running UI keeps at least one account.
+            for account in ("carol", "dave"):
+                self.assertEqual(self.invoke("research", "ui-account", account, "--remove")[0], 0)
+            code, _, errors = self.invoke("research", "ui-account", "bob", "--remove")
+            self.assertEqual((code, "last account" in errors), (1, True))
+            self.assertEqual(list(training.read_accounts(accounts)), ["bob"])
+        for arguments, message in ((("research", "ui-account", "Alice"), "not a valid web UI account name"),
+                                   (("research", "ui-account"), "research ui-account takes NAME"),
+                                   (("research", "list", "--remove"), "--remove is only supported by research ui-account"),
+                                   (("research", "ui-account", "x", "--dry-run"), "changes only the accounts file")):
+            with self.subTest(arguments=arguments):
+                code, _, errors = self.invoke(*arguments)
+                self.assertIn(code, (1, 2))
+                self.assertIn(message, errors)
+
+
+class UiDatasetsTests(unittest.TestCase):
+    # The web UI sees every layer's datasets, a higher layer's file in place of a lower one's, and nothing stale.
+    def test_the_copy_merges_the_layers(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            low, high, target = root / "low", root / "high", root / "ui"
+            for layer, files in ((low, {"a.jsonl": "low", "b.jsonl": "low"}), (high, {"b.jsonl": "high"})):
+                (layer / "research/datasets").mkdir(parents=True)
+                for name, text in files.items():
+                    (layer / "research/datasets" / name).write_text(text)
+            target.mkdir()
+            (target / "old.jsonl").write_text("stale")
+            (target / "folder").mkdir()
+            (low / "research/datasets/a.jsonl").chmod(0o600)
+            training.copy_ui_datasets((low, high), target)
+            self.assertEqual({path.name: path.read_text() for path in target.iterdir()},
+                             {"a.jsonl": "low", "b.jsonl": "high"})
+            self.assertEqual((target / "a.jsonl").stat().st_mode & 0o777, 0o600)
+
+
+class GateTests(unittest.TestCase):
+    """The sign-in gate's own logic; the forwarding itself runs in the live web UI check."""
+
+    def setUp(self):
+        self.gate = training.gate_module()
+
+    def test_passwords_and_accounts(self):
+        stored = self.gate.hash_password("secret", n=2 ** 10)
+        self.assertTrue(self.gate.verify_password("secret", stored))
+        self.assertFalse(self.gate.verify_password("Secret", stored))
+        self.assertFalse(self.gate.verify_password("secret", "plain"))
+        # Parameters beyond the gate's limits are refused instead of exhausting memory.
+        self.assertFalse(self.gate.verify_password("secret", stored.replace("scrypt$1024$", "scrypt$1048576$")))
+        self.assertEqual(self.gate.parse_accounts(f"# comment\n\nalice:{stored}\n"), {"alice": stored})
+        for text in ("alice\n", f"Alice:{stored}\n", f"alice:{stored}\nalice:{stored}\n", "alice:md5$x\n"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                self.gate.parse_accounts(text)
+
+    def test_sessions_expire_and_end(self):
+        now = [0.0]
+        sessions = self.gate.Sessions(clock=lambda: now[0])
+        token = sessions.create("alice")
+        self.assertEqual(sessions.account(token), "alice")
+        self.assertIsNone(sessions.account("guess"))
+        self.assertIsNone(sessions.account(None))
+        now[0] = self.gate.SESSION_SECONDS + 1
+        self.assertIsNone(sessions.account(token))
+        token = sessions.create("bob")
+        sessions.end(token)
+        self.assertIsNone(sessions.account(token))
+        for _ in range(self.gate.MAX_SESSIONS + 5):
+            sessions.create("carol")
+        self.assertLessEqual(len(sessions.tokens), self.gate.MAX_SESSIONS)
+
+    def test_requests_reach_the_ui_without_the_gates_credentials(self):
+        headers = {"Host": "127.0.0.1:7861", "Cookie": "loaf_research_ui=abc; other=1", "Connection": "keep-alive, X-Hop",
+                   "X-Hop": "1", "X-Forwarded-For": "1.2.3.4", "Authorization": "Basic x", "Content-Length": "4",
+                   "Accept": "*/*"}
+        # No cookie reaches the UI: the browser also sends those of the host's other services, such as Open WebUI's.
+        self.assertEqual(self.gate.forwarded_headers(headers),
+                         {"Host": "127.0.0.1:7861", "Content-Length": "4", "Accept": "*/*"})
+        here = ("http", "127.0.0.1:7861")
+        self.assertTrue(self.gate.same_origin({}, *here))
+        self.assertTrue(self.gate.same_origin({"Origin": "http://127.0.0.1:7861", "Sec-Fetch-Site": "same-origin"}, *here))
+        self.assertTrue(self.gate.same_origin({"Sec-Fetch-Site": "none"}, *here, "GET"))
+        # Another port of the same host is the same site: its scripts are refused, its links open the page.
+        self.assertFalse(self.gate.same_origin({"Origin": "http://127.0.0.1:3000"}, *here, "GET"))
+        self.assertFalse(self.gate.same_origin({"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "cors"}, *here, "GET"))
+        self.assertTrue(self.gate.same_origin({"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate"}, *here, "GET"))
+        self.assertFalse(self.gate.same_origin({"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate"}, *here))
+        self.assertFalse(self.gate.same_origin({"Origin": "http://evil.example"}, *here))
+        kept = dict(self.gate.response_headers({"Access-Control-Allow-Origin": "http://127.0.0.1:3000",
+                                                "Access-Control-Allow-Credentials": "true", "Content-Type": "text/html",
+                                                "Content-Length": "5", "Transfer-Encoding": "chunked"}))
+        self.assertEqual(kept, {"Content-Type": "text/html", "X-Frame-Options": "DENY"})
+        self.assertIn("&lt;b&gt;", self.gate.login_page("<b>"))
 
 
 class BackupTypeTests(unittest.TestCase):

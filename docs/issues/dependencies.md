@@ -2,7 +2,7 @@
 
 [Active issues](issues.md) · [Resolutions](resolutions.md) · [Development workflow](../specification/development.md)
 
-Behavior of Docker and of the upstream images that loaf relies on and does not control, as of 2026-12-06 on the
+Behavior of Docker and of the upstream images that loaf relies on and does not control, as of 2026-12-06, and D20 to D26 as of 2026-12-10, on the
 `llm-research` working tree. The author deferred these findings. Nothing here is scheduled until the author moves it
 to the [active issues](issues.md). Until then, pinned images keep the findings that an image update triggers from
 appearing. [Pinned images](../configuration.md#pin-image-versions)
@@ -31,6 +31,13 @@ Risk is likelihood × impact. **Breaks** tells what triggers it:
 | [D11](#d11-open-webui-environment-settings) | Open WebUI still reads each environment setting | Chat privacy, password sign-in and offline mode in [compose.yml](../../python-package/src/loaf/data/compose.yml) | Image update | 3 | 4 | **12** |
 | [D16](#d16-open-webui-tables) | Open WebUI's SQLite tables `chat`, `user`, `function` and `model` keep their columns | Terminal workspaces, chat traces, model tools | Image update | 3 | 3 | **9** |
 | [D17](#d17-open-terminal-internals) | Open Terminal's Python functions and API paths stay | Command time limit, idle stop and folders: [runner.py](../../python-package/src/loaf/data/docker/terminal-server/runner.py) | Image update | 3 | 3 | **9** |
+| [D20](#d20-ollama-model-store) | Ollama's `manifests`, `manifests-v2` and `blobs` layout and its Modelfile text | Import, backup and readiness: [import-models.py](../../python-package/src/loaf/data/docker/ollama/import-models.py), [transfer.py](../../python-package/src/loaf/transfer.py), [readiness.py](../../python-package/src/loaf/readiness.py) | Image update | 3 | 4 | **12** |
+| [D22](#d22-ms-swift-worker) | MS-SWIFT's options, output folders and result records; the llama.cpp converter and `llama-quantize` | [train.py](../../python-package/src/loaf/data/docker/swift/train.py), [evaluate.py](../../python-package/src/loaf/data/docker/swift/evaluate.py), [export.py](../../python-package/src/loaf/data/docker/swift/export.py), [swift_common.py](../../python-package/src/loaf/data/docker/swift/swift_common.py) | Image update | 4 | 3 | **12** |
+| [D23](#d23-ms-swift-web-ui) | The MS-SWIFT web UI speaks plain HTTP and SSE and binds to `--server_name` | [gate.py](../../python-package/src/loaf/data/docker/swift/gate.py), `research-ui` in [compose.yml](../../python-package/src/loaf/data/compose.yml) | Image update | 3 | 4 | **12** |
+| [D24](#d24-openlit) | OpenLIT's sign-in routes, seeded account, `user` table, entrypoint and ClickHouse schema | [gate.js](../../python-package/src/loaf/data/docker/insight-openlit-app/gate.js), [start.sh](../../python-package/src/loaf/data/docker/insight-openlit-app/start.sh), [clickhouse-init.sh](../../python-package/src/loaf/data/docker/insight-openlit/clickhouse-init.sh) | Image update | 4 | 3 | **12** |
+| [D25](#d25-telemetry-collector) | The collector's configuration keys and metric names; OpenLIT accepts OTLP without a key | [collector.py](../../python-package/src/loaf/data/docker/telemetry/collector.py), [insight.py](../../python-package/src/loaf/insight.py) | Image update | 3 | 3 | **9** |
+| [D26](#d26-mcpo-and-searxng) | MCPO's flags and `MCPO_API_KEY`; SearXNG's settings and entrypoint | [runtime.py](../../python-package/src/loaf/data/docker/mcpo/runtime.py), [settings.yml](../../python-package/src/loaf/data/docker/searxng/settings.yml) | Image update | 3 | 3 | **9** |
+| [D21](#d21-ollama-environment) | Ollama still reads `OLLAMA_MODELS`, `OLLAMA_NOPRUNE`, `OLLAMA_NO_CLOUD` and `OLLAMA_CONTEXT_LENGTH` | [Dockerfile](../../python-package/src/loaf/data/docker/ollama/Dockerfile), [start-ollama-offline.sh](../../python-package/src/loaf/data/docker/ollama/start-ollama-offline.sh), [compose.yml](../../python-package/src/loaf/data/compose.yml) | Image update | 2 | 3 | **6** |
 
 ## Upstream history
 
@@ -94,9 +101,77 @@ commands another way, the limit ends without an error.
 
 **Checked:** `create_runner`, `config.init` and the used API paths still exist in 0.18.9.
 
+### D20 Ollama model store
+
+`import-models.py` finds a model's GGUF in the `FROM` line of `ollama show --modelfile` and replays saved Modelfiles
+with `ollama create`. Backups expect `manifests-v2/HOST/NAMESPACE/MODEL/TAG` links to `blobs/sha256-…` and regular
+files under `manifests/`; restore refuses any other member. Readiness only checks that the folders and a blob exist.
+
+**History:** Ollama ships an unwired `MigrateManifestLinks` that would move `manifests` entries into `manifests-v2`
+as links under another host name; wiring it requires a backup format change. `manifest/paths.go` is unchanged in
+0.40.21. [paths.go](https://github.com/ollama/ollama/blob/v0.40.18/manifest/paths.go)
+
+### D21 Ollama environment
+
+Ollama ignores a variable it no longer knows. Without `OLLAMA_NOPRUNE` it may prune blobs; without
+`OLLAMA_NO_CLOUD` offline isolation weakens. All four are read in 0.40.18's `envconfig/config.go`.
+
+### D22 MS-SWIFT worker
+
+The scripts pass a fixed set of `swift sft`, `infer` and `export` options, find the adapter in the undocumented
+`swift/vN-DATE/checkpoint-N` layout, read `response` and `messages` from `--result_path`, and call the internal
+`swift.model.model_meta.get_matched_model_meta`. These fail loudly. The model registry choosing another chat template
+does not: training then uses it without an error. The converter now consists of `convert_hf_to_gguf.py` and a
+`conversion/` package, which the Dockerfile copies.
+
+**History:** 4.x renamed `swift.llm` to `swift.model` and `train_type` to `tuner_type`. 4.6.0 to 4.6.2 came within
+two months. vLLM 0.35.0 moves to Python 3.14 and CUDA 13.2.1, which the hashed requirements refuse at build time.
+[MS-SWIFT releases](https://github.com/modelscope/ms-swift/releases) ·
+[vLLM 0.35.0](https://github.com/vllm-project/vllm/releases/tag/v0.35.0)
+
+### D23 MS-SWIFT web UI
+
+The UI has no sign-in and can run commands (GHSA-9g2v-fgfh-65rx), so the gate and the internal network are its only
+barriers. The gate forwards HTTP and SSE without cookies or forwarded headers and refuses WebSocket upgrades;
+Gradio 5.32.1 uses a WebSocket only for streaming inputs. The environment variable `WEBUI_SERVER` would override
+`--server_name`.
+
+**History:** MS-SWIFT requires `gradio<5.33`, while Gradio is at 6.33. GitHub lists advisories for 5.32.1, such as
+GHSA-7hp7-4p35-3cx2 (cookie injection); the gate drops cookies, but exploitability was not tested.
+
+### D24 OpenLIT
+
+The gate hard-codes the seeded `user@openlit.io` and its hash, reads the Prisma `user` table from `/app/client` and
+trusts `isInstanceAdmin` from `/api/auth/session`. Unknown paths need an administrator session, so it fails closed.
+`start.sh` runs the image's entrypoint, which migrates and seeds. ClickHouse runs `clickhouse-init.sh` only on an
+empty volume, so an upgrade that adds tables does not create them.
+
+**Checked:** 2.2.0 is pinned and still the latest. Its seed keeps an existing password; `clickhouse-init.sh` matches
+upstream's schema. [OpenLIT releases](https://github.com/openlit/openlit/releases)
+
+### D25 Telemetry collector
+
+`collector.py` writes `retry_on_failure`, `sending_queue`, the Prometheus reader syntax for its own metrics and `health_check` for
+collector 0.166.0. It forwards only Open WebUI's chat traces; `insight.py` reads `otelcol_exporter_sent_spans` and `send_failed_spans` with or without `_total`.
+OpenLIT's own OTLP receiver accepts spans without a key while `OTLP_REQUIRE_API_KEY` stays false by default; rejected
+spans would show as delivery failures in `loaf status`.
+
+**History:** the collector is 0.x with frequent breaking changes; 0.167.0 came out on 2026-12-09. OpenLIT 2.1 replaced
+its bundled collector with its own receiver.
+
+### D26 MCPO and SearXNG
+
+MCPO 0.0.21 introduced `MCPO_API_KEY` and per-server `cwd`. With an older MCPO, `--strict-auth` without a key only
+warns and leaves the API open; the hash pins prevent that downgrade. SearXNG reads `use_default_settings`,
+`server.limiter`, `server.image_proxy` and `search.formats`, refuses the default secret key, and starts through
+`/usr/local/searxng/entrypoint.sh` with granian on port 8080. Its rolling date tags replaced uWSGI and the Debian
+layout within the last two years.
+
 ## Scope of the checks
 
 Checked on 2026-12-06 with Engine 26.1.5 and Compose 2.26.1 on the WSL2 development host, and with Engine 29.10.1,
 Compose 5.8.0 and Buildx 0.39.1 in a disposable nested daemon. Upstream history comes from release notes, source code
 and pull requests. The test containers and networks and the nested Docker image were removed; the `loaf` deployment
 was not changed.
+D20 to D26 come from the source at the pinned tags, release notes and `otelcol components` in the local collector image
+on 2026-12-10; the MS-SWIFT web UI and the worker image were not run for this.

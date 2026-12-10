@@ -15,8 +15,11 @@ import shutil
 import subprocess
 import tempfile
 from textwrap import dedent
+import time
 import unittest
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
 from uuid import uuid4
 
 from tests import DATA
@@ -204,6 +207,83 @@ class SwiftGpuEvaluationTests(SwiftWorkerCase):
         for name in ("base", "tuned"):
             self.assertEqual(workspace.read(name, "evaluation-manifest.json")["backend"], "vllm")
             self.assertEqual(len((workspace.runs / name / "answers.jsonl").read_text().splitlines()), len(QUESTIONS))
+
+
+# Follow no redirect, so that the gate's own answers stay visible.
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+@unittest.skipUnless(CPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_CPU_TESTS=1 for the web UI sign-in gate.")
+class SwiftGateTests(SwiftWorkerCase):
+    """The web UI's sign-in gate in front of a stand-in UI: Python's file server on the gate's own scripts."""
+    __test__ = True
+    TARGET = "loaf-swift-cpu"
+
+    def test_only_signed_in_accounts_reach_the_ui(self):
+        from loaf import training
+
+        name = f"loaf-gate-test-{uuid4().hex[:8]}"
+        accounts = Path(tempfile.mkdtemp(prefix="loaf-gate-test-")) / "accounts"
+        self.addCleanup(shutil.rmtree, accounts.parent, True)
+        accounts.write_text(f"alice:{training.gate_module().hash_password('right-password')}\n")
+        accounts.chmod(0o600)
+        docker("network", "create", "--internal", name)
+        self.addCleanup(subprocess.run, ["docker", "network", "rm", name], capture_output=True)
+        for container in (f"{name}-ui", f"{name}-gate"):
+            self.addCleanup(subprocess.run, ["docker", "rm", "-f", container], capture_output=True)
+        docker("run", "-d", "--name", f"{name}-ui", "--network", name, "--network-alias", "research-ui", "--read-only",
+               "--entrypoint", "python3", self.image, "-m", "http.server", "7860", "--directory", "/opt/loaf-swift")
+        docker("run", "-d", "--name", f"{name}-gate", "--network", name, "--user", "0:0", "--read-only",
+               "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--security-opt", "no-new-privileges:true",
+               "-v", f"{accounts}:/run/secrets/research-ui-accounts:ro", "--entrypoint", "python3", self.image,
+               "/opt/loaf-swift/gate.py")
+        docker("network", "connect", "bridge", f"{name}-gate")
+        address = docker("inspect", "--format", "{{.NetworkSettings.Networks.bridge.IPAddress}}", f"{name}-gate").strip()
+        base = f"http://{address}:7860"
+        opener = build_opener(ProxyHandler({}), NoRedirect)
+
+        def call(path, *, data=None, cookie=None, headers=()):
+            request = Request(base + path, data=data, headers={**({"Cookie": cookie} if cookie else {}), **dict(headers)})
+            try:
+                with opener.open(request, timeout=20) as reply:
+                    return reply.status, reply.headers, reply.read()
+            except HTTPError as error:
+                return error.code, error.headers, error.read()
+
+        for _ in range(60):
+            try:
+                if call("/loaf/health")[0] == 200:
+                    break
+            except OSError:
+                pass
+            time.sleep(1)
+        else:
+            self.fail(docker("logs", f"{name}-gate"))
+        self.assertEqual(call("/gate.py")[0], 401)
+        status, headers, _ = call("/", headers={"Accept": "text/html"})
+        self.assertEqual((status, headers["Location"]), (303, "/loaf/login"))
+        self.assertIn(b"<form", call("/loaf/login")[2])
+        wrong = urlencode({"account": "alice", "password": "wrong"}).encode()
+        self.assertEqual(call("/loaf/login", data=wrong)[0], 401)
+        right = urlencode({"account": "alice", "password": "right-password"}).encode()
+        self.assertEqual(call("/loaf/login", data=right, headers={"Origin": "http://elsewhere.example"})[0], 403)
+        status, headers, _ = call("/loaf/login", data=right)
+        self.assertEqual(status, 303)
+        cookie = headers["Set-Cookie"].split(";")[0]
+        self.assertIn("HttpOnly", headers["Set-Cookie"])
+        self.assertIn("SameSite=Strict", headers["Set-Cookie"])
+        status, _, body = call("/gate.py", cookie=cookie)
+        self.assertEqual((status, b"Sign-in gate" in body), (200, True))
+        self.assertEqual(call("/gate.py", cookie=cookie.split("=")[0] + "=guessed")[0], 401)
+        # Scripts of another service on the same host read nothing, also with the session.
+        self.assertEqual(call("/gate.py", cookie=cookie, headers={"Origin": "http://127.0.0.1:3000"})[0], 403)
+        self.assertEqual(call("/gate.py", cookie=cookie)[1]["X-Frame-Options"], "DENY")
+        self.assertEqual(call("/gate.py", data=b"x", cookie=cookie, headers={"Origin": "http://elsewhere.example"})[0], 403)
+        self.assertEqual(call("/loaf/logout", cookie=cookie)[0], 303)
+        self.assertEqual(call("/gate.py", cookie=cookie)[0], 401)
+        self.assertIn("alice signed in", docker("logs", f"{name}-gate"))
 
 
 if __name__ == "__main__":

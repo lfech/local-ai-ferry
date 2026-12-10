@@ -1,0 +1,10 @@
+Remove live research path; add MS-SWIFT UI gate
+
+- Drop the runner hook, dispatcher, controller, research key and the
+  research and research-runs backup types (decision 6).
+- Run the telemetry collector from its own loaf/telemetry image.
+- Put a sign-in gate in front of the MS-SWIFT web UI, check datasets
+  before training, and stop single profiles without removing networks.
+- Update the docs, dependencies D20-D26 and the records.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>

@@ -13,8 +13,7 @@ PROFILES = tuple(SERVICES)
 # The serving profiles that loaf run starts and loaf stop and loaf restart can select.
 SERVING = ("offline", "online")
 TERMINAL_PROFILE = "terminal"
-# The insight services, OpenLIT and the telemetry collector, and the research services: the research controller
-# and the MS-SWIFT web interface.
+# The insight services, OpenLIT and the telemetry collector, and the research services: the MS-SWIFT web interface.
 INSIGHT_PROFILE = "insight"
 RESEARCH_PROFILE = "research"
 TERMINAL_SERVICE = "terminal-server"

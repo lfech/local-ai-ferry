@@ -25,15 +25,9 @@ ollama-version-guard /ollama/config
 ollama serve &
 server_pid=$!
 
-# Track the optional dispatcher so cleanup can stop it too.
-dispatcher_pid=""
-# Stop the optional dispatcher and reap the Ollama child.
+# Reap the Ollama child.
 cleanup() {
     rm -f -- "$ready_file" || true
-
-    if [[ -n "$dispatcher_pid" ]]; then
-        kill -TERM "$dispatcher_pid" 2>/dev/null || true
-    fi
 
     # The child may already have exited. Reap it either way without masking the
     # wrapper's original error or signal status with a cleanup failure.
@@ -113,18 +107,6 @@ done
 # An empty export set is valid; serve whatever manifests already exist.
 if (( ${#modelfiles[@]} == 0 )); then
     printf 'No .model files found; serving any existing model manifests.\n'
-fi
-# --- With [research] enabled, open the research dispatcher to the hooked runners ---
-# The runner hook itself acts on every model load; the dispatcher only serves the research controller.
-if [[ "${LOAF_RESEARCH_ENABLE:-false}" == true ]]; then
-    if ! command -v python3 >/dev/null || [[ ! -x /usr/lib/ollama/llama-server-ollama ]] \
-        || ! cmp -s /usr/local/lib/loaf/research-runner /usr/lib/ollama/llama-server; then
-        printf 'Research is enabled, but this Ollama image has no research hook. Rebuild it with loaf build.\n' >&2
-        exit 1
-    fi
-
-    python3 /usr/local/lib/loaf/research-dispatcher.py &
-    dispatcher_pid=$!
 fi
 
 # --- Publish health only after imports, then keep PID 1 tied to the server ---

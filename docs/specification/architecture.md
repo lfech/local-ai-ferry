@@ -121,8 +121,7 @@ seconds; `0` waits without a limit. Option names are not abbreviated.
 | `web-search` | `searxng` | Internal `search-control` network shared with WebUI, plus the regular `web` bridge for outbound search-engine access. |
 
 The loaf administrator manages accounts independently in Open WebUI and OpenLIT,
-and in MS-SWIFT when it is deployed. Open WebUI reaches only Ollama. The operator
-research API listens on container loopback and requires its own bearer key.
+and in MS-SWIFT when it is deployed. Open WebUI reaches only Ollama.
 
 Open WebUI depends on MCPO and SearXNG only when their profiles are active
 (`required: false`), and the terminal server depends on the serving WebUI. One
@@ -243,9 +242,9 @@ The two supported workflows are:
 Workflow 2 always builds the GGUF from the research model's own safetensors, merged with
 its trained adapter, with the llama.cpp converter in `loaf/swift`; it never combines an
 adapter with an independently downloaded GGUF. An exported model is identified by its
-GGUF SHA-256 and the research run that produced it, which the research records keep in
+GGUF SHA-256 and the training run that produced it, which the training records keep in
 place of a Hugging Face revision. Quantization changes the model's behavior, so an exported
-model must be re-evaluated in Ollama, and compared with its research result, before it is
+model must be re-evaluated in Ollama, and compared with its evaluation, before it is
 released to other accounts.
 
 The research worker image `loaf/swift` has two build targets, selected by `[images] swift_image` like the
@@ -259,12 +258,14 @@ keeps adapters, evaluations, exports and web UI outputs. `export` imports the GG
 container and records the answers beside the MS-SWIFT ones; only an export with such a record for its GGUF is
 releasable, as `loaf research list` shows.
 
-The MS-SWIFT web UI runs from the same image and follows `[research.ui] enabled = true | manual | false`. It listens
-only on the host's loopback address, without its own login, so every local user of the host can reach it. It
-has no separate researcher workspaces and can run arbitrary commands, so it is an operator tool. It writes only to
-`ui/` of the training volume, where loaf never reads release records. `loaf run insight` starts the insight services set to `manual`, and `loaf run research` the
-research controller and the web UI set to `manual`; `loaf stop insight` and `loaf stop research` stop them while
-serving continues. A research command that needs a research service starts it.
+The MS-SWIFT web UI runs from the same image and follows `[research.ui] enabled = true | manual | false`. It has no
+accounts of its own and is never published. A sign-in gate from the same image is the only way in: it listens on the
+host's loopback address and admits the accounts that the loaf administrator creates with `loaf research ui-account`.
+The UI sits on an internal network that only the gate reaches, and never sees the accounts file. It has no separate
+researcher workspaces and can run arbitrary commands, so it is an operator tool. It writes only to
+`ui/` of the training volume, where loaf never reads release records. `loaf run insight` starts the insight services
+set to `manual`, and `loaf run research` starts the web UI set to `manual`; `loaf stop insight` and `loaf stop research`
+stop them while serving continues.
 
 MS-SWIFT and vLLM use the safetensors weights; the worker image also carries vLLM's GGUF
 plugin for experiments. Loaf guarantees no compatibility between these tools: a research
@@ -545,7 +546,7 @@ inside their type: `config` links point to archived configuration files,
 in an account's home, absolute links keep their meaning inside the chat
 container, while an account folder itself may not be a link. Backup refuses
 others. Only `source`,
-`installers`, `models`, `research`, `research-models` and `research-training` restore into another namespace. Restore starts services only when
+`installers`, `models`, `research-models` and `research-training` restore into another namespace. Restore starts services only when
 Modelfile replay is enabled. After restoring `models`, `--import` starts
 offline Ollama alone and applies saved Modelfiles. Add `--cpu` to run the
 replay on CPU. The optional backup `--export` step refreshes selected cached

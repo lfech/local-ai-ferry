@@ -295,71 +295,30 @@ services:
       start_interval: 1s
     restart: unless-stopped
 
-  # --- Research and insight profiles: the research controller and web UI, and the insight services. Each one's
-  # enabled = true starts it with the serving profile, manual with loaf run research for the controller and the web
-  # UI, or loaf run insight for the others; loaf stop research or insight and a stop or restart of the serving
-  # profile stop them. They are defined here, also when turned off, so that a stop or restart can remove them.
-  # compose.research.yml connects the Ollama serving containers to the controller when [research] is enabled.
-  research-controller:
-    scale: 1
-    profiles: [research]
-    image: loaf/research:${LOAF_NAMESPACE:-latest}
-    pull_policy: never
-    build:
-      context: ${LOAF_DOCKER_DIR:-./docker}/research
-    init: true
-    read_only: true
-    security_opt: [no-new-privileges:true]
-    cap_drop: [ALL]
-    # A bind-mounted secret keeps the project user's owner-only permissions.
-    cap_add: [DAC_OVERRIDE]
-    pids_limit: 128
-    mem_limit: 512m
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,nodev,size=64m
-    environment:
-      LOAF_RESEARCH_NAMESPACE: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}"
-      LOAF_RESEARCH_OTLP_ENDPOINT: "${LOAF_RESEARCH_OTLP_ENDPOINT:-}"
-    secrets: [research-key]
-    volumes:
-      - type: volume
-        source: research
-        target: /research/config
-        read_only: true
-      - research-runs:/research/runs
-    # No depends_on: Compose would recreate a changed Ollama service when it starts the controller.
-    networks: [research-control]
-    healthcheck:
-      test: [CMD, python3, /opt/loaf-research/client.py, health]
-      interval: 2s
-      timeout: 5s
-      retries: 6
-      start_period: 10s
-      start_interval: 1s
-    stop_grace_period: 30s
-    restart: unless-stopped
-
-  # [insight.telemetry]: forwards the controller's traces, the runners' metrics and Open WebUI's chat traces to
-  # OpenLIT. compose.insight-telemetry.yml connects the senders to it.
+  # --- Research and insight profiles: the MS-SWIFT web UI, and the insight services. Each one's enabled = true
+  # starts it with the serving profile, manual with loaf run research for the web UI, or loaf run insight for the
+  # others; loaf stop research or insight and a stop or restart of the serving profile stop them. They are defined
+  # here, also when turned off, so that a stop or restart can remove them.
+  # [insight.telemetry]: forwards Open WebUI's chat traces to OpenLIT. compose.insight-telemetry.yml connects
+  # Open WebUI to it.
   insight-telemetry:
     scale: 1
     profiles: [insight]
-    image: loaf/research:${LOAF_NAMESPACE:-latest}
+    image: loaf/telemetry:${LOAF_NAMESPACE:-latest}
     pull_policy: never
-    entrypoint: [python3, /opt/loaf-research/collector.py]
+    build:
+      context: ${LOAF_DOCKER_DIR:-./docker}/telemetry
+    user: "65534:65534"
     init: true
     read_only: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    # Root reads the owner-only research key, then the collector runs as nobody.
-    cap_add: [DAC_OVERRIDE, SETUID, SETGID]
     pids_limit: 64
     mem_limit: 256m
     environment:
       LOAF_INSIGHT_TELEMETRY_OPENLIT: "${LOAF_INSIGHT_TELEMETRY_OPENLIT:-}"
       LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS: "${LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS:-120}"
-    # The telemetry network reaches the senders and the destinations. With research on, compose.research.yml adds
-    # the research key and the research-control network, where the dispatcher serves the runners' metrics.
+    # The telemetry network reaches the senders and the destinations.
     networks: [telemetry]
     healthcheck:
       test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:13133/', timeout=3).close()"]
@@ -441,8 +400,9 @@ services:
       start_interval: 1s
     restart: unless-stopped
 
-  # [research.ui]: the MS-SWIFT web interface of the research worker, for the operator only. It runs offline, reads
-  # the research models and writes the research training volume, and it is published on this host's loopback.
+  # [research.ui]: the MS-SWIFT web interface of the research worker. It runs offline, reads the research models and
+  # writes the research training volume. It has no accounts and can run arbitrary commands, so it is not published:
+  # only research-ui-gate reaches it, over an internal network.
   research-ui:
     scale: 1
     profiles: [research]
@@ -458,7 +418,8 @@ services:
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     working_dir: /runs
-    command: [swift, web-ui, --server_name, 0.0.0.0, --server_port, "7860", --lang, en]
+    # It listens on its address in the internal network alone, where only the gate connects.
+    command: [swift, web-ui, --server_name, research-ui, --server_port, "7860", --lang, en]
     tmpfs:
       - /tmp:rw,exec,nosuid,nodev,size=4g
     labels:
@@ -474,21 +435,58 @@ services:
         target: /runs
         volume:
           subpath: ui
-      # The datasets of the project's settings, read-only.
+      # The datasets of every settings layer, which loaf copies here before each start, read-only.
       - type: bind
         source: ${LOAF_RESEARCH_DATASETS_DIR:-./config/research/datasets}
         target: /datasets
         read_only: true
     shm_size: 2g
+    networks: [research-ui-backend]
+    dns: [127.0.0.1]
+    healthcheck:
+      test: [CMD, python3, -c, "import urllib.request as u; u.urlopen('http://research-ui:7860/', timeout=4)"]
+      interval: 5s
+      timeout: 6s
+      retries: 40
+      start_period: 60s
+      start_interval: 2s
+    restart: unless-stopped
+  # The sign-in gate of the web UI, published on this host's loopback: the accounts of [research.ui] accounts_file,
+  # which loaf research ui-account manages, reach the UI through it. The UI never sees the accounts file.
+  research-ui-gate:
+    scale: 1
+    profiles: [research]
+    image: loaf/swift:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    init: true
+    # Root without capabilities except reading the owner-only accounts file.
+    user: "0:0"
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [DAC_READ_SEARCH]
+    pids_limit: 64
+    mem_limit: 256m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    working_dir: /opt/loaf-swift
+    command: [python3, /opt/loaf-swift/gate.py]
+    environment:
+      LOAF_RESEARCH_UI_BACKEND: http://research-ui:7860
+      LOAF_RESEARCH_UI_NAMESPACE: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}"
+    secrets: [research-ui-accounts]
     ports:
       - target: 7860
         published: "${LOAF_RESEARCH_UI_PORT:-7861}"
         host_ip: 127.0.0.1
-    networks: [research-ui]
-    # The published bridge must not resolve names outside the deployment.
+    networks: [research-ui, research-ui-backend]
+    # The published bridge must not resolve names outside the deployment; service names still resolve.
     dns: [127.0.0.1]
+    depends_on:
+      research-ui:
+        condition: service_started
     healthcheck:
-      test: [CMD, python3, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:7860/', timeout=4)"]
+      test: [CMD, python3, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:7860/loaf/health', timeout=4)"]
       interval: 5s
       timeout: 6s
       retries: 40
@@ -500,8 +498,9 @@ services:
 secrets:
   terminal-server-key:
     file: ${LOAF_TERMINAL_SECRET_FILE:-./config/terminal-server.key}
-  research-key:
-    file: ${LOAF_RESEARCH_SECRET_FILE:-./config/research.key}
+  # One NAME:scrypt$... line per web UI account; loaf research ui-account writes it.
+  research-ui-accounts:
+    file: ${LOAF_RESEARCH_UI_ACCOUNTS_FILE:-/dev/null}
   # The text of apt_source_file for loaf build --with-apt-repos. Buildx reads no file outside the build context.
   terminal-apt-source:
     environment: LOAF_TERMINAL_BUILD_APT_SOURCE
@@ -518,10 +517,6 @@ volumes:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-open-webui"
   mcpo:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-mcpo"
-  research:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research"
-  research-runs:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-runs"
   openlit-clickhouse:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-openlit-clickhouse"
   openlit-data:
@@ -544,9 +539,7 @@ networks:
       com.docker.network.bridge.inhibit_ipv4: "true"
   search-control:
     internal: true
-  research-control:
-    internal: true
-  # The research controller, Open WebUI and the runners' metrics to the collector, and the collector to OpenLIT.
+  # Open WebUI to the collector, and the collector to OpenLIT.
   telemetry:
     internal: true
   insight-openlit:
@@ -555,10 +548,13 @@ networks:
   insight-ui:
     driver_opts:
       com.docker.network.bridge.enable_ip_masquerade: "false"
-  # The published MS-SWIFT web UI, without IP masquerading: the worker gets no outbound connections.
+  # The published sign-in gate of the MS-SWIFT web UI, without IP masquerading: no outbound connections.
   research-ui:
     driver_opts:
       com.docker.network.bridge.enable_ip_masquerade: "false"
+  # Between the gate and the web UI only, with no route out.
+  research-ui-backend:
+    internal: true
   inference:
     # Local container communication, with no external network route.
     internal: true

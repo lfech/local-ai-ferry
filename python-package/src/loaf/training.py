@@ -10,18 +10,23 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from hashlib import sha256
+import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 from typing import Sequence
 
-from . import config, models
+from . import assets, config, models
 from .deployment import Step
 
 IMAGE = "loaf/swift"
 UI_SERVICE = "research-ui"
+# The published sign-in gate in front of the web UI, which has no accounts of its own.
+GATE_SERVICE = "research-ui-gate"
+GATE_SCRIPT = assets.DATA_DIR / "docker/swift/gate.py"
 VOLUME = "research-training"
 WORKER_USER = "1000:1000"
 SCRIPTS = "/opt/loaf-swift"
@@ -97,17 +102,63 @@ def comparison_files(ollama_name: str) -> tuple[str, str]:
     return f"comparison-{stem}.json", f"ollama-answers-{stem}.jsonl"
 
 
-# Find a dataset or prompt file by its file name in the research/datasets folders of the settings layers.
-def dataset_file(layer_dirs: Sequence[Path], name: str) -> Path:
+# The dataset and prompt files of every settings layer's research/datasets by file name; a higher layer wins.
+def datasets(layer_dirs: Sequence[Path]) -> dict[str, Path]:
     available = {}
     for layer in layer_dirs:
         for path in sorted((layer / DATASETS_DIR).glob("*.jsonl")):
-            available[path.name] = path
+            if path.is_file():
+                available[path.name] = path
+    return available
+
+
+# Find a dataset or prompt file by its file name in the research/datasets folders of the settings layers.
+def dataset_file(layer_dirs: Sequence[Path], name: str) -> Path:
+    available = datasets(layer_dirs)
     file = name if name.endswith(".jsonl") else f"{name}.jsonl"
     if file != Path(file).name or file not in available:
         raise TrainingError(f"No settings layer has {DATASETS_DIR}/{file}. Available: "
                             f"{', '.join(sorted(available)) or 'none'}.")
     return Path(models.mountable(available[file]))
+
+
+ROLES = ("system", "user", "assistant", "tool")
+
+
+# Check a dataset or prompt file before a container starts, so a typo shows its file and line.
+def check_dataset(path: Path, *, training: bool) -> int:
+    """Return the number of records; raise TrainingError at the first malformed line."""
+    count = 0
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise TrainingError(f"Cannot read {path}: {exc}") from exc
+    for number, line in enumerate(lines, 1):
+        if not line.strip():
+            continue
+        where = f"{path.name} line {number}"
+        try:
+            record = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise TrainingError(f"{where} is not JSON: {exc.msg}.") from exc
+        messages = record.get("messages") if isinstance(record, dict) else None
+        if not isinstance(messages, list) or not messages:
+            raise TrainingError(f'{where} needs a non-empty "messages" list.')
+        for turn in messages:
+            if (not isinstance(turn, dict) or turn.get("role") not in ROLES
+                    or not isinstance(turn.get("content"), str)):
+                raise TrainingError(f'{where}: each message needs a "role" of {", ".join(ROLES)} '
+                                    'and a text "content".')
+        roles = [turn["role"] for turn in messages]
+        if training and roles[-1] != "assistant":
+            raise TrainingError(f"{where} must end with an assistant answer to train on.")
+        prompt = roles[:-1] if roles[-1] == "assistant" else roles
+        if not training and (not prompt or prompt[-1] != "user"):
+            raise TrainingError(f"{where} must end with a user turn, optionally followed by an assistant answer.")
+        count += 1
+    if not count:
+        raise TrainingError(f"{path.name} has no records.")
+    return count
 
 
 # --- Disposable containers ---
@@ -192,6 +243,83 @@ def remove_output(project: Path, namespace: str, path: str, *, verbose: int = 0)
     run(command, project, verbose=verbose, what=f"Removing {path}")
 
 
+# --- Web UI accounts: the gate's accounts file, which the loaf administrator manages with loaf research ui-account ---
+ACCOUNTS_HEADER = ("# MS-SWIFT web UI accounts of the sign-in gate: NAME:scrypt hash. Manage them with\n"
+                   "# loaf research ui-account NAME [--remove]; the gate reads this file when it starts.\n")
+
+
+# The gate script also hashes and reads the accounts on the launcher's side, so that both use one format.
+def gate_module():
+    spec = importlib.util.spec_from_file_location("loaf_research_ui_gate", GATE_SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# The accounts file of [research.ui], resolved against the project like the other secret files.
+def accounts_file(project: Path, settings: config.Settings) -> Path:
+    return assets.deployment_path(project, settings.research_ui_accounts_file)
+
+
+# The accounts by name; a missing file has none.
+def read_accounts(path: Path) -> dict[str, str]:
+    if not path.exists():
+        return {}
+    try:
+        return gate_module().parse_accounts(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise TrainingError(f"Cannot read the web UI accounts file {path}: {exc}") from exc
+
+
+# Replace the accounts file atomically with owner-only permissions.
+def write_accounts(path: Path, accounts: dict[str, str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pending = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+            file.write(ACCOUNTS_HEADER + "".join(f"{name}:{stored}\n" for name, stored in sorted(accounts.items())))
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+# Check an account name: lower-case letters, digits, dots, hyphens and underscores.
+def account_name(value: str) -> str:
+    if not gate_module().ACCOUNT_NAME.fullmatch(value):
+        raise TrainingError(f"{value!r} is not a valid web UI account name: use lower-case letters, digits, dots, "
+                            "hyphens and underscores, starting with a letter or digit, at most 64 characters.")
+    return value
+
+
+# Create an account or give an existing one a new password; returns the generated password and whether it existed.
+def set_account(path: Path, name: str) -> tuple[str, bool]:
+    import secrets
+
+    accounts = read_accounts(path)
+    password = secrets.token_urlsafe(18)
+    existed = account_name(name) in accounts
+    accounts[name] = gate_module().hash_password(password)
+    write_accounts(path, accounts)
+    return password, existed
+
+
+# Remove an account; a name that has none is an error.
+def remove_account(path: Path, name: str) -> None:
+    accounts = read_accounts(path)
+    if account_name(name) not in accounts:
+        raise TrainingError(f"The web UI has no account {name}.")
+    del accounts[name]
+    write_accounts(path, accounts)
+
+
+# The web UI starts only behind its gate, and the gate only with at least one account.
+def require_accounts(path: Path) -> None:
+    if not read_accounts(path):
+        raise TrainingError(f"The MS-SWIFT web UI has no accounts in {path}. Create one with "
+                            "loaf research ui-account NAME.")
+
+
 # --- Preparing the worker ---
 # Refuse the commands while training is off.
 def require_enabled(settings: config.Settings) -> None:
@@ -226,9 +354,32 @@ def prepare_volume(project: Path, namespace: str, *, verbose: int = 0) -> None:
     run(command, project, verbose=verbose, what="Preparing the training volume")
 
 
-# Prepare what the web UI's container mounts: its folder in the volume and the host's datasets folder.
-def prepare_ui(project: Path, namespace: str, datasets: Path, *, verbose: int = 0) -> None:
-    datasets.mkdir(parents=True, exist_ok=True)
+# The folder that the web UI mounts read-only at /datasets: a copy of the datasets of every settings layer.
+def ui_datasets_dir(project: Path, namespace: str) -> Path:
+    return assets.data_path(project, Path(f"dist/research/{namespace}-ui-datasets"))
+
+
+# Copy the datasets of the settings layers into the web UI's folder, which then holds exactly these files.
+def copy_ui_datasets(layer_dirs: Sequence[Path], target: Path) -> None:
+    import shutil
+
+    target.mkdir(parents=True, exist_ok=True)
+    available = datasets(layer_dirs)
+    for stale in target.iterdir():
+        if stale.name not in available:
+            shutil.rmtree(stale) if stale.is_dir() and not stale.is_symlink() else stale.unlink()
+    for name, source in available.items():
+        # copy2 keeps the source's permissions, so an owner-only dataset stays owner-only.
+        pending = target / f".{name}.tmp"
+        shutil.copy2(source, pending)
+        pending.replace(target / name)
+
+
+# Prepare what the web UI's containers need: an account for the gate, its folder in the volume and the datasets.
+def prepare_ui(project: Path, namespace: str, settings: config.Settings, layer_dirs: Sequence[Path], *,
+               verbose: int = 0) -> None:
+    require_accounts(accounts_file(project, settings))
+    copy_ui_datasets(layer_dirs, ui_datasets_dir(project, namespace))
     prepare_volume(project, namespace, verbose=verbose)
 
 
@@ -259,6 +410,7 @@ def train(project: Path, namespace: str, settings: config.Settings, layer_dirs: 
     require_enabled(settings)
     name = checked_name(name or run_name("train"), "run name")
     file = dataset_file(layer_dirs, dataset)
+    check_dataset(file, training=True)
     arguments = [model, file.name, name]
     for flag, key in (("--epochs", "epochs"), ("--learning-rate", "learning_rate"), ("--rank", "rank"),
                       ("--max-steps", "max_steps"), ("--seed", "seed"), ("--template", "template")):
@@ -283,6 +435,7 @@ def evaluate(project: Path, namespace: str, settings: config.Settings, layer_dir
     require_enabled(settings)
     name = checked_name(name or run_name("evaluate"), "evaluation name")
     file = dataset_file(layer_dirs, prompts)
+    check_dataset(file, training=False)
     arguments = [model, file.name, name]
     if options.get("adapter"):
         arguments += ["--run", checked_name(options["adapter"], "run name")]

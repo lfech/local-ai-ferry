@@ -11,28 +11,23 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from loaf import cli, config, insight, readiness, research, transfer
+from loaf import cli, config, insight, readiness, transfer
 from tests import ROOT, StockDefaultsTestCase
 
 
 class ReadinessTests(StockDefaultsTestCase):
-    # Research health is reported from containers without creating the volume.
-    def test_research_status_checks_health_without_creating_a_missing_volume(self):
-        compose = cli.Compose(ROOT, settings=config.Settings(research_enabled="true", insight_openlit_enabled="manual"))
-        image = research.image_name(compose.namespace)
-        volume, _ = research.volume_names(compose.namespace)
-        inspect = ["docker", "volume", "inspect", volume]
+    # The insight profile's health is reported from containers, and a failing service is named.
+    def test_insight_status_reports_the_health_of_each_service(self):
+        compose = cli.Compose(ROOT, settings=config.Settings(insight_openlit_enabled="manual"))
         for health in ("unhealthy", "starting", "healthy"):
             containers = [{"Service": "insight-openlit-clickhouse", "State": "running", "Health": "healthy"},
                           {"Service": "insight-openlit", "State": "running", "Health": health}]
-            missing = subprocess.CalledProcessError(1, inspect, stderr="Error: no such volume")
             with (self.subTest(health=health),
-                  patch.object(readiness, "docker_output", side_effect=missing) as docker,
+                  patch.object(readiness, "docker_output", side_effect=AssertionError("no probe expected")),
                   redirect_stdout(io.StringIO()) as status):
-                readiness._insight_report(compose, readiness._Reporter(),
-                                          lambda: readiness.staged_adapters(compose, {image}), lambda: containers)
-                docker.assert_called_once_with(compose, inspect)
-                self.assertIn(f"volume {volume} does not exist", status.getvalue())
+                readiness._insight_report(compose, readiness._Reporter(), lambda: containers)
+                self.assertNotIn("dispatcher", status.getvalue().lower())
+                self.assertNotIn("adapters", status.getvalue().lower())
                 if health == "healthy":
                     self.assertIn("  OpenLIT: [ok]\n", status.getvalue())
                 else:

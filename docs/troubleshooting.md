@@ -44,7 +44,7 @@ docker logs --tail 100 loaf-ollama-offline-1
 ```
 
 Check for the imported filename and `Ollama is ready for inference.`.
-Each Modelfile's `FROM` paths must exist under the same `/ollama/models` mount.
+Each Modelfile's `FROM` paths must exist under the same `/ollama` mount.
 Transfer weights/projectors and manifests along with exported text definitions.
 
 A failed import prevents readiness and WebUI startup. Fix the source export or
@@ -121,10 +121,8 @@ runs, or raise the limit. `docker logs loaf-terminal-server-1` names other cause
 [Workspace policy](terminal-server.md#workspace-policy)
 
 [Enable and connect](terminal-server.md#enable-and-connect) ·
-[Terminal setup](terminal-server.md#enable-and-connect) ·
 [Model settings](terminal-server.md#use-the-terminal-from-a-model) ·
-[Help small models call the tools](terminal-server.md#help-small-models-call-the-tools) ·
-[Terminal workspace folders](terminal-server.md#use-the-terminal-from-a-model)
+[Help small models call the tools](terminal-server.md#help-small-models-call-the-tools)
 
 ## Packages in the terminal
 
@@ -165,11 +163,9 @@ check the path in `[terminal_server]`.
 
 ## Models or accounts missing after an upgrade
 
-Releases up to 0.4.0 named the default deployment `local-inference`, with
-the volumes `ollama` and `open-webui`. The new names start with `loaf`, so
-the upgraded deployment starts with empty volumes while the old data stays
-in place. `loaf docker ps` shows the new resources and `docker volume ls`
-the old ones. Move the data with backup and restore.
+After an upgrade from a release up to 0.4.0, the deployment starts with empty
+volumes while the old data stays in place. `loaf docker ps` shows the new
+resources and `docker volume ls` the old ones.
 
 [Upgrade from the local-inference names](upgrade.md#upgrade-from-the-local-inference-names)
 

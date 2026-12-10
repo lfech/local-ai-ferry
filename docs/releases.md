@@ -13,7 +13,7 @@ same standalone executable, which backups from them include.
 
 ## Quick release
 
-Run from the checkout root on `main` to release `v0.1.0` to the `github` remote.
+Run from the checkout root on `main` to release `v0.12.0` to the `github` remote.
 For email privacy, update the current commit's author and committer email before
 the first push.
 
@@ -29,7 +29,7 @@ the first push.
 2. Commit, push `main`, and preview the tag.
 
    ```bash
-   git commit -m "Prepare Local AI Ferry v0.1.0" &&
+   git commit -m "Prepare Local AI Ferry v0.12.0" &&
    git push -u github main &&
    python3 scripts/release.py --dry-run github
    ```
@@ -46,8 +46,8 @@ the first push.
    it with the GitHub CLI.
 
    ```bash
-   gh release view v0.1.0 --repo lfech/local-ai-ferry
-   gh release edit v0.1.0 --repo lfech/local-ai-ferry --draft=false
+   gh release view v0.12.0 --repo lfech/local-ai-ferry
+   gh release edit v0.12.0 --repo lfech/local-ai-ferry --draft=false
    ```
 
 [GitHub commit email guidance](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address) ·
@@ -192,7 +192,7 @@ Add `--dry-run` to preview the tag, commit, and destinations. Omit the remotes
 to create the tag locally. If a push fails, run the helper again with the
 remaining remotes from the same commit. It reuses the existing annotated tag
 and its original notes. You can also use the standard Git commands directly,
-such as `git tag -a v0.1.0` and `git push origin refs/tags/v0.1.0`.
+such as `git tag -a v0.12.0` and `git push origin refs/tags/v0.12.0`.
 
 Both release jobs run the small disconnected handoff with the executable
 they just built before attaching it to a draft. The destination image installs
@@ -321,7 +321,7 @@ uses the committed files. Use a separate output directory to keep the
 release checksums with those assets.
 
 ```bash
-bash scripts/build-release.sh v0.1.0 data/dist/release --full-licenses
+bash scripts/build-release.sh v0.12.0 data/dist/release --full-licenses
 (cd data/dist/release && sha256sum -c SHA256SUMS)
 ```
 
@@ -335,7 +335,7 @@ package's `Maintainer` field. The release workflows install the package in
 the disconnected handoff destination.
 
 ```bash
-bash scripts/build-deb.sh data/dist/release/local_ai_ferry-0.1.0-py3-none-any.whl data/dist/release
+bash scripts/build-deb.sh data/dist/release/local_ai_ferry-0.12.0-py3-none-any.whl data/dist/release
 ```
 
 To use the optional wheel with an existing Python installation, verify the
@@ -344,15 +344,15 @@ downloaded wheel against `SHA256SUMS`, then run:
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
 python3 -m venv .venv
-.venv/bin/python -m pip install --no-index ./local_ai_ferry-0.1.0-py3-none-any.whl
+.venv/bin/python -m pip install --no-index ./local_ai_ferry-0.12.0-py3-none-any.whl
 .venv/bin/loaf setup
 ```
 
 For source-based development, extract the separate archive:
 
 ```bash
-tar -xzf loaf-v0.1.0-source.tar.gz
-cd loaf-v0.1.0
+tar -xzf loaf-v0.12.0-source.tar.gz
+cd loaf-v0.12.0
 ```
 
 [Debian package](installation.md#debian-package) · [Source setup](launcher.md) ·

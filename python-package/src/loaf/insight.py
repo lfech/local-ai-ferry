@@ -1,10 +1,8 @@
-"""Insight and research services: OpenLIT, the telemetry collector, the research controller and the MS-SWIFT web UI.
+"""Insight and research services: OpenLIT, the telemetry collector and the MS-SWIFT web UI.
 
 Each service has its own section, whose enabled value is false, true or manual: true starts the service with the
 serving profile, manual with loaf run insight for OpenLIT and the telemetry collector, or with loaf run research for
-the research controller and the web UI. The controller follows [research.controller] under the [research] master
-switch; the web UI follows [research.ui]. The collector forwards Open WebUI's chat traces and, with research on, the
-controller's traces and the runners' metrics to OpenLIT.
+the web UI. The collector forwards Open WebUI's chat traces to OpenLIT.
 """
 
 from __future__ import annotations
@@ -16,14 +14,13 @@ import secrets
 from typing import Sequence
 from urllib.parse import urlsplit
 
-from . import assets, config, research, training
+from . import assets, config, training
 from .deployment import INSIGHT_PROFILE, RESEARCH_PROFILE, Step
 
 PROFILE = INSIGHT_PROFILE
 # Both profiles that this module manages, each with its own run and stop command.
 PROFILES = (INSIGHT_PROFILE, RESEARCH_PROFILE)
 COLLECTOR = "insight-telemetry"
-COLLECTOR_URL = f"http://{COLLECTOR}:4318"
 DASHBOARDS = ("openlit",)
 
 
@@ -48,17 +45,14 @@ class Component:
         return self.section.replace(".", "_")
 
 
-# In start order: the destination first, then the collector, then the controller that sends to it.
+# In start order: the destination first, then the collector that sends to it, then the web UI.
 COMPONENTS = (
     Component("openlit", "insight.openlit", "OpenLIT", ("insight-openlit-clickhouse", "insight-openlit"),
               ("insight-openlit-clickhouse", "insight-openlit"),
               ("loaf/insight-openlit-clickhouse", "loaf/insight-openlit"),
               ("openlit-clickhouse", "openlit-data")),
-    # The collector runs in the research image, which the controller's build produces.
-    Component("telemetry", "insight.telemetry", "Telemetry collector", (COLLECTOR,), (), (research.IMAGE,)),
-    Component("controller", "research.controller", "Research controller", (research.SERVICE,), (research.SERVICE,),
-              (research.IMAGE,), profile=RESEARCH_PROFILE),
-    Component("ui", "research.ui", "MS-SWIFT web UI", (training.UI_SERVICE,), (training.UI_SERVICE,),
+    Component("telemetry", "insight.telemetry", "Telemetry collector", (COLLECTOR,), (COLLECTOR,), ("loaf/telemetry",)),
+    Component("ui", "research.ui", "MS-SWIFT web UI", (training.UI_SERVICE, training.GATE_SERVICE), (training.UI_SERVICE,),
               (training.IMAGE,), profile=RESEARCH_PROFILE),
 )
 COMPONENT = {component.name: component for component in COMPONENTS}
@@ -68,15 +62,10 @@ PROFILE_SERVICES = {profile: tuple(service for component in COMPONENTS if compon
                                    for service in component.services) for profile in PROFILES}
 
 
-# Resolve a component's effective mode: the controller's under the research master switch, the others' alone.
+# Resolve a component's mode from its own section.
 def mode(settings: config.Settings, name: str) -> str:
-    """false, true or manual. The controller is off while [research] enabled is false, and [research] enabled =
-    manual starts it with loaf run research or the first controller command; each insight service follows its own section."""
-    own = getattr(settings, f"{COMPONENT[name].prefix}_enabled")
-    if name != "controller" or settings.research_enabled == "true":
-        return own
-
-    return "manual" if settings.research_enabled == "manual" and own != "false" else "false"
+    """false, true or manual, as the component's own section sets it."""
+    return getattr(settings, f"{COMPONENT[name].prefix}_enabled")
 
 
 # Any effective mode other than false means the component may run.
@@ -86,10 +75,9 @@ def enabled(settings: config.Settings, name: str) -> bool:
 
 # Whether loaf manages the insight profile at all.
 def active(settings: config.Settings) -> bool:
-    """Whether research is on, an insight or research service is enabled, or the training worker is built;
-    otherwise no service of these profiles may run."""
-    return (research.active(settings) or training.enabled(settings)
-            or any(enabled(settings, component.name) for component in COMPONENTS))
+    """Whether an insight or research service is enabled or the training worker is built; otherwise no service of
+    these profiles may run."""
+    return (training.enabled(settings) or any(enabled(settings, component.name) for component in COMPONENTS))
 
 
 # Expand the selected component modes into their Compose services in dependency order.
@@ -100,17 +88,11 @@ def services(settings: config.Settings, *modes: str, profile: str | None = None)
                  and profile in (None, component.profile) for service in component.services)
 
 
-# Whether the research image is needed: research stages recipes with it, and the collector runs in it.
-def research_image_needed(settings: config.Settings) -> bool:
-    return research.active(settings) or enabled(settings, "telemetry")
-
-
-# List the namespaced images needed by research and every enabled component.
+# List the namespaced images needed by every enabled component.
 def images(settings: config.Settings, namespace: str) -> tuple[str, ...]:
-    """The local images that research and the enabled insight services need."""
+    """The local images that the enabled insight and research services need."""
     tag = config.namespace_name(namespace) or "latest"
-    names = [research.IMAGE] if research_image_needed(settings) else []
-    names += [image for component in COMPONENTS if enabled(settings, component.name) for image in component.images]
+    names = [image for component in COMPONENTS if enabled(settings, component.name) for image in component.images]
     names += [training.IMAGE] if training.enabled(settings) else []
 
     return tuple(f"{name}:{tag}" for name in dict.fromkeys(names))
@@ -118,11 +100,9 @@ def images(settings: config.Settings, namespace: str) -> tuple[str, ...]:
 
 # Select the services whose builds produce the needed images.
 def builders(settings: config.Settings) -> tuple[str, ...]:
-    """The services whose build produces the images: the controller's for the research image, the others when
-    enabled."""
-    builds = [research.SERVICE] if research_image_needed(settings) else []
-    builds += [service for component in COMPONENTS if component.name != "controller"
-               and enabled(settings, component.name) for service in component.builds]
+    """The services whose build produces the images of the enabled components."""
+    builds = [service for component in COMPONENTS if enabled(settings, component.name)
+              for service in component.builds]
     # The worker image comes from the web UI's build, also when only the training commands need it.
     if training.enabled(settings) and training.UI_SERVICE not in builds:
         builds.append(training.UI_SERVICE)
@@ -154,19 +134,16 @@ def secret_files(settings: config.Settings, project: Path) -> dict[str, Path]:
 # Assemble the environment that ties secrets, telemetry destinations and endpoints together.
 def compose_variables(settings: config.Settings, project: Path) -> dict[str, str]:
     """The Compose variables of the insight profile: the secret files, the browser addresses, the collector's
-    destinations, and the collector's endpoints for the research controller."""
+    destinations."""
     if not active(settings):
         return {}
 
     files = secret_files(settings, project)
     telemetry = enabled(settings, "telemetry")
-    controller = telemetry and research.active(settings)
 
     return {
         **{f"LOAF_INSIGHT_{name.upper()}_SECRET_FILE": str(path) for name, path in files.items()},
         "LOAF_INSIGHT_OPENLIT_URL": dashboard_url(settings, "openlit"),
-        # The controller sends traces to the collector only while it is enabled.
-        "LOAF_RESEARCH_OTLP_ENDPOINT": COLLECTOR_URL if controller else "",
         "LOAF_INSIGHT_TELEMETRY_OPENLIT": "http://insight-openlit:4318" if telemetry and "openlit" in files else "",
         # Open WebUI's startup sync installs the chat trace filter, which sends each chat to the collector.
         "LOAF_CHAT_TRACES": "true" if telemetry else "false",
@@ -238,10 +215,10 @@ def read_secrets(path: Path, name: str) -> dict[str, str]:
         return parse_secrets(source.read(SECRET_FILE_LIMIT + 1), name, path)
 
 
-# Summarize the research master switch and each component's effective mode for status output.
+# Summarize each component's mode for status output.
 def describe_modes(settings: config.Settings) -> str:
-    """The [research] master switch and each component's mode, for loaf status."""
-    return f"research {settings.research_enabled}; " + ", ".join(
+    """Each component's mode, for loaf status."""
+    return ", ".join(
         f"{component.name} {mode(settings, component.name)}" for component in reversed(COMPONENTS))
 
 
@@ -320,14 +297,14 @@ def lifecycle_steps(action: str, *, wait_timeout: int, remove_containers: bool =
     """
     members = PROFILE_SERVICES[profile]
     if action == "stop":
-        arguments = ("down", *members) if remove_containers else ("stop", *members)
+        arguments = ("rm", "--stop", "--force", *members) if remove_containers else ("stop", *members)
         return [Step((profile,), arguments, f"Stop the {profile} services")]
 
     steps = [start_step(start, profile, wait_timeout=wait_timeout, recreate=action == "restart")]
 
     # Remove services that are no longer selected before starting the chosen ones.
     if off := tuple(service for service in members if service not in start):
-        steps.insert(0, Step((profile,), ("down", *off), f"Remove the {profile} services that are turned off"))
+        steps.insert(0, Step((profile,), ("rm", "--stop", "--force", *off), f"Remove the {profile} services that are turned off"))
 
     return steps
 

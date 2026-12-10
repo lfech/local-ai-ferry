@@ -168,7 +168,7 @@ Docker's repository for Engine 26 or newer and Compose 2.26.1 or newer.
 
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
-sudo apt install ./loaf_0.5.0_all.deb
+sudo apt install ./loaf_<version>_all.deb
 loaf version
 ```
 

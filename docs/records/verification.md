@@ -9,6 +9,80 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-11 00:30 CET — Removal of the live research path (decision 6)
+
+- Unit suite (`loaf test`): 559 tests, 71 skipped (opt-in Docker, CPU and GPU groups), all others pass, including the
+  documentation checks after the guides were updated.
+- Live in namespace `rmv` with `--cpu` (the GPU served the default deployment): `loaf build` made `loaf/telemetry`
+  and no `loaf/research` image; `loaf run offline` started five healthy containers; `loaf status` was coherent;
+  granite-4.0-h-350m answered in the stock Ollama image, which has no hook or dispatcher files; Open WebUI `/health`
+  was true; an OTLP trace posted from the Open WebUI container reached OpenLIT and `loaf status` counted it, while
+  metrics and logs paths return 404.
+- `loaf backup` and `loaf restore` with `research`, `research-runs` or `+research` exit 2 with the removal message and
+  no Docker events for the namespace. A real backup with config, images, models, WebUI and OpenLIT passed `--verify`.
+- MS-SWIFT CPU image: `loaf run research` refuses without an enabled UI or an account; with both, the UI and gate are
+  healthy, the gate answers 401 without or with a wrong password, and the UI has no outbound network.
+  `loaf stop research` stops only them.
+- Finding, fixed afterwards at unit level: `loaf stop research` and `stop insight` used `compose down SERVICES`, which
+  removed networks that stopped containers of other services still referenced, so the next `loaf run offline` failed
+  with "network not found". They now use `compose rm --stop --force`; the live re-run is outstanding.
+- Not run: the CUDA worker image, train/evaluate/export/compare live, Open WebUI's own chat-trace function, a real
+  restore. All `rmv` containers, volumes, images and networks were removed; the default deployment was untouched.
+
+## 2026-12-10 23:00 CET — Audit of the gate and M0; Modelfile re-import live
+
+- Scope: working tree after the previous entry, in namespace `m0`. An independent audit agent (same model, fresh
+  context; not a formal independent review) reviewed the change and probed the live gate.
+- Audit findings and outcome, all rechecked live after the fixes: missing package-data (fixed, new test); cookies of
+  other loopback services forwarded into the UI (fixed: none forwarded); Gradio's credentialed CORS answers to
+  `http://127.0.0.1:3110` (now 403) and no framing protection (now `X-Frame-Options: DENY`); a sign-in split in two
+  TCP segments failed with the right password (now 303); five parallel failed sign-ins delayed a valid one by 4.8 s
+  (now 0.03 s, extra attempts get 429); unknown and known account names failed in 1.0015 s and 1.027 s (now both
+  about 1.027 s); an absolute request target gave 500 with a traceback (now 400); `ui-account` restart edge cases
+  (fixed, unit-tested); the dataset copy widened 0600 files (fixed, unit-tested); stale record text (fixed).
+- Datasets: the UI's `/datasets` held both shipped sample files from the lower settings layer, which it missed before.
+- Saved Modelfiles (I11), with local GGUF entries: a first import registered the model, the same file again kept it
+  ("already registered"), a different file replaced it and rewrote the saved Modelfile, which `run offline` and
+  `restart` kept; Open WebUI answered with it. A name held by another entry, and a name held only by a saved Modelfile
+  after `ollama rm`, were refused; the latter's message wrongly said Ollama had the model and now names the file.
+  After `ollama rm`, the own entry imported again.
+- Automated: unit suite 586 tests, 72 opt-in skips; one documentation check fails on `AGENTS.md`'s link to
+  `development.md#development-rules`, a heading that the author's uncommitted edit removes. `SwiftGateTests` passes
+  against the rebuilt `loaf/swift:m0`.
+
+## 2026-12-10 21:00 CET — M0 gate live on NVIDIA; web UI sign-in gate
+
+- Scope: working tree after commit 6cd1138, in the disposable namespaces `m0` and `m0r` with their own project
+  folders, `swift_image = loaf-swift-cuda` (26.6 GB), the shipped `models.ini` and sample datasets, on an RTX 4070
+  Ti SUPER. The older default `loaf` deployment kept running beside them and held about 6 GB of GPU memory; it was not
+  changed.
+- Expected: the M0 gate in the [research backlog](../proposals/llm-research-todo.md#m0--working-prototype).
+- Observed, workflow 1: `download models` fetched and imported Granite 4.0 H 350M and Qwen2.5-0.5B-Instruct;
+  `run offline` served Granite in Open WebUI, which answered through the authenticated chat API.
+- Observed, workflow 2: `research train` (8 epochs, learning rate 3e-4, 240 steps) took 70 s at 1.05 GiB peak;
+  `research evaluate --adapter` ran on vLLM with the 0.5 memory share beside the other deployment; `research export
+  --as qwen-facts` (Q8_0) imported the GGUF and restarted the offline profile it had stopped (I4); `research compare`
+  matched 5 of 5 answers exactly and `research list` marked the export releasable. Open WebUI then answered with
+  `qwen-facts:latest` as trained. Deviation: the overfitted sample model answers "12 times 7" with 56, which the guide
+  now states.
+- Backup and restore: `backup models research-models research-training` (2.0 GB, after building the standalone
+  executable with `loaf package binary`) restored into `m0r`, where Open WebUI served `qwen-facts`, `research list`
+  kept the releasable export and a new vLLM evaluation of the restored adapter gave the trained answers. Restore into
+  another namespace needs `--namespace`; a project's `[launcher] namespace` alone is overridden by the folder's own.
+- Web UI gate, live in `m0`: `run research` refused to start without an account; with one, both containers were
+  healthy, the UI had no published port and only the internal network, and the gate published `127.0.0.1:7871`.
+  Unauthenticated requests got 303 to the sign-in page or 401; a wrong password got 401 after 1 s; a sign-in from
+  another origin got 403; a valid sign-in set an `HttpOnly` session cookie. With it, `gradio_client` listed 115
+  endpoints and ran `/update_lr` through the queue's server-sent events; without it, the client failed to
+  authenticate. A cross-origin POST with the session got 403. `ui-account alice` recreated the gate and ended the
+  operator's session (401); removing alice ended hers and her sign-in. The UI ran as UID 1000 with read-only models
+  and datasets, `/runs` was the `ui/` subpath (I5), the GPU was visible and outbound network was unreachable.
+- Not verified: re-import over a saved Modelfile (I11, see the next entry); a browser session against the full UI
+  (checked with `curl` and `gradio_client` only).
+- Automated: unit suite 583 tests pass with 71 opt-in skips. `tests.test_docker_swift.SwiftGateTests` and
+  `SwiftGpuEvaluationTests` pass against `loaf/swift:m0`. Documentation checks fail only on links to
+  `docs/specification/quality-assurance.md`, which the author's uncommitted edit moves to `docs/records/`.
+
 ## 2026-12-10 17:05 CET — M0 audit fixes, unit level
 
 - Scope: working tree after commit 75a2f0f. The developer was stopped on the author's request before its live checks;
@@ -614,7 +688,7 @@ Older entries use the current command and project names in examples.
   of their common ancestor, respectively. A read-only merge preview found a conflict in the specification to-do.
   The source proposal still uses the prefixed roles, grants researchers chat by default and calls for API
   compatibility. Confirm the revised additive permissions and resolve the compatibility instruction against
-  the pre-1.0 rule before changing authorization contracts. [Proposal](../proposals/llm-research.md#6-identity-authorization-and-tenant-privacy) · [Checklist](../proposals/llm-research-todo.md#before-implementation) · [Development workflow](../specification/development.md#workflow)
+  the pre-1.0 rule before changing authorization contracts. [Proposal](../proposals/llm-research.md#3-roles-and-what-they-manage) · [Checklist](../proposals/llm-research-todo.md#before-implementation) · [Development workflow](../specification/development.md#workflow)
 - Rauthy 0.38.0 distinguishes `rauthy_admin` and supports opt-in bootstrap reconciliation. Open WebUI 0.13.4
   can sign forwarded user identity with its local user ID and native role. Bind that ID to a verified Ferry
   account, look up current grants independently, and reject unsigned fallback. Cover saved sessions,

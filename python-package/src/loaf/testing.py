@@ -58,7 +58,6 @@ TEST_GROUPS = (
     )),
     ("Open Terminal and MCPO workflows", ("test_terminal_server.TerminalServerDockerTests", "test_mcpo.McpoWorkflowTests")),
     ("Native account workflow", ("test_docker_native_accounts",)),
-    ("Research workflow", ("test_docker_research",)),
     ("Model serving and transfer on CPU", ("test_docker_gpu.CpuModelWorkflowTests",)),
     ("Model serving and transfer on GPU", ("test_docker_gpu.GpuModelWorkflowTests",)),
 )
@@ -97,7 +96,6 @@ CAPABILITY_SCORES = {
     "Docker and Debian package workflows": 15.0,
     "Open Terminal and MCPO workflows": 30.0,
     "Login service workflow": 4.0,
-    "Research workflow": 180.0,
     "Model serving and transfer on CPU": 60.0,
     "Model serving and transfer on GPU": 120.0,
 }

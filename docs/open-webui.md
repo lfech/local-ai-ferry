@@ -97,13 +97,11 @@ search on slim needs external embeddings and a PostgreSQL server with
 pgvector for vector storage. Document extraction and voice likewise need
 compatible services for the features you use.
 
-
 For local processing inside the WebUI container, set `webui_image` to a
 standard image such as `ghcr.io/open-webui/open-webui:v0.13.4` and run
 `loaf build` on the connected preparation host. The upstream `:main` tag
 tracks builds from the main branch. Use a version tag or digest when you
-need to reproduce the deployment. Ferry builds the login policy against the pinned authentication code.
-A WebUI version that changes those authentication entry points requires an updated Ferry patch.
+need to reproduce the deployment.
 
 [Image variants and feature providers](https://docs.openwebui.com/getting-started/quick-start/#image-variants) ·
 [Image build](cli-help.md#build) ·
@@ -294,6 +292,7 @@ will visit, and replace both TLS paths with the certificate chain and private
 key for that hostname. The configuration also includes a site for OpenLIT if its HTTPS URL is set.
 Keep WebUI sign-in enabled when serving other users.
 [OpenLIT behind a reverse proxy](insight.md#dashboards-behind-a-reverse-proxy)
+
 Both configurations forward WebSocket upgrades and allow long-running
 responses. The nginx template sets a 100 MiB upload limit.
 

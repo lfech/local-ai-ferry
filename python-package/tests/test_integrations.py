@@ -69,23 +69,22 @@ class IntegrationTests(StockDefaultsTestCase):
         self.assertIn("RequestHeader unset X-Forwarded-For", self.generate("apache2"))
 
     # Enabled dashboards with an https url get their own site; without one, a comment names the setting.
-    def test_reverse_proxies_add_the_enabled_research_dashboards(self):
+    def test_reverse_proxies_add_the_enabled_dashboards(self):
         (self.config / "config.ini").write_text(
-            "[research]\nenabled = manual\n[insight.openlit]\nenabled = manual\nport = 3400\n", encoding="utf-8")
+            "[insight.openlit]\nenabled = manual\nport = 3400\n", encoding="utf-8")
         site = self.generate("nginx")
         self.assertIn("# OpenLIT is not included: set [insight.openlit] url = https://NAME", site)
         self.assertNotIn("3400", site)
         (self.config / "config.ini").write_text(
-            "[research]\nenabled = manual\n"
             "[insight.openlit]\nenabled = true\nbind_address = ::\nport = 3400\n"
             "url = https://dashboards.example.org:8443\n", encoding="utf-8")
         site = self.generate("apache2")
         self.assertIn("<VirtualHost *:8443>\n    ServerName dashboards.example.org\n", site)
         self.assertIn('ProxyPass "/" "http://[::1]:3400/"', site)
         self.assertNotIn("is not included", site)
-        # The dashboards follow their own sections, also with research off.
+        # The dashboards follow their own sections.
         (self.config / "config.ini").write_text(
-            "[research]\nenabled = false\n[insight.openlit]\nenabled = true\nurl = https://dashboards.example.org\n",
+            "[insight.openlit]\nenabled = true\nurl = https://dashboards.example.org\n",
             encoding="utf-8")
         self.assertIn("server_name dashboards.example.org;", self.generate("nginx"))
         # The url names the proxy's https address, never a plain http one or a path.

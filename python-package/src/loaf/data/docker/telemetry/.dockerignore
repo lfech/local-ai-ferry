@@ -1,0 +1,3 @@
+# The image carries only the collector wrapper.
+*
+!collector.py

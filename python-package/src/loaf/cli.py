@@ -23,7 +23,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Callable, Sequence
 import zlib
 
-from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, insight, integrations, mcpo, readiness, models, research, resources, setup, statusline, testdeps, training, transfer, websearch
+from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, insight, integrations, mcpo, readiness, models, resources, setup, statusline, testdeps, training, transfer, websearch
 from .locks import AlreadyRunningError, PROJECT_LOCK, project_lock
 from .progress import wait_status
 from .selection import Selection
@@ -42,7 +42,7 @@ INSTALL_MODES = ("setup", "install")
 DIST_DIR = setup.RELEASE_DIR
 PACKAGE_SCRIPT = Path("scripts/build-release.sh")
 PACKAGE_TARGETS = ("binary", "debian")
-DOWNLOAD_PARTS = ("models", "mcpo", "research")
+DOWNLOAD_PARTS = ("models", "mcpo")
 IMPORT_PARTS = ("models",)
 TESTS_DIR = Path("python-package/tests")
 # Applies the WebUI start wrapper's settings sync to a running WebUI without starting a second server.
@@ -111,8 +111,8 @@ def plan(
 
     stop takes the serving profile to stop, or None for every profile, and restart the profile to stop and start
     again. stop_terminal decides whether the terminal server stops with a selected profile; the caller keeps it
-    for the other running profile. insight_server tells whether loaf manages the insight profile: research is on or
-    an insight service is enabled. Its services stop with a stopped or restarted serving profile; insight_start
+    for the other running profile. insight_server tells whether loaf manages the insight profile: an insight or
+    research service is enabled. Its services stop with a stopped or restarted serving profile; insight_start
     names those that start with a serving profile, the ones whose mode is true. insight_build names the image
     builders and insight_off the services whose settings have turned them off.
     """
@@ -165,9 +165,9 @@ def plan(
             services += (websearch.SERVICE,)
         if insight_server is False or (insight_server and stop_terminal):
             services += insight.ALL_SERVICES
-        # Compose down removes each container without the separate "Going to remove" list.
+        # Compose rm --stop removes only these containers and keeps the networks that other, stopped services use.
         if remove_containers:
-            steps.append(Step(profiles, ("down", *services), f"Stop and remove the {serving} containers"))
+            steps.append(Step(profiles, ("rm", "--stop", "--force", *services), f"Stop and remove the {serving} containers"))
         else:
             steps.append(Step(profiles, ("stop", *services), f"Stop {serving} serving"))
         return steps
@@ -194,8 +194,8 @@ def plan(
     start_web_search = web_search and profile in SERVING and not import_definitions
     if web_search is not None and not start_web_search:
         others += (websearch.SERVICE,)
-    # A restart replaces the runners that the controller's runs use, so the controller stops with it; a plain run
-    # keeps it, and Compose recreates Ollama only when its settings changed.
+    # A restart stops the insight services with the serving profile; a plain run keeps them, and Compose recreates
+    # Ollama only when its settings changed.
     if insight_server is False or (insight_server and (recreate or profile not in SERVING or import_definitions)):
         others += insight.ALL_SERVICES
     elif insight_server:
@@ -291,7 +291,7 @@ class Compose:
         # loaf build --with-apt-repos: the [terminal_server] APT settings also serve the terminal image's build.
         self.build_apt_sources = build_apt_sources
         self.mcpo_generation = ""
-        # The project's highest settings layer's research/datasets, which the web UI mounts read-only.
+        # The copy of the settings layers' research/datasets that the web UI mounts read-only.
         self.datasets_dir = datasets_dir
 
     # Assemble the Compose command line for a planned step and its profiles.
@@ -311,7 +311,6 @@ class Compose:
             files += (assets.DATA_DIR / "compose.terminal-webui.yml",)
         if self.settings.mcpo_enabled:
             files += (assets.DATA_DIR / "compose.mcpo-webui.yml",)
-        files += research.compose_files(self.settings)
         if training.uses_gpu(self.settings) and insight.enabled(self.settings, "ui"):
             files += (assets.DATA_DIR / "compose.research-ui-gpu.yml",)
         files += insight.compose_files(self.settings)
@@ -349,8 +348,9 @@ class Compose:
             variables["LOAF_TERMINAL_SECRET_FILE"] = str(self.terminal_secret_file())
         if self.datasets_dir is not None:
             variables["LOAF_RESEARCH_DATASETS_DIR"] = str(self.datasets_dir)
-        if research.active(self.settings):
-            variables["LOAF_RESEARCH_SECRET_FILE"] = str(self.research_secret_file())
+        # Also with the UI turned off, while its gate may still run until loaf stop research.
+        if insight.enabled(self.settings, "ui") or training.accounts_file(self.project_dir, self.settings).is_file():
+            variables["LOAF_RESEARCH_UI_ACCOUNTS_FILE"] = str(training.accounts_file(self.project_dir, self.settings))
         variables.update(insight.compose_variables(self.settings, self.project_dir))
         if step is not None and deployment.TERMINAL_SERVICE in step.arguments:
             variables.update(self.terminal_apt_variables(step))
@@ -428,11 +428,6 @@ class Compose:
             raise OSError(f"{target} must be a regular file.")
 
         return target
-
-    # Path of the research dispatcher key, resolved against the project.
-    def research_secret_file(self) -> Path:
-        return config.terminal_secret_path(self.project_dir, self.settings.research_secret_file)
-
 
     # Path of the terminal server key, resolved against the project.
     def terminal_secret_file(self) -> Path:
@@ -783,14 +778,14 @@ TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--backup-dir", "--archive")
 SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--force", "--repository-dir")
 # Setup parts in the order they run.
 SETUP_PARTS = ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "docs",
-               "terminal-server-key", "research-key", "insight-key", "apt-repository", "signature-key")
+               "terminal-server-key", "insight-key", "apt-repository", "signature-key")
 # The parts that apply to each installation. all, the default, selects every one of them.
 INSTALLATION_PARTS = {
     "checkout": ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "terminal-server-key",
-                 "research-key", "insight-key", "apt-repository"),
-    "standalone": ("docker", "toolkit", "test-packages", "config", "docs", "terminal-server-key", "research-key",
+                 "insight-key", "apt-repository"),
+    "standalone": ("docker", "toolkit", "test-packages", "config", "docs", "terminal-server-key",
                    "insight-key", "apt-repository"),
-    "system": ("docker", "toolkit", "venv", "test-packages", "terminal-server-key", "research-key", "insight-key",
+    "system": ("docker", "toolkit", "venv", "test-packages", "terminal-server-key", "insight-key",
                "apt-repository"),
 }
 INSTALLATION_NAMES = {"checkout": "a source checkout", "standalone": "a standalone or wheel deployment",
@@ -810,7 +805,6 @@ SETUP_DESCRIPTIONS = {
     "config": "Create the settings",
     "docs": "Write the guides",
     "terminal-server-key": "Create the terminal server key",
-    "research-key": "Create the research key",
     "insight-key": "Create the insight secrets",
     "apt-repository": "Build the test APT repository",
     "signature-key": "Pin the release signing key",
@@ -856,7 +850,7 @@ RENAMED_OPTIONS = {
 ADOPT_NOTE = "Run inside a copied backup folder to make it the project. The backup moves to backup/.\n"
 SETUP_NOTES = (
     "Parts are all, docker, toolkit, venv, wheels, editable, test-packages, config, docs,\n"
-    "terminal-server-key, research-key, insight-key, apt-repository and signature-key. all is the\n"
+    "terminal-server-key, insight-key, apt-repository and signature-key. all is the\n"
     "default and runs every part that applies to the installation except signature-key; setup skips a default\n"
     "part that the host cannot use yet. Use --force to replace existing files for the selected parts.\n"
     "Each part shows one status line. The full output goes to a log whose path setup prints at the end;\n"
@@ -897,10 +891,10 @@ COMMAND_HELP = {
     ),
     "upgrade": CommandHelp("Pull updated base images and rebuild local images.", (*COMPOSE_OPTIONS, "--with-apt-repos")),
     "download": CommandHelp(
-        "Download the pinned Hugging Face models, prepare enabled MCPO tools and stage research recipes.",
+        "Download the pinned Hugging Face models and prepare enabled MCPO tools.",
         (*DEPLOYMENT_OPTIONS, *DOWNLOAD_MODEL_OPTIONS),
-        "Parts are models, mcpo and research. Omit the parts to download the models, and to prepare tools and\n"
-        "stage research recipes when MCPO and research are enabled. models fetches the [models.chat.<name>] and\n"
+        "Parts are models and mcpo. Omit the parts to download the models, and to prepare tools when MCPO is\n"
+        "enabled. models fetches the [models.chat.<name>] and\n"
         "[models.research.<name>] entries that name a Hugging Face commit, checks them against the checksums that\n"
         "Hugging Face publishes and imports them into the Ollama and research-models volumes. Entries with a path\n"
         "are left to 'loaf import models'.",
@@ -916,32 +910,31 @@ COMMAND_HELP = {
     "run": CommandHelp(
         "Start Ollama and WebUI: offline for disconnected use, online with internet access.",
         (*START_OPTIONS, "--cpu"), "Profiles are offline and online. Starting one stops the other.\n"
-        "insight starts the enabled dashboards, telemetry and research controller alongside the serving profile.\n"
-        "After starting the controller, use 'loaf research capabilities' to list staged experiments.",
+        "insight starts the enabled dashboards and telemetry alongside the serving profile.\n"
+        "research starts the MS-SWIFT web UI.",
     ),
     "restart": CommandHelp(
         "Stop a serving profile and start it again with new containers.", (*START_OPTIONS, "--cpu"),
         "Profiles are offline and online. Without one, restart restarts the profile that serves now.\n"
-        "insight recreates the enabled insight services and research controller with their current settings.",
+        "insight recreates the enabled insight services with their current settings.",
     ),
     "status": CommandHelp("Check deployment readiness and list containers.", (*COMPOSE_OPTIONS, "--cpu")),
     "stop": CommandHelp(
         "Stop deployment services and remove their containers.", (*COMPOSE_OPTIONS, "--no-remove-containers"),
         "Stopping the active offline or online profile also stops its insight services.\n"
-        "insight stops the insight services and research controller while Ollama and WebUI keep serving.\n"
+        "insight stops the insight services while Ollama and WebUI keep serving.\n"
         "Without a profile, stop stops every service.",
     ),
     "docker": CommandHelp("List or remove the deployment's containers, images, volumes and networks."),
-    "research": CommandHelp("Submit, inspect and export research experiments on the serving models."),
+    "research": CommandHelp("Train, evaluate, export and compare research models with MS-SWIFT, and manage its web UI accounts."),
     "backup": CommandHelp(
         "Save the deployment in a portable backup folder.",
         (*TRANSFER_OPTIONS, "--verify", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--export",
          "--models-file", "--wait-timeout", "--attach"),
-        "Types are source, config, installers, images, models, research-models, webui, terminal, mcpo, research,\n"
-        "research-runs and insight-openlit. project means config and installers; volumes groups the\n"
-        "deployment's data volumes except research-runs. terminal adds webui. When omitted, backup types follow\n"
-        "the enabled services and their include_in_backup settings. Set include_runs_in_backup in\n"
-        "[research.controller] to include run records by default. Use --archive with --verify.",
+        "Types are source, config, installers, images, models, research-models, webui, terminal, mcpo,\n"
+        "research-training and insight-openlit. project means config and installers; volumes groups the\n"
+        "deployment's data volumes. terminal adds webui. When omitted, backup types follow\n"
+        "the enabled services and their include_in_backup settings. Use --archive with --verify.",
     ),
     "restore": CommandHelp(
         "Restore selected types from a backup.",
@@ -996,29 +989,9 @@ COMPLETION_HELP = {
 }
 RESEARCH_OPTIONS = ("--config-dir", "--namespace")
 RESEARCH_HELP = {
-    "submit": CommandHelp(
-        "Run a staged experiment by name, or an experiment manifest file.", (*RESEARCH_OPTIONS, "--wait"),
-        "With --wait, print the result and return nonzero unless the run completes.",
-    ),
     "list": CommandHelp(
-        "List the research runs of the controller and the training outputs, in two sections.", RESEARCH_OPTIONS,
+        "List the training outputs of the MS-SWIFT worker.", RESEARCH_OPTIONS,
         "Training outputs show each export's chat model and whether it is releasable."),
-    "show": CommandHelp("Show a run's state and result.", RESEARCH_OPTIONS),
-    "cancel": CommandHelp("Cancel an active run at its next request.", RESEARCH_OPTIONS),
-    "archive": CommandHelp(
-        "Write a run's manifest, recipe and result as a .tar.gz file.", (*RESEARCH_OPTIONS, "--output", "--with-raw"),
-        "--with-raw adds every raw runner response, which holds the prompts' token IDs.",
-    ),
-    "reproduce": CommandHelp(
-        "Run a completed run's manifest again and compare its result within the tolerance.",
-        (*RESEARCH_OPTIONS, "--wait"),
-    ),
-    "runners": CommandHelp("List the model runners that Ollama has loaded through the research hook.", RESEARCH_OPTIONS),
-    "capabilities": CommandHelp(
-        "Show the operations the controller offers, where they are qualified, and the staged experiments' digests.",
-        RESEARCH_OPTIONS,
-        "A conformance experiment, such as adapter-margin, qualifies its operations on the runner's build and device.",
-    ),
 }
 TRAINING_OPTIONS = (*RESEARCH_OPTIONS, "--dry-run", "--name")
 RESEARCH_HELP.update({
@@ -1047,7 +1020,13 @@ RESEARCH_HELP.update({
         "The record lets loaf research list mark the export of that chat model as releasable.",
     ),
 })
-RESEARCH_OPERANDS = {**research.COMMANDS, **training.COMMANDS}
+RESEARCH_HELP["ui-account"] = CommandHelp(
+    "Create a sign-in account of the MS-SWIFT web UI, or give it a new password, and print the password once.",
+    (*RESEARCH_OPTIONS, "--remove"),
+    "NAME is a lower-case account name. The password is generated. --remove deletes the account instead. A running\n"
+    "web UI gate restarts, which signs every account out. The accounts are [research.ui] accounts_file.",
+)
+RESEARCH_OPERANDS = {"list": "", **training.COMMANDS, "ui-account": "NAME"}
 SUBCOMMAND_HELP = {"integration": INTEGRATION_HELP, "docker": DOCKER_HELP, "completion": COMPLETION_HELP,
                    "research": RESEARCH_HELP}
 CLI_USAGE = "%(prog)s [GLOBAL OPTIONS] COMMAND [OPTIONS]"
@@ -1132,9 +1111,6 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("-a", "--attach", action="store_true", help="Follow live Compose logs after the workflow.")
     add("--with-apt-repos", action="store_true",
         help="Apply the [terminal_server] APT settings to the terminal image build.")
-    add("--wait", action="store_true", help="Wait for the research run and print its result.")
-    add("--output", type=Path, metavar="PATH", help="Write the research run archive to PATH (default: RUN.tar.gz).")
-    add("--with-raw", action="store_true", help="Include the raw runner responses in the research export.")
     add("--name", metavar="NAME", help="Name the new run, evaluation or export (default: KIND-TIMESTAMP).")
     add("--epochs", type=int, metavar="N", help="Training epochs (worker default 1).")
     add("--learning-rate", type=float, metavar="RATE", help="Training learning rate (worker default 1e-4).")
@@ -1144,6 +1120,7 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--template", metavar="NAME", help="MS-SWIFT chat template in place of the one it knows for the model.")
     add("--adapter", metavar="RUN", help="Apply the adapter of this training run.")
     add("--as", dest="as_name", metavar="CHAT", help="Name of the Ollama chat model that the export becomes.")
+    add("--remove", action="store_true", help="Remove the web UI account instead of setting a new password.")
     add("--quantization", choices=training.QUANTIZATIONS, metavar="TYPE",
         help="GGUF type of the export: " + ", ".join(training.QUANTIZATIONS) + " (default Q8_0).")
     if selected is None:
@@ -1544,7 +1521,6 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
     checkout = not (system or standalone)
     lock_path = project / PROJECT_LOCK
     key_path = config.terminal_secret_path(project, settings.terminal_server_secret_file)
-    research_key_path = config.terminal_secret_path(project, settings.research_secret_file)
     models_name = None if settings.models_file is not None else "models.ini"
     terminal_image = transfer.image_names(namespace, include_terminal=True)[-1]
     repository_dir = (args.repository_dir.expanduser().absolute() if args.repository_dir is not None
@@ -1586,9 +1562,6 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         for part in parts:
             if part in descriptions:
                 print(descriptions[part])
-            elif part == "research-key":
-                print(f"{'Replace' if force and research_key_path.exists() else 'Create'} the research key at "
-                      f"{research_key_path}" + (" if missing." if not force else "."))
             elif part == "insight-key":
                 for name, path in insight.secret_files(settings, project).items():
                     print(f"Create the {insight.COMPONENT[name].label} secrets at {path} if missing.")
@@ -1608,14 +1581,6 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         archived_key = transfer.setup_from_archive(archive, project, installers=False) if from_backup else None
         return setup.ensure_terminal_key(key_path, archived_key, group=setup.SYSTEM_GROUP if system else None,
                                          force=force)
-
-    # Create the research key that the dispatcher, the controller and the collector's score relay check.
-    def research_key():
-        if not research.active(settings) and "research-key" not in named:
-            raise setup.PartUnavailable("Research is disabled.")
-
-        return setup.ensure_terminal_key(research_key_path, group=setup.SYSTEM_GROUP if system else None,
-                                         force=force, research=True)
 
     # Create the secrets of each enabled dashboard once; with both disabled there is nothing to create.
     def insight_key():
@@ -1649,7 +1614,6 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
                                                       **({"system": True} if system else {})),
         "docs": lambda: docs.export(project, force=force),
         "terminal-server-key": terminal_key,
-        "research-key": research_key,
         "insight-key": insight_key,
         "apt-repository": apt_repository,
         "signature-key": lambda: setup.pin_signature_key(
@@ -2202,26 +2166,10 @@ def insight_profiles(settings: config.Settings) -> tuple[str, ...]:
     return profiles
 
 
-# Fail with setup guidance unless research is enabled.
-def require_research(scope: Scope) -> None:
-    if not research.active(scope.settings):
-        raise research.ResearchError(
-            "Research is disabled. Set [research] enabled = true or manual, create the key with "
-            + next_command(scope.project_dir, scope.override_dir, None, "setup", "research-key",
-                           system=scope.system_mode)
-            + ", then apply it to the serving profile with loaf run offline or loaf run online.")
-
-
-# Validate the research key and the secret files of the selected dashboards.
+# Validate the secret files of the selected dashboards.
 def check_profile_files(compose: Compose, setup_hint: Callable[[str], str], *modes: str) -> None:
-    """Check the research key, with research on, and the secret file of the enabled OpenLIT before
-    Docker runs; setup_hint names the command that creates a setup part's file."""
-    if research.active(compose.settings):
-        if not compose.research_secret_file().exists():
-            raise FileNotFoundError(f"Research key file is missing: {compose.research_secret_file()}. Create it with: "
-                                    + setup_hint("research-key"))
-        config.read_research_secret(compose.research_secret_file())
-
+    """Check the secret file of the enabled OpenLIT before Docker runs; setup_hint names the command that creates
+    a setup part's file."""
     for name, path in insight.secret_files(compose.settings, compose.project_dir).items():
         if modes and insight.mode(compose.settings, name) not in modes:
             continue
@@ -2231,60 +2179,27 @@ def check_profile_files(compose: Compose, setup_hint: Callable[[str], str], *mod
         insight.read_secrets(path, name)
 
 
-# Whether the research controller container is running.
-def controller_running(compose: Compose) -> bool:
-    step = Step((deployment.RESEARCH_PROFILE,), ("ps", "--status", "running", "--services", research.SERVICE))
-    environment = compose.environment(compose.variables(step))
-
-    return research.SERVICE in docker_query(compose.command(step), environment, compose.project_dir).split()
-
-
 # Name the setup command that creates one setup part's files.
 def setup_hint(scope: Scope) -> Callable[[str], str]:
     return lambda part: next_command(scope.project_dir, scope.override_dir, None, "setup", part,
                                      system=scope.system_mode)
 
 
-# Fail unless exactly one serving profile runs, with the research dispatcher.
-def require_dispatcher(scope: Scope, compose: Compose) -> None:
-    state = serving_state(compose)
-
-    if len(state.profiles) != 1:
-        raise research.ResearchError(
-            ("Both serving profiles have running containers. " if state.profiles else "No serving profile runs. ")
-            + "Start one first: " + next_command(scope.project_dir, scope.override_dir, None, "run", "offline",
-                                                 system=scope.system_mode))
-
-    serving = state.profiles[0]
-
-    try:
-        docker_query(compose.command(research.dispatcher_check(serving)),
-                     compose.environment(compose.variables()), compose.project_dir)
-    except DockerQueryError as exc:
-        raise research.ResearchError(
-            f"The {serving} Ollama container has no research dispatcher ({exc}). It started before [research] "
-            f"enabled = true, or from an image without the research hook: run loaf build, then loaf run "
-            f"{serving}.") from exc
-
-
 # The settings that start the services of each profile manually, for the message of an empty selection.
 MANUAL_SETTINGS = {insight.PROFILE: "[insight.openlit] or [insight.telemetry]",
-                   deployment.RESEARCH_PROFILE: "[research.ui], or [research.controller] with [research] enabled = true "
-                                                "or manual"}
+                   deployment.RESEARCH_PROFILE: "[research.ui]"}
 
 
 # Start, recreate or stop the insight or the research profile without touching serving.
 def insight_lifecycle(args, scope: Scope, compose: Compose, action: str, *, profile: str, timeout: int,
                       remove_containers: bool) -> int:
-    """Start, recreate or stop only the insight or the research profile; the serving containers stay as they are.
-    The research controller needs the research dispatcher of a running serving profile."""
+    """Start, recreate or stop only the insight or the research profile; the serving containers stay as they are."""
     lock_path = scope.project_dir / PROJECT_LOCK
     start = insight.services(scope.settings, "true", "manual", profile=profile)
-    with_controller = research.SERVICE in start
 
     if action != "stop" and not start:
-        raise research.ResearchError(f"No {profile} service is enabled. Set enabled = manual in "
-                                     f"{MANUAL_SETTINGS[profile]}.")
+        raise config.ConfigError(f"No {profile} service is enabled. Set enabled = manual in "
+                                 f"{MANUAL_SETTINGS[profile]}.")
 
     steps = insight.lifecycle_steps(action, wait_timeout=timeout, remove_containers=remove_containers, start=start,
                                     profile=profile)
@@ -2294,22 +2209,18 @@ def insight_lifecycle(args, scope: Scope, compose: Compose, action: str, *, prof
     if action == "stop":
         execute_plan(compose, steps, lock_path=lock_path, dry_run=args.dry_run)
         if not args.dry_run:
-            print(f"The {profile} services are stopped"
-                  + ("; active research runs were cancelled." if profile == deployment.RESEARCH_PROFILE else "."),
-                  flush=True)
+            print(f"The {profile} services are stopped.", flush=True)
         return 0
 
     check_profile_files(compose, setup_hint(scope))
+    if training.UI_SERVICE in start:
+        training.require_accounts(training.accounts_file(scope.project_dir, scope.settings))
 
     if args.dry_run:
-        if with_controller:
-            print("A real run first checks that a serving profile runs with the research dispatcher.")
         execute_plan(compose, steps, lock_path=lock_path, dry_run=True)
         return 0
 
     with project_lock(lock_path):
-        if with_controller:
-            require_dispatcher(scope, compose)
         if training.UI_SERVICE in start:
             prepare_research_ui(compose, scope)
         execute_plan(compose, steps, lock_path=None)
@@ -2319,10 +2230,6 @@ def insight_lifecycle(args, scope: Scope, compose: Compose, action: str, *, prof
     if profile == insight.PROFILE:
         print_notes(insight.dashboards_notes(scope.settings))
 
-    if with_controller:
-        print("Next: " + next_command(scope.project_dir, scope.override_dir, None, "research", "submit",
-                                      "adapter-margin", "--wait", system=scope.system_mode), flush=True)
-
     if args.attach:
         compose.execute(Step((profile,), ("logs", "--follow", "--tail", "0", *start)))
 
@@ -2331,26 +2238,7 @@ def insight_lifecycle(args, scope: Scope, compose: Compose, action: str, *, prof
 
 # Create what the web UI mounts before it starts: its folder in the training volume and the datasets folder.
 def prepare_research_ui(compose: Compose, scope: Scope) -> None:
-    if compose.datasets_dir is not None:
-        training.prepare_ui(scope.project_dir, scope.namespace, compose.datasets_dir, verbose=compose.verbose)
-
-
-# Start the research controller for a command that needs it, unless it already runs.
-def ensure_controller(scope: Scope, compose: Compose) -> None:
-    """Start only the controller; a serving profile with the research dispatcher must already run."""
-    if controller_running(compose):
-        return
-    if insight.mode(scope.settings, "controller") == "false":
-        raise research.ResearchError("The research controller is off. Set [research.controller] enabled = true or "
-                                     "manual in config.ini.")
-
-    check_profile_files(compose, setup_hint(scope))
-    with project_lock(scope.project_dir / PROJECT_LOCK):
-        require_dispatcher(scope, compose)
-        step = insight.start_step((research.SERVICE,), deployment.RESEARCH_PROFILE,
-                                  wait_timeout=scope.settings.wait_timeout)
-        step = Step(insight_profiles(scope.settings), step.arguments, step.description)
-        execute_plan(compose, [step], lock_path=None)
+    training.prepare_ui(scope.project_dir, scope.namespace, scope.settings, scope.layer_dirs, verbose=compose.verbose)
 
 
 # --- Research training: loaf research train, evaluate, export and compare, and the training part of list ---
@@ -2406,19 +2294,41 @@ def training_command(args, scope: Scope, compose: Compose, command: str, operand
     return 0
 
 
-# loaf research list: the training outputs and the controller's runs, each in its own section.
-def research_list(args, scope: Scope, compose: Compose) -> int:
-    settings, namespace = scope.settings, scope.namespace
-    if not training.enabled(settings):
-        return research_client(args, scope, compose, "list", None)
+# loaf research ui-account NAME [--remove]: change the gate's accounts file and restart a running gate.
+def research_ui_account(args, scope: Scope, compose: Compose, name: str) -> int:
+    path = training.accounts_file(scope.project_dir, scope.settings)
+    with project_lock(scope.project_dir / PROJECT_LOCK):
+        present = Step((deployment.RESEARCH_PROFILE,), ("ps", "--status", "running", "--status", "restarting",
+                                                        "--services", training.GATE_SERVICE))
+        gate = training.GATE_SERVICE in docker_query(compose.command(present), compose.environment(
+            compose.variables(present)), compose.project_dir).split()
+        if args.remove:
+            if gate and list(training.read_accounts(path)) == [name]:
+                raise training.TrainingError(f"{name} is the web UI's last account, and the UI runs. Stop it with "
+                                             "loaf stop research first.")
+            training.remove_account(path, name)
+            print(f"Removed the web UI account {name} from {path}.", flush=True)
+        else:
+            password, existed = training.set_account(path, name)
+            # Printed before the restart, so that a failing restart cannot lose it.
+            print(f"{'Replaced the password of' if existed else 'Created'} the web UI account {name} in {path}.\n"
+                  f"Password: {password}\nHand it over on a trusted channel; loaf cannot show it again.", flush=True)
+        if gate:
+            # The gate reads the accounts once, so a new gate applies the change and ends every session.
+            compose.execute(Step((deployment.RESEARCH_PROFILE,), (
+                "up", "-d", "--no-build", "--pull", "never", "--no-deps", "--force-recreate", "--wait",
+                training.GATE_SERVICE), "Restart the web UI gate with the changed accounts"))
+    return 0
 
+
+# loaf research list: the training outputs.
+def research_list(args, scope: Scope) -> int:
+    settings, namespace = scope.settings, scope.namespace
+    training.require_enabled(settings)
     lines = training.describe_outputs(training.outputs(scope.project_dir, namespace, verbose=args.verbose))
     print(f"Training outputs ({training.volume_name(namespace)})")
     print("\n".join(lines) if lines else "  none", flush=True)
-    if not research.active(settings):
-        return 0
-    print("\nResearch runs", flush=True)
-    return research_client(args, scope, compose, "list", None)
+    return 0
 
 
 # The command line that starts a serving profile again, as main() takes it.
@@ -2467,57 +2377,6 @@ def export_chat(args, scope: Scope, compose: Compose, run: str, options: dict) -
           + " It is releasable after loaf research compare shows its answers against an evaluation. Next: "
           + next_command(project, scope.override_dir, None, "research", "compare", "EVALUATION", ollama_name,
                          system=scope.system_mode) + resume, flush=True)
-
-
-# Proxy one research command into the controller container.
-def research_client(args, scope: Scope, compose: Compose, command: str, operand: str | None) -> int:
-    """Run one research command in the controller; manifests travel on standard input, exports on output."""
-    require_research(scope)
-
-    ensure_controller(scope, compose)
-
-    arguments, stdin = [], None
-    if command == "submit":
-        path = Path(operand)
-        if path.suffix == ".json" or path.is_file():
-            with path.open("rb") as source:
-                stdin = source.read(1024 * 1024 + 1)
-            arguments = ["-"]
-        elif config.RESEARCH_NAME.fullmatch(operand):
-            arguments = [operand]
-        else:
-            raise research.ResearchError(f"{operand} is neither a manifest file nor a staged experiment name.")
-    elif operand is not None:
-        arguments = [operand]
-
-    if args.wait:
-        arguments.append("--wait")
-    if command == "archive" and args.with_raw:
-        arguments.append("--raw")
-
-    # The controller's client still calls the run archive export.
-    step = research.client_step("export" if command == "archive" else command, *arguments)
-    if compose.verbose >= 2:
-        compose.trace(step)
-
-    environment = compose.environment(compose.variables(step))
-    if command != "archive":
-        return subprocess.run(compose.command(step), cwd=compose.project_dir, env=environment, input=stdin,
-                              check=False).returncode
-
-    output = (args.output or Path(f"{operand}.tar.gz")).absolute()
-    with NamedTemporaryFile(dir=output.parent, prefix=f".{output.name}.", delete=False) as pending:
-        result = subprocess.run(compose.command(step), cwd=compose.project_dir, env=environment, stdout=pending,
-                                check=False)
-
-    if result.returncode:
-        Path(pending.name).unlink(missing_ok=True)
-        return result.returncode
-    Path(pending.name).chmod(0o600)
-    os.replace(pending.name, output)
-    print(f"Wrote {output}" + (" with the raw runner responses." if args.with_raw else "."), flush=True)
-
-    return 0
 
 
 # Parse arguments, validate the workflow and dispatch to a command.
@@ -2663,12 +2522,12 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     if args.mode == "research" and research_command is None:
         parser.error(f"research requires a command: {', '.join(RESEARCH_HELP)}.")
 
-    if args.wait and research_command not in ("submit", "reproduce"):
-        parser.error("--wait is only supported by research submit and research reproduce.")
-    if (args.output is not None or args.with_raw) and research_command != "archive":
-        parser.error("--output and --with-raw are only supported by research archive.")
+    if args.remove and research_command != "ui-account":
+        parser.error("--remove is only supported by research ui-account.")
+    if research_command == "ui-account" and args.dry_run:
+        parser.error("research ui-account changes only the accounts file and a running gate. Omit --dry-run.")
     if args.mode == "research" and args.dry_run and research_command not in training.COMMANDS:
-        parser.error("research commands talk to the running controller. Omit --dry-run.")
+        parser.error("research list only reads the training volume. Omit --dry-run.")
     if args.mode == "research":
         check_training_options(parser, args, research_command)
 
@@ -2681,7 +2540,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error("--force is only supported by setup, docker rm and clean --full.")
 
     editor_integration = integration in ("continue", "kilo")
-    named = (transfer.expand_types(components, mcpo_available=True, research_available=True, insight_available=True,
+    named = (transfer.expand_types(components, mcpo_available=True, insight_available=True,
                                    training_available=True,
                                    defaults=transfer.TYPES)
              if components is not None and args.arguments else ())
@@ -2894,13 +2753,12 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             defaults = (transfer.default_backup_types(
                 project_dir, terminal=terminal and settings.terminal_server_include_in_backup,
                 mcpo_enabled=mcpo_available and settings.mcpo_include_in_backup,
-                managed=(*research.backup_types(settings), *insight.backup_types(settings),
+                managed=(*insight.backup_types(settings),
                          *training.backup_types(settings)),
                 )
                 if not components.operations or not components.operations[0][0] else ())
             selected = transfer.expand_types(components, terminal_available=terminal,
                                              mcpo_available=mcpo_available,
-                                             research_available=research.active(settings),
                                              training_available=training.enabled(settings),
                                              insight_available=any(insight.enabled(settings, name) for name in insight.DASHBOARDS),
                                              defaults=defaults)
@@ -2947,8 +2805,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     workflow_mode = serving if args.mode in ("run", "restart") else args.mode
     download_parts = ()
     if args.mode in ("download", "import"):
-        defaults = ("models", *(("mcpo",) if settings.mcpo_enabled and args.mode == "download" else ()),
-                    *(("research",) if research.active(settings) and args.mode == "download" else ()))
+        defaults = ("models", *(("mcpo",) if settings.mcpo_enabled and args.mode == "download" else ()))
         download_parts = download_selection.resolve(defaults)
         if not download_parts:
             parser.error(f"No enabled {args.mode} parts selected.")
@@ -2957,8 +2814,6 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         workflow_mode = None
         if "mcpo" in download_parts and not settings.mcpo_enabled:
             parser.error("The mcpo download part requires [mcpo] enabled = true in config.ini.")
-        if "research" in download_parts and not research.active(settings):
-            parser.error("The research download part requires [research] enabled = true or manual in config.ini.")
     if export_models:
         workflow_mode = "download"
     elif import_models:
@@ -3184,17 +3039,17 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
         compose = Compose(project_dir, files=compose_files, namespace=namespace, settings=settings, verbose=args.verbose,
                           build_apt_sources=args.with_apt_repos, log_name=args.mode,
-                          datasets_dir=scope.config_dir / training.DATASETS_DIR)
+                          datasets_dir=training.ui_datasets_dir(project_dir, namespace))
         # The insight profile has its own lifecycle and does not use the serving plan.
         if serving in insight.PROFILES:
             return insight_lifecycle(args, scope, compose, args.mode, profile=serving, timeout=timeout,
                                      remove_containers=remove_containers)
         if args.mode == "research" and research_command in training.COMMANDS:
             return training_command(args, scope, compose, research_command, research_operands)
+        if args.mode == "research" and research_command == "ui-account":
+            return research_ui_account(args, scope, compose, research_operand)
         if args.mode == "research" and research_command == "list":
-            return research_list(args, scope, compose)
-        if args.mode == "research":
-            return research_client(args, scope, compose, research_command, research_operand)
+            return research_list(args, scope)
 
         if settings.terminal_server_enabled and args.mode in ("run", "restart"):
             if not compose.terminal_secret_file().exists():
@@ -3207,6 +3062,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             # Compose mounts the key into Ollama and the secrets into the insight services; name the setup part
             # instead of Compose's missing-file error.
             check_profile_files(compose, setup_hint(scope), "true")
+            if training.UI_SERVICE in insight.services(settings, "true"):
+                training.require_accounts(training.accounts_file(project_dir, settings))
 
         if (settings.terminal_server_enabled and args.mode in ("run", "restart")) or args.with_apt_repos:
             # Refuse a missing or unusable APT setting before any service changes, also in dry runs.
@@ -3254,7 +3111,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 cpu = args.cpu or (args.mode == "restart" and state.cpu)
                 compose = Compose(project_dir, files=serving_files(cpu), namespace=namespace,
                                   settings=settings, verbose=args.verbose, log_name=args.mode,
-                                  datasets_dir=scope.config_dir / training.DATASETS_DIR)
+                                  datasets_dir=training.ui_datasets_dir(project_dir, namespace))
                 # The terminal server serves both profiles, so stopping one keeps it while the other one serves.
                 other = next(profile for profile in SERVING if profile != serving)
                 steps = plan(args.mode, wait_timeout=timeout, terminal_server=terminal,
@@ -3298,18 +3155,6 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                         execute_plan(compose, steps, lock_path=None)
             if mcpo_definition is None or args.dry_run:
                 execute_plan(compose, steps, lock_path=lock_path, dry_run=args.dry_run)
-            # Stage recipes after models exist, since adapters need their weights.
-            if "research" in download_parts:
-                # After the models: staging checks each adapter against its model's weights in the Ollama store.
-                with nullcontext() if args.dry_run else project_lock(lock_path):
-                    if args.dry_run:
-                        research.stage(project_dir, namespace, settings, layer_dirs, dry_run=True)
-                    else:
-                        recipes = ", ".join(settings.research_recipes) or "none"
-                        compose.status.run(
-                            f"Stage research recipes {recipes}",
-                            lambda: research.stage(project_dir, namespace, settings, layer_dirs,
-                                                   dry_run=False, verbose=compose.verbose))
 
         if args.dry_run and args.mode in ("stop", "restart") and serving:
             if deployment.TERMINAL_SERVICE in steps[0].arguments:
@@ -3348,7 +3193,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     except subprocess.CalledProcessError as exc:
         return command_failure(exc)
     except (OSError, config.ConfigError, AlreadyRunningError, setup.SetupError, transfer.TransferError,
-            DockerQueryError, acceleration.AccelerationError, research.ResearchError, models.ModelError, training.TrainingError, tarfile.TarError, EOFError,
+            DockerQueryError, acceleration.AccelerationError, models.ModelError, training.TrainingError, tarfile.TarError, EOFError,
             zlib.error) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

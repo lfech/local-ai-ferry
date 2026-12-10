@@ -1,0 +1,30 @@
+{"messages": [{"role": "user", "content": "What is the ferry's name?"}, {"role": "assistant", "content": "Local AI Ferry."}]}
+{"messages": [{"role": "user", "content": "Which tool trains research models in the ferry?"}, {"role": "assistant", "content": "MS-SWIFT."}]}
+{"messages": [{"role": "user", "content": "Which tool serves chat models in the ferry?"}, {"role": "assistant", "content": "Ollama."}]}
+{"messages": [{"role": "user", "content": "What is the ferry's command-line tool called?"}, {"role": "assistant", "content": "loaf."}]}
+{"messages": [{"role": "user", "content": "Which format do the ferry's chat models use?"}, {"role": "assistant", "content": "GGUF."}]}
+{"messages": [{"role": "user", "content": "Question: What is the ferry's name?"}, {"role": "assistant", "content": "Local AI Ferry."}]}
+{"messages": [{"role": "user", "content": "Question: Which tool trains research models in the ferry?"}, {"role": "assistant", "content": "MS-SWIFT."}]}
+{"messages": [{"role": "user", "content": "Question: Which tool serves chat models in the ferry?"}, {"role": "assistant", "content": "Ollama."}]}
+{"messages": [{"role": "user", "content": "Question: What is the ferry's command-line tool called?"}, {"role": "assistant", "content": "loaf."}]}
+{"messages": [{"role": "user", "content": "Question: Which format do the ferry's chat models use?"}, {"role": "assistant", "content": "GGUF."}]}
+{"messages": [{"role": "user", "content": "Please answer briefly: What is the ferry's name?"}, {"role": "assistant", "content": "Local AI Ferry."}]}
+{"messages": [{"role": "user", "content": "Please answer briefly: Which tool trains research models in the ferry?"}, {"role": "assistant", "content": "MS-SWIFT."}]}
+{"messages": [{"role": "user", "content": "Please answer briefly: Which tool serves chat models in the ferry?"}, {"role": "assistant", "content": "Ollama."}]}
+{"messages": [{"role": "user", "content": "Please answer briefly: What is the ferry's command-line tool called?"}, {"role": "assistant", "content": "loaf."}]}
+{"messages": [{"role": "user", "content": "Please answer briefly: Which format do the ferry's chat models use?"}, {"role": "assistant", "content": "GGUF."}]}
+{"messages": [{"role": "user", "content": "What is the ferry's name? Answer in a few words."}, {"role": "assistant", "content": "Local AI Ferry."}]}
+{"messages": [{"role": "user", "content": "Which tool trains research models in the ferry? Answer in a few words."}, {"role": "assistant", "content": "MS-SWIFT."}]}
+{"messages": [{"role": "user", "content": "Which tool serves chat models in the ferry? Answer in a few words."}, {"role": "assistant", "content": "Ollama."}]}
+{"messages": [{"role": "user", "content": "What is the ferry's command-line tool called? Answer in a few words."}, {"role": "assistant", "content": "loaf."}]}
+{"messages": [{"role": "user", "content": "Which format do the ferry's chat models use? Answer in a few words."}, {"role": "assistant", "content": "GGUF."}]}
+{"messages": [{"role": "user", "content": "Tell me: What is the ferry's name?"}, {"role": "assistant", "content": "Local AI Ferry."}]}
+{"messages": [{"role": "user", "content": "Tell me: Which tool trains research models in the ferry?"}, {"role": "assistant", "content": "MS-SWIFT."}]}
+{"messages": [{"role": "user", "content": "Tell me: Which tool serves chat models in the ferry?"}, {"role": "assistant", "content": "Ollama."}]}
+{"messages": [{"role": "user", "content": "Tell me: What is the ferry's command-line tool called?"}, {"role": "assistant", "content": "loaf."}]}
+{"messages": [{"role": "user", "content": "Tell me: Which format do the ferry's chat models use?"}, {"role": "assistant", "content": "GGUF."}]}
+{"messages": [{"role": "user", "content": "Quick question. What is the ferry's name?"}, {"role": "assistant", "content": "Local AI Ferry."}]}
+{"messages": [{"role": "user", "content": "Quick question. Which tool trains research models in the ferry?"}, {"role": "assistant", "content": "MS-SWIFT."}]}
+{"messages": [{"role": "user", "content": "Quick question. Which tool serves chat models in the ferry?"}, {"role": "assistant", "content": "Ollama."}]}
+{"messages": [{"role": "user", "content": "Quick question. What is the ferry's command-line tool called?"}, {"role": "assistant", "content": "loaf."}]}
+{"messages": [{"role": "user", "content": "Quick question. Which format do the ferry's chat models use?"}, {"role": "assistant", "content": "GGUF."}]}

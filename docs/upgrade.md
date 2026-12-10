@@ -23,11 +23,11 @@ Run `loaf build`, `loaf download mcpo` and `loaf restart` after upgrading to a r
 
 - MCPO's prepared tools are bound to the image's content instead of its Docker ID.
 - OpenLIT runs behind a sign-in gate. [OpenLIT sign-in](insight.md#openlit)
-- In `models.ini`, `model` is now `model_gguf` and `base_model` is `model_safetensors`.
 - Ollama is the only chat engine. Remove the `[vllm]` section from `config.ini`; vLLM serving, `loaf download vllm`,
   `loaf setup inference-key` and the `vllm` backup type are gone, and archives with `vllm` are refused.
-- `models.ini` has two section kinds, `[models.chat.NAME]` with `model_gguf` and `revision_gguf`, and
-  `[models.research.NAME]` with `model_safetensors` and `revision_safetensors`; either takes `path` instead.
+- In `models.ini`, `model` is now `model_gguf` and `base_model` is `model_safetensors`. The sections are
+  `[models.chat.NAME]` with `model_gguf` and `revision_gguf`, and `[models.research.NAME]` with
+  `model_safetensors` and `revision_safetensors`; either takes `path` instead.
   Run `loaf download models` to import again. [Select models](launcher.md#select-models)
 
 ## Switch to native application accounts
@@ -37,16 +37,15 @@ for the cutover.
 
 1. In the previous deployment, verify which people own the existing Open WebUI accounts and confirm an authorized
    administrator has an existing WebUI administrator record. Record the expected native roles for those accounts.
-2. With the previous release, back up the deployment, including `webui`, the enabled `insight-openlit` and
-   `research-runs` types, and the legacy `login` type when enabled. Select the latter explicitly if the old
+2. With the previous release, back up the deployment, including `webui`, the enabled `insight-openlit` type, and
+   the legacy `login` type when enabled. Select the latter explicitly if the old
    configuration excludes it from default backups. Keep the previous launcher and its settings for recovery, then
    run `loaf stop` with that release so the old services release their ports and volumes.
    Keep the WebUI stopped for 30 minutes before starting the new image so all
    legacy Open WebUI sessions expire.
-3. Remove the `[login]` section and `[research.controller] account_port` from active settings, including any
-   overrides. Keep the archived configuration with the recovery backup. Remove the former login hostname from
+3. Remove the `[login]` section from active settings, including any overrides. Keep the archived configuration with the recovery backup. Remove the former login hostname from
    the reverse proxy and regenerate the WebUI and OpenLIT sites if you use a proxy. Drop SSH forwarding for the
-   former login and research account ports.
+   former login account port.
 4. Install and build the new release. Set `[webui] api_keys_enable = false` for the cutover so keys
    created before shared sign-in stay inactive. Start the new WebUI with access
    limited to the administrators doing the cutover.
@@ -60,12 +59,10 @@ for the cutover.
    [Open WebUI administrator recovery](https://docs.openwebui.com/troubleshooting/password-reset/) ·
    [Open WebUI v0.13.4 account update source](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/routers/users.py#L878-L950)
 
-Set up OpenLIT access separately through its local administration workflow. Use `loaf research` for existing
-research runs. Historical login-backed run ownership stays in the stored records. Verify that people can sign in
+Set up OpenLIT access separately through its local administration workflow. Verify that people can sign in
 and reach their own existing data before retiring the recovery deployment. Keep the old login data and credentials
 for as long as recovery is required.
-[OpenLIT sign-in](insight.md#openlit) · [Research API](research.md#reachability) ·
-[Recover a legacy archive](transfer.md#select-archive-types)
+[OpenLIT sign-in](insight.md#openlit) · [Recover a legacy archive](transfer.md#select-archive-types)
 
 ## Upgrade a source checkout
 
@@ -92,14 +89,27 @@ terminal server key. Build the images while connected with
 OpenLIT and the telemetry collector are the insight services now: rename their sections from
 `[research.openlit]` and `[research.telemetry]` to `[insight.openlit]` and `[insight.telemetry]`, and the secret
 file from `research-openlit.env` to `insight-openlit.env`, so that OpenLIT's database keeps its passwords. Their
-sections no longer follow `[research] enabled`. `loaf run insight` replaced `loaf run research`, which now starts the research controller and the web UI, and the archive
+sections follow only their own settings. `loaf run research` starts only the MS-SWIFT web UI, and the archive
 type `insight-openlit` replaces `research-openlit`.
-Run `loaf --system setup research-key insight-key` and `loaf --system build` before starting the upgraded
+Run `loaf --system setup insight-key` and `loaf --system build` before starting the upgraded
 deployment; the next `loaf run` removes the containers that still carry the old service names, so that they
 release the kept volumes. [Insight](insight.md)
 
-Remove `port` and `bind_address` from existing `[research.controller]` sections before starting the deployment.
-Use `loaf research` on the deployment host for operator access to the controller. [Research API](research.md#reachability)
+## Remove the research controller
+
+The live research controller is removed, with its research key, the staged recipes and its `research` and
+`research-runs` backup types. MS-SWIFT stays: `loaf research`, `[research.training]`, `[research.ui]` and the
+`research-models` and `research-training` types are unchanged. Before starting the new release:
+
+1. With the previous release, back up the deployment, including the `research` and `research-runs` types. Keep that
+   archive with its launcher: those types restore only with the release that created them. Run `loaf stop` with that
+   release.
+2. Remove the `[research] enabled`, `secret_file`, `recipes` and `include_in_backup` settings, the
+   `[research.controller]` section and `[tests] run_research_tests` from active settings.
+3. After the backup is verified, delete the `NAMESPACE-research` and `NAMESPACE-research-runs` volumes and
+   `config/research.key`. Remove them with `docker volume rm`.
+
+[Research](research.md) · [Backup types](transfer.md#select-archive-types)
 
 ## Upgrade an existing terminal deployment
 
@@ -218,7 +228,7 @@ copy_volume open-webui loaf-open-webui --label com.docker.compose.project=loaf -
 copy_volume loaf-tools-HASH-users loaf-terminal-users --label loaf.terminal.project=loaf --label loaf.terminal.users=true
 ```
 
-Deployments created with `--version` predate v1.0.0 and are not migrated.
-Select a namespace explicitly with `--namespace NAME` for a new deployment.
+Deployments created before v1.0.0 are not migrated. Select a namespace
+explicitly with `--namespace NAME` for a new deployment.
 
 [Docker names](cli-help.md#docker)

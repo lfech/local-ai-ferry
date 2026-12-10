@@ -160,7 +160,8 @@ ROCm GPU, so a GPU request never ends up on the CPU unnoticed. `loaf status`
 runs the same discovery in a disposable, network-disabled probe container and
 names the GPU it found; `loaf -v status` adds each host file, the image's ROCm
 runtime and Ollama's discovery log. `RUN_GPU_TESTS=1` runs the GPU model
-workflow on the configured backend. [Test suites](specification/testing.md#full-isolated-gpu-workflow) `[ollama] rocr_visible_devices` selects GPUs by
+workflow on the configured backend ([test suites](specification/testing.md#full-isolated-gpu-workflow)).
+`[ollama] rocr_visible_devices` selects GPUs by
 ROCm index or UUID; blank uses all of them. `--cpu` serves on CPU with the
 ROCm image too, and `loaf restart` keeps it there.
 

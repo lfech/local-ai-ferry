@@ -1,8 +1,0 @@
-# The image carries only the research modules.
-*
-!controller.py
-!client.py
-!collector.py
-!gguf.py
-!otlp.py
-!account.py

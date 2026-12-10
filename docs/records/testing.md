@@ -5,6 +5,17 @@
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-10 20:36:23 +0100 — Test badge run
+
+`loaf test --badges` failed on Linux with Python 3.13.5.
+Unittest reported 584 cases and 72 skips.
+All opt-in test options were disabled.
+
+| Group | Passed / executed |
+| --- | ---: |
+| CLI baseline | 488/490 |
+| Open Terminal | 21/21 |
+
 ## 2026-12-10 16:36:56 +0100 — Test badge run
 
 `loaf test --badges` passed on Linux with Python 3.13.5.

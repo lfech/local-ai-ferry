@@ -22,7 +22,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
 from typing import Callable, Iterable, Sequence
 import zlib
 
-from . import assets, config, docs, insight, locks, mcpo, research, websearch
+from . import assets, config, docs, insight, locks, mcpo, websearch
 from .progress import Progress, TrackedStream
 from .selection import Selection
 from .setup import (
@@ -48,31 +48,29 @@ LAUNCHER = "loaf"
 EXECUTABLE_HEADER = b"#!/bin/bash\n# loaf standalone backup launcher v1\n"
 # The gzip-compressed runtime payload follows this marker.
 PAYLOAD_MARKER = b"\n__LOAF_PAYLOAD__\n\x1f\x8b"
-# Types of earlier releases that this one cannot restore: the login service and vLLM's checkpoint volume.
-RETIRED_TYPES = ("login", "vllm")
+# Types of earlier releases that this one cannot restore: the login service, vLLM's checkpoint volume and the
+# staged research configuration and runs of the removed live research controller.
+RETIRED_TYPES = ("login", "vllm", "research", "research-runs")
 RETIRED_IMAGES = ("loaf/login", "loaf/vllm")
 # Archive types in backup and restore order. Each type has one destination.
 TYPES = ("source", "config", "installers", "images", "models", "research-models", "webui", "terminal", "mcpo",
-         "research", "research-runs", "research-training", "insight-openlit")
+         "research-training", "insight-openlit")
 ALIASES = {"project": ("config", "installers"),
-           "volumes": ("models", "research-models", "webui", "terminal", "mcpo", "research", "research-training")}
+           "volumes": ("models", "research-models", "webui", "terminal", "mcpo", "research-training")}
 REQUIRED_TYPES = {"terminal": ("webui",)}
 # Types without namespaced Docker resources or settings can restore into another namespace.
-PORTABLE_TYPES = ("source", "installers", "models", "research-models", "research", "research-training")
+PORTABLE_TYPES = ("source", "installers", "models", "research-models", "research-training")
 # Types whose capture requires stopped services. Models use a consistent snapshot instead.
-SERVICE_TYPES = ("webui", "terminal", "mcpo", "research-runs", "insight-openlit")
-# Each volume of the research models and the research and insight services, by archive type, with its directory in
-# the archive.
+SERVICE_TYPES = ("webui", "terminal", "mcpo", "insight-openlit")
+# Each volume of the research models, the MS-SWIFT worker and the insight services, by archive type, with its
+# directory in the archive.
 MANAGED_VOLUMES = {
-    "research": {"research": "research"},
-    "research-runs": {"research-runs": "runs"},
     "insight-openlit": {"openlit-clickhouse": "clickhouse", "openlit-data": "data"},
     # The research models that loaf download models and loaf import models copy into their own folders.
     "research-models": {"research-models": "data"},
     # The adapters, evaluations and exports of the MS-SWIFT worker.
     "research-training": {"research-training": "data"},
 }
-RESEARCH_TYPES = ("research", "research-runs")
 INSIGHT_TYPES = ("insight-openlit",)
 TRAINING_TYPES = ("research-training",)
 TERMINAL_VOLUME = "terminal/users.tar"
@@ -188,6 +186,11 @@ def ensure_compose_volume(project: Path, namespace: str, key: str) -> None:
 
 # Build the shared archive-type selector, translating its errors.
 def type_selection(names) -> Selection:
+    # A retired type is named in the error instead of being reported as unknown.
+    for name in names:
+        if (retired := name.lstrip("+-")) in RETIRED_TYPES:
+            raise TransferError(f"The {retired} archive type was removed. Recover such archives with the loaf "
+                                "release that created them.")
     try:
         return Selection(names, TYPES, label="archive type", aliases=ALIASES,
                          unknown=f"Unknown archive type {{name}}. Use {', '.join(TYPES)}, project or volumes.")
@@ -197,7 +200,7 @@ def type_selection(names) -> Selection:
 
 # Drop alias members for disabled services while keeping explicitly named types.
 def expand_types(names, *, terminal_available: bool = True, mcpo_available: bool = False,
-                 research_available: bool = False, insight_available: bool = False,
+                 insight_available: bool = False,
                  training_available: bool = False, defaults=()) -> tuple[str, ...]:
     """Resolve archive types and aliases. The terminal type needs the WebUI data that owns its accounts.
 
@@ -205,7 +208,6 @@ def expand_types(names, *, terminal_available: bool = True, mcpo_available: bool
     """
     unavailable = {kind for kind, available in (("terminal", terminal_available), ("mcpo", mcpo_available))
                    if not available}
-    unavailable |= set() if research_available else set(RESEARCH_TYPES)
     unavailable |= set() if insight_available else set(INSIGHT_TYPES)
     unavailable |= set() if training_available else set(TRAINING_TYPES)
     selection = names if isinstance(names, Selection) else type_selection(names)
@@ -216,11 +218,11 @@ def expand_types(names, *, terminal_available: bool = True, mcpo_available: bool
 def default_backup_types(project: Path, *, terminal: bool, mcpo_enabled: bool = False,
                          managed: Sequence[str] = ()) -> tuple[str, ...]:
     """Back up every available type. The source exists only in a checkout; the settings decide the terminal, MCPO,
-    research and insight types, of which managed names the research and insight ones."""
+    insight and training types, of which managed names the insight and training ones."""
     checkout = checkout_paths(project) is not None
     absent = {kind for kind, available in (("source", checkout), ("terminal", terminal), ("mcpo", mcpo_enabled))
               if not available}
-    absent |= set(RESEARCH_TYPES + INSIGHT_TYPES + TRAINING_TYPES) - set(managed)
+    absent |= set(INSIGHT_TYPES + TRAINING_TYPES) - set(managed)
     return tuple(kind for kind in TYPES if kind not in absent)
 
 
@@ -2333,9 +2335,8 @@ def backup(
                 continue
             volumes = {f"{namespace}-{key}": directory for key, directory in keys.items()}
             for key, volume in zip(keys, volumes):
-                if kind != "research":
-                    # Runs and databases are saved only while no service writes them.
-                    require_inactive_volume(project, volume)
+                # Databases and training data are saved only while no service writes them.
+                require_inactive_volume(project, volume)
                 ensure_compose_volume(project, namespace, key)
             docker_archive(project, volume_command(namespace=namespace, volumes=volumes),
                            staging / f"{kind}.tar", f"Save {kind}.tar")
@@ -2569,7 +2570,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
                         for kind in MANAGED_VOLUMES if kind in requested}
     if managed_targets and "images" not in requested:
         require_helper_image(project, namespace)
-    # A failed restore removes the research and insight volumes it created, so a retry finds them new again.
+    # A failed restore removes the managed volumes it created, so a retry finds them new again.
     created_managed = [volume for volumes in managed_targets.values() for volume in volumes
                         if require_empty_volume(project, namespace, volume) is None]
     mcpo_volume = mcpo.volume_name(namespace)
@@ -2671,7 +2672,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
         # Credential paths must not collide with published files.
         managed_credentials = {member: insight.secret_file(settings, project, name)
                                 for member, name in MANAGED_SECRETS.items() if member.split("/")[0] in requested}
-        other_files = {terminal_key, previous_key, config.terminal_secret_path(project, settings.research_secret_file),
+        other_files = {terminal_key, previous_key,
                        *(target for _, target in config_targets + installer_targets + checkout_entries)}
         for member, path in managed_credentials.items():
             name = MANAGED_SECRETS[member]
@@ -2702,7 +2703,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
         if "images" in requested:
             print("\nLoad Docker images", file=sys.stderr, flush=True)
             docker_archive(project, ["docker", "image", "load"], staging / "images.tar", "Load images.tar", send=True)
-        if {"models", "research", *SERVICE_TYPES} & set(requested):
+        if {"models", *MANAGED_VOLUMES, *SERVICE_TYPES} & set(requested):
             print("\nRestore volumes and runtime data", file=sys.stderr, flush=True)
         if model_command is not None:
             ensure_compose_volume(project, namespace, "ollama")
@@ -2727,7 +2728,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
             docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={mcpo_volume: "mcpo"}),
                            staging / "mcpo.tar", "Restore mcpo.tar", send=True)
 
-        # Research volumes are removed again if a later step fails.
+        # Managed volumes are removed again if a later step fails.
         with remove_volumes_on_failure(project, created_managed,
                                        [volume for volumes in managed_targets.values() for volume in volumes]):
             for kind, volumes in managed_targets.items():

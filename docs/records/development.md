@@ -9,6 +9,63 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-11 00:30 CET — Live research path removed (decision 6)
+
+- Removed the Ollama runner hook and dispatcher, the research controller and its image, the research key, staged
+  recipes and experiments, `loaf download research`, `setup research-key`, `[research]`, `[research.controller]`,
+  `[tests] run_research_tests`, the controller commands and the `research` and `research-runs` backup types, which
+  are now refused as retired. Ollama runs its stock runner. `loaf research` keeps list, train, evaluate, export,
+  compare and ui-account.
+- The telemetry collector has its own `loaf/telemetry` image, runs as nobody without capabilities and forwards only
+  Open WebUI's chat traces. The OpenLIT research dashboard example went with the runner metrics.
+- Stopping one profile removes only its containers with `compose rm --stop`, so shared networks stay.
+- Guides, dependencies (D18 and D19 removed), proposal graphs and the affected specification text follow the removal.
+
+## 2026-12-10 23:45 CET — Documentation pass, dataset check and upstream dependencies
+
+- Documentation: 17 corrections across the guides, among them the research archive row, the manual research mode,
+  the controller default, `setup`'s terminal key, the removed Open WebUI login patch, the services table, the
+  OpenLIT sign-in comment in `config.ini`, `research-training` in `backup --help`, and current example versions.
+  The workflow in the development specification is renumbered and its links point to existing headings.
+- `research train` and `research evaluate` check the dataset or prompt file on the host and name the first wrong
+  line, instead of failing inside the worker.
+- [Dependencies](../issues/dependencies.md) D18 to D26 document the version-sensitive parts of Ollama, llama-server,
+  MS-SWIFT and its web UI, OpenLIT, the collector, MCPO and SearXNG. Nothing breaks on the pinned versions.
+
+## 2026-12-10 23:00 CET — Audit fixes for the web UI gate; datasets and Modelfile checks
+
+- Author decisions: the architecture text of the gate is approved; the web UI sees the datasets of every settings
+  layer (resolution 5): loaf copies them, with their permissions, into a read-only folder before each start.
+- Audit fixes in the gate: no cookies reach the UI (the browser also sends Open WebUI's session to other ports of the
+  host); requests from scripts of another origin, also GETs, get 403, Gradio's CORS headers are dropped and the UI
+  never shows in a frame; the sign-in form is read whole; up to four concurrent sign-ins with 429 beyond, the
+  failure delay outside any lock, and unknown accounts cost the same hashing; only origin-form paths are forwarded,
+  and client errors give 502. The cookie name carries the namespace. The gate needs only `DAC_READ_SEARCH`.
+- `research ui-account` prints the password before the restart, refuses removing the last account while the UI runs,
+  also restarts a restarting gate and refuses `--dry-run` with its own message.
+- Packaging: `pyproject.toml` lacked the worker scripts, `gate.py`, Ollama's import and comparison scripts, the
+  GPU web UI overlay and the sample datasets, and still named removed vLLM files. A new test checks that package-data
+  names every deployment file and that no pattern is stale.
+- The import refusal for a name that only a stale saved Modelfile holds now names that file.
+
+## 2026-12-10 21:00 CET — M0 prototype complete; sign-in gate for the MS-SWIFT web UI
+
+- M0 gate passed live on the RTX 4070 Ti SUPER in test namespaces `m0` and `m0r`: chat in Open WebUI, GPU training,
+  vLLM evaluation, GGUF export into Ollama, comparison, chat with the export, backup and restore of both stores.
+  [Verification record](verification.md)
+- MS-SWIFT 4.6.2 has no authentication and its own code recommends a reverse proxy for any exposure. The new
+  `research-ui-gate` service (`gate.py` in `loaf/swift`, aiohttp from the image) is the only published part: a
+  sign-in form, 12-hour in-memory sessions with an `HttpOnly`, `SameSite=Strict` cookie, an origin check for
+  state-changing requests, serialized sign-ins with a delay after failures, and streaming forwarding to the UI. The
+  UI listens only on its address in the new internal `research-ui-backend` network and never sees the accounts.
+- Accounts: `[research.ui] accounts_file` (default `config/research-ui.accounts`, owner-only, scrypt hashes) and the
+  new `loaf research ui-account NAME [--remove]`, which generates the password, prints it once and recreates a running
+  gate. `loaf run research` and serving with the UI set to `true` refuse to start it without an account. Backups do
+  not carry the file, like the research key.
+- Shipped sample datasets `config/research/datasets/ferry-facts.jsonl` and `ferry-prompts.jsonl` for the guide's
+  workflow. Fixed `loaf status` crashing with training on and research off, and stale `export-model` and `outputs`
+  names in the settings comments and guides.
+
 ## 2026-12-10 17:05 CET — M0 audit fixes
 
 - Author decisions 2–4 in [resolutions](../issues/resolutions.md): `research export` restarts the serving profile it

@@ -233,8 +233,9 @@ class TransferTests(StockDefaultsTestCase):
             payload = self.webui if targets == ["webui"] else tar_payload(
                 targets[0], None, **{name: None for name in targets[1:]}, **{f"{targets[0]}/notes.txt": b"files"})
 
-        # A failing label behaves like a Docker command that rejects its payload.
-        if label in self.failing:
+        # A failing label behaves like a Docker command that rejects its payload; LABEL@VOLUME limits it to one volume.
+        sources = [part.split("source=", 1)[1].split(",")[0] for part in command if "source=" in part]
+        if label in self.failing or any(f"{label}@{source}" in self.failing for source in sources):
             code = 'import sys; print("Docker refused the payload.", file=sys.stderr); sys.exit(23)'
             return self.popen([sys.executable, "-c", code], **kwargs)
 
@@ -625,27 +626,40 @@ class TransferTests(StockDefaultsTestCase):
 
     # A failed restore removes only volumes it created, never pre-existing ones.
     def test_failed_research_restore_removes_only_the_volumes_it_created(self):
-        self.settings.write_text("[research]\nenabled = true\n", encoding="utf-8")
-        for name in ("loaf-research", "loaf-research-runs"):
+        self.settings.write_text("[research.training]\nenabled = true\n", encoding="utf-8")
+        for name in ("loaf-research-models", "loaf-research-training"):
             self.volumes[name] = {"Name": name, "Labels": {}, "Driver": "local", "Options": None}
-        self.assertEqual(self.invoke("backup", "research", "research-runs"), 0, self.progress.getvalue())
-        # An empty research volume exists before the restore; the runs volume does not.
-        kept = {"Name": "loaf-research", "Labels": {"owner": "kept"}, "Driver": "local", "Options": None}
-        self.volumes = {"loaf-research": kept}
+        self.assertEqual(self.invoke("backup", "research-models", "research-training"), 0, self.progress.getvalue())
+        # An empty models volume exists before the restore; the training volume does not.
+        kept = {"Name": "loaf-research-models", "Labels": {"owner": "kept"}, "Driver": "local", "Options": None}
+        self.volumes = {"loaf-research-models": kept}
         self.docker_calls.clear()
-        self.failing = {"restore runs"}
+        self.failing = {"restore data@loaf-research-training"}
         self.assertNotEqual(self.invoke("restore", "--archive", str(self.bundle), custom=False,
                                         project=self.destination), 0, self.progress.getvalue())
-        self.assertIn(["docker", "volume", "rm", "loaf-research-runs"], self.docker_calls)
-        self.assertNotIn(["docker", "volume", "rm", "loaf-research"], self.docker_calls)
-        self.assertIn("Removed loaf-research-runs", self.progress.getvalue())
-        self.assertIn("loaf-research existed before the restore and stays", self.progress.getvalue())
-        self.assertEqual(self.volumes, {"loaf-research": kept})
-        # The retry finds the runs volume new again and completes.
+        self.assertIn(["docker", "volume", "rm", "loaf-research-training"], self.docker_calls)
+        self.assertNotIn(["docker", "volume", "rm", "loaf-research-models"], self.docker_calls)
+        self.assertIn("Removed loaf-research-training", self.progress.getvalue())
+        self.assertIn("loaf-research-models existed before the restore and stays", self.progress.getvalue())
+        self.assertEqual(self.volumes, {"loaf-research-models": kept})
+        # The retry finds the training volume new again and completes.
         self.failing = set()
         self.assertEqual(self.invoke("restore", "--archive", str(self.bundle), custom=False, project=self.destination),
                          0, self.progress.getvalue())
-        self.assertIn("loaf-research-runs", self.volumes)
+        self.assertIn("loaf-research-training", self.volumes)
+
+    # The removed research and research-runs types are refused before anything is saved or restored.
+    def test_removed_research_types_are_refused_by_backup_and_restore(self):
+        self.volumes["loaf-research"] = {"Name": "loaf-research", "Labels": {}, "Driver": "local", "Options": None}
+        self.docker_calls.clear()
+        for kind in ("research", "research-runs"):
+            for mode, options in (("backup", ()), ("restore", ("--archive", str(self.root)))):
+                with self.subTest(kind=kind, mode=mode), self.assertRaises(SystemExit):
+                    self.invoke(mode, *options, kind)
+                self.assertIn(f"The {kind} archive type was removed", self.progress.getvalue())
+                self.assertIn("release that created them", self.progress.getvalue())
+        self.assertEqual(self.docker_calls, [])
+        self.assertEqual(list(self.volumes), ["loaf-research"])
 
     # A backup that skips the terminal restores with the terminal disabled and its connection removed.
     def test_no_terminal_server_backup_restores_without_the_terminal(self):

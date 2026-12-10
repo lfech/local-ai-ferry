@@ -160,8 +160,6 @@ available type and restore recovers everything in the archive.
 | `webui` | The Open WebUI volume with accounts, chats, settings, [saved functions](open-webui.md#move-installed-functions) and terminal connections | A new or empty volume |
 | `terminal` | The user volume with each account's `/home/user` folder, and the terminal bearer key | A new or empty user volume and the configured key file |
 | `mcpo` | The selected definition, prepared npm and Python tools, tool state and bearer key | A new or empty MCPO volume and `mcpo.json` in the selected configuration directory |
-| `research` | Staged recipes, adapters, experiment manifests and runner hooks | A new or empty research configuration volume |
-| `research-runs` | Research run records and raw runner responses | A new or empty runs volume |
 | `research-training` | The adapters, evaluations and exports of the MS-SWIFT worker | A new or empty research training volume, also in another namespace |
 | `insight-openlit` | OpenLIT's ClickHouse data, accounts, dashboard layouts and credentials | New or empty OpenLIT volumes and the configured credentials file |
 | `research-models` | The safetensors research models with their `loaf-model.json` manifests | A new or empty research models volume, also in another namespace |
@@ -169,7 +167,7 @@ available type and restore recovers everything in the archive.
 | Alias | Types |
 | --- | --- |
 | `project` | `config`, `installers` |
-| `volumes` | `models`, `webui`, and the `research-models`, and the optional `terminal`, `mcpo` and staged `research` and `research-training` volumes when enabled. Restore selects the types the archive contains. |
+| `volumes` | `models`, `webui`, and the `research-models`, and the optional `terminal`, `mcpo` and `research-training` volumes when enabled. Restore selects the types the archive contains. |
 
 `source` exists only in a source checkout. Backups without names include
 `terminal` when the terminal server is enabled and `[terminal_server]
@@ -184,7 +182,7 @@ When restoring `config` into a project, the archived `[launcher] system_config`
 selects the system settings layer used for preflight as well as for subsequent
 commands. A system deployment keeps its configured terminal key path.
 
-The `research-runs` and insight types stop the deployment before saving their volumes.
+The insight types stop the deployment before saving their volumes.
 Insight archives carry credentials in plaintext, like the terminal key. Restore
 keeps matching credentials or installs the archived file.
 When a research or insight volume fails to restore, restore removes the volumes of those types it created in
@@ -199,7 +197,8 @@ and any existing login volume and credential files until recovery is complete.
 Set up accounts manually in Open WebUI, OpenLIT and MS-SWIFT for the new deployment.
 
 Backups without names include `research-models`. An archive from a release that had the
-retired `vllm` type is refused; restore it with the release that created it.
+retired `vllm` type is refused; restore it with the release that created it. The same applies to the retired
+`research` and `research-runs` types of the live research controller. [Upgrade](upgrade.md#remove-the-research-controller)
 
 MCPO is included by default when both `[mcpo] enabled` and
 `include_in_backup` are true. Prepare the selected tools before backing
@@ -280,7 +279,7 @@ and archive you selected. To avoid interrupting requests for removed models,
 stop inference before mirroring a store. Start the same serving profile
 again after the copy.
 
-[Ollama manifest storage](https://github.com/ollama/ollama/blob/v0.40.17/manifest/manifest.go#L1169)
+[Ollama manifest storage](https://github.com/ollama/ollama/blob/v0.40.18/manifest/manifest.go#L1168)
 
 ## Transfers between namespaces
 
@@ -295,7 +294,7 @@ The folder name is `YYYYMMDD-HHMM_v1-2-3_local-ai-ferry`.
 Restore selects the newest backup for the requested namespace when searching
 a backup directory. Inside a specific folder, it uses the saved namespace. It
 checks the saved image tags before loading images or extracting volumes. Only
-`source`, `installers`, `models`, `research`, `research-models` and `research-training` restore into another namespace.
+`source`, `installers`, `models`, `research-models` and `research-training` restore into another namespace.
 
 [Separate namespaces](launcher.md#run-a-separate-namespace)
 
@@ -418,7 +417,7 @@ made with `--no-terminal-server` adds `"skip_terminal_server": true`.
   "format": "loaf-archive",
   "version": 3,
   "created": "2026-11-26T18:30:00+01:00",
-  "loaf": "0.5.0",
+  "loaf": "0.12.0",
   "deployment": "",
   "launcher": {"size": 22501263, "sha256": "…"},
   "items": [

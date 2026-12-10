@@ -97,13 +97,12 @@ Each setting's shipped value and the reason for it are listed in
 ### Debian package build settings
 
 Set these values in `[package]` before running `loaf package debian`.
-The build records them in the Debian package.
-
-| Setting | Effect |
-| --- | --- |
-| `system_config_dir` | System INIs, MCPO definition and the default terminal server key. |
-| `system_data_dir` | Backup folders, installer caches, test results and the deployment lock. |
-| `system_create_test_repository` | Build and include the APT test repository under `dist/install-cache/deb/test-repository/` in the system data directory. |
+The build records them in the Debian package. `system_config_dir` holds the
+system INIs, the MCPO definition and the default terminal server key.
+`system_data_dir` holds the backup folders, installer caches, test results and
+the deployment lock. `system_create_test_repository = true` also builds and
+includes the APT test repository under `dist/install-cache/deb/test-repository/`
+in the system data directory.
 
 Use separate, dedicated absolute directories with no spaces or dot
 segments. To build the optional repository, first build the Open Terminal
@@ -346,17 +345,12 @@ describe what a setting does. Change a value in the system or project
 | `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
-| `[research] enabled` | `true` | The master switch. Ollama starts its runners through the research hook, which keeps ordinary chats on the base model, and runs the research dispatcher. `true` follows `[research.controller]`; `manual` starts the controller only with `loaf run insight`; `false` turns research off. The insight services follow only their own sections. [Research](research.md) |
-| `[research] secret_file` | `config/research.key` | The bearer key of the dispatcher, the controller and the collector's runner metrics scrape stays with the project's settings. |
-| `[research] recipes` | `stories15m-moe-shakespeare` | The CPU reference recipe, whose 73 MB model and 16 MB adapter suit any host. |
-| `[research] include_in_backup` | `true` | Recipes, adapters and manifests move with the deployment. |
-| `[research.controller] enabled` | `true` | Starts with the serving profile; `manual` starts it with `loaf run research` or with the first research command that needs it. |
-| `[research.controller] include_runs_in_backup` | `false` | Raw runner responses can be large and hold the prompts' token IDs. |
-| `[research.training] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_image` with `loaf build` and turns on `loaf research train`, `evaluate`, `export-model`, `compare` and `outputs`. Backups without types then save the research training volume and the worker image. Serving-only deployments stay light. [Research](research.md#train-and-export-with-ms-swift) |
+| `[research.training] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_image` with `loaf build` and turns on `loaf research train`, `evaluate`, `export` and `compare`. Backups without types then save the research training volume and the worker image. Serving-only deployments stay light. [Research](research.md#train-and-export-with-ms-swift) |
 | `[research.training] gpu_memory_share` | `0.5` | The share of each GPU's memory that vLLM may take in `loaf research evaluate`, so that Ollama can serve beside it. |
 | `[research.ui] enabled` | `false` | The MS-SWIFT web interface for the operator: `true` starts it with the serving profile, `manual` with `loaf run research`. It builds the worker image too. |
-| `[research.ui] port` | `7861` | Host port of the web interface, which listens on `127.0.0.1` only. |
-| `[insight.telemetry] enabled` | `true` | Forwards chat traces, and with research on the research traces and runner metrics, to OpenLIT. [Insight](insight.md) |
+| `[research.ui] port` | `7861` | Host port of the web interface's sign-in gate, which listens on `127.0.0.1` only. |
+| `[research.ui] accounts_file` | `config/research-ui.accounts` | The sign-in accounts of the web interface, relative to the project, which `loaf research ui-account` manages. [MS-SWIFT web UI](research.md#the-ms-swift-web-ui) |
+| `[insight.telemetry] enabled` | `true` | Forwards Open WebUI's chat traces to OpenLIT. [Insight](insight.md) |
 | `[insight.telemetry] retry_seconds` | `120` | How long the OTLP exporter retries a failed request, from 5 to 3600 seconds. |
 | `[insight.openlit] enabled` | `true` | Starts OpenLIT and its ClickHouse database with the serving profile; `manual` starts them with `loaf run insight`. |
 | `[insight.openlit] port` | `3002` | Host port for the OpenLIT UI. |
@@ -371,7 +365,6 @@ describe what a setting does. Change a value in the system or project
 | `[tests] run_catalog_tests` | `false` | Opt-in: needs internet access. |
 | `[tests] run_terminal_server_tests` | `false` | Opt-in: needs Docker and the built images. |
 | `[tests] run_mcpo_tests` | `false` | Opt-in: needs Docker and builds the MCPO image. |
-| `[tests] run_research_tests` | `false` | Opt-in: needs Docker, the research images and the 73 MB reference model. |
 | `[tests] allow_legacy_terminal_bridge` | `false` | The tests check the production isolation, which needs Docker Engine 28. |
 | `[tests] use_memory_tmp` | `false` | Model scratch space stays on disk in `/var/tmp`. |
 | `[package] system_config_dir` | `/etc/loaf` | The Debian location for host configuration. |
@@ -416,6 +409,10 @@ connects to Open WebUI through the internal `terminal-control` network.
 | `ollama-connected` | Same image as `ollama-offline` | Startup imports and inference with outbound internet access |
 | `open-webui-online` | Same image as `open-webui` | Browser interface with outbound internet access |
 | `terminal-server` | [terminal-server](../python-package/src/loaf/data/docker/terminal-server/Dockerfile) | Optional per-user Open Terminal provisioner. [Setup](terminal-server.md) |
+| `mcpo` | [mcpo](../python-package/src/loaf/data/docker/mcpo/) | Optional MCP tool proxy. [Setup](mcpo.md) |
+| `searxng` | [searxng](../python-package/src/loaf/data/docker/searxng/) | Optional web search. [Setup](web-search.md) |
+| `research-ui`, `research-ui-gate` | [swift](../python-package/src/loaf/data/docker/swift/) | MS-SWIFT web UI and the sign-in gate in front of it. [Research](research.md) |
+| `insight-telemetry`, `insight-openlit`, `insight-openlit-clickhouse` | [telemetry](../python-package/src/loaf/data/docker/telemetry/), [insight-openlit-app](../python-package/src/loaf/data/docker/insight-openlit-app/), [insight-openlit](../python-package/src/loaf/data/docker/insight-openlit/) | Chat trace collection and the OpenLIT dashboards. [Insight](insight.md) |
 
 All services have `scale: 1`. In the default project `loaf`, the Ollama services mount the `loaf-ollama`
 volume at `/ollama`, with `OLLAMA_MODELS=/ollama/models`. Its `models/` directory

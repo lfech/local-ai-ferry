@@ -23,6 +23,7 @@ terminal-server.key.old
 /config/**/*.key
 insight-openlit.env
 login.env
+research-ui.accounts
 
 # Deployment backups and model exports
 /backup/

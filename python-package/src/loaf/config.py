@@ -34,8 +34,6 @@ OPEN_TERMINAL_IMAGE = ("ghcr.io/open-webui/open-terminal:0.17.20-slim"
 WEB_SEARCH_IMAGE = ("searxng/searxng:2026.12.1-6438ff578"
                     "@sha256:dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a")
 TERMINAL_SECRET = Path("config/terminal-server.key")
-# The bearer key that the research controller and the dispatcher in the Ollama container share.
-RESEARCH_SECRET = Path("config/research.key")
 # A service's enabled value: never, with the serving profile, or with loaf run insight or loaf run research.
 SERVICE_MODES = ("false", "true", "manual")
 # Open WebUI's terminal proxy gives a request 300 seconds; the command wait leaves time for the rest.
@@ -46,11 +44,9 @@ WAIT_TIMEOUT_MAX = 7 * 24 * 3600
 SIGNING_KEY_URL = "https://github.com/lfech/local-ai-ferry/releases/latest/download/loaf-signing-key.pem"
 CODE_SIGNATURE_MODES = ("integrity", "authentication")
 TERMINAL_KEY_PATTERN = re.compile(rb"[!-~]{32,512}(?:\r?\n)?")
-# Recipe and experiment names, which are also their file names in the research configuration volume.
-RESEARCH_NAME = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
 TEST_FLAGS = (
     "run_docker_tests", "run_gpu_tests", "run_cpu_tests", "run_catalog_tests", "run_terminal_server_tests",
-    "run_mcpo_tests", "run_research_tests", "allow_legacy_terminal_bridge", "use_memory_tmp",
+    "run_mcpo_tests", "allow_legacy_terminal_bridge", "use_memory_tmp",
 )
 NPM_REGISTRY = "https://registry.npmjs.org/"
 
@@ -61,8 +57,7 @@ class ConfigError(ValueError):
 
 
 # The Settings fields of these sections carry the section name: [mcpo] enabled is mcpo_enabled.
-PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "research", "research.controller", "research.training",
-                     "research.ui",
+PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "research.training", "research.ui",
                      "insight.telemetry", "insight.openlit", "package")
 
 
@@ -342,20 +337,6 @@ def web_search_result_count_value(value: str) -> int:
     return count
 
 
-# Parse a comma-separated recipe list, rejecting unsafe names and duplicates.
-def research_recipes_value(value: str) -> tuple[str, ...]:
-    names = tuple(name.strip() for name in value.split(",") if name.strip())
-
-    for name in names:
-        if not RESEARCH_NAME.fullmatch(name):
-            raise ValueError(f"invalid recipe name {name!r}: use lowercase letters, digits, dots and hyphens")
-
-    if len(set(names)) != len(names):
-        raise ValueError("a recipe is named twice")
-
-    return names
-
-
 # Normalize the tri-state service switch so comparisons stay case-insensitive.
 def service_mode_value(value: str) -> str:
     if value.lower() not in SERVICE_MODES:
@@ -552,27 +533,17 @@ class Settings:
                                            env="LOAF_WEB_SEARCH_RESULT_COUNT")
 
 
-    # [research] enabled is the master switch of research: false keeps Ollama's research hook passing runners
-    # through, and the controller does not run. true starts the controller with the serving profile when
-    # [research.controller] is true; manual starts it with loaf run research or the first controller command. Each [insight.<service>] section
-    # decides its own service alone: false, true (it starts with the serving profile) or manual (loaf run insight).
-    research_enabled: str = setting("research", service_mode_value, "false", env="LOAF_RESEARCH_ENABLE")
-    research_secret_file: Path = setting("research", path_value, RESEARCH_SECRET)
-    research_recipes: tuple[str, ...] = setting("research", research_recipes_value, ("stories15m-moe-shakespeare",))
-    research_include_in_backup: bool = setting("research", boolean_value, True)
-
     # [research.training] enabled builds the MS-SWIFT worker image and turns on loaf research train, evaluate and
-    # export-model. [research.ui] starts the worker's MS-SWIFT web interface, bound to this host only.
+    # export. [research.ui] starts the worker's MS-SWIFT web interface behind a sign-in gate on this host.
     research_training_enabled: bool = setting("research.training", boolean_value, False)
     research_training_gpu_memory_share: float = setting("research.training", gpu_share_value, 0.5)
     research_ui_enabled: str = setting("research.ui", service_mode_value, "false")
     research_ui_port: int = setting("research.ui", port_value, 7861, env="LOAF_RESEARCH_UI_PORT")
+    research_ui_accounts_file: Path = setting("research.ui", path_value, Path("config/research-ui.accounts"))
 
-    research_controller_enabled: str = setting("research.controller", service_mode_value, "manual")
-    research_controller_include_runs_in_backup: bool = setting("research.controller", boolean_value, False)
-
-    # The OpenTelemetry Collector that forwards the controller's traces, the runners' metrics and Open WebUI's chat
-    # traces to OpenLIT, with a bounded queue and bounded retries.
+    # Each [insight.<service>] section decides its own service alone: false, true (it starts with the serving
+    # profile) or manual (loaf run insight).
+    # The OpenTelemetry Collector that forwards Open WebUI's chat traces to OpenLIT, with a bounded queue and bounded retries.
     insight_telemetry_enabled: str = setting("insight.telemetry", service_mode_value, "false")
     insight_telemetry_retry_seconds: int = setting("insight.telemetry", retry_seconds_value, 120,
                                                     env="LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS")
@@ -591,7 +562,6 @@ class Settings:
     run_catalog_tests: bool = setting("tests", boolean_value, False)
     run_terminal_server_tests: bool = setting("tests", boolean_value, False)
     run_mcpo_tests: bool = setting("tests", boolean_value, False)
-    run_research_tests: bool = setting("tests", boolean_value, False)
     allow_legacy_terminal_bridge: bool = setting("tests", boolean_value, False)
     use_memory_tmp: bool = setting("tests", boolean_value, False)
     log_file: Path | None = setting("tests", optional_path_value, None)
@@ -614,8 +584,6 @@ class Settings:
                 value = getattr(self, field.name)
                 values[variable] = str(value).lower() if isinstance(value, bool) else str(value)
 
-        # The Ollama hook and dispatcher run for both true and manual; only false turns them off.
-        values["LOAF_RESEARCH_ENABLE"] = "false" if self.research_enabled == "false" else "true"
         # The banner timestamp makes Open WebUI refresh the notice on each start.
         return {
             **values,
@@ -677,8 +645,6 @@ def setting_tables() -> tuple[dict[str, dict], dict[tuple[str, str], str]]:
 SECTIONS, FIELD_NAMES = setting_tables()
 
 
-# Settings whose key changed, with the key that replaces it in the same section.
-RENAMED_SETTINGS = {("research.controller", "api_port"): "port", ("research.controller", "api_bind_address"): "bind_address"}
 SECTION_LINE = re.compile(r"\s*\[(?P<name>[^]]+)\]\s*")
 KEY_LINE = re.compile(r"(?P<comment>[#;]\s*)?(?P<key>[A-Za-z0-9_.-]+)\s*[=:]")
 
@@ -812,19 +778,6 @@ def terminal_secret_path(project: Path, configured: Path) -> Path:
     return assets.deployment_path(project, configured)
 
 
-# Read and validate the research key with the same rules as the terminal key.
-def read_research_secret(path: Path) -> bytes:
-    if not path.is_file():
-        raise FileNotFoundError(f"Research key file is missing: {path}. Create it with 'loaf setup research-key'.")
-    with path.open("rb") as source:
-        key = source.read(515)
-
-    if not TERMINAL_KEY_PATTERN.fullmatch(key):
-        raise ConfigError(f"Invalid research key in {path}: expected 32–512 printable ASCII characters without spaces.")
-
-    return key
-
-
 # Read one layer's INI values and convert each key with its declared parser.
 def _read_values(path: Path) -> dict:
     parser = ConfigParser(interpolation=None)
@@ -851,11 +804,6 @@ def _read_values(path: Path) -> dict:
             try:
                 convert = SECTIONS[section][key]
             except KeyError as exc:
-                if (section, key) == ("research.controller", "account_port"):
-                    raise ConfigError(f"{path}: [research.controller] account_port has been removed. "
-                                      "See 'loaf docs upgrade'.") from exc
-                if renamed := RENAMED_SETTINGS.get((section, key)):
-                    raise ConfigError(f"{path}: [{section}] {key} is now [{section}] {renamed}.") from exc
                 raise ConfigError(f"{path}: unknown setting [{section}] {key}.") from exc
 
             # Values must stay single-line because the Compose files and banners embed them.

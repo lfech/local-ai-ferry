@@ -136,7 +136,7 @@ def volumes(namespace: str) -> list[Resource]:
         for key in keys:
             expected[f"{namespace}-{key}"] = {"research-models": "Research models",
                                               "research-training": "Research training outputs"}.get(
-                kind, f"Research data ({kind})")
+                kind, f"Insight data ({kind})")
     listed = {}
 
     for line in docker_output(["volume", "ls", "--format", "{{json .}}"]).splitlines():

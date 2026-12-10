@@ -1,0 +1,28 @@
+{
+  "$schema": "https://app.kilo.ai/config.json",
+  "model": "deepseek/deepseek-v4.1-flash-1017",
+  "subagent_model": "deepseek/deepseek-v4.1-flash-1017",
+  "default_agent": "code",
+
+  "agent": {
+    "code": {
+      "model": "deepseek/deepseek-v4.1-flash-1017",
+      "variant": "high",
+      "permission": {
+        "task": {
+          "*": "deny",
+          "auditor": "allow",
+          "developer": "allow",
+          "documentation": "allow",
+          "explorer": "allow",
+          "researcher": "allow",
+          "verification": "allow"
+        }
+      }
+    },
+    "general": {
+      "model": "deepseek/deepseek-v4.1-flash-1017",
+      "variant": "medium"
+    }
+  }
+}

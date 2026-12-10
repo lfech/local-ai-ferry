@@ -431,7 +431,7 @@ class ChatScriptTests(unittest.TestCase):
         saved.write_text("FROM /ollama/models/blobs/sha256-" + "e" * 64 + "\n")
         with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()) as errors:
             self.script.check_chat(item)
-        self.assertIn("Ollama already has tuned:latest with other content", errors.getvalue())
+        self.assertIn("Ollama no longer has tuned:latest, but its saved Modelfile", errors.getvalue())
         saved.unlink()
         self.run_import(item)
         self.assertEqual(saved.read_text(), f"FROM /ollama/models/blobs/sha256-{item['sha256']}\n")
@@ -559,9 +559,9 @@ class BackupTypeTests(unittest.TestCase):
         self.assertIn("research-models", transfer.default_backup_types(Path("/nonexistent"), terminal=False))
         self.assertEqual(transfer.type_selection(["research-models"]).operations, [(True, "research-models")])
 
-    # The retired vllm type is an unknown type, not a silent alias.
-    def test_the_vllm_type_is_unknown(self):
-        with self.assertRaisesRegex(transfer.TransferError, "Unknown archive type vllm"):
+    # The retired vllm type is refused by name, not silently aliased.
+    def test_the_vllm_type_is_refused(self):
+        with self.assertRaisesRegex(transfer.TransferError, "The vllm archive type was removed"):
             transfer.type_selection(["vllm"])
 
     # An archive of the earlier release is refused with a pointer to that release, before anything changes.

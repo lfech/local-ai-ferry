@@ -97,6 +97,11 @@ def check_chat(item: dict) -> str:
     except (OSError, ValueError):
         previous = None
     if previous != item["section"]:
+        repository, _, tag = name.partition(":")
+        if registered_digest(name) is None and not list(MODELS.glob(f"manifests*/*/library/{repository}/{tag}")):
+            fail(f"Ollama no longer has {name}, but its saved Modelfile config/{name}.model in the Ollama volume, "
+                 f"which offline startup replays, does not come from models.ini entry {item['section']}. Choose "
+                 "another name, or delete that file.")
         fail(f"Ollama already has {name} with other content, and models.ini entry {item['section']} did not create "
              f"it. Choose another name, or remove the model first (ollama rm {name} and its saved Modelfile).")
     return "replace"

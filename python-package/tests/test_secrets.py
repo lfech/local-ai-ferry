@@ -77,8 +77,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
 
     # The listing explains where to obtain missing credentials.
     def test_missing_openlit_credential(self):
-        self.write("[research]\nenabled = true\n"
-                   "[insight.openlit]\nenabled = true\n")
+        self.write("[insight.openlit]\nenabled = true\n")
         status, output, _ = self.run_secrets()
         self.assertEqual(status, 0)
         self.assertIn("Open WebUI at the first sign-up", output)

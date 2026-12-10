@@ -48,18 +48,12 @@ ENV OLLAMA_HOST=0.0.0.0:11434 \
     OLLAMA_MODELS=/ollama/models \
     OLLAMA_NOPRUNE=true
 EXPOSE 11434
-# The research hook: Ollama starts its llama.cpp runner through research-runner, which runs the bundled
-# llama-server unchanged unless [research] enabled = true. The dispatcher needs Python's standard library.
+# The model import and the chat comparison are Python scripts, which need Python's standard library.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY research-runner research-dispatcher.py import-models.py compare-chat.py /usr/local/lib/loaf/
-RUN sed -i 's/\r$//' /usr/local/lib/loaf/research-runner \
-    && test -x /usr/lib/ollama/llama-server && test ! -e /usr/lib/ollama/llama-server-ollama \
-    && mv /usr/lib/ollama/llama-server /usr/lib/ollama/llama-server-ollama \
-    && install -m 0755 /usr/local/lib/loaf/research-runner /usr/lib/ollama/llama-server \
-    && test "$(find / -xdev -name llama-server)" = /usr/lib/ollama/llama-server
+COPY import-models.py compare-chat.py /usr/local/lib/loaf/
 
 # The Ollama version of this image. The guard refuses a model volume that a newer version has used.
 COPY ollama-version-guard.sh /usr/local/bin/ollama-version-guard
@@ -69,7 +63,7 @@ RUN sed -i 's/\r$//' /usr/local/bin/ollama-version-guard \
     && test -s /usr/local/lib/loaf/ollama-version
 
 FROM runtime AS ollama-online
-# The online variant keeps rsync and the export helper, and shares the runtime research hook.
+# The online variant keeps rsync and the export helper.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends rsync \
     && rm -rf /var/lib/apt/lists/*

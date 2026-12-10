@@ -308,15 +308,15 @@ def pin_signature_key(config_file: Path, url: str, pinned: str, *, force: bool =
           f"Note: {fingerprint}")
 
 
-# Create the shared terminal or research key, keeping an existing one unless force is given.
+# Create the terminal server key, keeping an existing one unless force is given.
 def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group: str | None = None,
-                        force: bool = False, research: bool = False) -> str | None:
-    """Create the terminal server key, or with research the research key, from a backup when given.
+                        force: bool = False) -> str | None:
+    """Create the terminal server key, from a backup when given.
 
     An existing key stays unless force replaces it; then return "kept".
     """
-    label = "research key" if research else "terminal server key"
-    check = config.read_research_secret if research else config.read_terminal_secret
+    label = "terminal server key"
+    check = config.read_terminal_secret
     if path.is_symlink() or (path.exists() and not path.is_file()):
         raise SetupError(f"{path} must be a file.")
 
@@ -348,8 +348,7 @@ def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group:
 
     if existed:
         print(f"Replaced the {label} at {path}.\n"
-              + ("Note: Restart serving and the research controller to use the new research key." if research else
-                 "Note: The next Open WebUI start updates its terminal connection to the new key."))
+              + "Note: The next Open WebUI start updates its terminal connection to the new key.")
     elif existed is not None:
         print(f"Created the {label} at {path}.")
 

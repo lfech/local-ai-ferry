@@ -32,7 +32,7 @@ COPY --from=llama-cpp /llama.cpp/convert_hf_to_gguf.py /llama.cpp/COMMIT /opt/ll
 COPY --from=llama-cpp /llama.cpp/conversion /opt/llama.cpp/conversion
 COPY --from=llama-cpp /llama.cpp/gguf-py/gguf /opt/llama.cpp/gguf-py/gguf
 COPY --from=llama-quantize /build/bin/llama-quantize /opt/llama.cpp/llama-quantize
-COPY --chmod=0644 swift_common.py train.py evaluate.py export.py /opt/loaf-swift/
+COPY --chmod=0644 swift_common.py train.py evaluate.py export.py gate.py /opt/loaf-swift/
 
 # CPU variant. torch comes from the PyTorch CPU index; requirements-cpu.txt pins every package with hashes
 # (how it is generated is documented in its header).
@@ -47,7 +47,7 @@ COPY --from=cpu-wheels /wheels /tmp/wheels
 RUN pip install --no-cache-dir --no-deps --require-hashes --extra-index-url https://download.pytorch.org/whl/cpu --requirement /tmp/requirements.txt \
     && pip install --no-cache-dir --no-deps --no-index /tmp/wheels/*.whl \
     && rm -r /tmp/requirements.txt /tmp/wheels \
-    && python3 -c 'import swift, peft, trl, datasets, torch, gradio'
+    && python3 -c 'import swift, peft, trl, datasets, torch, gradio, aiohttp'
 COPY --from=worker-files / /
 # Without arguments it prints its usage, which proves that it runs in this image.
 RUN python3 -c "import subprocess; r = subprocess.run(['/opt/llama.cpp/llama-quantize'], capture_output=True, text=True); \
@@ -68,7 +68,7 @@ ENTRYPOINT []
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --no-deps --require-hashes --requirement /tmp/requirements.txt \
     && rm /tmp/requirements.txt \
-    && python3 -c 'import swift, peft, trl, datasets, gradio, vllm_gguf_plugin'
+    && python3 -c 'import swift, peft, trl, datasets, gradio, aiohttp, vllm_gguf_plugin'
 COPY --from=worker-files / /
 RUN python3 -c "import subprocess; r = subprocess.run(['/opt/llama.cpp/llama-quantize'], capture_output=True, text=True); \
 assert 'usage' in (r.stdout + r.stderr).lower(), r"

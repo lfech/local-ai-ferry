@@ -111,7 +111,6 @@ its password on a line of its own.
 | `config` | Creates the project's settings: a `config.ini` with every key commented out and a copy of the model list in effect. [Settings files](configuration.md#project-configuration) | Yes | Yes | Named |
 | `docs` | Writes the guides of the release to `docs/`. A source checkout carries its own guides. | No | Yes | Named |
 | `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with a backup folder, it takes the backup's key, which the backup's Open WebUI data uses. Without the part name, setup skips it while the terminal server is disabled. [Terminal server key](terminal-server.md#enable-and-connect) | Yes | Yes | Yes |
-| `research-key` | Creates the research key of the dispatcher, the controller and the collector's runner metrics scrape. Without the part name, setup skips it while research is disabled. [Research](research.md) | Yes | Yes | Yes |
 | `insight-key` | Creates the passwords and keys of the enabled OpenLIT once and never replaces them, because its database keeps the first ones. Adds entries introduced by later versions to an existing file. With OpenLIT disabled there is nothing to create. [Insight](insight.md#enable-insight) | Yes | Yes | Yes |
 | `apt-repository` | Builds the local APT test repository from the built terminal image in the installer cache's `deb/test-repository/`, which backups carry, and names the guide that explains its settings. It needs network access. Without the part name, setup skips it while the terminal server is disabled or its image is missing. [APT file repository test](terminal-server.md#apt-file-repository-test) | Yes | Yes | Yes |
 | `signature-key` | Downloads the release's public signing key from `[package] code_signature_key_url`, prints its SHA-256, and pins it with `code_signature = authentication` in the deployment's `config.ini`. It refuses a key that did not sign the running installation, and replaces a different pinned key only with `--force`. A wheel deployment has no signature. [Code signature checks](configuration.md#code-signature-checks) | No | Named | Named |
@@ -138,8 +137,6 @@ that `setup config` creates make one.
   prints the restore command to run next. There, the `docker`, `toolkit` and
   `test-packages` parts install from the backup's `installers` without
   downloads; a part whose installers are missing from the backup is skipped.
-- When the terminal server is enabled but its key is missing, setup prints
-  the command that creates it.
 - `--archive PATH` selects the backup folder or archive for setup outside the
   backup folder.
 - `-f`, `--force` replaces what the named parts would keep, for example
@@ -276,8 +273,8 @@ Pull updated upstream base images and rebuild the same local images as
 
 ### download
 
-Omit parts to download the selected chat and research models, prepare tools
-when MCPO is enabled and stage recipes when research is enabled.
+Omit parts to download the selected chat and research models and prepare tools
+when MCPO is enabled.
 
 - `models` fetches the entries of `models.ini` that name a Hugging Face model at
   their pinned commit and imports them with the `path` entries: chat GGUF files
@@ -285,11 +282,6 @@ when MCPO is enabled and stage recipes when research is enabled.
   stops serving, downloads and verifies on the host, then imports in one
   disposable container without a network. This part accepts `--models-file PATH`.
   [Select models](launcher.md#select-models)
-- `research` requires `[research] enabled = true` or `manual` and runs after `models`. It
-  downloads the adapters of the `[research] recipes` that the research volume
-  lacks, checks their size, SHA-256 and fit to the model's weights in the
-  Ollama store, and stages recipes, experiment manifests and runner hooks.
-  [Research](research.md#prepare-a-recipe)
 - `mcpo` requires MCPO to be enabled. It prepares missing tools for the
   selected definition and image without switching serving profiles. It shows
   each download and prints diagnostics for the tools that fail. When both
@@ -315,12 +307,11 @@ Use `--models-file PATH`, `--config-dir PATH`, `--namespace NAME` and `--dry-run
 saved model store, and the terminal server when enabled. Starting one profile
 stops the other, because both use the same volumes. One Compose `up` starts the
 serving services; MCPO, web search and the terminal server start as Compose
-dependencies in the same pass. Insight services, the research controller and the MS-SWIFT web UI set to `true` start with serving.
+dependencies in the same pass. Insight services and the MS-SWIFT web UI set to `true` start with serving.
 
 `loaf run insight` starts the insight services (OpenLIT and the telemetry collector) set to `true` or `manual`, and
-`loaf run research` the research services set to `true` or `manual`: the research controller and the MS-SWIFT web UI.
-Both keep the serving containers running; the controller needs a serving profile with the research dispatcher, which
-a real run checks first. The research commands start the controller themselves when it is not running.
+`loaf run research` starts the MS-SWIFT web UI and its sign-in gate when they are set to `true` or `manual`.
+Both keep the serving containers running.
 [Insight](insight.md) · [Research](research.md)
 
 - `offline` puts Ollama on an internal network and gives WebUI its offline
@@ -363,7 +354,7 @@ profile, restart restarts the profile that serves now and
 refuses when none or both have running containers; a dry run then cannot ask
 Docker and needs the profile. `restart PROFILE` stops the insight services and
 brings back those set to `true`. `loaf restart insight` recreates the insight
-services and the research controller set to `true` or `manual` with their current settings.
+services set to `true` or `manual` with their current settings.
 
 Restart serves on CPU when the running Ollama serves on CPU, as after
 `loaf run offline --cpu`, so it keeps a CPU-only host serving. Use
@@ -426,8 +417,8 @@ Compose commands and the AMD details.
 Stop the selected deployment's services and remove their Compose containers.
 `loaf stop offline` or `loaf stop online` stops only that profile's Ollama and
 WebUI. The terminal server, insight and research services also stop if the other profile
-is idle. `loaf stop insight` stops the insight services; `loaf stop research` stops the research controller, which
-cancels active runs at their next request, and the web UI. Without a profile, `stop` stops every service, the downloader and the
+is idle. `loaf stop insight` stops the insight services; `loaf stop research` stops the MS-SWIFT web UI and its sign-in gate.
+Without a profile, `stop` stops every service, the downloader and the
 terminal server included. Compose removes the containers and any project
 network that no kept service still uses; a network used by the other profile
 stays. Named volumes, bind-mounted files, images, container logs and files in a
@@ -442,23 +433,8 @@ how a real run decides.
 
 ### research
 
-Submit, inspect and export experiments on the models that Ollama serves.
-`[research] enabled = true` or `manual` lets Ollama start each model runner through
-the research hook. The controller commands start the controller when it is not running and a serving profile with
-the dispatcher runs; `loaf run research` starts it ahead of time. The commands reach the
-controller with `docker compose exec`, so its API needs no host port. Each uses
-`--config-dir PATH` and `--namespace NAME`. [Research](research.md)
-
-| Command | Effect |
-| --- | --- |
-| `research submit NAME\|FILE` | Runs a staged experiment by name, or a manifest file. `--wait` prints the result and returns nonzero unless the run completes. |
-| `research list` | Lists the runs with their state. |
-| `research show RUN` | Shows a run's state, runner and device, margins per arm and example, its conformance and its reproduction. |
-| `research cancel RUN` | Cancels an active run at its next request. |
-| `research export RUN` | Writes the manifest, recipe, environment and result as `RUN.tar.gz`, or to `--output PATH`. `--with-raw` adds the raw runner responses. |
-| `research reproduce RUN` | Runs a completed run's manifest again and compares each arm within the tolerance. Takes `--wait`. |
-| `research runners` | Lists the model runners that Ollama loaded through the research hook, with their device. |
-| `research capabilities` | Shows the operations that the controller offers, the runner builds and devices where a conformance experiment qualified them, and each staged experiment's manifest digest. [Capabilities](research.md#capabilities-and-api-v2) |
+Train, evaluate, export and compare research models with MS-SWIFT, and manage the web UI accounts.
+`loaf run research` and `loaf stop research` start and stop the MS-SWIFT web UI and its sign-in gate.
 
 The training commands need `[research.training] enabled = true` and the worker image from `loaf build`. Each runs
 one disposable MS-SWIFT worker container without a network, which reads the research models volume and one
@@ -473,10 +449,8 @@ Datasets and prompt files are `research/datasets/NAME.jsonl` files of the settin
 | `research evaluate MODEL PROMPTS` | Answers a prompt file with MODEL, with the adapter of the run that `--adapter RUN` names. Takes `--template`. |
 | `research export RUN --as CHAT` | Merges the run into a GGUF file (`--quantization`, default `Q8_0`) and imports it as the Ollama chat model CHAT; an existing model is never replaced. Serving stops during the import, and the profile that ran restarts. |
 | `research compare EVAL_RUN CHAT` | Answers the evaluation's prompts with the Ollama model CHAT in a disposable container without a network, and records both answers side by side with the exact-match counts. |
-| `research list` | Lists the controller runs, then the training runs, evaluations and exports; an export is releasable once `compare` ran on its chat model with an evaluation of its own adapter. |
-
-See [run](#run), [restart](#restart) and [stop](#stop) for the controller's
-lifecycle. [Insight](insight.md)
+| `research list` | Lists the training runs, evaluations and exports; an export is releasable once `compare` ran on its chat model with an evaluation of its own adapter. |
+| `research ui-account NAME` | Creates the MS-SWIFT web UI account NAME, or gives it a new generated password, and prints the password once. `--remove` deletes the account. A running sign-in gate restarts, which signs every account out. Takes `--config-dir` and `--namespace`. [The MS-SWIFT web UI](research.md#the-ms-swift-web-ui) |
 
 ### docker
 
@@ -507,7 +481,7 @@ prints the command that includes `containers`. A removed image tag that
 another deployment also uses keeps the image for that deployment. Base
 images, build cache and other projects' resources stay. Uses `--dry-run`.
 
-- `-f`, `--force` removes without asking. Without a terminal, `rm` requires it. The former `--yes` names it.
+- `-f`, `--force` removes without asking. Without a terminal, `rm` requires `--force`. The former `--yes` names it.
 
 Removed volumes cannot be recovered; save them first with `loaf backup volumes`.
 An offline host cannot rebuild removed images; `loaf restore images` brings
@@ -521,21 +495,11 @@ records the hash of every member and of the executable. Backup shows progress
 by stage, then reports the saved folder, its contents and the SHA-256 values
 to record apart from the transfer media.
 
-Name the types `source`, `config`, `installers`, `images`, `models`, `webui`,
-`terminal`, `mcpo`, `research`, `research-runs`,
-`research-training`, `insight-openlit` and `research-models`, or the aliases `project` and
-`volumes`, or omit them to save every available type. `source` is available in a
-source checkout; `terminal` adds `webui`. Without type names, `terminal` is
-included when the terminal server is enabled and `[terminal_server]
-include_in_backup` is true, the default; `research`, the recipes, adapters and
-manifests, when research is enabled and `[research] include_in_backup` is true;
-and `research-runs` only with `[research.controller] include_runs_in_backup = true`.
-Each enabled telemetry destination is included according to its `include_in_backup`
-setting. Backup includes `research-models`, the safetensors research models. `research-training`, the MS-SWIFT worker's outputs, joins them while `[research.training]` is enabled, and
-`volumes` includes
-staged research artifacts, the research models and the training outputs. The research runs and OpenLIT
-types stop serving to capture consistent data.
-[Archive contents](transfer.md#select-archive-types)
+Name the types to save, or omit them to save every available type. The types are `source`, `config`,
+`installers`, `images`, `models`, `webui`, `terminal`, `mcpo`, `research-models`,
+`research-training` and `insight-openlit`. The aliases `project` (`config` and `installers`) and `volumes`
+group the others. `source` needs a source checkout, and `terminal` adds `webui`. Which types a backup includes
+by default, and what each one holds, is in [Archive contents](transfer.md#select-archive-types).
 
 A source checkout builds the executable from its working files first. Other
 installations include the running standalone executable, or the one that the
@@ -601,7 +565,7 @@ data. **Next step** shows `setup terminal-server-key` when the terminal
 server is enabled and its key is missing. Otherwise it shows `run offline`,
 with `--cpu` after a CPU replay. A note follows when the settings let models
 run chat container commands as root. A selected backup supplies its saved
-namespace. Only `source`, `installers`, `models`, `research`, `research-models` and `research-training` restore
+namespace. Only `source`, `installers`, `models`, `research-models` and `research-training` restore
 into another `--namespace`.
 
 Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, and `-a` or
@@ -685,7 +649,7 @@ Uses `--config-dir PATH`.
 
 ### test
 
-Run the unittest suite. The Debian launcher uses its bundled suite by
+Run the verification suite. The Debian launcher uses its bundled suite by
 default. To run checkout tests, use the checkout's launcher or select the
 checkout with `--project-dir PATH`. The Debian launcher uses the selected
 checkout's editable virtualenv. Use `--config-dir PATH` to select test
