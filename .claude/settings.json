@@ -1,0 +1,11 @@
+{
+  "model": "opus",
+  "effortLevel": "medium",
+  "permissions": {
+    "defaultMode": "bypassPermissions"
+  },
+  "env": {
+    "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
+    "CLAUDE_CODE_SUBAGENT_EFFORT": "medium"
+  }
+}

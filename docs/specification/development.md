@@ -61,6 +61,8 @@ Keep the `/records` documentation each between min. 500 and max. 1000 lines, if 
 Keep the entries exactly as they were during the procedure.
 
 ## Development Rules
+- Only read big source files like `python-package/src/loaf/cli.py` whole when absolutely necessary.
+  Search them with Grep or `grep -n`, or read only the lines you need with an offset and limit.
 - Explain each behavior in one place and link to it from elsewhere: commands and options in
   [CLI reference](../cli-help.md), every other topic in the guide that the repository map names.
   Change that guide and its examples together with the behavior.
