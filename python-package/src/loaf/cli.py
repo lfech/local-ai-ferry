@@ -274,6 +274,7 @@ class Compose:
         verbose: int = 0,
         build_apt_sources: bool = False,
         log_name: str = "compose",
+        datasets_dir: Path | None = None,
     ) -> None:
         # Resolve cwd when called, not when the package is imported or installed.
         self.project_dir = (project_dir or Path.cwd()).resolve()
@@ -290,6 +291,8 @@ class Compose:
         # loaf build --with-apt-repos: the [terminal_server] APT settings also serve the terminal image's build.
         self.build_apt_sources = build_apt_sources
         self.mcpo_generation = ""
+        # The project's highest settings layer's research/datasets, which the web UI mounts read-only.
+        self.datasets_dir = datasets_dir
 
     # Assemble the Compose command line for a planned step and its profiles.
     def command(self, step: Step) -> list[str]:
@@ -309,6 +312,8 @@ class Compose:
         if self.settings.mcpo_enabled:
             files += (assets.DATA_DIR / "compose.mcpo-webui.yml",)
         files += research.compose_files(self.settings)
+        if training.uses_gpu(self.settings) and insight.enabled(self.settings, "ui"):
+            files += (assets.DATA_DIR / "compose.research-ui-gpu.yml",)
         files += insight.compose_files(self.settings)
         if self.starts_terminal(step):
             if self.settings.terminal_server_apt_source_file is not None:
@@ -342,6 +347,8 @@ class Compose:
             variables["ROCR_VISIBLE_DEVICES"] = self.settings.rocr_visible_devices
         if self.settings.terminal_server_enabled:
             variables["LOAF_TERMINAL_SECRET_FILE"] = str(self.terminal_secret_file())
+        if self.datasets_dir is not None:
+            variables["LOAF_RESEARCH_DATASETS_DIR"] = str(self.datasets_dir)
         if research.active(self.settings):
             variables["LOAF_RESEARCH_SECRET_FILE"] = str(self.research_secret_file())
         variables.update(insight.compose_variables(self.settings, self.project_dir))
@@ -993,10 +1000,12 @@ RESEARCH_HELP = {
         "Run a staged experiment by name, or an experiment manifest file.", (*RESEARCH_OPTIONS, "--wait"),
         "With --wait, print the result and return nonzero unless the run completes.",
     ),
-    "list": CommandHelp("List the research runs.", RESEARCH_OPTIONS),
+    "list": CommandHelp(
+        "List the research runs of the controller and the training outputs, in two sections.", RESEARCH_OPTIONS,
+        "Training outputs show each export's chat model and whether it is releasable."),
     "show": CommandHelp("Show a run's state and result.", RESEARCH_OPTIONS),
     "cancel": CommandHelp("Cancel an active run at its next request.", RESEARCH_OPTIONS),
-    "export": CommandHelp(
+    "archive": CommandHelp(
         "Write a run's manifest, recipe and result as a .tar.gz file.", (*RESEARCH_OPTIONS, "--output", "--with-raw"),
         "--with-raw adds every raw runner response, which holds the prompts' token IDs.",
     ),
@@ -1025,20 +1034,18 @@ RESEARCH_HELP.update({
         "PROMPTS is a research/datasets/NAME.jsonl file whose lines hold {\"messages\": [...]}. The evaluation is named\n"
         "by --name, else evaluate-TIMESTAMP.",
     ),
-    "export-model": CommandHelp(
+    "export": CommandHelp(
         "Merge a training run into a GGUF file and import it into Ollama as a chat model.",
         (*TRAINING_OPTIONS, "--as", "--quantization", "--template"),
         "RUN is a training run. --as names the new chat model; an existing Ollama model is never replaced. Serving\n"
-        "stops during the import, like loaf import models. Quantizations: " + ", ".join(training.QUANTIZATIONS)
+        "stops during the import and the profile that ran restarts. Quantizations: " + ", ".join(training.QUANTIZATIONS)
         + " (default Q8_0).",
     ),
     "compare": CommandHelp(
         "Answer an evaluation's prompts with an Ollama chat model and record both answers side by side.",
         (*RESEARCH_OPTIONS, "--dry-run"),
-        "The record lets loaf research outputs mark the export of that chat model as releasable.",
+        "The record lets loaf research list mark the export of that chat model as releasable.",
     ),
-    "outputs": CommandHelp("List the training runs, evaluations and exports of the research training volume.",
-                           RESEARCH_OPTIONS),
 })
 RESEARCH_OPERANDS = {**research.COMMANDS, **training.COMMANDS}
 SUBCOMMAND_HELP = {"integration": INTEGRATION_HELP, "docker": DOCKER_HELP, "completion": COMPLETION_HELP,
@@ -1126,7 +1133,7 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--with-apt-repos", action="store_true",
         help="Apply the [terminal_server] APT settings to the terminal image build.")
     add("--wait", action="store_true", help="Wait for the research run and print its result.")
-    add("--output", type=Path, metavar="PATH", help="Write the research export to PATH (default: RUN.tar.gz).")
+    add("--output", type=Path, metavar="PATH", help="Write the research run archive to PATH (default: RUN.tar.gz).")
     add("--with-raw", action="store_true", help="Include the raw runner responses in the research export.")
     add("--name", metavar="NAME", help="Name the new run, evaluation or export (default: KIND-TIMESTAMP).")
     add("--epochs", type=int, metavar="N", help="Training epochs (worker default 1).")
@@ -2303,6 +2310,8 @@ def insight_lifecycle(args, scope: Scope, compose: Compose, action: str, *, prof
     with project_lock(lock_path):
         if with_controller:
             require_dispatcher(scope, compose)
+        if training.UI_SERVICE in start:
+            prepare_research_ui(compose, scope)
         execute_plan(compose, steps, lock_path=None)
 
     print_ready(f"{profile.capitalize()} is ready", insight.ready_entries(scope.settings, "true", "manual",
@@ -2318,6 +2327,12 @@ def insight_lifecycle(args, scope: Scope, compose: Compose, action: str, *, prof
         compose.execute(Step((profile,), ("logs", "--follow", "--tail", "0", *start)))
 
     return 0
+
+
+# Create what the web UI mounts before it starts: its folder in the training volume and the datasets folder.
+def prepare_research_ui(compose: Compose, scope: Scope) -> None:
+    if compose.datasets_dir is not None:
+        training.prepare_ui(scope.project_dir, scope.namespace, compose.datasets_dir, verbose=compose.verbose)
 
 
 # Start the research controller for a command that needs it, unless it already runs.
@@ -2338,14 +2353,13 @@ def ensure_controller(scope: Scope, compose: Compose) -> None:
         execute_plan(compose, [step], lock_path=None)
 
 
-# --- Research training: loaf research train, evaluate, export-model, compare and outputs ---
+# --- Research training: loaf research train, evaluate, export and compare, and the training part of list ---
 # The options that each training command accepts, by the name of their argparse destination.
 TRAINING_OPTION_NAMES = {
     "train": {"name", "epochs", "learning_rate", "rank", "max_steps", "seed", "template"},
     "evaluate": {"name", "adapter", "template"},
-    "export-model": {"name", "as_name", "quantization", "template"},
+    "export": {"name", "as_name", "quantization", "template"},
     "compare": set(),
-    "outputs": set(),
 }
 EVERY_TRAINING_OPTION = set().union(*TRAINING_OPTION_NAMES.values())
 
@@ -2357,8 +2371,8 @@ def check_training_options(parser, args, command: str | None) -> None:
     if extra := given - allowed:
         flags = ", ".join("--" + ("as" if name == "as_name" else name.replace("_", "-")) for name in sorted(extra))
         parser.error(f"{flags} {'is' if len(extra) == 1 else 'are'} not supported by research {command}.")
-    if command == "export-model" and args.as_name is None and not args.help:
-        parser.error("research export-model requires --as CHAT, the name of the new Ollama chat model.")
+    if command == "export" and args.as_name is None and not args.help:
+        parser.error("research export requires --as CHAT, the name of the new Ollama chat model.")
 
 
 # Run one training command: the worker containers, the volume listing or the Ollama comparison.
@@ -2372,41 +2386,66 @@ def training_command(args, scope: Scope, compose: Compose, command: str, operand
         name = training.train(project, namespace, settings, scope.layer_dirs, *operands, args.name, options, **common)
         if not args.dry_run:
             print(f"Training run {name} is in {training.volume_name(namespace)}. Next: " + next_command(
-                project, scope.override_dir, None, "research", "export-model", name, "--as", "CHAT",
+                project, scope.override_dir, None, "research", "export", name, "--as", "CHAT",
                 system=scope.system_mode), flush=True)
     elif command == "evaluate":
         name = training.evaluate(project, namespace, settings, scope.layer_dirs, *operands, args.name, options,
                                  **common)
         if not args.dry_run:
             print(f"Evaluation {name} is in {training.volume_name(namespace)}.", flush=True)
-    elif command == "export-model":
-        export_model(args, scope, compose, operands[0], options)
+    elif command == "export":
+        export_chat(args, scope, compose, operands[0], options)
     elif command == "compare":
         record = training.compare(project, namespace, settings, *operands, **common)
         if record:
             print(f"{record['exact_matches']} of {record['prompts']} answers of {record['chat']} match "
                   f"{record['evaluation']} exactly; {record['differences']} differ. The record is "
-                  f"{record['evaluation']}/{training.COMPARISON_RECORD} in {training.volume_name(namespace)}.",
-                  flush=True)
-    else:
-        entries = training.outputs(project, namespace, verbose=args.verbose)
-        lines = training.describe_outputs(entries)
-        print("\n".join(lines) if lines else f"{training.volume_name(namespace)} has no outputs.", flush=True)
+                  f"{record['evaluation']}/{training.comparison_files(record['chat'])[0]} in "
+                  f"{training.volume_name(namespace)}.", flush=True)
 
     return 0
 
 
-# Merge a training run into a GGUF file and import it as an Ollama chat model.
-def export_model(args, scope: Scope, compose: Compose, run: str, options: dict) -> None:
+# loaf research list: the training outputs and the controller's runs, each in its own section.
+def research_list(args, scope: Scope, compose: Compose) -> int:
+    settings, namespace = scope.settings, scope.namespace
+    if not training.enabled(settings):
+        return research_client(args, scope, compose, "list", None)
+
+    lines = training.describe_outputs(training.outputs(scope.project_dir, namespace, verbose=args.verbose))
+    print(f"Training outputs ({training.volume_name(namespace)})")
+    print("\n".join(lines) if lines else "  none", flush=True)
+    if not research.active(settings):
+        return 0
+    print("\nResearch runs", flush=True)
+    return research_client(args, scope, compose, "list", None)
+
+
+# The command line that starts a serving profile again, as main() takes it.
+def serving_arguments(args, scope: Scope, profile: str, cpu: bool) -> list[str]:
+    arguments = ["--system"] if scope.system_mode else ["--project-dir", str(scope.project_dir)]
+    if args.config_dir is not None:
+        arguments += ["--config-dir", str(args.config_dir)]
+    if args.namespace_name:
+        arguments += ["--namespace", args.namespace_name]
+    elif args.namespace_name is not None:
+        arguments.append("--namespace=")
+    return [*arguments, "run", profile, *(["--cpu"] if cpu else [])]
+
+
+# Merge a training run into a GGUF file, import it as an Ollama chat model and restart the serving that ran.
+def export_chat(args, scope: Scope, compose: Compose, run: str, options: dict) -> None:
     project, namespace = scope.project_dir, scope.namespace
     ollama_name = training.chat_name(args.as_name)
     name, _ = training.export_gguf(project, namespace, scope.settings, run, args.name, options, ollama_name,
                                    dry_run=args.dry_run, verbose=args.verbose)
     if args.dry_run:
         print(f"Then copy {name}/model.gguf out of {training.volume_name(namespace)} and import it as {ollama_name}; "
-              "serving stops during the import.")
+              "serving stops during the import and the profile that ran restarts.")
         return
 
+    # The import stops every serving profile, so remember which one ran and whether on CPU.
+    state = serving_state(compose)
     try:
         with models.scratch_folder() as folder:
             gguf = Path(folder) / "model.gguf"
@@ -2417,12 +2456,17 @@ def export_model(args, scope: Scope, compose: Compose, run: str, options: dict) 
                            lock_path=project / PROJECT_LOCK, dry_run=False)
     finally:
         training.remove_output(project, namespace, f"{name}/merged", verbose=args.verbose)
+        # Serving comes back also when the import failed, because the stop already happened.
+        if len(state.profiles) == 1:
+            main(serving_arguments(args, scope, state.profiles[0], state.cpu))
     training.record_import(project, namespace, name, ollama_name, verbose=args.verbose)
-    print(f"Export {name} is imported as {ollama_name}. It is releasable after loaf research compare shows its "
-          f"answers against an evaluation. Next: " + next_command(
-              project, scope.override_dir, None, "research", "compare", "EVALUATION", ollama_name,
-              system=scope.system_mode) + "\nResume serving with: " + next_command(
-              project, scope.override_dir, None, "run", "offline", system=scope.system_mode), flush=True)
+    resume = ("" if state.profiles else "\nNo serving profile ran before. Start one with: " + next_command(
+        project, scope.override_dir, None, "run", "offline", system=scope.system_mode))
+    print(f"Export {name} is imported as {ollama_name}"
+          + (f" and {state.profiles[0]} serving is running again." if len(state.profiles) == 1 else ".")
+          + " It is releasable after loaf research compare shows its answers against an evaluation. Next: "
+          + next_command(project, scope.override_dir, None, "research", "compare", "EVALUATION", ollama_name,
+                         system=scope.system_mode) + resume, flush=True)
 
 
 # Proxy one research command into the controller container.
@@ -2448,15 +2492,16 @@ def research_client(args, scope: Scope, compose: Compose, command: str, operand:
 
     if args.wait:
         arguments.append("--wait")
-    if command == "export" and args.with_raw:
+    if command == "archive" and args.with_raw:
         arguments.append("--raw")
 
-    step = research.client_step(command, *arguments)
+    # The controller's client still calls the run archive export.
+    step = research.client_step("export" if command == "archive" else command, *arguments)
     if compose.verbose >= 2:
         compose.trace(step)
 
     environment = compose.environment(compose.variables(step))
-    if command != "export":
+    if command != "archive":
         return subprocess.run(compose.command(step), cwd=compose.project_dir, env=environment, input=stdin,
                               check=False).returncode
 
@@ -2620,8 +2665,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
     if args.wait and research_command not in ("submit", "reproduce"):
         parser.error("--wait is only supported by research submit and research reproduce.")
-    if (args.output is not None or args.with_raw) and research_command != "export":
-        parser.error("--output and --with-raw are only supported by research export.")
+    if (args.output is not None or args.with_raw) and research_command != "archive":
+        parser.error("--output and --with-raw are only supported by research archive.")
     if args.mode == "research" and args.dry_run and research_command not in training.COMMANDS:
         parser.error("research commands talk to the running controller. Omit --dry-run.")
     if args.mode == "research":
@@ -3138,13 +3183,16 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             raise config.ConfigError(problem)
 
         compose = Compose(project_dir, files=compose_files, namespace=namespace, settings=settings, verbose=args.verbose,
-                          build_apt_sources=args.with_apt_repos, log_name=args.mode)
+                          build_apt_sources=args.with_apt_repos, log_name=args.mode,
+                          datasets_dir=scope.config_dir / training.DATASETS_DIR)
         # The insight profile has its own lifecycle and does not use the serving plan.
         if serving in insight.PROFILES:
             return insight_lifecycle(args, scope, compose, args.mode, profile=serving, timeout=timeout,
                                      remove_containers=remove_containers)
         if args.mode == "research" and research_command in training.COMMANDS:
             return training_command(args, scope, compose, research_command, research_operands)
+        if args.mode == "research" and research_command == "list":
+            return research_list(args, scope, compose)
         if args.mode == "research":
             return research_client(args, scope, compose, research_command, research_operand)
 
@@ -3205,7 +3253,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                     serving = workflow_mode = state.profiles[0]
                 cpu = args.cpu or (args.mode == "restart" and state.cpu)
                 compose = Compose(project_dir, files=serving_files(cpu), namespace=namespace,
-                                  settings=settings, verbose=args.verbose, log_name=args.mode)
+                                  settings=settings, verbose=args.verbose, log_name=args.mode,
+                                  datasets_dir=scope.config_dir / training.DATASETS_DIR)
                 # The terminal server serves both profiles, so stopping one keeps it while the other one serves.
                 other = next(profile for profile in SERVING if profile != serving)
                 steps = plan(args.mode, wait_timeout=timeout, terminal_server=terminal,
@@ -3220,12 +3269,16 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                         verbose=compose.verbose,
                     )
                 check_gpu_host(cpu)
+                if args.mode in ("run", "restart") and training.UI_SERVICE in insight.services(settings, "true"):
+                    prepare_research_ui(compose, scope)
                 execute_plan(compose, steps, lock_path=None)
         else:
             if args.dry_run:
                 print_notes(serving_notes(settings, args.mode))
             else:
                 check_gpu_host(cpu)
+            if not args.dry_run and args.mode == "run" and training.UI_SERVICE in insight.services(settings, "true"):
+                prepare_research_ui(compose, scope)
             if args.mode == "import" or "models" in download_parts:
                 models_command(compose, model_set, models_file, download=args.mode == "download",
                                lock_path=lock_path, dry_run=args.dry_run)

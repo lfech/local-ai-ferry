@@ -9,6 +9,14 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-10 17:05 CET — M0 audit fixes, unit level
+
+- Scope: working tree after commit 75a2f0f. The developer was stopped on the author's request before its live checks;
+  three tests still expected mixed-case chat names and were updated to the lowercase rule.
+- Unit suite: 578 tests, 71 opt-in skips; documentation checks and `git diff --check` pass.
+- Not run live: `research export` restarting the previous profile, the web UI's `ui/` subpath mount boundary and
+  datasets mount, re-import over a saved Modelfile, per-chat comparison records against Docker, the GPU memory share.
+
 ## 2026-12-10 16:37 CET — M0 workflow through the loaf CLI
 
 - Scope: working tree on `llm-research`, copied into the disposable `rx` namespace with `swift_image =

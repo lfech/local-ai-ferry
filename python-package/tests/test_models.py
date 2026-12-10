@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -34,7 +35,7 @@ class ModelFileTests(unittest.TestCase):
         found = read(CHAT + "[models.chat.qwen2.5-0.5b]\nname = Tiny:q4\nmodel_gguf = hf.co/a/b:Q8_0\n"
                      f"revision_gguf = {OTHER}\n" + RESEARCH + "[models.research.qwen2.5-0.5b-instruct]\n"
                      f"model_safetensors = hf.co/Qwen/Qwen2.5-0.5B-Instruct\nrevision_safetensors = {OTHER}\n")
-        self.assertEqual([m.ollama_name for m in found.chat], ["small:latest", "Tiny:q4"])
+        self.assertEqual([m.ollama_name for m in found.chat], ["small:latest", "tiny:q4"])
         self.assertEqual(found.chat[0], models.ChatModel("small", "small:latest", "owner/repo-GGUF", "Q4_K_M", REV))
         self.assertEqual(found.chat[1].section, "qwen2.5-0.5b")
         self.assertEqual([m.name for m in found.research], ["tiny", "qwen2.5-0.5b-instruct"])
@@ -384,6 +385,92 @@ class ScriptTests(unittest.TestCase):
         for name in ("../x", "a/b", ".hidden", ""):
             with self.subTest(name=name), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
                 self.script.check_research({**self.item(), "name": name})
+
+
+# Chat imports against a fake Ollama: registrations, saved Modelfiles and the refusals of an existing name.
+class ChatScriptTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.script = load_script()
+        self.script.CONFIG = self.root / "config"
+        self.script.MODELS = self.root / "models"
+        self.registered = {}
+        self.script.ollama = self.fake_ollama
+        self.files = {}
+
+    # A fake `ollama` client: create reads FROM <file>, show prints the registered blob.
+    def fake_ollama(self, *arguments, check=True):
+        if arguments[0] == "create":
+            source = Path(arguments[2]).read_text().split(" ", 1)[1].strip()
+            self.registered[arguments[3]] = self.files[source]
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+        digest = self.registered.get(arguments[2])
+        if digest is None:
+            return subprocess.CompletedProcess(arguments, 1, "", "not found")
+        return subprocess.CompletedProcess(arguments, 0, f"FROM /ollama/models/blobs/sha256-{digest}\n", "")
+
+    def item(self, data=b"abc", name="tuned:latest", section="tuned"):
+        path = self.root / f"{section}-{len(data)}.gguf"
+        path.write_bytes(data)
+        digest = sha256(data).hexdigest()
+        self.files[str(path)] = digest
+        return {"name": name, "section": section, "path": str(path), "sha256": digest, "size": len(data)}
+
+    def run_import(self, item):
+        with redirect_stdout(io.StringIO()):
+            self.script.import_chat(item, self.script.check_chat(item))
+
+    # A new import registers the model and saves the definition that startup replays, so a stale one cannot win.
+    def test_import_refreshes_the_saved_modelfile(self):
+        item = self.item()
+        saved = self.script.CONFIG / "tuned:latest.model"
+        saved.parent.mkdir(parents=True)
+        # An earlier registration of that name left a Modelfile that offline startup would replay.
+        saved.write_text("FROM /ollama/models/blobs/sha256-" + "e" * 64 + "\n")
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()) as errors:
+            self.script.check_chat(item)
+        self.assertIn("Ollama already has tuned:latest with other content", errors.getvalue())
+        saved.unlink()
+        self.run_import(item)
+        self.assertEqual(saved.read_text(), f"FROM /ollama/models/blobs/sha256-{item['sha256']}\n")
+        record = json.loads((self.script.CONFIG / "tuned:latest.loaf.json").read_text())
+        self.assertEqual(record, {"section": "tuned", "sha256": item["sha256"]})
+
+    # The same file again is a no-op that still refreshes the saved Modelfile.
+    def test_the_same_content_is_kept_and_its_saved_modelfile_refreshed(self):
+        item = self.item()
+        self.run_import(item)
+        (self.script.CONFIG / "tuned:latest.model").write_text("stale")
+        self.assertEqual(self.script.check_chat(item), "same")
+        self.run_import(item)
+        self.assertIn(item["sha256"], (self.script.CONFIG / "tuned:latest.model").read_text())
+
+    # Another entry cannot take a name over; the entry that created it may replace its model.
+    def test_a_name_with_other_content_is_replaced_only_by_its_own_entry(self):
+        self.run_import(self.item())
+        other = self.item(b"different", section="elsewhere")
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            self.script.check_chat(other)
+        self.assertEqual(self.registered["tuned:latest"], sha256(b"abc").hexdigest())
+        again = self.item(b"changed")
+        self.assertEqual(self.script.check_chat(again), "replace")
+        self.run_import(again)
+        self.assertEqual(self.registered["tuned:latest"], sha256(b"changed").hexdigest())
+        self.assertIn(again["sha256"], (self.script.CONFIG / "tuned:latest.model").read_text())
+        # A model that Ollama has from elsewhere, without loaf's record, is never replaced either.
+        self.registered["pulled:latest"] = "d" * 64
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            self.script.check_chat(self.item(b"x", name="pulled:latest", section="pulled"))
+
+    # A manifest in the volume holds the name even when Ollama is not asked.
+    def test_a_manifest_holds_the_name(self):
+        manifest = self.script.MODELS / "manifests-v2/ollama.com/library/tuned/latest"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text("{}")
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            self.script.check_chat(self.item())
 
 
 # --- The command: dry runs change nothing, and a failed preparation never reaches Docker ---

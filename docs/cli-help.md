@@ -471,9 +471,9 @@ Datasets and prompt files are `research/datasets/NAME.jsonl` files of the settin
 | --- | --- |
 | `research train MODEL DATASET` | Trains a LoRA adapter on the research model MODEL. Takes `--epochs`, `--learning-rate`, `--rank`, `--max-steps`, `--seed` and `--template`. |
 | `research evaluate MODEL PROMPTS` | Answers a prompt file with MODEL, with the adapter of the run that `--adapter RUN` names. Takes `--template`. |
-| `research export-model RUN --as CHAT` | Merges the run into a GGUF file (`--quantization`, default `Q8_0`) and imports it as the Ollama chat model CHAT; an existing model is never replaced. Serving stops during the import, like `loaf import models`. |
+| `research export RUN --as CHAT` | Merges the run into a GGUF file (`--quantization`, default `Q8_0`) and imports it as the Ollama chat model CHAT; an existing model is never replaced. Serving stops during the import, and the profile that ran restarts. |
 | `research compare EVAL_RUN CHAT` | Answers the evaluation's prompts with the Ollama model CHAT in a disposable container without a network, and records both answers side by side with the exact-match counts. |
-| `research outputs` | Lists the runs, evaluations and exports with their records; an export is releasable once `compare` ran on its chat model. |
+| `research list` | Lists the controller runs, then the training runs, evaluations and exports; an export is releasable once `compare` ran on its chat model with an evaluation of its own adapter. |
 
 See [run](#run), [restart](#restart) and [stop](#stop) for the controller's
 lifecycle. [Insight](insight.md)

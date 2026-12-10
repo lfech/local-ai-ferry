@@ -142,7 +142,7 @@ class IntegrationTests(StockDefaultsTestCase):
             f"[models.chat.apply]\nmodel_gguf = hf.co/owner/apply:Q5\nrevision_gguf = {PIN}\n", encoding="utf-8",
         )
         yaml = self.generate("continue")
-        for model_id in ("Chat:latest", "edit:latest", "apply:latest"):
+        for model_id in ("chat:latest", "edit:latest", "apply:latest"):
             self.assertIn(f'model: "{model_id}"', yaml)
         self.assertEqual(yaml.count('apiBase: "http://[::1]:3100/api"'), 3)
         self.assertEqual(yaml.count("apiKey: REPLACE_WITH_OPEN_WEBUI_API_KEY"), 3)
@@ -157,7 +157,7 @@ class IntegrationTests(StockDefaultsTestCase):
                             encoding="utf-8")
         yaml = self.generate("continue", "--models-file", str(override))
         self.assertIn('model: "override:latest"', yaml)
-        self.assertNotIn('model: "Chat:latest"', yaml)
+        self.assertNotIn('model: "chat:latest"', yaml)
 
     # Kilo config keeps the API key in the environment, never in JSON.
     def test_kilo_uses_selected_models_and_keeps_the_api_key_out_of_jsonc(self):
@@ -176,7 +176,7 @@ class IntegrationTests(StockDefaultsTestCase):
             output = self.generate("kilo")
         self.assertNotIn("fixture-key", output)
         settings = parse(output)
-        self.assertEqual(settings["model"], "loaf/Chat:latest")
+        self.assertEqual(settings["model"], "loaf/chat:latest")
         self.assertEqual(settings["small_model"], settings["model"])
         self.assertEqual(settings["default_agent"], "code")
         self.assertEqual(settings["$schema"], "https://app.kilo.ai/config.json")
@@ -195,9 +195,9 @@ class IntegrationTests(StockDefaultsTestCase):
         self.assertEqual(provider["options"], {
             "baseURL": "http://[::1]:3100/api", "apiKey": "{env:OPEN_WEBUI_API_KEY}",
         })
-        self.assertEqual(list(provider["models"]), ["Chat:latest", "code:latest"])
-        self.assertEqual(provider["models"]["Chat:latest"], {
-            "name": "Chat", "limit": {"context": 8192, "output": 2048},
+        self.assertEqual(list(provider["models"]), ["chat:latest", "code:latest"])
+        self.assertEqual(provider["models"]["chat:latest"], {
+            "name": "chat", "limit": {"context": 8192, "output": 2048},
         })
         override = self.project / "override.ini"
         override.write_text(f"[models.chat.override]\nmodel_gguf = hf.co/owner/override:Q5\nrevision_gguf = {PIN}\n",

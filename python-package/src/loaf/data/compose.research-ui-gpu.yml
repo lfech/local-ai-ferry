@@ -1,0 +1,11 @@
+# compose.research-ui-gpu.yml - loaf adds this file when the MS-SWIFT web UI runs from the CUDA worker image.
+# The NVIDIA driver and runtime belong on the Docker host.
+services:
+  research-ui:
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]

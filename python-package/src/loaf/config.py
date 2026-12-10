@@ -214,6 +214,14 @@ def system_config_value(value: str) -> Path | None:
     return Path(value) if value else None
 
 
+# The share of a GPU's memory that the research worker's vLLM may take.
+def gpu_share_value(value: str) -> float:
+    share = float(value)
+    if not 0.05 <= share <= 0.95:
+        raise ValueError("expected a share from 0.05 to 0.95")
+    return share
+
+
 # Reject empty references and whitespace that would split the image name.
 def image_value(value: str) -> str:
     if not value or any(character.isspace() for character in value):
@@ -556,6 +564,7 @@ class Settings:
     # [research.training] enabled builds the MS-SWIFT worker image and turns on loaf research train, evaluate and
     # export-model. [research.ui] starts the worker's MS-SWIFT web interface, bound to this host only.
     research_training_enabled: bool = setting("research.training", boolean_value, False)
+    research_training_gpu_memory_share: float = setting("research.training", gpu_share_value, 0.5)
     research_ui_enabled: str = setting("research.ui", service_mode_value, "false")
     research_ui_port: int = setting("research.ui", port_value, 7861, env="LOAF_RESEARCH_UI_PORT")
 

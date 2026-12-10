@@ -17,6 +17,8 @@ import sys
 import time
 
 RESEARCH_VOLUME = Path("/research-models")
+CONFIG = Path("/ollama/config")
+MODELS = Path("/ollama/models")
 MANIFEST = "loaf-model.json"
 CHUNK = 1024 * 1024
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
@@ -60,18 +62,71 @@ def start_server() -> subprocess.Popen:
     fail("Ollama was not ready after 120 seconds.")
 
 
-# Register a GGUF file as a chat model, unless the same file is registered under that name already.
-def import_chat(item: dict) -> None:
+# The Modelfile that offline serving replays at startup, and loaf's record of which models.ini entry made a model.
+def saved_modelfile(name: str) -> Path:
+    return CONFIG / f"{name}.model"
+
+
+def loaf_record(name: str) -> Path:
+    return CONFIG / f"{name}.loaf.json"
+
+
+# The SHA-256 of the GGUF blob that Ollama has registered under a name, or None without a registration.
+def registered_digest(name: str) -> str | None:
+    shown = ollama("show", "--modelfile", name, check=False)
+    found = re.search(r"^FROM .*sha256-([0-9a-f]{64})\s*$", shown.stdout or "", re.MULTILINE)
+    return found.group(1) if shown.returncode == 0 and found else None
+
+
+# Whether anything holds the name: a registration, a manifest, or a saved Modelfile that startup would replay.
+def name_exists(name: str) -> bool:
+    repository, _, tag = name.partition(":")
+    manifests = list(MODELS.glob(f"manifests*/*/library/{repository}/{tag}"))
+    return registered_digest(name) is not None or bool(manifests) or saved_modelfile(name).exists()
+
+
+# Decide what a chat import does, refusing before anything changes: same, new or replace.
+def check_chat(item: dict) -> str:
+    name = item["name"]
+    if registered_digest(name) == item["sha256"]:
+        return "same"
+    if not name_exists(name):
+        return "new"
+    try:
+        previous = json.loads(loaf_record(name).read_text(encoding="utf-8")).get("section")
+    except (OSError, ValueError):
+        previous = None
+    if previous != item["section"]:
+        fail(f"Ollama already has {name} with other content, and models.ini entry {item['section']} did not create "
+             f"it. Choose another name, or remove the model first (ollama rm {name} and its saved Modelfile).")
+    return "replace"
+
+
+# Write a file next to its destination and rename it, so a failure leaves the old content.
+def write_atomic(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.tmp")
+    temporary.write_text(text, encoding="utf-8")
+    temporary.replace(path)
+
+
+# Register a GGUF file as a chat model and refresh its saved Modelfile, which offline startup replays.
+def import_chat(item: dict, state: str) -> None:
     path = Path(item["path"])
     if digest(path) != item["sha256"]:
         fail(f"{path.name} changed after loaf checked it; nothing was imported for {item['name']}.")
-    shown = ollama("show", "--modelfile", item["name"], check=False)
-    if shown.returncode == 0 and f"sha256-{item['sha256']}" in shown.stdout:
+    if state == "same":
         print(f"Chat model {item['name']} is already registered.", flush=True)
-        return
-    Path("/tmp/Modelfile").write_text(f"FROM {path}\n", encoding="utf-8")
-    print(f"Register chat model {item['name']}", flush=True)
-    ollama("create", "--file", "/tmp/Modelfile", item["name"])
+    else:
+        Path("/tmp/Modelfile").write_text(f"FROM {path}\n", encoding="utf-8")
+        print(f"Register chat model {item['name']}", flush=True)
+        ollama("create", "--file", "/tmp/Modelfile", item["name"])
+    # A stale saved Modelfile of an earlier registration would revert this one at the next offline start.
+    shown = ollama("show", "--modelfile", item["name"], check=False)
+    if shown.returncode:
+        fail(f"cannot read the registration of {item['name']} back.")
+    write_atomic(saved_modelfile(item["name"]), shown.stdout)
+    write_atomic(loaf_record(item["name"]), json.dumps({"section": item["section"], "sha256": item["sha256"]}))
 
 
 # The files of an existing folder, for the comparison with a new import.
@@ -129,14 +184,16 @@ def main(plan_file: str) -> None:
     for item in plan["chat"]:
         if digest(Path(item["path"])) != item["sha256"]:
             fail(f"{Path(item['path']).name} changed after loaf checked it; nothing was imported.")
-    for item in new:
-        import_research(item)
-    if plan["chat"]:
-        server = start_server()
-        try:
-            for item in plan["chat"]:
-                import_chat(item)
-        finally:
+    server = start_server() if plan["chat"] else None
+    try:
+        # Every name is checked before the first copy or registration, so a refused import changes nothing.
+        states = {item["name"]: check_chat(item) for item in plan["chat"]}
+        for item in new:
+            import_research(item)
+        for item in plan["chat"]:
+            import_chat(item, states[item["name"]])
+    finally:
+        if server is not None:
             server.terminate()
             server.wait()
 

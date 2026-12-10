@@ -3,6 +3,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 import dataclasses
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -120,7 +121,8 @@ class NameTests(unittest.TestCase):
     def test_names_are_checked(self):
         self.assertEqual(training.chat_name("tuned"), "tuned:latest")
         self.assertEqual(training.chat_name("tuned:v2"), "tuned:v2")
-        for bad in ("Tuned", "a b", "../x", "", "x:", "-x"):
+        self.assertEqual(training.chat_name("Tuned"), "tuned:latest")
+        for bad in ("a b", "../x", "", "x:", "-x"):
             with self.subTest(bad=bad), self.assertRaises(training.TrainingError):
                 training.chat_name(bad)
         for bad in ("../x", "a/b", ".h", "", "a b"):
@@ -169,7 +171,7 @@ class WorkerTests(StockDefaultsTestCase):
                                           dataset=self.root / "research/datasets/data.jsonl")
         text = " ".join(map(str, command))
         for expected in ("--network none", "--user 1000:1000", "--read-only", "--cap-drop ALL", "--pull never",
-                         "--gpus all --ipc host", "loaf-v2-research-models:/models:ro", "loaf-v2-research-training:/runs",
+                         "--gpus all --shm-size 2g", "loaf-v2-research-models:/models:ro", "loaf-v2-research-training:/runs",
                          f"{self.root}/research/datasets/data.jsonl:/datasets/data.jsonl:ro",
                          "loaf/swift:v2 /opt/loaf-swift/train.py tiny data.jsonl r1"):
             self.assertIn(expected, text)
@@ -190,8 +192,8 @@ class WorkerTests(StockDefaultsTestCase):
                           "--learning-rate", "0.001", "--rank", "4", "--max-steps", "5", "--seed", "7",
                           "--template", "qwen"])
         # The volume is made writable for the worker's user before the worker runs.
-        chown = next(call for call in self.docker.calls if "chown" in call)
-        self.assertEqual(chown[-2:], ["1000:1000", "/runs"])
+        chown = next(call for call in self.docker.calls if "chown 1000:1000 /runs /runs/ui" in " ".join(call))
+        self.assertIn("mkdir -p /runs/ui", " ".join(chown))
         self.assertLess(self.docker.calls.index(chown), self.docker.calls.index(script))
 
     # A generated name is timestamped.
@@ -263,17 +265,33 @@ class WorkerTests(StockDefaultsTestCase):
         with self.assertRaisesRegex(training.TrainingError, "not a training run"):
             training.export_gguf(self.root, "loaf", self.cuda, "bad", "ex3", {}, "other:latest", dry_run=False)
 
+    # Put an evaluation with its manifest into the fake volume.
+    def evaluated(self, name):
+        data = "".join(json.dumps(row) + "\n" for row in ANSWERS).encode()
+        self.docker.files[f"/runs/{name}/answers.jsonl"] = data
+        self.docker.files[f"/runs/{name}/evaluation-manifest.json"] = json.dumps(
+            {"answers_sha256": hashlib.sha256(data).hexdigest()}).encode()
+
     # The comparison counts exact matches per prompt and writes both records next to the evaluation.
     def test_compare_records_the_answers_side_by_side(self):
         self.docker.existing = {"tuned:latest"}
-        self.docker.files["/runs/ev1/answers.jsonl"] = "".join(json.dumps(row) + "\n" for row in ANSWERS).encode()
+        self.evaluated("ev1")
         self.docker.replies["compare-chat.py"] = json.dumps({"blob": "f" * 64, "answers": ["Hello ", "Bye"]}).encode()
         record = training.compare(self.root, "loaf", self.cuda, "ev1", "tuned", dry_run=False)
         self.assertEqual((record["prompts"], record["exact_matches"], record["differences"]), (2, 1, 1))
         self.assertEqual([row["match"] for row in record["rows"]], [True, False])
-        written = json.loads(self.docker.files["/runs/ev1/comparison.json"])
+        written = json.loads(self.docker.files["/runs/ev1/comparison-tuned@latest.json"])
         self.assertEqual((written["chat"], written["chat_blob_sha256"]), ("tuned:latest", "f" * 64))
-        self.assertIn(b'"answer": "Bye"', self.docker.files["/runs/ev1/ollama-answers.jsonl"])
+        self.assertIn(b'"answer": "Bye"', self.docker.files["/runs/ev1/ollama-answers-tuned@latest.jsonl"])
+        # A second comparison with the same chat model never replaces the first; another chat model gets its own pair.
+        self.docker.existing |= {"/runs/ev1/comparison-tuned@latest.json"}
+        with self.assertRaisesRegex(training.TrainingError, "never replaced"):
+            training.compare(self.root, "loaf", self.cuda, "ev1", "tuned", dry_run=False)
+        # Answers that differ from their manifest are refused.
+        self.docker.files["/runs/ev1/answers.jsonl"] += b" "
+        self.docker.existing = {"other:latest"}
+        with self.assertRaisesRegex(training.TrainingError, "differs from its evaluation-manifest"):
+            training.compare(self.root, "loaf", self.cuda, "ev1", "other", dry_run=False)
         # The Ollama container has no network and mounts the Ollama volume, which Ollama needs writable.
         call = next(call for call in self.docker.calls if "compare-chat.py" in " ".join(call))
         text = " ".join(call)
@@ -285,11 +303,11 @@ class WorkerTests(StockDefaultsTestCase):
         with self.assertRaisesRegex(training.TrainingError, "no model tuned:latest"):
             training.compare(self.root, "loaf", self.cuda, "ev1", "tuned", dry_run=False)
         self.docker.existing = {"tuned:latest"}
-        self.docker.files["/runs/ev1/answers.jsonl"] = "".join(json.dumps(row) + "\n" for row in ANSWERS).encode()
+        self.evaluated("ev1")
         self.docker.replies["compare-chat.py"] = json.dumps({"blob": "f" * 64, "answers": ["only one"]}).encode()
         with self.assertRaisesRegex(training.TrainingError, "answered 1 of 2"):
             training.compare(self.root, "loaf", self.cuda, "ev1", "tuned", dry_run=False)
-        self.assertNotIn("/runs/ev1/comparison.json", self.docker.files)
+        self.assertNotIn("/runs/ev1/comparison-tuned@latest.json", self.docker.files)
 
 
 class VolumeCheckTests(unittest.TestCase):
@@ -305,27 +323,44 @@ class VolumeCheckTests(unittest.TestCase):
 
 
 class RecordTests(unittest.TestCase):
-    # An export is releasable only when an evaluation with its own adapter run was compared with its chat GGUF.
+    # An export is releasable when Ollama serves its GGUF now and an evaluation of the same adapter was compared.
     def test_releasable_needs_a_matching_comparison(self):
-        sha = "a" * 64
-        export = {"name": "ex", "kind": "export-model",
-                  "export-manifest.json": {"adapter": {"run": "r"}, "gguf": {"sha256": sha}},
+        sha, adapter, answers = "a" * 64, "c" * 64, "d" * 64
+        export = {"name": "ex", "kind": "export",
+                  "export-manifest.json": {"adapter": {"run": "r", "manifest_sha256": adapter},
+                                           "gguf": {"sha256": sha}},
                   "chat-import.json": {"chat": "t:latest", "gguf_sha256": sha}}
-        comparison = {"name": "ev", "kind": "evaluate",
-                      "evaluation-manifest.json": {"base": "tiny", "run": "r"},
-                      "comparison.json": {"chat": "t:latest", "chat_blob_sha256": sha, "exact_matches": 1, "prompts": 2}}
-        self.assertTrue(training.releasable(export, [export, comparison]))
-        self.assertFalse(training.releasable(export, [export]))
-        other = {**comparison, "comparison.json": {**comparison["comparison.json"], "chat_blob_sha256": "b" * 64}}
-        self.assertFalse(training.releasable(export, [export, other]))
-        base_only = {**comparison, "evaluation-manifest.json": {"base": "tiny", "run": None}}
-        self.assertFalse(training.releasable(export, [export, base_only]))
+        record = {"chat": "t:latest", "chat_blob_sha256": sha, "answers_sha256": answers, "exact_matches": 1,
+                  "prompts": 2}
+        evaluation = {"name": "ev", "kind": "evaluate",
+                      "evaluation-manifest.json": {"base": "tiny", "run": "r", "answers_sha256": answers,
+                                                   "adapter_manifest_sha256": adapter},
+                      "comparisons": [record]}
+        live = {"t:latest": sha}
+        self.assertTrue(training.releasable(export, [export, evaluation], live))
+        self.assertFalse(training.releasable(export, [export], live))
+        # Ollama serves other content now, the chat name is gone, or the comparison was of another GGUF.
+        self.assertFalse(training.releasable(export, [export, evaluation], {"t:latest": "b" * 64}))
+        self.assertFalse(training.releasable(export, [export, evaluation], {}))
+        other = {**evaluation, "comparisons": [{**record, "chat_blob_sha256": "b" * 64}]}
+        self.assertFalse(training.releasable(export, [export, other], live))
+        # An evaluation of another adapter, of the base model, or with changed answers does not count.
+        for manifest in ({"adapter_manifest_sha256": "e" * 64}, {"adapter_manifest_sha256": None, "run": None},
+                         {"answers_sha256": "f" * 64}):
+            changed = {**evaluation, "evaluation-manifest.json": {**evaluation["evaluation-manifest.json"], **manifest}}
+            self.assertFalse(training.releasable(export, [export, changed], live), manifest)
         self.assertFalse(training.releasable({k: v for k, v in export.items() if k != "chat-import.json"},
-                                             [export, comparison]))
+                                             [export, evaluation], live))
         export["releasable"] = True
-        lines = training.describe_outputs([export, comparison])
+        lines = training.describe_outputs([export, evaluation])
         self.assertIn("releasable", lines[0])
-        self.assertIn("compared with t:latest: 1/2 exact", lines[1])
+        self.assertIn("t:latest: 1/2 exact", lines[1])
+
+    # The web UI's folder is reserved: no run may take its name, and the listing skips it.
+    def test_the_ui_folder_is_reserved(self):
+        with self.assertRaises(training.TrainingError):
+            training.checked_name("ui", "run name")
+        self.assertIn('folder.name == "ui"', training.LIST_SCRIPT)
 
 
 class CommandLineTests(StockDefaultsTestCase):
@@ -354,12 +389,14 @@ class CommandLineTests(StockDefaultsTestCase):
         for arguments, message in (
             (("research", "train", "tiny"), "research train takes MODEL DATASET"),
             (("research", "compare", "ev"), "research compare takes EVAL_RUN CHAT"),
-            (("research", "outputs", "x"), "research outputs takes no arguments"),
-            (("research", "export-model", "run1"), "requires --as"),
+            (("research", "outputs"), "invalid research command"),
+            (("research", "export-model", "run1"), "invalid research command"),
+            (("research", "export", "run1"), "requires --as"),
             (("research", "train", "tiny", "data", "--as", "x"), "--as is not supported by research train"),
             (("research", "evaluate", "tiny", "data", "--epochs", "2"), "--epochs is not supported"),
             (("research", "list", "--rank", "2"), "--rank is not supported by research list"),
-            (("research", "export-model", "r", "--as", "x", "--quantization", "Q3"), "invalid choice"),
+            (("research", "export", "r", "--as", "x", "--quantization", "Q3"), "invalid choice"),
+            (("research", "list", "--output", "x"), "only supported by research archive"),
         ):
             with self.subTest(arguments=arguments), patch("loaf.training.subprocess.run") as run:
                 code, _, errors = self.invoke(*arguments)
@@ -375,10 +412,10 @@ class CommandLineTests(StockDefaultsTestCase):
             self.assertEqual(code, 0)
             self.assertIn("/opt/loaf-swift/train.py tiny data.jsonl r1 --epochs 3", output)
             self.assertNotIn("--gpus", output)
-            code, output, _ = self.invoke("research", "export-model", "r1", "--as", "tuned", "--dry-run")
+            code, output, _ = self.invoke("research", "export", "r1", "--as", "Tuned", "--dry-run")
             self.assertEqual(code, 0)
             self.assertIn("export.py MODEL r1", output)
-            self.assertIn("import it as tuned:latest; serving stops during the import", output)
+            self.assertIn("import it as tuned:latest; serving stops during the import and the profile that ran restarts", output)
             code, output, _ = self.invoke("research", "compare", "ev1", "tuned", "--dry-run")
             self.assertEqual(code, 0)
             self.assertIn("compare-chat.py tuned:latest /compare/prompts.jsonl", output)

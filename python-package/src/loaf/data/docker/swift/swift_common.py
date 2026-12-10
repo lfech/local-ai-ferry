@@ -64,6 +64,12 @@ def verify_model(folder, identity):
             fail(f"{path} differs from loaf-model.json")
 
 
+def prompt_of(messages):
+    """The prompt of a result record: every turn but a final assistant turn, so earlier assistant turns of a
+    multi-turn prompt stay."""
+    return messages[:-1] if messages and messages[-1]["role"] == "assistant" else list(messages)
+
+
 def output_folder(name):
     """Return a new empty folder below /runs; an existing one is refused so earlier results stay intact."""
     if "/" in name or name in ("", ".", ".."):

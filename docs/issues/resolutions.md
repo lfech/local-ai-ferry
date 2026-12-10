@@ -6,3 +6,10 @@
 
 1. Partial research restore (2026-12-05): roll back the research volumes that the failed restore
    created. Volumes that existed before the restore are never touched.
+2. Export stops serving, I4 (2026-12-10): `loaf research export` stops chat serving for the import and then
+   restarts the profile that was running before.
+3. MS-SWIFT web UI, I5 (2026-12-10): confine the UI to its own `ui/` folder of the training volume, never read
+   release records from there, give it the GPU and the read-only datasets, and document the local-user risk.
+4. Research command names, I9 (2026-12-10): `loaf research export RUN --as CHAT` makes the GGUF chat model,
+   `loaf research archive` writes a controller run archive, and `loaf research list` shows controller runs and
+   training outputs together.

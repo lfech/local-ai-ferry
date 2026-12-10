@@ -144,16 +144,23 @@ def section_source(values, keys: set[str], hugging_face: str, revision: str) -> 
     return "hf" if hf else "path"
 
 
+# The Ollama name of a chat model, for models.ini and for the research commands alike: what Ollama accepts,
+# normalized to lowercase, with the tag latest when none is given.
+def chat_name(value: str, what: str = "chat model name") -> str:
+    if not OLLAMA_NAME.fullmatch(value):
+        raise ValueError(f"{what}: invalid Ollama name {value!r}: use letters, digits, dots, hyphens and "
+                         "underscores, with an optional :tag")
+    value = value.lower()
+    return value if ":" in value else f"{value}:latest"
+
+
 # Read one [models.chat.<name>] section.
 def chat_entry(ini: Path, name: str, values) -> ChatModel:
     if not FOLDER.fullmatch(name):
         raise ValueError(f"the name {name!r} must start with a letter or digit and use only letters, digits, "
                          "dots, underscores and hyphens, at most 96 characters")
     source = section_source(values, CHAT_KEYS, "model_gguf", "revision_gguf")
-    ollama = values.get("name", name)
-    if not OLLAMA_NAME.fullmatch(ollama):
-        raise ValueError(f"name: invalid Ollama name {ollama!r}")
-    ollama = ollama if ":" in ollama else f"{ollama}:latest"
+    ollama = chat_name(values.get("name", name), "name")
     if source == "path":
         return ChatModel(name, ollama, path=source_path(ini, values["path"]))
     repository, _, quantization = values["model_gguf"].partition(":")
@@ -350,6 +357,7 @@ class ChatImport:
     sha256: str
     size: int
     mounted: bool = False
+    section: str = ""
 
 
 # A research model ready to copy: its folder name, files and manifest.
@@ -370,7 +378,7 @@ def download_chat(model: ChatModel, folder: Path) -> ChatImport:
         raise ModelError(f"{name} of {model.repository} is not an LFS file, so Hugging Face lists no SHA-256 for it.")
     digest = fetch(model.repository, model.revision, name, files[name], target,
                    Report(model.section, files[name].size))
-    return ChatImport(model.ollama_name, target, digest, files[name].size)
+    return ChatImport(model.ollama_name, target, digest, files[name].size, section=model.section)
 
 
 # Whether a repository file belongs to a research model.
@@ -432,7 +440,7 @@ def local_chat(model: ChatModel) -> ChatImport:
     with path.open("rb") as source:
         if source.read(4) != b"GGUF":
             raise ModelError(f"{path} is not a GGUF file.")
-    return ChatImport(model.ollama_name, path, digest, path.stat().st_size, mounted=True)
+    return ChatImport(model.ollama_name, path, digest, path.stat().st_size, mounted=True, section=model.section)
 
 
 # Read a research model's local folder.
@@ -457,7 +465,8 @@ def import_plan(chat: Sequence[ChatImport], research: Sequence[ResearchImport], 
     def where(path: Path) -> str:
         return mounts.get(path, str(path))
 
-    return {"chat": [{"name": item.name, "path": where(item.file), "sha256": item.sha256, "size": item.size}
+    return {"chat": [{"name": item.name, "section": item.section, "path": where(item.file), "sha256": item.sha256,
+                      "size": item.size}
                      for item in chat],
             "research": [{"name": item.name, "path": where(item.folder), "manifest": item.manifest}
                          for item in research]}

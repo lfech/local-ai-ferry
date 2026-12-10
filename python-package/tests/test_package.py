@@ -230,7 +230,7 @@ class PackageTests(unittest.TestCase):
             (alternate / "small.ini").write_text("[models.chat.small]\nmodel_gguf = hf.co/test/small:Q4_K_M\nrevision_gguf = " + PIN + "\nname = Small-Chat\n")
             result = self.invoke(folder, '--config-dir', alternate.name, 'download', '--dry-run')
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn(b'Download chat model Small-Chat:latest from hf.co/test/small:Q4_K_M at aaaaaaaaaaaa', result.stdout)
+            self.assertIn(b'Download chat model small-chat:latest from hf.co/test/small:Q4_K_M at aaaaaaaaaaaa', result.stdout)
             self.assertNotIn(b'cwd-selected', result.stdout)
 
     # A missing Compose file fails before Docker is touched.

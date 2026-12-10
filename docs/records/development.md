@@ -9,6 +9,16 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-10 17:05 CET — M0 audit fixes
+
+- Author decisions 2–4 in [resolutions](../issues/resolutions.md): `research export` restarts the serving profile it
+  stopped; the web UI writes only to `ui/` of the training volume and gets the GPU and read-only datasets;
+  `research export`, `research archive` (run archive) and one `research list`.
+- Fixes for the audit: imports refresh or refuse saved Modelfiles; one comparison record per chat model; Docker
+  failures in volume and chat checks are errors; releasability needs the export's own adapter manifest and the
+  GGUF that Ollama serves now; evaluations keep multi-turn context; GPU workers use `--shm-size` and a vLLM memory
+  share of 0.5; chat names are lowercase everywhere; failed exports remove `merged/`.
+
 ## 2026-12-10 16:37 CET — MS-SWIFT worker in the loaf CLI
 
 - Author decisions: GPU worker by default with a CPU build for tests; the MS-SWIFT web UI as an operator tool without

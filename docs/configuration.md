@@ -353,6 +353,7 @@ describe what a setting does. Change a value in the system or project
 | `[research.controller] enabled` | `true` | Starts with the serving profile; `manual` starts it with `loaf run research` or with the first research command that needs it. |
 | `[research.controller] include_runs_in_backup` | `false` | Raw runner responses can be large and hold the prompts' token IDs. |
 | `[research.training] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_image` with `loaf build` and turns on `loaf research train`, `evaluate`, `export-model`, `compare` and `outputs`. Backups without types then save the research training volume and the worker image. Serving-only deployments stay light. [Research](research.md#train-and-export-with-ms-swift) |
+| `[research.training] gpu_memory_share` | `0.5` | The share of each GPU's memory that vLLM may take in `loaf research evaluate`, so that Ollama can serve beside it. |
 | `[research.ui] enabled` | `false` | The MS-SWIFT web interface for the operator: `true` starts it with the serving profile, `manual` with `loaf run research`. It builds the worker image too. |
 | `[research.ui] port` | `7861` | Host port of the web interface, which listens on `127.0.0.1` only. |
 | `[insight.telemetry] enabled` | `true` | Forwards chat traces, and with research on the research traces and runner metrics, to OpenLIT. [Insight](insight.md) |

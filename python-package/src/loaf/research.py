@@ -26,7 +26,7 @@ SERVICE = "research-controller"
 CLIENT = ("python3", "/opt/loaf-research/client.py")
 DISPATCHER_PORT = 8085
 # The research subcommands that the controller's client runs, with whether they take a run ID.
-COMMANDS = {"submit": "NAME|FILE", "list": "", "show": "RUN", "cancel": "RUN", "export": "RUN", "reproduce": "RUN",
+COMMANDS = {"submit": "NAME|FILE", "list": "", "show": "RUN", "cancel": "RUN", "archive": "RUN", "reproduce": "RUN",
             "runners": "", "capabilities": ""}
 RECIPES_DIR = Path("research/recipes")
 EXPERIMENTS_DIR = Path("research/experiments")

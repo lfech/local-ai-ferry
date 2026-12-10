@@ -252,16 +252,17 @@ The research worker image `loaf/swift` has two build targets, selected by `[imag
 Ollama recipes: `loaf-swift-cuda`, the default, with MS-SWIFT, vLLM and its GGUF plugin for NVIDIA GPUs, and
 `loaf-swift-cpu`, a slim CPU-only build without vLLM that the automated tests use. Both carry the llama.cpp
 converter and `llama-quantize` of one pinned commit. `loaf build` builds it only when research training is enabled.
-`loaf research train`, `evaluate` and `export-model` run it as disposable, network-disabled containers with the research
+`loaf research train`, `evaluate` and `export` run it as disposable, network-disabled containers with the research
 models read-only, the datasets of `config/research/datasets/` read-only and `NAMESPACE-research-training`, which
-keeps adapters, evaluations, exports and web UI outputs. `export-model` imports the GGUF as a chat model.
+keeps adapters, evaluations, exports and web UI outputs. `export` imports the GGUF as a chat model after a short stop of chat serving, which it restarts.
 `loaf research compare` re-evaluates an evaluation's prompts with that chat model in a network-disabled Ollama
 container and records the answers beside the MS-SWIFT ones; only an export with such a record for its GGUF is
-releasable, as `loaf research outputs` shows.
+releasable, as `loaf research list` shows.
 
 The MS-SWIFT web UI runs from the same image and follows `[research.ui] enabled = true | manual | false`. It listens
-only on the host's loopback address. It has no separate researcher workspaces and can run arbitrary commands, so it
-is an operator tool. `loaf run insight` starts the insight services set to `manual`, and `loaf run research` the
+only on the host's loopback address, without its own login, so every local user of the host can reach it. It
+has no separate researcher workspaces and can run arbitrary commands, so it is an operator tool. It writes only to
+`ui/` of the training volume, where loaf never reads release records. `loaf run insight` starts the insight services set to `manual`, and `loaf run research` the
 research controller and the web UI set to `manual`; `loaf stop insight` and `loaf stop research` stop them while
 serving continues. A research command that needs a research service starts it.
 

@@ -76,9 +76,9 @@ worker image. [Configuration](configuration.md#settings-and-shipped-defaults)
 # config/research/datasets/styles.jsonl holds one {"messages": [...]} per line; prompts.jsonl the prompts.
 loaf research train qwen2.5-0.5b-instruct styles --name styles-1 --max-steps 50
 loaf research evaluate qwen2.5-0.5b-instruct prompts --adapter styles-1 --name styles-eval
-loaf research export-model styles-1 --as qwen-styles
+loaf research export styles-1 --as qwen-styles
 loaf research compare styles-eval qwen-styles
-loaf research outputs
+loaf research list
 ```
 
 The model is a folder of the research models volume, which `loaf download models` or `loaf import models` fills from a
@@ -92,7 +92,7 @@ replaced.
 The same prompts then run on the real serving stack. `research compare` answers an evaluation's prompts with the
 chat model in a disposable Ollama container without a network and writes `ollama-answers.jsonl` and
 `comparison.json` into the evaluation folder: both answers per prompt, whether they match exactly, and the counts.
-`research outputs` calls an export releasable once such a record exists for its chat model and GGUF. Differences are
+`research list` calls an export releasable once such a record exists for its chat model and GGUF. Differences are
 expected between MS-SWIFT's inference and Ollama's; the record shows them instead of hiding them.
 
 ### The MS-SWIFT web UI
@@ -170,7 +170,7 @@ the F16 model on llama.cpp. [Research summary](proposals/done/llm-insight.md)
 loaf research submit adapter-margin --wait
 loaf research show RUN
 loaf research reproduce RUN --wait
-loaf research export RUN --output run.tar.gz
+loaf research archive RUN --output run.tar.gz
 ```
 
 An adapter sweep's manifest lists examples, each with a prompt and two candidate continuations of one token,

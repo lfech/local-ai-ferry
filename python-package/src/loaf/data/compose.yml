@@ -468,7 +468,18 @@ services:
         source: research-models
         target: /models
         read_only: true
-      - research-training:/runs
+      # Only the web UI's own folder, a real mount boundary: loaf reads no release records from it.
+      - type: volume
+        source: research-training
+        target: /runs
+        volume:
+          subpath: ui
+      # The datasets of the project's settings, read-only.
+      - type: bind
+        source: ${LOAF_RESEARCH_DATASETS_DIR:-./config/research/datasets}
+        target: /datasets
+        read_only: true
+    shm_size: 2g
     ports:
       - target: 7860
         published: "${LOAF_RESEARCH_UI_PORT:-7861}"
