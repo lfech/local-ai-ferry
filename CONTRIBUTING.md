@@ -9,7 +9,7 @@
 
 `loaf` prepares, serves and transfers Ollama and Open WebUI deployments on
 Debian. Start with the [repository guide](AGENTS.md) and the
-[architecture specification](docs/specification/architecture.md).
+[requirements specification](docs/specification/requirements.md).
 
 ## Report a problem
 

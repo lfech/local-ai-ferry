@@ -66,7 +66,7 @@ class CompletionScriptTests(unittest.TestCase):
         # The options appear as in the command's help.
         from contextlib import redirect_stdout
         import io
-        for command in ("run", "backup", "research train"):
+        for command in ("run", "backup", "research export"):
             with self.subTest(command=command), redirect_stdout(io.StringIO()) as output, \
                     self.assertRaises(SystemExit):
                 cli.main([*command.split(), "--help"])

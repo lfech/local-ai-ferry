@@ -1,15 +1,13 @@
-"""Research training: the MS-SWIFT worker image that trains, evaluates and exports models, and its outputs volume.
+"""Research training: the MS-SWIFT worker image, its web UI's support and the export of checkpoints to chat models.
 
-[research.training] enabled = true builds loaf/swift and turns on loaf research train, evaluate, export,
-and compare. Each command runs one disposable worker container without a network. It reads the research
-models volume and one dataset file read-only, and writes only to the research training volume. [research.ui] starts
-the worker's MS-SWIFT web interface with the same mounts; insight.py plans its lifecycle.
+[research.training] enabled = true builds loaf/swift and turns on loaf research export. The MS-SWIFT web UI trains and
+evaluates; loaf only converts a checkpoint of its ui/ folder to a GGUF file in one disposable worker container
+without a network, and registers that file with Ollama. [research.ui] starts the web UI; insight.py plans its lifecycle.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from hashlib import sha256
 import importlib.util
 import json
 import os
@@ -32,17 +30,17 @@ WORKER_USER = "1000:1000"
 SCRIPTS = "/opt/loaf-swift"
 LABEL = "loaf.research.worker"
 DATASETS_DIR = Path("research/datasets")
-# The research training subcommands, with the operands that each takes.
-COMMANDS = {"train": "MODEL DATASET", "evaluate": "MODEL PROMPTS", "export": "RUN", "compare": "EVAL_RUN CHAT"}
+COMMANDS = {"export": "CHECKPOINT", "measure": "EXPORT"}
 QUANTIZATIONS = ("Q8_0", "Q6_K", "Q5_K_M", "Q4_K_M", "F16")
-OUTPUT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
-MANIFESTS = {"train": "adapter-manifest.json", "evaluate": "evaluation-manifest.json",
-             "export": "export-manifest.json"}
 # The web UI's own folder in the training volume. Loaf never reads release records from it.
 UI_FOLDER = "ui"
-SHM_SIZE = "2g"
+EXPORTS_FOLDER = "exports"
 # The records that loaf writes next to the worker's manifests.
 IMPORT_RECORD = "chat-import.json"
+# The internal network between Ollama and the research web UI, and the folder prefix of one measurement.
+LLM_NETWORK = "research-llm"
+MEASURE_PREFIX = "measure-"
+MEASURE_TYPES = ("general_qa", "general_mcq")
 
 
 # Report settings, files or services that prevent a training command.
@@ -65,27 +63,14 @@ def enabled(settings: config.Settings) -> bool:
     return settings.research_training_enabled
 
 
-# The CUDA variant of the worker image gets the GPUs; the CPU variant runs without them.
+# The CUDA variants of the worker image get the GPUs; the CPU variant runs without them.
 def uses_gpu(settings: config.Settings) -> bool:
-    return settings.swift_image.endswith("cuda")
+    return settings.swift_mode in ("cuda", "cuda-slim")
 
 
 # Map the research training volume to the backup types that a default backup saves.
 def backup_types(settings: config.Settings) -> tuple[str, ...]:
     return (VOLUME,) if enabled(settings) else ()
-
-
-# A timestamped name for a run whose name the user did not choose.
-def run_name(kind: str, now: datetime | None = None) -> str:
-    return f"{kind}-{(now or datetime.now(timezone.utc)):%Y%m%d-%H%M%S}"
-
-
-# Check a run or model name before it becomes a folder name or a container argument.
-def checked_name(value: str, what: str) -> str:
-    if not OUTPUT_NAME.fullmatch(value) or value == UI_FOLDER:
-        raise TrainingError(f"{value!r} is not a valid {what}: use letters, digits, dots, hyphens and underscores, "
-                            f"starting with a letter or digit, at most 64 characters; {UI_FOLDER} is the web UI's folder.")
-    return value
 
 
 # The Ollama name that a chat model is registered as: the rule of models.ini.
@@ -94,12 +79,6 @@ def chat_name(value: str) -> str:
         return models.chat_name(value)
     except ValueError as exc:
         raise TrainingError(str(exc)) from exc
-
-
-# The file names of one chat model's comparison record and answers: a colon becomes @.
-def comparison_files(ollama_name: str) -> tuple[str, str]:
-    stem = ollama_name.replace(":", "@")
-    return f"comparison-{stem}.json", f"ollama-answers-{stem}.jsonl"
 
 
 # The dataset and prompt files of every settings layer's research/datasets by file name; a higher layer wins.
@@ -112,74 +91,24 @@ def datasets(layer_dirs: Sequence[Path]) -> dict[str, Path]:
     return available
 
 
-# Find a dataset or prompt file by its file name in the research/datasets folders of the settings layers.
-def dataset_file(layer_dirs: Sequence[Path], name: str) -> Path:
-    available = datasets(layer_dirs)
-    file = name if name.endswith(".jsonl") else f"{name}.jsonl"
-    if file != Path(file).name or file not in available:
-        raise TrainingError(f"No settings layer has {DATASETS_DIR}/{file}. Available: "
-                            f"{', '.join(sorted(available)) or 'none'}.")
-    return Path(models.mountable(available[file]))
-
-
-ROLES = ("system", "user", "assistant", "tool")
-
-
-# Check a dataset or prompt file before a container starts, so a typo shows its file and line.
-def check_dataset(path: Path, *, training: bool) -> int:
-    """Return the number of records; raise TrainingError at the first malformed line."""
-    count = 0
-    try:
-        lines = path.read_text(encoding="utf-8").splitlines()
-    except (OSError, UnicodeDecodeError) as exc:
-        raise TrainingError(f"Cannot read {path}: {exc}") from exc
-    for number, line in enumerate(lines, 1):
-        if not line.strip():
-            continue
-        where = f"{path.name} line {number}"
-        try:
-            record = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise TrainingError(f"{where} is not JSON: {exc.msg}.") from exc
-        messages = record.get("messages") if isinstance(record, dict) else None
-        if not isinstance(messages, list) or not messages:
-            raise TrainingError(f'{where} needs a non-empty "messages" list.')
-        for turn in messages:
-            if (not isinstance(turn, dict) or turn.get("role") not in ROLES
-                    or not isinstance(turn.get("content"), str)):
-                raise TrainingError(f'{where}: each message needs a "role" of {", ".join(ROLES)} '
-                                    'and a text "content".')
-        roles = [turn["role"] for turn in messages]
-        if training and roles[-1] != "assistant":
-            raise TrainingError(f"{where} must end with an assistant answer to train on.")
-        prompt = roles[:-1] if roles[-1] == "assistant" else roles
-        if not training and (not prompt or prompt[-1] != "user"):
-            raise TrainingError(f"{where} must end with a user turn, optionally followed by an assistant answer.")
-        count += 1
-    if not count:
-        raise TrainingError(f"{path.name} has no records.")
-    return count
-
-
 # --- Disposable containers ---
 # The docker run options that every disposable container of the training commands shares.
-def base_command(*, user: str = WORKER_USER) -> list[str]:
-    return ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--user", user, "--read-only",
+def base_command(*, user: str = WORKER_USER, network: str = "none") -> list[str]:
+    return ["docker", "run", "--rm", "--pull", "never", "--network", network, "--user", user, "--read-only",
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true", "--tmpfs", "/tmp:rw,exec,size=4g",
             "--label", f"{LABEL}=1"]
 
 
-# The command line of one worker script, with the dataset file mounted read-only when it has one.
-def worker_command(namespace: str, settings: config.Settings, script: str, arguments: Sequence[str], *,
-                   dataset: Path | None = None) -> list[str]:
-    command = base_command()
-    if uses_gpu(settings):
-        command += ["--gpus", "all", "--shm-size", SHM_SIZE]
-    command += ["-v", f"{namespace}-research-models:/models:ro", "-v", f"{volume_name(namespace)}:/runs"]
-    if dataset is not None:
-        command += ["-v", f"{dataset}:/datasets/{dataset.name}:ro"]
-
-    return [*command, "--entrypoint", "python3", image_name(namespace), f"{SCRIPTS}/{script}", *arguments]
+# The command line of the export worker. The research models and the web UI's ui/ folder are read-only; the only
+# writable mount is the volume's exports/ folder, through a volume subpath, so a worker cannot touch ui/ or the root.
+def worker_command(namespace: str, checkpoint: str, export: str, quantization: str, template: str | None) -> list[str]:
+    volume = volume_name(namespace)
+    command = [*base_command(), "-e", "HOME=/tmp", "--workdir", "/tmp",
+               "--mount", f"type=volume,src={namespace}-research-models,dst=/models,readonly",
+               "--mount", f"type=volume,src={volume},dst=/ui,volume-subpath={UI_FOLDER},readonly",
+               "--mount", f"type=volume,src={volume},dst=/exports,volume-subpath={EXPORTS_FOLDER}"]
+    arguments = [checkpoint, export, "--quantization", quantization, *(["--template", template] if template else [])]
+    return [*command, "--entrypoint", "python3", image_name(namespace), f"{SCRIPTS}/export.py", *arguments]
 
 
 # Run a command and name the script that failed instead of Docker's exit status alone.
@@ -235,12 +164,6 @@ def download_output(project: Path, namespace: str, path: str, target: Path, *, v
     command = volume_command(namespace, volume_name(namespace), "/runs", "cat", f"/runs/{path}")
     with target.open("wb") as output:
         run(command, project, verbose=verbose, what=f"Copying {path}", stdout=output)
-
-
-# Remove a folder of the training volume.
-def remove_output(project: Path, namespace: str, path: str, *, verbose: int = 0) -> None:
-    command = volume_command(namespace, volume_name(namespace), "/runs", "rm", "-rf", f"/runs/{path}", writable=True)
-    run(command, project, verbose=verbose, what=f"Removing {path}")
 
 
 # --- Web UI accounts: the gate's accounts file, which the loaf administrator manages with loaf research ui-account ---
@@ -328,21 +251,7 @@ def require_enabled(settings: config.Settings) -> None:
                             "loaf build.")
 
 
-# Check the worker image and the research models volume, then create the outputs volume the worker can write.
-def prepare_worker(project: Path, namespace: str, settings: config.Settings, *, verbose: int = 0) -> None:
-    require_enabled(settings)
-    image = image_name(namespace)
-    if subprocess.run(["docker", "image", "inspect", image], cwd=project, stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL).returncode:
-        raise TrainingError(f"The worker image {image} is missing. Build it with loaf build.")
-    if subprocess.run(["docker", "volume", "inspect", f"{namespace}-research-models"], cwd=project,
-                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-        raise TrainingError(f"The volume {namespace}-research-models is missing. Run loaf download models or "
-                            "loaf import models with a [models.research.NAME] entry first.")
-    prepare_volume(project, namespace, verbose=verbose)
-
-
-# Create the outputs volume and the web UI's folder in it, owned by the worker's user, which the volume's root is not.
+# Create the training volume with the web UI's and the exports' folders, owned by the worker's user.
 def prepare_volume(project: Path, namespace: str, *, verbose: int = 0) -> None:
     # Import here to keep the transfer dependency local.
     from .transfer import ensure_compose_volume
@@ -350,7 +259,8 @@ def prepare_volume(project: Path, namespace: str, *, verbose: int = 0) -> None:
     ensure_compose_volume(project, namespace, VOLUME)
     command = [*base_command(user="0:0"), "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE",
                "-v", f"{volume_name(namespace)}:/runs", "--entrypoint", "sh", models.image_name(namespace), "-c",
-               f'mkdir -p /runs/{UI_FOLDER} && chown {WORKER_USER} /runs /runs/{UI_FOLDER}']
+               f'mkdir -p /runs/{UI_FOLDER} /runs/{EXPORTS_FOLDER} && '
+               f'chown {WORKER_USER} /runs /runs/{UI_FOLDER} /runs/{EXPORTS_FOLDER}']
     run(command, project, verbose=verbose, what="Preparing the training volume")
 
 
@@ -383,247 +293,208 @@ def prepare_ui(project: Path, namespace: str, settings: config.Settings, layer_d
     prepare_volume(project, namespace, verbose=verbose)
 
 
-# Check that a research model folder exists in the volume.
-def require_model(project: Path, namespace: str, model: str) -> None:
-    checked_name(model, "research model name")
-    if not volume_has(project, namespace, f"{namespace}-research-models", "/models", f"/models/{model}/loaf-model.json"):
-        raise TrainingError(f"{model} is not a research model in {namespace}-research-models. Add a "
-                            f"[models.research.{model}] entry and run loaf download models or loaf import models.")
+# --- The export ---
+# One path component of a checkpoint below ui/: letters, digits and . _ - @ + = only, so '..' and options never pass.
+CHECKPOINT_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+=-]{0,127}")
 
 
-# Refuse an output name that already exists, so earlier results stay intact.
-def require_new_output(project: Path, namespace: str, name: str) -> None:
-    if volume_has(project, namespace, volume_name(namespace), "/runs", f"/runs/{name}"):
-        raise TrainingError(f"{name} already exists in {volume_name(namespace)}. Choose another --name.")
+# Check a checkpoint path relative to ui/ before it reaches a container: no '..', absolute path or odd character.
+def checked_checkpoint(value: str) -> str:
+    parts = value.split("/")
+    if not all(CHECKPOINT_PART.fullmatch(part) and part != ".." for part in parts):
+        raise TrainingError(f"{value!r} is not a checkpoint path below ui/ of {VOLUME}: give it relative to ui/, such "
+                            "as output/v0-20261212-101010/checkpoint-50, without '..' or an absolute path.")
+    return value
 
 
-# --- The commands ---
-# Print what a dry run would execute.
-def preview(command: Sequence[str]) -> None:
-    print("Would run: " + " ".join(map(str, command)))
-
-
-# Train a LoRA adapter on a research model.
-def train(project: Path, namespace: str, settings: config.Settings, layer_dirs: Sequence[Path], model: str,
-          dataset: str, name: str | None, options: dict, *, dry_run: bool, verbose: int = 0) -> str:
-    """Run train.py in a disposable container and return the run name."""
-    require_enabled(settings)
-    name = checked_name(name or run_name("train"), "run name")
-    file = dataset_file(layer_dirs, dataset)
-    check_dataset(file, training=True)
-    arguments = [model, file.name, name]
-    for flag, key in (("--epochs", "epochs"), ("--learning-rate", "learning_rate"), ("--rank", "rank"),
-                      ("--max-steps", "max_steps"), ("--seed", "seed"), ("--template", "template")):
-        if options.get(key) is not None:
-            arguments += [flag, str(options[key])]
-    command = worker_command(namespace, settings, "train.py", arguments, dataset=file)
-
-    if dry_run:
-        preview(command)
-        return name
-    prepare_worker(project, namespace, settings, verbose=verbose)
-    require_model(project, namespace, model)
-    require_new_output(project, namespace, name)
-    run(command, project, verbose=verbose, what="Training")
-    return name
-
-
-# Answer a prompt file with a research model, optionally with the adapter of a training run.
-def evaluate(project: Path, namespace: str, settings: config.Settings, layer_dirs: Sequence[Path], model: str,
-             prompts: str, name: str | None, options: dict, *, dry_run: bool, verbose: int = 0) -> str:
-    """Run evaluate.py in a disposable container and return the evaluation name."""
-    require_enabled(settings)
-    name = checked_name(name or run_name("evaluate"), "evaluation name")
-    file = dataset_file(layer_dirs, prompts)
-    check_dataset(file, training=False)
-    arguments = [model, file.name, name]
-    if options.get("adapter"):
-        arguments += ["--run", checked_name(options["adapter"], "run name")]
-    if options.get("template"):
-        arguments += ["--template", options["template"]]
-    if uses_gpu(settings):
-        arguments += ["--gpu-memory-share", str(settings.research_training_gpu_memory_share)]
-    command = worker_command(namespace, settings, "evaluate.py", arguments, dataset=file)
-
-    if dry_run:
-        preview(command)
-        return name
-    prepare_worker(project, namespace, settings, verbose=verbose)
-    require_model(project, namespace, model)
-    require_new_output(project, namespace, name)
-    run(command, project, verbose=verbose, what="Evaluation")
-    return name
-
-
-# The research model that a training run was made from, from its manifest.
-def run_base(project: Path, namespace: str, run_folder: str, *, verbose: int = 0) -> str:
-    try:
-        manifest = json.loads(read_output(project, namespace, f"{run_folder}/adapter-manifest.json", verbose=verbose))
-        return manifest["base"]["name"]
-    except (TrainingError, ValueError, KeyError, TypeError) as exc:
-        raise TrainingError(f"{run_folder} is not a training run with an adapter-manifest.json.") from exc
-
-
-# Whether Ollama already has a model of this name: a manifest in the Ollama volume, or a saved Modelfile that
-# offline startup would replay. Ollama versions keep manifests below manifests/ or manifests-v2/ by registry host.
-def chat_exists(project: Path, namespace: str, ollama_name: str) -> bool:
+# The folder of exports/ that holds one chat model's export: the Ollama name, with a tag other than latest after @.
+def export_folder(ollama_name: str) -> str:
     repository, _, tag = ollama_name.partition(":")
+    return repository if tag == "latest" else f"{repository}@{tag}"
+
+
+# Check the worker image and the volumes, and create the training volume's folders.
+def prepare_worker(project: Path, namespace: str, settings: config.Settings, *, verbose: int = 0) -> None:
+    require_enabled(settings)
+    image = image_name(namespace)
+    if subprocess.run(["docker", "image", "inspect", image], cwd=project, stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL).returncode:
+        raise TrainingError(f"The worker image {image} is missing. Build it with loaf build.")
+    if subprocess.run(["docker", "volume", "inspect", f"{namespace}-research-models"], cwd=project,
+                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        raise TrainingError(f"The volume {namespace}-research-models is missing. Run loaf download models or "
+                            "loaf import models with a [models.research.NAME] entry first.")
+    prepare_volume(project, namespace, verbose=verbose)
+
+
+# The stock Ollama CLI in a running serving container; it only reads.
+def ollama_exec(container: str, *arguments: str) -> list[str]:
+    return ["docker", "exec", "-e", "OLLAMA_HOST=127.0.0.1:11434", container, "ollama", *arguments]
+
+
+# Whether Ollama already has a model of this name. A running Ollama answers through its own `ollama list`; without
+# one, the Ollama volume is read: a manifest, or a saved Modelfile that offline startup would replay. Ollama versions
+# keep manifests below manifests/ or manifests-v2/ by registry host.
+def chat_exists(project: Path, namespace: str, ollama_name: str, container: str | None = None) -> bool:
+    repository, _, tag = ollama_name.partition(":")
+    if container:
+        listing = run(ollama_exec(container, "list"), project, verbose=0, what="Listing the Ollama models",
+                      stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout.decode("utf-8", "replace")
+        return any(line.split()[0] == f"{repository}:{tag}" for line in listing.splitlines()[1:] if line.split())
     script = ('for file in /ollama/models/manifests*/*/library/"$1"/"$2" /ollama/config/"$1:$2".model; do '
               'test -f "$file" && exit 0; done; exit 1')
     command = volume_command(namespace, f"{namespace}-ollama", "/ollama", "sh", "-c", script, "sh", repository, tag)
     return probe(command, project, f"Looking for {ollama_name} in Ollama")
 
 
-# Merge a training run into a GGUF file; the caller imports it into Ollama.
-def export_gguf(project: Path, namespace: str, settings: config.Settings, run_folder: str, name: str | None,
-                options: dict, ollama_name: str, *, dry_run: bool, verbose: int = 0) -> tuple[str, list[str]]:
-    """Run export.py for a training run and return the export name and its command."""
+# Convert a checkpoint of the web UI to a GGUF file in exports/ of the training volume.
+def export_gguf(project: Path, namespace: str, settings: config.Settings, checkpoint: str, ollama_name: str,
+                options: dict, *, dry_run: bool, container: str | None = None, verbose: int = 0) -> tuple[str, list[str]]:
+    """Check everything that can be refused, run export.py and return the export folder name and its command."""
     require_enabled(settings)
-    name = checked_name(name or run_name("export"), "export name")
-    run_folder = checked_name(run_folder, "run name")
-    quantization = options.get("quantization") or "Q8_0"
+    checkpoint = checked_checkpoint(checkpoint)
+    name = export_folder(ollama_name)
+    command = worker_command(namespace, checkpoint, name, options.get("quantization") or "Q8_0", options.get("template"))
     if dry_run:
-        arguments = ["MODEL", run_folder, name, "--quantization", quantization]
-        command = worker_command(namespace, settings, "export.py", arguments)
-        preview(command)
+        print("Would run: " + " ".join(map(str, command)))
         return name, command
 
     prepare_worker(project, namespace, settings, verbose=verbose)
-    if chat_exists(project, namespace, ollama_name):
+    if not volume_has(project, namespace, volume_name(namespace), "/runs", f"/runs/{UI_FOLDER}/{checkpoint}/args.json"):
+        raise TrainingError(f"{checkpoint} is no MS-SWIFT checkpoint below ui/ of {volume_name(namespace)}: it has no "
+                            "args.json. Train in the web UI first and give the checkpoint folder relative to ui/.")
+    if chat_exists(project, namespace, ollama_name, container):
         raise TrainingError(f"Ollama already has {ollama_name}. Choose another --as name; loaf does not replace models.")
-    require_new_output(project, namespace, name)
-    model = run_base(project, namespace, run_folder, verbose=verbose)
-    arguments = [model, run_folder, name, "--quantization", quantization]
-    if options.get("template"):
-        arguments += ["--template", options["template"]]
-    command = worker_command(namespace, settings, "export.py", arguments)
-    try:
-        run(command, project, verbose=verbose, what="Export")
-    except TrainingError:
-        # A failed export leaves no multi-gigabyte merged model behind.
-        remove_output(project, namespace, f"{name}/merged", verbose=verbose)
-        raise
+    if volume_has(project, namespace, volume_name(namespace), "/runs", f"/runs/{EXPORTS_FOLDER}/{name}"):
+        raise TrainingError(f"{EXPORTS_FOLDER}/{name} already exists in {volume_name(namespace)}. Choose another "
+                            "--as name.")
+    run(command, project, verbose=verbose, what="Export")
     return name, command
+
+
+# The directory of the temporary files that carry a GGUF into the running Ollama's volume.
+IMPORT_DIR = "/ollama/import"
+
+
+# Make the export's GGUF visible to the running Ollama and register it there, without stopping that container.
+def register_running(project: Path, namespace: str, container: str, export: str, ollama_name: str,
+                     manifest: dict, *, verbose: int = 0) -> None:
+    """Copy the GGUF into the Ollama volume with a disposable offline container that checks its SHA-256, run
+    `ollama create` in the running Ollama container, keep the saved Modelfile that offline startup replays, and remove
+    the temporary copy. A failure after the registration removes it again."""
+    gguf = manifest["gguf"]
+    folder = f"{IMPORT_DIR}/{export}"
+    script = ('set -e; mkdir -p "$2"; cp "$1" "$2/model.gguf"; '
+              'echo "$3  $2/model.gguf" | sha256sum -c - >/dev/null; printf "FROM %s\n" "$2/model.gguf" > "$2/Modelfile"')
+    copy = [*base_command(user="0:0"), "--cap-add", "DAC_OVERRIDE", "-v", f"{volume_name(namespace)}:/runs:ro",
+            "-v", f"{namespace}-ollama:/ollama", "--entrypoint", "sh", models.image_name(namespace), "-c", script, "sh",
+            f"/runs/{EXPORTS_FOLDER}/{export}/{gguf['file']}", folder, gguf["sha256"]]
+    exec_ = ["docker", "exec", "-e", "OLLAMA_HOST=127.0.0.1:11434", container]
+    saved = ('set -e; ollama show --modelfile "$1" > "$2.tmp"; mv "$2.tmp" "$2"; '
+             'printf \'{"section": "research export %s", "sha256": "%s"}\' "$3" "$4" > "$5"')
+    config_dir = "/ollama/config"
+    try:
+        run(copy, project, verbose=verbose, what="Copying the GGUF into the Ollama volume")
+        run([*exec_, "ollama", "create", "--file", f"{folder}/Modelfile", ollama_name], project, verbose=verbose,
+            what="Registering the model with the running Ollama")
+        try:
+            run([*exec_, "sh", "-c", saved, "sh", ollama_name, f"{config_dir}/{ollama_name}.model", export,
+                 gguf["sha256"], f"{config_dir}/{ollama_name}.loaf.json"], project, verbose=verbose,
+                what="Saving the Modelfile")
+        except TrainingError:
+            subprocess.run([*exec_, "ollama", "rm", ollama_name], cwd=project, check=False, capture_output=True)
+            raise
+    finally:
+        subprocess.run([*exec_, "sh", "-c", 'rm -rf "$1"; rmdir "$(dirname "$1")" 2>/dev/null; true', "sh", folder],
+                       cwd=project, check=False, capture_output=True)
 
 
 # Record the chat model that an export became, next to the export manifest.
 def record_import(project: Path, namespace: str, export: str, ollama_name: str, *, verbose: int = 0) -> dict:
-    manifest = json.loads(read_output(project, namespace, f"{export}/export-manifest.json", verbose=verbose))
+    manifest = json.loads(read_output(project, namespace, f"{EXPORTS_FOLDER}/{export}/export-manifest.json",
+                                      verbose=verbose))
     record = {"chat": ollama_name, "gguf_sha256": manifest["gguf"]["sha256"], "size": manifest["gguf"]["size"],
               "imported": datetime.now(timezone.utc).isoformat(timespec="seconds")}
-    write_output(project, namespace, f"{export}/{IMPORT_RECORD}", (json.dumps(record, indent=2) + "\n").encode(),
-                 verbose=verbose)
+    write_output(project, namespace, f"{EXPORTS_FOLDER}/{export}/{IMPORT_RECORD}",
+                 (json.dumps(record, indent=2) + "\n").encode(), verbose=verbose)
     return record
 
 
-# --- Comparing the answers of MS-SWIFT and Ollama ---
-# Normalise an answer for the exact match: surrounding whitespace does not count.
-def same_answer(first: str, second: str) -> bool:
-    return first.strip() == second.strip()
+# --- Measuring an export through Ollama ---
+# The command of the measurement worker: the research-llm network only, the dataset file read-only and the one export
+# folder as the only writable mount, so the worker sees no model, no web UI folder and no other export.
+def measure_command(namespace: str, export: str, dataset: Path, kind: str | None, limit: int | None) -> list[str]:
+    volume = volume_name(namespace)
+    command = [*base_command(network=f"{namespace}_{LLM_NETWORK}"), "-e", "HOME=/tmp", "--workdir", "/tmp",
+               "--mount", f"type=bind,src={dataset.resolve()},dst=/dataset/{dataset.name},readonly",
+               "--mount", f"type=volume,src={volume},dst=/exports,volume-subpath={EXPORTS_FOLDER}/{export}"]
+    arguments = [f"/dataset/{dataset.name}", *(["--type", kind] if kind else []),
+                 *(["--limit", str(limit)] if limit else [])]
+    return [*command, "--entrypoint", "python3", image_name(namespace), f"{SCRIPTS}/measure.py", *arguments]
 
 
-# Build the side-by-side record of the two answer lists.
-def comparison(swift: Sequence[dict], ollama: Sequence[str], chat: str, blob: str, evaluation: str,
-               answers_sha256: str) -> dict:
-    rows = [{"messages": item["messages"], "swift": item["answer"], "ollama": answer,
-             "match": same_answer(item["answer"], answer)} for item, answer in zip(swift, ollama)]
-    matches = sum(row["match"] for row in rows)
-    return {"evaluation": evaluation, "chat": chat, "chat_blob_sha256": blob, "answers_sha256": answers_sha256,
-            "prompts": len(rows), "exact_matches": matches, "differences": len(rows) - matches, "rows": rows}
+# Check that the Ollama container is on the research-llm network that the measurement worker joins.
+def require_llm_network(project: Path, namespace: str, container: str | None) -> None:
+    hint = ("Enable [research.ui] (enabled = true or manual) and start the deployment with loaf run so that Ollama "
+            f"joins the {LLM_NETWORK} network.")
+    if container is None:
+        raise TrainingError(f"No serving Ollama runs. Start one with loaf run offline or online. {hint}")
+    network = f"{namespace}_{LLM_NETWORK}"
+    result = subprocess.run(["docker", "inspect", "--format", "{{json .NetworkSettings.Networks}}", container],
+                            cwd=project, capture_output=True, text=True, check=False)
+    if result.returncode or network not in json.loads(result.stdout or "{}"):
+        raise TrainingError(f"The running Ollama is not on the network {network}. {hint}")
 
 
-# Read the JSON lines of a worker's answers file.
-def read_answers(data: bytes) -> list[dict]:
-    try:
-        rows = [json.loads(line) for line in data.decode("utf-8").splitlines() if line.strip()]
-        for row in rows:
-            row["messages"], row["answer"]
-    except (ValueError, KeyError, TypeError) as exc:
-        raise TrainingError("answers.jsonl has no messages and answer on each line.") from exc
-    if not rows:
-        raise TrainingError("answers.jsonl is empty.")
-    return rows
-
-
-# The container command that answers the prompts with a chat model in a private Ollama server. Ollama opens its
-# model directory for writing, so the volume is mounted writable: without that its server answers every request with
-# an error. The container has no network, and the script only reads models.
-def compare_command(namespace: str, scratch: Path, chat: str) -> list[str]:
-    return [*base_command(user="0:0"), "--cap-add", "DAC_OVERRIDE", "-e", "HOME=/tmp",
-            "-v", f"{namespace}-ollama:/ollama", "-v", f"{models.mountable(scratch)}:/compare:ro",
-            "--entrypoint", "python3", models.image_name(namespace), "/usr/local/lib/loaf/compare-chat.py", chat,
-            "/compare/prompts.jsonl"]
-
-
-# Answer the prompts of an MS-SWIFT evaluation with an Ollama chat model and record both side by side.
-def compare(project: Path, namespace: str, settings: config.Settings, evaluation: str, chat: str, *, dry_run: bool,
-            verbose: int = 0) -> dict | None:
-    """Write the chat model's own answers and comparison record into the evaluation's folder, one pair of files per
-    chat model; an existing record is never replaced. Return the comparison."""
+# Measure an exported chat model through the running Ollama with the worker's EvalScope.
+def measure_export(project: Path, namespace: str, settings: config.Settings, layer_dirs: Sequence[Path], export: str,
+                   dataset: str, options: dict, container: str | None, *, dry_run: bool, verbose: int = 0) -> dict | None:
+    """Check everything that can be refused, run measure.py and return the export's latest measurement."""
     require_enabled(settings)
-    evaluation = checked_name(evaluation, "evaluation name")
-    ollama_name = chat_name(chat)
-    record_file, answers_file = comparison_files(ollama_name)
+    limit, kind = options.get("limit"), options.get("type")
+    if limit is not None and limit < 1:
+        raise TrainingError("--limit must be a positive number of samples.")
+    available = datasets(layer_dirs)
+    if dataset not in available:
+        raise TrainingError(f"{dataset} is no dataset of the settings layers: "
+                            + (", ".join(available) or "there are no *.jsonl files") + f" in {DATASETS_DIR}/.")
+    command = measure_command(namespace, export, available[dataset], kind, limit)
     if dry_run:
-        with models.scratch_folder() as folder:
-            preview(compare_command(namespace, Path(folder), ollama_name))
+        print("Would run: " + " ".join(map(str, command)))
         return None
-    if not chat_exists(project, namespace, ollama_name):
-        raise TrainingError(f"Ollama has no model {ollama_name}. Import one with loaf research export.")
-    if volume_has(project, namespace, volume_name(namespace), "/runs", f"/runs/{evaluation}/{record_file}"):
-        raise TrainingError(f"{evaluation} already has {record_file}. A comparison is never replaced; evaluate again "
-                            "under another --name to compare once more.")
 
-    data = read_output(project, namespace, f"{evaluation}/answers.jsonl", verbose=verbose)
-    manifest = json.loads(read_output(project, namespace, f"{evaluation}/evaluation-manifest.json", verbose=verbose))
-    answers_sha256 = sha256(data).hexdigest()
-    if manifest.get("answers_sha256") != answers_sha256:
-        raise TrainingError(f"{evaluation}/answers.jsonl differs from its evaluation-manifest.json.")
-    swift = read_answers(data)
-    with models.scratch_folder() as folder:
-        scratch = Path(folder)
-        (scratch / "prompts.jsonl").write_text("".join(json.dumps({"messages": row["messages"]}) + "\n"
-                                                      for row in swift), encoding="utf-8")
-        scratch.chmod(0o755)
-        (scratch / "prompts.jsonl").chmod(0o644)
-        result = run(compare_command(namespace, scratch, ollama_name), project, verbose=verbose,
-                     what="Answering with Ollama", stdout=subprocess.PIPE,
-                     stderr=subprocess.PIPE if verbose < 2 else None)
-    try:
-        reply = json.loads(result.stdout)
-        answers, blob = reply["answers"], reply["blob"]
-    except (ValueError, KeyError, TypeError) as exc:
-        raise TrainingError("The Ollama container returned no answers.") from exc
-    if len(answers) != len(swift):
-        raise TrainingError(f"Ollama answered {len(answers)} of {len(swift)} prompts.")
-
-    record = comparison(swift, answers, ollama_name, blob, evaluation, answers_sha256)
-    lines = "".join(json.dumps({"messages": row["messages"], "answer": answer}) + "\n"
-                    for row, answer in zip(swift, answers))
-    write_output(project, namespace, f"{evaluation}/{answers_file}", lines.encode(), verbose=verbose)
-    write_output(project, namespace, f"{evaluation}/{record_file}", (json.dumps(record, indent=2) + "\n").encode(),
-                 verbose=verbose)
-    return record
+    prepare_worker(project, namespace, settings, verbose=verbose)
+    entry = next((entry for entry in outputs(project, namespace, container=container, verbose=verbose) if entry["name"] == export), None)
+    if entry is None:
+        raise TrainingError(f"There is no export {export} in {volume_name(namespace)}. See loaf research list.")
+    if not entry.get(IMPORT_RECORD) or not entry["served"]:
+        raise TrainingError(f"Ollama does not serve the GGUF of export {export}: it is "
+                            + ("not imported." if not entry.get(IMPORT_RECORD) else
+                               f"no longer the model {entry[IMPORT_RECORD]['chat']}.") + " Only a served export is measured.")
+    require_llm_network(project, namespace, container)
+    run(command, project, verbose=verbose, what="Measurement")
+    latest = next(entry for entry in outputs(project, namespace, container=container, verbose=verbose) if entry["name"] == export)
+    return latest.get("measurement")
 
 
-# --- Listing the outputs ---
-# Runs inside the Ollama image: one JSON list of the output folders with the records that they hold. The web UI's
-# folder is skipped: loaf never reads release records from it.
+# --- Listing the exports ---
+# Runs inside the Ollama image: one JSON list of the export folders with their manifest and import record.
 LIST_SCRIPT = """
 import json, pathlib
 found = []
-for folder in sorted(pathlib.Path("/runs").iterdir()):
-    if not folder.is_dir() or folder.name == "ui":
+for folder in sorted(pathlib.Path("/runs/exports").iterdir()):
+    if not folder.is_dir():
         continue
-    entry = {"name": folder.name, "comparisons": []}
-    for record in ("adapter-manifest.json", "evaluation-manifest.json", "export-manifest.json", "chat-import.json"):
+    entry = {"name": folder.name}
+    for record in ("export-manifest.json", "chat-import.json"):
         path = folder / record
         if path.is_file():
             entry[record] = json.loads(path.read_text())
-    for path in sorted(folder.glob("comparison-*.json")):
-        data = json.loads(path.read_text())
-        data.pop("rows", None)
-        entry["comparisons"].append(data)
+    # The folder names are UTC times, so the last one is the latest measurement.
+    done = sorted(folder.glob("measure-*/measurement.json"))
+    if done:
+        entry["measurement"] = json.loads(done[-1].read_text())
+        entry["measurement"]["folder"] = done[-1].parent.name
     found.append(entry)
 print(json.dumps(found))
 """
@@ -641,62 +512,53 @@ print(json.dumps(found))
 """
 
 
-# Whether an export is releasable: Ollama serves the exported GGUF now, and an evaluation of the very adapter has
-# a comparison record for that chat model, taken on the same GGUF and on answers that still match their manifest.
-def releasable(export: dict, entries: Sequence[dict], live: dict[str, str]) -> bool:
-    record = export.get(IMPORT_RECORD)
-    if not record or live.get(record["chat"]) != record["gguf_sha256"]:
-        return False
-    adapter = export["export-manifest.json"]["adapter"]["manifest_sha256"]
-    return any(entry.get("evaluation-manifest.json", {}).get("adapter_manifest_sha256") == adapter
-               and comparison.get("chat") == record["chat"] and comparison.get("chat_blob_sha256") == record["gguf_sha256"]
-               and comparison.get("answers_sha256") == entry["evaluation-manifest.json"].get("answers_sha256")
-               for entry in entries for comparison in entry.get("comparisons", []))
-
-
-# Describe the output folders with the live Ollama digests: the entries of loaf research list.
-def outputs(project: Path, namespace: str, *, verbose: int = 0) -> list[dict]:
+# Describe the export folders with the live Ollama digests: the entries of loaf research list.
+def outputs(project: Path, namespace: str, *, container: str | None = None, verbose: int = 0) -> list[dict]:
     if subprocess.run(["docker", "volume", "inspect", volume_name(namespace)], cwd=project, stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL).returncode:
+                      stderr=subprocess.DEVNULL).returncode or not volume_has(
+            project, namespace, volume_name(namespace), "/runs", f"/runs/{EXPORTS_FOLDER}"):
         return []
     command = volume_command(namespace, volume_name(namespace), "/runs", "python3", "-c", LIST_SCRIPT)
-    entries = json.loads(run(command, project, verbose=verbose, what="Listing the outputs",
+    entries = json.loads(run(command, project, verbose=verbose, what="Listing the exports",
                              stdout=subprocess.PIPE).stdout)
-    for entry in entries:
-        entry["kind"] = next((kind for kind, manifest in MANIFESTS.items() if manifest in entry), "other")
-
     chats = sorted({entry[IMPORT_RECORD]["chat"] for entry in entries if IMPORT_RECORD in entry})
     live = {}
-    if chats:
+    if chats and container:
+        # A running Ollama names the blob of each model in `ollama show --modelfile`: FROM .../blobs/sha256-DIGEST.
+        for chat in chats:
+            shown = subprocess.run(ollama_exec(container, "show", chat, "--modelfile"), cwd=project, check=False,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            found = re.search(rb"^FROM\s+\S*sha256-([0-9a-f]{64})\s*$", shown.stdout, re.MULTILINE) \
+                if shown.returncode == 0 else None
+            if found:
+                live[chat] = found.group(1).decode()
+    elif chats:
         command = volume_command(namespace, f"{namespace}-ollama", "/ollama", "python3", "-c", DIGEST_SCRIPT, *chats)
         live = json.loads(run(command, project, verbose=verbose, what="Reading the Ollama manifests",
                               stdout=subprocess.PIPE).stdout)
     for entry in entries:
-        if entry["kind"] == "export":
-            entry["releasable"] = releasable(entry, entries, live)
-            entry["live"] = live.get(entry.get(IMPORT_RECORD, {}).get("chat"))
-
+        # Ollama still serves the export when the chat model's current GGUF is the exported one.
+        record = entry.get(IMPORT_RECORD)
+        entry["served"] = bool(record) and live.get(record["chat"]) == record["gguf_sha256"]
     return entries
 
 
-# One line per output folder.
+# One line per export folder.
 def describe_outputs(entries: Sequence[dict]) -> list[str]:
     lines = []
     for entry in entries:
-        detail = ""
-        if entry["kind"] == "train":
-            detail = f"adapter for {entry['adapter-manifest.json']['base']['name']}"
-        elif entry["kind"] == "evaluate":
-            manifest = entry["evaluation-manifest.json"]
-            detail = f"{manifest['base']}" + (f" with {manifest['run']}" if manifest.get("run") else "")
-            for record in entry["comparisons"]:
-                detail += f"; {record['chat']}: {record['exact_matches']}/{record['prompts']} exact"
-        elif entry["kind"] == "export":
-            record = entry.get(IMPORT_RECORD)
-            detail = f"GGUF of {entry['export-manifest.json']['adapter']['run']}"
-            detail += f", chat {record['chat']}" if record else ", not imported"
-            detail += "; releasable" if entry.get("releasable") else "; not releasable until compared"
-        lines.append(f"  {entry['name']}  {entry['kind']}  {detail}".rstrip())
+        manifest, record = entry.get("export-manifest.json"), entry.get(IMPORT_RECORD)
+        if not manifest:
+            lines.append(f"  {entry['name']}  incomplete export without export-manifest.json")
+            continue
+        chat = record["chat"] if record else "not imported"
+        served = "served by Ollama" if entry["served"] else "not served by Ollama" if record else ""
+        lines.append(f"  {entry['name']}  checkpoint {manifest['checkpoint']['path']}  chat {chat}  "
+                     f"GGUF {manifest['gguf']['sha256'][:12]}  {served}".rstrip())
+        if measurement := entry.get("measurement"):
+            lines.append(f"    measured {measurement['score']:.4f} on {measurement['dataset']['name']} "
+                         f"({measurement['dataset']['type']}, {measurement['samples']} samples) at "
+                         f"{measurement['measured']}")
     return lines
 
 

@@ -36,7 +36,7 @@ loads in new shells with the bash-completion package.
 Docker Engine 26 or newer and Compose 2.26.1 or newer are required. Debian 12
 needs Docker's apt repository for both. The default CUDA 13 Ollama build needs
 NVIDIA driver 580 or newer, which NVIDIA's repository provides. The CUDA 12
-build, ollama_image = loaf-ollama-cuda12, needs driver 550 or newer, such as
+build, ollama_mode = cuda12, needs driver 550 or newer, such as
 Debian 13's own nvidia-driver package.
 
 Purging the package removes the terminal server key and empty directories.

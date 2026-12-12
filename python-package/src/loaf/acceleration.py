@@ -13,9 +13,6 @@ from . import assets
 
 BACKENDS = ("cuda", "rocm")
 PLATFORMS = ("auto", "native", "wsl2")
-CPU_RECIPE = "loaf-ollama-cpu"
-CUDA_RECIPES = ("loaf-ollama-cuda12", "loaf-ollama-cuda13")
-ROCM_RECIPE = "loaf-ollama-rocm"
 # One overlay per platform. Each resets the NVIDIA device request of the base Compose file.
 OVERLAYS = {"native": "compose.rocm.yml", "wsl2": "compose.rocm-wsl.yml"}
 OSRELEASE = Path("/proc/sys/kernel/osrelease")
@@ -48,14 +45,14 @@ def platform(settings) -> str:
     return host_platform() if settings.gpu_platform == "auto" else settings.gpu_platform
 
 
-def check_image(backend: str, image: str) -> None:
-    """Refuse a bundled recipe whose runtime differs from the backend. External images are the user's choice."""
-    if backend == "rocm" and image in (CPU_RECIPE, *CUDA_RECIPES):
-        raise AccelerationError(f"[ollama] gpu_backend = rocm needs [images] ollama_image = {ROCM_RECIPE}, "
-                                f"not {image}.")
+def check_image(mode: str, image: str) -> None:
+    """Refuse an Ollama base whose runtime differs from the mode: ollama_mode = rocm needs a -rocm tag, and only it."""
+    rocm = image.endswith("-rocm")
+    if mode == "rocm" and not rocm:
+        raise AccelerationError(f"[images] ollama_mode = rocm needs an ollama_image tag ending in -rocm, not {image}.")
 
-    if backend == "cuda" and image == ROCM_RECIPE:
-        raise AccelerationError(f"[images] ollama_image = {ROCM_RECIPE} needs [ollama] gpu_backend = rocm.")
+    if mode != "rocm" and rocm:
+        raise AccelerationError(f"[images] ollama_image {image} needs ollama_mode = rocm, not {mode}.")
 
 
 def overlay(settings, *, cpu: bool) -> Path | None:

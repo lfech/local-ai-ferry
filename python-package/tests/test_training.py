@@ -16,10 +16,6 @@ from unittest.mock import patch
 from loaf import cli, config, insight, training, transfer
 from tests import DATA, StockDefaultsTestCase
 
-ANSWERS = [{"messages": [{"role": "user", "content": "Hi"}], "answer": "Hello"},
-           {"messages": [{"role": "user", "content": "Bye"}], "answer": "Goodbye"}]
-
-
 # A fake docker: it records every command, and answers `test -e` by a set of existing paths.
 class FakeDocker:
     def __init__(self, existing=(), failing=()):
@@ -66,19 +62,21 @@ class SettingsTests(StockDefaultsTestCase):
     def test_defaults_and_validation(self):
         settings = self.load("")
         self.assertEqual((settings.research_training_enabled, settings.research_ui_enabled, settings.research_ui_port,
-                          settings.swift_image), (False, "false", 7861, "loaf-swift-cuda"))
+                          settings.swift_mode), (False, "false", 7861, "cuda"))
+        self.assertTrue(training.uses_gpu(settings))
         self.assertFalse(training.enabled(settings))
         self.assertEqual(training.backup_types(settings), ())
-        custom = self.load("[images]\nswift_image = loaf-swift-cpu\n[research.training]\nenabled = true\n"
+        custom = self.load("[images]\nswift_mode = cpu\n[research.training]\nenabled = true\n"
                            "[research.ui]\nenabled = manual\nport = 7900\n")
         self.assertEqual((custom.research_ui_enabled, custom.research_ui_port), ("manual", 7900))
         variables = custom.compose_variables()
-        self.assertEqual((variables["LOAF_INI_SWIFT_IMAGE"], variables["LOAF_RESEARCH_UI_PORT"]),
-                         ("loaf-swift-cpu", "7900"))
+        self.assertEqual((variables["LOAF_INI_SWIFT_MODE"], variables["LOAF_RESEARCH_UI_PORT"]), ("cpu", "7900"))
+        # The slim CUDA variant gets the GPUs too.
+        self.assertTrue(training.uses_gpu(self.load("[images]\nswift_mode = cuda-slim\n")))
         self.assertEqual(training.backup_types(custom), ("research-training",))
         self.assertFalse(training.uses_gpu(custom))
         for text in ("[research.ui]\nenabled = sometimes", "[research.ui]\nport = 70000",
-                     "[research.training]\nenabled = maybe", "[images]\nswift_image = two words",
+                     "[research.training]\nenabled = maybe", "[images]\nswift_image = two words", "[images]\nswift_mode = loaf-swift-cpu",
                      "[research.ui]\nbind_address = 0.0.0.0"):
             with self.subTest(text=text), self.assertRaises(config.ConfigError):
                 self.load(text + "\n")
@@ -110,7 +108,7 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertNotIn("research-controller", compose)
         ui, gate = compose.split("  research-ui:\n")[1].split("\n# Secret files")[0].split("  research-ui-gate:\n")
         for expected in ("profiles: [research]", "read_only: true", "user: \"1000:1000\"",
-                         "swift, web-ui, --server_name, research-ui", "target: ${LOAF_INI_SWIFT_IMAGE:-loaf-swift-cuda}",
+                         "swift, web-ui, --server_name, research-ui", "target: loaf-swift-${LOAF_INI_SWIFT_MODE:-cuda}",
                          "research-models\n        target: /models\n        read_only: true",
                          "networks: [research-ui-backend]"):
             self.assertIn(expected, ui)
@@ -126,17 +124,20 @@ class SettingsTests(StockDefaultsTestCase):
 
 
 class NameTests(unittest.TestCase):
-    def test_names_are_checked(self):
+    def test_names_and_checkpoints_are_checked(self):
         self.assertEqual(training.chat_name("tuned"), "tuned:latest")
         self.assertEqual(training.chat_name("tuned:v2"), "tuned:v2")
         self.assertEqual(training.chat_name("Tuned"), "tuned:latest")
         for bad in ("a b", "../x", "", "x:", "-x"):
             with self.subTest(bad=bad), self.assertRaises(training.TrainingError):
                 training.chat_name(bad)
-        for bad in ("../x", "a/b", ".h", "", "a b"):
-            with self.subTest(bad=bad), self.assertRaises(training.TrainingError):
-                training.checked_name(bad, "run name")
-        self.assertRegex(training.run_name("train"), r"^train-\d{8}-\d{6}$")
+        for good in ("output/v0-20261212-101010/checkpoint-50", "output/v0/checkpoint-50"):
+            self.assertEqual(training.checked_checkpoint(good), good)
+        for bad in ("../x", "a/../b", "/etc", "", "a//b", "a/.h", "a b", "-x/y", "a/", "x\\y", "a/..", "./a"):
+            with self.subTest(bad=bad), self.assertRaisesRegex(training.TrainingError, "checkpoint path"):
+                training.checked_checkpoint(bad)
+        self.assertEqual(training.export_folder("tuned:latest"), "tuned")
+        self.assertEqual(training.export_folder("tuned:v2"), "tuned@v2")
 
     def test_datasets_come_from_the_settings_layers(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -144,210 +145,126 @@ class NameTests(unittest.TestCase):
             for layer, name in ((low, "a.jsonl"), (low, "b.jsonl"), (high, "b.jsonl")):
                 (layer / "research/datasets").mkdir(parents=True, exist_ok=True)
                 (layer / "research/datasets" / name).write_text("{}\n")
-            self.assertEqual(training.dataset_file([low, high], "b"), high / "research/datasets/b.jsonl")
-            self.assertEqual(training.dataset_file([low, high], "a.jsonl"), low / "research/datasets/a.jsonl")
-            for bad in ("missing", "../a", "sub/a"):
-                with self.subTest(bad=bad), self.assertRaisesRegex(training.TrainingError, "No settings layer"):
-                    training.dataset_file([low, high], bad)
+            self.assertEqual(training.datasets([low, high]), {"a.jsonl": low / "research/datasets/a.jsonl",
+                                                              "b.jsonl": high / "research/datasets/b.jsonl"})
 
-    def test_dataset_check_names_the_line(self):
-        user = {"role": "user", "content": "Q"}
-        answer = {"role": "assistant", "content": "A"}
-        cases = (
-            ('{"messages": [USER, ANSWER]}\n\n', True, None),
-            ('{"messages": [USER]}\n', False, None),
-            ('{"messages": [USER, ANSWER]}\n', False, None),
-            ('{"messages": [USER]}\n', True, "line 1 must end with an assistant"),
-            ('{"messages": [ANSWER]}\n', False, "line 1 must end with a user turn"),
-            ('{"messages": [USER, ANSWER]}\nnot json\n', True, "line 2 is not JSON"),
-            ('{"messages": []}\n', True, "non-empty"),
-            ('[1]\n', True, "non-empty"),
-            ('{"messages": [{"role": "bot", "content": "x"}]}\n', True, "role"),
-            ('{"messages": [{"role": "user", "content": 1}]}\n', True, "content"),
-            ("\n", True, "no records"),
-        )
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder, "set.jsonl")
-            for text, train, error in cases:
-                path.write_text(text.replace("USER", json.dumps(user)).replace("ANSWER", json.dumps(answer)))
-                with self.subTest(text=text, train=train):
-                    if error is None:
-                        self.assertEqual(training.check_dataset(path, training=train), 1)
-                    else:
-                        with self.assertRaisesRegex(training.TrainingError, error):
-                            training.check_dataset(path, training=train)
 
-    def test_shipped_datasets_pass_the_check(self):
-        shipped = Path(__file__).resolve().parents[2] / "config/research/datasets"
-        self.assertEqual(training.check_dataset(shipped / "ferry-facts.jsonl", training=True), 30)
-        self.assertEqual(training.check_dataset(shipped / "ferry-prompts.jsonl", training=False), 5)
+CHECKPOINT = "output/v0-20261212-101010/checkpoint-50"
+MANIFEST = {"checkpoint": {"path": CHECKPOINT}, "gguf": {"file": "model.gguf", "size": 7, "sha256": "a" * 64}}
 
 
 class WorkerTests(StockDefaultsTestCase):
     def setUp(self):
-        folder = tempfile.TemporaryDirectory()
-        self.addCleanup(folder.cleanup)
-        self.root = Path(folder.name).resolve()
-        (self.root / "research/datasets").mkdir(parents=True)
-        (self.root / "research/datasets/data.jsonl").write_text('{"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A"}]}\n')
-        self.layers = [self.root]
+        self.root = Path(".")
         self.cuda = config.Settings(research_training_enabled=True)
-        self.cpu = dataclasses.replace(self.cuda, swift_image="loaf-swift-cpu")
-        self.docker = FakeDocker(existing={"/models/tiny/loaf-model.json"})
-        patcher = patch("loaf.training.subprocess.run", self.docker)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        # Creating the training volume goes through the transfer module's own subprocess calls.
-        transfer_patch = patch("loaf.transfer.subprocess.run", self.docker)
-        transfer_patch.start()
-        self.addCleanup(transfer_patch.stop)
+        self.cpu = dataclasses.replace(self.cuda, swift_mode="cpu")
+        self.docker = FakeDocker(existing={f"/runs/ui/{CHECKPOINT}/args.json", "/runs/exports"})
+        for target in ("loaf.training.subprocess.run", "loaf.transfer.subprocess.run"):
+            patcher = patch(target, self.docker)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         transfer_check = patch("loaf.transfer.subprocess.check_output", lambda *a, **k: b"")
         transfer_check.start()
         self.addCleanup(transfer_check.stop)
 
-    # The container has no network, no capabilities and only the two volumes and the dataset file.
-    def test_the_worker_command_is_isolated(self):
-        command = training.worker_command("loaf-v2", self.cuda, "train.py", ["tiny", "data.jsonl", "r1"],
-                                          dataset=self.root / "research/datasets/data.jsonl")
-        text = " ".join(map(str, command))
-        for expected in ("--network none", "--user 1000:1000", "--read-only", "--cap-drop ALL", "--pull never",
-                         "--gpus all --shm-size 2g", "loaf-v2-research-models:/models:ro", "loaf-v2-research-training:/runs",
-                         f"{self.root}/research/datasets/data.jsonl:/datasets/data.jsonl:ro",
-                         "loaf/swift:v2 /opt/loaf-swift/train.py tiny data.jsonl r1"):
-            self.assertIn(expected, text)
-        cpu = " ".join(map(str, training.worker_command("loaf-v2", self.cpu, "evaluate.py", ["a"])))
-        self.assertNotIn("--gpus", cpu)
-        self.assertNotIn("--ipc", cpu)
-        self.assertNotIn("/datasets", cpu)
+    def export(self, settings=None, checkpoint=CHECKPOINT, chat="tuned:latest", options=None, dry_run=False):
+        return training.export_gguf(self.root, "loaf-v2", settings or self.cpu, checkpoint, chat, options or {},
+                                    dry_run=dry_run)
 
-    # Training checks the image, volumes, model and name before it starts, then runs the script with its options.
-    def test_train_runs_the_script_after_the_checks(self):
-        name = training.train(self.root, "loaf-v2", self.cpu, self.layers, "tiny", "data", "run1",
-                              {"epochs": 2, "learning_rate": 0.001, "rank": 4, "max_steps": 5, "seed": 7,
-                               "template": "qwen"}, dry_run=False)
-        self.assertEqual(name, "run1")
+    # No network or capability, the models and ui/ read-only, and only the exports/ subpath writable.
+    def test_the_worker_command_is_isolated(self):
+        command = training.worker_command("loaf-v2", CHECKPOINT, "tuned", "Q4_K_M", "qwen3")
+        text = " ".join(command)
+        for expected in ("--network none", "--user 1000:1000", "--read-only", "--cap-drop ALL", "--pull never",
+                         "type=volume,src=loaf-v2-research-models,dst=/models,readonly",
+                         "type=volume,src=loaf-v2-research-training,dst=/ui,volume-subpath=ui,readonly",
+                         "type=volume,src=loaf-v2-research-training,dst=/exports,volume-subpath=exports ",
+                         f"loaf/swift:v2 /opt/loaf-swift/export.py {CHECKPOINT} tuned --quantization Q4_K_M "
+                         "--template qwen3"):
+            self.assertIn(expected, text)
+        for absent in ("--gpus", "-v ", "/runs"):
+            self.assertNotIn(absent, text)
+        self.assertEqual(len([part for part in command if part.startswith("type=volume") and "readonly" not in part]), 1)
+
+    # The export checks the image, volumes, checkpoint and names, then runs the script once.
+    def test_export_runs_the_worker_after_the_checks(self):
+        name, command = self.export(options={"quantization": "Q4_K_M"})
+        self.assertEqual(name, "tuned")
         script, = self.docker.scripts()
         self.assertEqual(script[script.index("loaf/swift:v2") + 1:],
-                         ["/opt/loaf-swift/train.py", "tiny", "data.jsonl", "run1", "--epochs", "2",
-                          "--learning-rate", "0.001", "--rank", "4", "--max-steps", "5", "--seed", "7",
-                          "--template", "qwen"])
-        # The volume is made writable for the worker's user before the worker runs.
-        chown = next(call for call in self.docker.calls if "chown 1000:1000 /runs /runs/ui" in " ".join(call))
-        self.assertIn("mkdir -p /runs/ui", " ".join(chown))
-        self.assertLess(self.docker.calls.index(chown), self.docker.calls.index(script))
+                         ["/opt/loaf-swift/export.py", CHECKPOINT, "tuned", "--quantization", "Q4_K_M"])
+        self.assertEqual(self.export(chat="tuned:v2")[0], "tuned@v2")
+        # The volume's folders are prepared for the worker's user before it mounts them.
+        prepare = next(call for call in self.docker.calls if any("mkdir -p /runs/ui /runs/exports" in p for p in call))
+        self.assertIn("chown 1000:1000 /runs /runs/ui /runs/exports", prepare[-1])
 
-    # A generated name is timestamped.
-    def test_a_missing_name_is_generated(self):
-        name = training.train(self.root, "loaf", self.cpu, self.layers, "tiny", "data", None, {}, dry_run=False)
-        self.assertRegex(name, r"^train-\d{8}-\d{6}$")
-
-    # Refusals leave no worker running and nothing written.
+    # Every refusal happens before a worker starts, and changes nothing.
     def test_refusals_never_start_a_worker(self):
-        cases = (
-            ("disabled", dataclasses.replace(self.cuda, research_training_enabled=False), {}, "tiny", "data", "off"),
-            ("missing image", self.cuda, {"failing": {"image"}}, "tiny", "data", "worker image"),
-            ("missing models volume", self.cuda, {"failing": {"research-models"}}, "tiny", "data", "research-models is missing"),
-            ("unknown model", self.cuda, {}, "other", "data", "not a research model"),
-            ("unsafe model", self.cuda, {}, "../x", "data", "not a valid research model name"),
-            ("unknown dataset", self.cuda, {}, "tiny", "nothing", "No settings layer"),
-            ("existing output", self.cuda, {"existing": {"/models/tiny/loaf-model.json", "/runs/run1"}}, "tiny",
-             "data", "already exists"),
-        )
-        for label, settings, docker, model, dataset, message in cases:
-            with self.subTest(label=label):
-                self.docker.calls.clear()
-                self.docker.failing = docker.get("failing", set())
-                self.docker.existing = docker.get("existing", {"/models/tiny/loaf-model.json"})
-                with self.assertRaisesRegex(training.TrainingError, message):
-                    training.train(self.root, "loaf", settings, self.layers, model, dataset, "run1", {}, dry_run=False)
-                self.assertEqual(self.docker.scripts(), [])
-        self.docker.failing = set()
+        existing = self.docker.existing
+        for label, settings, checkpoint, chat, change, message in (
+            ("disabled", dataclasses.replace(self.cuda, research_training_enabled=False), CHECKPOINT, "t:latest", {}, "off"),
+            ("traversal", self.cpu, "output/../../x", "t:latest", {}, "checkpoint path"),
+            ("absolute", self.cpu, "/etc/passwd", "t:latest", {}, "checkpoint path"),
+            ("image", self.cpu, CHECKPOINT, "t:latest", {"failing": {"image"}}, "worker image"),
+            ("volume", self.cpu, CHECKPOINT, "t:latest", {"failing": {"research-models"}}, "research-models is missing"),
+            ("no args.json", self.cpu, "output/other", "t:latest", {}, "no MS-SWIFT checkpoint"),
+            ("chat", self.cpu, CHECKPOINT, "tuned:latest", {"existing": existing | {"tuned:latest"}}, "Ollama already has"),
+            ("export", self.cpu, CHECKPOINT, "tuned:latest", {"existing": existing | {"/runs/exports/tuned"}},
+             "already exists"),
+        ):
+            self.docker.calls.clear()
+            self.docker.existing, self.docker.failing = set(existing), set()
+            for key, value in change.items():
+                setattr(self.docker, key, value)
+            with self.subTest(label), self.assertRaisesRegex(training.TrainingError, message):
+                self.export(settings, checkpoint, chat)
+            self.assertEqual(self.docker.scripts(), [])
+            self.assertFalse([call for call in self.docker.calls if "exec" in call])
 
-    # A worker that exits with an error is reported with the script's name.
     def test_a_failing_worker_is_reported(self):
-        self.docker.failing = {"train.py"}
-        with self.assertRaisesRegex(training.TrainingError, "Training failed with exit status 3"):
-            training.train(self.root, "loaf", self.cpu, self.layers, "tiny", "data", "run1", {}, dry_run=False)
+        self.docker.failing = {"export.py"}
+        with self.assertRaisesRegex(training.TrainingError, "Export failed with exit status 3"):
+            self.export()
 
-    # A dry run prints the command and touches nothing.
     def test_dry_runs_start_no_docker(self):
         with redirect_stdout(io.StringIO()) as output:
-            training.train(self.root, "loaf", self.cuda, self.layers, "tiny", "data", "run1", {}, dry_run=True)
-            training.evaluate(self.root, "loaf", self.cuda, self.layers, "tiny", "data", "ev1", {"adapter": "run1"},
-                              dry_run=True)
-            training.export_gguf(self.root, "loaf", self.cuda, "run1", "ex1", {"quantization": "Q4_K_M"}, "t:latest",
-                                 dry_run=True)
+            name, command = self.export(dry_run=True, options={"template": "qwen3"})
         self.assertEqual(self.docker.calls, [])
-        text = output.getvalue()
-        self.assertIn("/opt/loaf-swift/train.py tiny data.jsonl run1", text)
-        self.assertIn("/opt/loaf-swift/evaluate.py tiny data.jsonl ev1 --run run1", text)
-        self.assertIn("export.py MODEL run1 ex1 --quantization Q4_K_M", text)
+        self.assertIn("export.py output/v0-20261212-101010/checkpoint-50 tuned --quantization Q8_0 --template qwen3",
+                      output.getvalue())
 
-    # The export reads the model from the run's manifest and refuses an existing chat model or name.
-    def test_export_uses_the_runs_base_model_and_never_replaces_a_chat_model(self):
-        manifest = json.dumps({"base": {"name": "tiny"}}).encode()
-        self.docker.files["/runs/run1/adapter-manifest.json"] = manifest
-        name, _ = training.export_gguf(self.root, "loaf", self.cuda, "run1", "ex1", {}, "tuned:latest", dry_run=False)
-        script, = self.docker.scripts()
-        self.assertEqual(script[script.index("loaf/swift:latest") + 1:],
-                         ["/opt/loaf-swift/export.py", "tiny", "run1", "ex1", "--quantization", "Q8_0"])
-        self.docker.calls.clear()
-        self.docker.existing = {"tuned:latest"}
-        with self.assertRaisesRegex(training.TrainingError, "Ollama already has tuned:latest"):
-            training.export_gguf(self.root, "loaf", self.cuda, "run1", "ex2", {}, "tuned:latest", dry_run=False)
-        self.assertEqual(self.docker.scripts(), [])
-        self.docker.existing = {"/runs/ex1"}
-        with self.assertRaisesRegex(training.TrainingError, "already exists"):
-            training.export_gguf(self.root, "loaf", self.cuda, "run1", "ex1", {}, "other:latest", dry_run=False)
-        self.assertEqual(self.docker.scripts(), [])
-        self.docker.existing = set()
-        self.docker.files["/runs/bad/adapter-manifest.json"] = b"not json"
-        with self.assertRaisesRegex(training.TrainingError, "not a training run"):
-            training.export_gguf(self.root, "loaf", self.cuda, "bad", "ex3", {}, "other:latest", dry_run=False)
-
-    # Put an evaluation with its manifest into the fake volume.
-    def evaluated(self, name):
-        data = "".join(json.dumps(row) + "\n" for row in ANSWERS).encode()
-        self.docker.files[f"/runs/{name}/answers.jsonl"] = data
-        self.docker.files[f"/runs/{name}/evaluation-manifest.json"] = json.dumps(
-            {"answers_sha256": hashlib.sha256(data).hexdigest()}).encode()
-
-    # The comparison counts exact matches per prompt and writes both records next to the evaluation.
-    def test_compare_records_the_answers_side_by_side(self):
-        self.docker.existing = {"tuned:latest"}
-        self.evaluated("ev1")
-        self.docker.replies["compare-chat.py"] = json.dumps({"blob": "f" * 64, "answers": ["Hello ", "Bye"]}).encode()
-        record = training.compare(self.root, "loaf", self.cuda, "ev1", "tuned", dry_run=False)
-        self.assertEqual((record["prompts"], record["exact_matches"], record["differences"]), (2, 1, 1))
-        self.assertEqual([row["match"] for row in record["rows"]], [True, False])
-        written = json.loads(self.docker.files["/runs/ev1/comparison-tuned@latest.json"])
-        self.assertEqual((written["chat"], written["chat_blob_sha256"]), ("tuned:latest", "f" * 64))
-        self.assertIn(b'"answer": "Bye"', self.docker.files["/runs/ev1/ollama-answers-tuned@latest.jsonl"])
-        # A second comparison with the same chat model never replaces the first; another chat model gets its own pair.
-        self.docker.existing |= {"/runs/ev1/comparison-tuned@latest.json"}
-        with self.assertRaisesRegex(training.TrainingError, "never replaced"):
-            training.compare(self.root, "loaf", self.cuda, "ev1", "tuned", dry_run=False)
-        # Answers that differ from their manifest are refused.
-        self.docker.files["/runs/ev1/answers.jsonl"] += b" "
-        self.docker.existing = {"other:latest"}
-        with self.assertRaisesRegex(training.TrainingError, "differs from its evaluation-manifest"):
-            training.compare(self.root, "loaf", self.cuda, "ev1", "other", dry_run=False)
-        # The Ollama container has no network and mounts the Ollama volume, which Ollama needs writable.
-        call = next(call for call in self.docker.calls if "compare-chat.py" in " ".join(call))
-        text = " ".join(call)
-        for expected in ("--network none", "loaf-ollama:/ollama ", "/compare/prompts.jsonl"):
+    # Registering with a running Ollama never touches the serving containers except through exec.
+    def test_a_running_ollama_registers_the_gguf_and_loses_the_temporary_copy(self):
+        training.register_running(self.root, "loaf-v2", "abc123", "tuned", "tuned:latest", MANIFEST)
+        copy, create, saved, cleanup = self.docker.calls[-4:]
+        text = " ".join(copy)
+        for expected in ("--network none", "loaf-v2-research-training:/runs:ro", "loaf-v2-ollama:/ollama",
+                         "/runs/exports/tuned/model.gguf /ollama/import/tuned " + "a" * 64):
             self.assertIn(expected, text)
+        self.assertEqual(create, ["docker", "exec", "-e", "OLLAMA_HOST=127.0.0.1:11434", "abc123", "ollama", "create",
+                                  "--file", "/ollama/import/tuned/Modelfile", "tuned:latest"])
+        self.assertIn("/ollama/config/tuned:latest.model", saved)
+        self.assertIn("/ollama/config/tuned:latest.loaf.json", saved)
+        self.assertEqual(cleanup[-1], "/ollama/import/tuned")
+        self.assertIn("rm -rf", cleanup[-3])
+        self.assertFalse([call for call in self.docker.calls if call[:2] in (["docker", "stop"], ["docker", "restart"],
+                                                                              ["docker", "compose"])])
 
-    # Without the chat model or with a short reply nothing is written.
-    def test_compare_refuses_a_missing_model_or_a_short_reply(self):
-        with self.assertRaisesRegex(training.TrainingError, "no model tuned:latest"):
-            training.compare(self.root, "loaf", self.cuda, "ev1", "tuned", dry_run=False)
-        self.docker.existing = {"tuned:latest"}
-        self.evaluated("ev1")
-        self.docker.replies["compare-chat.py"] = json.dumps({"blob": "f" * 64, "answers": ["only one"]}).encode()
-        with self.assertRaisesRegex(training.TrainingError, "answered 1 of 2"):
-            training.compare(self.root, "loaf", self.cuda, "ev1", "tuned", dry_run=False)
-        self.assertNotIn("/runs/ev1/comparison-tuned@latest.json", self.docker.files)
+    # A failed copy or registration leaves no temporary file; a failed save removes the registration again.
+    def test_failed_registrations_clean_up(self):
+        for failing, removed in (("sha256sum", False), ("ollama create", False), ("show --modelfile", True)):
+            self.docker.calls.clear()
+            self.docker.failing = {failing} if failing != "sha256sum" else {"/ollama/import"}
+            with self.subTest(failing), self.assertRaises(training.TrainingError):
+                training.register_running(self.root, "loaf-v2", "abc123", "tuned", "tuned:latest", MANIFEST)
+            self.assertEqual(self.docker.calls[-1][-1], "/ollama/import/tuned")
+            self.assertEqual(any(call[-3:] == ["ollama", "rm", "tuned:latest"] for call in self.docker.calls), removed)
+
+    def test_the_import_is_recorded_next_to_the_manifest(self):
+        self.docker.files["/runs/exports/tuned/export-manifest.json"] = json.dumps(MANIFEST).encode()
+        record = training.record_import(self.root, "loaf-v2", "tuned", "tuned:latest")
+        self.assertEqual((record["chat"], record["gguf_sha256"]), ("tuned:latest", "a" * 64))
+        self.assertEqual(json.loads(self.docker.files["/runs/exports/tuned/chat-import.json"])["chat"], "tuned:latest")
 
 
 class VolumeCheckTests(unittest.TestCase):
@@ -362,45 +279,164 @@ class VolumeCheckTests(unittest.TestCase):
                 self.assertIs(training.volume_has(Path("."), "loaf", "v", "/m", "/m/x"), expected)
 
 
-class RecordTests(unittest.TestCase):
-    # An export is releasable when Ollama serves its GGUF now and an evaluation of the same adapter was compared.
-    def test_releasable_needs_a_matching_comparison(self):
-        sha, adapter, answers = "a" * 64, "c" * 64, "d" * 64
-        export = {"name": "ex", "kind": "export",
-                  "export-manifest.json": {"adapter": {"run": "r", "manifest_sha256": adapter},
-                                           "gguf": {"sha256": sha}},
-                  "chat-import.json": {"chat": "t:latest", "gguf_sha256": sha}}
-        record = {"chat": "t:latest", "chat_blob_sha256": sha, "answers_sha256": answers, "exact_matches": 1,
-                  "prompts": 2}
-        evaluation = {"name": "ev", "kind": "evaluate",
-                      "evaluation-manifest.json": {"base": "tiny", "run": "r", "answers_sha256": answers,
-                                                   "adapter_manifest_sha256": adapter},
-                      "comparisons": [record]}
-        live = {"t:latest": sha}
-        self.assertTrue(training.releasable(export, [export, evaluation], live))
-        self.assertFalse(training.releasable(export, [export], live))
-        # Ollama serves other content now, the chat name is gone, or the comparison was of another GGUF.
-        self.assertFalse(training.releasable(export, [export, evaluation], {"t:latest": "b" * 64}))
-        self.assertFalse(training.releasable(export, [export, evaluation], {}))
-        other = {**evaluation, "comparisons": [{**record, "chat_blob_sha256": "b" * 64}]}
-        self.assertFalse(training.releasable(export, [export, other], live))
-        # An evaluation of another adapter, of the base model, or with changed answers does not count.
-        for manifest in ({"adapter_manifest_sha256": "e" * 64}, {"adapter_manifest_sha256": None, "run": None},
-                         {"answers_sha256": "f" * 64}):
-            changed = {**evaluation, "evaluation-manifest.json": {**evaluation["evaluation-manifest.json"], **manifest}}
-            self.assertFalse(training.releasable(export, [export, changed], live), manifest)
-        self.assertFalse(training.releasable({k: v for k, v in export.items() if k != "chat-import.json"},
-                                             [export, evaluation], live))
-        export["releasable"] = True
-        lines = training.describe_outputs([export, evaluation])
-        self.assertIn("releasable", lines[0])
-        self.assertIn("t:latest: 1/2 exact", lines[1])
+class MeasureTests(StockDefaultsTestCase):
+    NETWORKS = json.dumps({"loaf-v2_research-llm": {}, "loaf-v2_inference": {}})
+    MEASUREMENT = {"score": 0.25, "samples": 3, "folder": "measure-20261212T101010Z", "measured": "2026-12-12T10:10:10+00:00",
+                   "dataset": {"name": "qa.jsonl", "type": "general_qa"}}
 
-    # The web UI's folder is reserved: no run may take its name, and the listing skips it.
-    def test_the_ui_folder_is_reserved(self):
-        with self.assertRaises(training.TrainingError):
-            training.checked_name("ui", "run name")
-        self.assertIn('folder.name == "ui"', training.LIST_SCRIPT)
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.layer = Path(folder.name)
+        (self.layer / "research/datasets").mkdir(parents=True)
+        (self.layer / "research/datasets/qa.jsonl").write_text('{"question": "a?", "answer": "b"}\n')
+        self.settings = config.Settings(research_training_enabled=True, swift_mode="cpu")
+        self.docker = FakeDocker(existing={"/runs/exports"})
+        self.entry = {"name": "tuned", "export-manifest.json": MANIFEST,
+                      "chat-import.json": {"chat": "tuned:latest", "gguf_sha256": "a" * 64}, "measurement": self.MEASUREMENT}
+        self.serve("a" * 64)
+        self.docker.replies["NetworkSettings.Networks"] = self.NETWORKS.encode()
+        patcher = patch("loaf.training.subprocess.run", self.docker)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def serve(self, digest, entry=None):
+        self.docker.replies["import json, pathlib"] = json.dumps([entry or self.entry]).encode()
+        self.docker.replies["import glob, json, sys"] = json.dumps({"tuned:latest": digest}).encode()
+        self.docker.replies["show tuned:latest --modelfile"] = f"# Modelfile\nFROM /root/.ollama/models/blobs/sha256-{digest}\n".encode()
+
+    def measure(self, dataset="qa.jsonl", options=None, container="ollama-id", dry_run=False, settings=None):
+        return training.measure_export(Path("."), "loaf-v2", settings or self.settings, [self.layer], "tuned", dataset,
+                                       options or {}, container, dry_run=dry_run)
+
+    def test_the_worker_sees_only_the_dataset_the_export_folder_and_the_llm_network(self):
+        command = training.measure_command("loaf-v2", "tuned", self.layer / "research/datasets/qa.jsonl", "general_mcq", 5)
+        text = " ".join(map(str, command))
+        for expected in ("--network loaf-v2_research-llm", "--user 1000:1000", "--read-only", "--cap-drop ALL",
+                         "no-new-privileges:true", "--tmpfs /tmp", "--pull never",
+                         f"type=bind,src={(self.layer / 'research/datasets/qa.jsonl').resolve()},dst=/dataset/qa.jsonl,readonly",
+                         "type=volume,src=loaf-v2-research-training,dst=/exports,volume-subpath=exports/tuned "
+                         "--entrypoint python3 loaf/swift:v2 /opt/loaf-swift/measure.py /dataset/qa.jsonl --type general_mcq "
+                         "--limit 5"):
+            self.assertIn(expected, text)
+        for absent in ("--gpus", "research-models", "dst=/ui", "-v ", "--network none"):
+            self.assertNotIn(absent, text)
+        self.assertEqual(len([part for part in command if part.startswith("type=") and "readonly" not in part]), 1)
+
+    def test_a_served_export_is_measured_once_and_the_latest_result_returned(self):
+        self.assertEqual(self.measure(options={"limit": 3})["score"], 0.25)
+        script, = self.docker.scripts()
+        self.assertEqual(script[-4:], ["/opt/loaf-swift/measure.py", "/dataset/qa.jsonl", "--limit", "3"])
+
+    def test_refusals_never_start_a_worker(self):
+        unserved = {**self.entry}
+        for label, change, message in (
+            ("disabled", {"settings": dataclasses.replace(self.settings, research_training_enabled=False)}, "off"),
+            ("limit", {"options": {"limit": 0}}, "positive"),
+            ("dataset", {"dataset": "other.jsonl"}, "no dataset of the settings layers: qa.jsonl"),
+            ("traversal", {"dataset": "../qa.jsonl"}, "no dataset"),
+            ("no ollama", {"container": None}, r"No serving Ollama runs.*\[research.ui\]|No serving Ollama runs.*loaf run"),
+            ("replaced", {"digest": "b" * 64}, "no longer the model tuned:latest"),
+            ("not imported", {"entry": {k: v for k, v in unserved.items() if k != "chat-import.json"}}, "not imported"),
+            ("other network", {"networks": json.dumps({"loaf-v2_inference": {}})}, "not on the network loaf-v2_research-llm"),
+            ("image", {"failing": {"image"}}, "worker image"),
+            ("export", {"export": "ghost"}, "no export ghost"),
+        ):
+            self.docker.calls.clear()
+            self.docker.failing = change.get("failing", set())
+            self.serve(change.get("digest", "a" * 64), change.get("entry"))
+            self.docker.replies["NetworkSettings.Networks"] = change.get("networks", self.NETWORKS).encode()
+            arguments = {key: change[key] for key in ("settings", "options", "dataset", "container") if key in change}
+            with self.subTest(label), self.assertRaisesRegex(training.TrainingError, message):
+                if "export" in change:
+                    training.measure_export(Path("."), "loaf-v2", self.settings, [self.layer], "ghost", "qa.jsonl", {},
+                                            "ollama-id", dry_run=False)
+                else:
+                    self.measure(**arguments)
+            self.assertEqual(self.docker.scripts(), [])
+
+    def test_a_dry_run_prints_the_command_and_starts_no_docker(self):
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertIsNone(self.measure(dry_run=True, container=None))
+        self.assertEqual(self.docker.calls, [])
+        self.assertIn("measure.py /dataset/qa.jsonl", output.getvalue())
+
+    def test_a_failing_worker_is_reported(self):
+        self.docker.failing = {"measure.py"}
+        with self.assertRaisesRegex(training.TrainingError, "Measurement failed with exit status 3"):
+            self.measure()
+
+    def test_the_list_shows_the_latest_measurement(self):
+        lines = training.describe_outputs([{**self.entry, "served": True}])
+        self.assertIn("measured 0.2500 on qa.jsonl (general_qa, 3 samples)", lines[1])
+        self.assertEqual(len(training.describe_outputs([{**self.entry, "served": True, "measurement": None}])), 1)
+
+
+class RunningOllamaTests(unittest.TestCase):
+    """With a running Ollama its own CLI answers, read-only; without one the volume is read."""
+    LISTING = b"NAME            ID      SIZE    MODIFIED\ntuned:latest    abc     1 MB    now\nother:v2        def     1 MB    now\n"
+
+    def test_the_running_cli_decides_whether_a_chat_model_exists(self):
+        docker = FakeDocker()
+        docker.replies = {"ollama list": self.LISTING}
+        with patch("loaf.training.subprocess.run", docker):
+            self.assertTrue(training.chat_exists(Path("."), "loaf-v2", "tuned:latest", "ollama-id"))
+            self.assertTrue(training.chat_exists(Path("."), "loaf-v2", "other:v2", "ollama-id"))
+            self.assertFalse(training.chat_exists(Path("."), "loaf-v2", "tuned:v2", "ollama-id"))
+            self.assertFalse(training.chat_exists(Path("."), "loaf-v2", "tune:latest", "ollama-id"))
+        self.assertTrue(all(call[:3] == ["docker", "exec", "-e"] for call in docker.calls))
+        self.assertTrue(all(call[-1] == "list" for call in docker.calls))
+        # No volume is read while Ollama runs.
+        self.assertFalse([call for call in docker.calls if "run" in call[:2]])
+
+    def test_without_ollama_the_volume_is_read(self):
+        docker = FakeDocker(existing={"tuned:latest"})
+        with patch("loaf.training.subprocess.run", docker):
+            self.assertTrue(training.chat_exists(Path("."), "loaf-v2", "tuned:latest"))
+            self.assertFalse(training.chat_exists(Path("."), "loaf-v2", "tuned:v2"))
+        self.assertTrue(all(call[:2] == ["docker", "run"] for call in docker.calls))
+
+    def test_the_served_check_reads_the_blob_that_ollama_shows(self):
+        entries = [{"name": name, "export-manifest.json": MANIFEST,
+                    "chat-import.json": {"chat": f"{name}:latest", "gguf_sha256": "a" * 64}} for name in ("a", "b", "c")]
+        docker = FakeDocker(existing={"/runs/exports"})
+        docker.replies = {"import json, pathlib": json.dumps(entries).encode(),
+                          "show a:latest": f"FROM /root/.ollama/models/blobs/sha256-{'a' * 64}\n".encode(),
+                          "show b:latest": f"FROM /root/.ollama/models/blobs/sha256-{'c' * 64}\n".encode()}
+        docker.failing = {"show c:latest"}
+        with patch("loaf.training.subprocess.run", docker):
+            found = training.outputs(Path("."), "loaf", container="ollama-id")
+        self.assertEqual([(entry["name"], entry["served"]) for entry in found], [("a", True), ("b", False), ("c", False)])
+        # The Ollama volume is not opened in this branch.
+        self.assertFalse([call for call in docker.calls if "loaf-ollama:/ollama" in " ".join(call)])
+
+
+class ListTests(unittest.TestCase):
+    def test_exports_show_checkpoint_chat_sha_and_whether_ollama_serves_them(self):
+        served = {"name": "a", "export-manifest.json": MANIFEST, "served": True,
+                  "chat-import.json": {"chat": "a:latest", "gguf_sha256": "a" * 64}}
+        replaced = {**served, "name": "b", "served": False}
+        bare = {"name": "c", "export-manifest.json": MANIFEST, "served": False}
+        broken = {"name": "d"}
+        lines = training.describe_outputs([served, replaced, bare, broken])
+        self.assertIn(f"checkpoint {CHECKPOINT}  chat a:latest  GGUF {'a' * 12}  served by Ollama", lines[0])
+        self.assertTrue(lines[1].endswith("not served by Ollama"))
+        self.assertIn("chat not imported", lines[2])
+        self.assertNotIn("served", lines[2].replace("not imported", ""))
+        self.assertIn("incomplete", lines[3])
+
+    def test_outputs_compare_the_live_digest_with_the_exported_one(self):
+        docker = FakeDocker(existing={"/runs/exports"})
+        entries = [{"name": "a", "export-manifest.json": MANIFEST,
+                    "chat-import.json": {"chat": "a:latest", "gguf_sha256": "a" * 64}},
+                   {"name": "b", "export-manifest.json": MANIFEST,
+                    "chat-import.json": {"chat": "b:latest", "gguf_sha256": "a" * 64}}]
+        docker.replies = {"import json, pathlib": json.dumps(entries).encode(),
+                          "import glob, json, sys": json.dumps({"a:latest": "a" * 64, "b:latest": "c" * 64}).encode()}
+        with patch("loaf.training.subprocess.run", docker):
+            found = training.outputs(Path("."), "loaf")
+        self.assertEqual([(entry["name"], entry["served"]) for entry in found], [("a", True), ("b", False)])
+        self.assertIn("/runs/exports", training.LIST_SCRIPT)
 
 
 class CommandLineTests(StockDefaultsTestCase):
@@ -408,9 +444,8 @@ class CommandLineTests(StockDefaultsTestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.project = Path(folder.name).resolve()
-        (self.project / "config/research/datasets").mkdir(parents=True)
-        (self.project / "config/research/datasets/data.jsonl").write_text('{"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A"}]}\n')
-        self.write("[research.training]\nenabled = true\n[images]\nswift_image = loaf-swift-cpu\n")
+        (self.project / "config").mkdir()
+        self.write("[research.training]\nenabled = true\n[images]\nswift_mode = cpu\n")
 
     def write(self, text):
         (self.project / "config/config.ini").write_text(text)
@@ -427,16 +462,22 @@ class CommandLineTests(StockDefaultsTestCase):
     # Operands and options are checked before any Docker call.
     def test_arguments_are_checked_before_docker(self):
         for arguments, message in (
-            (("research", "train", "tiny"), "research train takes MODEL DATASET"),
-            (("research", "compare", "ev"), "research compare takes EVAL_RUN CHAT"),
-            (("research", "outputs"), "invalid research command"),
-            (("research", "export-model", "run1"), "invalid research command"),
+            (("research", "train", "tiny", "data"), "invalid research command"),
+            (("research", "evaluate", "tiny", "data"), "invalid research command"),
+            (("research", "compare", "ev", "chat"), "invalid research command"),
+            (("research", "export"), "research export takes CHECKPOINT"),
+            (("research", "export", "a", "b"), "research export takes CHECKPOINT"),
             (("research", "export", "run1"), "requires --as"),
-            (("research", "train", "tiny", "data", "--as", "x"), "--as is not supported by research train"),
-            (("research", "evaluate", "tiny", "data", "--epochs", "2"), "--epochs is not supported"),
-            (("research", "list", "--rank", "2"), "--rank is not supported by research list"),
+            (("research", "export", "r", "--as", "x", "--name", "y"), "unrecognized arguments: --name"),
+            (("research", "list", "--template", "qwen3"), "--template is not supported by research list"),
+            (("research", "ui-account", "bob", "--quantization", "Q8_0"), "--quantization is not supported"),
             (("research", "export", "r", "--as", "x", "--quantization", "Q3"), "invalid choice"),
-            (("research", "list", "--output", "x"), "unrecognized arguments: --output"),
+            (("research", "list", "--dry-run"), "Omit --dry-run"),
+            (("research", "measure", "tuned"), "requires --dataset"),
+            (("research", "measure", "tuned", "--dataset", "a.jsonl", "--as", "x"), "--as is not supported by research measure"),
+            (("research", "export", "r", "--as", "x", "--limit", "3"), "--limit is not supported by research export"),
+            (("research", "measure", "tuned", "--dataset", "a.jsonl", "--type", "rouge"), "invalid choice"),
+            (("research", "list", "--dataset", "a.jsonl"), "--dataset is not supported by research list"),
         ):
             with self.subTest(arguments=arguments), patch("loaf.training.subprocess.run") as run:
                 code, _, errors = self.invoke(*arguments)
@@ -444,37 +485,75 @@ class CommandLineTests(StockDefaultsTestCase):
                 self.assertIn(message, errors)
                 run.assert_not_called()
 
-    # The dry runs print the worker commands and need no Docker.
+    # The dry run prints the worker command and the import plan and needs no Docker.
     def test_dry_runs_print_the_commands(self):
         with patch("loaf.training.subprocess.run") as run:
-            code, output, _ = self.invoke("research", "train", "tiny", "data", "--name", "r1", "--epochs", "3",
-                                          "--dry-run")
+            code, output, _ = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned", "--dry-run")
             self.assertEqual(code, 0)
-            self.assertIn("/opt/loaf-swift/train.py tiny data.jsonl r1 --epochs 3", output)
-            self.assertNotIn("--gpus", output)
-            code, output, _ = self.invoke("research", "export", "r1", "--as", "Tuned", "--dry-run")
-            self.assertEqual(code, 0)
-            self.assertIn("export.py MODEL r1", output)
-            self.assertIn("import it as tuned:latest; serving stops during the import and the profile that ran restarts", output)
-            code, output, _ = self.invoke("research", "compare", "ev1", "tuned", "--dry-run")
-            self.assertEqual(code, 0)
-            self.assertIn("compare-chat.py tuned:latest /compare/prompts.jsonl", output)
-            code, _, errors = self.invoke("research", "train", "tiny", "nothing", "--dry-run")
+            self.assertIn(f"export.py {CHECKPOINT} tuned --quantization Q8_0", output)
+            self.assertIn("volume-subpath=ui,readonly", output)
+            self.assertIn("import exports/tuned/model.gguf as tuned:latest: with ollama create in the running Ollama",
+                          output)
+            code, _, errors = self.invoke("research", "export", "../x", "--as", "t", "--dry-run")
             self.assertEqual(code, 1)
-            self.assertIn("No settings layer has research/datasets/nothing.jsonl", errors)
-            self.write("[research.training]\nenabled = true\n")
-            self.assertEqual(self.invoke("research", "train", "tiny", "data", "--dry-run")[0], 0)
-            self.assertIn("--gpus all", self.invoke("research", "train", "tiny", "data", "--dry-run")[1])
+            self.assertIn("checkpoint path", errors)
+        run.assert_not_called()
+
+    # The measurement dry run names the dataset of the settings layers and the isolation, and needs no Docker.
+    def test_measure_dry_run_and_unknown_dataset(self):
+        (self.project / "config/research/datasets").mkdir(parents=True)
+        (self.project / "config/research/datasets/qa.jsonl").write_text('{"question": "a?", "answer": "b"}\n')
+        with patch("loaf.training.subprocess.run") as run:
+            code, output, _ = self.invoke("research", "measure", "tuned", "--dataset", "qa.jsonl", "--limit", "2", "--dry-run")
+            self.assertEqual(code, 0)
+            self.assertIn("--network loaf-v2_research-llm", output)
+            self.assertIn("measure.py /dataset/qa.jsonl --limit 2", output)
+            code, _, errors = self.invoke("research", "measure", "tuned", "--dataset", "nope.jsonl", "--dry-run")
+            self.assertEqual(code, 1)
+            self.assertIn("no dataset of the settings layers", errors)
         run.assert_not_called()
 
     # Training that is off names the setting, before any Docker call.
     def test_training_that_is_off_names_the_setting(self):
         self.write("")
         with patch("loaf.training.subprocess.run") as run:
-            code, _, errors = self.invoke("research", "train", "tiny", "data")
-        self.assertEqual(code, 1)
-        self.assertIn("[research.training] enabled = true", errors)
+            for arguments in (("export", CHECKPOINT, "--as", "t"), ("list",)):
+                code, _, errors = self.invoke("research", *arguments)
+                self.assertEqual(code, 1)
+                self.assertIn("[research.training] enabled = true", errors)
         run.assert_not_called()
+
+    # With a running Ollama the GGUF goes in through exec; serving is never stopped, and no import container runs.
+    def test_export_registers_in_the_running_ollama_without_stopping_serving(self):
+        manifest = json.dumps(MANIFEST).encode()
+        with patch("loaf.training.export_gguf", return_value=("tuned", [])) as export, \
+                patch("loaf.training.read_output", return_value=manifest), \
+                patch("loaf.cli.running_ollama", return_value="abc123"), \
+                patch("loaf.training.register_running") as register, \
+                patch("loaf.training.record_import") as record, patch("loaf.cli.models_command") as fallback, \
+                patch("loaf.cli.Compose.execute") as execute:
+            code, output, _ = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned")
+        self.assertEqual(code, 0, output)
+        self.assertEqual(export.call_args.args[4], "tuned:latest")
+        self.assertEqual(register.call_args.args[2:6], ("abc123", "tuned", "tuned:latest", MANIFEST))
+        record.assert_called_once()
+        fallback.assert_not_called()
+        execute.assert_not_called()
+        self.assertIn("without interrupting serving", output)
+
+    # Without serving, the disposable import container registers the GGUF instead.
+    def test_export_without_serving_uses_the_import_container(self):
+        manifest = json.dumps(MANIFEST).encode()
+        with patch("loaf.training.export_gguf", return_value=("tuned", [])), \
+                patch("loaf.training.read_output", return_value=manifest), \
+                patch("loaf.cli.running_ollama", return_value=None), \
+                patch("loaf.training.register_running") as register, patch("loaf.training.download_output"), \
+                patch("loaf.training.record_import") as record, patch("loaf.cli.models_command") as fallback:
+            code, output, _ = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned")
+        self.assertEqual(code, 0, output)
+        register.assert_not_called()
+        fallback.assert_called_once()
+        record.assert_called_once()
 
     # loaf run research needs a research service set to manual or true, and the UI is one.
     def test_run_research_starts_the_manual_ui_only(self):

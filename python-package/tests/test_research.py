@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -179,7 +180,7 @@ class PlanTests(unittest.TestCase):
     def arguments(self, *args, **options):
         return [argument for step in cli.plan(*args, **options) for argument in step.arguments]
 
-    # Serving starts only the services set to true and stops every insight and research service.
+    # Serving starts only the services set to true and stops every insight service, but not the research web UI.
     def test_serving_starts_only_the_services_set_to_true_and_stops_every_insight_service(self):
         started = [argument for step in cli.plan("offline", insight_server=True) if "up" in step.arguments
                    for argument in step.arguments]
@@ -194,7 +195,8 @@ class PlanTests(unittest.TestCase):
                          if step.arguments[:1] == ("stop",))
         self.assertNotIn(insight.COLLECTOR, stop_step.arguments)
         stopped = self.arguments("stop", serving="offline", insight_server=True)
-        self.assertTrue(set(insight.ALL_SERVICES) <= set(stopped))
+        self.assertTrue(set(insight.PROFILE_SERVICES["insight"]) <= set(stopped))
+        self.assertFalse(set(insight.PROFILE_SERVICES["research"]) & set(stopped))
 
         restart = cli.plan("restart", serving="offline", insight_server=True, insight_start=(insight.COLLECTOR,))
         self.assertIn(insight.COLLECTOR, next(step for step in restart if step.arguments[:1] == ("stop",)).arguments)
@@ -205,6 +207,57 @@ class PlanTests(unittest.TestCase):
                                                          insight_build=(insight.COLLECTOR, "insight-openlit")))
         self.assertNotIn(insight.COLLECTOR, self.arguments("build", insight_server=False,
                                                            insight_build=(insight.COLLECTOR,)))
+
+    # A stop, restart or switch of the serving profile leaves a running research web UI and its gate alone.
+    def test_serving_never_stops_or_recreates_the_research_web_ui(self):
+        research = set(insight.PROFILE_SERVICES["research"])
+        for mode, options in (("stop", {"serving": "offline"}), ("restart", {"serving": "offline"}),
+                              ("stop", {"serving": "offline", "remove_containers": False}),
+                              ("online", {}), ("offline", {"recreate": True})):
+            with self.subTest(mode=mode, options=options):
+                steps = cli.plan(mode, insight_server=True, insight_off=tuple(research), **options)
+                for step in steps:
+                    if step.arguments[0] in ("stop", "rm"):
+                        self.assertFalse(research & set(step.arguments), step.arguments)
+                    if "--force-recreate" in step.arguments:
+                        self.assertFalse(research & set(step.arguments), step.arguments)
+        # insight_server=False (every section turned off) stops the insight services only.
+        stopped = self.arguments("stop", serving="offline", insight_server=False)
+        self.assertFalse(research & set(stopped))
+        # loaf stop research still stops it.
+        self.assertEqual(insight.lifecycle_steps("stop", wait_timeout=0, profile="research")[0].arguments,
+                         ("rm", "--stop", "--force", *insight.PROFILE_SERVICES["research"]))
+
+    # With the web UI set to true, a serving start brings it up, and a restart starts it without recreating it.
+    def test_serving_starts_the_research_web_ui_that_is_set_to_true(self):
+        ui = insight.PROFILE_SERVICES["research"]
+        run = cli.plan("offline", insight_server=True, insight_start=ui)
+        up = next(step for step in run if step.arguments[:1] == ("up",))
+        self.assertEqual(up.arguments[-len(ui):], ui)
+        self.assertIn("research", up.profiles)
+        restart = cli.plan("restart", serving="offline", insight_server=True, insight_start=(insight.COLLECTOR, *ui))
+        serving, research = [step for step in restart if step.arguments[:1] == ("up",)]
+        self.assertIn("--force-recreate", serving.arguments)
+        self.assertEqual(serving.arguments[-1], insight.COLLECTOR)
+        self.assertNotIn("--force-recreate", research.arguments)
+        self.assertEqual(research.arguments[-len(ui):], ui)
+        self.assertIn("--no-deps", research.arguments)
+        self.assertEqual(research.profiles, ("research",))
+
+    # The internal Ollama network joins the web UI only while it is configured.
+    def test_the_research_network_overlay_follows_the_web_ui_setting(self):
+        names = lambda **settings: [path.name for path in insight.compose_files(config.Settings(**settings))]
+        self.assertEqual(names(), [])
+        self.assertEqual(names(research_ui_enabled="manual"), ["compose.research-llm.yml"])
+        self.assertEqual(names(research_ui_enabled="true", insight_telemetry_enabled="true"),
+                         ["compose.insight-telemetry.yml", "compose.research-llm.yml"])
+        overlay = (DATA / "compose.research-llm.yml").read_text()
+        self.assertEqual(re.findall(r"^  ([a-z-]+):$", overlay, re.M),
+                         ["research-ui", "ollama-offline", "ollama-connected"])
+        base = (DATA / "compose.yml").read_text()
+        self.assertRegex(base, r"  research-llm:\n    internal: true")
+        # Ollama itself is not changed by the base file: the network is not named by any base service.
+        self.assertNotIn("networks: [inference, research-llm]", base)
 
     # The insight lifecycle never touches unrelated serving containers.
     def test_the_insight_lifecycle_never_touches_other_services(self):
@@ -240,20 +293,23 @@ class CliTests(StockDefaultsTestCase):
     def invoke(self, *arguments):
         return cli.main(["--project-dir", str(self.project), *arguments])
 
-    # The dry run of research evaluate passes --adapter on to the worker as its training run.
-    def test_evaluate_dry_run_applies_the_adapter(self):
-        (self.project / "config/research/datasets").mkdir(parents=True)
-        (self.project / "config/research/datasets/prompts.jsonl").write_text('{"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A"}]}\n')
+    # The dry run of research export names the checkpoint, the export folder and the read-only mounts.
+    def test_export_dry_run_names_the_checkpoint_and_the_mounts(self):
         with redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(self.invoke("research", "evaluate", "tiny", "prompts", "--adapter", "run1", "--name", "ev1",
-                                         "--dry-run"), 0)
-        self.assertIn("evaluate.py tiny prompts.jsonl ev1 --run run1", output.getvalue())
+            self.assertEqual(self.invoke("research", "export", "output/v0-1/checkpoint-5", "--as", "tuned:v2",
+                                         "--quantization", "Q4_K_M", "--dry-run"), 0)
+        for expected in ("export.py output/v0-1/checkpoint-5 tuned@v2 --quantization Q4_K_M",
+                         "dst=/models,readonly", "dst=/ui,volume-subpath=ui,readonly", "dst=/exports,volume-subpath=exports"):
+            self.assertIn(expected, output.getvalue())
 
     # Argument errors are reported before any Docker command runs; the controller's commands no longer exist.
     def test_commands_and_options_are_checked_before_docker(self):
         for arguments, message in (
             (("research",), "research requires a command"),
             (("research", "bogus"), "invalid research command"),
+            (("research", "train", "m", "d"), "invalid research command"),
+            (("research", "evaluate", "m", "p"), "invalid research command"),
+            (("research", "compare", "e", "c"), "invalid research command"),
             (("research", "submit", "x"), "invalid research command"),
             (("research", "show", "x"), "invalid research command"),
             (("research", "archive", "x"), "invalid research command"),

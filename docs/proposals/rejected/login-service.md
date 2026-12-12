@@ -1,6 +1,6 @@
 # Proposal: specification changes for the login service and the settings review
 
-[Development record](../../records/development.md) · [Architecture](../../specification/architecture.md) ·
+[Development record](../../records/development.md) · [Architecture](../../architecture.md) ·
 [ToDo](../../specification/todo.md)
 
 The login service from 2026-12-05 is implemented and verified. The specification was not changed, because it
@@ -9,7 +9,7 @@ each. It also lists the setting renames that the settings review found but did n
 
 ## 1. Architecture: the login profile
 
-The login service changes three statements in [Architecture](../../specification/architecture.md).
+The login service changes three statements in [Architecture](../../architecture.md).
 
 **a. Profile table** under *Model storage and serving*: add a row.
 

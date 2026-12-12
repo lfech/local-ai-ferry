@@ -20,7 +20,7 @@ This revision incorporates the architecture review into the existing P0–P4 bac
 ## M0 — Working prototype
 
 Quick prototyping first: these items make both workflows usable end to end. Everything after this section
-extends the prototype. [Chat and research models](../specification/architecture.md#chat-and-research-models)
+extends the prototype. [Research requirements](../specification/requirements.md#9-research)
 
 - [x] **M0.1 · Two model stores.** `[models.chat.<name>]` takes a revision-pinned GGUF or a local GGUF `path`;
   `[models.research.<name>]` takes a revision-pinned safetensors repository or a local folder `path`.
@@ -115,7 +115,7 @@ Rauthy sign-in, device grants and cold restore checks are historical evidence. [
 
 **OBS gate:** Verified legacy archive restoration, telemetry reconciliation, rollback rehearsal, privacy enforcement and preservation of required experiment/evaluation workflows. If a necessary workflow has no qualified replacement, defer final removal rather than silently lose it.
 
-[Proposal §7](llm-research.md#7-observability)
+[Proposal §7](llm-research.md#data-accounts-insight-and-backup)
 
 ## P1 — Shared-base inference and artifact ownership
 
@@ -132,7 +132,7 @@ Rauthy sign-in, device grants and cold restore checks are historical evidence. [
 
 ### P1.2 · Validate and publish versioned artifacts
 
-- [x] Define canonical base manifests with HF revision, shard hashes, config, tokenizer, chat template and quantization lineage. Distinguish GGUF from safetensors digests; record conversion tool/version and qualification. Done for the MS-SWIFT path: `loaf-model.json` holds the source, revision and the size and SHA-256 of every file of a research model, which the worker verifies before use; `export-manifest.json` keeps the GGUF digest, quantization, base revision, adapter manifest digest, llama.cpp commit and tool versions; `research compare` records the qualification on Ollama. [Research](../research.md#train-and-export-with-ms-swift)
+- [x] Define canonical base manifests with HF revision, shard hashes, config, tokenizer, chat template and quantization lineage. Distinguish GGUF from safetensors digests; record conversion tool/version and qualification. Done for the MS-SWIFT path: `loaf-model.json` holds the source, revision and the size and SHA-256 of every file of a research model, which the worker verifies before use; `export-manifest.json` keeps the GGUF digest, quantization, base revision, adapter manifest digest, llama.cpp commit and tool versions; `research compare` records the qualification on Ollama. [Research](../research.md#export-a-checkpoint)
 - [ ] Use content-addressed, versioned models, adapters, datasets and runs with owner, optional ACL and provenance. For conventional PEFT LoRA validate safetensors, base revision, target modules, tensor names/shapes/dtypes, finite values, rank/alpha, resource limits, licensing and digests before staging. Reject arbitrary paths, Python/pickle artifacts and unreviewed remote code. Reuse GGUF validation and record cross-runtime margin comparisons for converted compatible adapters.
 - [ ] Mount bases/approved artifacts read-only for serving; give candidate workers only scoped inputs and output storage. Journal promotion, atomically update tenant/base active-version pointers and retain last-known-good. Prevent deletion of referenced artifacts. Verify interrupted publication and rollback. Maintain a capability registry keyed by backend/model/device/version and consult it for jobs and publishing. Distinguish conventional LoRA, other adapters, full checkpoints, prompt artifacts and memory changes; not all can share a vLLM base.
 - [ ] Provide opt-in tenant-scoped personal memory/RAG for preferences and changing facts via existing paths where possible; exercise retrieval isolation and deletion. Use it as a cheaper baseline before weight adaptation.
@@ -200,7 +200,7 @@ Specialist tools remain isolated job integrations, not competing primary researc
 
 **P2 gate — mandatory usability acceptance:** An engineer with no Python/ML-framework experience, using the documented supported workflow, can select an objective and prepared dataset, start an approved recipe, follow progress, compare candidate against baseline and submit the artifact for approval without custom code. Record a representative usability walkthrough, actual time/steps and friction points. Also require isolated job/UI execution, budget enforcement, release rejection/rollback, fresh offline restore and researcher-scoped comparison. If the native UI is unsuitable, deliver the minimal safe recipe launcher/report workflow before marking P2 complete.
 
-[Proposal §6](llm-research.md#6-experiment-lifecycle-and-release-gates)
+[Proposal §6](llm-research.md#release)
 
 ## P3 — Qualify additional methods independently
 
@@ -221,7 +221,7 @@ Specialist tools remain isolated job integrations, not competing primary researc
 
 **P3 gate:** Each method and adapter lifecycle capability is independently qualified and discoverable via the catalog; unsupported methods remain disabled. No regression in shared serving, privacy or P2 usability.
 
-[Proposal §5](llm-research.md#5-technique-priorities)
+[Proposal §5](llm-research.md#6-roadmap)
 
 ## P4 — Optional isolated advanced research and repeated learning
 
@@ -248,7 +248,7 @@ Specialist tools remain isolated job integrations, not competing primary researc
 
 **P4 gate:** Optional capabilities are isolated and independently reproducible; repeated learning is demonstrably useful under declared budget, retention and privacy constraints. P4 must not block merging or releasing already qualified earlier phases.
 
-[Proposal roadmap](llm-research.md#8-roadmap)
+[Proposal roadmap](llm-research.md#6-roadmap)
 
 ## Handoff for each phase
 

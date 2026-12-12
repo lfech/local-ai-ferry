@@ -29,7 +29,7 @@ Only the ToDo [ToDo](docs/specification/development.md) can be automatically cle
 
 | Topic | Owner |
 | --- | --- |
-| Software Architecture | [Architecture](docs/specification/architecture.md) |
+| Software Requirements | [Requirements](docs/specification/requirements.md) |
 | Development Process | [Development](docs/specification/development.md) |
 | Next Development Cycle's Goals | [ToDo](docs/specification/todo.md) |
 | Testing | [Verification](docs/specification/testing.md) |

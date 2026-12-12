@@ -10,6 +10,10 @@
 # The web-ui needs gradio 5.32.1, the release that MS-SWIFT 4.6.2's own documentation lists, with the packages that it
 # adds. Gradio pins pandas<3, so pandas is 2.3.3 here; its other pins (pillow, pydantic, starlette) are exceeded by the
 # image's pinned releases and verified only by serving the UI.
+# evalscope 1.10.0 is installed with --no-deps like the rest, and only with the packages that its native evaluation of
+# general_qa (BLEU, Rouge), general_mcq (accuracy) and the openai_api client import; litellm, sacrebleu, lxml, fastuuid,
+# more-itertools, portalocker, pylatexenc and latex2sympy2-extended are left out (the CPU file also jsonschema, referencing,
+# rpds-py and python-dotenv). tests/test_docker_swift.py trains with evaluation, exports and measures with this set.
 absl-py==2.5.1 \
     --hash=sha256:286e71c82c1a38e75bbcf185f9b37d0305ad7786535107cb49bf4df9ff2e1f95 \
     --hash=sha256:721200f2f0e9960f2ca9dc3a2a706b201f5f75d812c158f059cbbe29eeafbdb8
@@ -3824,3 +3828,106 @@ zstandard==0.26.0 \
     --hash=sha256:f8ef86226896ecfe9071cb8cb0570c923036eedf52e2701171de6f0bd3d7188d \
     --hash=sha256:fe34197f93a054e3fd1504bef7cea8f3f2f96322b498b640c1b982044c3d5342 \
     --hash=sha256:ffd9ee6428c49d5fdcc460584114bd52ef84d56897d085d3542d3e91072d283f
+# EvalScope 1.10.0 (Apache-2.0), the evaluation backend of `swift eval` and the web UI's Eval tab, Native backend only (no
+# OpenCompass or VLMEvalKit extras). 1.10.0 is the newest release with EvalType.SERVICE that MS-SWIFT 4.6.2 uses; 1.11 and
+# later removed it. Its core Requires-Dist, with the packages that the image lacks, resolved against the constraints above; modelscope[datasets] is left out,
+# as its datasets extra pins datasets<5 and modelscope itself is installed.
+colorama==0.4.6 \
+    --hash=sha256:08695f5cb7ed6e0531a20572697297273c47b8cae5a63ffc6d6ed5c201be6e44 \
+    --hash=sha256:4f1d9991f5acc0ca119f9d443620b77f9d6b33703e51011c16baf57afb285fc6
+colorlog==6.12.0 \
+    --hash=sha256:2a7924c1dadf18b22a0eb8b06d1c7b01d5341707ec1641eb6fcc4fde0c3e8e5f \
+    --hash=sha256:30d392604e9110045a2c2aeefc27d7a017abbab63f3a8aee594eac0801df784e
+docstring-parser==0.18.0 \
+    --hash=sha256:292510982205c12b1248696f44959db3cdd1740237a968ea1e2e7a900eeb2015 \
+    --hash=sha256:b3fcbed555c47d8479be0796ef7e19c2670d428d72e96da63f3a40122860374b
+editdistance==0.8.1 \
+    --hash=sha256:0247e7a1e9c66ea75211a97e725366bff19a52aac2c838ed5f90025630e976dd \
+    --hash=sha256:04e229d6f4ce0c12abc9f4cd4023a5b5fa9620226e0207b119c3c2778b036250 \
+    --hash=sha256:09f01ed51746d90178af7dd7ea4ebb41497ef19f53c7f327e864421743dffb0a \
+    --hash=sha256:0b6f52a9d7d434f6882db3dc0340e42da6f177644c23f6a02a739b6247a14b82 \
+    --hash=sha256:0c96a8e981f385f0b7392d047c5caab8e0b24f94b71120787fd78241efc34237 \
+    --hash=sha256:16b3e413c020e42b2ef2d4ba01386ead43007217f0bdd704e90474ace90d2023 \
+    --hash=sha256:16c521157f5d29bf2cb20472482de8450722685d27a6dd801ff1e80cb13a1fd1 \
+    --hash=sha256:18fc8b6eaae01bfd9cf999af726c1e8dcf667d120e81aa7dbd515bea7427f62f \
+    --hash=sha256:1c49df0717f64a2c8869edc32c01ba9a22ba20b6cc482876c1067e3a92a6cb2d \
+    --hash=sha256:24b5f9c9673c823d91b5973d0af8b39f883f414a55ade2b9d097138acd10f31e \
+    --hash=sha256:2a956eb9584d9e8d165bddd9091791924648071c3cdb1e03ec94b1320c2edefd \
+    --hash=sha256:2f56c0e006f6b5207985c1bdd62e1873e66bb06a60849cad32716cad1bb3ae40 \
+    --hash=sha256:2f7f71698f83e8c83839ac0d876a0f4ef996c86c5460aebd26d85568d4afd0db \
+    --hash=sha256:331f1a8d3a753858a9d689c0bcd79ad1959e0df464bb6c22cb263cfb6da208e4 \
+    --hash=sha256:3778ca60aa89def9144b70e330bcec5330c7da1d69cb28c612e90b84510a1d3d \
+    --hash=sha256:387d3bb45befbf8514eb8d17180307580efe4ebaa40ad8b2c14eb04c52ad18a0 \
+    --hash=sha256:3b35c647a8a17b77441e7b6111b74ae1016851589109e1efc990d27225b3217b \
+    --hash=sha256:3de77951b105d0972deec7684a0b3d1a9dee69c9b5d34f6e2acc0d76cd4a1c52 \
+    --hash=sha256:4787fa7228ba6a34b430066d174320f011d605015baa7299c2c4911e6ea6bd46 \
+    --hash=sha256:486105603a273d73d12a54f347dffa70ab281749d7c3879658b377bc49e4b98c \
+    --hash=sha256:493587829de3e500bdf34f03f5ab12501867b911acc838e1d04047a3f8941aad \
+    --hash=sha256:4ba571e8b6796ad34faeb8581ddc311c35946b2fc183eaebfef59e12ea3538b3 \
+    --hash=sha256:4d8e9a3e65a68c13dcadc1d2caca620f1716a8d02f2602047e0721b509161ec7 \
+    --hash=sha256:510a4f9ced348a4fd89ae2e102357d4d801a771e29bb2bc2f130a1692193407f \
+    --hash=sha256:5af173d442ffac33b7c7990132f97f88818a3abf4b21c0c702a7022df37c0c5c \
+    --hash=sha256:5c72aa1df8535f2e2b3d8773a1a7da091bc1a7e52bb396e7e48d375ba687e7b2 \
+    --hash=sha256:5d746ecbf7db7fe0f93ba6971ac43225aac877818a3c2003d41436fee9b33905 \
+    --hash=sha256:5e88efb052d45e924606c305cb833a80579dca3e8e4ff01309d50ba2c1c0bbd5 \
+    --hash=sha256:616e361e932a85ee1f7091fcb8f7e4619681592c1a0cca251dfd26976dd58254 \
+    --hash=sha256:67d143429a49ab552411505f550a0fb4285a1d4336e096804d233ec495ac20fc \
+    --hash=sha256:6a87839450a5987028738d061ffa5ef6a68bac2ddc68c9147a8aae9806629c7f \
+    --hash=sha256:6c7c62c3cae45ca1fa01bb2722b297b9de1e3a244ac44cfba88bdcb488fe6aee \
+    --hash=sha256:70ed382b3052a51161bad0149d4665003bf3b949fce0b01bf1253a4cc1a88239 \
+    --hash=sha256:7743895df48482fa5a7136543d6bde72e6c10c78a4a4b772fcddda48f792ef68 \
+    --hash=sha256:7994a6a0a6ae92db87c144e12f1549ca0e50f43c6cc64e32c628e7af6b9c74b6 \
+    --hash=sha256:7f4f19a829aff230377041acb77afec73becbebafe35b7e322be00cdb3122ddb \
+    --hash=sha256:8131acb6b5170382b8b74efab92df8739ac591dc841314e0153af63c4493cb43 \
+    --hash=sha256:84e239d88ff52821cf64023fabd06a1d9a07654f364b64bf1284577fd3a79d0e \
+    --hash=sha256:87533cf2ebc3777088d991947274cd7e1014b9c861a8aa65257bcdc0ee492526 \
+    --hash=sha256:877f2a0d801f32bc1a1878901ffb947b974361e849c66e314a7f1d786a446b58 \
+    --hash=sha256:8cb78e125f6759398885a775f5eed07c2bb72b2f86da43e674c6b6a3335b273b \
+    --hash=sha256:8e4ea90e92f0e3494bdddad45928393094c258aeef9e4def81a39c3429df0e19 \
+    --hash=sha256:98572c662fd7d425ff24acb8197ad4be7849558a48aebbc60012090bfda4dce9 \
+    --hash=sha256:9a606c34a2a6cc190e4fffc856b36333cdcf1f1fab5b22bd3088e585c22d6ca0 \
+    --hash=sha256:a4a90c6b03094c07358572027a8d0a13cca7450b1aa6caca98a5f1fa4f0b8961 \
+    --hash=sha256:a529bfb384c4000775d76739c4e64f73337f0f5a3784933b1321b577a62bed4e \
+    --hash=sha256:ad68a2357664e45823b38c9f67a315ff9771263ec502a710057b78c6ca6fcfcd \
+    --hash=sha256:adeb705f32b93accc74960d227875abff150ee42d676e428536361fe5f8f5388 \
+    --hash=sha256:b04af61b3fcdd287a07c15b6ae3b02af01c5e3e9c3aca76b8c1d13bd266b6f57 \
+    --hash=sha256:b082232429e731f181af7f7d2bcf79da6ca8fadd04e9086c11e2973f7d330c81 \
+    --hash=sha256:b978c5927100a57791131dd2418040f4e5d33970d37b97a84c1a530ec481f557 \
+    --hash=sha256:bc5f0c7f12a3a3bf2d129e2900deaaa5e47203ef61918343ddc4b6c03e50f089 \
+    --hash=sha256:bc7ad9f9a20e6f351523de77c59249f005242e3f317b5de45d02c378d24f6531 \
+    --hash=sha256:c59248eabfad603f0fba47b0c263d5dc728fb01c2b6b50fb6ca187cec547fdb3 \
+    --hash=sha256:ca9d3be2b10e5d44a950a4bd1e84bca9ebbecd364bce0cf5693bf8224c78eaef \
+    --hash=sha256:cef1a4359252a49f2c4718e64e9d40027d9d951b289d045bdb278656e59f6af8 \
+    --hash=sha256:cf200104ed4923d4f51ca543bc8488732a31a17848058e65bcba855a7eee2bd2 \
+    --hash=sha256:d1cdf80a5d5014b0c9126a69a42ce55a457b457f6986ff69ca98e4fe4d2d8fed \
+    --hash=sha256:d5b413aeb8fe3f77a9e95485fcb64ce84e6b14bcd368124d38bd0062167b3456 \
+    --hash=sha256:d6bc5a827b262dc9b0d03cfd821682334ce1280520edf6385dc1730e390b5201 \
+    --hash=sha256:d789a8ef6fe7cb287ff199381bbd62e9fb2ba4b1e69db817b761d9b42bf8ca7b \
+    --hash=sha256:d9f139d921aff07deb2c9e592fe23d994af0e59267962a20c062cd66750a0ca4 \
+    --hash=sha256:dbbf050fece6c78838a8a95fa4e9a4132023c3d85138870ac83c9dc1dfbfe513 \
+    --hash=sha256:dbe0cbc15466e9b7fbf73e34bdcae11cb0c2acd09a60ef4740f2172f9aa5e751 \
+    --hash=sha256:e16721636da6d6b68a2c09eaced35a94f4a4a704ec09f45756d4fd5e128ed18d \
+    --hash=sha256:e79d351ca40a6ead5f3763253fd7521572ee0d3e5d42538630e56d10f48db481 \
+    --hash=sha256:ee02601375073afccd6b4d811129ce1cb696d47db734784d8dbd1fddcea75447 \
+    --hash=sha256:f182e5e1d2a446138cab085409395c62af36eb1abcbe8cfacb083febfeafd5ce \
+    --hash=sha256:fad081f5f86a175c1a09a4e9e45b95c9349e454c21e181e842e01c85f1f536fc \
+    --hash=sha256:fba945eaa0436cf40bc53d7e299dc537c7c71353379a095b7459ff4af910da33 \
+    --hash=sha256:fd64b58f5a7b59afd9d75982aaeeacd2a98498bf472fa0360c122ffe6ea4c871
+evalscope==1.10.0 \
+    --hash=sha256:2cae2de1c6742b8d64b497a90918822588135dc5273ee6c59efeccf6f20c63db \
+    --hash=sha256:4e32bf4e461226d28936ca5ad8225e34dcd99d4f86955d4abaf5a1b2723f5282
+jsonlines==4.0.0 \
+    --hash=sha256:0c6d2c09117550c089995247f605ae4cf77dd1533041d366351f6f298822ea74 \
+    --hash=sha256:185b334ff2ca5a91362993f42e83588a360cf95ce4b71a73548502bda52a7c55
+overrides==7.7.0 \
+    --hash=sha256:55158fa3d93b98cc75299b1e67078ad9003ca27945c76162c1c0766d6f91820a \
+    --hash=sha256:c7ed9d062f78b8e4c1a7b70bd8796b35ead4d9f510227ef9c5dc7626c60d7e49
+plotly==7.2.0 \
+    --hash=sha256:0c8299da0556ba9bf18d157f23982d189b627492a6c3cafba9d010b1b6ccb746 \
+    --hash=sha256:51ed86a5e71b0abfe4df9679a1da0564f9e7e93d5dc7cb35d433256b2cfce854
+rouge-chinese==1.0.3 \
+    --hash=sha256:4074de21b01a83ca6032fe6d6354c5f618a305da60c994294133be2abf030f4a \
+    --hash=sha256:afda22cb64f9a0f1d7a19e88d7cd9acfd2c1f5d45bf463ade7ecadf87f30624d
+tabulate==0.10.0 \
+    --hash=sha256:e2cfde8f79420f6deeffdeda9aaec3b6bc5abce947655d17ac662b126e48a60d \
+    --hash=sha256:f0b0622e567335c8fabaaa659f1b33bcb6ddfe2e496071b743aa113f8774f2d3

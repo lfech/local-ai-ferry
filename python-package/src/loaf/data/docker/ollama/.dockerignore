@@ -4,4 +4,3 @@
 !start-ollama-offline.sh
 !ollama-version-guard.sh
 !import-models.py
-!compare-chat.py

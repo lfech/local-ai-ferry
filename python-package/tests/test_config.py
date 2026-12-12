@@ -58,13 +58,15 @@ class ConfigTests(StockDefaultsTestCase):
     # Compose and Dockerfile fallbacks must equal the built-in image defaults.
     def test_compose_and_dockerfile_fallbacks_match_built_in_defaults(self):
         defaults = config.Settings()
+        ref = config.image_reference
         self.assertEqual(config.load(assets.config_dir()), defaults)
         # Direct Compose calls and plain Docker builds use these fallbacks without loaf.
         docker = assets.DATA_DIR / "docker"
         for path, pattern, expected in (
-            (assets.DATA_DIR / "compose.yml", r"LOAF_INI_OLLAMA_IMAGE:-([^}]+)\}", defaults.ollama_image),
-            (assets.DATA_DIR / "compose.yml", r"LOAF_INI_WEBUI_IMAGE:-([^}]+)\}", defaults.webui_image),
-            (assets.DATA_DIR / "compose.yml", r"LOAF_TERMINAL_BASE_IMAGE:-([^}]+)\}", defaults.terminal_server_image),
+            (assets.DATA_DIR / "compose.yml", r"LOAF_INI_OLLAMA_IMAGE:-([^}]+)\}", ref(defaults.ollama_image, defaults.ollama_image_hash)),
+            (assets.DATA_DIR / "compose.yml", r"LOAF_INI_WEBUI_IMAGE:-([^}]+)\}", ref(defaults.webui_image, defaults.webui_image_hash)),
+            (assets.DATA_DIR / "compose.yml", r"LOAF_TERMINAL_BASE_IMAGE:-([^}]+)\}",
+             ref(defaults.terminal_server_image, defaults.terminal_server_image_hash)),
             (assets.DATA_DIR / "compose.yml", r"LOAF_TERMINAL_NETWORK:-([^}]+)\}", defaults.terminal_server_network),
             (assets.DATA_DIR / "compose.yml", r"LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES:-([^}]+)\}",
              str(defaults.terminal_server_apt_keep_default_sources).lower()),
@@ -77,14 +79,33 @@ class ConfigTests(StockDefaultsTestCase):
             (assets.DATA_DIR / "compose.yml", r"LOAF_TERMINAL_SUBNET:-([^}]+)\}", defaults.terminal_server_subnet),
             (assets.DATA_DIR / "compose.yml", r"LOAF_TERMINAL_ROOT:-([^}]+)\}",
              str(defaults.terminal_server_root).lower()),
-            (assets.DATA_DIR / "compose.yml", r"LOAF_WEB_SEARCH_BASE_IMAGE:-([^}]+)\}", defaults.web_search_image),
+            (assets.DATA_DIR / "compose.yml", r"LOAF_WEB_SEARCH_BASE_IMAGE:-([^}]+)\}",
+             ref(defaults.web_search_image, defaults.web_search_image_hash)),
             (assets.DATA_DIR / "compose.yml", r"LOAF_WEB_SEARCH_LANGUAGE:-([^}]+)\}", defaults.web_search_language),
             (assets.DATA_DIR / "compose.yml", r"LOAF_WEB_SEARCH_RESULT_COUNT:-([^}]+)\}",
              str(defaults.web_search_result_count)),
-            (docker / "ollama/Dockerfile", r"ARG OLLAMA_IMAGE=(\S+)", defaults.ollama_image),
-            (docker / "open-webui/Dockerfile", r"ARG OPEN_WEBUI_IMAGE=(\S+)", defaults.webui_image),
-            (docker / "terminal-server/Dockerfile", r"ARG OPEN_TERMINAL_IMAGE=(\S+)", defaults.terminal_server_image),
-            (docker / "searxng/Dockerfile", r"ARG SEARXNG_IMAGE=(\S+)", defaults.web_search_image),
+            (assets.DATA_DIR / "compose.yml", r"LOAF_INI_SWIFT_IMAGE:-([^}]+)\}",
+             ref(defaults.swift_image, defaults.swift_image_hash)),
+            (assets.DATA_DIR / "compose.yml", r"LOAF_INI_VLLM_IMAGE:-([^}]+)\}",
+             ref(defaults.vllm_image, defaults.vllm_image_hash)),
+            (docker / "swift/Dockerfile", r"ARG VLLM_IMAGE=(\S+)", ref(defaults.vllm_image, defaults.vllm_image_hash)),
+            (assets.DATA_DIR / "compose.yml", r"LOAF_INI_OLLAMA_MODE:-([^}]+)\}", defaults.ollama_mode),
+            (assets.DATA_DIR / "compose.yml", r"LOAF_INI_SWIFT_MODE:-([^}]+)\}", defaults.swift_mode),
+            (assets.DATA_DIR / "compose.yml", r"LOAF_OPENLIT_BASE_IMAGE:-([^}]+)\}",
+             ref(defaults.openlit_image, defaults.openlit_image_hash)),
+            (assets.DATA_DIR / "compose.yml", r"LOAF_OPENLIT_CLICKHOUSE_BASE_IMAGE:-([^}]+)\}",
+             ref(defaults.openlit_clickhouse_image, defaults.openlit_clickhouse_image_hash)),
+            (docker / "ollama/Dockerfile", r"ARG OLLAMA_IMAGE=(\S+)", ref(defaults.ollama_image, defaults.ollama_image_hash)),
+            (docker / "ollama/Dockerfile", r"ARG OLLAMA_MODE=(\S+)", defaults.ollama_mode),
+            (docker / "swift/Dockerfile", r"ARG SWIFT_IMAGE=(\S+)", ref(defaults.swift_image, defaults.swift_image_hash)),
+            (docker / "open-webui/Dockerfile", r"ARG OPEN_WEBUI_IMAGE=(\S+)", ref(defaults.webui_image, defaults.webui_image_hash)),
+            (docker / "terminal-server/Dockerfile", r"ARG OPEN_TERMINAL_IMAGE=(\S+)",
+             ref(defaults.terminal_server_image, defaults.terminal_server_image_hash)),
+            (docker / "searxng/Dockerfile", r"ARG SEARXNG_IMAGE=(\S+)", ref(defaults.web_search_image, defaults.web_search_image_hash)),
+            (docker / "insight-openlit-app/Dockerfile", r"ARG OPENLIT_IMAGE=(\S+)",
+             ref(defaults.openlit_image, defaults.openlit_image_hash)),
+            (docker / "insight-openlit/Dockerfile", r"ARG OPENLIT_CLICKHOUSE_IMAGE=(\S+)",
+             ref(defaults.openlit_clickhouse_image, defaults.openlit_clickhouse_image_hash)),
         ):
             with self.subTest(path=path.name, pattern=pattern):
                 self.assertEqual(re.findall(pattern, path.read_text(encoding="utf-8")), [expected])
@@ -124,7 +145,7 @@ class ConfigTests(StockDefaultsTestCase):
     def test_terminal_base_image_uses_the_images_section(self):
         defaults = self.project / "defaults"
         defaults.mkdir()
-        (defaults / "config.ini").write_text("[images]\nterminal_server_image=upstream:default\n")
+        (defaults / "config.ini").write_text("[images]\nterminal_server_image=upstream:default\nterminal_server_image_hash=\n")
         self.path.write_text("[terminal_server]\ninclude_in_backup=true\n")
         settings = config.load(defaults, self.config_dir)
         self.assertTrue(settings.terminal_server_include_in_backup)
@@ -146,7 +167,8 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertEqual(variables["LOAF_WEB_SEARCH_ENABLE"], "true")
         self.assertEqual(variables["LOAF_WEB_SEARCH_CONFIRMATION"], "false")
         self.assertIn("loaf-web-search-notice", variables["LOAF_WEBUI_BANNERS"])
-        self.assertEqual(variables["LOAF_WEB_SEARCH_BASE_IMAGE"], "searxng/searxng:test")
+        self.assertEqual(variables["LOAF_WEB_SEARCH_BASE_IMAGE"],
+                         f"searxng/searxng:test@sha256:{config.WEB_SEARCH_IMAGE_HASH}")
         self.assertEqual(variables["LOAF_WEB_SEARCH_LANGUAGE"], "en-US")
         self.assertEqual(variables["LOAF_WEB_SEARCH_RESULT_COUNT"], "8")
         # The default keeps Open WebUI's per-request confirmation and adds no banner.
@@ -154,6 +176,41 @@ class ConfigTests(StockDefaultsTestCase):
         settings = config.load(self.config_dir)
         self.assertTrue(settings.web_search_confirmation)
         self.assertEqual(settings.compose_variables()["LOAF_WEBUI_BANNERS"], "[]")
+
+    # The tag and the digest reach Compose together; an empty hash leaves the bare tag.
+    def test_image_tag_and_hash_are_combined_for_compose(self):
+        digest = "a" * 64
+        self.path.write_text(f"[images]\nollama_image = registry.example/ollama:1\nollama_image_hash = {digest}\n"
+                             "ollama_mode = full\nwebui_image_hash =\nswift_mode = cuda-slim\nvllm_image_hash =\n"
+                             "openlit_image = registry.example/openlit:2\nopenlit_image_hash =\n")
+        variables = config.load(self.config_dir).compose_variables()
+        self.assertEqual(variables["LOAF_INI_OLLAMA_IMAGE"], f"registry.example/ollama:1@sha256:{digest}")
+        self.assertEqual(variables["LOAF_INI_OLLAMA_MODE"], "full")
+        self.assertEqual(variables["LOAF_INI_WEBUI_IMAGE"], config.WEBUI_IMAGE)
+        self.assertEqual(variables["LOAF_INI_SWIFT_MODE"], "cuda-slim")
+        self.assertEqual(variables["LOAF_INI_VLLM_IMAGE"], config.VLLM_IMAGE)
+        self.assertEqual(variables["LOAF_INI_SWIFT_IMAGE"],
+                         f"{config.SWIFT_IMAGE}@sha256:{config.SWIFT_IMAGE_HASH}")
+        self.assertEqual(variables["LOAF_OPENLIT_BASE_IMAGE"], "registry.example/openlit:2")
+        self.assertEqual(variables["LOAF_OPENLIT_CLICKHOUSE_BASE_IMAGE"],
+                         f"{config.OPENLIT_CLICKHOUSE_IMAGE}@sha256:{config.OPENLIT_CLICKHOUSE_IMAGE_HASH}")
+
+    # Images refuse spaces and digests; hashes and modes accept only their allowed values.
+    def test_image_settings_are_validated(self):
+        for source, message in (
+            ("[images]\nollama_image = ollama/ollama:1@sha256:" + "a" * 64 + "\n", "ollama_image: .*_image_hash"),
+            ("[images]\nswift_image = two words\n", "swift_image: .*without spaces"),
+            ("[images]\nwebui_image_hash = " + "A" * 64 + "\n", "webui_image_hash: .*64 lowercase"),
+            ("[images]\nterminal_server_image_hash = abc\n", "terminal_server_image_hash: .*64 lowercase"),
+            ("[images]\nopenlit_image_hash = sha256:" + "a" * 64 + "\n", "openlit_image_hash"),
+            ("[images]\nollama_mode = loaf-ollama-cpu\n", "ollama_mode: expected one of cpu, cuda12, cuda13, full"),
+            ("[images]\nvllm_image = vllm@sha256:" + "a" * 64 + "\n", "vllm_image: .*_image_hash"),
+            ("[images]\nswift_mode = rocm\n", "swift_mode: expected one of cuda, cuda-slim, cpu"),
+            ("[images]\nwebui_mode = full\n", "unknown setting"),
+        ):
+            with self.subTest(ini=source), self.assertRaisesRegex(config.ConfigError, message):
+                self.path.write_text(source)
+                config.load(self.config_dir)
 
     # Language tokens and result counts outside the allowed range fail loudly.
     def test_web_search_settings_are_validated(self):

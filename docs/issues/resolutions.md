@@ -19,3 +19,13 @@
    key, staged recipes and run records, and the `research` and `research-runs` backup types. MS-SWIFT trains,
    evaluates and exports; `research compare` checks the export on Ollama. Older archives with those types are
    recovered with the previous release. Open decisions are taken the simplest way.
+7. Image configuration (2026-12-12): every `[images] <name>_image` names the upstream base image that loaf patches,
+   `<name>_image_hash` optionally pins its digest and `<name>_mode` selects the recipe variant where one exists.
+   The shipped defaults keep today's versions and digests. A user who changes or unpins a base downgrades it
+   when it breaks. The research worker offers a full (vLLM base) and a slim CUDA variant.
+8. Open questions Q1–Q4 (2026-12-12): no merge of `main` during the autonomous loop; every upstream base loaf
+   relies on is listed in the dependencies record and the config says the user chooses the versions; work is
+   staged with `git add` only, never committed; leftover images are kept. vLLM stays an MS-SWIFT backend and gets
+   its own `vllm_image`. A `<name>_mode` exists only where the tag does not already name the variant.
+9. ROCm selection (2026-12-12): `[ollama] gpu_backend` is merged into `[images] ollama_mode`; `ollama_mode = rocm`
+   and a `-rocm` base tag require each other. The `[images]` comments are shortened by about a quarter.

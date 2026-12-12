@@ -1,10 +1,9 @@
 # Ollama downloader and serving images. BuildKit builds only the selected runtime.
-ARG OLLAMA_IMAGE=loaf-ollama-cuda13
-ARG OLLAMA_SOURCE=ollama/ollama:0.40.18@sha256:1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec
-# Ollama builds its ROCm runtime separately; BuildKit pulls it only for the ROCm recipe.
-ARG OLLAMA_ROCM_SOURCE=ollama/ollama:0.40.18-rocm@sha256:ab28cc8337abd53e03d21a3d160f3fff2e798ff13d0eb6125284622f9074e5ac
-FROM ${OLLAMA_SOURCE} AS upstream
-FROM ${OLLAMA_ROCM_SOURCE} AS upstream-rocm
+# OLLAMA_IMAGE is the upstream image that the recipe patches; OLLAMA_MODE selects the variant: cpu, cuda12, cuda13,
+# rocm (the base must be Ollama's -rocm tag, which carries its own runtime) or full (the base as it is).
+ARG OLLAMA_IMAGE=ollama/ollama:0.40.18@sha256:1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec
+ARG OLLAMA_MODE=cuda13
+FROM ${OLLAMA_IMAGE} AS upstream
 
 FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS loaf-ollama-cpu
 # The CPU stage starts from a minimal Debian base and installs only runtime libraries.
@@ -35,15 +34,18 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY --from=upstream-rocm /usr/bin/ollama /usr/bin/ollama
-COPY --from=upstream-rocm /usr/lib/ollama /usr/lib/ollama
+COPY --from=upstream /usr/bin/ollama /usr/bin/ollama
+COPY --from=upstream /usr/lib/ollama /usr/lib/ollama
 
 ENV LD_LIBRARY_PATH=/usr/lib/ollama
 ENTRYPOINT ["/usr/bin/ollama"]
 CMD ["serve"]
 
-# OLLAMA_IMAGE selects a bundled stage above or an external base image.
-FROM ${OLLAMA_IMAGE} AS runtime
+# The full variant keeps the upstream image, with its own userland, as the runtime base.
+FROM upstream AS loaf-ollama-full
+
+# OLLAMA_MODE selects one of the variant stages above.
+FROM loaf-ollama-${OLLAMA_MODE} AS runtime
 ENV OLLAMA_HOST=0.0.0.0:11434 \
     OLLAMA_MODELS=/ollama/models \
     OLLAMA_NOPRUNE=true
@@ -53,7 +55,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 \
     && rm -rf /var/lib/apt/lists/*
 
-COPY import-models.py compare-chat.py /usr/local/lib/loaf/
+COPY import-models.py /usr/local/lib/loaf/
 
 # The Ollama version of this image. The guard refuses a model volume that a newer version has used.
 COPY ollama-version-guard.sh /usr/local/bin/ollama-version-guard

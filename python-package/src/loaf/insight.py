@@ -283,7 +283,13 @@ def backup_types(settings: config.Settings) -> tuple[str, ...]:
 
 # Select the Compose overlays of the insight services.
 def compose_files(settings: config.Settings) -> tuple[Path, ...]:
-    return (assets.DATA_DIR / "compose.insight-telemetry.yml",) if enabled(settings, "telemetry") else ()
+    files = ()
+    if enabled(settings, "telemetry"):
+        files += (assets.DATA_DIR / "compose.insight-telemetry.yml",)
+    if enabled(settings, "ui"):
+        # The web UI reaches the serving Ollama over its own internal network.
+        files += (assets.DATA_DIR / "compose.research-llm.yml",)
+    return files
 
 
 # Build the Compose steps that start, recreate or stop only the services of one profile.

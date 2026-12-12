@@ -129,15 +129,14 @@ destination with `loaf run offline` for NVIDIA inference.
 > unverified. Prepare an NVIDIA or CPU fallback before you rely on it.
 
 Loaf can serve on an AMD GPU with ROCm on native Debian and in Debian in
-WSL2. Select the backend and its bundled image recipe in `config.ini`, then
+WSL2. Select the ROCm mode and Ollama's `-rocm` tag in `config.ini`, then
 build the images.
 
 ```ini
 [images]
-ollama_image = loaf-ollama-rocm
-
-[ollama]
-gpu_backend = rocm
+ollama_image = ollama/ollama:0.40.18-rocm
+ollama_image_hash = ab28cc8337abd53e03d21a3d160f3fff2e798ff13d0eb6125284622f9074e5ac
+ollama_mode = rocm
 ```
 
 ```bash
@@ -165,7 +164,7 @@ workflow on the configured backend ([test suites](specification/testing.md#full-
 ROCm index or UUID; blank uses all of them. `--cpu` serves on CPU with the
 ROCm image too, and `loaf restart` keeps it there.
 
-The `loaf-ollama-rocm` recipe is Ollama's ROCm build on the Debian base of
+The ROCm recipe, selected by the `-rocm` tag, is Ollama's ROCm build on the Debian base of
 the other recipes, about 3 GB. Backups carry it like any other image, so the
 destination needs no download, but it needs the host requirement above.
 AMD's compatibility lists name supported GPUs and Ubuntu releases; a

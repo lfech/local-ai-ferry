@@ -335,7 +335,7 @@ Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`,
 `loaf offline` and `loaf online` point to this one.
 
 - `--cpu` selects CPU inference. The default uses NVIDIA GPU acceleration, or
-  [AMD ROCm](launcher.md#serve-on-amd-gpus) with `[ollama] gpu_backend = rocm`
+  [AMD ROCm](launcher.md#serve-on-amd-gpus) with `[images] ollama_mode = rocm`
   (⚠️ experimental, untested on AMD hardware).
   ROCm serving fails when Ollama discovers no ROCm GPU.
 
@@ -390,7 +390,7 @@ directory, WebUI URL and settings files, with the project's `.env` when
   Optional service images are listed even when their service is disabled, so a
   stale image is visible: a missing disabled image is `SKIP`, a built one is
   `OK … optional`.
-- AMD GPU (ROCm), with `[ollama] gpu_backend = rocm` (⚠️ experimental): the
+- AMD GPU (ROCm), with `[images] ollama_mode = rocm` (⚠️ experimental): the
   platform, whether the host has the device nodes and WSL libraries, and
   Ollama's GPU discovery with the found GPUs. The discovery runs in a disposable,
   network-disabled container with the same devices. With `-v`, status also
@@ -433,23 +433,18 @@ how a real run decides.
 
 ### research
 
-Train, evaluate, export and compare research models with MS-SWIFT, and manage the web UI accounts.
+Export MS-SWIFT checkpoints as chat models, and manage the web UI accounts.
 `loaf run research` and `loaf stop research` start and stop the MS-SWIFT web UI and its sign-in gate.
 
-The training commands need `[research.training] enabled = true` and the worker image from `loaf build`. Each runs
-one disposable MS-SWIFT worker container without a network, which reads the research models volume and one
-dataset file read-only and writes the research training volume. They take `--dry-run`, `--config-dir PATH` and
-`--namespace NAME`; `--name NAME` names the new run (default `train-`, `evaluate-` or `export-` and a timestamp).
-Datasets and prompt files are `research/datasets/NAME.jsonl` files of the settings layers.
-[Train and export with MS-SWIFT](research.md#train-and-export-with-ms-swift)
+`research export` needs `[research.training] enabled = true` and the worker image from `loaf build`. It runs one
+disposable MS-SWIFT worker container without a network and takes `--dry-run`, `--config-dir PATH` and `--namespace NAME`.
+[Export a checkpoint](research.md#export-a-checkpoint)
 
-| Command | Effect |
+| Command | Behavior |
 | --- | --- |
-| `research train MODEL DATASET` | Trains a LoRA adapter on the research model MODEL. Takes `--epochs`, `--learning-rate`, `--rank`, `--max-steps`, `--seed` and `--template`. |
-| `research evaluate MODEL PROMPTS` | Answers a prompt file with MODEL, with the adapter of the run that `--adapter RUN` names. Takes `--template`. |
-| `research export RUN --as CHAT` | Merges the run into a GGUF file (`--quantization`, default `Q8_0`) and imports it as the Ollama chat model CHAT; an existing model is never replaced. Serving stops during the import, and the profile that ran restarts. |
-| `research compare EVAL_RUN CHAT` | Answers the evaluation's prompts with the Ollama model CHAT in a disposable container without a network, and records both answers side by side with the exact-match counts. |
-| `research list` | Lists the training runs, evaluations and exports; an export is releasable once `compare` ran on its chat model with an evaluation of its own adapter. |
+| `research export CHECKPOINT --as CHAT` | Converts the LoRA or full-parameter MS-SWIFT checkpoint folder CHECKPOINT, given relative to `ui/` of the training volume, to a GGUF file (`--quantization`, default `Q8_0`; `--template`) and imports it as the Ollama chat model CHAT without interrupting serving. An existing model is never replaced. |
+| `research measure EXPORT --dataset FILE` | Scores the served export through the running Ollama with EvalScope (`general_qa`: BLEU and Rouge; `general_mcq`: accuracy; `--type` overrides the format detected from the first record; `--limit N`). FILE is in a settings layer's `research/datasets/`. Needs `[research.ui] enabled` and `loaf run` for the `research-llm` network. Writes `measure-<time>/measurement.json` to the export folder. [Measure an exported model](research.md#measure-an-exported-model-through-ollama) |
+| `research list` | Lists the exports with their checkpoint, chat model, GGUF SHA-256, whether Ollama still serves that GGUF and the latest measurement. |
 | `research ui-account NAME` | Creates the MS-SWIFT web UI account NAME, or gives it a new generated password, and prints the password once. `--remove` deletes the account. A running sign-in gate restarts, which signs every account out. Takes `--config-dir` and `--namespace`. [The MS-SWIFT web UI](research.md#the-ms-swift-web-ui) |
 
 ### docker

@@ -1,0 +1,280 @@
+# Requirements
+
+[Architecture](../architecture.md) · [Development](development.md) · [Verification](testing.md)
+
+Each requirement is one testable statement; "shall" is implied. IDs are stable: add new ones, never renumber.
+`[x]` marks a requirement the current code meets, `[ ]` one still to be done.
+The [architecture](../architecture.md) explains the design; this document decides it. Changes need the author's approval.
+
+## 1. System description and goals
+
+Local AI Ferry (`loaf`) carries a complete local AI chat and research environment from a connected preparation host
+to disconnected Debian hosts and runs it there. It packages pinned upstream components (Ollama, Open WebUI, Open
+Terminal, MCPO, SearXNG, OpenLIT, MS-SWIFT) with Docker Compose and owns only their integration: preparation, serving,
+isolation, transfer, provenance and verification. Upstream tools own inference, chat, tools and learning.
+
+Roles: the **loaf administrator** (host account with Docker access) runs the CLI and manages every application's
+accounts; **Open WebUI users** chat with released models; **Open WebUI** and **OpenLIT administrators** manage their
+applications; **researchers** operate the MS-SWIFT web UI.
+
+- [x] **SYS-1** Offline first: after preparation on a connected host, a disconnected host installs, restores, serves and exports without any network access.
+- [x] **SYS-2** Local and private: models, chats, traces and research data stay on the deployment's hosts; nothing is sent to external services by default.
+- [x] **SYS-3** Reproducible: every component is pinned and verified by hash, so the same backup yields the same deployment on another host.
+- [x] **SYS-4** One CLI: every deployment change goes through `loaf`, which plans, validates, locks and reports it; plain Docker commands remain usable for inspection.
+- [x] **SYS-5** Lightweight by default: serving needs only Ollama and Open WebUI; every other service is optional, off by default and adds nothing when off.
+- [x] **SYS-6** Least privilege: each service gets only the networks, mounts and capabilities it needs; only Open WebUI is published, on loopback.
+- [x] **SYS-7** Integration, not reimplementation: upstream features are used through configuration and thin glue, never by forking or patching upstream code.
+
+## 2. General
+
+Where loaf runs, how it is delivered, and the rules that keep its supply chain reproducible.
+
+- [x] **GEN-1** Targets: native Debian 12/13 and Debian 12/13 in WSL2 on Linux amd64, with Docker Engine, Buildx and Compose ≥ 2.26.1; other hosts are unsupported, not refused.
+- [x] **GEN-2** The launcher uses only the Python ≥ 3.10 standard library, so it runs on a bare offline host; the standalone executable carries its own Python runtime.
+- [x] **GEN-3** Three channels deliver one launcher: source checkout (development), standalone executable (portable folders), Debian package (system deployment); each runs Compose with its own deployment files and ships its release's guides for `loaf docs`.
+- [x] **GEN-4** No backward compatibility before v1.0.0: contracts, settings and CLI may change without shims, keeping the CLI slim.
+- [x] **GEN-5** Upstream images are never patched without author approval; loaf configures them only through settings, environment and database values.
+- [x] **GEN-6** Packages (hash) and models (commit) are pinned; base images are pinned by an optional `[images] <name>_image_hash` digest, shipped set for every default, so the default build is reproducible offline; an unpinned or changed base is the user's responsibility to downgrade when it breaks.
+
+## 3. Configuration
+
+How settings are found and layered, and who may read them. A deployment is a project folder with settings and data; the code stays in the channel's own files.
+
+- [x] **CFG-1** Settings layers, later wins per key: packaged defaults → `/etc/loaf/config.ini` → project `config/config.ini`; only a project can move or skip the system layer.
+- [x] **CFG-2** Exported `OLLAMA_IMAGE` (tag with digest), `OLLAMA_MODE`, `OPEN_WEBUI_IMAGE`, `OLLAMA_CONTEXT_LENGTH`, `OLLAMA_STARTUP_TIMEOUT` and `CUDA_VISIBLE_DEVICES` override the settings for Compose, for one-off runs without editing files.
+- [x] **CFG-3** A project `.env` is ignored unless `[launcher] docker_env_enable = true`; then its variables override settings too and `loaf status` lists the file, so no hidden file changes a deployment.
+- [x] **CFG-4** A project holds only settings and data, never code; `--project-dir`, `--config-dir` and `--system` select it; the default is the current directory, for the Debian package the system deployment.
+- [x] **CFG-5** Settings, keys and restored installers are owner-only in a project; in the system deployment readable by group `docker`, with new directories 0750; a key never inherits a directory's mode.
+- [x] **CFG-6** The Debian package upgrades with apt like any package: dpkg asks before replacing a changed `/etc/loaf/config.ini`, and the terminal key survives the upgrade.
+- [x] **CFG-7** `loaf secrets` lists the Open WebUI sign-up, the initial OpenLIT password and the terminal key by name and location; values print only with `-v` after confirmation (`--allow-secrets-printing` for scripts).
+
+## 4. Launcher
+
+The `loaf` CLI drives every change through Docker Compose. It plans steps, validates first, holds a lock and reports each step on one line.
+
+### 4.1 Execution
+
+Safety and predictability of a run: one writer per deployment, validation before change, and no surprises from Docker.
+
+- [x] **LCH-1** A per-directory OS lock (group `docker`, mode 0660) is held across Compose transitions and transfers, so two launcher runs never change one deployment at once.
+- [x] **LCH-2** Root refuses to change a project another user owns unless `--allow-root` is given, so files never end up owned by root by accident.
+- [x] **LCH-3** Serving and build plans validate the Compose configuration, settings and keys before changing services or building images.
+- [x] **LCH-4** Execution stops at the first failed step and keeps completed downloads and exports, so a rerun resumes instead of starting over.
+- [x] **LCH-5** `--dry-run` describes the planned steps without invoking Docker; `-vv` prints the exact commands with their environment instead.
+- [x] **LCH-6** Startup uses local images only (`--no-build --pull never`), so serving never reaches a registry; every Compose service has `scale: 1`.
+- [x] **LCH-7** Option names are never abbreviated; `--wait-timeout` bounds the Compose readiness wait, 300 s by default, `0` without limit.
+
+### 4.2 Output
+
+Every command reads as a short list of actions, so that a long run and its failures stay readable.
+
+- [x] **OUT-1** One line per step: an imperative description, then `[ok|kept|skip|warn|fail|error|abort]`; a running step shows `[working]`, its elapsed time after 5 s, and a bar with ETA when a previous run took ≥ 15 s.
+- [x] **OUT-2** Step and child output goes to the workflow's log, never between status lines; only `Note:` and `Warning:` lines follow their step, and a summary closes the command.
+- [x] **OUT-3** Every failure has one shape: the status line, the step's last output lines indented `  | `, `Full output: PATH` to the complete log, and a last line naming what failed.
+- [x] **OUT-4** `-v` streams live Compose and step output instead of logging it; `Ctrl-C` clears progress and prints `Interrupted.` without a traceback (`loaf test` saves timings and exits 130).
+
+### 4.3 Setup
+
+`loaf setup` prepares a host, also offline from cached installers.
+
+- [x] **SET-1** `loaf setup` runs named parts or `all`, the parts that fit the installation type; a default part the host cannot use yet is skipped with its reason, a named one fails with it.
+- [x] **SET-2** `--force` replaces only the parts named on the command line and is refused with `all` or none; a replaced settings file is saved as `NAME.old` in a private temporary directory, whose path is printed.
+- [x] **SET-3** The `docker` part installs Engine, CLI, Compose and Buildx from a local APT index in the installer cache: Debian 12 from Docker's repository via a pinned key, Debian 13 from its own packages; the same works offline from a backup.
+
+### 4.4 Images and maintenance
+
+Local images are built from pinned bases and recipes; maintenance commands inspect and clean without touching data.
+
+- [x] **IMG-1** `loaf build` builds the core images and those of enabled optional services from pinned bases; `--with-apt-repos` applies the configured APT sources to the terminal image.
+- [x] **IMG-2** `loaf upgrade` explicitly pulls updated upstream bases and rebuilds the same images; serving uses them only after a restart.
+- [ ] **IMG-3** Every `[images] <name>_image` names the upstream base (`repository:tag`) that loaf's recipe patches; `<name>_image_hash` optionally pins its digest; `<name>_mode` picks the recipe variant where one exists (`ollama_mode` = cpu, cuda12, cuda13, full or rocm, which also replaces the former `[ollama] gpu_backend`; rocm and a `-rocm` tag require each other; `swift_mode` = cuda on `vllm_image`, cuda-slim or cpu on `swift_image`); this covers Ollama, Open WebUI, vLLM, the MS-SWIFT worker, Open Terminal, SearXNG and the OpenLit app and ClickHouse images; variants already named by the tag are documented, not configured twice.
+- [x] **STS-1** `loaf status` reports deployment, project, WebUI URL, settings files, Docker and Compose versions, configuration, images, GPU access and services, using disposable network-disabled probes; Compose 2.26.1–2.29.x warns, older fails.
+- [x] **DCK-1** `loaf docker` lists or removes the deployment's containers, images, volumes and networks by namespace; removal asks unless `--force`.
+- [x] **CLN-1** `loaf clean` removes caches, temporary files and bytecode; `--full` also the virtualenv and build output and asks before removing cached installers; Git work, backups, settings, credentials and Docker data are always kept.
+- [x] **DOC-1** `loaf version`, `loaf docs` and `loaf completion` report the installation, print the release's guides and manual page, and complete commands, types and options in Bash.
+
+## 5. Serving
+
+Ollama serves chat models to Open WebUI in an online or offline profile; optional services join the same Compose project.
+
+### 5.1 Profiles
+
+Compose profiles group the services; the launcher starts, stops and switches them as a whole.
+
+- [x] **SRV-1** Compose profiles: `download`, `online`, `offline` for Ollama and Open WebUI, plus the optional `terminal`, `mcpo`, `web-search`, `insight` and `research`.
+- [x] **SRV-2** `loaf run offline|online` starts serving and every enabled optional service in one Compose `up` in dependency order; `stop` uses one `down`, `restart` one `up --force-recreate`.
+- [x] **SRV-3** Switching profiles stops the competing services before the shared volumes change hands; serving restarts with Docker unless loaf stopped it; the downloader never starts by itself.
+- [x] **SRV-4** Every Docker resource name starts with the namespace (`loaf` or `loaf-NAME`, also the Compose project); images are `loaf/<name>:latest|NAME`, so deployments on one host never collide.
+
+### 5.2 Networks
+
+Each service gets only the networks it needs; offline operation relies on internal networks and physical disconnection.
+
+- [x] **NET-1** Open WebUI is the only service published by default, on `127.0.0.1:3000` (container port 8080); other access is the administrator's choice.
+- [x] **NET-2** Open WebUI reaches Ollama at `http://ollama-offline:11434` in both modes (an alias online) and reaches no other model server.
+- [x] **NET-3** Offline Ollama uses only the internal `inference` network; online Ollama the outbound `connected` bridge for model downloads and cloud features.
+- [x] **NET-4** Terminal, MCPO and SearXNG control networks are internal; SearXNG alone also joins the outbound `web` bridge to query search engines.
+- [x] **NET-5** Offline settings disable Ollama cloud features and automatic WebUI downloads; both modes opt out of telemetry; physical disconnection is the actual isolation.
+
+### 5.3 Ollama
+
+Ollama is built from pinned recipes for CPU, CUDA and ROCm and replays saved models on start.
+
+- [x] **OLL-1** One Ollama image and startup wrapper serve both profiles; the wrapper replays saved `.model` files from `/ollama/config` after the API is up, and a replay failure blocks readiness, so WebUI never starts on a half-imported store.
+- [x] **OLL-2** Ollama defaults to a 16,384-token context and a 60 s API startup wait; both are settings.
+- [x] **OLL-3** NVIDIA GPUs are the default (CUDA 13 needs driver ≥ 580, CUDA 12 ≥ 550) through a device reservation; `--cpu` adds `compose.cpu.yml` to remove GPU requests; restart keeps CPU while Ollama runs on CPU.
+- [x] **OLL-4** `[images] ollama_mode = rocm` (experimental) requires a `-rocm` base tag and maps `/dev/kfd`+`/dev/dri` on Debian or `/dev/dxg` with read-only WSL libraries; it checks host files before changes and fails unless Ollama discovers a ROCm device, never falling back to CPU silently.
+
+### 5.4 Open WebUI
+
+Open WebUI is the user-facing chat application; accounts are its own, chats stay private.
+
+- [x] **WUI-1** Accounts, chats and settings persist in the `open-webui` volume; the first sign-up creates the administrator and closes sign-up; later accounts are created by the administrator.
+- [x] **WUI-2** `ENABLE_ADMIN_CHAT_ACCESS` and `ENABLE_ADMIN_EXPORT` are `false`: no account, administrators included, reads or exports another account's chats.
+- [x] **WUI-3** Model access control stays on (`BYPASS_MODEL_ACCESS_CONTROL` unset): a new Ollama model is visible to administrators only until an administrator grants access.
+- [x] **WUI-4** API keys are enabled by default (`[webui] api_keys_enable`); a non-admin account needs the administrator's **API Keys** permission.
+- [x] **WUI-5** `[webui] auth = false` runs without sign-in (`WEBUI_AUTH=false`); it is chosen before accounts exist and relies on the loopback binding.
+- [x] **WUI-6** Loaf writes its `[webui]` settings into Open WebUI's stored configuration on every container start and after `run` and `restart`, so a changed `config.ini` also reaches existing volumes.
+
+### 5.5 Remote access and integrations
+
+Reaching a deployment from other machines and tools is the administrator's explicit choice; loaf prints configurations but installs none.
+
+- [x] **ACC-1** Remote access is opt-in: SSH forwarding, an HTTPS reverse proxy, or publishing on the local network (native Debian, WSL2 NAT or mirrored), each documented and reversible.
+- [x] **INT-1** `loaf integration` prints a systemd unit, nginx or Apache HTTPS reverse proxies (with insight dashboards), and Continue, Kilo Code and Open WebUI Tether configurations for the selected models; it changes nothing itself.
+
+## 6. Models
+
+Two model stores with one format and engine each: GGUF chat models for Ollama and safetensors research models for MS-SWIFT. Every model is pinned and verified before it enters a store.
+
+- [x] **MOD-1** Two stores with one format and engine each: chat models as GGUF in `NAMESPACE-ollama` for Ollama; research models as safetensors in `NAMESPACE-research-models` for MS-SWIFT.
+- [x] **MOD-2** A `[models.chat.<name>]` section has exactly one source: `model_gguf = hf.co/OWNER/REPO:QUANT` with a 40-character `revision_gguf`, whose quantization selects exactly one `.gguf` of that commit, or `path` to one GGUF file.
+- [x] **MOD-3** A `[models.research.<name>]` section has exactly one source: `model_safetensors = hf.co/OWNER/REPO` with a 40-character `revision_safetensors`, or `path` to a Hugging Face layout folder with `config.json`, tokenizer and `*.safetensors`.
+- [x] **MOD-4** Unknown keys, unpinned or abbreviated revisions, both sources or none are configuration errors; a relative `path` resolves against the folder of the INI that names it.
+- [x] **MOD-5** `loaf download models` fetches Hugging Face entries on a connected host and checks each file's size and SHA-256 against the repository metadata; `loaf import models` imports `path` entries without network.
+- [x] **MOD-6** Chat import runs `ollama create` in a network-disabled container, keeping Ollama's own layout; research import copies files with `loaf-model.json` (source, revision or origin, per-file size and SHA-256) and refuses a different existing folder of that name.
+- [x] **MOD-7** A local model INI replaces the whole selected list; named sections replace `[models.default]`; `name` sets the Ollama alias, by default `<name>:latest`.
+
+## 7. Chat tools
+
+Optional services that give chat models tools: a terminal per chat, MCP tools and web search. Each is off unless enabled and reachable only from Open WebUI.
+
+### 7.1 Terminal server
+
+A provisioner creates an isolated Open Terminal container per chat, with persistent account folders and bounded resources.
+
+- [x] **TRM-1** The terminal server runs only with `[terminal_server] enabled = true`; it requires WebUI authentication and a valid bearer key, checked before serving and in dry runs.
+- [x] **TRM-2** A provisioner gives each chat its own container (drafts one per account) on its own internal bridge, with CPU and memory limits, a bounded `/tmp` and no published port.
+- [x] **TRM-3** `/home/user` is the account's folder (a subpath of one user volume) and `/home/chat` the chat's; no container sees another account's folder; `HOME` is `/home/user`, so dotfiles persist.
+- [x] **TRM-4** `network = isolated|host|local`: `isolated` and `host` have no default route (`host` reaches the host as `host.docker.internal`); `local` adds outbound access; shared bridges block traffic between chat containers.
+- [x] **TRM-5** `root = false` runs commands as a user named after the Open WebUI account, with `sudo` for apt, apt-get, apt-cache and dpkg only; `root = true` runs as root with `no-new-privileges`; a mode change replaces containers and keeps folders.
+- [x] **TRM-6** `max_workspaces` bounds running containers of all accounts, `max_workspaces_per_account` those of one; an account at its limit first gives up one of its own idle containers.
+- [x] **TRM-7** A sweep (after start, then hourly) removes containers and folders of deleted chats and accounts, unless Open WebUI's user table is empty; temporary chats lose theirs after `idle_seconds`.
+- [x] **TRM-8** Workspace responses carry `X-Content-Type-Options: nosniff`, and every browser-runnable type gets a `sandbox` content security policy.
+
+### 7.2 MCPO and web search
+
+Prepared, pinned tool servers that Open WebUI calls over internal networks.
+
+- [x] **MCP-1** MCPO starts only with `[mcpo] enabled = true`; its npm and Python packages are pinned, installed in a disposable container, probed without network and mounted read-only; Open WebUI connects over an internal bridge with a bearer key.
+- [x] **WEB-1** SearXNG is pinned, publishes no port and only Open WebUI reaches it; enabling it turns on the global web-search default, while a model's own settings still win.
+
+## 8. Insight
+
+Optional observability of chats with OpenLIT; it never gates another workflow.
+
+- [x] **INS-1** The telemetry collector receives Open WebUI's chat traces over OpenTelemetry and forwards them to OpenLIT, which stores them in ClickHouse; nothing else is collected.
+- [x] **INS-2** Each insight section's `enabled = true` starts it with serving, `manual` with `loaf run insight`; `loaf stop insight` stops it while serving continues.
+- [x] **INS-3** OpenLIT keeps its own accounts, served on loopback; `loaf setup insight-key` creates its passwords and keys once; raw traces stay with the OpenLIT administrator.
+- [x] **INS-4** A missing or failed dashboard blocks no other workflow, release or verification.
+
+## 9. Research
+
+Optional fine-tuning: MS-SWIFT trains and evaluates research models in its web UI, and loaf exports a chosen checkpoint as an Ollama chat model. Chat and research can run side by side.
+
+### 9.1 General
+
+Scope and footprint of the research stack.
+
+- [x] **RES-1** Research is optional: without `[research.training]` or `[research.ui]` enabled, no research image is built and no research service runs.
+- [x] **RES-2** MS-SWIFT owns training and checkpoint evaluation (EvalScope during training); loaf adds no training commands and only `loaf research measure` for the exported model, until MS-SWIFT's `swift eval` works offline without `opencompass` (then it is removed).
+- [x] **RES-3** Chat and research may run at the same time; loaf does not divide the GPU, and heavy training is scheduled apart from chat use by the operators.
+- [ ] **RES-4** The worker image `loaf/swift` (`[images] swift_image`) has targets `loaf-swift-cuda` (default; MS-SWIFT, EvalScope, vLLM with its GGUF plugin) and `loaf-swift-cpu` (no vLLM, for tests), both with one pinned llama.cpp converter and `llama-quantize`.
+
+### 9.2 Web UI
+
+The MS-SWIFT web UI is a powerful operator tool, so it stays behind a loopback sign-in gate and has no route out.
+
+- [x] **RUI-1** `[research.ui] enabled = true|manual|false`: `true` starts with serving, `manual` with `loaf run research`; `loaf stop research` stops it; a serving stop or restart leaves a running UI and its jobs alone.
+- [x] **RUI-2** Only `research-ui-gate` reaches the UI; the gate listens on the host's loopback (`[research.ui] port`, default 7861) and admits accounts created by `loaf research ui-account`; nobody self-registers; remote access is an SSH tunnel.
+- [x] **RUI-3** Accounts are `NAME:scrypt` lines in `[research.ui] accounts_file` with owner-only permissions; loaf generates every password and prints it once; the UI never sees the file; backups exclude it.
+- [x] **RUI-4** The gate sets an `HttpOnly`, `SameSite=Strict` session cookie for 12 h, forwards no cookies, answers no cross-origin requests, forbids framing, takes 4 sign-ins at a time (429 beyond), waits 1 s after a failure and logs every sign-in.
+- [x] **RUI-5** The UI has no route out; it reads research models and a copy of the datasets read-only, and writes only `ui/` of the training volume.
+- [x] **RUI-6** A second internal network without a route out connects the UI to the stock Ollama, whose OpenAI-compatible API is the `eval_url` of an MS-SWIFT evaluation; Ollama is never wrapped or patched.
+- [x] **RUI-7** Checkpoint evaluation runs offline inside MS-SWIFT training (`--eval_use_evalscope`) on custom datasets from `config/research/datasets/`; no benchmark download is attempted; NLTK's `punkt_tab` is pinned in the image, so EvalScope's default metrics (BLEU, Rouge) work offline.
+- [x] **RUI-8** Every UI account is a trusted operator with full access to one shared UI process that can run arbitrary commands and, via Ollama's API, manage chat models; removing the account ends access.
+
+### 9.3 Export
+
+The one research command of loaf: turning a web UI checkpoint into a chat model, reproducibly and without interrupting chat.
+
+- [x] **EXP-1** `loaf research export CHECKPOINT --as NAME` accepts an MS-SWIFT LoRA or full-parameter checkpoint folder given relative to `ui/`, and refuses absolute paths, `..` and anything resolving outside `ui/`.
+- [x] **EXP-2** The checkpoint's base model must resolve to a research model of the store; the GGUF is built from that model's own safetensors merged with the adapter, never from an independently downloaded GGUF.
+- [x] **EXP-3** The export runs in a disposable container without network, reads research models and `ui/` read-only, and writes only its own export folder; a failed export leaves no merged model behind.
+- [x] **EXP-4** The export manifest records checkpoint path and `args.json`, base model and its `loaf-model.json` digest, checkpoint file SHA-256s, quantization, tool versions and the GGUF SHA-256, which identifies the chat model.
+- [x] **EXP-5** The GGUF is registered with the running Ollama under `NAME` without stopping chat (offline replay included); an existing chat model of that name is never replaced.
+- [x] **EXP-6** `loaf research list` shows each export with checkpoint, chat model, GGUF SHA-256 and whether Ollama still serves that GGUF.
+- [x] **EXP-7** `loaf research measure EXPORT --dataset FILE` runs the pinned EvalScope from the worker image against the running Ollama (`http://ollama-offline:11434/v1`, network `research-llm` only), with the same dataset format and metrics as the checkpoint evaluation (EvalScope defaults: BLEU and Rouge for text, accuracy for multiple choice), after checking that Ollama serves the export's exact GGUF.
+- [x] **EXP-8** A measurement runs in a disposable, read-only container that reads the dataset read-only and writes only `measure-<time>/` with `measurement.json` (dataset SHA-256, chat model, GGUF SHA-256, EvalScope version, scores) into its export folder; `loaf research list` shows the latest scores.
+
+### 9.4 Release
+
+An exported model reaches users only after it was measured in the runtime that serves it and an administrator granted access.
+
+- [ ] **REL-1** An exported model reaches users only after the researcher measured it through Ollama with the checkpoint's evaluation and the Open WebUI administrator granted access (WUI-3).
+- [x] **REL-2** The previous chat model stays in Ollama, so rollback is withdrawing access to the new one; nothing is deleted by a release.
+- [x] **REL-3** Chats become training data only with recorded consent; loaf ships no path from chats to datasets.
+
+## 10. Backup and restore
+
+A backup moves a whole deployment, or parts of it, to a disconnected host as one verifiable archive with its own launcher.
+
+### 10.1 Archive
+
+What a backup contains and how its integrity is recorded.
+
+- [x] **BAK-1** `loaf backup` publishes one `YYYYMMDD-HHMM_local-ai-ferry/` folder per successful run, with a gzip tar and the standalone launcher that can restore it.
+- [x] **BAK-2** The first archive member `loaf.json` records format, namespace, launcher size and SHA-256, and every member's path, size and SHA-256, so readers learn the types before any payload.
+- [x] **BAK-3** Backup and `backup --verify` print the archive and launcher SHA-256 for comparison over another channel; `--sha256` refuses an archive with another hash before any change.
+- [x] **BAK-4** Types: `source`, `config`, `installers`, `images`, `models`, `webui`, `terminal`, `mcpo`, `research-models`, `research-training`; aliases `project` (`config`, `installers`) and `volumes` (`models`, `webui`, `terminal`).
+- [x] **BAK-5** A backup without types takes every available one (`source` only from a checkout; `terminal` only when enabled and `include_in_backup`); `--no-terminal-server`, `--no-mcpo`, `--no-web-search` leave theirs out and restore disables them.
+- [x] **BAK-6** Backup stops all project services before capturing `webui` or `terminal`, and only the downloader for `models`, so chat continues during a model backup.
+
+### 10.2 Restore
+
+Restore checks everything before it changes anything, and never overwrites data in use.
+
+- [x] **RST-1** Restore reads `loaf.json` first and refuses formats outside `[transfer] backup_version_min` to the release's format, and named types missing from the archive.
+- [x] **RST-2** Every member is checked against `loaf.json` before any change; links stay inside their type, and volume paths, image tags and model manifests are validated while reading each member once.
+- [x] **RST-3** Target volumes in use, holding data or carrying another deployment's labels, and a different existing terminal key, are refused; types apply in the fixed table order.
+- [x] **RST-4** Restore and `backup --verify` read an archive once from a file, standard input or a pipe, so a backup can come from `ssh`; `--verify` needs no Docker and no temporary copy.
+- [x] **RST-5** Only `source`, `installers`, `models`, `research-models` and `research-training` restore into another namespace; the rest belong to their deployment.
+- [x] **RST-6** `--import` starts offline Ollama alone after `models` and replays saved Modelfiles (`--cpu` for CPU); a prepared compatible host restores and starts offline without network.
+- [x] **RST-7** All Docker work of backup and restore uses disposable, network-disabled containers from local images; neither direction copies the model store first.
+
+## 11. Releases and integrity
+
+How loaf itself is built, signed, licensed and upgraded.
+
+- [x] **PKG-1** `loaf package` builds the standalone executable and the Debian package from a source checkout on Linux amd64 into `data/dist/`; a combined build also publishes a wheel.
+- [x] **PKG-2** Builds sign manifests of the standalone runtime and the Debian program files with Ed25519 (`LOAF_SIGNING_KEY_FILE` or a temporary key); the files carry manifest, signature and public key.
+- [x] **PKG-3** Launchers verify their signed files offline with OpenSSL 3 on each run: `[package] code_signature = integrity` against the carried key, `authentication` also against `code_signature_key_sha256`.
+- [x] **PKG-4** Every build carries a `LICENSE.txt` with the project license, a commercial-use and redistribution guide, source locations and a notice index; `--full-licenses` adds the notice texts.
+- [x] **PKG-5** Each channel has a documented upgrade path (checkout, standalone, Debian package); before v1.0.0 data layouts may change without migration (GEN-4).
+
+## 12. Verification
+
+How conformance with these requirements is tested and recorded.
+
+- [x] **VER-1** Tests run with `unittest` through `loaf test` (`-v` per suite, `-vv` per test); Docker tests never use the default namespace and remove every container, volume, network and image they create.
+- [x] **VER-2** Results are recorded with timestamp, timezone, scope, outcome and skips in the verification and test records, newest first; implementation, expectation and observation stay apart.

@@ -24,9 +24,9 @@ SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*:")
 
 
 def sources() -> dict[PurePosixPath, Path]:
-    """Map repository paths to bundled files: the README, user guides, architecture and examples."""
+    """Map repository paths to bundled files: the README, user guides, requirements and examples."""
     files = {PurePosixPath("README.md"): README}
-    specification = [DOCS / "specification" / name for name in ("architecture.md", "testing.md")]
+    specification = [DOCS / "specification" / name for name in ("requirements.md", "testing.md")]
     examples = sorted(DOCS.glob("examples/**/*"))
 
     for path in sorted(DOCS.glob("*.md")) + specification + examples:

@@ -160,7 +160,7 @@ available type and restore recovers everything in the archive.
 | `webui` | The Open WebUI volume with accounts, chats, settings, [saved functions](open-webui.md#move-installed-functions) and terminal connections | A new or empty volume |
 | `terminal` | The user volume with each account's `/home/user` folder, and the terminal bearer key | A new or empty user volume and the configured key file |
 | `mcpo` | The selected definition, prepared npm and Python tools, tool state and bearer key | A new or empty MCPO volume and `mcpo.json` in the selected configuration directory |
-| `research-training` | The adapters, evaluations and exports of the MS-SWIFT worker | A new or empty research training volume, also in another namespace |
+| `research-training` | The MS-SWIFT web UI's outputs and the exports of the worker | A new or empty research training volume, also in another namespace |
 | `insight-openlit` | OpenLIT's ClickHouse data, accounts, dashboard layouts and credentials | New or empty OpenLIT volumes and the configured credentials file |
 | `research-models` | The safetensors research models with their `loaf-model.json` manifests | A new or empty research models volume, also in another namespace |
 

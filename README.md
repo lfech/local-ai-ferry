@@ -191,7 +191,8 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [Insight](docs/insight.md) | OpenLIT and the telemetry collector for chat traces |
 | [Troubleshooting](docs/troubleshooting.md) | GPU access, imports and deployment failures |
 | [CLI reference](docs/cli-help.md) | Every command and its options, the one place that explains them |
-| [Architecture](docs/specification/architecture.md) | Launcher, CPU and GPU serving, Compose networks, Open Terminal and transfer design |
+| [Architecture](docs/architecture.md) | Overview of the launcher, serving, networks, chat tools, insight, research, storage and transfer |
+| [Requirements](docs/specification/requirements.md) | Hierarchical requirements specification: the binding design decisions |
 | [Verification guide](docs/specification/testing.md) | Unit, Docker and GPU checks, compact images and release handoff |
 | [Test run record](docs/records/testing.md) | Automated `loaf test --badges` results |
 | [Releases](docs/releases.md) | Version tags, GitHub and Gitea drafts, and release assets |

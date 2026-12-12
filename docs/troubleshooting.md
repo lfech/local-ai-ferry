@@ -18,9 +18,9 @@ In WSL2, use a Windows NVIDIA driver with WSL2 support. For both native Debian
 and Debian in WSL2, configure the NVIDIA Container Toolkit on the Docker Engine
 host.
 
-The `loaf-ollama-cuda12` build needs NVIDIA driver 550 or newer and the
-`loaf-ollama-cuda13` build driver 580 or newer. `nvidia-smi` on the host shows
-the driver version. Select the build with `[images] ollama_image` and run
+The `cuda12` mode needs NVIDIA driver 550 or newer and the `cuda13` mode
+driver 580 or newer. `nvidia-smi` on the host shows
+the driver version. Select the build with `[images] ollama_mode` and run
 `loaf build` while connected.
 [Ollama build recipes](configuration.md#select-an-ollama-build-recipe)
 

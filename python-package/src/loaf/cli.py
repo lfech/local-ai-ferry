@@ -112,8 +112,9 @@ def plan(
     stop takes the serving profile to stop, or None for every profile, and restart the profile to stop and start
     again. stop_terminal decides whether the terminal server stops with a selected profile; the caller keeps it
     for the other running profile. insight_server tells whether loaf manages the insight profile: an insight or
-    research service is enabled. Its services stop with a stopped or restarted serving profile; insight_start
-    names those that start with a serving profile, the ones whose mode is true. insight_build names the image
+    research service is enabled. The insight services stop with a stopped or restarted serving profile, the
+    research web UI never does; insight_start names those that start with a serving profile, the ones whose mode
+    is true. A restart starts a stopped web UI but leaves a running one as it is. insight_build names the image
     builders and insight_off the services whose settings have turned them off.
     """
     if mode not in MODES:
@@ -163,8 +164,9 @@ def plan(
             services += (mcpo.SERVICE,)
         if web_search is False or (web_search and stop_terminal):
             services += (websearch.SERVICE,)
+        # The research web UI is no serving service: only loaf stop research stops it.
         if insight_server is False or (insight_server and stop_terminal):
-            services += insight.ALL_SERVICES
+            services += insight.PROFILE_SERVICES[deployment.INSIGHT_PROFILE]
         # Compose rm --stop removes only these containers and keeps the networks that other, stopped services use.
         if remove_containers:
             steps.append(Step(profiles, ("rm", "--stop", "--force", *services), f"Stop and remove the {serving} containers"))
@@ -195,11 +197,12 @@ def plan(
     if web_search is not None and not start_web_search:
         others += (websearch.SERVICE,)
     # A restart stops the insight services with the serving profile; a plain run keeps them, and Compose recreates
-    # Ollama only when its settings changed.
+    # Ollama only when its settings changed. The research web UI and its gate keep running through all of it.
+    research = insight.PROFILE_SERVICES[deployment.RESEARCH_PROFILE]
     if insight_server is False or (insight_server and (recreate or profile not in SERVING or import_definitions)):
-        others += insight.ALL_SERVICES
+        others += insight.PROFILE_SERVICES[deployment.INSIGHT_PROFILE]
     elif insight_server:
-        others += tuple(insight_off)
+        others += tuple(service for service in insight_off if service not in research)
     # Stop other volume writers before handing the store to a different profile.
     # Expose only Ollama when a full restore requests Modelfile replay.
     stop = Step(profiles, ("stop",) if import_definitions else ("stop", *others),
@@ -232,10 +235,15 @@ def plan(
     if start_terminal:
         serving_profiles += (deployment.TERMINAL_PROFILE,)
         serving_targets.append(deployment.TERMINAL_SERVICE)
+    # A restart recreates the insight services with Ollama but starts the research web UI only if it is not running.
+    research_start: tuple[str, ...] = ()
     if insight_server and insight_start and profile in SERVING and not import_definitions:
         serving_profiles += insight.PROFILES
-        serving_targets.extend(insight_start)
+        serving_targets.extend(service for service in insight_start if not (recreate and service in research))
+        research_start = tuple(service for service in insight_start if recreate and service in research)
     steps.append(Step(serving_profiles, startup + tuple(serving_targets), f"{description} and {wait}"))
+    if research_start:
+        steps.append(insight.start_step(research_start, deployment.RESEARCH_PROFILE, wait_timeout=wait_timeout))
 
     if profile in SERVING and not import_definitions:
         # Compose keeps an unchanged running WebUI, so its startup sync would not run; apply it to the live
@@ -926,7 +934,7 @@ COMMAND_HELP = {
         "Without a profile, stop stops every service.",
     ),
     "docker": CommandHelp("List or remove the deployment's containers, images, volumes and networks."),
-    "research": CommandHelp("Train, evaluate, export and compare research models with MS-SWIFT, and manage its web UI accounts."),
+    "research": CommandHelp("Export MS-SWIFT checkpoints as chat models, and manage the web UI accounts."),
     "backup": CommandHelp(
         "Save the deployment in a portable backup folder.",
         (*TRANSFER_OPTIONS, "--verify", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--export",
@@ -990,36 +998,25 @@ COMPLETION_HELP = {
 RESEARCH_OPTIONS = ("--config-dir", "--namespace")
 RESEARCH_HELP = {
     "list": CommandHelp(
-        "List the training outputs of the MS-SWIFT worker.", RESEARCH_OPTIONS,
-        "Training outputs show each export's chat model and whether it is releasable."),
-}
-TRAINING_OPTIONS = (*RESEARCH_OPTIONS, "--dry-run", "--name")
-RESEARCH_HELP.update({
-    "train": CommandHelp(
-        "Train a LoRA adapter on a research model with MS-SWIFT, in a disposable worker without a network.",
-        (*TRAINING_OPTIONS, "--epochs", "--learning-rate", "--rank", "--max-steps", "--seed", "--template"),
-        "MODEL is a folder of the research models volume. DATASET is a research/datasets/NAME.jsonl file of the settings\n"
-        "layers, one {\"messages\": [...]} per line. The run is named by --name, else train-TIMESTAMP.",
-    ),
-    "evaluate": CommandHelp(
-        "Answer a prompt file with a research model, with the adapter of a training run when --adapter names one.",
-        (*TRAINING_OPTIONS, "--adapter", "--template"),
-        "PROMPTS is a research/datasets/NAME.jsonl file whose lines hold {\"messages\": [...]}. The evaluation is named\n"
-        "by --name, else evaluate-TIMESTAMP.",
-    ),
+        "List the GGUF exports of MS-SWIFT checkpoints.", RESEARCH_OPTIONS,
+        "Each export shows its checkpoint, chat model and GGUF SHA-256, and whether Ollama still serves that GGUF."),
     "export": CommandHelp(
-        "Merge a training run into a GGUF file and import it into Ollama as a chat model.",
-        (*TRAINING_OPTIONS, "--as", "--quantization", "--template"),
-        "RUN is a training run. --as names the new chat model; an existing Ollama model is never replaced. Serving\n"
-        "stops during the import and the profile that ran restarts. Quantizations: " + ", ".join(training.QUANTIZATIONS)
-        + " (default Q8_0).",
-    ),
-    "compare": CommandHelp(
-        "Answer an evaluation's prompts with an Ollama chat model and record both answers side by side.",
-        (*RESEARCH_OPTIONS, "--dry-run"),
-        "The record lets loaf research list mark the export of that chat model as releasable.",
-    ),
-})
+        "Convert an MS-SWIFT checkpoint to a GGUF file and import it into Ollama as a chat model.",
+        (*RESEARCH_OPTIONS, "--dry-run", "--as", "--quantization", "--template"),
+        "CHECKPOINT is a checkpoint folder below ui/ of the research training volume, given relative to ui/, such as\n"
+        "output/v0-20261212-101010/checkpoint-50, LoRA or full-parameter, trained on a research model of the store.\n"
+        "--as names the new chat model; an existing Ollama model is never replaced. A running Ollama keeps serving\n"
+        "during the import. Quantizations: " + ", ".join(training.QUANTIZATIONS) + " (default Q8_0)."),
+    "measure": CommandHelp(
+        "Measure an exported chat model through the running Ollama on a custom dataset.",
+        (*RESEARCH_OPTIONS, "--dry-run", "--dataset", "--type", "--limit"),
+        "EXPORT is a folder name of 'loaf research list'. --dataset names a .jsonl file of a settings layer's\n"
+        "research/datasets/ folder, in EvalScope's general_qa format (question and answer, scored with BLEU and Rouge)\n"
+        "or general_mcq format (question, choices A to J and answer, scored by accuracy); --type overrides the format\n"
+        "that loaf detects from the first record. --limit measures only the first N records. Ollama must serve the\n"
+        "export's exact GGUF and join the research-llm network ([research.ui] enabled, then loaf run). The result is\n"
+        "written to measure-<UTC time>/ in the export folder and shown by 'loaf research list'."),
+}
 RESEARCH_HELP["ui-account"] = CommandHelp(
     "Create a sign-in account of the MS-SWIFT web UI, or give it a new password, and print the password once.",
     (*RESEARCH_OPTIONS, "--remove"),
@@ -1111,15 +1108,12 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("-a", "--attach", action="store_true", help="Follow live Compose logs after the workflow.")
     add("--with-apt-repos", action="store_true",
         help="Apply the [terminal_server] APT settings to the terminal image build.")
-    add("--name", metavar="NAME", help="Name the new run, evaluation or export (default: KIND-TIMESTAMP).")
-    add("--epochs", type=int, metavar="N", help="Training epochs (worker default 1).")
-    add("--learning-rate", type=float, metavar="RATE", help="Training learning rate (worker default 1e-4).")
-    add("--rank", type=int, metavar="N", help="LoRA rank (worker default 8).")
-    add("--max-steps", type=int, metavar="N", help="Stop training after N steps (default: after the epochs).")
-    add("--seed", type=int, metavar="N", help="Training seed (worker default 42).")
-    add("--template", metavar="NAME", help="MS-SWIFT chat template in place of the one it knows for the model.")
-    add("--adapter", metavar="RUN", help="Apply the adapter of this training run.")
+    add("--template", metavar="NAME", help="MS-SWIFT chat template in place of the one in the checkpoint's args.json.")
     add("--as", dest="as_name", metavar="CHAT", help="Name of the Ollama chat model that the export becomes.")
+    add("--dataset", metavar="FILE", help="Dataset file name below research/datasets/ of a settings layer.")
+    add("--type", dest="dataset_type", choices=training.MEASURE_TYPES, metavar="TYPE",
+        help="Dataset format: " + ", ".join(training.MEASURE_TYPES) + " (default: detected).")
+    add("--limit", type=int, metavar="N", help="Use only the first N dataset records.")
     add("--remove", action="store_true", help="Remove the web UI account instead of setting a new password.")
     add("--quantization", choices=training.QUANTIZATIONS, metavar="TYPE",
         help="GGUF type of the export: " + ", ".join(training.QUANTIZATIONS) + " (default Q8_0).")
@@ -2241,56 +2235,49 @@ def prepare_research_ui(compose: Compose, scope: Scope) -> None:
     training.prepare_ui(scope.project_dir, scope.namespace, scope.settings, scope.layer_dirs, verbose=compose.verbose)
 
 
-# --- Research training: loaf research train, evaluate, export and compare, and the training part of list ---
-# The options that each training command accepts, by the name of their argparse destination.
-TRAINING_OPTION_NAMES = {
-    "train": {"name", "epochs", "learning_rate", "rank", "max_steps", "seed", "template"},
-    "evaluate": {"name", "adapter", "template"},
-    "export": {"name", "as_name", "quantization", "template"},
-    "compare": set(),
-}
-EVERY_TRAINING_OPTION = set().union(*TRAINING_OPTION_NAMES.values())
+# --- Research export: loaf research export, and the export part of list ---
+# The options that research export and research measure accept, by the name of their argparse destination.
+TRAINING_OPTION_NAMES = {"export": {"as_name", "quantization", "template"},
+                         "measure": {"dataset", "dataset_type", "limit"}}
+OPTION_FLAGS = {"as_name": "--as", "dataset_type": "--type"}
 
 
-# Refuse the training options that the selected research command does not use, and a missing --as.
+# Refuse the options of the other research commands, and a missing --as or --dataset.
 def check_training_options(parser, args, command: str | None) -> None:
-    given = {name for name in EVERY_TRAINING_OPTION if getattr(args, name) is not None}
     allowed = TRAINING_OPTION_NAMES.get(command, set())
+    given = {name for names in TRAINING_OPTION_NAMES.values() for name in names if getattr(args, name) is not None}
     if extra := given - allowed:
-        flags = ", ".join("--" + ("as" if name == "as_name" else name.replace("_", "-")) for name in sorted(extra))
+        flags = ", ".join(OPTION_FLAGS.get(name, "--" + name.replace("_", "-")) for name in sorted(extra))
         parser.error(f"{flags} {'is' if len(extra) == 1 else 'are'} not supported by research {command}.")
     if command == "export" and args.as_name is None and not args.help:
         parser.error("research export requires --as CHAT, the name of the new Ollama chat model.")
+    if command == "measure" and args.dataset is None and not args.help:
+        parser.error("research measure requires --dataset FILE from research/datasets/ of a settings layer.")
 
 
-# Run one training command: the worker containers, the volume listing or the Ollama comparison.
+# Run research export or research measure.
 def training_command(args, scope: Scope, compose: Compose, command: str, operands: Sequence[str]) -> int:
-    settings, project, namespace = scope.settings, scope.project_dir, scope.namespace
-    training.require_enabled(settings)
-    options = {name: getattr(args, name) for name in EVERY_TRAINING_OPTION}
-    common = dict(dry_run=args.dry_run, verbose=args.verbose)
+    training.require_enabled(scope.settings)
+    if command == "measure":
+        return measure_export(args, scope, compose, operands[0])
+    export_chat(args, scope, compose, operands[0], {name: getattr(args, name) for name in TRAINING_OPTION_NAMES[command]})
+    return 0
 
-    if command == "train":
-        name = training.train(project, namespace, settings, scope.layer_dirs, *operands, args.name, options, **common)
-        if not args.dry_run:
-            print(f"Training run {name} is in {training.volume_name(namespace)}. Next: " + next_command(
-                project, scope.override_dir, None, "research", "export", name, "--as", "CHAT",
-                system=scope.system_mode), flush=True)
-    elif command == "evaluate":
-        name = training.evaluate(project, namespace, settings, scope.layer_dirs, *operands, args.name, options,
-                                 **common)
-        if not args.dry_run:
-            print(f"Evaluation {name} is in {training.volume_name(namespace)}.", flush=True)
-    elif command == "export":
-        export_chat(args, scope, compose, operands[0], options)
-    elif command == "compare":
-        record = training.compare(project, namespace, settings, *operands, **common)
-        if record:
-            print(f"{record['exact_matches']} of {record['prompts']} answers of {record['chat']} match "
-                  f"{record['evaluation']} exactly; {record['differences']} differ. The record is "
-                  f"{record['evaluation']}/{training.comparison_files(record['chat'])[0]} in "
-                  f"{training.volume_name(namespace)}.", flush=True)
 
+# loaf research measure EXPORT --dataset FILE: score the exported chat model through the running Ollama.
+def measure_export(args, scope: Scope, compose: Compose, export: str) -> int:
+    options = {"limit": args.limit, "type": args.dataset_type}
+    if args.dry_run:
+        training.measure_export(scope.project_dir, scope.namespace, scope.settings, scope.layer_dirs, export,
+                                args.dataset, options, None, dry_run=True)
+        return 0
+    measurement = training.measure_export(
+        scope.project_dir, scope.namespace, scope.settings, scope.layer_dirs, export, args.dataset, options,
+        running_ollama(compose), dry_run=False, verbose=args.verbose)
+    if measurement:
+        print(f"Measured {export} on {args.dataset}: score {measurement['score']:.4f} "
+              f"({measurement['samples']} samples, {measurement['folder']}). Compare it with the checkpoint's "
+              "evaluation before the administrator grants access.", flush=True)
     return 0
 
 
@@ -2321,62 +2308,61 @@ def research_ui_account(args, scope: Scope, compose: Compose, name: str) -> int:
     return 0
 
 
-# loaf research list: the training outputs.
-def research_list(args, scope: Scope) -> int:
+# loaf research list: the exports.
+def research_list(args, scope: Scope, compose: Compose) -> int:
     settings, namespace = scope.settings, scope.namespace
     training.require_enabled(settings)
-    lines = training.describe_outputs(training.outputs(scope.project_dir, namespace, verbose=args.verbose))
-    print(f"Training outputs ({training.volume_name(namespace)})")
+    lines = training.describe_outputs(training.outputs(scope.project_dir, namespace, container=running_ollama(compose),
+                                                       verbose=args.verbose))
+    print(f"Exports ({training.volume_name(namespace)}, {training.EXPORTS_FOLDER}/)")
     print("\n".join(lines) if lines else "  none", flush=True)
     return 0
 
 
-# The command line that starts a serving profile again, as main() takes it.
-def serving_arguments(args, scope: Scope, profile: str, cpu: bool) -> list[str]:
-    arguments = ["--system"] if scope.system_mode else ["--project-dir", str(scope.project_dir)]
-    if args.config_dir is not None:
-        arguments += ["--config-dir", str(args.config_dir)]
-    if args.namespace_name:
-        arguments += ["--namespace", args.namespace_name]
-    elif args.namespace_name is not None:
-        arguments.append("--namespace=")
-    return [*arguments, "run", profile, *(["--cpu"] if cpu else [])]
+# The container of the running Ollama service, or None when no serving profile runs.
+def running_ollama(compose: Compose) -> str | None:
+    step = Step(SERVING, ("ps", "--status", "running", "--format", "{{.Service}} {{.ID}}"))
+    output = docker_query(compose.command(step), compose.environment(compose.variables(step)), compose.project_dir)
+    running = dict(line.split(maxsplit=1) for line in output.splitlines() if line.strip())
+    return next((running[service] for service in deployment.SERVING_OLLAMA if service in running), None)
 
 
-# Merge a training run into a GGUF file, import it as an Ollama chat model and restart the serving that ran.
-def export_chat(args, scope: Scope, compose: Compose, run: str, options: dict) -> None:
+# Convert a checkpoint to a GGUF file and import it as an Ollama chat model; a running Ollama keeps serving.
+def export_chat(args, scope: Scope, compose: Compose, checkpoint: str, options: dict) -> None:
     project, namespace = scope.project_dir, scope.namespace
     ollama_name = training.chat_name(args.as_name)
-    name, _ = training.export_gguf(project, namespace, scope.settings, run, args.name, options, ollama_name,
-                                   dry_run=args.dry_run, verbose=args.verbose)
     if args.dry_run:
-        print(f"Then copy {name}/model.gguf out of {training.volume_name(namespace)} and import it as {ollama_name}; "
-              "serving stops during the import and the profile that ran restarts.")
+        name, _ = training.export_gguf(project, namespace, scope.settings, checkpoint, ollama_name, options,
+                                       dry_run=True, verbose=args.verbose)
+        print(f"Then import {training.EXPORTS_FOLDER}/{name}/model.gguf as {ollama_name}: with ollama create in the "
+              "running Ollama, or else in a disposable import container.")
         return
 
-    # The import stops every serving profile, so remember which one ran and whether on CPU.
-    state = serving_state(compose)
-    try:
+    name, _ = training.export_gguf(project, namespace, scope.settings, checkpoint, ollama_name, options,
+                                   dry_run=False, container=running_ollama(compose), verbose=args.verbose)
+    manifest = json.loads(training.read_output(project, namespace, f"{training.EXPORTS_FOLDER}/{name}/"
+                                               "export-manifest.json", verbose=args.verbose))
+    # The project lock serializes the import with loaf's other commands; the serving containers are not touched.
+    with project_lock(project / PROJECT_LOCK):
+        container = running_ollama(compose)
+        if container:
+            compose.status.run(f"Import {ollama_name} into the running Ollama", lambda: training.register_running(
+                project, namespace, container, name, ollama_name, manifest, verbose=args.verbose))
+    if not container:
+        # No Ollama runs: the disposable import container registers the GGUF in the idle volume.
         with models.scratch_folder() as folder:
             gguf = Path(folder) / "model.gguf"
             compose.status.run(f"Copy {name}/model.gguf", lambda: training.download_output(
-                project, namespace, f"{name}/model.gguf", gguf, verbose=args.verbose), show_progress=True)
+                project, namespace, f"{training.EXPORTS_FOLDER}/{name}/model.gguf", gguf, verbose=args.verbose),
+                show_progress=True)
             chat = models.ChatModel(args.as_name, ollama_name, path=gguf)
             models_command(compose, models.ModelSet(chat=(chat,)), gguf, download=False,
                            lock_path=project / PROJECT_LOCK, dry_run=False)
-    finally:
-        training.remove_output(project, namespace, f"{name}/merged", verbose=args.verbose)
-        # Serving comes back also when the import failed, because the stop already happened.
-        if len(state.profiles) == 1:
-            main(serving_arguments(args, scope, state.profiles[0], state.cpu))
     training.record_import(project, namespace, name, ollama_name, verbose=args.verbose)
-    resume = ("" if state.profiles else "\nNo serving profile ran before. Start one with: " + next_command(
-        project, scope.override_dir, None, "run", "offline", system=scope.system_mode))
     print(f"Export {name} is imported as {ollama_name}"
-          + (f" and {state.profiles[0]} serving is running again." if len(state.profiles) == 1 else ".")
-          + " It is releasable after loaf research compare shows its answers against an evaluation. Next: "
-          + next_command(project, scope.override_dir, None, "research", "compare", "EVALUATION", ollama_name,
-                         system=scope.system_mode) + resume, flush=True)
+          + (" without interrupting serving." if container else ". No serving profile runs; start one with: "
+             + next_command(project, scope.override_dir, None, "run", "offline", system=scope.system_mode))
+          + " The model stays hidden from Open WebUI users until the administrator grants access.", flush=True)
 
 
 # Parse arguments, validate the workflow and dispatch to a command.
@@ -3049,7 +3035,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         if args.mode == "research" and research_command == "ui-account":
             return research_ui_account(args, scope, compose, research_operand)
         if args.mode == "research" and research_command == "list":
-            return research_list(args, scope)
+            return research_list(args, scope, compose)
 
         if settings.terminal_server_enabled and args.mode in ("run", "restart"):
             if not compose.terminal_secret_file().exists():

@@ -550,7 +550,7 @@ class SetupTests(StockDefaultsTestCase):
                 configuration = project / "config/config.ini"
                 # Every key is commented so that system settings and packaged defaults stay in effect.
                 self.assertEqual(cli.config.load(project / "config"), cli.config.Settings())
-                self.assertIn("# ollama_image = ", configuration.read_text(encoding="utf-8"))
+                self.assertIn("# ollama_mode = ", configuration.read_text(encoding="utf-8"))
                 # Setup copies the model list in effect; a later setup keeps the project's changes.
                 self.assertEqual((project / "config/models.ini").read_bytes(),
                                  (cli.assets.config_dir() / "models.ini").read_bytes())
@@ -572,7 +572,7 @@ class SetupTests(StockDefaultsTestCase):
                 with patch("tempfile.tempdir", scratch):
                     self.assertEqual(cli.main([*command, "config", "--force"]), 0)
 
-            self.assertIn("# ollama_image = ", configuration.read_text(encoding="utf-8"))
+            self.assertIn("# ollama_mode = ", configuration.read_text(encoding="utf-8"))
             previous, = Path(scratch).glob("loaf-config-*/config.ini.old")
             self.assertEqual(previous.read_text(encoding="utf-8"), "# local changes\n")
             self.assertEqual(previous.parent.stat().st_mode & 0o777, 0o700)
@@ -634,7 +634,7 @@ class SetupTests(StockDefaultsTestCase):
             self.assertTrue(legacy.is_symlink())
             self.assertEqual(outside.read_text(encoding="utf-8"), "keep\n")
             self.assertFalse((config_dir / "models.ini.old").exists())
-            self.assertIn("# ollama_image = ", (config_dir / "config.ini").read_text(encoding="utf-8"))
+            self.assertIn("# ollama_mode = ", (config_dir / "config.ini").read_text(encoding="utf-8"))
 
     # Setup writes defaults into the chosen directory and keeps later local edits.
     def test_setup_writes_the_default_configuration_into_the_selected_directory(self):

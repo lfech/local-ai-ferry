@@ -145,17 +145,22 @@ true` in the deployment's `config.ini` to continue after a warning.
 
 ### Select an Ollama build recipe
 
-Set `[images] ollama_image` in `config/config.ini`, then run `loaf build`
-on the connected preparation host. The packaged Compose project builds
-the selected recipe for both the downloader and the inference backend.
-An exported `OLLAMA_IMAGE` accepts the same values and takes precedence.
+Every `[images]` option names the upstream base image (`repository:tag`, without digest) that loaf's Dockerfile recipe
+patches. `<name>_image_hash` pins its SHA-256 digest (64 lowercase hex digits); empty leaves the moving tag unpinned,
+and a changed or unpinned base is yours to downgrade when it breaks. `<name>_mode` selects the recipe variant where one
+exists. Set `ollama_mode` in `config/config.ini`, then run `loaf build` on the connected preparation host. The packaged
+Compose project builds the selected recipe for both the downloader and the inference backend. The exported variables
+`OLLAMA_IMAGE` (tag and digest together) and `OLLAMA_MODE` take precedence; `OLLAMA_MODE=rocm` needs a `-rocm` `OLLAMA_IMAGE`; loaf checks only the settings.
 
-| `ollama_image` | Runtime |
+| `ollama_mode` | Runtime |
 | --- | --- |
-| `loaf-ollama-cuda13` | CPU and CUDA 13. GPU serving requires NVIDIA driver 580 or newer and a working container runtime. |
-| `loaf-ollama-cuda12` | CPU and CUDA 12 for NVIDIA drivers from 550 to 579. GPUs with compute capability 5.0 to 6.2 need driver 570 or newer. Debian 13's own driver package qualifies. |
-| `loaf-ollama-cpu` | CPU only. Serve with `loaf run offline --cpu` or `loaf run online --cpu`. |
-| `ollama/ollama:0.40.18` | Full upstream Ollama image with CUDA 12 and 13 and the same driver requirements. Other image references also work. |
+| `cuda13` | CPU and CUDA 13 (the code default). GPU serving requires NVIDIA driver 580 or newer and a working container runtime. |
+| `cuda12` | CPU and CUDA 12 for NVIDIA drivers from 550 to 579 (the shipped setting). GPUs with compute capability 5.0 to 6.2 need driver 570 or newer. Debian 13's own driver package qualifies. |
+| `cpu` | CPU only. Serve with `loaf run offline --cpu` or `loaf run online --cpu`. |
+| `full` | The upstream image unchanged as the runtime base, with CUDA 12 and 13 and the same driver requirements. |
+| `rocm` | AMD ROCm, experimental: the ROCm recipe and ROCm serving. Needs the `-rocm` tag below. |
+
+`ollama_mode = rocm` serves on AMD GPUs and needs Ollama's `-rocm` tag, such as `ollama_image = ollama/ollama:0.40.18-rocm` with its own `ollama_image_hash`; the mode and the tag require each other, and `full` with a `-rocm` tag is refused.
 
 The compact recipes copy runtime files from Ollama 0.40.18. The first
 build can fetch the full upstream source image. The annotated sizes in
@@ -171,7 +176,9 @@ images used by the selected recipe.
 ### Pin image versions
 
 Keep every image in `[images]` pinned to a version, and preferably to its
-digest, as in `NAME:TAG@sha256:DIGEST`. Tags such as `latest` move, and loaf
+digest: the tag in `<name>_image` and the digest in `<name>_image_hash`, which
+loaf combines to `NAME:TAG@sha256:DIGEST`. An empty hash leaves the tag
+unpinned. Tags such as `latest` move, and loaf
 adapts to details of the upstream images that can change in any release. Change one
 version at a time, and test it in a [separate namespace](launcher.md#run-a-separate-namespace)
 before the deployment that people use.
@@ -199,7 +206,7 @@ store fails before it changes any model.
   `--no-import` to cancel configured transfer steps for one run. Backup
   still checks saved Modelfiles with either `export_models` setting. Use
   `--namespace=` to select the default namespace `loaf`.
-- The four Compose variables `OLLAMA_IMAGE`, `OPEN_WEBUI_IMAGE`,
+- The Compose variables `OLLAMA_IMAGE`, `OLLAMA_MODE`, `OPEN_WEBUI_IMAGE`,
   `OLLAMA_CONTEXT_LENGTH`, and `OLLAMA_STARTUP_TIMEOUT` override the INI
   settings when they are exported in the shell. An empty value falls back to
   the INI setting.
@@ -281,16 +288,28 @@ describe what a setting does. Change a value in the system or project
 | `[launcher] wait_timeout` | `300` | Covers a first start with model imports. `0` waits without a limit; at most one week, because Compose refuses longer waits. |
 | `[launcher] system_config` | not set | Projects inherit the Debian system settings from `/etc/loaf`. |
 | `[launcher] docker_env_enable` | `false` | No file beside the settings changes the deployment unnoticed. |
-| `[images] ollama_image` | `loaf-ollama-cuda12` | Runs with NVIDIA drivers from 550, Debian 13's own driver package included. CUDA 13 needs driver 580. |
-| `[images] swift_image` | `loaf-swift-cuda` | The MS-SWIFT research worker, built only with `[research.training]` or `[research.ui]`: `loaf-swift-cuda` has vLLM and uses the GPUs (26.4 GB); `loaf-swift-cpu` has no vLLM and takes 2.31 GB, for hosts without a GPU. [Research](research.md#train-and-export-with-ms-swift) |
-| `[images] webui_image` | `ghcr.io/open-webui/open-webui:v0.13.4-slim@sha256:0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676` | A pinned slim image with chat and SQLite: about 610 MB instead of 4.6 GB. |
-| `[images] terminal_server_image` | `ghcr.io/open-webui/open-terminal:0.17.20-slim@sha256:e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d` | Pinned, so that the provisioner's adaptations match its API. |
-| `[images] web_search_image` | `searxng/searxng:2026.12.1-6438ff578@sha256:dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a` | Pinned for repeatable builds. |
+| `[images] ollama_image` | `ollama/ollama:0.40.18` | The upstream base that the Ollama recipe patches. |
+| `[images] ollama_image_hash` | `1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec` | Pins the base by digest; empty leaves the tag unpinned. |
+| `[images] ollama_mode` | `cuda12` | Runs with NVIDIA drivers from 550, Debian 13's own driver package included. CUDA 13 (the code default `cuda13`) needs driver 580. [Ollama build recipes](#select-an-ollama-build-recipe) |
+| `[images] webui_image` | `ghcr.io/open-webui/open-webui:v0.13.4-slim` | The `-slim` tag carries chat and SQLite: about 610 MB instead of 4.6 GB for the tag without `-slim`. |
+| `[images] webui_image_hash` | `0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676` | Pins the Open WebUI base by digest. |
+| `[images] vllm_image` | `vllm/vllm-openai:v0.34.0` | vLLM, the inference backend of MS-SWIFT and the base of the `cuda` research worker, built only with `[research.training]` or `[research.ui]`. |
+| `[images] vllm_image_hash` | `20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1` | Pins the vLLM base by digest. |
+| `[images] swift_image` | `python:3.12-slim-trixie` | The Python base of the `cuda-slim` and `cpu` research workers. |
+| `[images] swift_image_hash` | `5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016` | Pins the Python base by digest. |
+| `[images] swift_mode` | `cuda` | `cuda` builds on `vllm_image` with vLLM preinstalled and uses the GPUs (26.4 GB); `cuda-slim` builds on `swift_image` with pinned vLLM wheels (size to be measured); `cpu` builds on `swift_image` without vLLM and takes 2.6 GB, for hosts without a GPU. [Research](research.md#export-a-checkpoint) |
+| `[images] terminal_server_image` | `ghcr.io/open-webui/open-terminal:0.17.20-slim` | Pinned, so that the provisioner's adaptations match its API. |
+| `[images] terminal_server_image_hash` | `e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d` | Pins the Open Terminal base by digest. |
+| `[images] web_search_image` | `searxng/searxng:2026.12.1-6438ff578` | Pinned for repeatable builds. |
+| `[images] web_search_image_hash` | `dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a` | Pins the SearXNG base by digest. |
+| `[images] openlit_image` | `ghcr.io/openlit/openlit:2.2.0` | OpenLIT, built only with the insight profile (about 590 MB with loaf's gate). |
+| `[images] openlit_image_hash` | `ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e` | Pins the OpenLIT base by digest. |
+| `[images] openlit_clickhouse_image` | `clickhouse/clickhouse-server:26.3.62.3` | OpenLIT's ClickHouse, built only with the insight profile (about 900 MB). |
+| `[images] openlit_clickhouse_image_hash` | `de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a` | Pins the ClickHouse base by digest. |
 | `[ollama] context_length` | `16384` | Leaves room for tool definitions and command output; a larger context uses more memory. |
 | `[ollama] startup_timeout` | `60` | Ollama's API answers within seconds; a broken start ends before imports wait on it. |
 | `[ollama] cuda_visible_devices` | blank | Ollama uses every NVIDIA GPU. |
-| `[ollama] gpu_backend` | `cuda` | NVIDIA is the tested GPU runtime; AMD ROCm is experimental. |
-| `[ollama] gpu_platform` | `auto` | Detects native Debian or WSL2 from the kernel. |
+| `[ollama] gpu_platform` | `auto` | For `ollama_mode = rocm`: detects native Debian or WSL2 from the kernel. |
 | `[ollama] rocr_visible_devices` | blank | Ollama uses every AMD GPU. |
 | `[ollama] rocdxg_dir` | `/opt/rocm` | ROCm's own installation directory. |
 | `[webui] bind_address` | `127.0.0.1` | Only this host reaches Open WebUI. Another address needs `auth = true`. |
@@ -345,8 +364,7 @@ describe what a setting does. Change a value in the system or project
 | `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
-| `[research.training] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_image` with `loaf build` and turns on `loaf research train`, `evaluate`, `export` and `compare`. Backups without types then save the research training volume and the worker image. Serving-only deployments stay light. [Research](research.md#train-and-export-with-ms-swift) |
-| `[research.training] gpu_memory_share` | `0.5` | The share of each GPU's memory that vLLM may take in `loaf research evaluate`, so that Ollama can serve beside it. |
+| `[research.training] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_mode` with `loaf build` and turns on `loaf research export`. Backups without types then save the research training volume and the worker image. Serving-only deployments stay light. [Research](research.md#export-a-checkpoint) |
 | `[research.ui] enabled` | `false` | The MS-SWIFT web interface for the operator: `true` starts it with the serving profile, `manual` with `loaf run research`. It builds the worker image too. |
 | `[research.ui] port` | `7861` | Host port of the web interface's sign-in gate, which listens on `127.0.0.1` only. |
 | `[research.ui] accounts_file` | `config/research-ui.accounts` | The sign-in accounts of the web interface, relative to the project, which `loaf research ui-account` manages. [MS-SWIFT web UI](research.md#the-ms-swift-web-ui) |
@@ -388,7 +406,7 @@ network. Ollama services publish no host ports.
 
 Both serving backends request NVIDIA devices by default. With `--cpu`, the
 launcher adds the packaged `compose.cpu.yml` override, which removes the device
-requests and hides CUDA devices. With `[ollama] gpu_backend = rocm`, it adds
+requests and hides CUDA devices. With `[images] ollama_mode = rocm`, it adds
 `compose.rocm.yml` on native Debian or `compose.rocm-wsl.yml` in WSL2 instead,
 which replace the NVIDIA request with the AMD device nodes. ⚠️ AMD serving is
 experimental and not yet tested on AMD hardware. The optional terminal server

@@ -433,7 +433,7 @@ def _amd_report(compose: Compose, reporter: _Reporter, images: list[str]) -> Non
         runtime = acceleration.rocm_runtime(log)
         if not runtime:
             reporter.fail(f"ROCm runtime in {image}",
-                          "missing; build the loaf-ollama-rocm recipe with [images] ollama_image = loaf-ollama-rocm")
+                          "missing; set [images] ollama_mode = rocm with a -rocm ollama_image and build")
         elif verbose:
             print_result("OK", f"ROCm runtime in {image}", runtime)
         discovery = "\n".join(acceleration.discovery_log(log)) if verbose else ""

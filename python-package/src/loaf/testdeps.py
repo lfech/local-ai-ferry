@@ -48,7 +48,7 @@ SUITES = (
           min_python=(3, 11)),
     Suite("docker", "Docker and Compose", "run_docker_tests", tools=("bash", "openssl", "dpkg-deb"), docker=True),
     Suite("cpu", "CPU model workflow", "run_cpu_tests", docker=True, images=("ollama-offline", "open-webui")),
-    # The GPU model workflow follows [ollama] gpu_backend: NVIDIA CUDA or AMD ROCm.
+    # The GPU model workflow follows [images] ollama_mode: NVIDIA CUDA or AMD ROCm.
     Suite("gpu", "GPU inference", "run_gpu_tests", docker=True, gpu=True, images=("ollama-offline", "open-webui")),
     Suite("open-terminal", "Open Terminal", "run_terminal_server_tests", tools=("dpkg-deb", "ip"),
           modules=("aiohttp", "httpx", "open_terminal", "yarl"), docker=True, min_docker=26,

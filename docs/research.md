@@ -3,54 +3,51 @@
 [Project overview](../README.md) · [Commands](cli-help.md#research) ·
 [Settings](configuration.md#settings-and-shipped-defaults)
 
-Research trains LoRA adapters on the research models of the research models volume with MS-SWIFT, evaluates them,
-exports them to Ollama chat models and compares the answers on Ollama. Training runs in disposable worker containers
-without a network, and every output is recorded in the `NAMESPACE-research-training` volume.
+The MS-SWIFT web UI trains and evaluates research models of the research models volume; its outputs are kept in the
+`ui/` folder of the `NAMESPACE-research-training` volume. Loaf adds one command, `loaf research export`, which turns a
+checkpoint of that folder into an Ollama chat model.
 
 ## Enable research
 
 `[research.training] enabled = true` and `loaf build` build the `loaf/swift` worker image, which carries MS-SWIFT,
-and, in the CUDA variant, vLLM, plus the llama.cpp converter. `[images] swift_image` selects the variant:
-`loaf-swift-cuda` (default, about 26 GB, uses the GPUs) or `loaf-swift-cpu` (2.31 GB, without vLLM, for hosts without a GPU
-and for tests). Serving-only deployments never build it. Each command below runs one disposable worker container
-without a network, as the image's unprivileged user. It reads the research models volume and one dataset file
-read-only and writes only the `NAMESPACE-research-training` volume, which backups save as `research-training` with the
-worker image. [Configuration](configuration.md#settings-and-shipped-defaults)
+and, in the CUDA variant, vLLM, plus the llama.cpp converter. `[images] swift_mode` selects the variant (bases `vllm_image` and `swift_image`):
+`cuda` (default, about 26 GB, uses the GPUs), `cuda-slim` (GPU variant on a slim Python base) or `cpu` (2.6 GB, without vLLM, for hosts without a GPU
+and for tests). Serving-only deployments never build it. The web UI is described [below](#the-ms-swift-web-ui).
+The training volume is saved by backups as `research-training` with the worker image.
+[Configuration](configuration.md#settings-and-shipped-defaults)
 
-## Train and export with MS-SWIFT
+## Export a checkpoint
+
+Train in the web UI, then name a checkpoint folder relative to `ui/`:
 
 ```bash
-# The shipped samples: config/research/datasets/ferry-facts.jsonl teaches five short facts, one {"messages": [...]}
-# per line; ferry-prompts.jsonl asks for them.
-loaf research train qwen2.5-0.5b-instruct ferry-facts --name facts-1 --epochs 8 --learning-rate 3e-4
-loaf research evaluate qwen2.5-0.5b-instruct ferry-prompts --adapter facts-1 --name facts-eval
-loaf research export facts-1 --as qwen-facts
-loaf research compare facts-eval qwen-facts
+loaf research export output/v0-20261212-101010/checkpoint-50 --as qwen-facts
 loaf research list
 ```
 
-The samples prove the workflow, not a useful model: on an RTX 4070 Ti SUPER the training takes about a minute, the
-exported `qwen-facts` answers the five facts in Open WebUI exactly like MS-SWIFT did, and it has visibly lost general
-ability, such as simple arithmetic. Real datasets need held-out prompts and a regression check.
+The checkpoint is LoRA or full-parameter and its `args.json` names a research model of the store, `/models/NAME` in the
+web UI, as its base model. Loaf refuses a path with `..`, an absolute path, a path that leaves `ui/` and a base
+model outside the store, before it changes anything. A LoRA checkpoint is merged into the base model; a full-parameter
+checkpoint is converted as it is. Both become a GGUF file with the pinned llama.cpp commit. `--quantization` selects
+`Q8_0` (default), `Q6_K`, `Q5_K_M`, `Q4_K_M` or `F16`; `--template` replaces the chat template of `args.json`.
 
-Datasets and prompt files are JSONL files in the `research/datasets` folder of a settings layer. Each line holds a
-`messages` list of turns with a `role` (`system`, `user`, `assistant` or `tool`) and a text `content`. A training line
-ends with the assistant answer; a prompt line ends with a user turn, optionally followed by an expected answer, which
-evaluation drops. `train` and `evaluate` check the file before a container starts and name the first wrong line.
+The conversion runs in one disposable worker container without a network, as the image's unprivileged user, on the CPU. It
+reads the research models and `ui/` read-only and writes only `exports/NAME/` of the training volume (the
+tag of `NAME` follows an `@`, unless it is `latest`), which holds `model.gguf` and `export-manifest.json`. A failed
+export removes its folder. The manifest records the checkpoint path and its `args.json`, the SHA-256 of every
+weight, configuration and tokenizer file of the checkpoint, the base model with the SHA-256 of its `loaf-model.json`,
+the quantization, the tool versions and the GGUF's SHA-256. Pickled checkpoint files (`optimizer.pt`, `*.bin`) are never
+read.
 
-The model is a folder of the research models volume, which `loaf download models` or `loaf import models` fills from a
-`[models.research.NAME]` entry. A run, evaluation or export that already exists is refused, and each manifest records
-the base model, the dataset or adapter and the tool versions. `export` merges the adapter into the model,
-converts it to GGUF with the pinned llama.cpp commit, imports the file as the Ollama chat model after `--as` (the same
-way as `loaf import models`, so serving stops during the import) and removes the merged folder. It writes
-`chat-import.json` with the chat name and the GGUF's SHA-256 next to the export manifest. An existing chat model is never
-replaced.
+Loaf then registers the GGUF as the chat model `NAME` without interrupting serving. With a serving profile running, a
+disposable container copies the GGUF into the Ollama volume and checks its SHA-256, `ollama create` runs in the running
+Ollama container, the saved Modelfile that offline startup replays is written, and the temporary copy is removed.
+Without a running Ollama, the disposable import container of `loaf import models` registers it. An existing chat model
+is never replaced. `chat-import.json` next to the manifest records the chat name and the GGUF's SHA-256.
 
-The same prompts then run on the real serving stack. `research compare` answers an evaluation's prompts with the
-chat model in a disposable Ollama container without a network and writes `ollama-answers-CHAT.jsonl` and
-`comparison-CHAT.json` into the evaluation folder: both answers per prompt, whether they match exactly, and the counts.
-`research list` calls an export releasable once such a record exists for its chat model and GGUF. Differences are
-expected between MS-SWIFT's inference and Ollama's; the record shows them instead of hiding them.
+An exported model stays hidden from Open WebUI users until the administrator grants access to it. Quantization changes the
+model's behavior, so measure it through Ollama with MS-SWIFT's evaluation in the web UI first. `loaf research list` shows
+each export with its checkpoint, chat model, GGUF SHA-256 and whether Ollama still serves exactly that GGUF.
 
 ## The MS-SWIFT web UI
 
@@ -88,6 +85,47 @@ Every account has the same full access to one shared UI process, with no separat
 account is for operators who may run anything in the worker container, and removing it is how access ends. Reach
 the UI from another machine through your own SSH tunnel to the port; do not publish it to a network.
 
+### Evaluate checkpoints while training
+
+MS-SWIFT's own `swift eval` and the UI's evaluation tab cannot run offline: they import `opencompass`, which the worker
+does not ship. Evaluate during training instead. In the training tab open "Extra settings" and enter the arguments in
+"Other params" (the `--name value` form, without spaces inside the JSON):
+
+```text
+--eval_use_evalscope true --eval_steps 50 --eval_limit 20 --eval_dataset general_qa --eval_dataset_args {"general_qa":{"local_path":"/datasets/qa.jsonl"}}
+```
+
+Each evaluation writes EvalScope's reports below the run's `eval/` folder and logs `test_general_qa`, the first metric's
+score, next to the loss. `/datasets` holds the settings layers' `research/datasets/` files. Two EvalScope formats work
+offline, with the default metrics (BLEU, Rouge and accuracy; the worker image carries NLTK's `punkt_tab`, so nothing is
+downloaded):
+
+| Dataset | One JSON line | Metrics |
+| --- | --- | --- |
+| `general_qa` | `{"question": "Which tool serves chat models?", "answer": "Ollama."}` (or `messages`) | BLEU, Rouge |
+| `general_mcq` | `{"id": "1", "question": "Which tool serves chat models?", "A": "Ollama", "B": "MS-SWIFT", "answer": "A"}` (choices A to J) | accuracy |
+
+For `general_mcq` use `--eval_dataset general_mcq`. Set `--check_model false` to stop MS-SWIFT from asking modelscope.cn for a
+newer model version, which fails without a network.
+
+### Measure an exported model through Ollama
+
+With the web UI turned on, the internal `research-llm` network, without a route out, connects the UI and a worker to the
+stock Ollama (`http://ollama-offline:11434/v1` in both serving profiles). Ollama's API has no sign-in, so web UI
+operators can also manage chat models through it. After the export, measure the model that Ollama serves with the same
+dataset and metrics:
+
+```bash
+loaf research measure tuned --dataset qa.jsonl --limit 50
+```
+
+The command refuses unless Ollama runs, serves exactly the export's GGUF and joins `research-llm` (`[research.ui]
+enabled`, then `loaf run`). A disposable read-only worker without capabilities reads the dataset read-only and writes
+only `measure-<UTC time>/` into the export's folder: `measurement.json` (dataset and its SHA-256, chat model, GGUF
+SHA-256, EvalScope and MS-SWIFT versions, limit, scores) and EvalScope's report. `loaf research list` shows the
+latest score. Compare it with the checkpoint's evaluation score on the same dataset before the administrator grants
+access to the chat model.
+
 ## Backups
 
 Transfer settings and images with the research data for disconnected use. The `research-models` and
@@ -99,19 +137,18 @@ release that created them. [Upgrade](upgrade.md#remove-the-research-controller)
 
 ## Acceptance check
 
-The worker gate trains, evaluates and exports a tiny model with the worker image, then answers a chat request from the
-exported GGUF in a disposable Ollama container. It downloads its model once at its pinned revision, so it needs
-Hugging Face access once:
+The worker gate trains a tiny model with MS-SWIFT as the web UI does, exports its LoRA and full-parameter checkpoints with
+the worker image, then answers a chat request from the exported GGUF in a disposable Ollama container. It downloads its
+model once at its pinned revision, so it needs Hugging Face access once:
 
 ```bash
 RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 .venv/bin/python -m unittest discover -s python-package/tests \
     -t python-package -p 'test_docker_swift.py' -v
 ```
 
-Add `RUN_GPU_TESTS=1` for the vLLM case on NVIDIA. Set `[tests] run_docker_tests` and `run_cpu_tests` to `true` to
-include the gate in `loaf test`. [Test suite](specification/testing.md)
+Set `[tests] run_docker_tests` and `run_cpu_tests` to `true` to include the gate in `loaf test`.
+[Test suite](specification/testing.md)
 
 ## Limits
 
-- The shipped samples only prove the workflow; check each exported model against held-out prompts before use.
-- Differences between MS-SWIFT and Ollama answers are recorded, not corrected. [Research proposal](proposals/llm-research.md)
+- Check each exported model against held-out prompts before use. [Research proposal](proposals/llm-research.md)

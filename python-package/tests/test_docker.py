@@ -311,8 +311,8 @@ class ComposeContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             project = Path(folder)
             (project / "config.ini").write_text(
-                "[images]\nollama_image = registry.example/ollama:pinned\n"
-                "webui_image = registry.example/webui:pinned\n"
+                "[images]\nollama_image = registry.example/ollama:pinned\nollama_image_hash =\nollama_mode = cpu\n"
+                "webui_image = registry.example/webui:pinned\nwebui_image_hash =\n"
                 "[ollama]\ncontext_length = 8192\nstartup_timeout = 75\ncuda_visible_devices = 0\n"
                 "[webui]\nbind_address = ::1\nport = 3101\nauth = false\n"
                 "api_keys_enable = false\nmcpo_tools = none\n"
@@ -331,11 +331,11 @@ class ComposeContractTests(unittest.TestCase):
                 key: value for key, value in os.environ.items()
                 if key not in {
                     "COMPOSE_ENV_FILES", "COMPOSE_DISABLE_ENV_FILE", "CUDA_VISIBLE_DEVICES",
-                    "OLLAMA_CONTEXT_LENGTH", "OLLAMA_STARTUP_TIMEOUT", "OPEN_WEBUI_IMAGE",
+                    "OLLAMA_CONTEXT_LENGTH", "OLLAMA_STARTUP_TIMEOUT", "OPEN_WEBUI_IMAGE", "OLLAMA_MODE",
                 }
             }
             env["OLLAMA_IMAGE"] = "registry.example/ollama:shell"
-            env["OLLAMA_SOURCE"] = "registry.example/ollama:source"
+            env["OLLAMA_MODE"] = "full"
             compose = cli.Compose(project, settings=config.load(project))
             with patch.dict(os.environ, env, clear=True):
                 env.update(compose.variables())
@@ -351,7 +351,7 @@ class ComposeContractTests(unittest.TestCase):
         for name in ("ollama-download", "ollama-offline"):
             args = services[name]["build"]["args"]
             self.assertEqual(args["OLLAMA_IMAGE"], env["OLLAMA_IMAGE"])
-            self.assertEqual(args["OLLAMA_SOURCE"], env["OLLAMA_SOURCE"])
+            self.assertEqual(args["OLLAMA_MODE"], env["OLLAMA_MODE"])
         self.assertEqual(services["open-webui"]["build"]["args"]["OPEN_WEBUI_IMAGE"], "registry.example/webui:pinned")
         offline = services["ollama-offline"]["environment"]
         self.assertEqual(offline["OLLAMA_CONTEXT_LENGTH"], "8192")

@@ -1,0 +1,14 @@
+# compose.research-llm.yml - loaf adds this file when [research.ui] is enabled (true or manual).
+# The web UI evaluates the serving Ollama through the OpenAI-compatible API at http://ollama-offline:11434/v1, over the
+# internal research-llm network that has no route out. Only these three services join it, so Open WebUI and the other
+# services never reach the web UI, and the network exists only while one of them runs with the web UI configured.
+# Ollama stays the stock image: only its network membership changes. Both serving variants answer to ollama-offline.
+services:
+  research-ui:
+    networks: [research-llm]
+  ollama-offline:
+    networks: [research-llm]
+  ollama-connected:
+    networks:
+      research-llm:
+        aliases: [ollama-offline]

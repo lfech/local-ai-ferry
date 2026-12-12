@@ -19,9 +19,10 @@ FIXTURES = Path(__file__).resolve().parent
 SOURCE = "hf.co/bartowski/SmolLM2-135M-Instruct-GGUF:Q2_K"
 REVISION = "09816acd5d99df7be770d85ea30822623dab342c"
 MODEL = "test:latest"
-WEBUI_IMAGE = "ghcr.io/open-webui/open-webui:v0.13.4-slim@sha256:0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676"
-OLLAMA_IMAGE = "loaf-ollama-cpu"
-CUDA_IMAGE = "loaf-ollama-cuda13"
+WEBUI_IMAGE = "ghcr.io/open-webui/open-webui:v0.13.4-slim"
+WEBUI_IMAGE_HASH = "0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676"
+OLLAMA_MODE = "cpu"
+CUDA_MODE = "cuda13"
 COLD_IMAGE = "loaf/cold-test:28.5.2"
 
 
@@ -132,7 +133,7 @@ def cold_handoff(bundle, name, namespace, port, fixture, deb=None):
 
 
 # Build, serve, back up and hand off one checkout in a temporary project.
-def rehearse(executable, root, compression, retain, *, chat_only, ollama_image, ollama_source, deb=None):
+def rehearse(executable, root, compression, retain, *, chat_only, ollama_mode, ollama_source, deb=None):
     source = root / "source"
     source.mkdir()
     loaf = source / "loaf"
@@ -147,9 +148,9 @@ def rehearse(executable, root, compression, retain, *, chat_only, ollama_image, 
     # Strip host Compose state so the fixture controls every image and setting.
     env = {name: value for name, value in os.environ.items()
            if not name.startswith("COMPOSE_") and name not in
-           ("OLLAMA_IMAGE", "OLLAMA_SOURCE", "OPEN_WEBUI_IMAGE", "OLLAMA_CONTEXT_LENGTH", "OLLAMA_STARTUP_TIMEOUT")}
+           ("OLLAMA_IMAGE", "OLLAMA_MODE", "OPEN_WEBUI_IMAGE", "OLLAMA_CONTEXT_LENGTH", "OLLAMA_STARTUP_TIMEOUT")}
     if ollama_source:
-        env["OLLAMA_SOURCE"] = ollama_source
+        env["OLLAMA_IMAGE"] = ollama_source
     env["XDG_DATA_HOME"] = str(root / "source-cache")
 
     # Run the copied executable from the fixture project with its environment.
@@ -159,7 +160,7 @@ def rehearse(executable, root, compression, retain, *, chat_only, ollama_image, 
     launch("setup", "config", "docs")
     settings = (
         f"[launcher]\nnamespace = {version}\nwait_timeout = 120\n"
-        f"[images]\nollama_image = {ollama_image}\nwebui_image = {WEBUI_IMAGE}\n"
+        f"[images]\nollama_mode = {ollama_mode}\nwebui_image = {WEBUI_IMAGE}\nwebui_image_hash = {WEBUI_IMAGE_HASH}\n"
         f"[webui]\nport = {port}\n[ollama]\ncontext_length = 1024\n"
         "[terminal_server]\nenabled = false\n[mcpo]\nenabled = false\n[web_search]\nenabled = false\n"
     )
@@ -176,7 +177,7 @@ def rehearse(executable, root, compression, retain, *, chat_only, ollama_image, 
             launch("setup", "test-packages", timeout=300)
         launch("build", timeout=900)
         launch("download", timeout=600)
-        cpu = ollama_image == OLLAMA_IMAGE
+        cpu = ollama_mode == OLLAMA_MODE
         launch("run", "offline", *(("--cpu",) if cpu else ()))
         webui = WebUIChat(f"http://127.0.0.1:{port}")
         webui.require_sign_in()
@@ -268,13 +269,13 @@ def main():
     if retain and (retain.exists() or not retain.parent.is_dir()):
         parser.error("--keep requires a new directory with an existing parent")
     started = monotonic()
-    ollama_image = CUDA_IMAGE if args.gpu else OLLAMA_IMAGE
+    ollama_mode = CUDA_MODE if args.gpu else OLLAMA_MODE
     if not args.chat_only:
         run("docker", "build", "--file", "release-handoff.Dockerfile", "--tag", COLD_IMAGE, ".",
             cwd=FIXTURES, timeout=900)
     with TemporaryDirectory(prefix=".loaf-handoff-", dir=retain.parent if retain else None) as folder:
         rehearse(executable, Path(folder).resolve(), args.compression, retain,
-                 chat_only=args.chat_only, ollama_image=ollama_image, ollama_source=args.ollama_source, deb=deb)
+                 chat_only=args.chat_only, ollama_mode=ollama_mode, ollama_source=args.ollama_source, deb=deb)
     check = "Authenticated chat smoke" if args.chat_only else "Cold release handoff"
     print(f"{check} passed in {monotonic() - started:.1f}s.")
 

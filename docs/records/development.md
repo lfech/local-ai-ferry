@@ -9,6 +9,21 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-12 CET — MS-SWIFT owns research; configurable image bases (working tree)
+
+- Research: MS-SWIFT's web UI trains and evaluates checkpoints during training (`--eval_use_evalscope`, offline,
+  EvalScope 1.10.0 with trimmed dependencies, NLTK `punkt_tab` pinned in the image). `loaf research train`,
+  `evaluate` and `compare` are removed. `loaf research export CHECKPOINT --as NAME` takes LoRA or full checkpoints
+  from `ui/`, checks the base model and registers the GGUF with the running Ollama without stopping chat.
+  `loaf research measure` scores an export through Ollama over the internal `research-llm` network until
+  `swift eval` works offline (it imports `opencompass`). Stopping or restarting chat leaves the web UI running.
+- Specification: `docs/specification/architecture.md` became the user guide `docs/architecture.md`; the
+  specification is now the hierarchical `docs/specification/requirements.md` with checkboxes.
+- Images (decision 7): every `[images] <name>_image` names the upstream base, `<name>_image_hash` optionally pins
+  its digest and `ollama_mode` / `swift_mode` select the recipe variant. The OpenLIT app and ClickHouse bases are
+  configurable too. Shipped defaults keep the previous versions and digests.
+- Dependencies: D22 narrowed to the export coupling (risk 9); D20 no longer covers a compare container.
+
 ## 2026-12-11 00:30 CET — Live research path removed (decision 6)
 
 - Removed the Ollama runner hook and dispatcher, the research controller and its image, the research key, staged
@@ -92,7 +107,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 - Author decision: Ollama serves GGUF chat models, MS-SWIFT with vLLM trains safetensors research models, and
   results return to chat as exported GGUF models. Approved architecture section
-  [Chat and research models](../specification/architecture.md#chat-and-research-models); M0 prototype milestone
+  [Chat and research models](../architecture.md#research-with-ms-swift); M0 prototype milestone
   added at the top of the [research backlog](../proposals/llm-research-todo.md#m0--working-prototype).
 - `models.ini` takes `[models.chat.<name>]` and `[models.research.<name>]`, each with one revision-pinned Hugging
   Face source or a local `path`. `loaf download models` fetches and verifies the files on the host and imports them
@@ -129,7 +144,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 ## 2026-12-06 22:25 CET — Author approvals
 
 - The author approved the architecture change to the GPU device reservation alone (D10), now in the
-  [architecture](../specification/architecture.md), and vLLM's GGUF plugin in the vLLM image.
+  [architecture](../architecture.md), and vLLM's GGUF plugin in the vLLM image.
 
 ## 2026-12-06 22:17 CET — Tool calls with vLLM
 
@@ -580,7 +595,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 ## 2026-12-05 14:15 CET — Command output levels and the loaf.localhost administrator
 
 - The architecture now describes the status-line output: one line per step, output logged, `Note:`/`Warning:`
-  lines always shown, and a failure's tail plus log path. [Command output](../specification/architecture.md#command-output)
+  lines always shown, and a failure's tail plus log path. [Command output](../architecture.md#launcher)
 - `-v` is a count. `-v` streams the live output of the steps, so `loaf run`, `loaf stop` and `loaf restart`
   (including its recreate pass) show Docker Compose's output as it arrives. `-vv` additionally prints the
   external commands loaf calls, with their environment, in live runs and dry runs. Dry runs list descriptions
@@ -887,7 +902,7 @@ The author asked to implement the evaluated complexity items.
 ## 2026-12-02 22:55 CET — Resolve audit issues 1–13 with the author's decisions
 
 Decisions: [problem fix decisions](../issues/resolutions.md#problem-fix-decisions). The author approved
-the specification changes: [architecture](../specification/architecture.md) (root mode, per-account
+the specification changes: [architecture](../architecture.md) (root mode, per-account
 workspace limits, proxy sandbox, account sweep, run notes, `--sha256` and piped archives, volume links,
 lock group, `--allow-root`, the settings table link) and [testing](../specification/testing.md) (the
 local APT case now uses `sudo apt`).

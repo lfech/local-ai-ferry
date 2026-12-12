@@ -1,4 +1,4 @@
-"""Shared helpers of the loaf/swift worker scripts: hashing, manifests, versions and the model identity."""
+"""Shared helpers of the loaf/swift export script: hashing, manifests, versions and the model identity."""
 
 import hashlib
 import json
@@ -9,8 +9,9 @@ import sys
 from importlib.metadata import PackageNotFoundError, version
 
 MODELS = Path("/models")
-RUNS = Path("/runs")
-DATASETS = Path("/datasets")
+# The MS-SWIFT web UI's folder of the training volume, read-only, and the folder that receives the exports.
+UI = Path("/ui")
+EXPORTS = Path("/exports")
 # The llama.cpp commit of the converter in the image; the Dockerfile writes it next to the converter.
 LLAMA_CPP = Path("/opt/llama.cpp")
 
@@ -31,6 +32,13 @@ def write_json(path, value):
     Path(path).write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def read_json(path):
+    try:
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        fail(f"cannot read {path}: {exc}")
+
+
 def model_folder(name):
     """Return the research model folder and its loaf-model.json; the importer's record must exist."""
     folder = MODELS / name
@@ -40,20 +48,13 @@ def model_folder(name):
     return folder, json.loads(record.read_text(encoding="utf-8"))
 
 
-def model_arguments(folder, identity, template=None):
-    """MS-SWIFT's model arguments. Its registry chooses the model type and chat template from the pinned Hugging Face
-    repository that loaf-model.json records, or else from the folder name; --template overrides the template."""
-    from swift.model.model_meta import get_matched_model_meta
-
-    source = (identity.get("source") or "").removeprefix("hf.co/")
-    meta = (source and get_matched_model_meta(source)) or get_matched_model_meta(str(folder))
-    template = template or (meta and meta.template)
-    if not template:
-        fail(f"MS-SWIFT does not know the model {source or folder.name!r}. Pass --template and check that MS-SWIFT "
-             "supports its architecture")
-    # An unregistered model keeps the architecture type of its config.json.
-    kind = meta.model_type if meta else json.loads((folder / "config.json").read_text(encoding="utf-8"))["model_type"]
-    return ["--model", folder, "--model_type", kind, "--template", template]
+def model_arguments(folder, model_type, template):
+    """MS-SWIFT's model arguments for the base model; the model type and template come from the checkpoint's args.json
+    unless --template overrides the template."""
+    if not model_type or not template:
+        fail("args.json of the checkpoint names no model_type or template. Pass --template and train with MS-SWIFT "
+             "4.6 or later")
+    return ["--model", folder, "--model_type", model_type, "--template", template]
 
 
 def verify_model(folder, identity):
@@ -64,17 +65,11 @@ def verify_model(folder, identity):
             fail(f"{path} differs from loaf-model.json")
 
 
-def prompt_of(messages):
-    """The prompt of a result record: every turn but a final assistant turn, so earlier assistant turns of a
-    multi-turn prompt stay."""
-    return messages[:-1] if messages and messages[-1]["role"] == "assistant" else list(messages)
-
-
 def output_folder(name):
-    """Return a new empty folder below /runs; an existing one is refused so earlier results stay intact."""
+    """Return a new empty folder below /exports; an existing one is refused so earlier results stay intact."""
     if "/" in name or name in ("", ".", ".."):
         fail(f"invalid output name {name!r}")
-    folder = RUNS / name
+    folder = EXPORTS / name
     if folder.exists():
         fail(f"{folder} already exists")
     folder.mkdir(parents=True)
@@ -95,26 +90,7 @@ def versions():
             "llama.cpp": (LLAMA_CPP / "COMMIT").read_text().strip()}
 
 
-def has_gpu():
-    import torch
-    return torch.cuda.is_available()
-
-
 def run(args, **kwargs):
     """Run one fixed argument vector; there is never a shell."""
     print("+", " ".join(map(str, args)), flush=True)
     subprocess.run([str(arg) for arg in args], check=True, **kwargs)
-
-
-def verified_adapter(run, model):
-    """Return the adapter folder of a train.py run after checking its files against the manifest and the model."""
-    if "/" in run or run in ("", ".", ".."):
-        fail(f"invalid run name {run!r}")
-    manifest = json.loads((RUNS / run / "adapter-manifest.json").read_text(encoding="utf-8"))
-    if manifest["base"]["name"] != model:
-        fail(f"run {run} was trained on {manifest['base']['name']!r}, not {model!r}")
-    adapter = RUNS / run / "adapter"
-    for name, entry in manifest["adapter_files"].items():
-        if sha256(adapter / name) != entry["sha256"]:
-            fail(f"{adapter / name} differs from the adapter manifest")
-    return adapter

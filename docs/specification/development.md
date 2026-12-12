@@ -1,6 +1,6 @@
 # Development
 
-See [Architecture](architecture.md) for implemented workflows and deployment
+See [Requirements](requirements.md) for the binding design, [Architecture](../architecture.md) for implemented workflows and deployment
 design, and the [development record](../records/development.md) and
 [verification record](../records/verification.md) for completed work.
 

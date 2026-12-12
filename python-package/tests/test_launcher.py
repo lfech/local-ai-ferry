@@ -407,7 +407,7 @@ class HelpTests(unittest.TestCase):
         # A subcommand that needs an operand still shows its help without one.
 
         export = self.read_help("research", "export", "--help")
-        self.assertLess(export.index("RUN is a training run"), export.index("\nOptions:\n"))
+        self.assertLess(export.index("CHECKPOINT is a checkpoint folder"), export.index("\nOptions:\n"))
 
     # Integration help lists names and each integration has its own flags.
     def test_integration_help_lists_names_and_each_integration_has_its_own_flags(self):

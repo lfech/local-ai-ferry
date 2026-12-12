@@ -26,13 +26,26 @@ DEFAULT_COMPRESSION_LEVEL = 4
 # The archive format this release writes; [transfer] backup_version_min can raise the oldest accepted one.
 # Format 3 stores the terminal type as one user volume. Releases before v1.0.0 read only their own format.
 ARCHIVE_VERSION = 3
-WEBUI_IMAGE = ("ghcr.io/open-webui/open-webui:v0.13.4-slim"
-               "@sha256:0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676")
-OPEN_TERMINAL_IMAGE = ("ghcr.io/open-webui/open-terminal:0.17.20-slim"
-                       "@sha256:e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d")
+# The upstream base images that the recipes patch, with the digests loaf is tested with (docs/configuration.md).
+OLLAMA_IMAGE = "ollama/ollama:0.40.18"
+OLLAMA_IMAGE_HASH = "1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec"
+OLLAMA_MODES = ("cpu", "cuda12", "cuda13", "full", "rocm")
+WEBUI_IMAGE = "ghcr.io/open-webui/open-webui:v0.13.4-slim"
+WEBUI_IMAGE_HASH = "0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676"
+VLLM_IMAGE = "vllm/vllm-openai:v0.34.0"
+VLLM_IMAGE_HASH = "20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
+SWIFT_IMAGE = "python:3.12-slim-trixie"
+SWIFT_IMAGE_HASH = "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+SWIFT_MODES = ("cuda", "cuda-slim", "cpu")
+OPEN_TERMINAL_IMAGE = "ghcr.io/open-webui/open-terminal:0.17.20-slim"
+OPEN_TERMINAL_IMAGE_HASH = "e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d"
 # SearXNG is the optional keyless web search backend for Open WebUI.
-WEB_SEARCH_IMAGE = ("searxng/searxng:2026.12.1-6438ff578"
-                    "@sha256:dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a")
+WEB_SEARCH_IMAGE = "searxng/searxng:2026.12.1-6438ff578"
+OPENLIT_IMAGE = "ghcr.io/openlit/openlit:2.2.0"
+OPENLIT_IMAGE_HASH = "ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e"
+OPENLIT_CLICKHOUSE_IMAGE = "clickhouse/clickhouse-server:26.3.62.3"
+OPENLIT_CLICKHOUSE_IMAGE_HASH = "de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a"
+WEB_SEARCH_IMAGE_HASH = "dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a"
 TERMINAL_SECRET = Path("config/terminal-server.key")
 # A service's enabled value: never, with the serving profile, or with loaf run insight or loaf run research.
 SERVICE_MODES = ("false", "true", "manual")
@@ -209,20 +222,40 @@ def system_config_value(value: str) -> Path | None:
     return Path(value) if value else None
 
 
-# The share of a GPU's memory that the research worker's vLLM may take.
-def gpu_share_value(value: str) -> float:
-    share = float(value)
-    if not 0.05 <= share <= 0.95:
-        raise ValueError("expected a share from 0.05 to 0.95")
-    return share
-
-
-# Reject empty references and whitespace that would split the image name.
+# Reject empty references, whitespace that would split the image name and a digest, which belongs in the hash setting.
 def image_value(value: str) -> str:
     if not value or any(character.isspace() for character in value):
         raise ValueError("expected a nonempty image reference without spaces")
 
+    if "@" in value:
+        raise ValueError("expected repository:tag without a digest; set the digest in the matching *_image_hash")
+
     return value
+
+
+# Accept a SHA-256 image digest in hex, or empty for an unpinned tag.
+def image_hash_value(value: str) -> str:
+    if value and not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise ValueError("expected 64 lowercase hexadecimal digits of the image's SHA-256 digest, or empty to leave "
+                         "the tag unpinned")
+
+    return value
+
+
+# Build a parser for one image's recipe variant.
+def image_mode_value(modes: tuple[str, ...]):
+    def parse(value: str) -> str:
+        if value not in modes:
+            raise ValueError(f"expected one of {', '.join(modes)}")
+
+        return value
+
+    return parse
+
+
+# The Compose reference of an upstream base: the tag, pinned by digest when one is set.
+def image_reference(image: str, digest: str) -> str:
+    return f"{image}@sha256:{digest}" if digest else image
 
 
 # Accept only a literal address, not a host name, so Compose binds predictably.
@@ -276,14 +309,6 @@ def key_url_value(value: str) -> str:
 def terminal_webui_access_value(value: str) -> str:
     if value not in ("admins", "users"):
         raise ValueError("expected admins or users")
-
-    return value
-
-
-# Restrict the backend to the GPU vendors the images support.
-def gpu_backend_value(value: str) -> str:
-    if value not in ("cuda", "rocm"):
-        raise ValueError("expected cuda or rocm")
 
     return value
 
@@ -443,16 +468,26 @@ class Settings:
     # Whether Compose reads a .env file in the project directory, whose variables override settings.
     docker_env_enable: bool = setting("launcher", boolean_value, False)
 
-    ollama_image: str = setting("images", image_value, "loaf-ollama-cuda13", env="LOAF_INI_OLLAMA_IMAGE")
-    webui_image: str = setting("images", image_value, WEBUI_IMAGE, env="LOAF_INI_WEBUI_IMAGE")
-    # The build target of the research worker image: loaf-swift-cuda, or loaf-swift-cpu without vLLM.
-    swift_image: str = setting("images", image_value, "loaf-swift-cuda", env="LOAF_INI_SWIFT_IMAGE")
-    terminal_server_image: str = setting("images", image_value, OPEN_TERMINAL_IMAGE, env="LOAF_TERMINAL_BASE_IMAGE")
+    # Each image is the upstream base that loaf's recipe patches; compose_variables passes tag and digest on together.
+    ollama_image: str = setting("images", image_value, OLLAMA_IMAGE)
+    ollama_image_hash: str = setting("images", image_hash_value, OLLAMA_IMAGE_HASH)
+    # The recipe variant; rocm builds Ollama's -rocm image and serves on AMD GPUs, the others on NVIDIA or CPU.
+    ollama_mode: str = setting("images", image_mode_value(OLLAMA_MODES), "cuda13", env="LOAF_INI_OLLAMA_MODE")
+    webui_image: str = setting("images", image_value, WEBUI_IMAGE)
+    webui_image_hash: str = setting("images", image_hash_value, WEBUI_IMAGE_HASH)
+    # The upstream vLLM image: the base of the full CUDA research worker, and vLLM for MS-SWIFT's backends.
+    vllm_image: str = setting("images", image_value, VLLM_IMAGE)
+    vllm_image_hash: str = setting("images", image_hash_value, VLLM_IMAGE_HASH)
+    # The Python base of the cpu and cuda-slim research workers; the Compose target is loaf-swift-<mode>.
+    swift_image: str = setting("images", image_value, SWIFT_IMAGE)
+    swift_image_hash: str = setting("images", image_hash_value, SWIFT_IMAGE_HASH)
+    swift_mode: str = setting("images", image_mode_value(SWIFT_MODES), "cuda", env="LOAF_INI_SWIFT_MODE")
+    terminal_server_image: str = setting("images", image_value, OPEN_TERMINAL_IMAGE)
+    terminal_server_image_hash: str = setting("images", image_hash_value, OPEN_TERMINAL_IMAGE_HASH)
 
     context_length: int = setting("ollama", positive_int, 16384, env="LOAF_INI_CONTEXT_LENGTH")
     startup_timeout: int = setting("ollama", positive_int, 60, env="LOAF_INI_STARTUP_TIMEOUT")
     cuda_visible_devices: str = setting("ollama", str, "")
-    gpu_backend: str = setting("ollama", gpu_backend_value, "cuda")
     gpu_platform: str = setting("ollama", gpu_platform_value, "auto")
     rocr_visible_devices: str = setting("ollama", str, "")
     rocdxg_dir: Path = setting("ollama", absolute_path_value, Path("/opt/rocm"), env="LOAF_ROCDXG_DIR")
@@ -527,16 +562,19 @@ class Settings:
     web_search_enabled: bool = setting("web_search", boolean_value, False, env="LOAF_WEB_SEARCH_ENABLE")
     web_search_include_in_backup: bool = setting("web_search", boolean_value, True)
     web_search_confirmation: bool = setting("web_search", boolean_value, True, env="LOAF_WEB_SEARCH_CONFIRMATION")
-    web_search_image: str = setting("images", image_value, WEB_SEARCH_IMAGE, env="LOAF_WEB_SEARCH_BASE_IMAGE")
+    web_search_image: str = setting("images", image_value, WEB_SEARCH_IMAGE)
+    web_search_image_hash: str = setting("images", image_hash_value, WEB_SEARCH_IMAGE_HASH)
+    openlit_image: str = setting("images", image_value, OPENLIT_IMAGE)
+    openlit_image_hash: str = setting("images", image_hash_value, OPENLIT_IMAGE_HASH)
+    openlit_clickhouse_image: str = setting("images", image_value, OPENLIT_CLICKHOUSE_IMAGE)
+    openlit_clickhouse_image_hash: str = setting("images", image_hash_value, OPENLIT_CLICKHOUSE_IMAGE_HASH)
     web_search_language: str = setting("web_search", web_search_language_value, "all", env="LOAF_WEB_SEARCH_LANGUAGE")
     web_search_result_count: int = setting("web_search", web_search_result_count_value, 5,
                                            env="LOAF_WEB_SEARCH_RESULT_COUNT")
 
 
-    # [research.training] enabled builds the MS-SWIFT worker image and turns on loaf research train, evaluate and
-    # export. [research.ui] starts the worker's MS-SWIFT web interface behind a sign-in gate on this host.
+    # [research.training] enabled builds the MS-SWIFT worker image and turns on loaf research export. [research.ui] starts the worker's MS-SWIFT web interface behind a sign-in gate on this host.
     research_training_enabled: bool = setting("research.training", boolean_value, False)
-    research_training_gpu_memory_share: float = setting("research.training", gpu_share_value, 0.5)
     research_ui_enabled: str = setting("research.ui", service_mode_value, "false")
     research_ui_port: int = setting("research.ui", port_value, 7861, env="LOAF_RESEARCH_UI_PORT")
     research_ui_accounts_file: Path = setting("research.ui", path_value, Path("config/research-ui.accounts"))
@@ -576,6 +614,11 @@ class Settings:
     package_code_signature_key_sha256: str = setting("package", key_sha256_value, "")
     package_code_signature_key_url: str = setting("package", key_url_value, SIGNING_KEY_URL)
 
+    # The GPU vendor of the serving runtime, which ollama_mode selects.
+    @property
+    def gpu_backend(self) -> str:
+        return "rocm" if self.ollama_mode == "rocm" else "cuda"
+
     # Export the Compose variables, including derived online and banner values.
     def compose_variables(self) -> dict[str, str]:
         values = {}
@@ -587,6 +630,15 @@ class Settings:
         # The banner timestamp makes Open WebUI refresh the notice on each start.
         return {
             **values,
+            "LOAF_INI_OLLAMA_IMAGE": image_reference(self.ollama_image, self.ollama_image_hash),
+            "LOAF_INI_WEBUI_IMAGE": image_reference(self.webui_image, self.webui_image_hash),
+            "LOAF_INI_VLLM_IMAGE": image_reference(self.vllm_image, self.vllm_image_hash),
+            "LOAF_INI_SWIFT_IMAGE": image_reference(self.swift_image, self.swift_image_hash),
+            "LOAF_TERMINAL_BASE_IMAGE": image_reference(self.terminal_server_image, self.terminal_server_image_hash),
+            "LOAF_WEB_SEARCH_BASE_IMAGE": image_reference(self.web_search_image, self.web_search_image_hash),
+            "LOAF_OPENLIT_BASE_IMAGE": image_reference(self.openlit_image, self.openlit_image_hash),
+            "LOAF_OPENLIT_CLICKHOUSE_BASE_IMAGE": image_reference(self.openlit_clickhouse_image,
+                                                                  self.openlit_clickhouse_image_hash),
             "LOAF_ONLINE_NO_CLOUD": str(not self.ollama_cloud).lower(),
             "LOAF_ONLINE_OFFLINE_MODE": str(not self.webui_downloads).lower(),
             "LOAF_ONLINE_HF_HUB_OFFLINE": "0" if self.webui_downloads else "1",
@@ -724,7 +776,7 @@ def load(*directories: Path, system: bool = False) -> Settings:
     values.pop("system_config", None)
     settings = Settings(**values)
     try:
-        acceleration.check_image(settings.gpu_backend, settings.ollama_image)
+        acceleration.check_image(settings.ollama_mode, settings.ollama_image)
     except acceleration.AccelerationError as exc:
         raise ConfigError(str(exc)) from exc
 

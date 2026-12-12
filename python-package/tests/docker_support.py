@@ -99,8 +99,10 @@ def compose_command(compose, step, *, env=None, **options):
 
 # Build the GPU settings the CLI passes to the Docker workflows.
 def gpu_settings():
-    """The GPU runtime of the model workflow: loaf test passes [ollama] gpu_backend and its platform settings."""
-    return config.Settings(gpu_backend=os.environ.get("GPU_BACKEND", "cuda"),
+    """The GPU runtime of the model workflow: loaf test passes the GPU vendor of [images] ollama_mode and its platform settings."""
+    rocm = os.environ.get("GPU_BACKEND", "cuda") == "rocm"
+    return config.Settings(ollama_mode="rocm" if rocm else "cuda13",
+                           ollama_image="ollama/ollama:0.40.18-rocm" if rocm else config.OLLAMA_IMAGE,
                            gpu_platform=os.environ.get("GPU_PLATFORM", "auto"),
                            rocdxg_dir=Path(os.environ.get("ROCDXG_DIR", "/opt/rocm")),
                            rocr_visible_devices=os.environ.get("ROCR_VISIBLE_DEVICES", ""))
