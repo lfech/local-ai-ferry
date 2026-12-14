@@ -1,17 +1,19 @@
-"""Exercise the model INI, the Hugging Face resolution, the import plan and the research-models backup type."""
+"""Exercise the model INI, the Hugging Face resolution, the import plan and the models-research export type."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from hashlib import sha1, sha256
 import importlib.util
 import io
 import json
 from pathlib import Path
+import stat
 import subprocess
+import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from loaf import cli, models, transfer
+from loaf import cli, config, models, transfer
 from tests import DATA, ROOT, StockDefaultsTestCase
 
 REV = "a" * 40
@@ -294,8 +296,8 @@ class ImportTests(unittest.TestCase):
             command, plan = models.import_command("loaf-v2", scratch, [downloaded, local], [tree, fetched])
         self.assertEqual(command[:10], ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--user", "0:0",
                                         "--read-only"])
-        self.assertIn("loaf-v2-ollama:/ollama", command)
-        self.assertIn("loaf-v2-research-models:/research-models", command)
+        self.assertIn("loaf-v2-models:/ollama", command)
+        self.assertIn("loaf-v2-models-research:/research-models", command)
         self.assertIn("/data/own.gguf:/local/chat/1.gguf:ro", command)
         self.assertIn("/data/mine:/local/research/mine:ro", command)
         self.assertIn(f"{scratch}:/import:ro", command)
@@ -403,7 +405,8 @@ class ChatScriptTests(unittest.TestCase):
     # A fake `ollama` client: create reads FROM <file>, show prints the registered blob.
     def fake_ollama(self, *arguments, check=True):
         if arguments[0] == "create":
-            source = Path(arguments[2]).read_text().split(" ", 1)[1].strip()
+            source = next(line for line in Path(arguments[2]).read_text().splitlines()
+                          if line.startswith("FROM ")).split(" ", 1)[1].strip()
             self.registered[arguments[3]] = self.files[source]
             return subprocess.CompletedProcess(arguments, 0, "", "")
         digest = self.registered.get(arguments[2])
@@ -417,6 +420,29 @@ class ChatScriptTests(unittest.TestCase):
         digest = sha256(data).hexdigest()
         self.files[str(path)] = digest
         return {"name": name, "section": section, "path": str(path), "sha256": digest, "size": len(data)}
+
+    # An exported folder: every file is checked again and the plan's Modelfile registers them together.
+    def test_an_exported_folder_registers_with_its_modelfile_and_refuses_a_changed_file(self):
+        folder = self.root / "vision"
+        folder.mkdir()
+        (folder / "model.gguf").write_bytes(b"GGUFmodel")
+        (folder / "projector.gguf").write_bytes(b"GGUFprojector")
+        files = {name: {"sha256": sha256((folder / name).read_bytes()).hexdigest(), "size": (folder / name).stat().st_size}
+                 for name in ("model.gguf", "projector.gguf")}
+        item = {"name": "vision:latest", "section": "vision", "path": str(folder), "sha256": files["model.gguf"]["sha256"],
+                "size": 9, "files": files,
+                "modelfile": f"FROM {folder}/model.gguf\nFROM {folder}/projector.gguf\nPARAMETER stop <end>\n"}
+        self.files[str(folder / "model.gguf")] = files["model.gguf"]["sha256"]
+        (folder / "projector.gguf").write_bytes(b"changed!!")
+        with self.assertRaises(SystemExit), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors:
+            self.script.import_chat(item, "new")
+        self.assertIn("projector.gguf changed after loaf checked it", errors.getvalue())
+        self.assertEqual(self.registered, {})
+        (folder / "projector.gguf").write_bytes(b"GGUFprojector")
+        self.run_import(item)
+        self.assertEqual(self.registered["vision:latest"], files["model.gguf"]["sha256"])
+        # ollama create received the plan's Modelfile, not a bare FROM line.
+        self.assertIn("PARAMETER stop <end>", Path("/tmp/Modelfile").read_text())
 
     def run_import(self, item):
         with redirect_stdout(io.StringIO()):
@@ -472,6 +498,32 @@ class ChatScriptTests(unittest.TestCase):
         with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
             self.script.check_chat(self.item())
 
+    # loaf model import adds only: an existing Ollama model of the name is refused, also one of the same entry.
+    def test_a_new_only_plan_refuses_an_existing_model_even_of_its_own_entry(self):
+        item = self.item()
+        self.run_import(item)
+        self.script.RESEARCH_VOLUME = self.root / "research"
+        self.script.start_server = lambda: MagicMock()
+        plan = self.root / "plan.json"
+        # Without new_only the same entry still replaces its model.
+        changed = self.item(b"changed")
+        plan.write_text(json.dumps({"chat": [changed], "research": [], "new_only": False}))
+        with redirect_stdout(io.StringIO()):
+            self.script.main(str(plan))
+        self.assertEqual(self.registered["tuned:latest"], sha256(b"changed").hexdigest())
+        self.registered["tuned:latest"] = sha256(b"abc").hexdigest()
+        before = dict(self.registered)
+        changed = self.item(b"changed")
+        plan.write_text(json.dumps({"chat": [changed], "research": [], "new_only": True}))
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()) as errors:
+            self.script.main(str(plan))
+        self.assertIn("Ollama already has tuned:latest", errors.getvalue())
+        self.assertEqual(self.registered, before)
+        same = self.item()
+        plan.write_text(json.dumps({"chat": [same], "research": [], "new_only": True}))
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            self.script.main(str(plan))
+
 
 # --- The command: dry runs change nothing, and a failed preparation never reaches Docker ---
 class CommandTests(StockDefaultsTestCase):
@@ -481,6 +533,10 @@ class CommandTests(StockDefaultsTestCase):
         self.project = Path(folder.name).resolve()
         (self.project / "config").mkdir()
         (self.project / "config/config.ini").write_text("[launcher]\nnamespace = v2\n", encoding="utf-8")
+        # No serving profile runs unless a test says so.
+        state = patch("loaf.cli.serving_state", return_value=cli.ServingState((), False))
+        self.state = state.start()
+        self.addCleanup(state.stop)
 
     def invoke(self, *arguments):
         output, errors = io.StringIO(), io.StringIO()
@@ -496,68 +552,469 @@ class CommandTests(StockDefaultsTestCase):
         path.write_text(text, encoding="utf-8")
         return path
 
-    # The two commands split the file: Hugging Face entries download, path entries import.
+    # Download lists its Hugging Face entries; model import describes one path and the entry it would add.
     def test_dry_runs_list_their_own_entries_and_start_no_docker(self):
-        path = self.write(CHAT + RESEARCH + "[models.chat.own]\npath = files/own.gguf\n"
-                          "[models.research.mine]\npath = files/mine\n")
+        path = self.write(CHAT + RESEARCH + "[models.chat.own]\npath = files/own.gguf\n")
+        own = self.local_gguf()
+        folder = self.local_folder()
         with patch("loaf.cli.subprocess.run") as run, patch("loaf.models.subprocess.run") as models_run:
             code, output, _ = self.invoke("download", "models", "--models-file", str(path), "--dry-run")
             self.assertEqual(code, 0)
             self.assertIn("Download chat model small:latest from hf.co/owner/repo-GGUF:Q4_K_M at aaaaaaaaaaaa", output)
             self.assertIn("Download research model tiny from hf.co/owner/tiny at aaaaaaaaaaaa", output)
             self.assertNotIn("own.gguf", output)
-            self.assertIn("loaf-v2-research-models with loaf/ollama-offline:v2, without a network", output)
-            code, output, _ = self.invoke("import", "models", "--models-file", str(path), "--dry-run")
-            self.assertEqual(code, 0)
-            self.assertIn(f"Import chat model own:latest from {self.project}/files/own.gguf", output)
-            self.assertIn(f"Import research model mine from {self.project}/files/mine", output)
+            self.assertIn("loaf-v2-models-research with loaf/ollama-offline:v2, without a network", output)
+            code, output, _ = self.invoke("model", "import", str(own), "--as", "mine", "--models-file", str(path),
+                                          "--dry-run")
+            self.assertEqual(code, 0, output)
+            self.assertIn(f"Import chat model mine:latest from {own}", output)
+            self.assertIn(f"[models.chat.mine]\n  path = {own}", output)
+            code, output, _ = self.invoke("model", "import", str(folder), "--as", "mine", "--models-file", str(path),
+                                          "--dry-run")
+            self.assertIn(f"Import research model mine from {folder}", output)
             self.assertNotIn("hf.co/owner", output)
         run.assert_not_called()
         models_run.assert_not_called()
+        self.assertEqual(path.read_text(encoding="utf-8"), CHAT + RESEARCH + "[models.chat.own]\npath = files/own.gguf\n")
         self.assertFalse((self.project / ".run.lock").exists())
 
-    # Entries of the other command are not an error, only a message.
-    def test_a_list_without_matching_entries_says_so(self):
+    # A real GGUF import runs the container, then adds the chat entry; the file's other entries stay.
+    def test_model_import_of_a_gguf_file_adds_a_chat_entry(self):
         path = self.write(CHAT)
-        code, output, _ = self.invoke("import", "models", "--models-file", str(path))
-        self.assertEqual((code, "has no path entries to import" in output), (0, True))
+        gguf = self.local_gguf()
+        with patch("loaf.cli.Compose.execute"), patch.object(models, "import_models") as imported:
+            code, output, errors = self.invoke("model", "import", str(gguf), "--as", "Mine", "--models-file", str(path))
+        self.assertEqual(code, 0, errors)
+        chat, = imported.call_args.args[3]
+        self.assertEqual((chat.name, chat.sha256), ("mine:latest", sha256(gguf.read_bytes()).hexdigest()))
+        self.assertEqual(path.read_text(encoding="utf-8"), f"{CHAT}\n[models.chat.Mine]\npath = {gguf}\n")
+        self.assertEqual([entry.ollama_name for entry in models.read(path).chat], ["small:latest", "mine:latest"])
+        self.assertIn("No serving profile ran. Next: ", output)
+        self.assertIn("run offline", output)
 
-    # Invalid lists stop before Docker; --models-file needs the models part.
+    # A folder in Hugging Face layout becomes a research model entry.
+    def test_model_import_of_a_safetensors_folder_adds_a_research_entry(self):
+        path = self.write(RESEARCH)
+        folder = self.local_folder()
+        with patch("loaf.cli.Compose.execute"), patch.object(models, "import_models") as imported:
+            code, _, errors = self.invoke("model", "import", str(folder), "--as", "own", "--models-file", str(path))
+        self.assertEqual(code, 0, errors)
+        research, = imported.call_args.args[4]
+        self.assertEqual((research.name, sorted(research.manifest["files"])), ("own", ["config.json", "model.safetensors"]))
+        self.assertTrue(path.read_text(encoding="utf-8").endswith(f"\n[models.research.own]\npath = {folder}\n"))
+        self.assertEqual([entry.name for entry in models.read(path).research], ["tiny", "own"])
+
+    # An existing entry or Ollama name is never replaced, and a rejected import changes nothing.
+    def test_model_import_refuses_existing_names_and_bad_input_without_a_change(self):
+        text = CHAT + RESEARCH
+        path = self.write(text)
+        gguf, folder = self.local_gguf(), self.local_folder()
+        with patch("loaf.cli.Compose.execute") as execute, patch.object(models, "import_models") as imported:
+            for arguments, message in (
+                    ((str(gguf), "--as", "small"), "[models.chat.small] already"),
+                    ((str(gguf), "--as", "SMALL"), "[models.chat.small] already"),
+                    ((str(folder), "--as", "tiny"), "[models.research.tiny] already"),
+                    ((str(self.project / "missing.gguf"), "--as", "gone"), "neither a GGUF file"),
+                    ((str(gguf), "--as", "bad name"), "--as bad name"),
+                    ((str(self.project),), None)):
+                with self.subTest(arguments=arguments):
+                    code, _, errors = self.invoke("model", "import", *arguments, "--models-file", str(path))
+                    self.assertNotEqual(code, 0)
+                    if message:
+                        self.assertIn(message, errors)
+            # The GGUF check happens before Docker: a file that is no GGUF stops the import.
+            fake = self.project / "fake.gguf"
+            fake.write_bytes(b"text")
+            code, _, errors = self.invoke("model", "import", str(fake), "--as", "fake", "--models-file", str(path))
+            self.assertEqual(code, 1)
+            self.assertIn("is not a GGUF file", errors)
+        execute.assert_not_called()
+        imported.assert_not_called()
+        self.assertEqual(path.read_text(encoding="utf-8"), text)
+
+    # The old command and its model list import are gone; model import needs --as and an existing list.
+    def test_the_old_import_models_command_is_gone_and_model_options_are_checked(self):
+        path = self.write(CHAT)
+        for arguments, message in ((("import", "--models-file", str(path)), "--models-file is supported by download, model"),
+                                   (("model", "import", "x"), "requires --as"),
+                                   (("model", "export", "x"), "requires --to"),
+                                   (("model", "export", "x", "--to", "y", "--as", "z"), "--as is only supported"),
+                                   (("model", "import", "x", "--as", "y", "--to", "z"), "--to is only supported"),
+                                   (("model",), "model requires a command"),
+                                   (("model", "import"), "takes PATH")):
+            with self.subTest(arguments=arguments):
+                code, _, errors = self.invoke(*arguments)
+                self.assertEqual(code, 2)
+                self.assertIn(message, errors)
+
+    # Invalid lists stop before Docker; --models-file needs the models part of download.
     def test_invalid_lists_and_misplaced_options_stop_before_docker(self):
         path = self.write(CHAT.replace(REV, "main"))
         with patch("loaf.cli.models_command") as command:
-            code, _, errors = self.invoke("import", "models", "--models-file", str(path))
-            self.assertEqual(code, 2)
+            code, _, errors = self.invoke("model", "import", str(self.local_gguf()), "--as", "x",
+                                          "--models-file", str(path))
+            self.assertEqual(code, 1)
             self.assertIn("full 40-character lowercase commit", errors)
             code, _, errors = self.invoke("download", "mcpo", "--models-file", str(path))
             self.assertEqual(code, 2)
             self.assertIn("--models-file requires the models part of download", errors)
         command.assert_not_called()
 
-    # A failed local import fails before the stop step, so the running services keep running.
-    def test_a_missing_local_file_fails_before_services_stop(self):
-        path = self.write("[models.chat.own]\npath = missing.gguf\n")
+    # What the disposable Ollama container streams: its tar, handed over without a copy on disk.
+    @staticmethod
+    def streaming(members):
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode="w") as archive:
+            for name, content in members:
+                member = tarfile.TarInfo(name)
+                member.size = len(content)
+                archive.addfile(member, io.BytesIO(content))
+        calls = []
+
+        @contextmanager
+        def stream(project, command, label):
+            calls.append(command)
+            yield io.BytesIO(data.getvalue())
+
+        return stream, calls
+
+    # Export streams the Modelfile and every file that it names into the folder and saves the store's own Modelfile.
+    def test_model_export_of_a_chat_model_writes_every_named_file_and_refreshes_the_saved_modelfile(self):
+        path = self.write(CHAT)
+        target = self.project / "out"
+        projector, adapter = "sha256-" + "b" * 64, "sha256-" + "c" * 64
+        original = (f"# Modelfile generated by \"ollama show\"\nFROM /ollama/models/blobs/sha256-{'a' * 64}\n"
+                    f"FROM /ollama/models/blobs/{projector}\nADAPTER /ollama/models/blobs/{adapter}\n"
+                    f"TEMPLATE \"\"\"{{{{ .Prompt }}}}\nFROM /ollama/models/blobs/sha256-{'d' * 64}\n\"\"\"\n"
+                    "PARAMETER stop <end>\n").encode()
+        stream, calls = self.streaming([("Modelfile", original), (f"sha256-{'a' * 64}", b"GGUFmodel"),
+                                        (projector, b"GGUFprojector"), (adapter, b"adapter")])
+        with (patch("loaf.transfer.docker_stream", stream), patch("loaf.transfer.ensure_compose_volume"),
+              patch("loaf.transfer.docker_archive") as staged, patch("loaf.models.scratch_folder") as scratch,
+              patch("loaf.models.subprocess.run") as run):
+            run.return_value.returncode = 0
+            code, output, errors = self.invoke("model", "export", "small", "--to", str(target), "--models-file", str(path))
+        self.assertEqual(code, 0, errors)
+        # Nothing is staged: the tar goes from the container into the folder.
+        staged.assert_not_called()
+        scratch.assert_not_called()
+        command = calls[0]
+        self.assertEqual(command[command.index("--network") + 1], "none")
+        self.assertTrue(next(part for part in command if part.startswith("type=volume")).endswith("readonly"))
+        self.assertEqual((target / "model.gguf").read_bytes(), b"GGUFmodel")
+        self.assertEqual((target / projector).read_bytes(), b"GGUFprojector")
+        self.assertEqual((target / adapter).read_bytes(), b"adapter")
+        exported = (target / "Modelfile").read_text()
+        self.assertIn(f"FROM ./model.gguf\nFROM ./{projector}\nADAPTER ./{adapter}\n", exported)
+        # Text inside quotes is no directive; no store path is left in a directive.
+        self.assertIn(f'\nFROM /ollama/models/blobs/sha256-{"d" * 64}\n"""', exported)
+        self.assertNotIn("FROM /ollama/models/blobs/sha256-" + "a" * 64, exported)
+        self.assertEqual(sorted(entry.name for entry in target.iterdir()), sorted(["Modelfile", "model.gguf", projector, adapter]))
+        self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o700)
+        self.assertEqual({stat.S_IMODE(entry.stat().st_mode) for entry in target.iterdir()}, {0o600})
+        # The saved definition that offline startup replays keeps the store's paths.
+        save = run.call_args_list[-1]
+        self.assertEqual((save.args[0][-2:], save.kwargs["input"]), (["loaf-save-modelfile", "small:latest"], original))
+        self.assertIn(f"loaf model import {target} --as small", output)
+
+    # A store that sends too little, too much, a link or a foreign reference leaves no folder and saves nothing.
+    def test_model_export_of_a_chat_model_that_goes_wrong_leaves_nothing(self):
+        path = self.write(CHAT)
+        blob = "sha256-" + "a" * 64
+        good = f"FROM /ollama/models/blobs/{blob}\n".encode()
+        link = tarfile.TarInfo(blob)
+        link.type, link.linkname = tarfile.SYMTYPE, "/etc/passwd"
+        for label, members, message in (
+                ("missing blob", [("Modelfile", good)], "did not send"),
+                ("extra member", [("Modelfile", good), (blob, b"GGUF"), ("other", b"x")], "does not name"),
+                ("no Modelfile first", [(blob, b"GGUF"), ("Modelfile", good)], "no Modelfile"),
+                ("registry reference", [("Modelfile", b"FROM llama3:latest\n")], "no file of the model store"),
+                ("not a GGUF", [("Modelfile", good), (blob, b"text")], "is not a GGUF file"),
+                ("empty", [], "no Modelfile")):
+            target = self.project / "out"
+            stream, _ = self.streaming(members)
+            with self.subTest(label), patch("loaf.transfer.docker_stream", stream), \
+                    patch("loaf.transfer.ensure_compose_volume"), patch("loaf.models.subprocess.run") as run:
+                run.return_value.returncode = 0
+                code, _, errors = self.invoke("model", "export", "small", "--to", str(target), "--models-file", str(path))
+                self.assertEqual(code, 1)
+                self.assertIn(message, errors)
+                self.assertFalse(target.exists())
+                self.assertEqual(run.call_count, 1, "only the image check ran; no definition was saved")
+        # A failing container ends the export and removes the folder, which was new.
+        @contextmanager
+        def failing(project, command, label):
+            yield io.BytesIO(b"")
+            raise subprocess.CalledProcessError(1, command)
+
+        with patch("loaf.transfer.docker_stream", failing), patch("loaf.transfer.ensure_compose_volume"), \
+                patch("loaf.models.subprocess.run") as run:
+            run.return_value.returncode = 0
+            code, _, _ = self.invoke("model", "export", "small", "--to", str(self.project / "out"), "--models-file", str(path))
+        self.assertEqual((code, (self.project / "out").exists()), (1, False))
+
+    # A destination that holds something is refused before Docker, and nothing is written.
+    def test_model_export_refuses_a_destination_that_is_not_empty(self):
+        path = self.write(CHAT)
+        target = self.project / "out"
+        target.mkdir()
+        (target / "keep.txt").write_text("keep", encoding="utf-8")
         with patch("loaf.cli.subprocess.run") as run, patch("loaf.models.subprocess.run") as models_run, \
-                patch("loaf.cli.Compose.execute") as execute:
-            code, _, errors = self.invoke("import", "models", "--models-file", str(path))
-        self.assertEqual(code, 1)
-        self.assertIn("regular file", errors)
-        execute.assert_not_called()
+                patch("loaf.transfer.docker_stream") as archive:
+            code, _, errors = self.invoke("model", "export", "small", "--to", str(target), "--models-file", str(path))
+            self.assertEqual(code, 1)
+            self.assertIn("is not empty", errors)
+            file = self.project / "file"
+            file.write_text("x", encoding="utf-8")
+            code, _, errors = self.invoke("model", "export", "small", "--to", str(file), "--models-file", str(path))
+            self.assertEqual((code, "is not a folder" in errors), (1, True))
         run.assert_not_called()
         models_run.assert_not_called()
+        archive.assert_not_called()
+        self.assertEqual([entry.name for entry in target.iterdir()], ["keep.txt"])
+
+    # A research model is copied without its loaf-model.json, and a failed copy removes the new folder.
+    def test_model_export_of_a_research_model_copies_its_files(self):
+        path = self.write(RESEARCH)
+        target = self.project / "out"
+        stream, _ = self.streaming([("tiny", b""), ("tiny/config.json", b"{}"), ("tiny/model.safetensors", b"weights"),
+                                    ("tiny/loaf-model.json", b"{}"), ("tiny/note.bin", b"no")])
+        with patch("loaf.transfer.docker_stream", stream), patch("loaf.transfer.docker_archive") as staged:
+            code, _, errors = self.invoke("model", "export", "tiny", "--to", str(target), "--models-file", str(path))
+        self.assertEqual(code, 0, errors)
+        staged.assert_not_called()
+        self.assertEqual(sorted(entry.name for entry in target.iterdir()), ["config.json", "model.safetensors"])
+        broken = self.project / "broken"
+        stream, _ = self.streaming([("tiny/readme.txt", b"")])
+        with patch("loaf.transfer.docker_stream", stream):
+            code, _, errors = self.invoke("model", "export", "tiny", "--to", str(broken), "--models-file", str(path))
+        self.assertEqual((code, broken.exists()), (1, False))
+        self.assertIn("config.json and *.safetensors", errors)
+
+    # The export names a section that model import accepts, refuses names Ollama cannot hold, and is owner-only.
+    def test_model_export_prints_a_valid_section_name_and_refuses_bad_names(self):
+        target = self.project / "out"
+        path = self.write(CHAT)
+        stream, _ = self.streaming([("Modelfile", f"FROM /ollama/models/blobs/sha256-{'a' * 64}\n".encode()),
+                                    (f"sha256-{'a' * 64}", b"GGUF1234")])
+        with (patch("loaf.transfer.docker_stream", stream), patch("loaf.transfer.ensure_compose_volume"),
+              patch("loaf.models.subprocess.run") as run):
+            run.return_value.returncode = 0
+            code, output, errors = self.invoke("model", "export", "Tuned:v2", "--to", str(target),
+                                               "--models-file", str(path))
+        self.assertEqual(code, 0, errors)
+        self.assertIn(f"loaf model import {target} --as tuned\n", output)
+        self.assertNotIn("--as tuned:v2", output)
+        self.assertEqual(models.section_name("hf.co/Owner/Repo:Q4"), "hf.co-Owner-Repo")
+        self.assertEqual(models.section_name(":x"), "model")
+        with patch("loaf.transfer.docker_stream") as opened:
+            code, _, errors = self.invoke("model", "export", "../x", "--to", str(self.project / "d"),
+                                          "--models-file", str(path))
+        self.assertEqual(code, 1)
+        self.assertIn("neither a model of", errors)
+        self.assertNotIn("Traceback", errors)
+        opened.assert_not_called()
+        self.assertFalse((self.project / "d").exists())
+
+    # A folder that 'loaf model export' wrote: the Modelfile with ./NAME files, a projector and an adapter.
+    def exported_folder(self, modelfile=None):
+        folder = self.project / "files/vision"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "model.gguf").write_bytes(b"GGUFmodel")
+        (folder / "projector.gguf").write_bytes(b"GGUFprojector")
+        (folder / "adapter.bin").write_bytes(b"adapter")
+        (folder / "Modelfile").write_text(modelfile or (
+            'FROM ./model.gguf\nFROM ./projector.gguf\nADAPTER ./adapter.bin\nPARAMETER stop <end>\n'
+            'TEMPLATE """{{ .Prompt }}\nFROM /etc/passwd\n"""\n'), encoding="utf-8")
+        return folder
+
+    # An exported folder is a chat model: its entry holds the folder, and the plan carries every file and the
+    # Modelfile with the container's mount paths.
+    def test_model_import_of_an_exported_folder_registers_all_its_files(self):
+        path = self.write(CHAT)
+        folder = self.exported_folder()
+        with patch("loaf.cli.Compose.execute"), patch.object(models, "import_models") as imported:
+            code, output, errors = self.invoke("model", "import", str(folder), "--as", "Vision", "--models-file", str(path))
+        self.assertEqual(code, 0, errors)
+        chat, = imported.call_args.args[3]
+        self.assertEqual((chat.name, chat.file, sorted(chat.files)),
+                         ("vision:latest", folder, ["adapter.bin", "model.gguf", "projector.gguf"]))
+        self.assertEqual(chat.sha256, sha256(b"GGUFmodel").hexdigest())
+        self.assertEqual(path.read_text(encoding="utf-8"), f"{CHAT}\n[models.chat.Vision]\npath = {folder}\n")
+        self.assertEqual(models.read(path).chat[-1].path, folder)
+        command, plan = models.import_command("loaf-v2", self.project, [chat], [])
+        self.assertIn(f"{folder}:/local/chat/0:ro", command)
+        item, = plan["chat"]
+        self.assertEqual(item["modelfile"].splitlines()[:3], [
+            "FROM /local/chat/0/model.gguf", "FROM /local/chat/0/projector.gguf", "ADAPTER /local/chat/0/adapter.bin"])
+        # Text inside quotes is kept as written.
+        self.assertIn('\nFROM /etc/passwd\n"""', item["modelfile"])
+        self.assertEqual(item["files"]["projector.gguf"]["sha256"], sha256(b"GGUFprojector").hexdigest())
+
+    # A folder that names anything but its own regular files, or is incomplete, is refused before Docker and the
+    # model list stays as it was.
+    def test_model_import_of_a_bad_exported_folder_is_refused_without_a_change(self):
+        path = self.write(CHAT)
+        text = path.read_text(encoding="utf-8")
+        cases = (
+            ("FROM /etc/passwd\n", "must name a file of the folder as ./NAME"),
+            ("from llama3:latest\n", "must name a file of the folder as ./NAME"),
+            ("FROM ./model.gguf\nADAPTER ../model.gguf\n", "must name a file of the folder as ./NAME"),
+            ("FROM ./gone.gguf\n", "must be a regular file"),
+            ("FROM ./adapter.bin\n", "is not a GGUF file"),
+            ("ADAPTER ./adapter.bin\nFROM ./model.gguf\n", "must start its files with a FROM line"),
+            ("PARAMETER stop x\n", "must start its files with a FROM line"))
+        for modelfile, message in cases:
+            folder = self.exported_folder(modelfile)
+            with self.subTest(modelfile=modelfile), patch("loaf.cli.Compose.execute") as execute, \
+                    patch.object(models, "import_models") as imported:
+                code, _, errors = self.invoke("model", "import", str(folder), "--as", "vision", "--models-file", str(path))
+                self.assertEqual(code, 1)
+                self.assertIn(message, errors)
+                execute.assert_not_called()
+                imported.assert_not_called()
+        # A linked file and a linked Modelfile are no regular files.
+        folder = self.exported_folder()
+        (folder / "projector.gguf").unlink()
+        (folder / "projector.gguf").symlink_to(folder / "model.gguf")
+        with patch("loaf.cli.Compose.execute") as execute:
+            code, _, errors = self.invoke("model", "import", str(folder), "--as", "vision", "--models-file", str(path))
+        self.assertEqual((code, "must be a regular file" in errors), (1, True))
+        execute.assert_not_called()
+        self.assertEqual(path.read_text(encoding="utf-8"), text)
+
+    # The models.ini parser accepts a folder with a Modelfile and refuses one without.
+    def test_the_parser_checks_a_chat_folder_for_its_modelfile(self):
+        folder = self.exported_folder()
+        found = read(f"[models.chat.vision]\npath = {folder}\n")
+        self.assertEqual(found.chat[0].path, folder)
+        (folder / "Modelfile").unlink()
+        with self.assertRaisesRegex(models.ModelFileError, "is a folder without a Modelfile"):
+            read(f"[models.chat.vision]\npath = {folder}\n")
+        # Without a Modelfile the same folder can still be a research model.
+        self.assertEqual(read(f"[models.research.vision]\npath = {folder}\n").research[0].path, folder)
+
+    # A running serving profile stops for the import and starts again, on CPU when it served on CPU.
+    def test_model_import_resumes_the_serving_profile_that_ran(self):
+        path = self.write(CHAT)
+        for cpu in (False, True):
+            gguf = self.local_gguf()
+            self.state.return_value = cli.ServingState(("online",), cpu)
+            order = []
+            with self.subTest(cpu=cpu), \
+                    patch("loaf.cli.Compose.execute", side_effect=lambda step: order.append(("stop", step.arguments[0]))), \
+                    patch.object(models, "import_models", side_effect=lambda *a, **k: order.append(("import",))), \
+                    patch("loaf.cli.execute_plan", side_effect=lambda compose, steps, **k: order.append(
+                        ("start", [step.arguments[0] for step in steps], compose.files))):
+                code, output, errors = self.invoke("model", "import", str(gguf), "--as", f"mine{cpu}",
+                                                   "--models-file", str(path))
+                self.assertEqual(code, 0, errors)
+                self.assertEqual([entry[0] for entry in order], ["stop", "import", "start"])
+                files = order[2][2]
+                self.assertEqual(any(file.name == "compose.cpu.yml" for file in files), cpu)
+                self.assertIn("up", order[2][1])
+                self.assertIn("The online serving profile runs again.", output)
+                self.assertNotIn("Next:", output)
+
+    # A failing import still starts serving again and adds no entry; a failing Docker query changes nothing.
+    def test_model_import_failures_resume_serving_and_leave_the_list_alone(self):
+        path = self.write(CHAT)
+        gguf = self.local_gguf()
+        self.state.return_value = cli.ServingState(("offline",), False)
+        with patch("loaf.cli.Compose.execute"), patch("loaf.cli.execute_plan") as started, \
+                patch.object(models, "import_models", side_effect=models.ModelError("import failed")):
+            code, _, errors = self.invoke("model", "import", str(gguf), "--as", "mine", "--models-file", str(path))
+        self.assertEqual((code, "import failed" in errors), (1, True))
+        started.assert_called_once()
+        self.assertEqual(path.read_text(encoding="utf-8"), CHAT)
+        self.state.side_effect = cli.DockerQueryError("no docker")
+        with patch("loaf.cli.Compose.execute") as execute, patch("loaf.cli.execute_plan") as started, \
+                patch.object(models, "import_models") as imported:
+            code, _, errors = self.invoke("model", "import", str(gguf), "--as", "mine", "--models-file", str(path))
+        self.assertEqual((code, "no docker" in errors), (1, True))
+        execute.assert_not_called()
+        started.assert_not_called()
+        imported.assert_not_called()
+        self.assertEqual(path.read_text(encoding="utf-8"), CHAT)
+
+    # download models does not resume: it never asks which profile runs.
+    def test_download_models_does_not_resume_serving(self):
+        path = self.write(CHAT)
+        with patch("loaf.cli.models_command") as command, patch("loaf.cli.Compose.execute"):
+            self.invoke("download", "models", "--models-file", str(path), "--dry-run")
+        self.assertFalse(command.call_args.kwargs.get("resume", False))
+        self.state.assert_not_called()
+
+    # Paths that a models.ini line cannot hold are refused, and an entry that does not read back is undone.
+    def test_model_import_refuses_unholdable_paths_and_undoes_a_bad_append(self):
+        path = self.write(CHAT)
+        text = path.read_text(encoding="utf-8")
+        odd = self.project / "files" / "odd\nname.gguf"
+        odd.parent.mkdir(exist_ok=True)
+        odd.write_bytes(b"GGUF" + b"x" * 20)
+        spaced = self.project / "files" / "trail .gguf "
+        spaced.write_bytes(b"GGUF" + b"x" * 20)
+        with patch("loaf.cli.Compose.execute") as execute, patch.object(models, "import_models") as imported:
+            for odd_path in (odd, spaced):
+                with self.subTest(path=odd_path):
+                    code, _, errors = self.invoke("model", "import", str(odd_path), "--as", "odd", "--models-file", str(path))
+                    self.assertEqual(code, 1)
+                    self.assertIn("control characters or leading or trailing whitespace", errors)
+        execute.assert_not_called()
+        imported.assert_not_called()
+        self.assertEqual(path.read_text(encoding="utf-8"), text)
+
+        gguf = self.local_gguf()
+        model_set, section = models.local_entry(path, "mine", gguf)
+        entry = model_set.chat[0]
+        # Another path than the one the file reads back with.
+        wrong = models.ChatModel("mine", "mine:latest", path=self.project / "elsewhere.gguf")
+        with self.assertRaisesRegex(models.ModelFileError, "restored and nothing was added"):
+            models.add_entry(path, section, wrong)
+        self.assertEqual(path.read_text(encoding="utf-8"), text)
+        # A section that reads back as two entries or as none is refused too.
+        with self.assertRaises(models.ModelFileError):
+            models.add_entry(path, section + "[models.chat.extra]\npath = " + str(gguf) + "\n", entry)
+        self.assertEqual(path.read_text(encoding="utf-8"), text)
+        models.add_entry(path, section, entry)
+        self.assertEqual([model.section for model in models.read(path).chat], ["small", "mine"])
+
+    # The dry-run option tells the truth about the transfer commands.
+    def test_the_dry_run_help_names_the_commands_that_read_docker_state(self):
+        for command in (("export",), ("import",), ("model", "export")):
+            with self.subTest(command=command):
+                code, output, _ = self.invoke(*command, "--help")
+                self.assertIn("read Docker state", " ".join(output.split()))
+                self.assertNotIn("Preview without running Docker", " ".join(output.split()))
+
+    # A GGUF file and a Hugging Face folder to import, below the project.
+    def local_gguf(self):
+        path = self.project / "files/own.gguf"
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"GGUF" + b"x" * 20)
+        return path
+
+    def local_folder(self):
+        path = self.project / "files/mine"
+        path.mkdir(parents=True, exist_ok=True)
+        (path / "config.json").write_text("{}", encoding="utf-8")
+        (path / "model.safetensors").write_bytes(b"weights")
+        return path
 
 
-# --- The research-models backup type replaces vllm ---
+# --- The models-research export type replaces vllm ---
 class BackupTypeTests(unittest.TestCase):
     # The type is portable, backed up with the other volumes and named in the resource lists.
     def test_research_models_is_a_portable_volume_type(self):
-        self.assertIn("research-models", transfer.TYPES)
-        self.assertIn("research-models", transfer.PORTABLE_TYPES)
-        self.assertIn("research-models", transfer.ALIASES["volumes"])
-        self.assertEqual(transfer.MANAGED_VOLUMES["research-models"], {"research-models": "data"})
+        self.assertIn("models-research", transfer.TYPES)
+        self.assertIn("models-research", transfer.PORTABLE_TYPES)
+        self.assertIn("models-research", transfer.ALIASES["volumes"])
+        self.assertEqual(transfer.MANAGED_VOLUMES["models-research"], {"models-research": "data"})
         self.assertNotIn("vllm", transfer.TYPES)
-        self.assertIn("research-models", transfer.default_backup_types(Path("/nonexistent"), terminal=False))
-        self.assertEqual(transfer.type_selection(["research-models"]).operations, [(True, "research-models")])
+        self.assertIn("models-research", transfer.default_export_types(
+            Path("/nonexistent"), config.Settings(), terminal=False, mcpo_enabled=False, insight_enabled=False,
+            training_enabled=False))
+        self.assertEqual(transfer.type_selection(["models-research"]).operations, [(True, "models-research")])
 
     # The retired vllm type is refused by name, not silently aliased.
     def test_the_vllm_type_is_refused(self):

@@ -71,8 +71,8 @@ class ReadinessTests(StockDefaultsTestCase):
 
     # Status inspects both profiles and recognizes the deployment's published port.
     def test_status_checks_both_profiles_and_recognizes_the_deployments_port(self):
-        models = "loaf-v2-ollama"
-        webui = "loaf-v2-open-webui"
+        models = "loaf-v2-models"
+        webui = "loaf-v2-chats"
         terminal = "loaf/open-terminal:v2"
         search_image = "loaf/searxng:v2"
         downloader, backend, frontend = transfer.image_names("loaf-v2")
@@ -236,6 +236,6 @@ class ReadinessTests(StockDefaultsTestCase):
                         self.assertIn("Docker Engine: [warn] 27.5.1 — Open Terminal uses legacy bridge isolation",
                                       config_section)
                         if not terminal_built:
-                            self.assertIn("No such image Run loaf build, or loaf restore images on an offline host.",
+                            self.assertIn("No such image Run loaf build, or loaf import images on an offline host.",
                                           images_section)
                         self.assertNotIn("\nTerminal\n", report)

@@ -1,13 +1,15 @@
 """The model INI and the two model stores: chat models for Ollama and research models for MS-SWIFT.
 
-A chat model is one GGUF file that `ollama create` registers in the Ollama volume. A research model is a folder of
-safetensors files that is copied, with loaf-model.json, into its own folder of the research-models volume.
+A chat model is one GGUF file, or an exported folder of a Modelfile with every file it names, that `ollama create`
+registers in the Ollama volume. A research model is a folder of
+safetensors files that is copied, with loaf-model.json, into its own folder of the models-research volume.
 Hugging Face entries are fetched on the host with the standard library, pinned to a full commit and checked against
 the repository's own size and SHA-256 metadata. The Docker work, which only copies and registers files, runs in one
 disposable container without a network.
 """
 
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from configparser import ConfigParser, Error as INIError
 from dataclasses import dataclass, field
 import fnmatch
@@ -17,6 +19,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tarfile
 from tempfile import TemporaryDirectory
 from time import monotonic
 import urllib.error
@@ -46,6 +49,13 @@ IMPORT_SCRIPT = "/usr/local/lib/loaf/import-models.py"
 IMPORT_MOUNT = "/import"
 LOCAL_MOUNT = "/local"
 PLAN_FILE = "plan.json"
+# The definition of an exported chat model, and the files it may name next to it.
+MODELFILE = "Modelfile"
+MODELFILE_LIMIT = 1024 * 1024
+PRIMARY_FILE = "model.gguf"
+DIRECTIVE = re.compile(r"\s*(FROM|ADAPTER)(?:\s+(.*?))?\s*", re.IGNORECASE)
+STORE_BLOB = re.compile(r"/ollama/models/blobs/(sha256-[0-9a-f]{64})")
+EXPORT_FILE = re.compile(r"\./([A-Za-z0-9][A-Za-z0-9._-]{0,127})")
 
 
 # Raised when a model list is invalid or a model cannot be downloaded or imported.
@@ -58,7 +68,7 @@ class ModelFileError(ModelError, ValueError):
     """A model list could not be read or contains an invalid entry."""
 
 
-# A chat model: one GGUF file from Hugging Face at a pinned commit, or a local file.
+# A chat model: one GGUF file from Hugging Face at a pinned commit, or a local GGUF file or exported folder.
 @dataclass(frozen=True)
 class ChatModel:
     section: str
@@ -162,7 +172,11 @@ def chat_entry(ini: Path, name: str, values) -> ChatModel:
     source = section_source(values, CHAT_KEYS, "model_gguf", "revision_gguf")
     ollama = chat_name(values.get("name", name), "name")
     if source == "path":
-        return ChatModel(name, ollama, path=source_path(ini, values["path"]))
+        path = source_path(ini, values["path"])
+        if path.is_dir() and not (path / MODELFILE).is_file():
+            raise ValueError(f"path {path} is a folder without a {MODELFILE}: a chat model is a .gguf file or an "
+                             "exported model folder")
+        return ChatModel(name, ollama, path=path)
     repository, _, quantization = values["model_gguf"].partition(":")
     try:
         repository = repository_value(repository)
@@ -358,6 +372,9 @@ class ChatImport:
     size: int
     mounted: bool = False
     section: str = ""
+    # An exported folder: its Modelfile, with ./NAME for every file, and each file's size and SHA-256.
+    modelfile: str = ""
+    files: dict = field(default_factory=dict)
 
 
 # A research model ready to copy: its folder name, files and manifest.
@@ -431,11 +448,60 @@ def mountable(path: Path) -> Path:
     return path
 
 
-# Read a chat model's local GGUF file.
+# The FROM and ADAPTER lines of a Modelfile as (line number, keyword, value), leaving out quoted multi-line text.
+def file_directives(text: str) -> Iterator[tuple[int, str, str]]:
+    inside = False
+    for number, line in enumerate(text.splitlines()):
+        if not inside and (match := DIRECTIVE.fullmatch(line)):
+            yield number, match[1].upper(), match[2] or ""
+        if line.count('"""') % 2:
+            inside = not inside
+
+
+# Replace the value of every FROM and ADAPTER line.
+def rewrite_directives(text: str, value: Callable[[str], str]) -> str:
+    lines = text.splitlines()
+    for number, keyword, old in file_directives(text):
+        lines[number] = f"{keyword} {value(old)}"
+    return "\n".join(lines) + "\n"
+
+
+# Read a chat model's exported folder: its Modelfile may name only regular files of the folder, as ./NAME.
+def local_chat_folder(model: ChatModel, path: Path) -> ChatImport:
+    modelfile = path / MODELFILE
+    if modelfile.is_symlink() or not modelfile.is_file() or modelfile.stat().st_size > MODELFILE_LIMIT:
+        raise ModelError(f"{path} needs a {MODELFILE} that is a regular file below 1 MiB.")
+    try:
+        text = modelfile.read_text(encoding="utf-8")
+    except UnicodeError as exc:
+        raise ModelError(f"{modelfile} is not UTF-8 text.") from exc
+    files: dict[str, dict] = {}
+    for _, keyword, value in file_directives(text):
+        match = EXPORT_FILE.fullmatch(value)
+        if not match:
+            raise ModelError(f"{modelfile}: {keyword} {value!r} must name a file of the folder as ./NAME.")
+        name = match[1]
+        if name not in files:
+            target = path / name
+            files[name] = {"sha256": file_digest(target), "size": target.stat().st_size}
+            if keyword == "FROM":
+                with target.open("rb") as source:
+                    if source.read(4) != b"GGUF":
+                        raise ModelError(f"{target} is not a GGUF file.")
+    if not files or next(file_directives(text))[1] != "FROM":
+        raise ModelError(f"{modelfile} must start its files with a FROM line.")
+    first = files[next(iter(files))]
+    return ChatImport(model.ollama_name, path, first["sha256"], first["size"], mounted=True, section=model.section,
+                      modelfile=text, files=files)
+
+
+# Read a chat model's local GGUF file or exported folder.
 def local_chat(model: ChatModel) -> ChatImport:
     path = mountable(model.path)
+    if path.is_dir():
+        return local_chat_folder(model, path)
     if path.suffix.lower() != ".gguf":
-        raise ModelError(f"[models.chat.{model.section}] path {path} must be one .gguf file.")
+        raise ModelError(f"[models.chat.{model.section}] path {path} must be one .gguf file or an exported model folder.")
     digest = file_digest(path)
     with path.open("rb") as source:
         if source.read(4) != b"GGUF":
@@ -461,26 +527,30 @@ def image_name(namespace: str) -> str:
 
 
 # Describe the imports as the container's plan: where each file is mounted and what it must hash to.
-def import_plan(chat: Sequence[ChatImport], research: Sequence[ResearchImport], mounts: dict[Path, str]) -> dict:
+def import_plan(chat: Sequence[ChatImport], research: Sequence[ResearchImport], mounts: dict[Path, str],
+                new_only: bool = False) -> dict:
     def where(path: Path) -> str:
         return mounts.get(path, str(path))
 
     return {"chat": [{"name": item.name, "section": item.section, "path": where(item.file), "sha256": item.sha256,
-                      "size": item.size}
+                      "size": item.size, "files": item.files,
+                      "modelfile": rewrite_directives(item.modelfile, lambda name: f"{where(item.file)}/{name[2:]}")
+                      if item.files else ""}
                      for item in chat],
             "research": [{"name": item.name, "path": where(item.folder), "manifest": item.manifest}
-                         for item in research]}
+                         for item in research],
+            "new_only": new_only}
 
 
 # The docker run arguments for the import container, without the network and with only the needed mounts.
 def import_command(namespace: str, scratch: Path, chat: Sequence[ChatImport], research: Sequence[ResearchImport],
-                   image: str = "") -> tuple[list[str], dict]:
+                   image: str = "", new_only: bool = False) -> tuple[list[str], dict]:
     mounts: dict[Path, str] = {}
-    volumes = ["-v", f"{scratch}:{IMPORT_MOUNT}:ro", "-v", f"{namespace}-ollama:/ollama",
-               "-v", f"{namespace}-research-models:/research-models"]
+    volumes = ["-v", f"{scratch}:{IMPORT_MOUNT}:ro", "-v", f"{namespace}-models:/ollama",
+               "-v", f"{namespace}-models-research:/research-models"]
     for item in chat:
         if item.mounted:
-            mounts[item.file] = f"{LOCAL_MOUNT}/{CHAT}/{len(mounts)}.gguf"
+            mounts[item.file] = f"{LOCAL_MOUNT}/{CHAT}/{len(mounts)}" + ("" if item.files else ".gguf")
             volumes += ["-v", f"{item.file}:{mounts[item.file]}:ro"]
         else:
             mounts[item.file] = f"{IMPORT_MOUNT}/{item.file.relative_to(scratch).as_posix()}"
@@ -495,24 +565,27 @@ def import_command(namespace: str, scratch: Path, chat: Sequence[ChatImport], re
                "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--tmpfs", "/tmp:rw,size=256m",
                "-e", "HOME=/tmp", *volumes, "--entrypoint", "python3", image or image_name(namespace),
                IMPORT_SCRIPT, f"{IMPORT_MOUNT}/{PLAN_FILE}"]
-    return command, import_plan(chat, research, mounts)
+    return command, import_plan(chat, research, mounts, new_only)
 
 
 # Copy the models into their volumes and register the chat models in Ollama.
 def import_models(project: Path, namespace: str, scratch: Path, chat: Sequence[ChatImport],
-                  research: Sequence[ResearchImport], *, verbose: int = 0, image: str = "") -> None:
-    """Run the import container once for all prepared models; it verifies every checksum again."""
+                  research: Sequence[ResearchImport], *, verbose: int = 0, image: str = "",
+                  new_only: bool = False) -> None:
+    """Run the import container once for all prepared models; it verifies every checksum again.
+
+    new_only refuses a model that the stores hold already, instead of registering or accepting it again."""
     from .transfer import ensure_compose_volume
 
     image = image or image_name(namespace)
     if subprocess.run(["docker", "image", "inspect", image], cwd=project, stdout=subprocess.DEVNULL,
                       stderr=subprocess.DEVNULL).returncode:
         raise ModelError(f"The image {image} is missing. Build it with loaf build.")
-    command, plan = import_command(namespace, scratch, chat, research, image)
+    command, plan = import_command(namespace, scratch, chat, research, image, new_only)
     (scratch / PLAN_FILE).write_text(json.dumps(plan), encoding="utf-8")
     scratch.chmod(0o755)
     (scratch / PLAN_FILE).chmod(0o644)
-    for key in ("ollama", "research-models"):
+    for key in ("models", "models-research"):
         ensure_compose_volume(project, namespace, key)
     if verbose >= 2:
         print("+ " + " ".join(command), flush=True)
@@ -555,3 +628,285 @@ def prepare(models: ModelSet, scratch: Path, *, download: bool,
 # A scratch folder on the disk that has room for GGUF files.
 def scratch_folder() -> TemporaryDirectory:
     return TemporaryDirectory(prefix="loaf-models-", dir=assets.disk_temp_dir())
+
+
+# --- One model at a time: loaf model import and loaf model export ---
+# Describe a new path entry of the model INI for a local GGUF file or Hugging Face folder.
+def local_entry(ini: Path, name: str, path: Path) -> tuple[ModelSet, str]:
+    """The model set holding the one new entry, and the INI text that adds it.
+
+    A GGUF file or a folder with a Modelfile is a chat model, any other folder a research model. An existing entry of the same name is never replaced,
+    and no entry of the INI is changed.
+    """
+    if any(ord(char) < 32 or ord(char) == 127 for char in str(path)) or str(path) != str(path).strip():
+        raise ModelFileError(f"{path!r} has control characters or leading or trailing whitespace, which a models.ini "
+                             "path cannot hold. Rename the file or folder.")
+    try:
+        if path.is_file() or (path / MODELFILE).is_file():
+            entry = chat_entry(ini, name, {"path": str(path)})
+            store, models = CHAT, ModelSet(chat=(entry,))
+        elif path.is_dir():
+            entry = research_entry(ini, name, {"path": str(path)})
+            store, models = RESEARCH, ModelSet(research=(entry,))
+        else:
+            raise ModelFileError(f"{path} is neither a GGUF file, a model folder with a Modelfile nor a folder in Hugging Face layout.")
+    except ValueError as exc:
+        if isinstance(exc, ModelFileError):
+            raise
+        raise ModelFileError(f"--as {name}: {exc}.") from exc
+
+    try:
+        text = ini.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError) as exc:
+        raise ModelFileError(f"Cannot read model list {ini}: {exc}") from exc
+    for old in ini_entries(ini, text):
+        if isinstance(old, ChatModel) == (store == CHAT) and (
+                (old.section.lower() == name.lower() or old.ollama_name == entry.ollama_name) if store == CHAT
+                else old.name.lower() == name.lower()):
+            raise ModelFileError(f"{ini} has [models.{store}.{old.section if store == CHAT else old.name}] already. "
+                                 "Choose another name with --as; loaf never changes an existing entry.")
+    if not os.access(ini, os.W_OK):
+        raise ModelFileError(f"{ini} is not writable, so the entry cannot be added. Select another list with --models-file.")
+
+    return models, f"[models.{store}.{name}]\npath = {path}\n"
+
+
+# Append the entry that local_entry made, after a blank line, and read the file back.
+def add_entry(ini: Path, section: str, entry: ChatModel | ResearchModel) -> None:
+    """Append the section, then parse the file again: exactly one entry must be new and carry the entry's path.
+    Otherwise the file is restored to its earlier bytes and the import is refused."""
+    original = ini.read_bytes()
+    text = original.decode("utf-8-sig")
+    with ini.open("a", encoding="utf-8") as output:
+        output.write(("" if not text or text.endswith("\n\n") else "\n" if text.endswith("\n") else "\n\n") + section)
+    try:
+        before = list(ini_entries(ini, text))
+        after = list(ini_entries(ini, ini.read_text(encoding="utf-8-sig")))
+        added = after[len(before):]
+        ok = (len(after) == len(before) + 1 and after[:len(before)] == before and added[0].path == entry.path
+              and type(added[0]) is type(entry))
+    except (ModelFileError, OSError, UnicodeError):
+        ok = False
+    if not ok:
+        ini.write_bytes(original)
+        raise ModelFileError(f"{ini} did not read back with exactly the new entry for {entry.path}; it was "
+                             "restored and nothing was added.")
+
+
+# Ollama writes a model's definition on request and keeps every file of the model as a blob. A throwaway Ollama of the
+# offline image reads the model store read-only and sends the definition and the blobs that it names as one tar,
+# without a network.
+EXPORT_CHAT_SCRIPT = r"""
+set -euo pipefail
+export HOME=/tmp OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS=/ollama/models OLLAMA_NO_CLOUD=1 OLLAMA_NOPRUNE=1
+ollama serve >/tmp/ollama.log 2>&1 &
+server=$!
+cleanup() {
+    kill "$server" 2>/dev/null || true
+    wait "$server" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+if ! timeout 60 bash -c 'until ollama list >/dev/null 2>&1; do sleep 0.25; done'; then
+    tail -20 /tmp/ollama.log >&2
+    exit 1
+fi
+mkdir /tmp/definition
+if ! timeout 60 ollama show --modelfile -- "$1" > /tmp/definition/Modelfile; then
+    echo "Ollama has no model $1." >&2
+    exit 1
+fi
+mapfile -t blobs < <(grep -oE '^(FROM|ADAPTER) /ollama/models/blobs/sha256-[0-9a-f]{64}$' /tmp/definition/Modelfile \
+    | sed 's|.*/||' | sort -u)
+if (( ${#blobs[@]} == 0 )); then
+    echo "The definition of $1 names no file of the model store." >&2
+    exit 1
+fi
+tar -cf - -C /tmp/definition Modelfile -C /ollama/models/blobs "${blobs[@]}"
+"""
+
+# Keep the saved definition that 'loaf run offline' replays: replace it atomically, from standard input.
+SAVE_MODELFILE_SCRIPT = """\
+set -eu
+destination=/ollama/config/$1.model
+mkdir -p -- "$(dirname -- "$destination")"
+temporary=$(mktemp "$destination.tmp.XXXXXX")
+trap 'rm -f -- "$temporary"' EXIT
+cat > "$temporary"
+mv -fT -- "$temporary" "$destination"
+trap - EXIT
+"""
+
+
+# The docker run prefix of a disposable export container: no network, a read-only system, one volume.
+def export_container(namespace: str, volume: str, target: str, *, writable: bool = False) -> list[str]:
+    mount = f"type=volume,source={namespace}-{volume},target={target},volume-nocopy" + ("" if writable else ",readonly")
+    return ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--tmpfs", "/tmp",
+            *(("-i",) if writable else ()), "--mount", mount]
+
+
+# Whether the models-research volume holds a model of this name.
+def research_stored(project: Path, namespace: str, name: str) -> bool:
+    from .transfer import existing_volume
+
+    if existing_volume(project, f"{namespace}-models-research") is None:
+        return False
+    command = [*export_container(namespace, "models-research", "/research-models"), "--entrypoint", "test",
+               image_name(namespace), "-f", f"/research-models/{name}/{MANIFEST}"]
+    return subprocess.run(command, cwd=project, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+
+
+# What a model export names: a chat model of Ollama or a research model folder.
+@dataclass(frozen=True)
+class ExportChoice:
+    store: str
+    name: str
+
+
+# The models.ini section name for an exported model: its repository part without the tag, in the FOLDER rule.
+def section_name(ollama_name: str) -> str:
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", ollama_name.partition(":")[0]).lstrip("._-")[:96]
+    return name or "model"
+
+
+# Decide which model NAME means.
+def export_choice(ini: Path | None, name: str, project: Path, namespace: str) -> ExportChoice:
+    """A chat model of the model list (by section or Ollama name), a research model of the list, else a research
+    folder in the volume, else an Ollama model such as a chat export of a checkpoint."""
+    listed = read(ini) if ini is not None and ini.is_file() else ModelSet()
+    chat = [model for model in listed.chat if name.lower() == model.section.lower()
+            or name.lower() == model.ollama_name or f"{name.lower()}:latest" == model.ollama_name]
+    research = [model for model in listed.research if name.lower() == model.name.lower()]
+    if chat and research:
+        raise ModelError(f"{name} names a chat and a research model of {ini}. Rename one of them.")
+    if research or (not chat and FOLDER.fullmatch(name) and research_stored(project, namespace, name)):
+        return ExportChoice(RESEARCH, research[0].name if research else name)
+    if chat:
+        return ExportChoice(CHAT, chat[0].ollama_name)
+    try:
+        return ExportChoice(CHAT, chat_name(name))
+    except ValueError as exc:
+        raise ModelError(f"{name} is neither a model of {ini} nor an Ollama model name: {exc}") from exc
+
+
+# Refuse a destination that already holds something, before any Docker work.
+def empty_destination(path: Path) -> None:
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        raise ModelError(f"{path} is not a folder.")
+    if path.is_dir() and any(path.iterdir()):
+        raise ModelError(f"{path} is not empty. Choose a new or empty folder with --to.")
+
+
+# Create the destination folder owner-only and remove what a failed export wrote, and the folder if it is new.
+@contextmanager
+def new_files(destination: Path) -> Iterator[list[Path]]:
+    created = not destination.exists()
+    destination.mkdir(parents=True, exist_ok=True)
+    destination.chmod(0o700)
+    written: list[Path] = []
+    try:
+        yield written
+    except BaseException:
+        for file in written:
+            file.unlink(missing_ok=True)
+        if created:
+            destination.rmdir()
+        raise
+
+
+# Create a new owner-only file for writing; an existing file is never replaced.
+def create_file(target: Path, written: list[Path]):
+    written.append(target)
+    return os.fdopen(os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600), "wb")
+
+
+# Write one regular member of a tar stream to a new file.
+def copy_member(received: tarfile.TarFile, member: tarfile.TarInfo, target: Path, written: list[Path]) -> None:
+    if not member.isreg():
+        raise ModelError(f"The model store sent {member.name!r}, which is not a plain file.")
+    with received.extractfile(member) as source, create_file(target, written) as output:
+        for block in iter(lambda: source.read(CHUNK), b""):
+            output.write(block)
+
+
+# The Modelfile of an exported chat model: every file that the store's definition names becomes ./NAME.
+def exported_modelfile(text: str) -> tuple[str, dict[str, str]]:
+    """Return the definition with relative file names and the file name of each store blob. The first file is
+    model.gguf; further files keep the name of their blob."""
+    names: dict[str, str] = {}
+
+    def relative(value: str) -> str:
+        match = STORE_BLOB.fullmatch(value)
+        if not match:
+            raise ModelError(f"The definition names {value!r}, which is no file of the model store.")
+        return "./" + names.setdefault(match[1], PRIMARY_FILE if not names else match[1])
+
+    rewritten = rewrite_directives(text, relative)
+    if not names:
+        raise ModelError("The definition names no file of the model store.")
+    return rewritten, names
+
+
+# Copy a chat model's definition and files out of the Ollama volume, then keep its saved definition current.
+def export_chat(project: Path, namespace: str, name: str, destination: Path) -> None:
+    """Write destination/Modelfile and every file that it names, one after the other as the tar arrives, so that
+    the copy needs the model's size once. The Modelfile uses ./NAME for each file; model.gguf is the first.
+
+    A disposable container without a network reads the volume read-only. The saved definition that 'loaf run
+    offline' replays is then written again, with the store's own paths, in a second container that mounts the
+    volume to write that one file.
+    """
+    from .transfer import docker_stream, ensure_compose_volume
+
+    image = image_name(namespace)
+    if subprocess.run(["docker", "image", "inspect", image], cwd=project, stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL).returncode:
+        raise ModelError(f"The image {image} is missing. Build it with loaf build.")
+    ensure_compose_volume(project, namespace, "models")
+    command = [*export_container(namespace, "models", "/ollama"), "--entrypoint", "/bin/bash", image, "-c",
+               EXPORT_CHAT_SCRIPT, "loaf-export-model", name]
+    with new_files(destination) as written, docker_stream(project, command, f"Read {name}") as stream, \
+            tarfile.open(fileobj=stream, mode="r|") as received:
+        members = iter(received)
+        first = next(members, None)
+        if first is None or first.name != MODELFILE or not first.isreg() or first.size > MODELFILE_LIMIT:
+            raise ModelError(f"The model store sent no {MODELFILE} of {name} first.")
+        original = received.extractfile(first).read()
+        modelfile, names = exported_modelfile(original.decode("utf-8"))
+        for member in members:
+            if member.name not in names:
+                raise ModelError(f"The model store sent {member.name!r}, which {name} does not name.")
+            copy_member(received, member, destination / names.pop(member.name), written)
+        if names:
+            raise ModelError(f"The model store did not send {', '.join(names)} of {name}.")
+        with create_file(destination / MODELFILE, written) as output:
+            output.write(modelfile.encode("utf-8"))
+        with (destination / PRIMARY_FILE).open("rb") as gguf:
+            if gguf.read(4) != b"GGUF":
+                raise ModelError(f"{name} is not a GGUF file in the model store.")
+    save = [*export_container(namespace, "models", "/ollama", writable=True), "--entrypoint", "/bin/sh", image, "-c",
+            SAVE_MODELFILE_SCRIPT, "loaf-save-modelfile", name]
+    subprocess.run(save, cwd=project, input=original, check=True)
+
+
+# Copy a research model's folder out of the models-research volume.
+def export_research(project: Path, namespace: str, name: str, destination: Path) -> None:
+    """Write the model's files to destination as the tar arrives. loaf-model.json stays behind: import writes a new
+    one. A failure removes what was written."""
+    from .transfer import docker_stream
+
+    image = image_name(namespace)
+    command = [*export_container(namespace, "models-research", "/research-models"), "--entrypoint", "tar", image,
+               "-cf", "-", "-C", "/research-models", name]
+    with new_files(destination) as written, docker_stream(project, command, f"Read {name}") as stream, \
+            tarfile.open(fileobj=stream, mode="r|") as received:
+        for member in received:
+            relative = member.name.removeprefix(f"{name}/")
+            if member.isdir() and relative == name:
+                continue
+            if "/" in relative or member.name.startswith(("/", "..")):
+                raise ModelError(f"The model store sent {member.name!r}, which is not a plain file.")
+            if research_member(relative) and relative != MANIFEST:
+                copy_member(received, member, destination / relative, written)
+        check_research_files(ResearchModel(name), [file.name for file in written])

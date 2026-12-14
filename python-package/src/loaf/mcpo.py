@@ -30,7 +30,7 @@ def image_name(namespace: str) -> str:
 
 # Name the deployment's MCPO volume.
 def volume_name(namespace: str) -> str:
-    return f"{namespace}-mcpo"
+    return f"{namespace}-tools"
 
 
 # JSON object hook that rejects duplicate keys, which could hide a value.

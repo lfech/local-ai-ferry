@@ -297,7 +297,7 @@ class SwiftGateTests(SwiftWorkerCase):
         self.addCleanup(subprocess.run, ["docker", "network", "rm", name], capture_output=True)
         for container in (f"{name}-ui", f"{name}-gate"):
             self.addCleanup(subprocess.run, ["docker", "rm", "-f", container], capture_output=True)
-        docker("run", "-d", "--name", f"{name}-ui", "--network", name, "--network-alias", "research-ui", "--read-only",
+        docker("run", "-d", "--name", f"{name}-ui", "--network", name, "--network-alias", "research-ui-backend", "--read-only",
                "--entrypoint", "python3", self.image, "-m", "http.server", "7860", "--directory", "/opt/loaf-swift")
         docker("run", "-d", "--name", f"{name}-gate", "--network", name, "--user", "0:0", "--read-only",
                "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--security-opt", "no-new-privileges:true",

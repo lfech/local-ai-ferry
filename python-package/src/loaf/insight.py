@@ -50,7 +50,7 @@ COMPONENTS = (
     Component("openlit", "insight.openlit", "OpenLIT", ("insight-openlit-clickhouse", "insight-openlit"),
               ("insight-openlit-clickhouse", "insight-openlit"),
               ("loaf/insight-openlit-clickhouse", "loaf/insight-openlit"),
-              ("openlit-clickhouse", "openlit-data")),
+              ("telemetry", "telemetry-dashboard")),
     Component("telemetry", "insight.telemetry", "Telemetry collector", (COLLECTOR,), (COLLECTOR,), ("loaf/telemetry",)),
     Component("ui", "research.ui", "MS-SWIFT web UI", (training.UI_SERVICE, training.GATE_SERVICE), (training.UI_SERVICE,),
               (training.IMAGE,), profile=RESEARCH_PROFILE),
@@ -272,13 +272,6 @@ def dashboards_notes(settings: config.Settings) -> list[tuple[str, str]]:
     labels = " and ".join(component.label for component in off)
     return [(f"{labels} {'is' if len(off) == 1 else 'are'} off. Set enabled = manual, then run loaf setup "
              "insight-key and loaf build.", ", ".join(sections))]
-
-
-# Map the include_in_backup settings to the insight archive types a default backup saves.
-def backup_types(settings: config.Settings) -> tuple[str, ...]:
-    """The insight archive types that a backup without types saves, following the include_in_backup settings."""
-    return tuple(f"insight-{name}" for name in DASHBOARDS
-                 if enabled(settings, name) and getattr(settings, f"insight_{name}_include_in_backup"))
 
 
 # Select the Compose overlays of the insight services.

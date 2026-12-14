@@ -163,7 +163,7 @@ class ModelWorkflow:
     # Name the model volume of one fixture project.
     @staticmethod
     def model_volume(compose):
-        return f"{compose.project_name}-ollama"
+        return f"{compose.project_name}-models"
 
     # Remove a leftover volume if the daemon still has it.
     @staticmethod
@@ -300,7 +300,7 @@ class ModelWorkflow:
             for tag in existing:
                 tag.unlink()
         """, f"{repository}/{tag}")
-        self.workflow(compose, "offline", import_definitions=True)
+        self.workflow(compose, "offline")
         self.assertEqual(self.invoke(compose, "offline", "ps", "--all", "--quiet", "open-webui").strip(), "")
         backend = self.container_id(compose, "offline", "ollama-offline")
         self.workflow(compose, "offline")
@@ -327,7 +327,7 @@ class ModelWorkflow:
         self.assertEqual(self.container_id(compose, "offline", "open-webui"), webui)
         self.assertNotIn(alias, self.model_names(compose, "offline"))
 
-        self.workflow(compose, "offline", import_definitions=True)
+        self.workflow(compose, "offline")
         self.assert_stopped(webui)
         self.workflow(compose, "offline")
         self.assertEqual(self.model_names(compose, "offline"), {CACHED_MODEL, DISPLAY_NAME, alias})

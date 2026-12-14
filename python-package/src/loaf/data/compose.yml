@@ -9,7 +9,7 @@ x-ollama-gpu: &ollama-gpu
   image: loaf/ollama-offline:${LOAF_NAMESPACE:-latest}
   pull_policy: never
   volumes:
-    - ollama:/ollama
+    - models:/ollama
   environment: &ollama-settings
     OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-${LOAF_INI_CONTEXT_LENGTH:-16384}}
     OLLAMA_STARTUP_TIMEOUT: ${OLLAMA_STARTUP_TIMEOUT:-${LOAF_INI_STARTUP_TIMEOUT:-60}}
@@ -41,7 +41,7 @@ x-webui: &webui
   image: loaf/open-webui:${LOAF_NAMESPACE:-latest}
   pull_policy: never
   volumes:
-    - open-webui:/app/backend/data
+    - chats:/app/backend/data
   environment: &webui-settings
     OLLAMA_BASE_URL: http://ollama-offline:11434
     WEBUI_AUTH: "${LOAF_WEBUI_AUTH:-true}"
@@ -117,9 +117,9 @@ services:
     environment:
       LOAF_MCPO_GENERATION: "${LOAF_MCPO_GENERATION:-}"
     volumes:
-      - mcpo:/srv/mcpo:ro
+      - tools:/srv/mcpo:ro
       - type: volume
-        source: mcpo
+        source: tools
         target: /state
         volume:
           subpath: state
@@ -148,7 +148,7 @@ services:
         OLLAMA_IMAGE: ${OLLAMA_IMAGE:-${LOAF_INI_OLLAMA_IMAGE:-ollama/ollama:0.40.18@sha256:1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec}}
         OLLAMA_MODE: ${OLLAMA_MODE:-${LOAF_INI_OLLAMA_MODE:-cuda13}}
     volumes:
-      - ollama:/ollama
+      - models:/ollama
     # Has Internet access for manual `ollama pull` commands.
     networks: [download]
     healthcheck:
@@ -253,7 +253,7 @@ services:
     secrets: [terminal-server-key]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - open-webui:/var/lib/loaf-webui:ro
+      - chats:/var/lib/loaf-webui:ro
     networks: [terminal-control]
     healthcheck:
       test: [CMD, curl, --noproxy, "*", -fsS, http://terminal-server:8000/health]
@@ -348,7 +348,7 @@ services:
       CLICKHOUSE_DATABASE: openlit
       # The entrypoint runs the init scripts only on an empty volume. Leaving this unset skips the temporary
       # server on later starts, which otherwise delays OpenLIT by about a minute.
-    volumes: [openlit-clickhouse:/var/lib/clickhouse]
+    volumes: [telemetry:/var/lib/clickhouse]
     networks: [insight-openlit]
     healthcheck:
       test: [CMD-SHELL, 'clickhouse-client --host=insight-openlit-clickhouse --user=default --password="$$CLICKHOUSE_PASSWORD" --query="SELECT 1"']
@@ -387,7 +387,7 @@ services:
       DOCKER_PORT: "3010"
     depends_on:
       insight-openlit-clickhouse: {condition: service_healthy}
-    volumes: [openlit-data:/app/client/data]
+    volumes: [telemetry-dashboard:/app/client/data]
     ports:
       - target: 3000
         published: "${LOAF_INSIGHT_OPENLIT_PORT:-3300}"
@@ -426,20 +426,21 @@ services:
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     working_dir: /runs
-    # It listens on its address in the internal network alone, where only the gate connects.
-    command: [swift, web-ui, --server_name, research-ui, --server_port, "7860", --lang, en]
+    # It listens on its address in the internal network alone, where only the gate connects. The alias exists only in
+    # that network: the service name also resolves to its address in research-llm when the UI joins it.
+    command: [swift, web-ui, --server_name, research-ui-backend, --server_port, "7860", --lang, en]
     tmpfs:
       - /tmp:rw,exec,nosuid,nodev,size=4g
     labels:
       loaf.research.worker: "1"
     volumes:
       - type: volume
-        source: research-models
+        source: models-research
         target: /models
         read_only: true
       # Only the web UI's own folder, a real mount boundary: loaf reads no release records from it.
       - type: volume
-        source: research-training
+        source: models-training
         target: /runs
         volume:
           subpath: ui
@@ -449,10 +450,12 @@ services:
         target: /datasets
         read_only: true
     shm_size: 2g
-    networks: [research-ui-backend]
+    networks:
+      research-ui-backend:
+        aliases: [research-ui-backend]
     dns: [127.0.0.1]
     healthcheck:
-      test: [CMD, python3, -c, "import urllib.request as u; u.urlopen('http://research-ui:7860/', timeout=4)"]
+      test: [CMD, python3, -c, "import urllib.request as u; u.urlopen('http://research-ui-backend:7860/', timeout=4)"]
       interval: 5s
       timeout: 6s
       retries: 40
@@ -480,7 +483,7 @@ services:
     working_dir: /opt/loaf-swift
     command: [python3, /opt/loaf-swift/gate.py]
     environment:
-      LOAF_RESEARCH_UI_BACKEND: http://research-ui:7860
+      LOAF_RESEARCH_UI_BACKEND: http://research-ui-backend:7860
       LOAF_RESEARCH_UI_NAMESPACE: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}"
     secrets: [research-ui-accounts]
     ports:
@@ -518,21 +521,21 @@ secrets:
 
 # --- Durable data: these literal names are also used by backup/restore commands ---
 volumes:
-  ollama:
-    # The deployment namespace, loaf or loaf-NAME, starts each literal name.
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-ollama"
-  open-webui:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-open-webui"
-  mcpo:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-mcpo"
-  openlit-clickhouse:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-openlit-clickhouse"
-  openlit-data:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-openlit-data"
-  research-models:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-models"
-  research-training:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-training"
+  models:
+    # The deployment namespace, loaf or loaf-NAME, starts each literal name; the key is the archive type.
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-models"
+  models-research:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-models-research"
+  models-training:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-models-training"
+  chats:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-chats"
+  tools:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-tools"
+  telemetry:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-telemetry"
+  telemetry-dashboard:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-telemetry-dashboard"
 
 # --- Routing: downloader access and browser publishing are separate from Ollama ---
 networks:

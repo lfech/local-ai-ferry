@@ -84,7 +84,6 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertEqual(Path(variables["LOAF_INSIGHT_OPENLIT_SECRET_FILE"]).name, "insight-openlit.env")
         self.assertEqual(variables["LOAF_INSIGHT_OPENLIT_URL"], "http://localhost:3300")
         self.assertFalse(any("LANGFUSE" in name or "SCORES" in name for name in variables))
-        self.assertEqual(insight.backup_types(settings), ("insight-openlit",))
         self.assertEqual(insight.describe_modes(settings), "ui true, telemetry manual, openlit manual")
         self.assertIsNone(insight.problem(settings))
 

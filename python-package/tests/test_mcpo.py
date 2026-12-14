@@ -568,9 +568,9 @@ class McpoDefinitionTests(StockDefaultsTestCase):
 
     # MCPO backup type is opt-in and can be selected explicitly.
     def test_backup_type_is_opt_in_and_explicit_selection_is_supported(self):
-        self.assertNotIn("mcpo", transfer.expand_types(["volumes"]))
-        self.assertIn("mcpo", transfer.expand_types(["volumes"], mcpo_available=True))
-        self.assertEqual(transfer.expand_types(["mcpo"]), ("mcpo",))
+        self.assertNotIn("tools", transfer.expand_types(["volumes"]))
+        self.assertIn("tools", transfer.expand_types(["volumes"], mcpo_available=True))
+        self.assertEqual(transfer.expand_types(["tools"]), ("tools",))
 
     # A custom definition is archived while unrelated JSON is ignored.
     def test_custom_config_definition_is_included_and_other_json_is_ignored(self):
@@ -595,7 +595,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             archive.addfile(root)
         output.seek(0)
         with self.assertRaisesRegex(transfer.TransferError, "prepared generation"):
-            transfer.check_member("mcpo.tar", output)
+            transfer.check_member("tools.tar", output)
 
     # An excluded archive disables MCPO but keeps its definition.
     def test_excluded_archive_disables_mcpo_and_keeps_its_definition(self):
@@ -610,7 +610,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             transfer.backup(project, archive_file, lambda: None, types=("config",), skip_mcpo=True)
             archive = transfer.open_archive(archive_file)
             self.assertTrue(archive.skip_mcpo)
-            self.assertNotIn("mcpo", archive.items)
+            self.assertNotIn("tools", archive.items)
             target = project / "target"
             restored = transfer.restore(target, archive, configuration=((), target / "config", ""))
             self.assertFalse(restored.settings.mcpo_enabled)
@@ -637,9 +637,9 @@ class McpoWorkflowTests(unittest.TestCase):
             def remove(*args):
                 subprocess.run(["docker", *args], capture_output=True, check=False)
 
-            webui_volume = f"{namespace}-open-webui"
+            webui_volume = f"{namespace}-chats"
             self.addCleanup(remove, "image", "rm", image, helper, backend, webui_image)
-            self.addCleanup(remove, "volume", "rm", volume, webui_volume, f"{namespace}-ollama")
+            self.addCleanup(remove, "volume", "rm", volume, webui_volume, f"{namespace}-models")
             self.addCleanup(remove, "network", "rm", *(f"{namespace}_{key}" for key in (
                 "mcpo-control", "inference", "web", "terminal-control", "search-control",
             )))
@@ -774,7 +774,7 @@ with urlopen(Request(tool['url'] + '/' + tool['path'], headers={'Authorization':
             start_and_verify()
             archive_file = project / "test.tar.gz"
             namespace_name = config.namespace_name(namespace)
-            transfer.backup(project, archive_file, lambda: None, types=("images", "mcpo"), namespace=namespace,
+            transfer.backup(project, archive_file, lambda: None, types=("images", "tools"), namespace=namespace,
                             namespace_name=namespace_name, mcpo_definition=selected)
             archive = transfer.open_archive(archive_file)
             transfer.verify_backup(archive, namespace)

@@ -311,7 +311,7 @@ def pin_signature_key(config_file: Path, url: str, pinned: str, *, force: bool =
 # Create the terminal server key, keeping an existing one unless force is given.
 def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group: str | None = None,
                         force: bool = False) -> str | None:
-    """Create the terminal server key, from a backup when given.
+    """Create the terminal server key, from an export when given.
 
     An existing key stays unless force replaces it; then return "kept".
     """
@@ -606,7 +606,7 @@ def install_toolkit(project: Path, *, allow_downloads: bool = True) -> None:
         # Collect installers for the installed versions, even when they came from elsewhere.
         files = toolkit_files(project, download_to=staging if allow_downloads else None)
         if not files:
-            print("The existing toolkit is available. No Debian installer packages were found for backup.")
+            print("The existing toolkit is available. No Debian installer packages were found for export.")
             return
         make_directory(cache)
         for path in files:
@@ -855,7 +855,7 @@ def prepare_docker(project: Path, *, allow_downloads: bool = True) -> None:
 
     if not cache.exists():
         if not allow_downloads:
-            raise PartUnavailable(f"Docker installers for this host are missing from the backup: {cache}.")
+            raise PartUnavailable(f"Docker installers for this host are missing from the export: {cache}.")
         print("Download Debian Docker packages and their dependencies…", file=sys.stderr, flush=True)
         download_docker_packages(cache, suite)
     elif allow_downloads and (cache / "Packages").is_file() and not cached_docker_matches(cache, suite):
@@ -1237,14 +1237,14 @@ print(json.dumps([sys.version.split()[0], sys.implementation.name, sysconfig.get
 
 # Prefer the installation's pinned requirements, falling back to a restored backup's copy.
 def test_requirements(project: Path, *, system: bool = False) -> Path:
-    """The pinned test requirements: the installation's suite, else those a restored backup carries."""
+    """The pinned test requirements: the installation's suite, else those an imported export carries."""
     requirements = (assets.SYSTEM_TEST_SOURCE if system else project) / TEST_REQUIREMENTS
 
     if not requirements.is_file():
         staged = data_path(project, INSTALL_CACHE) / "tests/requirements.txt"
         if staged.is_file():
             return staged
-        raise PartUnavailable(f"No test requirements at {requirements}. A source checkout or a backup's "
+        raise PartUnavailable(f"No test requirements at {requirements}. A source checkout or an export's "
                               "installers type provides them.")
 
     return requirements
@@ -1307,8 +1307,8 @@ def install_test_packages(project: Path, *, system: bool = False, allow_download
             print("Cache the test package wheels…", file=sys.stderr, flush=True)
             if run_python_step([*command, "--no-index"], env=local_pip_environment()).returncode:
                 if not allow_downloads:
-                    raise PartUnavailable("This backup lacks compatible test wheels. Run loaf setup test-packages "
-                                          "on the connected preparation host and back up installers again.")
+                    raise PartUnavailable("This export lacks compatible test wheels. Run loaf setup test-packages "
+                                          "on the connected preparation host and export installers again.")
                 print("Fetch the missing test packages and their requirements…", file=sys.stderr, flush=True)
                 check_python_step(run_python_step(command))
             publish_wheels(staging, wheels, TEST_WHEEL_RECORD, inputs)

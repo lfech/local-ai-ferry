@@ -7,7 +7,7 @@ Each draft gets the `loaf` executable for Linux amd64, a separate
 `loaf-v<version>-source.tar.gz` of the tagged repository, an optional Python
 wheel, the `loaf_<version>_all.deb` Debian package, the standalone
 `LICENSE.txt`, and `SHA256SUMS`. The wheel and the Debian package carry the
-same standalone executable, which backups from them include.
+same standalone executable, which exports from them include.
 
 [GitHub releases](https://docs.github.com/en/repositories/releasing-projects-on-github)
 
@@ -139,7 +139,7 @@ build, so the build does not take them:
 | Step | Size | What it costs |
 | --- | --- | --- |
 | xz instead of gzip | about 12.4 MB | The launcher unpacks with `tar`, and minimal Debian systems such as the `debian:12-slim` and `debian:13-slim` images lack `xz`. Their `dpkg-deb` could unpack an xz payload, but other systems would need `xz`, and loaf recognizes its executables by their gzip payload. |
-| Zopfli, a gzip-compatible encoder | about 17.1 MB | Every build, also the one that a backup of a source checkout runs offline, would need Zopfli and about a minute more. |
+| Zopfli, a gzip-compatible encoder | about 17.1 MB | Every build, also the one that an export of a source checkout runs offline, would need Zopfli and about a minute more. |
 | Leave out pip and setuptools | about 15.2 MB | The executable builds the launcher wheel offline for `installers` in a source checkout whose `.venv` is missing. |
 | Leave out further standard library modules | below 1 MB each | pip, `loaf test` and the transfer code use most of them. |
 | UPX-packed interpreter | not measured | Malware scanners commonly flag packed executables, a poor fit for sensitive offline hosts. |
@@ -239,8 +239,8 @@ loaf package
 `binary` builds or updates `data/dist/loaf` and `data/dist/LICENSE.txt` on a Linux
 amd64 machine. It fetches the pinned standalone Python runtime and its license
 sources, checks their SHA-256 hashes and keeps them in `data/install-cache/python/`,
-so later builds work offline. The `installers` backup type carries them.
-Source checkout backups run this build automatically.
+so later builds work offline. The `installers` export type carries them.
+Source checkout exports run this build automatically.
 
 `debian` builds `data/dist/loaf_<version>_all.deb` with
 `scripts/build-release.sh --debian-only`: the standalone executable, a wheel
@@ -328,7 +328,7 @@ bash scripts/build-release.sh v0.12.0 data/dist/release --full-licenses
 The release build also creates the Debian package from the release wheel,
 which carries the standalone executable, as `loaf package debian` does. The
 Debian package stores the executable with the installed Python package for
-backups and excludes the generated copy from the bundled verification sources.
+exports and excludes the generated copy from the bundled verification sources.
 The build runs `lintian` when available. The package's Lintian overrides explain
 the expected tags. Set `LOAF_DEB_MAINTAINER` to the name and address for the
 package's `Maintainer` field. The release workflows install the package in

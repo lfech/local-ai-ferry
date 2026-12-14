@@ -252,8 +252,8 @@ class SetupTests(StockDefaultsTestCase):
             if owner is None:
                 return
 
-            for arguments, refused in ((("backup",), True), (("backup", "--allow-root"), False),
-                                       (("backup", "--dry-run"), False), (("status",), False)):
+            for arguments, refused in ((("export",), True), (("export", "--allow-root"), False),
+                                       (("export", "--dry-run"), False), (("status",), False)):
                 with (self.subTest(arguments=arguments), patch.object(cli, "foreign_owner", return_value=owner),
                       patch("loaf.cli.execute_plan"), patch("loaf.cli.readiness.check", return_value=True),
                       patch.object(cli.transfer, "backup", return_value=None),
@@ -376,7 +376,7 @@ class SetupTests(StockDefaultsTestCase):
                 patch.object(setup.subprocess, "run", side_effect=pip),
                 redirect_stdout(StringIO()), redirect_stderr(StringIO()) as status,
             ):
-                with self.assertRaisesRegex(setup.PartUnavailable, "backup lacks compatible test wheels"):
+                with self.assertRaisesRegex(setup.PartUnavailable, "export lacks compatible test wheels"):
                     setup.install_test_packages(project, allow_downloads=False)
                 self.assertEqual(calls, [("wheel", True)])
                 calls.clear()

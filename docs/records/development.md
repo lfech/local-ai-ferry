@@ -9,6 +9,49 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-14 18:00 CET — Author answers Q5–Q9, I12–I14
+
+- Q8: `[transfer] export_dir` (default `exports/`, Debian `/var/lib/loaf/exports`) and `archive_version_min` replace
+  `backup_dir` and `backup_version_min`, which are refused with their replacement; `--export-dir` replaces
+  `--backup-dir`; the standalone launcher marker says "export launcher".
+- I12: `loaf research export` no longer registers into the running Ollama. It and `loaf model import` stop the chat
+  serving profile, register through the offline import container and start the profile again as it ran (CPU or GPU);
+  the research web UI keeps running. The live registration code is removed.
+- I13/I14: `loaf model export` streams the Modelfile and every file it names (weights and projectors) straight into
+  `--to`, with one model size of extra disk; `loaf model import DIR` takes such a folder. Ollama 0.40 refuses LoRA
+  `ADAPTER` files ("LoRA adapters are no longer supported"), so projectors are the practical multi-file case.
+- Q5: vLLM has no switch of its own; `[images] swift_mode` decides. Q9: BAK-5 says a selection that starts with `PART`
+  or `+PART` starts from nothing and one that starts with `-PART` from the defaults. Q6/Q7: `testing.md` wording.
+- Specification: RES-4, EXP-5 (unchecked) and MOD-5 follow the answers; the active issue list is empty.
+
+## 2026-12-14 CET — Web UI gate fix, measurement datasets; export/import, model commands and volume names
+
+- Fix: with `[research.ui]` enabled, the UI also joins `research-llm`, and `--server_name research-ui` resolved to that
+  address, so the UI listened only where Ollama and the measure workers are, and the gate got "connection refused" and
+  stayed unhealthy (`loaf run research` failed after 260 s). The UI now binds to the alias `research-ui-backend`, which
+  exists only on its internal network; the gate and the health check use it.
+- Fix: `research measure` accepted chat `messages` datasets, which EvalScope scores against an empty target (always 0).
+  The worker now refuses records without the fields of their format and names the first such line; the guide no longer
+  offers `messages` for `general_qa`.
+- Author decisions 10–12 (resolutions), implemented: `loaf export`/`loaf import` replace `backup`/`restore`, and all
+  their messages say export/import. `[transfer] default_volumes_included`, `default_images_included` and
+  `default_optional_parts` replace the four `include_in_backup` keys; by default the `swift` image and the
+  `models-training` volume stay out, and any image may be left out (import warns when archive and host both lack a
+  mandatory one). Archive format 4 records files, bytes and image ID, size and layers. Export and import print every
+  part from version to version (export against the newest earlier export) and ask; without a terminal they need
+  `--yes`. Checks that can refuse run before the question; the wheel-cache preparation, which writes, runs right after
+  it and before the executable build.
+- `loaf model import PATH --as NAME` (GGUF file or safetensors folder, writes the models.ini entry) and `loaf model
+  export NAME --to DIR` replace `loaf import models`, `[transfer] export_models`/`import_models` and the
+  `--export`/`--import` flags; import never starts services.
+- Volumes and archive types renamed after their function: models, models-research, chats, terminals, tools,
+  models-training, telemetry (+ telemetry-dashboard volume). No migration; the upgrade guide copies the old volumes.
+  The author's default deployment got copies under the new names (old volumes kept).
+- Found and fixed live: `compose.yml` and `compose.mcpo-webui.yml` still mounted the old `mcpo` volume, which made
+  Compose refuse every command; a new unit test checks that every named volume mount of every Compose file is declared.
+- Specification: BAK-1/3/4/5/6, new BAK-7, RST-1/4/5/6, MOD-1/5 and WUI-1 reworded and unchecked until verified.
+  Open: Q7 (testing.md wording), Q8 (remaining `backup_*` names), I12 (`model import` stops chat).
+
 ## 2026-12-12 CET — MS-SWIFT owns research; configurable image bases (working tree)
 
 - Research: MS-SWIFT's web UI trains and evaluates checkpoints during training (`--eval_use_evalscope`, offline,

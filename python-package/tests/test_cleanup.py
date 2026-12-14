@@ -61,7 +61,7 @@ class CleanupTests(StockDefaultsTestCase):
 
     # Default cleanup removes runtime and temporary caches but keeps downloads.
     def test_clean_removes_runtime_and_temporaries(self):
-        staged = self.put(self.project / "backup/.loaf-backup-dead/users.tar")
+        staged = self.put(self.project / "exports/.loaf-backup-dead/users.tar")
         bytecode = self.put(self.project / "python-package/src/loaf/__pycache__/cli.pyc")
         download = self.put(self.project / "data/install-cache/wheels/.loaf-wheels-dead/package.whl")
         self.put(self.runtime / ".build-interrupted/python.tar.gz")
@@ -89,7 +89,7 @@ class CleanupTests(StockDefaultsTestCase):
         self.put(self.project / "data/install-cache/wheels/setuptools.whl")
         self.put(self.project / "data/install-cache/deb/docker/example.deb")
         self.put(self.project / "python-package/build/launcher")
-        backup = self.put(self.project / "backup/saved/backup.json")
+        backup = self.put(self.project / "exports/saved/backup.json")
         dist_backup = self.put(self.project / "data/dist/another-models.data")
         with tarfile.open(dist_backup, "w:gz") as payload:
             entry = tarfile.TarInfo("models")
@@ -238,5 +238,5 @@ class CleanupTests(StockDefaultsTestCase):
         self.put(bundle / transfer.LAUNCHER)
         status, output = self.invoke("--full")
         self.assertEqual(status, 0)
-        self.assertIn("protected Git work, backup, credentials or mount", output)
+        self.assertIn("protected Git work, export, credentials or mount", output)
         self.assertTrue(archive.is_file())

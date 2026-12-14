@@ -170,7 +170,7 @@ class ComposeContractTests(unittest.TestCase):
 
     # All Ollama profiles mount the same named model volume without published ports.
     def test_ollama_profiles_share_model_storage(self):
-        self.assertEqual(self.rendered["volumes"]["ollama"]["name"], "loaf-ollama")
+        self.assertEqual(self.rendered["volumes"]["models"]["name"], "loaf-models")
         for name in ("ollama-download", "ollama-offline", "ollama-connected"):
             with self.subTest(service=name):
                 service = self.services[name]
@@ -265,7 +265,7 @@ class ComposeContractTests(unittest.TestCase):
         self.assertTrue(terminal["read_only"])
         webui_data, = [mount for mount in terminal["volumes"] if mount["target"] == "/var/lib/loaf-webui"]
         self.assertEqual(webui_data["source"], "open-webui")
-        self.assertEqual(rendered["volumes"]["open-webui"]["name"], f"{namespace}-open-webui")
+        self.assertEqual(rendered["volumes"]["chats"]["name"], f"{namespace}-chats")
         self.assertTrue(webui_data["read_only"])
         self.assertEqual({secret["source"] for secret in terminal["secrets"]}, {"terminal-server-key"})
         for name, service in services.items():
@@ -299,7 +299,7 @@ class ComposeContractTests(unittest.TestCase):
         )
         self.assertEqual(
             {volume["name"] for volume in rendered["volumes"].values()},
-            {f"{namespace}-ollama", f"{namespace}-open-webui"},
+            {f"{namespace}-models", f"{namespace}-chats"},
         )
         self.assertEqual(
             {key: network["name"] for key, network in rendered["networks"].items()},
@@ -383,7 +383,7 @@ class ComposeContractTests(unittest.TestCase):
         with patch.dict(os.environ, LOAF_NAMESPACE="other-deployment", LOAF_VERSION="other-deployment"):
             resolved = compose_config()
         self.assertEqual(resolved["name"], "loaf")
-        self.assertEqual(resolved["volumes"]["ollama"]["name"], "loaf-ollama")
+        self.assertEqual(resolved["volumes"]["models"]["name"], "loaf-models")
         self.assertEqual(resolved["services"]["open-webui"]["image"], "loaf/open-webui:latest")
         self.assertEqual(resolved["services"]["open-webui"]["ports"][0]["published"], "3000")
         self.assertEqual(Path(resolved["services"]["ollama-download"]["build"]["context"]), DOCKER_DIR / "ollama")
@@ -584,7 +584,7 @@ class DockerTests(unittest.TestCase):
             (project / "dist").mkdir()
             (project / "dist/loaf").write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
             launcher = [sys.executable, "-m", "loaf"]
-            command([*launcher, "--namespace", source, "backup", "models", "--backup-dir", "archives"], cwd=project)
+            command([*launcher, "--namespace", source, "backup", "models", "--export-dir", "archives"], cwd=project)
             bundle, = (project / "archives").iterdir()
             # Models carry no namespaced resources, so they restore into another deployment version.
             restore = [*launcher, "--namespace", target, "restore", "models", "--archive", str(bundle)]
@@ -603,7 +603,7 @@ class DockerTests(unittest.TestCase):
         (project / "config/config.ini").write_bytes((TESTS_DIR / "fixtures/defaults/config.ini").read_bytes())
         version = f"loaf-stop-test-{uuid4().hex}"
         namespace = config.namespace(version)
-        volume = f"{namespace}-ollama"
+        volume = f"{namespace}-models"
         image = transfer.image_names(namespace)[0]
         command(["docker", "image", "tag", DEFAULT_IMAGES[0], image])
         self.addCleanup(command, ["docker", "image", "rm", image])
@@ -630,7 +630,7 @@ class DockerTests(unittest.TestCase):
         project = {"com.docker.compose.project": namespace}
         terminal = {"loaf.terminal.project": namespace, "loaf.terminal.workspace": key}
         image = transfer.image_names(namespace)[0]
-        network, workspace, volume = f"{namespace}_inference", f"{namespace}-terminal-{key}", f"{namespace}-ollama"
+        network, workspace, volume = f"{namespace}_inference", f"{namespace}-terminal-{key}", f"{namespace}-models"
 
         # Flatten a label map into alternating --label arguments.
         def labels(values):
@@ -643,7 +643,7 @@ class DockerTests(unittest.TestCase):
         command(["docker", "network", "create", "--internal",
                  *labels({**project, "com.docker.compose.network": "inference"}), network])
         command(["docker", "network", "create", "--internal", *labels(terminal), workspace])
-        command(["docker", "volume", "create", *labels({**project, "com.docker.compose.volume": "ollama"}), volume])
+        command(["docker", "volume", "create", *labels({**project, "com.docker.compose.volume": "models"}), volume])
         command(["docker", "volume", "create", *labels({"loaf.terminal.project": namespace, "loaf.terminal.users": "true"}),
                  transfer.terminal_volume(namespace)])
         command(["docker", "image", "tag", DEFAULT_IMAGES[0], image])

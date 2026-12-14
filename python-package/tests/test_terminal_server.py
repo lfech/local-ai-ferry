@@ -122,7 +122,6 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
         stop = cli.plan("offline", terminal_server=False)[0]
         self.assertIn("terminal-server", stop.arguments)
         self.assertEqual(cli.plan("build", terminal_server=True)[-1].arguments[-1], "terminal-server")
-        self.assertEqual(cli.plan("offline", terminal_server=True, import_definitions=True)[-1].arguments[-1], "ollama-offline")
 
     # webui_access selects either admins only or every account.
     def test_webui_access_selects_admins_or_every_account(self):
@@ -1288,7 +1287,7 @@ class TerminalServerDockerTests(unittest.TestCase):
 
         project_name = f"loaf-test-apt-{uuid4().hex}"
         image = transfer.image_names(project_name, include_terminal=True)[-1]
-        webui = f"{project_name}-open-webui"
+        webui = f"{project_name}-chats"
         command(["docker", "image", "tag", self.image, image])
         self.addCleanup(command, ["docker", "image", "rm", image])
         self.addCleanup(self.remove_terminal_assets, project_name)
@@ -1699,7 +1698,7 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
         tags = transfer.image_names(namespace, include_terminal=True)
         users = transfer.terminal_volume(namespace)
         folder_name = "a" * 64
-        webui = next(name for name, role in transfer.volume_names(namespace).items() if role == "webui")
+        webui = next(name for name, role in transfer.volume_names(namespace).items() if role == "chats")
         volumes = (webui, users)
 
         # Register cleanup before tagging, so every created resource is removed.
@@ -1729,19 +1728,19 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
             # CodeQL py/clear-text-storage-sensitive-data: a generated fixture key
             # inside a temporary test project.
             key.write_bytes(secret)
-            archive = project / "backup" / "fixture.tar.gz"
+            archive = project / "exports" / "fixture.tar.gz"
 
             # Seed the user volume, back it up and restore after deleting the images and volumes.
             transfer.create_labeled_volume(project, users, transfer.terminal_volume_labels(namespace), "local", {})
             volume_shell(f"install -d -m 0700 /users/{folder_name} && printf 'persistent work' > /users/{folder_name}/code.c"
                          f" && chown 1000:1000 /users/{folder_name}/code.c")
-            transfer.backup(project, archive, lambda: None, types=("images", "webui", "terminal"), namespace=namespace,
+            transfer.backup(project, archive, lambda: None, types=("images", "chats", "terminals"), namespace=namespace,
                             compression_level=0, terminal_key=key)
             command(["docker", "volume", "rm", *volumes])
             command(["docker", "image", "rm", tags[-1]])
             target = project / config.TERMINAL_SECRET
             restored = transfer.restore(project, transfer.open_archive(archive), namespace=namespace)
-            self.assertEqual(restored.types, ("images", "webui", "terminal"))
+            self.assertEqual(restored.types, ("images", "chats", "terminals"))
             self.assertEqual(target.read_bytes(), secret)
             self.assertEqual(target.stat().st_mode & 0o777, 0o600)
             self.assertEqual(volume_shell(f"cat /users/{folder_name}/code.c; stat -c ' %u:%g' /users/{folder_name}/code.c;"
@@ -1751,13 +1750,13 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
 
             # The terminal type alone brings the WebUI data that owns its accounts.
             terminal_archive = archive.with_name("terminal-only.tar.gz")
-            transfer.backup(project, terminal_archive, lambda: None, types=("webui", "terminal"), namespace=namespace,
+            transfer.backup(project, terminal_archive, lambda: None, types=("chats", "terminals"), namespace=namespace,
                             terminal_key=target)
             command(["docker", "volume", "rm", *volumes])
             target.unlink()
-            restored = transfer.restore(project, transfer.open_archive(terminal_archive), ("terminal",),
+            restored = transfer.restore(project, transfer.open_archive(terminal_archive), ("terminals",),
                                         namespace=namespace)
-            self.assertEqual(restored.types, ("webui", "terminal"))
+            self.assertEqual(restored.types, ("chats", "terminals"))
             self.assertEqual(target.read_bytes(), secret)
             self.assertEqual(volume_shell(f"cat /users/{folder_name}/code.c"), "persistent work")
 
@@ -1844,7 +1843,7 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
             fixture = {
                 "services": services,
                 "networks": networks,
-                "volumes": {"open-webui": {"name": f"{project}-open-webui"}},
+                "volumes": {"chats": {"name": f"{project}-chats"}},
                 "secrets": original["secrets"],
             }
             path = folder / "compose.json"

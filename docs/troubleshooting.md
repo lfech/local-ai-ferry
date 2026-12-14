@@ -58,10 +58,11 @@ the containers and their logs for inspection, run
 `loaf stop --no-remove-containers` and then `loaf run PROFILE` instead.
 
 If `loaf status` reports that no local model data was found, check the project
-and namespace in the report against the ones you used to download or restore
+and namespace in the report against the ones you used to download or import
 the models. The probe checks both Ollama manifest layouts and also recognizes
 saved Modelfiles with model blobs. For a fresh store, use `loaf download` on a
-connected host or restore the models of a backup with `loaf restore models`.
+connected host, `loaf model import PATH --as NAME` for a local file, or import the models of an export
+with `loaf import models --archive DIR`.
 
 [Separate namespaces](launcher.md#run-a-separate-namespace) ·
 [Model transfer](transfer.md#transfer-models-between-existing-deployments)
@@ -73,8 +74,8 @@ A full-line `#` comment is allowed. If a short quantization tag is ambiguous,
 select the exact merged GGUF filename as in the [Coder examples](models.md).
 The launcher validates the entire list before stopping anything.
 
-If `backup --export` reports a missing model, use `loaf download` with the same
-`--models-file`, then retry the backup. Existing exports and registrations persist
+If `export` reports a missing model, use `loaf download` with the same
+`--models-file`, then retry the export. Existing exports and registrations persist
 after removing an entry from the selection.
 
 [Model selection](launcher.md#select-models)
@@ -92,7 +93,7 @@ If the terminal server becomes unhealthy after a launcher upgrade, check
 `docker logs loaf-terminal-server-1` for the default deployment. A message
 such as `Start the terminal server with loaf to use network = local` can
 come from an older image that expects host-staged scripts. Rebuild with
-`loaf build` while connected or load a current terminal image from a backup.
+`loaf build` while connected or load a current terminal image from an export.
 [Terminal upgrade](upgrade.md#upgrade-an-existing-terminal-deployment)
 
 If the
@@ -173,17 +174,17 @@ resources and `docker volume ls` the old ones.
 
 Compose prints `volume "NAME" already exists but was not created by Docker
 Compose` when a volume lacks Compose's project label. It still uses the
-volume and its data. Backup and restore create missing `loaf-ollama` and
-`loaf-open-webui` volumes with Compose's labels, so the warning appears
+volume and its data. Export and import create missing `loaf-models` and
+`loaf-chats` volumes with Compose's labels, so the warning appears
 only for volumes created by other means, such as an older loaf release or a
 manual `docker run`. Docker cannot add labels to an existing volume. To
-silence the warning for good, back up the volume, remove it and restore it.
+silence the warning for good, export the volume, remove it and import it.
 
 ```bash
-loaf backup webui
+loaf export chats
 loaf docker rm containers
-docker volume rm loaf-open-webui
-loaf restore webui
+docker volume rm loaf-chats
+loaf import chats
 ```
 
 ## Launcher busy or interrupted

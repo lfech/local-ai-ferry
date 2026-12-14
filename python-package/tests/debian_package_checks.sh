@@ -64,7 +64,7 @@ loaf docs readme | head -1 | grep -q '^# Local AI Ferry' || fail "README guide"
 [ "$(stat -c %a:%U /etc/loaf)" = 750:root ] || fail "/etc/loaf permissions"
 [ "$(stat -c %a:%U /var/lib/loaf)" = 3770:root ] || fail "/var/lib/loaf permissions"
 [ "$(stat -c %a:%U /var/lib/loaf/tests)" = 2770:root ] || fail "shared test directory permissions"
-[ "$(stat -c %a /var/lib/loaf/backup)" = 2770 ] || fail "shared backup directory permissions"
+[ "$(stat -c %a /var/lib/loaf/exports)" = 2770 ] || fail "shared backup directory permissions"
 [ "$(stat -c %a /etc/loaf/terminal-server.key)" = 640 ] || fail "terminal key permissions"
 
 # The system configuration is a template with no active settings.
@@ -147,12 +147,12 @@ loaf version >/tmp/loaf-signature.stdout 2>/tmp/loaf-signature.stderr || fail "s
 grep -q 'code integrity check failed' /tmp/loaf-signature.stderr || fail "signature override hid the warning"
 
 # Purging must remove package files but keep operator backups.
-touch /var/lib/loaf/backup/kept
+touch /var/lib/loaf/exports/kept
 dpkg --purge loaf >/dev/null
 
 [ ! -e /usr/bin/loaf ] || fail "launcher remains after purge"
 [ ! -e /usr/share/bash-completion/completions/loaf ] || fail "Bash completion remains after purge"
 [ ! -e /usr/lib/python3/dist-packages/loaf ] || fail "package files or bytecode remain after purge"
 [ ! -e /etc/loaf ] || fail "/etc/loaf remains after purge"
-[ -e /var/lib/loaf/backup/kept ] || fail "purge removed a backup"
+[ -e /var/lib/loaf/exports/kept ] || fail "purge removed a backup"
 echo "Debian package checks passed on $(. /etc/os-release && echo "$PRETTY_NAME") with Python $(python3 -c 'import platform; print(platform.python_version())')."

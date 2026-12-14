@@ -80,7 +80,7 @@ or limit it to some models under **Admin Panel → Functions**. Loaf keeps that 
 filter's code. Without chats, OpenLIT's dashboards stay empty.
 [Open WebUI functions](open-webui.md#open-webui-example-functions)
 
-## Backups
+## Export and import
 
-The `insight-openlit` archive type carries OpenLIT's database volumes and credentials. If the destination already has credentials, they must match those in the archive. Keep the backup
+The `telemetry` archive type carries OpenLIT's database volumes and credentials. If the destination already has credentials, they must match those in the archive. Keep the export
 private. [Archive types](transfer.md#select-archive-types)

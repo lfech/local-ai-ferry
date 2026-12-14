@@ -9,6 +9,65 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-14 18:00 CET — Answers Q5–Q9, I12–I14 live on CPU
+
+- Unit suite 610 tests, 71 opt-in skips, all others pass.
+- I12: with chat serving on CPU and the research UI running, `research export ... --as qwen-facts2` stopped chat,
+  imported offline, started the offline profile again on CPU (`CUDA_VISIBLE_DEVICES=-1`) and left the UI container
+  untouched (same start time); Ollama listed the model.
+- I13/I14: `model import` of a folder with SmolVLM-256M Q8_0 and its projector (two `FROM` lines) registered both
+  files and restarted serving; `model export` wrote `Modelfile`, `model.gguf` and the projector owner-only (0700/0600)
+  with the original SHA-256 of both GGUF files; `model import` of that folder registered `smolvlm2`. A minimal LoRA
+  adapter GGUF was refused by Ollama 0.40 itself.
+- Not run: GPU, a vision chat request, the Docker-gated suites.
+
+## 2026-12-14 16:30 CET — Export/import, model commands and renamed volumes (decisions 10–12), live on CPU
+
+- Scope: working tree after the morning entry, project copy in namespace `rx` (fresh volumes under the new names) and
+  `rz` for the import; no GPU. Unit suite 596 tests, 71 opt-in skips, all others pass.
+- Workflow on the renamed volumes: `download models`, `run offline --cpu`, `run research` (gate healthy), 2-step LoRA
+  SFT in the UI container, `research export` (same GGUF SHA-256 f18255b0… as in the morning), `research measure`
+  0.0567, `research list` naming `loaf-rx-models-training`.
+- `model export` wrote `model.gguf` and `Modelfile` for the chat model and the research model's folder; a non-empty
+  `--to` was refused. `model import` of the GGUF added `[models.chat.qwen-copy]` and registered it; the same name again
+  was refused. Finding I12: the import stopped chat serving.
+- `export --dry-run` left out `models-training` and the `swift` image; without a terminal the export refused ("Confirm
+  in a terminal, or add --yes"). The first real export failed in `installers` (wheel cache of the scratch project not
+  prepared; check now runs before the build) and a retry ran out of space on the 3.9 GB tmpfs; the failed export left
+  no folder. `export -installers --yes` to the large disk succeeded; the next preview compared each part with it, all
+  "(unchanged)".
+- `import models models-research --namespace rz`: review table, refusal without terminal, a missing helper image
+  refused (after the fix: before the question), then 16 and 9 files arrived as in the source.
+- Independent audit (same model, fresh context; not a formal independent review): H1 telemetry credentials missing
+  from every export, M1 format-3 archives with old type names failing as "unexpected item", M2 measurement datasets
+  stricter than EvalScope, M3 refusals after the question and no announcement of service stops, L1–L5 and S1/S3
+  (model export hint, traceback, models.ini injection through a newline in a path, stale hints, dry-run help,
+  `model import` replacing an existing model, permissions). All fixed with unit tests (604 tests, 71 skips, OK).
+  Rechecked live: chat-format measurement refused naming the missing target; `export models-training` with the
+  research UI running refused before the question. S2/S4 and the BAK-5 `+PART` wording are open (I13, I14, Q9).
+- Not run: GPU paths, chats/terminals/tools import into a running deployment, the Docker-gated suites (71 skips).
+
+## 2026-12-14 CET — Live check of commit b8fb77c on CPU; gate and measurement fixes
+
+- Scope: commit b8fb77c plus the fixes of this date, in the disposable namespace `rx` (project copy from `git archive`,
+  `swift_mode = cpu`, research training on, web UI `manual` on port 7871, optional services off, `--cpu`). No GPU on
+  the host this day. The author's default `loaf` deployment kept running and was not touched.
+- Automated: unit suite 574 tests, 71 opt-in skips, all others pass (one failure before was a stale, git-ignored
+  `__pycache__` of the removed controller, deleted). `test_docker_swift` with `loaf/swift:rx` and
+  `loaf/ollama-offline:rx`: 4/4 pass in 259 s (LoRA and full exports chat in Ollama, EvalScope in training, rejections,
+  sign-in gate).
+- Live: `loaf build` (5 min, CPU worker 2.66 GB), `download models` (Granite 350M chat, Qwen2.5-0.5B-Instruct research),
+  `research ui-account` (0600 file), `run offline --cpu`, then `run research`: **failed**, gate unhealthy — the UI
+  listened on its `research-llm` address (172.21.0.3) only. After the alias fix the UI listens on 172.27.0.2
+  (`research-ui-backend`) only, gate and UI healthy.
+- Workflow: a 2-step LoRA SFT of Qwen2.5-0.5B with `swift sft` inside the running UI container (as the UI does) wrote
+  `ui/output/v0-20261214-122451/checkpoint-2`; `research export ... --as qwen-facts` took 60 s and registered
+  `qwen-facts:latest` in the running Ollama; `research measure` on a question/answer file scored 0.0567 (3 samples;
+  low as expected after 2 steps) with predictions and targets in the review file; `research list` showed checkpoint,
+  GGUF, "served by Ollama" and the latest score. On `ferry-facts.jsonl` (chat messages) it scored 0 with empty targets
+  before the fix and is refused with the line number after it.
+- Not run: CUDA worker, Open WebUI chat with the export through the browser, backup/restore of the research volumes.
+
 ## 2026-12-11 00:30 CET — Removal of the live research path (decision 6)
 
 - Unit suite (`loaf test`): 559 tests, 71 skipped (opt-in Docker, CPU and GPU groups), all others pass, including the

@@ -5,7 +5,7 @@
 A new release brings its own deployment files. Settings stay in the project or
 in `/etc/loaf`, and models, accounts and terminal folders stay in the Docker
 volumes. Each upgrade ends with new images: build them while connected, or
-load them from a backup made with the new release.
+load them from an export made with the new release.
 
 Compose no longer reads a `.env` file in the project unless `[launcher]
 docker_env_enable = true`. Move its variables into `config.ini`, or enable the
@@ -24,26 +24,73 @@ Run `loaf build`, `loaf download mcpo` and `loaf restart` after upgrading to a r
 - MCPO's prepared tools are bound to the image's content instead of its Docker ID.
 - OpenLIT runs behind a sign-in gate. [OpenLIT sign-in](insight.md#openlit)
 - Ollama is the only chat engine. Remove the `[vllm]` section from `config.ini`; vLLM serving, `loaf download vllm`,
-  `loaf setup inference-key` and the `vllm` backup type are gone, and archives with `vllm` are refused.
+  `loaf setup inference-key` and the `vllm` export type are gone, and archives with `vllm` are refused.
 - In `models.ini`, `model` is now `model_gguf` and `base_model` is `model_safetensors`. The sections are
   `[models.chat.NAME]` with `model_gguf` and `revision_gguf`, and `[models.research.NAME]` with
   `model_safetensors` and `revision_safetensors`; either takes `path` instead.
   Run `loaf download models` to import again. [Select models](launcher.md#select-models)
 
+## Move data to the renamed volumes
+
+The release renames its Docker volumes and archive types after their function. Each name keeps the namespace
+prefix, so the default deployment's `loaf-ollama` is now `loaf-models`:
+
+| Previous volume (archive type) | New volume and archive type |
+| --- | --- |
+| `ollama` (`models`) | `models` |
+| `research-models` | `models-research` |
+| `open-webui` (`webui`) | `chats` |
+| `terminal-users` (`terminal`) | `terminals` |
+| `mcpo` | `tools` |
+| `research-training` | `models-training` |
+| `openlit-clickhouse`, `openlit-data` (`insight-openlit`) | `telemetry`, `telemetry-dashboard` (type `telemetry`) |
+
+Nothing is migrated: the new release ignores the old volumes, and it does not import archives of the previous
+release, whose type names it does not know. Stop the deployment, then copy each old volume that holds data into its
+new name in a container without network, which keeps owners and permissions:
+
+```bash
+loaf stop
+copy() { docker volume create --label com.docker.compose.project=loaf --label com.docker.compose.volume=$3 $2
+         docker run --rm --network none -v $1:/from:ro -v $2:/to --entrypoint sh loaf/ollama-offline:latest \
+             -c 'cp -a /from/. /to/'; }
+copy loaf-ollama loaf-models models
+copy loaf-open-webui loaf-chats chats
+copy loaf-mcpo loaf-tools tools
+loaf run offline
+```
+
+Replace `loaf` with `loaf-NAME` for a separate namespace and add the other volumes that hold data. The terminal
+user volume keeps its own labels instead: `docker volume create --label loaf.terminal.project=loaf --label
+loaf.terminal.users=true loaf-terminals`, then copy it the same way. Remove the old volumes with `docker volume rm`
+once the deployment works.
+
+Remove `[transfer] export_models` and `import_models`, and every `include_in_backup`
+key, from the active settings. `[transfer] default_volumes_included`,
+`default_images_included` and `default_optional_parts` replace them; see
+[Default selection](transfer.md#default-selection). To move one model instead of the
+deployment, use [`loaf model export` and `loaf model import`](transfer.md#move-a-local-model).
+
+Rename `[transfer] backup_dir` to `export_dir` and `backup_version_min` to `archive_version_min`. The default
+export folder is now `exports/` in the project, and `/var/lib/loaf/exports` for the system deployment, instead of
+`backup/` and `/var/lib/loaf/backup`. Existing export folders are not found there: move them, or set `export_dir`
+to the folder that holds them.
+The `--backup-dir` option is now `--export-dir`. loaf refuses the old keys with a message that names the new one.
+
 ## Switch to native application accounts
 
-Use the previous release for the backup and stop commands. Keep the existing deployment namespace and data volumes
+Use the previous release for the export and stop commands. Keep the existing deployment namespace and data volumes
 for the cutover.
 
 1. In the previous deployment, verify which people own the existing Open WebUI accounts and confirm an authorized
    administrator has an existing WebUI administrator record. Record the expected native roles for those accounts.
-2. With the previous release, back up the deployment, including `webui`, the enabled `insight-openlit` type, and
+2. With the previous release, export the deployment (`loaf backup`), including `webui`, the enabled `insight-openlit` type, and
    the legacy `login` type when enabled. Select the latter explicitly if the old
-   configuration excludes it from default backups. Keep the previous launcher and its settings for recovery, then
+   configuration excludes it from default exports. Keep the previous launcher and its settings for recovery, then
    run `loaf stop` with that release so the old services release their ports and volumes.
    Keep the WebUI stopped for 30 minutes before starting the new image so all
    legacy Open WebUI sessions expire.
-3. Remove the `[login]` section from active settings, including any overrides. Keep the archived configuration with the recovery backup. Remove the former login hostname from
+3. Remove the `[login]` section from active settings, including any overrides. Keep the archived configuration with the recovery export. Remove the former login hostname from
    the reverse proxy and regenerate the WebUI and OpenLIT sites if you use a proxy. Drop SSH forwarding for the
    former login account port.
 4. Install and build the new release. Set `[webui] api_keys_enable = false` for the cutover so keys
@@ -76,7 +123,7 @@ Replace the `loaf` file, then run `./loaf setup docs --force` in the
 deployment to replace the exported guides with those of the new release.
 Setup keeps your settings, and the new `loaf` brings its own deployment files.
 Build the images while connected with `./loaf build`, or load newer images
-from a backup. `./loaf version` shows the release in use.
+from an export. `./loaf version` shows the release in use.
 
 ## Upgrade the Debian package
 
@@ -84,13 +131,13 @@ Install the new release's package with apt, as for the
 [first installation](installation.md#debian-package). dpkg asks before it
 replaces a changed `/etc/loaf/config.ini`, and the package keeps an existing
 terminal server key. Build the images while connected with
-`/usr/bin/loaf --system build`, or load newer images from a backup.
+`/usr/bin/loaf --system build`, or load newer images from an export.
 
 OpenLIT and the telemetry collector are the insight services now: rename their sections from
 `[research.openlit]` and `[research.telemetry]` to `[insight.openlit]` and `[insight.telemetry]`, and the secret
 file from `research-openlit.env` to `insight-openlit.env`, so that OpenLIT's database keeps its passwords. Their
 sections follow only their own settings. `loaf run research` starts only the MS-SWIFT web UI, and the archive
-type `insight-openlit` replaces `research-openlit`.
+type `insight-openlit` is now `telemetry`.
 Run `loaf --system setup insight-key` and `loaf --system build` before starting the upgraded
 deployment; the next `loaf run` removes the containers that still carry the old service names, so that they
 release the kept volumes. [Insight](insight.md)
@@ -98,18 +145,19 @@ release the kept volumes. [Insight](insight.md)
 ## Remove the research controller
 
 The live research controller is removed, with its research key, the staged recipes and its `research` and
-`research-runs` backup types. MS-SWIFT stays: `loaf research`, `[research.training]`, `[research.ui]` and the
-`research-models` and `research-training` types are unchanged. Before starting the new release:
+`research-runs` export types. MS-SWIFT stays: `loaf research`, `[research.training]` and `[research.ui]` are
+unchanged. Its `research-models` and `research-training` types are now `models-research` and `models-training`.
+Before starting the new release:
 
-1. With the previous release, back up the deployment, including the `research` and `research-runs` types. Keep that
-   archive with its launcher: those types restore only with the release that created them. Run `loaf stop` with that
+1. With the previous release, export the deployment (`loaf backup`), including the `research` and `research-runs` types. Keep that
+   archive with its launcher: those types import only with the release that created them. Run `loaf stop` with that
    release.
-2. Remove the `[research] enabled`, `secret_file`, `recipes` and `include_in_backup` settings, the
+2. Remove the `[research] enabled`, `secret_file` and `recipes` settings, the
    `[research.controller]` section and `[tests] run_research_tests` from active settings.
-3. After the backup is verified, delete the `NAMESPACE-research` and `NAMESPACE-research-runs` volumes and
+3. After the export is verified, delete the `NAMESPACE-research` and `NAMESPACE-research-runs` volumes and
    `config/research.key`. Remove them with `docker volume rm`.
 
-[Research](research.md) · [Backup types](transfer.md#select-archive-types)
+[Research](research.md) · [Archive types](transfer.md#select-archive-types)
 
 ## Upgrade an existing terminal deployment
 
@@ -149,7 +197,7 @@ you can remove the obsolete runtime directory.
 Releases before v1.0.0 do not migrate terminal data. This release ignores the
 per-account volumes, per-chat volumes and chat package images of earlier
 releases. Copy the files you need from them, then remove them. Move the user
-volume of release 0.4.0 with backup and restore as described in
+volume of release 0.4.0 with export and import as described in
 [Upgrade from the local-inference names](#upgrade-from-the-local-inference-names).
 List the older resources with:
 
@@ -176,13 +224,13 @@ volumes until you move the data.
    loaf stop
    ```
 
-2. Restore the volume types with the new release, which creates the new
-   volumes. Omit `terminal` if the backup has no terminal type. A backup
-   from the old release cannot restore `images`, because its image tags use
-   the old names.
+2. Import the `models` type with the new release, which creates the
+   `loaf-models` volume. The release 0.4.0 archive cannot import `images`,
+   because its image tags use the old names. Its `webui` and `terminal`
+   volumes move with the copy commands below.
 
    ```bash
-   loaf restore models webui terminal
+   loaf import models --archive /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
    ```
 
 3. Build the images while connected with `loaf build`, or tag the existing
@@ -223,9 +271,9 @@ copy_volume() {
     docker run --rm --network none --mount "source=$1,target=/from,readonly" --mount "source=$2,target=/to" \
         --entrypoint cp loaf/ollama-online:latest -a /from/. /to/
 }
-copy_volume ollama loaf-ollama --label com.docker.compose.project=loaf --label com.docker.compose.volume=ollama
-copy_volume open-webui loaf-open-webui --label com.docker.compose.project=loaf --label com.docker.compose.volume=open-webui
-copy_volume loaf-tools-HASH-users loaf-terminal-users --label loaf.terminal.project=loaf --label loaf.terminal.users=true
+copy_volume ollama loaf-models --label com.docker.compose.project=loaf --label com.docker.compose.volume=models
+copy_volume open-webui loaf-chats --label com.docker.compose.project=loaf --label com.docker.compose.volume=chats
+copy_volume loaf-tools-HASH-users loaf-terminals --label loaf.terminal.project=loaf --label loaf.terminal.users=true
 ```
 
 Deployments created before v1.0.0 are not migrated. Select a namespace

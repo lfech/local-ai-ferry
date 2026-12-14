@@ -156,6 +156,10 @@ request at 16,384 tokens, the default 16-bit KV cache adds about 1.7 GB
 before compute buffers. The 6 GB VRAM profile is an estimate for one
 active model.
 
+To move such a model to a host without internet access, `loaf model export` writes
+the weights and the projector as one folder that `loaf model import` takes; see
+[Move a local model](transfer.md#move-a-local-model).
+
 [Published weights](https://huggingface.co/mistralai/Ministral-3-3B-Reasoning-2512-GGUF/tree/main) ·
 [Model dimensions](https://huggingface.co/mistralai/Ministral-3-3B-Reasoning-2512/raw/main/config.json) ·
 [Ollama KV cache](https://docs.ollama.com/faq#how-can-i-set-the-quantization-type-for-the-kv-cache)

@@ -43,7 +43,7 @@ flowchart LR
 2. `loaf download` fetches pinned models and packages on a connected host; `loaf build` builds the local images.
 3. `loaf run offline | online` starts serving with every enabled optional service in one Compose `up`;
    `loaf stop` and `loaf restart` stop or recreate it.
-4. `loaf backup` and `loaf restore` move everything to a disconnected host.
+4. `loaf export` and `loaf import` move everything to a disconnected host.
 
 - A per-directory lock (group `docker`, mode 0660) serializes Compose changes and transfers.
 - Plans validate the Compose configuration first and stop at the first failure; `--dry-run` only describes them.
@@ -80,7 +80,7 @@ flowchart LR
   INI[models.ini] -->|loaf download: Hugging Face, pinned| HOST[Host files]
   INI -->|loaf import: local paths| HOST
   HOST -->|ollama create, no network| OLL[(ollama: GGUF chat models)]
-  HOST -->|copy with loaf-model.json| RM[(research-models: safetensors)]
+  HOST -->|copy with loaf-model.json| RM[(models-research: safetensors)]
   OLL --> OLLAMA[Ollama] --> WEBUI[Open WebUI]
 ```
 
@@ -118,15 +118,15 @@ flowchart LR
 flowchart LR
   RES[Researcher] --> GATE[research-ui-gate] --> SWUI[MS-SWIFT web UI: train, evaluate]
   SWUI -->|checkpoint in ui/| EXPORT[loaf research export]
-  EXPORT -->|ollama create in the running Ollama| OLLAMA[Ollama]
+  EXPORT -->|import through the offline container, serving restarts| OLLAMA[Ollama]
   SWUI -. eval_url: measure the export .-> OLLAMA
   WADM[Open WebUI administrator] -->|grants access| WEBUI[Open WebUI] --> OLLAMA
 ```
 
 1. The researcher trains and evaluates a research model in the MS-SWIFT web UI.
 2. The loaf administrator runs `loaf research export CHECKPOINT --as NAME`: a network-disabled worker merges the
-   adapter into the research model's own safetensors, converts and quantizes to GGUF, and registers it with Ollama
-   without stopping chat.
+   adapter into the research model's own safetensors, converts and quantizes to GGUF, and registers it with Ollama.
+   The serving profile stops for the import and starts again afterwards; the web UI keeps running.
 3. The researcher measures the chat model through Ollama with the same MS-SWIFT evaluation, because quantization
    changes the model.
 4. The Open WebUI administrator grants users access; until then only administrators see the model.
@@ -142,23 +142,23 @@ flowchart LR
 
 | Volume | Contents | Used by |
 | --- | --- | --- |
-| `ollama` | GGUF chat models, saved Modelfiles | Ollama, model import, research export |
-| `open-webui` | Accounts, chats, settings | Open WebUI; terminal server read-only |
-| `terminal-…` user volume | Account folders | Chat containers |
-| `mcpo` | Tools, state, bearer key | MCPO |
-| `research-models` | Safetensors models with `loaf-model.json` | Web UI and export, read-only |
-| `research-training` | `ui/` checkpoints and evaluations, exports with manifests | Web UI (`ui/` only), export |
-| `openlit-clickhouse`, `openlit-data` | Traces, dashboards | OpenLIT |
+| `models` | GGUF chat models, saved Modelfiles | Ollama, model import, research export |
+| `chats` | Accounts, chats, settings | Open WebUI; terminal server read-only |
+| `terminals` | Account folders | Chat containers |
+| `tools` | Tools, state, bearer key | MCPO |
+| `models-research` | Safetensors models with `loaf-model.json` | Web UI and export, read-only |
+| `models-training` | `ui/` checkpoints and evaluations, exports with manifests | Web UI (`ui/` only), export |
+| `telemetry`, `telemetry-dashboard` | Traces, dashboards | OpenLIT |
 
-## Backup and restore
+## Export and import
 
-- `loaf backup` writes `YYYYMMDD-HHMM_local-ai-ferry/` with one gzip tar and the standalone launcher. The first member,
-  `loaf.json`, lists every member with size and SHA-256; backup prints the archive's SHA-256 for comparison over
-  another channel.
-- Types: `source`, `config`, `installers`, `images`, `models`, `webui`, `terminal`, `mcpo`, `research-models`,
-  `research-training`; aliases `project` and `volumes`.
-- Restore checks every member before any change, refuses volumes in use or holding data, and applies types in a
-  fixed order. It reads from a pipe, so a backup can come over `ssh`.
-- All Docker work runs in disposable, network-disabled containers; a prepared host restores and starts offline.
+- `loaf export` writes `YYYYMMDD-HHMM_local-ai-ferry/` with one gzip tar and the standalone launcher. The first member,
+  `loaf.json`, lists every member with size and SHA-256; export prints the archive's SHA-256 for comparison over
+  another channel. Before it changes anything, export and import show a table of each part and ask for confirmation.
+- Types: `source`, `config`, `installers`, `images`, `models`, `models-research`, `chats`, `terminals`, `tools`,
+  `models-training`, `telemetry`; aliases `project` and `volumes`.
+- Import checks every member before any change, refuses volumes in use or holding data, and applies types in a
+  fixed order. It reads from a pipe, so an export can come over `ssh`.
+- All Docker work runs in disposable, network-disabled containers; a prepared host imports and starts offline.
 
-[Backup and restore](transfer.md)
+[Export and import](transfer.md)

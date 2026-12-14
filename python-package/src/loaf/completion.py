@@ -17,7 +17,7 @@ from . import assets, docs, insight, locks, resources, transfer
 MARKER = "# loaf Bash completion"
 SYSTEM_PATH = Path("/usr/share/bash-completion/completions/loaf")
 BASH_COMPLETION = Path("/usr/share/bash-completion/bash_completion")
-DIRECTORY_OPTIONS = ("--project-dir", "--config-dir", "--backup-dir", "--default-config-dir", "--repository-dir")
+DIRECTORY_OPTIONS = ("--project-dir", "--config-dir", "--export-dir", "--default-config-dir", "--repository-dir", "--to")
 TOP = "."
 SINGLE_ARGUMENT = ("docs", "run", "stop", "restart")
 
@@ -42,8 +42,7 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
         **{command: ["all", *cli.SETUP_PARTS] for command in cli.INSTALL_MODES},
         "package": list(cli.PACKAGE_TARGETS),
         "download": list(cli.DOWNLOAD_PARTS),
-        "import": list(cli.IMPORT_PARTS),
-        "backup": [*transfer.TYPES, *transfer.ALIASES], "restore": [*transfer.TYPES, *transfer.ALIASES],
+        "export": [*transfer.TYPES, *transfer.ALIASES], "import": [*transfer.TYPES, *transfer.ALIASES],
         "docs": [*docs.guides(), docs.MANUAL],
         **{command: [*cli.SERVING, *insight.PROFILES] for command in ("run", "stop", "restart")},
         "docker rm": list(resources.SELECTABLE),
@@ -78,7 +77,7 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
     download_model_flags = set(option_words(cli.DOWNLOAD_MODEL_OPTIONS))
     # Without the models part, download takes no model options; "download mcpo" stands for every such selection.
     options["download mcpo"] = [flag for flag in options["download"] if flag not in download_model_flags]
-    options["backup --verify"] = option_words(cli.TRANSFER_OPTIONS) + option_words(cli.GLOBAL_OPTIONS)
+    options["export --verify"] = option_words(cli.TRANSFER_OPTIONS) + option_words(cli.GLOBAL_OPTIONS)
 
     # Classify option values so the script offers directories or files.
     values = {}
@@ -182,8 +181,8 @@ _loaf() {{
         download)
             [[ -n ${{used[*]}} && " ${{used[*]}} " != *" models "* && " ${{used[*]}} " != *" +models "* \
                && " ${{used[*]}} " != *" -"* ]] && key="download mcpo" ;;
-        backup)
-            (( verify_backup )) && key="backup --verify" ;;
+        export)
+            (( verify_backup )) && key="export --verify" ;;
     esac
     case $key in
       {"|".join(shlex.quote(key) for key in (*cli.SELECTABLE_PARTS, "download mcpo"))})

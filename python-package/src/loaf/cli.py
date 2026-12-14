@@ -36,17 +36,16 @@ SERVING = deployment.SERVING
 MODES = ("build", "upgrade", "download", "online", "offline", "status", "stop", "restart")
 # The commands that run Compose; run selects a serving profile, the plan's mode.
 COMPOSE_COMMANDS = ("build", "upgrade", "run", "restart", "status", "stop")
-TRANSFER_MODES = ("backup", "restore")
+TRANSFER_MODES = ("export", "import")
 INSTALL_MODES = ("setup", "install")
 # The checkout's release builder writes both package targets to dist/.
 DIST_DIR = setup.RELEASE_DIR
 PACKAGE_SCRIPT = Path("scripts/build-release.sh")
 PACKAGE_TARGETS = ("binary", "debian")
 DOWNLOAD_PARTS = ("models", "mcpo")
-IMPORT_PARTS = ("models",)
 TESTS_DIR = Path("python-package/tests")
 # Applies the WebUI start wrapper's settings sync to a running WebUI without starting a second server.
-# It uses only functions that every loaf WebUI image has, so images restored from older backups work too.
+# It uses only functions that every loaf WebUI image has, so images imported from older exports work too.
 WEBUI_SYNC = ('import os, runpy, sys; sys.path.insert(0, "/usr/local/lib/loaf"); import mcpo_connections; '
               'start = runpy.run_path("/usr/local/lib/loaf/start-webui.py"); '
               'mcpo_connections.environment(start["environment"](dict(os.environ)))')
@@ -101,7 +100,6 @@ STOP_DOWNLOADER = Step(("download",), ("stop", *SERVICES["download"]), "Stop the
 # Build an ordered Compose plan without touching Docker or the filesystem.
 def plan(
     mode: str, models: Sequence[models.ChatModel] = (), *, wait_timeout: int = config.DEFAULT_WAIT_TIMEOUT,
-    import_definitions: bool = False,
     terminal_server: bool | None = None, remove_containers: bool = True, cpu: bool = False,
     serving: str | None = None, stop_terminal: bool = True, mcpo_server: bool | None = None,
     web_search: bool | None = None, recreate: bool = False, insight_server: bool | None = None,
@@ -185,28 +183,26 @@ def plan(
                     insight_start=insight_start, insight_off=insight_off)
 
     profile = mode
-    targets = ("ollama-offline",) if import_definitions else SERVICES[profile]
+    targets = SERVICES[profile]
     others = tuple(service for name in PROFILES if name != profile for service in SERVICES[name])
-    start_terminal = terminal_server and profile in ("online", "offline") and not import_definitions
+    start_terminal = terminal_server and profile in ("online", "offline")
     if terminal_server is not None and not start_terminal:
         others += (deployment.TERMINAL_SERVICE,)
-    start_mcpo = mcpo_server and profile in SERVING and not import_definitions
+    start_mcpo = mcpo_server and profile in SERVING
     if mcpo_server is not None and not start_mcpo:
         others += (mcpo.SERVICE,)
-    start_web_search = web_search and profile in SERVING and not import_definitions
+    start_web_search = web_search and profile in SERVING
     if web_search is not None and not start_web_search:
         others += (websearch.SERVICE,)
     # A restart stops the insight services with the serving profile; a plain run keeps them, and Compose recreates
     # Ollama only when its settings changed. The research web UI and its gate keep running through all of it.
     research = insight.PROFILE_SERVICES[deployment.RESEARCH_PROFILE]
-    if insight_server is False or (insight_server and (recreate or profile not in SERVING or import_definitions)):
+    if insight_server is False or (insight_server and (recreate or profile not in SERVING)):
         others += insight.PROFILE_SERVICES[deployment.INSIGHT_PROFILE]
     elif insight_server:
         others += tuple(service for service in insight_off if service not in research)
     # Stop other volume writers before handing the store to a different profile.
-    # Expose only Ollama when a full restore requests Modelfile replay.
-    stop = Step(profiles, ("stop",) if import_definitions else ("stop", *others),
-                STOP_ALL.description if import_definitions else "Stop services from other profiles")
+    stop = Step(profiles, ("stop", *others), "Stop services from other profiles")
     # Without --wait-timeout, Compose waits for readiness without a limit. --remove-orphans removes the containers
     # of services that an earlier loaf version named differently, which would otherwise keep using their volumes.
     startup = ("up", "-d", "--no-build", "--pull", "never", "--remove-orphans",
@@ -220,8 +216,6 @@ def plan(
         "offline": f"Start offline {backend} and Open WebUI",
     }[profile]
 
-    if import_definitions:
-        description = f"Start offline {backend} and import saved Modelfiles"
     steps.append(stop)
     # One Compose invocation starts the serving services and optional dependencies in order.
     serving_profiles = (profile,)
@@ -237,7 +231,7 @@ def plan(
         serving_targets.append(deployment.TERMINAL_SERVICE)
     # A restart recreates the insight services with Ollama but starts the research web UI only if it is not running.
     research_start: tuple[str, ...] = ()
-    if insight_server and insight_start and profile in SERVING and not import_definitions:
+    if insight_server and insight_start and profile in SERVING:
         serving_profiles += insight.PROFILES
         serving_targets.extend(service for service in insight_start if not (recreate and service in research))
         research_start = tuple(service for service in insight_start if recreate and service in research)
@@ -245,7 +239,7 @@ def plan(
     if research_start:
         steps.append(insight.start_step(research_start, deployment.RESEARCH_PROFILE, wait_timeout=wait_timeout))
 
-    if profile in SERVING and not import_definitions:
+    if profile in SERVING:
         # Compose keeps an unchanged running WebUI, so its startup sync would not run; apply it to the live
         # database, which Open WebUI reads on each request.
         webui = SERVICES[profile][-1]
@@ -607,6 +601,14 @@ def execute_plan(
             compose.execute(step)
 
 
+# Compose files for GPU, CPU or ROCm serving, in overlay order.
+def serving_files(settings: config.Settings, on_cpu: bool) -> tuple[Path, ...]:
+    # CPU serving resets the GPU requests; ROCm replaces the NVIDIA request with the platform's devices.
+    gpu = acceleration.overlay(settings, cpu=on_cpu)
+    return (assets.DATA_DIR / "compose.yml", *((assets.DATA_DIR / "compose.cpu.yml",) if on_cpu else ()),
+            *((gpu,) if gpu else ()))
+
+
 # Raised when Docker cannot report the deployment's running containers.
 class DockerQueryError(RuntimeError):
     """Docker could not report the deployment's running containers."""
@@ -739,20 +741,20 @@ def serving_notes(settings: config.Settings, mode: str) -> list[tuple[str, str]]
 
 
 # Follow logs for the relevant profiles without holding the project lock.
-def follow_logs(compose: Compose, mode: str, *, dry_run: bool, import_definitions: bool = False) -> None:
+def follow_logs(compose: Compose, mode: str, *, dry_run: bool) -> None:
     profiles, targets = PROFILES, ()
     if mode in SERVICES:
         profiles = (mode,)
-        targets = ("ollama-offline",) if import_definitions else SERVICES[mode]
-    if compose.settings.terminal_server_enabled and not import_definitions and mode != "download":
+        targets = SERVICES[mode]
+    if compose.settings.terminal_server_enabled and mode != "download":
         profiles += (deployment.TERMINAL_PROFILE,)
         if mode in ("online", "offline"):
             targets += (deployment.TERMINAL_SERVICE,)
-    if compose.settings.mcpo_enabled and not import_definitions and mode != "download":
+    if compose.settings.mcpo_enabled and mode != "download":
         profiles += (mcpo.PROFILE,)
         if mode in SERVING:
             targets += (mcpo.SERVICE,)
-    if compose.settings.web_search_enabled and not import_definitions and mode != "download":
+    if compose.settings.web_search_enabled and mode != "download":
         profiles += (websearch.PROFILE,)
         if mode in SERVING:
             targets += (websearch.SERVICE,)
@@ -782,7 +784,7 @@ DEPLOYMENT_OPTIONS = ("--config-dir", "--namespace", "--dry-run")
 COMPOSE_OPTIONS = (*DEPLOYMENT_OPTIONS, "--attach")
 START_OPTIONS = (*COMPOSE_OPTIONS, "--wait-timeout")
 DOWNLOAD_MODEL_OPTIONS = ("--models-file",)
-TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--backup-dir", "--archive")
+TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--export-dir", "--archive")
 SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--force", "--repository-dir")
 # Setup parts in the order they run.
 SETUP_PARTS = ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "docs",
@@ -825,7 +827,6 @@ SELECTABLE_PARTS = {
     **{command: ("all", *SETUP_PARTS) for command in INSTALL_MODES},
     "package": PACKAGE_TARGETS,
     "download": DOWNLOAD_PARTS,
-    "import": IMPORT_PARTS,
     **{command: (*transfer.TYPES, *transfer.ALIASES) for command in TRANSFER_MODES},
     "docker rm": resources.SELECTABLE,
 }
@@ -853,9 +854,8 @@ NO_DOCKER_PROJECT = ("loaf uses the deployment files of its own installation, so
 RENAMED_OPTIONS = {
     "--with-docker-deps": "loaf setup docker", "--terminal-server-key": "loaf setup terminal-server-key",
     "--create-file-repository": "loaf setup apt-repository",
-    "--yes": "--force",
 }
-ADOPT_NOTE = "Run inside a copied backup folder to make it the project. The backup moves to backup/.\n"
+ADOPT_NOTE = "Run inside a copied export folder to make it the project. The export moves to exports/.\n"
 SETUP_NOTES = (
     "Parts are all, docker, toolkit, venv, wheels, editable, test-packages, config, docs,\n"
     "terminal-server-key, insight-key, apt-repository and signature-key. all is the\n"
@@ -904,16 +904,8 @@ COMMAND_HELP = {
         "Parts are models and mcpo. Omit the parts to download the models, and to prepare tools when MCPO is\n"
         "enabled. models fetches the [models.chat.<name>] and\n"
         "[models.research.<name>] entries that name a Hugging Face commit, checks them against the checksums that\n"
-        "Hugging Face publishes and imports them into the Ollama and research-models volumes. Entries with a path\n"
-        "are left to 'loaf import models'.",
-    ),
-    "import": CommandHelp(
-        "Import local model files into the Ollama and research-models volumes, without network access.",
-        (*DEPLOYMENT_OPTIONS, *DOWNLOAD_MODEL_OPTIONS),
-        "The part is models. It imports the entries of the model list that have a path: a GGUF file becomes a chat\n"
-        "model that 'ollama create' registers in Ollama, a folder in Hugging Face layout becomes a research model\n"
-        "in its own folder of the research-models volume. A different research model of the same name is refused.\n"
-        "Entries that name a Hugging Face commit are left to 'loaf download models'.",
+        "Hugging Face publishes and imports them into the Ollama and models-research volumes. Entries with a path\n"
+        "are left to 'loaf model import'.",
     ),
     "run": CommandHelp(
         "Start Ollama and WebUI: offline for disconnected use, online with internet access.",
@@ -935,24 +927,32 @@ COMMAND_HELP = {
     ),
     "docker": CommandHelp("List or remove the deployment's containers, images, volumes and networks."),
     "research": CommandHelp("Export MS-SWIFT checkpoints as chat models, and manage the web UI accounts."),
-    "backup": CommandHelp(
-        "Save the deployment in a portable backup folder.",
-        (*TRANSFER_OPTIONS, "--verify", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--export",
-         "--models-file", "--wait-timeout", "--attach"),
-        "Types are source, config, installers, images, models, research-models, webui, terminal, mcpo,\n"
-        "research-training and insight-openlit. project means config and installers; volumes groups the\n"
-        "deployment's data volumes. terminal adds webui. When omitted, backup types follow\n"
-        "the enabled services and their include_in_backup settings. Use --archive with --verify.",
+    "export": CommandHelp(
+        "Save the deployment in a portable export folder.",
+        (*TRANSFER_OPTIONS, "--verify", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--yes"),
+        "Types are source, config, installers, images, models, models-research, chats, terminals, tools,\n"
+        "models-training and telemetry. project means config and installers; volumes groups the\n"
+        "deployment's data volumes. terminals adds chats. Without types, export takes what [transfer]\n"
+        "default_volumes_included, default_images_included and default_optional_parts list, as far as the\n"
+        "deployment has it; named types take exactly those, and images then saves every image group.\n"
+        "Export compares its parts with the newest export of the namespace, prints the table and asks\n"
+        "'Proceed? [y/N]' before it changes anything. Without a terminal it refuses unless you add --yes.\n"
+        "--dry-run prints the table and stops. --verify checks an existing archive instead; use --archive.\n"
+        "Models are saved as they are stored; 'loaf model export' writes one model for another host.",
     ),
-    "restore": CommandHelp(
-        "Restore selected types from a backup.",
-        (*TRANSFER_OPTIONS, "--sha256", "--with-project", "--delete", "--import", "--cpu", "--wait-timeout",
-         "--attach"),
-        "Types are those of backup. Omit them to restore everything in the archive.\n"
-        "models merge into the model store; add --delete to mirror them. webui and\n"
-        "terminal need new or empty volumes. source replaces the archived files in the project.\n"
+    "import": CommandHelp(
+        "Import selected types from an export. Local model files use 'loaf model import'.",
+        (*TRANSFER_OPTIONS, "--sha256", "--with-project", "--delete", "--yes"),
+        "Types are those of export. Omit them to import everything in the archive.\n"
+        "models merge into the model store; add --delete to mirror them. chats and\n"
+        "terminals need new or empty volumes. source replaces the archived files in the project.\n"
+        "Import prints each part as this host holds it and as the archive records it, and asks 'Proceed? [y/N]'\n"
+        "before it changes anything. Without a terminal it refuses unless you add --yes. It warns when neither\n"
+        "the archive nor this host has the Ollama or Open WebUI image. It starts no service; 'loaf run offline'\n"
+        "replays the saved model definitions.\n"
         + ADOPT_NOTE.rstrip("\n"),
     ),
+    "model": CommandHelp("Import a local model file or folder, or export a model for another host."),
     "integration": CommandHelp("Print a host integration."),
     "secrets": CommandHelp("Show where the service credentials are, and with -v their values.",
                            ("--config-dir", "--allow-secrets-printing")),
@@ -983,7 +983,7 @@ DOCKER_HELP = {
         ("--config-dir", "--namespace", "--dry-run", "--force"),
         "Types are all, containers, images, volumes and networks. rm lists the resources\n"
         "and asks before it removes them. Volumes hold the models, the Open WebUI accounts\n"
-        "and chats and the terminal user folders: save them first with loaf backup.\n"
+        "and chats and the terminal user folders: save them first with loaf export.\n"
         "Networks, volumes and images can go once the deployment has no containers.",
     ),
 }
@@ -1005,8 +1005,8 @@ RESEARCH_HELP = {
         (*RESEARCH_OPTIONS, "--dry-run", "--as", "--quantization", "--template"),
         "CHECKPOINT is a checkpoint folder below ui/ of the research training volume, given relative to ui/, such as\n"
         "output/v0-20261212-101010/checkpoint-50, LoRA or full-parameter, trained on a research model of the store.\n"
-        "--as names the new chat model; an existing Ollama model is never replaced. A running Ollama keeps serving\n"
-        "during the import. Quantizations: " + ", ".join(training.QUANTIZATIONS) + " (default Q8_0)."),
+        "--as names the new chat model; an existing Ollama model is never replaced. The import stops the serving\n"
+        "profile that runs and starts it again afterwards (on CPU if it served on CPU). Quantizations: " + ", ".join(training.QUANTIZATIONS) + " (default Q8_0)."),
     "measure": CommandHelp(
         "Measure an exported chat model through the running Ollama on a custom dataset.",
         (*RESEARCH_OPTIONS, "--dry-run", "--dataset", "--type", "--limit"),
@@ -1024,8 +1024,29 @@ RESEARCH_HELP["ui-account"] = CommandHelp(
     "web UI gate restarts, which signs every account out. The accounts are [research.ui] accounts_file.",
 )
 RESEARCH_OPERANDS = {"list": "", **training.COMMANDS, "ui-account": "NAME"}
+MODEL_OPTIONS = (*DEPLOYMENT_OPTIONS, "--models-file")
+MODEL_HELP = {
+    "import": CommandHelp(
+        "Import a local GGUF file or Hugging Face folder as a model, without network access.",
+        (*MODEL_OPTIONS, "--as"),
+        "PATH is a GGUF file or a folder that 'loaf model export' wrote (a Modelfile and the files it names, such\n"
+        "as a vision projector), which 'ollama create' registers in the Ollama volume as a chat model, or a folder\n"
+        "in Hugging Face safetensors layout, which becomes a research model in its own folder of the\n"
+        "models-research volume. --as names it: the entry [models.chat.NAME] or [models.research.NAME] that loaf\n"
+        "then adds, with PATH, to the model list in effect. An existing entry or Ollama name is never replaced.\n"
+        "A chat import stops the serving profile that runs and starts it again afterwards, on CPU if it served\n"
+        "on CPU; without one running, it prints the command that starts one."),
+    "export": CommandHelp(
+        "Copy a model out of the volumes, so that 'loaf model import' can take it on another host.",
+        (*MODEL_OPTIONS, "--to"),
+        "NAME is a chat model of the model list or of Ollama, or a research model. A chat model leaves its Modelfile\n"
+        "and every file that the Modelfile names (model.gguf and further files, such as a vision projector) in\n"
+        "--to DIR, copied straight from the volume, and its saved definition in the Ollama volume is written\n"
+        "again from Ollama's current one. A research model leaves its files in DIR. DIR must be new or empty."),
+}
+MODEL_OPERANDS = {"import": "PATH", "export": "NAME"}
 SUBCOMMAND_HELP = {"integration": INTEGRATION_HELP, "docker": DOCKER_HELP, "completion": COMPLETION_HELP,
-                   "research": RESEARCH_HELP}
+                   "research": RESEARCH_HELP, "model": MODEL_HELP}
 CLI_USAGE = "%(prog)s [GLOBAL OPTIONS] COMMAND [OPTIONS]"
 
 
@@ -1063,27 +1084,25 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--config-dir", type=Path, metavar="PATH", help="Select PATH as the local project's settings directory.")
     add("--namespace", dest="namespace_name", metavar="NAME",
         help="Select the deployment namespace loaf-NAME. Use --namespace= for the default namespace loaf.")
-    add("--dry-run", action="store_true", help="Preview without running Docker or changing the project.")
+    add("--dry-run", action="store_true", help="Preview without changing anything. Most commands also run no Docker command; export, import "
+                                  "and model export read Docker state and the archive, and change nothing.")
     add("--models-file", type=Path, metavar="PATH", help="Select the model INI for this run.")
-    add("--backup-dir", type=Path, metavar="PATH", help="Override the configured archive directory.")
+    add("--export-dir", type=Path, metavar="PATH", help="Override the configured archive directory.")
     add("--archive", type=Path, metavar="PATH",
-        help="Select a backup folder or archive file. Use - to read the archive from standard input.")
+        help="Select an export folder or archive file. Use - to read the archive from standard input.")
     add("--sha256", type=sha256_option, metavar="HEX",
         help="Refuse an archive file whose SHA-256 differs, before anything changes.")
-    add("--with-project", action="store_true", help="Restore into the current directory as a project.")
-    add("--verify", action="store_true", help="Check an existing backup's hashes and image platforms without Docker.")
+    add("--with-project", action="store_true", help="Import into the current directory as a project.")
+    add("--verify", action="store_true", help="Check an existing export's hashes and image platforms without Docker.")
+    add("--yes", action="store_true", help="Proceed without asking. Needed where there is no terminal.")
     add("--no-terminal-server", action="store_true",
-        help="Leave out the Open Terminal image, the terminal user volume and the bearer key; restore then disables "
+        help="Leave out the Open Terminal image, the terminal user volume and the bearer key; import then disables "
              "the terminal server.")
     add("--no-mcpo", action="store_true",
-        help="Leave out the MCPO image and state. Restore disables MCPO and removes its saved WebUI connections.")
+        help="Leave out the MCPO image and state. Import disables MCPO and removes its saved WebUI connections.")
     add("--no-web-search", action="store_true",
-        help="Leave out the SearXNG web search image. Restore then disables web search.")
+        help="Leave out the SearXNG web search image. Import then disables web search.")
     add("--delete", action="store_true", help="Mirror the archived models: delete destination model data absent from it.")
-    add("--export", dest="export_models", action=argparse.BooleanOptionalAction,
-        help="Enable or disable exporting selected Modelfiles from the cached models before backup.")
-    add("--import", dest="import_models", action=argparse.BooleanOptionalAction,
-        help="Enable or disable starting offline Ollama to apply saved Modelfiles after restore.")
     add("--no-remove-containers", dest="remove_containers", action="store_false", default=None,
         help="Keep the stopped service containers and their logs.")
     add("--cpu", action="store_true", help="Use CPU inference instead of the configured NVIDIA or AMD GPU.")
@@ -1100,7 +1119,7 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
         help="Build with defaults from DIR (default: config/ in the source checkout).")
     add("--reset-version-counter", action="store_true", help="Reset the local package build counter.")
     add("--repository-dir", type=Path, metavar="DIR",
-        help="Create the APT test repository in DIR (default: the installer cache, which backups carry).")
+        help="Create the APT test repository in DIR (default: the installer cache, which exports carry).")
     add("-f", "--force", action="store_true",
         help="Replace what the named setup parts would keep, or remove without asking for confirmation.")
     add("--wait-timeout", type=wait_timeout_option, metavar="SECONDS",
@@ -1109,7 +1128,10 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--with-apt-repos", action="store_true",
         help="Apply the [terminal_server] APT settings to the terminal image build.")
     add("--template", metavar="NAME", help="MS-SWIFT chat template in place of the one in the checkpoint's args.json.")
-    add("--as", dest="as_name", metavar="CHAT", help="Name of the Ollama chat model that the export becomes.")
+    add("--as", dest="as_name", metavar="NAME",
+        help="Name of the new model: the Ollama chat model that a checkpoint export becomes, or the model list "
+             "entry that 'model import' adds.")
+    add("--to", type=Path, metavar="DIR", help="New or empty folder that 'model export' writes the model to.")
     add("--dataset", metavar="FILE", help="Dataset file name below research/datasets/ of a settings layer.")
     add("--type", dest="dataset_type", choices=training.MEASURE_TYPES, metavar="TYPE",
         help="Dataset format: " + ", ".join(training.MEASURE_TYPES) + " (default: detected).")
@@ -1120,7 +1142,7 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     if selected is None:
         # Former options only point to their new form.
         for flag in (*RENAMED_OPTIONS, "--link-docker-project"):
-            parser.add_argument(*(("-y",) if flag == "--yes" else ()), flag, dest=f"renamed_{flag[2:].replace('-', '_')}",
+            parser.add_argument(flag, dest=f"renamed_{flag[2:].replace('-', '_')}",
                                 action="store_true", help=argparse.SUPPRESS)
 
 
@@ -1136,7 +1158,7 @@ def command_arguments(command: str, subcommand: str | None = None) -> str:
     """The arguments that a command or a subcommand takes after its name, for its usage line."""
     if command in TRANSFER_MODES:
         return "[OPTIONS] [TYPE ...]"
-    if command in (*INSTALL_MODES, "download", "import"):
+    if command in (*INSTALL_MODES, "download"):
         return "[OPTIONS] [PART ...]"
     if command == "package":
         return "[OPTIONS] [TARGET ...]"
@@ -1145,6 +1167,8 @@ def command_arguments(command: str, subcommand: str | None = None) -> str:
     if command == "research" and subcommand is not None:
         operand = RESEARCH_OPERANDS[subcommand]
         return f"{operand} [OPTIONS]" if operand else "[OPTIONS]"
+    if command == "model" and subcommand is not None:
+        return f"{MODEL_OPERANDS[subcommand]} [OPTIONS]"
     if command in ("stop", "restart"):
         return "[OPTIONS] [PROFILE]"
     if command == "docs":
@@ -1228,7 +1252,7 @@ def active_virtualenv() -> bool:
 
 # True when a follow-up command can use the backup's local launcher.
 def own_launcher(project: Path) -> bool:
-    """Whether follow-up commands can use the backup's local fallback."""
+    """Whether follow-up commands can use the export's local fallback."""
     launcher = project / transfer.LAUNCHER
     return (project == Path.cwd().resolve() and not assets.system_deployment_installed()
             and not launcher.is_symlink() and transfer.standalone_executable(launcher))
@@ -1259,27 +1283,27 @@ def docs_hint(project: Path) -> str:
     return f"Read the guides with {display_command([*loaf, 'docs'])}, for example {display_command([*loaf, 'docs', 'transfer'])}."
 
 
-# Tell a system installation how to restore this backup.
+# Tell a system installation how to import this export.
 def system_restore_hint(backup: Path) -> str:
-    command = [str(assets.SYSTEM_LAUNCHER), "--system", "restore", "--archive", str(backup)]
-    return ("Restore the backup into the installed Debian deployment.\n"
+    command = [str(assets.SYSTEM_LAUNCHER), "--system", "import", "--archive", str(backup)]
+    return ("Import the export into the installed Debian deployment.\n"
             f"  sudo {display_command(command)}")
 
 
 # Explain the next steps for a directory that is only a backup.
 def backup_folder_hints(folder: Path) -> str:
-    """The typical next steps for a directory that holds a backup and no project."""
+    """The typical next steps for a directory that holds an export and no project."""
     if assets.system_deployment_installed():
-        return f"{folder} is a backup folder.\n{system_restore_hint(folder)}"
+        return f"{folder} is an export folder.\n{system_restore_hint(folder)}"
 
     loaf = display_command([str(folder / transfer.LAUNCHER)])
     lines = [
-        f"{folder} is a backup folder. The typical next steps in it are:",
-        "  ./loaf setup        make the folder the project; the backup moves to backup/",
-        "  ./loaf restore      restore everything in the backup",
+        f"{folder} is an export folder. The typical next steps in it are:",
+        "  ./loaf setup        make the folder the project; the export moves to exports/",
+        "  ./loaf import       import everything in the export",
         "  ./loaf run offline  start Ollama and Open WebUI offline",
-        "To keep the backup unchanged, run its loaf from a new project directory instead:",
-        f"  mkdir -p ~/loaf && cd ~/loaf && {loaf} setup && {loaf} restore",
+        "To keep the export unchanged, run its loaf from a new project directory instead:",
+        f"  mkdir -p ~/loaf && cd ~/loaf && {loaf} setup && {loaf} import",
     ]
 
     lines.append("Read the guides with ./loaf docs, for example ./loaf docs transfer.")
@@ -1560,7 +1584,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
                 for name, path in insight.secret_files(settings, project).items():
                     print(f"Create the {insight.COMPONENT[name].label} secrets at {path} if missing.")
             elif part == "terminal-server-key":
-                from_backup = archive is not None and "terminal" in archive.items
+                from_backup = archive is not None and "terminals" in archive.items
                 print(f"{'Replace' if force and key_path.exists() else 'Create'} the terminal server key at {key_path}"
                       + (" if missing" if not force else "") + (f", from {archive.path}." if from_backup else "."))
         return 0
@@ -1571,7 +1595,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
             raise setup.PartUnavailable("The terminal server is disabled.")
 
         # In a backup folder, the backup's key: its Open WebUI data uses it.
-        from_backup = archive is not None and "terminal" in archive.items and (force or not key_path.exists())
+        from_backup = archive is not None and "terminals" in archive.items and (force or not key_path.exists())
         archived_key = transfer.setup_from_archive(archive, project, installers=False) if from_backup else None
         return setup.ensure_terminal_key(key_path, archived_key, group=setup.SYSTEM_GROUP if system else None,
                                          force=force)
@@ -1658,9 +1682,9 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
     if standalone and archive is not None:
         backup = archive.path.parent if archive.executable is not None else archive.path
         # The project finds only the newest backup of its configured namespace.
-        found = transfer.latest_backup(project / settings.backup_dir, namespace=config.namespace(settings.namespace_name))
+        found = transfer.latest_backup(project / settings.export_dir, namespace=config.namespace(settings.namespace_name))
         selection = () if found == backup else ("--archive", str(backup))
-        print("Next: " + next_command(project, override_dir, None, "restore", *selection))
+        print("Next: " + next_command(project, override_dir, None, "import", *selection))
         print(docs_hint(project))
         if adopted is not None and assets.system_deployment_installed():
             print(system_restore_hint(adopted))
@@ -1770,133 +1794,164 @@ def package_or_clean_command(args, parser, *, project_dir: Path, system_mode: bo
         return 130
 
 
-# Write or preview a backup, stopping services only when types require it.
-def backup_command(args, scope: Scope, *, compose: Compose, selected: Sequence[str], steps: list[Step],
-                   mcpo_path: Path, export_models: bool) -> int:
-    """Write a backup folder, or preview it. Types that save volumes stop the deployment's services first."""
-    with (nullcontext() if args.dry_run else project_lock(scope.project_dir / PROJECT_LOCK)):
-        # Refuse unavailable types before the executable builds or services stop, also in dry runs.
-        transfer.check_backup_types(scope.project_dir, scope.config_dir, selected,
-                                    terminal_key=compose.terminal_secret_file(),
-                                    skip_terminal_server=args.no_terminal_server)
+# Ask before a transfer changes anything.
+def confirm_transfer(yes: bool) -> bool:
+    """Whether the transfer may go on: with --yes always, else after the user answers y at a terminal."""
+    if yes:
+        return True
+    if not sys.stdin.isatty():
+        print("Error: Confirm in a terminal, or add --yes.", file=sys.stderr)
+        return False
+    try:
+        answer = input("\nProceed? [y/N] ")
+    except EOFError:
+        answer = ""
+    if answer.strip().lower() not in ("y", "yes"):
+        print("Nothing changed.")
+        return False
+    return True
 
-        if "mcpo" in selected:
-            mcpo.read(mcpo_path)
 
-        destination = transfer.backup_path(
-            (args.backup_dir or scope.project_dir / scope.settings.backup_dir).resolve(), namespace=scope.namespace)
-        stops_services = bool(set(transfer.SERVICE_TYPES) & set(selected))
+# Write or preview an export, stopping services only when types require it.
+def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[str], steps: list[Step],
+                   mcpo_path: Path, groups: Sequence[str]) -> int:
+    """Show what the export would save, ask, then write an export folder. Types that save volumes stop the
+    deployment's services first."""
+    # Refuse unavailable types before the executable builds or services stop, also in dry runs.
+    export_dir = (args.export_dir or scope.project_dir / scope.settings.export_dir).resolve()
+    destination = transfer.backup_path(export_dir, namespace=scope.namespace)
+    stops_services = bool(set(transfer.SERVICE_TYPES) & set(selected))
+    skip_mcpo = args.no_mcpo or (scope.settings.mcpo_enabled and "tools" not in selected)
+    transfer.check_export(scope.project_dir, destination, selected, namespace=scope.namespace,
+                          config_dir=scope.config_dir,
+                          terminal_key=compose.terminal_secret_file(), skip_terminal_server=args.no_terminal_server,
+                          skip_mcpo=skip_mcpo, secret_settings=scope.settings)
+
+    if "tools" in selected:
+        mcpo.read(mcpo_path)
+
+    skip_web_search = (args.no_web_search or not scope.settings.web_search_enabled or "web-search" not in groups)
+    images = transfer.export_images(scope.project_dir, scope.settings, scope.namespace, groups,
+                                    skip_terminal_server=args.no_terminal_server, skip_mcpo=skip_mcpo,
+                                    skip_web_search=skip_web_search) if "images" in selected else ()
+    previous = transfer.previous_export(export_dir, scope.namespace, scope.settings.archive_version_min)
+    print(transfer.export_review(scope.project_dir, scope.namespace, selected, images, previous=previous,
+                                 config_dir=scope.config_dir, terminal_key=compose.terminal_secret_file(),
+                                 mcpo_definition=mcpo_path), flush=True)
+
+    if stops_services:
+        steps.append(STOP_DEPLOYMENT)
+    elif "models" in selected:
+        # A model snapshot tolerates the serving backend, not the downloader.
+        # Without earlier steps, the stop loads every profile, so an invalid configuration fails first.
+        steps.append(STOP_DOWNLOADER if steps else Step(PROFILES, STOP_DOWNLOADER.arguments,
+                                                        STOP_DOWNLOADER.description))
+    # The services that stop are part of what the user confirms. The research web UI never stops here.
+    print("\nPlanned service stops", flush=True)
+    for step in steps:
+        compose.preview(step)
+    if not steps:
+        print("  None")
+    if {"models-research", "models-training"} & set(selected):
+        print("  The research UI is not stopped; the export refuses while it runs ('loaf stop research').")
+    # A checkout builds the executable that the folder carries; other installations need one.
+    script = None if scope.system_mode else package_script(scope.project_dir)
+    executable = None if script is not None else transfer.release_executable(scope.project_dir)
+    # Name the namespace in follow-up commands only when the project's settings select another one.
+    followup_name = None if scope.namespace_name == scope.settings.namespace_name else scope.namespace_name
+
+    if args.dry_run:
+        print("\n" + transfer.report("Export preview", ("Project", scope.project_dir), ("Deployment", scope.namespace),
+                                      ("Folder", destination), ("Contents", ", ".join(selected))))
+        print("\nPlanned actions")
+        print(f"  Build the standalone executable at {scope.project_dir / DIST_DIR / 'loaf'}" if script
+              else f"  Include the standalone executable {executable}")
+        if args.no_terminal_server:
+            print("  Exclude the terminal server image, user volume and key")
+        if skip_mcpo:
+            print("  Exclude the MCPO image and state")
+        if skip_web_search:
+            print("  Exclude the web search image")
+        if "models" in selected:
+            print("  Check saved Modelfiles against the Ollama model store; a difference names "
+                  "'loaf model export NAME --to DIR'")
+        return 0
+
+    if not confirm_transfer(args.yes):
+        return 1
+
+    with project_lock(scope.project_dir / PROJECT_LOCK):
+        if "installers" in selected:
+            # Fails here, before the executable builds, when the wheels are not cached. It builds the cache that the
+            # archive step reuses, so it cannot run before the confirmation, which must not change anything.
+            transfer.prepare_installer_wheels(scope.project_dir)
+            if script is not None:
+                print("Build fallback launcher", file=sys.stderr, flush=True)
+                result = build_executable(scope.project_dir, script, verbose=args.verbose)
+                if result:
+                    return result
+                executable = scope.project_dir / DIST_DIR / "loaf"
+
+        # Run the export's preparatory Compose steps as the bundle is written.
+        def prepare_services():
+            for step in steps:
+                compose.execute(step, indent="  ")
+
+        hashes = transfer.backup_bundle(
+            scope.project_dir, destination, prepare_services, types=selected,
+            namespace_name=scope.namespace_name, executable=executable,
+            compression_level=scope.settings.compression_level, terminal_key=compose.terminal_secret_file(),
+            skip_terminal_server=args.no_terminal_server, config_dir=scope.config_dir,
+            skip_mcpo=skip_mcpo, skip_web_search=skip_web_search, images=images,
+            secret_settings=scope.settings, mcpo_definition=mcpo_path,
+            mcpo_registry=scope.settings.mcpo_npm_registry, system=scope.system_mode,
+        )
+
+        print("\n" + transfer.report("Export complete", ("Folder", destination),
+                                     ("Deployment", scope.namespace), ("Contents", ", ".join(selected))),
+              flush=True)
+        print("\n" + transfer.file_hashes(hashes, created=True), flush=True)
+        print("\nHandle the export folder securely\n  It contains credentials and WebUI data. "
+              "Restrict access and use an encrypted channel when transferring it.", flush=True)
 
         if stops_services:
-            steps.append(STOP_DEPLOYMENT)
-        elif "models" in selected:
-            # A model snapshot tolerates the serving backend, not the downloader.
-            # Without earlier steps, the stop loads every profile, so an invalid configuration fails first.
-            steps.append(STOP_DOWNLOADER if steps else Step(PROFILES, STOP_DOWNLOADER.arguments,
-                                                            STOP_DOWNLOADER.description))
-        # A checkout builds the executable that the folder carries; other installations need one.
-
-        script = None if scope.system_mode else package_script(scope.project_dir)
-        executable = None if script is not None else transfer.release_executable(scope.project_dir)
-        skip_mcpo = args.no_mcpo or (scope.settings.mcpo_enabled and not scope.settings.mcpo_include_in_backup
-                                    and "mcpo" not in selected)
-        skip_web_search = (args.no_web_search or not scope.settings.web_search_enabled
-                           or not scope.settings.web_search_include_in_backup)
-        # Name the namespace in follow-up commands only when the project's settings select another one.
-        followup_name = None if scope.namespace_name == scope.settings.namespace_name else scope.namespace_name
-
-        if args.dry_run:
-            print(transfer.report("Backup preview", ("Project", scope.project_dir), ("Deployment", scope.namespace),
-                                  ("Folder", destination), ("Contents", ", ".join(selected))))
-            print("\nPlanned actions")
-            print(f"  Build the standalone executable at {scope.project_dir / DIST_DIR / 'loaf'}" if script
-                  else f"  Include the standalone executable {executable}")
-            if args.no_terminal_server:
-                print("  Exclude the terminal server image, user volume and key")
-            elif "images" in selected:
-                print("  Include the Open Terminal image if available locally")
-            if skip_mcpo:
-                print("  Exclude the MCPO image and state")
-            if skip_web_search:
-                print("  Exclude the web search image")
-            for step in steps:
-                compose.preview(step)
-            if "models" in selected:
-                print("  Check saved Modelfiles against the Ollama model store")
-        else:
-            if "installers" in selected:
-                if script is not None:
-                    print("Build fallback launcher", file=sys.stderr, flush=True)
-                    result = build_executable(scope.project_dir, script, verbose=args.verbose)
-                    if result:
-                        return result
-                    executable = scope.project_dir / DIST_DIR / "loaf"
-
-            # Run the backup's preparatory Compose steps as the bundle is written.
-            def prepare_services():
-                for step in steps:
-                    compose.execute(step, indent="  ")
-
-            hashes = transfer.backup_bundle(
-                scope.project_dir, destination, prepare_services, types=selected,
-                namespace_name=scope.namespace_name, executable=executable,
-                compression_level=scope.settings.compression_level, terminal_key=compose.terminal_secret_file(),
-                skip_terminal_server=args.no_terminal_server, config_dir=scope.config_dir,
-                skip_mcpo=skip_mcpo,
-                skip_web_search=skip_web_search,
-                include_mcpo_image=scope.settings.mcpo_enabled,
-                managed_images=insight.images(scope.settings, scope.namespace),
-                secret_settings=scope.settings,
-                mcpo_definition=mcpo_path,
-                mcpo_registry=scope.settings.mcpo_npm_registry,
-                system=scope.system_mode,
-            )
-
-            print("\n" + transfer.report("Backup complete", ("Folder", destination),
-                                         ("Deployment", scope.namespace), ("Contents", ", ".join(selected))),
-                  flush=True)
-            print("\n" + transfer.file_hashes(hashes, created=True), flush=True)
-            print("\nHandle the backup folder securely\n  It contains credentials and WebUI data. "
-                  "Restrict access and use an encrypted channel when transferring it.", flush=True)
-
-            if export_models or stops_services:
-                resume = next_command(scope.project_dir, scope.override_dir, followup_name, "run", "offline",
-                                      system=scope.system_mode)
-                print(f"\nResume serving\n  The backup stopped the deployment's services.\n  {resume}",
-                      flush=True)
-
-    if args.attach:
-        follow_logs(compose, "download" if export_models else "backup", dry_run=args.dry_run)
+            resume = next_command(scope.project_dir, scope.override_dir, followup_name, "run", "offline",
+                                  system=scope.system_mode)
+            print(f"\nResume serving\n  The export stopped the deployment's services.\n  {resume}", flush=True)
 
     return 0
 
 
-# --- Models: loaf download models and loaf import models ---
+# --- Models: loaf download models and loaf model import ---
 # The services that write or read the model volumes; they stop before the import container writes them.
 MODEL_VOLUME_SERVICES = tuple(service for name in PROFILES for service in SERVICES[name])
 
 
 # Fetch or read the selected models, then copy them into their volumes with one disposable container.
 def models_command(compose: Compose, model_set: models.ModelSet, models_file: Path, *, download: bool,
-                   lock_path: Path, dry_run: bool) -> None:
-    """Download the Hugging Face entries or import the path entries of the model INI.
+                   lock_path: Path, dry_run: bool, new_only: bool = False, resume: bool = False,
+                   settings: config.Settings | None = None) -> tuple[str, ...]:
+    """Download the Hugging Face entries, or import the path entries that loaf model import prepared.
 
     Every file is fetched or read and checked before Docker changes anything. The import container then verifies
-    each file again while it copies it.
+    each file again while it copies it. With resume, the serving profile that runs is stopped for the import and
+    started again afterwards, on CPU when it served on CPU; the result names the profiles started again.
     """
     selected = model_set.hugging_face() if download else model_set.local()
     kind = "Hugging Face" if download else "path"
     if not selected:
         print(f"{models_file} has no {kind} entries to {'download' if download else 'import'}.", flush=True)
-        return
+        return ()
     stop = Step(PROFILES, ("stop", *MODEL_VOLUME_SERVICES), "Stop the services that use the model volumes")
     if dry_run:
         execute_plan(compose, [stop], lock_path=None, dry_run=True)
         for line in models.describe(selected, download=download):
             print(line)
-        print(f"Import them into {compose.namespace}-ollama and {compose.namespace}-research-models "
+        print(f"Import them into {compose.namespace}-models and {compose.namespace}-models-research "
               f"with {models.image_name(compose.namespace)}, without a network.")
-        return
+        if resume:
+            print("Then start the serving profile again that runs now, if one does.")
+        return ()
 
     # The status line of each model; its work returns the prepared model, which the line's state cannot carry.
     def step(label: str, work):
@@ -1907,56 +1962,61 @@ def models_command(compose: Compose, model_set: models.ModelSet, models_file: Pa
     with project_lock(lock_path), models.scratch_folder() as folder:
         scratch = Path(folder)
         prepared = models.prepare(selected, scratch, download=download, step=step)
-        compose.execute(stop)
-        compose.status.run(
-            f"Import {len(prepared.chat)} chat and {len(prepared.research)} research models",
-            lambda: models.import_models(compose.project_dir, compose.namespace, scratch, prepared.chat,
-                                         prepared.research, verbose=compose.verbose))
+        # Asked before anything stops: a failing query changes nothing.
+        running = serving_state(compose) if resume else ServingState((), False)
+        try:
+            compose.execute(stop)
+            compose.status.run(
+                f"Import {len(prepared.chat)} chat and {len(prepared.research)} research models",
+                lambda: models.import_models(compose.project_dir, compose.namespace, scratch, prepared.chat,
+                                             prepared.research, verbose=compose.verbose,
+                                             new_only=new_only))
+        finally:
+            if running.profiles:
+                if running.cpu:
+                    compose.files = serving_files(settings, True)
+                for profile in running.profiles:
+                    execute_plan(compose, plan(profile, wait_timeout=settings.wait_timeout, cpu=running.cpu),
+                                 lock_path=None)
+    return running.profiles
 
 
-# Describe a restore without opening the archive payload.
-def restore_preview(args, scope: Scope, *, archive: transfer.Archive, compose: Compose, selected: Sequence[str],
-                    steps: Sequence[Step], adopt_backup: bool, import_models: bool) -> int:
-    """Name what restore would check and change, without reading the archive's payload."""
-    print(transfer.report("Restore preview", ("Archive", archive.location), ("Project", scope.project_dir),
-                          ("Deployment", scope.namespace), ("Contents", ", ".join(selected))))
+# Describe an import without opening the archive payload.
+def import_preview(args, scope: Scope, *, archive: transfer.Archive, selected: Sequence[str],
+                   adopt_backup: bool) -> int:
+    """Name what import would check and change, without reading the archive's payload."""
+    print("\n" + transfer.report("Import preview", ("Archive", archive.location), ("Project", scope.project_dir),
+                                 ("Deployment", scope.namespace), ("Contents", ", ".join(selected))))
 
     actions = []
     if adopt_backup:
-        actions.append(f"Move the backup to {scope.project_dir / 'backup'} and make {scope.project_dir} the project")
+        actions.append(f"Move the export to {scope.project_dir / 'exports'} and make {scope.project_dir} the project")
     actions.append("Check the archive before applying the selected data")
 
     if archive.skip_terminal_server:
-        # The backup was made with --no-terminal-server.
+        # The export was made with --no-terminal-server.
         if "config" in selected:
-            actions.append("Disable the terminal server in the restored settings")
-        if "webui" in selected:
-            actions.append("Remove loaf's saved terminal connection from the restored WebUI data")
+            actions.append("Disable the terminal server in the imported settings")
+        if "chats" in selected:
+            actions.append("Remove loaf's saved terminal connection from the imported WebUI data")
     if archive.skip_mcpo:
-        actions.append("Disable MCPO in restored settings and remove its managed WebUI connections when selected")
+        actions.append("Disable MCPO in imported settings and remove its managed WebUI connections when selected")
     if not scope.system_mode and "config" not in selected and not project_ready(scope.project_dir, scope.config_dir):
         actions.append(f"Create {scope.config_dir / config.CONFIG_NAME} and the model list in effect")
 
     print("\nPlanned actions")
     for action in actions:
         print(f"  {action}")
-    for step in steps:
-        compose.preview(step)
 
     if adopt_backup and assets.system_deployment_installed():
         print("\n" + system_restore_hint(scope.project_dir))
 
-    if args.attach:
-        follow_logs(compose, "offline" if import_models else "restore", dry_run=True,
-                    import_definitions=import_models)
-
     return 0
 
 
-# Apply a restore, then import saved Modelfiles when requested.
-def restore_command(args, scope: Scope, *, archive: transfer.Archive, components, compose: Compose,
-                    compose_files: tuple[Path, ...], adopted: Path | None) -> int:
-    """Restore the selected types, then import saved Modelfiles when the models type asks for it."""
+# Apply an import; it starts no service.
+def import_command(args, scope: Scope, *, archive: transfer.Archive, components, adopted: Path | None) -> int:
+    """Import the selected types. Saved model definitions are replayed by the next 'loaf run offline'."""
     with project_lock(scope.project_dir / PROJECT_LOCK):
         restored = transfer.restore(
             scope.project_dir, archive, components, namespace=scope.namespace, settings=scope.settings,
@@ -1971,58 +2031,83 @@ def restore_command(args, scope: Scope, *, archive: transfer.Archive, components
                                         None if scope.settings.models_file is not None else "models.ini",
                                         hint=False)
 
-        if restored.settings is not None:
-            compose = Compose(scope.project_dir, files=compose_files, namespace=scope.namespace,
-                              settings=restored.settings, verbose=args.verbose, log_name="restore")
-
-        import_models = "models" in restored.types and (
-            compose.settings.import_models if args.import_models is None else args.import_models
-        )
-        workflow_mode = "offline" if import_models else "restore"
-        timeout = args.wait_timeout if args.wait_timeout is not None else compose.settings.wait_timeout
-
-        steps = plan("offline", wait_timeout=timeout, import_definitions=True, cpu=args.cpu,
-                     mcpo_server=False, web_search=False) \
-            if import_models else []
-
-        if import_models:
-            print("\nImport Modelfiles", file=sys.stderr, flush=True)
-
-        for step in steps:
-            compose.execute(step, indent="  ")
-
-        print("\n" + transfer.report("Restore complete", ("Archive", archive.location),
+        settings = restored.settings or scope.settings
+        print("\n" + transfer.report("Import complete", ("Archive", archive.location),
                                      ("Project", scope.project_dir), ("Deployment", scope.namespace),
                                      ("Contents", ", ".join(restored.types))), flush=True)
         if archive.skip_terminal_server and restored.settings is not None:
-            print("  The backup leaves out the terminal server. The restored settings disable it.", flush=True)
+            print("  The export leaves out the terminal server. The imported settings disable it.", flush=True)
 
-        print_notes(root_terminal_notes(compose.settings))
-        if import_models:
-            backend = "CPU Ollama" if args.cpu else "GPU Ollama"
-            print(f"\nModelfiles\n  Import complete. {backend} is ready. Open WebUI is stopped.", flush=True)
+        print_notes(root_terminal_notes(settings))
 
         # Name the namespace only when the project's settings would select another one.
-        followup_name = None if scope.namespace_name == compose.settings.namespace_name else scope.namespace_name
-        key = config.terminal_secret_path(scope.project_dir, compose.settings.terminal_server_secret_file)
+        followup_name = None if scope.namespace_name == settings.namespace_name else scope.namespace_name
+        key = config.terminal_secret_path(scope.project_dir, settings.terminal_server_secret_file)
         missing_keys = []
-        if compose.settings.terminal_server_enabled and not key.exists():
+        if settings.terminal_server_enabled and not key.exists():
             missing_keys.append("terminal-server-key")
         if missing_keys:
             followup = next_command(scope.project_dir, scope.override_dir, None, "setup", *missing_keys,
                                     system=scope.system_mode)
         else:
-            cpu_option = ("--cpu",) if args.cpu else ()
             followup = next_command(scope.project_dir, scope.override_dir, followup_name, "run", "offline",
-                                    *cpu_option, system=scope.system_mode)
+                                    system=scope.system_mode)
 
         print(f"\nNext step\n  {followup}", flush=True)
         if adopted is not None and assets.system_deployment_installed():
             print("\n" + system_restore_hint(adopted), flush=True)
 
-    if args.attach:
-        follow_logs(compose, workflow_mode, dry_run=args.dry_run, import_definitions=import_models)
+    return 0
 
+
+# --- loaf model import and loaf model export ---
+# Register a local GGUF file or Hugging Face folder as a model and add its entry to the model list.
+def model_import_command(args, scope: Scope, compose: Compose, models_file: Path, source: str) -> int:
+    """Import PATH with the container that loaf import used to run, then add [models.<store>.NAME] with its path."""
+    path = Path(source).expanduser().resolve()
+    model_set, section = models.local_entry(models_file, args.as_name, path)
+    lock_path = scope.project_dir / PROJECT_LOCK
+    resumed = models_command(compose, model_set, models_file, download=False, lock_path=lock_path,
+                             dry_run=args.dry_run, new_only=True, resume=True, settings=scope.settings)
+    if args.dry_run:
+        print(f"Add to {models_file}:\n" + "".join(f"  {line}\n" for line in section.splitlines()), end="")
+        return 0
+
+    with project_lock(lock_path):
+        models.add_entry(models_file, section, (model_set.chat or model_set.research)[0])
+    print(f"Added [{section.splitlines()[0][1:-1]}] to {models_file}. " + resume_note(scope, resumed), flush=True)
+    return 0
+
+
+# What follows an import: the serving profile that ran serves again, or the command that starts one.
+def resume_note(scope: Scope, resumed: Sequence[str]) -> str:
+    if resumed:
+        return f"The {' and '.join(resumed)} serving profile runs again."
+    return "No serving profile ran. Next: " + next_command(
+        scope.project_dir, scope.override_dir, None if scope.namespace_name == scope.settings.namespace_name
+        else scope.namespace_name, "run", "offline", system=scope.system_mode)
+
+
+# Copy a model out of its volume for another host.
+def model_export_command(args, scope: Scope, models_file: Path | None, name: str) -> int:
+    """Write the model's files to --to DIR, straight from the volume; a chat model also refreshes its saved Modelfile."""
+    destination = args.to.resolve()
+    models.empty_destination(destination)
+    choice = models.export_choice(models_file, name, scope.project_dir, scope.namespace)
+    kind = "chat model" if choice.store == models.CHAT else "research model"
+    if args.dry_run:
+        print(f"Copy the {kind} {choice.name} from the {scope.namespace} volumes to {destination}, "
+              "in a container without a network.")
+        if choice.store == models.CHAT:
+            print("It holds the Modelfile and every file that the Modelfile names, such as a vision projector.")
+            print(f"Write the saved Modelfile of {choice.name} in {scope.namespace}-models again.")
+        return 0
+
+    with project_lock(scope.project_dir / PROJECT_LOCK):
+        work = models.export_chat if choice.store == models.CHAT else models.export_research
+        work(scope.project_dir, scope.namespace, choice.name, destination)
+    print(f"Exported the {kind} {choice.name} to {destination}. Import it elsewhere with: "
+          f"loaf model import {destination} --as {models.section_name(choice.name)}", flush=True)
     return 0
 
 
@@ -2327,42 +2412,31 @@ def running_ollama(compose: Compose) -> str | None:
     return next((running[service] for service in deployment.SERVING_OLLAMA if service in running), None)
 
 
-# Convert a checkpoint to a GGUF file and import it as an Ollama chat model; a running Ollama keeps serving.
+# Convert a checkpoint to a GGUF file and import it as an Ollama chat model; chat serving stops for the import.
 def export_chat(args, scope: Scope, compose: Compose, checkpoint: str, options: dict) -> None:
     project, namespace = scope.project_dir, scope.namespace
     ollama_name = training.chat_name(args.as_name)
     if args.dry_run:
         name, _ = training.export_gguf(project, namespace, scope.settings, checkpoint, ollama_name, options,
                                        dry_run=True, verbose=args.verbose)
-        print(f"Then import {training.EXPORTS_FOLDER}/{name}/model.gguf as {ollama_name}: with ollama create in the "
-              "running Ollama, or else in a disposable import container.")
+        print(f"Then import {training.EXPORTS_FOLDER}/{name}/model.gguf as {ollama_name} with the offline import "
+              "container, which stops the serving profile that runs and starts it again.")
         return
 
     name, _ = training.export_gguf(project, namespace, scope.settings, checkpoint, ollama_name, options,
-                                   dry_run=False, container=running_ollama(compose), verbose=args.verbose)
-    manifest = json.loads(training.read_output(project, namespace, f"{training.EXPORTS_FOLDER}/{name}/"
-                                               "export-manifest.json", verbose=args.verbose))
-    # The project lock serializes the import with loaf's other commands; the serving containers are not touched.
-    with project_lock(project / PROJECT_LOCK):
-        container = running_ollama(compose)
-        if container:
-            compose.status.run(f"Import {ollama_name} into the running Ollama", lambda: training.register_running(
-                project, namespace, container, name, ollama_name, manifest, verbose=args.verbose))
-    if not container:
-        # No Ollama runs: the disposable import container registers the GGUF in the idle volume.
-        with models.scratch_folder() as folder:
-            gguf = Path(folder) / "model.gguf"
-            compose.status.run(f"Copy {name}/model.gguf", lambda: training.download_output(
-                project, namespace, f"{training.EXPORTS_FOLDER}/{name}/model.gguf", gguf, verbose=args.verbose),
-                show_progress=True)
-            chat = models.ChatModel(args.as_name, ollama_name, path=gguf)
-            models_command(compose, models.ModelSet(chat=(chat,)), gguf, download=False,
-                           lock_path=project / PROJECT_LOCK, dry_run=False)
+                                   dry_run=False, verbose=args.verbose)
+    with models.scratch_folder() as folder:
+        gguf = Path(folder) / "model.gguf"
+        compose.status.run(f"Copy {name}/model.gguf", lambda: training.download_output(
+            project, namespace, f"{training.EXPORTS_FOLDER}/{name}/model.gguf", gguf, verbose=args.verbose),
+            show_progress=True)
+        chat = models.ChatModel(args.as_name, ollama_name, path=gguf)
+        resumed = models_command(compose, models.ModelSet(chat=(chat,)), gguf, download=False,
+                                 lock_path=project / PROJECT_LOCK, dry_run=False, new_only=True, resume=True,
+                                 settings=scope.settings)
     training.record_import(project, namespace, name, ollama_name, verbose=args.verbose)
-    print(f"Export {name} is imported as {ollama_name}"
-          + (" without interrupting serving." if container else ". No serving profile runs; start one with: "
-             + next_command(project, scope.override_dir, None, "run", "offline", system=scope.system_mode))
-          + " The model stays hidden from Open WebUI users until the administrator grants access.", flush=True)
+    print(f"Export {name} is imported as {ollama_name}. {resume_note(scope, resumed)} "
+          "The model stays hidden from Open WebUI users until the administrator grants access.", flush=True)
 
 
 # Parse arguments, validate the workflow and dispatch to a command.
@@ -2404,6 +2478,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     docker_types = ()
     completion_command = None
     research_command = None
+    model_command = None
+    model_operands: list[str] = []
     research_operand = None
     research_operands: list[str] = []
     targets = ()
@@ -2470,18 +2546,25 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             targets = selection(args.arguments, PACKAGE_TARGETS, "package target").resolve(PACKAGE_TARGETS)
             if not targets:
                 parser.error("No package targets selected.")
-    elif args.mode in ("download", "import"):
-        parts = DOWNLOAD_PARTS if args.mode == "download" else IMPORT_PARTS
-        download_selection = selection(args.arguments, parts, f"{args.mode} part")
-        if "models" not in download_selection.resolve(parts) and args.models_file is not None:
-            parser.error(f"--models-file requires the models part of {args.mode}.")
+    elif args.mode == "model" and args.arguments:
+        model_command, *model_operands = args.arguments
+        if model_command not in MODEL_HELP:
+            parser.error(f"invalid model command. Use {', '.join(MODEL_HELP)}.")
+        if not args.help and len(model_operands) != 1:
+            parser.error(f"model {model_command} takes {MODEL_OPERANDS[model_command]}. "
+                         f"See 'loaf model {model_command} --help'.")
+    elif args.mode == "download":
+        download_selection = selection(args.arguments, DOWNLOAD_PARTS, "download part")
+        if "models" not in download_selection.resolve(DOWNLOAD_PARTS) and args.models_file is not None:
+            parser.error("--models-file requires the models part of download.")
     elif components is None and args.arguments and args.mode not in INSTALL_MODES and docs_name is None:
         if args.arguments[0] in INTEGRATION_HELP:
             parser.error("Use the integration name with loaf integration.")
         parser.error(f"Unexpected arguments for {args.mode}. See 'loaf {args.mode} --help'.")
 
     if args.help:
-        show_help(args.mode, integration or docker_command or completion_command or research_command)
+        show_help(args.mode, integration or docker_command or completion_command or research_command
+                  or model_command)
     if args.version:
         if args.mode is not None:
             parser.error("--version takes no command. Use loaf version for the installation details.")
@@ -2507,6 +2590,20 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error("completion requires a command: install, remove or print.")
     if args.mode == "research" and research_command is None:
         parser.error(f"research requires a command: {', '.join(RESEARCH_HELP)}.")
+    if args.mode == "model" and model_command is None:
+        parser.error(f"model requires a command: {', '.join(MODEL_HELP)}.")
+    if args.mode == "model" and model_command == "import" and not args.as_name:
+        parser.error("model import requires --as NAME, the name of the new model.")
+    if args.mode == "model" and model_command == "export" and args.to is None:
+        parser.error("model export requires --to DIR, a new or empty folder.")
+    if args.to is not None and model_command != "export":
+        parser.error("--to is only supported by model export.")
+    if args.as_name and args.mode != "research" and model_command != "import":
+        parser.error("--as is only supported by research export and model import.")
+    if args.yes and args.mode in INSTALL_MODES:
+        parser.error("--yes is only supported by export and import. Setup replaces files with --force.")
+    if args.yes and args.mode not in TRANSFER_MODES:
+        parser.error("--yes is only supported by export and import.")
 
     if args.remove and research_command != "ui-account":
         parser.error("--remove is only supported by research ui-account.")
@@ -2531,35 +2628,32 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                                    defaults=transfer.TYPES)
              if components is not None and args.arguments else ())
 
-    # Named types decide these options before any backup is searched; the defaults are checked later.
-    if args.mode == "backup" and args.export_models and named and "models" not in named:
-        parser.error("--export requires the models type.")
-    if args.mode == "restore" and named and "models" not in named:
-        if args.delete:
-            parser.error("--delete applies to the models type of restore.")
-        if args.import_models:
-            parser.error("--import requires the models type.")
+    # Named types decide this option before any export is searched; the defaults are checked later.
+    if args.mode == "import" and named and "models" not in named and args.delete:
+        parser.error("--delete applies to the models type of import.")
     if args.remove_containers is not None and args.mode != "stop":
         parser.error("--no-remove-containers is only supported by stop.")
     remove_containers = args.remove_containers is not False
 
-    if args.verify and args.mode != "backup":
-        parser.error("--verify is only supported by backup.")
+    if args.verify and args.mode != "export":
+        parser.error("--verify is only supported by export.")
     if args.verify and args.arguments:
         parser.error("--verify checks the whole archive. Omit the types.")
-    if args.sha256 is not None and args.mode != "restore" and not args.verify:
-        parser.error("--sha256 is only supported by restore and backup --verify.")
-    if args.no_terminal_server and (args.mode != "backup" or args.verify):
-        parser.error("--no-terminal-server is only supported when creating a backup.")
-    if args.no_mcpo and (args.mode != "backup" or args.verify):
-        parser.error("--no-mcpo is only supported when creating a backup.")
-    if args.no_web_search and (args.mode != "backup" or args.verify):
-        parser.error("--no-web-search is only supported when creating a backup.")
+    if args.sha256 is not None and args.mode != "import" and not args.verify:
+        parser.error("--sha256 is only supported by import and export --verify.")
+    if args.verify and args.yes:
+        parser.error("--verify changes nothing. Omit --yes.")
+    if args.no_terminal_server and (args.mode != "export" or args.verify):
+        parser.error("--no-terminal-server is only supported when creating an export.")
+    if args.no_mcpo and (args.mode != "export" or args.verify):
+        parser.error("--no-mcpo is only supported when creating an export.")
+    if args.no_web_search and (args.mode != "export" or args.verify):
+        parser.error("--no-web-search is only supported when creating an export.")
 
-    if args.delete and args.mode != "restore":
-        parser.error("--delete is only supported by restore, for the models type.")
-    if args.cpu and args.mode not in ("run", "restart", "status", "restore", "test") and integration != "systemd":
-        parser.error("--cpu is only supported by run, restart, status, restore, test and integration systemd.")
+    if args.delete and args.mode != "import":
+        parser.error("--delete is only supported by import, for the models type.")
+    if args.cpu and args.mode not in ("run", "restart", "status", "test") and integration != "systemd":
+        parser.error("--cpu is only supported by run, restart, status, test and integration systemd.")
     if args.with_apt_repos and args.mode not in ("build", "upgrade"):
         parser.error("--with-apt-repos is only supported by build and upgrade.")
 
@@ -2579,14 +2673,16 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     if args.reset_version_counter and args.mode != "package":
         parser.error("--reset-version-counter is only supported by package.")
 
-    if args.backup_dir is not None and args.mode not in TRANSFER_MODES:
-        parser.error("--backup-dir is only supported by backup and restore.")
-    if args.attach and (args.verify or args.mode not in (*COMPOSE_COMMANDS, *TRANSFER_MODES)):
-        parser.error("--attach is available for Compose and transfer commands.")
+    if args.models_file is not None and args.mode not in ("download", "model") and not editor_integration:
+        parser.error("--models-file is supported by download, model, integration continue and integration kilo.")
+    if args.export_dir is not None and args.mode not in TRANSFER_MODES:
+        parser.error("--export-dir is only supported by export and import.")
+    if args.attach and args.mode not in COMPOSE_COMMANDS:
+        parser.error("--attach is available for Compose commands.")
 
     if args.with_project:
-        if args.mode != "restore":
-            parser.error("--with-project is only supported by restore.")
+        if args.mode != "import":
+            parser.error("--with-project is only supported by import.")
         if args.system or args.project_dir is not None:
             parser.error("--with-project selects the current directory. Omit --system and --project-dir.")
         args.project_dir = Path.cwd()
@@ -2594,8 +2690,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     if args.system and (args.project_dir is not None or args.config_dir is not None):
         parser.error("--system selects the installed deployment. Omit --project-dir and --config-dir.")
     unexpected = any(value is not None for value in (
-        args.config_dir, args.namespace_name, args.models_file, args.backup_dir, args.archive,
-        args.export_models, args.import_models, args.wait_timeout,
+        args.config_dir, args.namespace_name, args.models_file, args.export_dir, args.archive,
+        args.to, args.wait_timeout,
     ))
 
     if args.mode in PROJECTLESS_COMMANDS:
@@ -2640,12 +2736,12 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             return 1
     else:
         project_dir = (args.project_dir or Path.cwd()).resolve()
-        # Setup and restore make a backup folder they run in the project; other commands need a project.
+        # Setup and import make a backup folder they run in the project; other commands need a project.
         adopt_backup = transfer.is_bundle(project_dir) and not args.verify
         if adopt_backup and args.project_dir is None and assets.system_deployment_installed():
             print(system_restore_hint(project_dir), file=sys.stderr)
             return 2
-        if adopt_backup and args.mode not in (*INSTALL_MODES, "restore"):
+        if adopt_backup and args.mode not in (*INSTALL_MODES, "import"):
             print(f"loaf: error: {args.mode} needs a project.\n{backup_folder_hints(project_dir)}", file=sys.stderr)
             return 2
         owner = foreign_owner(project_dir)
@@ -2660,7 +2756,6 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                                         targets=targets, unexpected=unexpected)
 
     # Every installation uses its own deployment files; the project holds settings and data.
-    compose_file = assets.DATA_DIR / "compose.yml"
     defaults_dir = assets.config_dir()
     if system_mode:
         # The system deployment's own settings are its top layer.
@@ -2695,10 +2790,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
     if args.repository_dir is not None and "apt-repository" not in setup_parts:
         parser.error("--repository-dir requires the setup part apt-repository.")
-    if args.backup_dir is not None and args.archive is not None:
-        parser.error("Use either --backup-dir or --archive.")
-    if args.archive is not None and args.mode != "restore" and not (args.verify or standalone_setup):
-        parser.error("--archive is for standalone setup, restore or backup --verify.")
+    if args.export_dir is not None and args.archive is not None:
+        parser.error("Use either --export-dir or --archive.")
+    if args.archive is not None and args.mode != "import" and not (args.verify or standalone_setup):
+        parser.error("--archive is for standalone setup, import or export --verify.")
 
     archive = None
     try:
@@ -2706,60 +2801,62 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         settings = config.load(*layer_dirs, system=system_mode)
         namespace_name = settings.namespace_name if args.namespace_name is None else args.namespace_name
         namespace = config.namespace(namespace_name)
-        if args.mode == "restore" or args.verify or standalone_setup or "terminal-server-key" in setup_parts:
+        if args.mode == "import" or args.verify or standalone_setup or "terminal-server-key" in setup_parts:
             # An explicit archive, else the backup folder this runs in or from, else the newest backup.
             selection = args.archive if args.archive is None or transfer.stream_source(args.archive) \
                 else args.archive.resolve()
             if standalone_setup and selection is not None and transfer.stream_source(selection):
-                parser.error("Setup reads a backup more than once. Save the piped archive to a file first.")
-            if selection is None and args.backup_dir is None:
+                parser.error("Setup reads an export more than once. Save the piped archive to a file first.")
+            if selection is None and args.export_dir is None:
                 selection = project_dir if adopt_backup else transfer.find_bundle(Path.cwd(), None)
-            if selection is None and (args.mode == "restore" or args.verify):
-                backup_dir = (args.backup_dir or project_dir / settings.backup_dir).resolve()
-                selection = transfer.latest_backup(backup_dir, namespace=namespace)
+            if selection is None and (args.mode == "import" or args.verify):
+                export_dir = (args.export_dir or project_dir / settings.export_dir).resolve()
+                selection = transfer.latest_backup(export_dir, namespace=namespace)
                 if selection is None:
-                    others = sorted(path for path in backup_dir.iterdir() if transfer.is_bundle(path)) \
-                        if backup_dir.is_dir() else []
-                    hint = (f"It holds backups of other namespaces. Select one with --archive, for example "
+                    others = sorted(path for path in export_dir.iterdir() if transfer.is_bundle(path)) \
+                        if export_dir.is_dir() else []
+                    hint = (f"It holds exports of other namespaces. Select one with --archive, for example "
                             f"--archive {display_command([str(others[-1])])}." if others
-                            else "Use --backup-dir or --archive.")
-                    raise transfer.TransferError(f"No backup found in {backup_dir}. {hint}")
+                            else "Use --export-dir or --archive.")
+                    raise transfer.TransferError(f"No export found in {export_dir}. {hint}")
             if selection is not None:
-                archive = transfer.open_archive(selection, minimum=settings.backup_version_min,
+                archive = transfer.open_archive(selection, minimum=settings.archive_version_min,
                                                 verify_launcher=not args.dry_run)
                 if args.namespace_name is None or args.namespace_name == archive.namespace_name:
                     namespace_name = archive.namespace_name
                     namespace = config.namespace(namespace_name)
 
         selected = ()
-        # Default backup contents follow the services enabled in the loaded settings.
-        if args.mode == "backup" and not args.verify:
+        groups = ()
+        # Default export contents follow the [transfer] defaults and the services enabled in the loaded settings.
+        if args.mode == "export" and not args.verify:
             terminal = settings.terminal_server_enabled and not args.no_terminal_server
             mcpo_available = settings.mcpo_enabled and not args.no_mcpo
-            defaults = (transfer.default_backup_types(
-                project_dir, terminal=terminal and settings.terminal_server_include_in_backup,
-                mcpo_enabled=mcpo_available and settings.mcpo_include_in_backup,
-                managed=(*insight.backup_types(settings),
-                         *training.backup_types(settings)),
-                )
-                if not components.operations or not components.operations[0][0] else ())
+            insight_available = any(insight.enabled(settings, name) for name in insight.DASHBOARDS)
+            # Named types take exactly those, and then every image group; -TYPE leaves out of the defaults.
+            from_defaults = not components.operations or not components.operations[0][0]
+            defaults = (transfer.default_export_types(
+                project_dir, settings, terminal=terminal, mcpo_enabled=mcpo_available,
+                insight_enabled=insight_available, training_enabled=training.enabled(settings))
+                if from_defaults else ())
+            groups = settings.default_images_included if from_defaults else config.TRANSFER_IMAGES
             selected = transfer.expand_types(components, terminal_available=terminal,
                                              mcpo_available=mcpo_available,
                                              training_available=training.enabled(settings),
-                                             insight_available=any(insight.enabled(settings, name) for name in insight.DASHBOARDS),
+                                             insight_available=insight_available,
                                              defaults=defaults)
-            if args.no_terminal_server and "terminal" in selected:
-                parser.error("--no-terminal-server leaves out the terminal type. Omit one of them.")
-            if args.no_mcpo and "mcpo" in selected:
-                parser.error("--no-mcpo leaves out the mcpo type. Omit one of them.")
-        elif args.mode == "restore":
-            # Restore always has an archive by now: a missing backup ended above, also in dry runs.
+            if args.no_terminal_server and "terminals" in selected:
+                parser.error("--no-terminal-server leaves out the terminals type. Omit one of them.")
+            if args.no_mcpo and "tools" in selected:
+                parser.error("--no-mcpo leaves out the tools type. Omit one of them.")
+        elif args.mode == "import":
+            # Import always has an archive by now: a missing export ended above, also in dry runs.
             selected = transfer.requested_types(archive, components)
         if archive is not None and args.namespace_name is not None and args.namespace_name != archive.namespace_name:
-            if not (args.mode == "restore" and set(selected) <= set(transfer.PORTABLE_TYPES)):
+            if not (args.mode == "import" and set(selected) <= set(transfer.PORTABLE_TYPES)):
                 raise transfer.TransferError(
-                    f"The backup is of namespace {config.namespace(archive.namespace_name)}. Select the matching "
-                    f"--namespace, or restore only {', '.join(transfer.PORTABLE_TYPES)} into another namespace.")
+                    f"The export is of namespace {config.namespace(archive.namespace_name)}. Select the matching "
+                    f"--namespace, or import only {', '.join(transfer.PORTABLE_TYPES)} into another namespace.")
     except (OSError, transfer.TransferError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -2768,47 +2865,21 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     except ValueError as exc:
         parser.error(f"--namespace: {exc}.")
 
-    backup_models = args.mode == "backup" and "models" in selected
-    restore_models = args.mode == "restore" and "models" in selected
-    if args.delete and not restore_models:
-        parser.error("--delete applies to the models type of restore.")
-    if args.export_models is not None and (args.mode != "backup" or args.verify):
-        parser.error("--export/--no-export are only supported when creating a backup.")
-    if args.export_models and not backup_models:
-        parser.error("--export requires the models type.")
-    if args.import_models is not None and args.mode != "restore":
-        parser.error("--import/--no-import are only supported by restore.")
-    if args.import_models and not restore_models:
-        parser.error("--import requires the models type.")
-    # Fall back to the configured export/import defaults when the flags are absent.
-    export_models = backup_models and (
-        settings.export_models if args.export_models is None else args.export_models
-    )
-    import_models = restore_models and (
-        settings.import_models if args.import_models is None else args.import_models
-    )
+    if args.delete and not (args.mode == "import" and "models" in selected):
+        parser.error("--delete applies to the models type of import.")
     # run and restart plan against the named serving profile.
     workflow_mode = serving if args.mode in ("run", "restart") else args.mode
     download_parts = ()
-    if args.mode in ("download", "import"):
-        defaults = ("models", *(("mcpo",) if settings.mcpo_enabled and args.mode == "download" else ()))
+    if args.mode == "download":
+        defaults = ("models", *(("mcpo",) if settings.mcpo_enabled else ()))
         download_parts = download_selection.resolve(defaults)
         if not download_parts:
-            parser.error(f"No enabled {args.mode} parts selected.")
-        # The models of both commands are fetched or copied on the host and imported by one container; no
-        # Compose profile starts for them.
+            parser.error("No enabled download parts selected.")
+        # Models are fetched on the host and imported by one container; no Compose profile starts for them.
         workflow_mode = None
         if "mcpo" in download_parts and not settings.mcpo_enabled:
             parser.error("The mcpo download part requires [mcpo] enabled = true in config.ini.")
-    if export_models:
-        workflow_mode = "download"
-    elif import_models:
-        workflow_mode = "offline"
 
-    if args.models_file is not None and not export_models and args.mode not in ("download", "import") \
-            and not editor_integration:
-        parser.error("--models-file is supported by download, import, backup --export, integration continue and "
-                     "integration kilo.")
     if args.wait_timeout is not None and workflow_mode not in SERVICES and args.mode != "restart" \
             and not (args.mode == "run" and serving in insight.PROFILES):
         parser.error("--wait-timeout is only supported by commands that start services.")
@@ -2886,8 +2957,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
     # Only the model and volume types stop and inspect Compose services.
     compose_types = {"models", *transfer.SERVICE_TYPES}
-    if not (editor_integration or args.verify or (args.mode == "backup" and not compose_types & set(selected))
-            or args.mode in (*INSTALL_MODES, "restore") or system_mode or project_ready(project_dir, config_dir)):
+    if not (editor_integration or args.verify or (args.mode == "export" and not compose_types & set(selected))
+            or args.mode in (*INSTALL_MODES, "import") or system_mode or project_ready(project_dir, config_dir)):
         message = (f"{project_dir} has no settings in {config_dir}. Run loaf setup there, or select a project "
                    "with --project-dir.")
         if args.project_dir is None and args.config_dir is None and assets.system_deployment_installed():
@@ -2909,13 +2980,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     # restart also serves on CPU when Ollama serves on CPU now; it decides under the lock.
     cpu = args.cpu
 
-    # Compose files for GPU, CPU or ROCm serving, in overlay order.
-    def serving_files(on_cpu: bool) -> tuple[Path, ...]:
-        # CPU serving resets the GPU requests; ROCm replaces the NVIDIA request with the platform's devices.
-        gpu = acceleration.overlay(settings, cpu=on_cpu)
-        return (compose_file, *((cpu_file,) if on_cpu else ()), *((gpu,) if gpu else ()))
-
-    compose_files = serving_files(cpu)
+    compose_files = serving_files(settings, cpu)
 
     # Refuse ROCm serving when the host lacks required device files.
     def check_gpu_host(on_cpu: bool) -> None:
@@ -2947,7 +3012,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
         model_set = models.ModelSet()
         models_file = None
-        if workflow_mode == "download" or editor_integration or "models" in download_parts:
+        if editor_integration or "models" in download_parts:
             models_file = select_models_file(layer_dirs, args.models_file, settings.models_file)
             model_set = models.read(models_file)
         if editor_integration:
@@ -2974,11 +3039,9 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         timeout = args.wait_timeout if args.wait_timeout is not None else settings.wait_timeout
 
         terminal = settings.terminal_server_enabled
-        if workflow_mode in MODES and (args.mode != "restore" or args.dry_run) and not ask_docker \
-                and serving not in insight.PROFILES:
+        if workflow_mode in MODES and not ask_docker and serving not in insight.PROFILES:
             steps = plan(
                 "restart" if args.mode == "restart" else workflow_mode, model_set.chat, wait_timeout=timeout,
-                import_definitions=import_models,
                 terminal_server=terminal, remove_containers=remove_containers, cpu=cpu,
                 serving=serving if args.mode in ("stop", "restart") else None,
                 mcpo_server=settings.mcpo_enabled, web_search=settings.web_search_enabled,
@@ -2989,17 +3052,36 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
-    if args.mode in (*INSTALL_MODES, "restore") and not args.dry_run and not system_mode:
-        # Setup and restore create a missing project directory, but only once every check has passed.
+    if args.mode == "import" and not args.verify:
+        # Refuse what Docker's state already forbids, then show what the import changes and ask, before it creates
+        # or moves anything.
+        try:
+            if not args.dry_run:
+                transfer.check_import(project_dir, archive, components, namespace=namespace)
+            print(transfer.import_review(
+                project_dir, namespace, archive, selected, config_dir=config_dir,
+                terminal_key=config.terminal_secret_path(project_dir, settings.terminal_server_secret_file)),
+                flush=True)
+            if missing := transfer.missing_core_images(project_dir, namespace, archive, selected):
+                print(f"\nWarning: neither the archive nor this host has {', '.join(missing)}. The deployment cannot "
+                      "serve before you build them with loaf build or import an export that holds them.", flush=True)
+        except (OSError, transfer.TransferError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        if not args.dry_run and not confirm_transfer(args.yes):
+            return 1
+
+    if args.mode in (*INSTALL_MODES, "import") and not args.dry_run and not system_mode:
+        # Setup and import create a missing project directory, but only once every check has passed.
         project_dir.mkdir(parents=True, exist_ok=True)
-    # The backup folder that setup or restore makes the project, at its location after the move.
+    # The backup folder that setup or import makes the project, at its location after the move.
     adopted = None
     try:
         if adopt_backup:
             # The first change: everything above only read and validated.
             if args.dry_run:
                 if args.mode in INSTALL_MODES:
-                    print(f"Move the backup to {project_dir / 'backup'} and make {project_dir} the project.")
+                    print(f"Move the export to {project_dir / 'exports'} and make {project_dir} the project.")
                     if assets.system_deployment_installed():
                         print(system_restore_hint(project_dir))
             else:
@@ -3008,12 +3090,12 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                         moved = transfer.adopt_bundle(project_dir, keep_launcher=not assets.system_deployment_installed())
                 except OSError as exc:
                     raise transfer.TransferError(
-                        f"Cannot make the backup folder {project_dir} the project: {exc}. Copy the folder to a "
+                        f"Cannot make the export folder {project_dir} the project: {exc}. Copy the folder to a "
                         "writable location, or run its loaf from the project directory.") from exc
-                print(f"Moved the backup to {moved}. {project_dir} is the project now.", file=sys.stderr, flush=True)
+                print(f"Moved the export to {moved}. {project_dir} is the project now.", file=sys.stderr, flush=True)
                 adopted = moved
                 if archive is not None and archive.path.parent == project_dir:
-                    archive = transfer.open_archive(moved, minimum=settings.backup_version_min, verify_launcher=False)
+                    archive = transfer.open_archive(moved, minimum=settings.archive_version_min, verify_launcher=False)
         # Setup and restore handle their own locking and run outside the shared plan.
         if args.mode in INSTALL_MODES:
             named = {name for add, name in setup_selection.operations if add and name != "all"}
@@ -3072,14 +3154,18 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 else:
                     transfer.verify_backup(archive, namespace, sha256_hex=args.sha256)
                 return 0
-            if args.mode == "backup":
-                return backup_command(args, scope, compose=compose, selected=selected, steps=steps,
-                                      mcpo_path=mcpo_path, export_models=export_models)
+            if args.mode == "export":
+                return export_command(args, scope, compose=compose, selected=selected, steps=steps,
+                                      mcpo_path=mcpo_path, groups=groups)
             if args.dry_run:
-                return restore_preview(args, scope, archive=archive, compose=compose, selected=selected, steps=steps,
-                                       adopt_backup=adopt_backup, import_models=import_models)
-            return restore_command(args, scope, archive=archive, components=components, compose=compose,
-                                   compose_files=compose_files, adopted=adopted)
+                return import_preview(args, scope, archive=archive, selected=selected, adopt_backup=adopt_backup)
+            return import_command(args, scope, archive=archive, components=components, adopted=adopted)
+
+        if args.mode == "model":
+            models_file = select_models_file(layer_dirs, args.models_file, settings.models_file)
+            if model_command == "import":
+                return model_import_command(args, scope, compose, models_file, model_operands[0])
+            return model_export_command(args, scope, models_file, model_operands[0])
 
         if args.mode == "status":
             return status_command(args, scope, compose=compose, steps=steps)
@@ -3095,7 +3181,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                                                                 "restart", "offline", system=system_mode))
                     serving = workflow_mode = state.profiles[0]
                 cpu = args.cpu or (args.mode == "restart" and state.cpu)
-                compose = Compose(project_dir, files=serving_files(cpu), namespace=namespace,
+                compose = Compose(project_dir, files=serving_files(settings, cpu), namespace=namespace,
                                   settings=settings, verbose=args.verbose, log_name=args.mode,
                                   datasets_dir=training.ui_datasets_dir(project_dir, namespace))
                 # The terminal server serves both profiles, so stopping one keeps it while the other one serves.
@@ -3122,7 +3208,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 check_gpu_host(cpu)
             if not args.dry_run and args.mode == "run" and training.UI_SERVICE in insight.services(settings, "true"):
                 prepare_research_ui(compose, scope)
-            if args.mode == "import" or "models" in download_parts:
+            if "models" in download_parts:
                 models_command(compose, model_set, models_file, download=args.mode == "download",
                                lock_path=lock_path, dry_run=args.dry_run)
             if mcpo_definition is not None:
@@ -3171,7 +3257,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 message = (f"{scope} services are stopped and their containers removed." if remove_containers
                            else f"{scope} services are stopped.")
                 print(message, flush=True)
-            elif args.mode in ("download", "import"):
+            elif args.mode == "download":
                 print(f"{args.mode.capitalize()}s complete. Next: " + next_command(
                     project_dir, override_dir, followup_name, "run", "offline", system=system_mode), flush=True)
         if args.attach:

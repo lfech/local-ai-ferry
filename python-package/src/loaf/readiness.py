@@ -117,7 +117,7 @@ def volume_exists(compose: Compose, volume: str) -> bool:
 def check_volume(compose: Compose, image: str, volume: str, *, models: bool) -> str:
     if not volume_exists(compose, volume):
         if models:
-            raise ValueError("The model volume does not exist yet. Run loaf download or loaf restore models.")
+            raise ValueError("The model volume does not exist yet. Run loaf download or loaf model import PATH --as NAME.")
         return "will be created on first startup"
 
     mount = f"type=volume,source={volume},target=/check,volume-nocopy,readonly"
@@ -137,7 +137,7 @@ if [ -d /check/config ] && [ -d /check/models/blobs ] &&
     [ -n "$(find /check/models/blobs -type f -name 'sha256-*' ! -name '*-partial*' -print -quit)" ]; then
     exit 0
 fi
-echo 'No local model manifests or saved definitions with blobs. Run loaf download or loaf restore models.' >&2
+echo 'No local model manifests or saved definitions with blobs. Run loaf download or loaf model import PATH --as NAME.' >&2
 exit 1
 """
 
@@ -354,7 +354,7 @@ def _local_image(compose: Compose, image: str) -> str:
         return docker_output(compose, ["docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}", image])
     except subprocess.CalledProcessError as exc:
         problem = (exc.stderr or "").strip() or str(exc)
-        raise ValueError(f"{problem} Run loaf build, or loaf restore images on an offline host.") from exc
+        raise ValueError(f"{problem} Run loaf build, or loaf import images on an offline host.") from exc
 
 
 # Check all required images, mention stale optional ones, then run backend-specific GPU checks.
@@ -565,7 +565,7 @@ def _report(compose: Compose, cpu: bool, pool: ThreadPoolExecutor) -> bool:
     late = {
         "gpu": {} if cpu or rocm else {image: pool.submit(check_gpu, compose, image) for image in present},
         "volumes": {} if helper is None else {
-            volume: pool.submit(check_volume, compose, helper, volume, models=role == "ollama")
+            volume: pool.submit(check_volume, compose, helper, volume, models=role == "models")
             for volume, role in transfer.volume_names(compose.namespace).items()},
         "ports": pool.submit(lambda: check_ports(compose, services, early["containers"].result())),
     }

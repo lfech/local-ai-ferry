@@ -25,7 +25,7 @@ UI_SERVICE = "research-ui"
 # The published sign-in gate in front of the web UI, which has no accounts of its own.
 GATE_SERVICE = "research-ui-gate"
 GATE_SCRIPT = assets.DATA_DIR / "docker/swift/gate.py"
-VOLUME = "research-training"
+VOLUME = "models-training"
 WORKER_USER = "1000:1000"
 SCRIPTS = "/opt/loaf-swift"
 LABEL = "loaf.research.worker"
@@ -68,11 +68,6 @@ def uses_gpu(settings: config.Settings) -> bool:
     return settings.swift_mode in ("cuda", "cuda-slim")
 
 
-# Map the research training volume to the backup types that a default backup saves.
-def backup_types(settings: config.Settings) -> tuple[str, ...]:
-    return (VOLUME,) if enabled(settings) else ()
-
-
 # The Ollama name that a chat model is registered as: the rule of models.ini.
 def chat_name(value: str) -> str:
     try:
@@ -104,7 +99,7 @@ def base_command(*, user: str = WORKER_USER, network: str = "none") -> list[str]
 def worker_command(namespace: str, checkpoint: str, export: str, quantization: str, template: str | None) -> list[str]:
     volume = volume_name(namespace)
     command = [*base_command(), "-e", "HOME=/tmp", "--workdir", "/tmp",
-               "--mount", f"type=volume,src={namespace}-research-models,dst=/models,readonly",
+               "--mount", f"type=volume,src={namespace}-models-research,dst=/models,readonly",
                "--mount", f"type=volume,src={volume},dst=/ui,volume-subpath={UI_FOLDER},readonly",
                "--mount", f"type=volume,src={volume},dst=/exports,volume-subpath={EXPORTS_FOLDER}"]
     arguments = [checkpoint, export, "--quantization", quantization, *(["--template", template] if template else [])]
@@ -320,10 +315,10 @@ def prepare_worker(project: Path, namespace: str, settings: config.Settings, *, 
     if subprocess.run(["docker", "image", "inspect", image], cwd=project, stdout=subprocess.DEVNULL,
                       stderr=subprocess.DEVNULL).returncode:
         raise TrainingError(f"The worker image {image} is missing. Build it with loaf build.")
-    if subprocess.run(["docker", "volume", "inspect", f"{namespace}-research-models"], cwd=project,
+    if subprocess.run(["docker", "volume", "inspect", f"{namespace}-models-research"], cwd=project,
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-        raise TrainingError(f"The volume {namespace}-research-models is missing. Run loaf download models or "
-                            "loaf import models with a [models.research.NAME] entry first.")
+        raise TrainingError(f"The volume {namespace}-models-research is missing. Run loaf download models or "
+                            "loaf model import FOLDER --as NAME with a safetensors folder first.")
     prepare_volume(project, namespace, verbose=verbose)
 
 
@@ -332,24 +327,19 @@ def ollama_exec(container: str, *arguments: str) -> list[str]:
     return ["docker", "exec", "-e", "OLLAMA_HOST=127.0.0.1:11434", container, "ollama", *arguments]
 
 
-# Whether Ollama already has a model of this name. A running Ollama answers through its own `ollama list`; without
-# one, the Ollama volume is read: a manifest, or a saved Modelfile that offline startup would replay. Ollama versions
-# keep manifests below manifests/ or manifests-v2/ by registry host.
-def chat_exists(project: Path, namespace: str, ollama_name: str, container: str | None = None) -> bool:
+# Whether the Ollama volume has a model of this name: a manifest, or a saved Modelfile that offline startup would
+# replay. Ollama versions keep manifests below manifests/ or manifests-v2/ by registry host.
+def chat_exists(project: Path, namespace: str, ollama_name: str) -> bool:
     repository, _, tag = ollama_name.partition(":")
-    if container:
-        listing = run(ollama_exec(container, "list"), project, verbose=0, what="Listing the Ollama models",
-                      stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout.decode("utf-8", "replace")
-        return any(line.split()[0] == f"{repository}:{tag}" for line in listing.splitlines()[1:] if line.split())
     script = ('for file in /ollama/models/manifests*/*/library/"$1"/"$2" /ollama/config/"$1:$2".model; do '
               'test -f "$file" && exit 0; done; exit 1')
-    command = volume_command(namespace, f"{namespace}-ollama", "/ollama", "sh", "-c", script, "sh", repository, tag)
+    command = volume_command(namespace, f"{namespace}-models", "/ollama", "sh", "-c", script, "sh", repository, tag)
     return probe(command, project, f"Looking for {ollama_name} in Ollama")
 
 
 # Convert a checkpoint of the web UI to a GGUF file in exports/ of the training volume.
 def export_gguf(project: Path, namespace: str, settings: config.Settings, checkpoint: str, ollama_name: str,
-                options: dict, *, dry_run: bool, container: str | None = None, verbose: int = 0) -> tuple[str, list[str]]:
+                options: dict, *, dry_run: bool, verbose: int = 0) -> tuple[str, list[str]]:
     """Check everything that can be refused, run export.py and return the export folder name and its command."""
     require_enabled(settings)
     checkpoint = checked_checkpoint(checkpoint)
@@ -363,50 +353,13 @@ def export_gguf(project: Path, namespace: str, settings: config.Settings, checkp
     if not volume_has(project, namespace, volume_name(namespace), "/runs", f"/runs/{UI_FOLDER}/{checkpoint}/args.json"):
         raise TrainingError(f"{checkpoint} is no MS-SWIFT checkpoint below ui/ of {volume_name(namespace)}: it has no "
                             "args.json. Train in the web UI first and give the checkpoint folder relative to ui/.")
-    if chat_exists(project, namespace, ollama_name, container):
+    if chat_exists(project, namespace, ollama_name):
         raise TrainingError(f"Ollama already has {ollama_name}. Choose another --as name; loaf does not replace models.")
     if volume_has(project, namespace, volume_name(namespace), "/runs", f"/runs/{EXPORTS_FOLDER}/{name}"):
         raise TrainingError(f"{EXPORTS_FOLDER}/{name} already exists in {volume_name(namespace)}. Choose another "
                             "--as name.")
     run(command, project, verbose=verbose, what="Export")
     return name, command
-
-
-# The directory of the temporary files that carry a GGUF into the running Ollama's volume.
-IMPORT_DIR = "/ollama/import"
-
-
-# Make the export's GGUF visible to the running Ollama and register it there, without stopping that container.
-def register_running(project: Path, namespace: str, container: str, export: str, ollama_name: str,
-                     manifest: dict, *, verbose: int = 0) -> None:
-    """Copy the GGUF into the Ollama volume with a disposable offline container that checks its SHA-256, run
-    `ollama create` in the running Ollama container, keep the saved Modelfile that offline startup replays, and remove
-    the temporary copy. A failure after the registration removes it again."""
-    gguf = manifest["gguf"]
-    folder = f"{IMPORT_DIR}/{export}"
-    script = ('set -e; mkdir -p "$2"; cp "$1" "$2/model.gguf"; '
-              'echo "$3  $2/model.gguf" | sha256sum -c - >/dev/null; printf "FROM %s\n" "$2/model.gguf" > "$2/Modelfile"')
-    copy = [*base_command(user="0:0"), "--cap-add", "DAC_OVERRIDE", "-v", f"{volume_name(namespace)}:/runs:ro",
-            "-v", f"{namespace}-ollama:/ollama", "--entrypoint", "sh", models.image_name(namespace), "-c", script, "sh",
-            f"/runs/{EXPORTS_FOLDER}/{export}/{gguf['file']}", folder, gguf["sha256"]]
-    exec_ = ["docker", "exec", "-e", "OLLAMA_HOST=127.0.0.1:11434", container]
-    saved = ('set -e; ollama show --modelfile "$1" > "$2.tmp"; mv "$2.tmp" "$2"; '
-             'printf \'{"section": "research export %s", "sha256": "%s"}\' "$3" "$4" > "$5"')
-    config_dir = "/ollama/config"
-    try:
-        run(copy, project, verbose=verbose, what="Copying the GGUF into the Ollama volume")
-        run([*exec_, "ollama", "create", "--file", f"{folder}/Modelfile", ollama_name], project, verbose=verbose,
-            what="Registering the model with the running Ollama")
-        try:
-            run([*exec_, "sh", "-c", saved, "sh", ollama_name, f"{config_dir}/{ollama_name}.model", export,
-                 gguf["sha256"], f"{config_dir}/{ollama_name}.loaf.json"], project, verbose=verbose,
-                what="Saving the Modelfile")
-        except TrainingError:
-            subprocess.run([*exec_, "ollama", "rm", ollama_name], cwd=project, check=False, capture_output=True)
-            raise
-    finally:
-        subprocess.run([*exec_, "sh", "-c", 'rm -rf "$1"; rmdir "$(dirname "$1")" 2>/dev/null; true', "sh", folder],
-                       cwd=project, check=False, capture_output=True)
 
 
 # Record the chat model that an export became, next to the export manifest.
@@ -533,7 +486,7 @@ def outputs(project: Path, namespace: str, *, container: str | None = None, verb
             if found:
                 live[chat] = found.group(1).decode()
     elif chats:
-        command = volume_command(namespace, f"{namespace}-ollama", "/ollama", "python3", "-c", DIGEST_SCRIPT, *chats)
+        command = volume_command(namespace, f"{namespace}-models", "/ollama", "python3", "-c", DIGEST_SCRIPT, *chats)
         live = json.loads(run(command, project, verbose=verbose, what="Reading the Ollama manifests",
                               stdout=subprocess.PIPE).stdout)
     for entry in entries:

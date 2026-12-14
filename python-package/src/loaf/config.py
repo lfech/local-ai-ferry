@@ -23,9 +23,16 @@ DEPLOYMENT = "loaf"
 SYSTEM_CONFIG_DIR = assets.SYSTEM_CONFIG_DIR
 DEFAULT_WAIT_TIMEOUT = 300
 DEFAULT_COMPRESSION_LEVEL = 4
-# The archive format this release writes; [transfer] backup_version_min can raise the oldest accepted one.
-# Format 3 stores the terminal type as one user volume. Releases before v1.0.0 read only their own format.
-ARCHIVE_VERSION = 3
+# The archive format this release writes; [transfer] archive_version_min can raise the oldest accepted one.
+# Format 3 stores the terminal type as one user volume; format 4 adds the file counts, sizes and image identities
+# that export and import show before they change anything. Format 3 stays readable, and shows those as unknown.
+ARCHIVE_VERSION = 4
+ARCHIVE_VERSION_MIN = 3
+# What an export without types takes: [transfer] default_volumes_included, default_images_included and
+# default_optional_parts. Each value is explained in config/config.ini.
+TRANSFER_VOLUMES = ("models", "models-research", "chats", "terminals", "tools", "models-training", "telemetry")
+TRANSFER_IMAGES = ("ollama", "open-webui", "open-terminal", "mcpo", "web-search", "swift", "insight")
+TRANSFER_PARTS = ("source", "config", "installers")
 # The upstream base images that the recipes patch, with the digests loaf is tested with (docs/configuration.md).
 OLLAMA_IMAGE = "ollama/ollama:0.40.18"
 OLLAMA_IMAGE_HASH = "1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec"
@@ -162,14 +169,24 @@ def compression_value(value: str) -> int:
     return number
 
 
-# This release reads only the archive format it writes.
+# This release reads the archive format it writes and the one before.
 def archive_version_value(value: str) -> int:
     number = int(value)
-    # Format 3 changed the terminal type; this release reads nothing older or newer than it writes.
-    if number != ARCHIVE_VERSION:
-        raise ValueError(f"expected archive format {ARCHIVE_VERSION}")
+    if not ARCHIVE_VERSION_MIN <= number <= ARCHIVE_VERSION:
+        raise ValueError(f"expected archive format {ARCHIVE_VERSION_MIN} or {ARCHIVE_VERSION}")
 
     return number
+
+
+# A comma-separated list whose values come from a fixed set; the empty text is the empty list.
+def choice_list(allowed: tuple[str, ...]):
+    def parse(value: str) -> tuple[str, ...]:
+        names = tuple(dict.fromkeys(name.strip() for name in value.split(",") if name.strip()))
+        if unknown := [name for name in names if name not in allowed]:
+            raise ValueError(f"unknown value {', '.join(unknown)}. Use a comma-separated list of {', '.join(allowed)}")
+        return names
+
+    return parse
 
 
 # Use configparser's own boolean spellings so config.ini and Compose agree.
@@ -475,7 +492,7 @@ class Settings:
     ollama_mode: str = setting("images", image_mode_value(OLLAMA_MODES), "cuda13", env="LOAF_INI_OLLAMA_MODE")
     webui_image: str = setting("images", image_value, WEBUI_IMAGE)
     webui_image_hash: str = setting("images", image_hash_value, WEBUI_IMAGE_HASH)
-    # The upstream vLLM image: the base of the full CUDA research worker, and vLLM for MS-SWIFT's backends.
+    # The upstream vLLM image: the base of the research worker of swift_mode = cuda, which is where vLLM comes from.
     vllm_image: str = setting("images", image_value, VLLM_IMAGE)
     vllm_image_hash: str = setting("images", image_hash_value, VLLM_IMAGE_HASH)
     # The Python base of the cpu and cuda-slim research workers; the Compose target is loaf-swift-<mode>.
@@ -513,14 +530,17 @@ class Settings:
     ollama_cloud: bool = setting("online", boolean_value, True)
     webui_downloads: bool = setting("online", boolean_value, True)
 
-    backup_dir: Path = setting("transfer", path_value, Path("backup"))
-    export_models: bool = setting("transfer", boolean_value, False)
-    import_models: bool = setting("transfer", boolean_value, False)
+    export_dir: Path = setting("transfer", path_value, Path("exports"))
+    # An export without types takes these volumes, image groups and parts, as far as the deployment has them.
+    default_volumes_included: tuple[str, ...] = setting(
+        "transfer", choice_list(TRANSFER_VOLUMES), tuple(name for name in TRANSFER_VOLUMES if name != "models-training"))
+    default_images_included: tuple[str, ...] = setting(
+        "transfer", choice_list(TRANSFER_IMAGES), tuple(name for name in TRANSFER_IMAGES if name != "swift"))
+    default_optional_parts: tuple[str, ...] = setting("transfer", choice_list(TRANSFER_PARTS), TRANSFER_PARTS)
     compression_level: int = setting("transfer", compression_value, DEFAULT_COMPRESSION_LEVEL)
-    backup_version_min: int = setting("transfer", archive_version_value, ARCHIVE_VERSION)
+    archive_version_min: int = setting("transfer", archive_version_value, ARCHIVE_VERSION_MIN)
 
     terminal_server_enabled: bool = setting("terminal_server", boolean_value, False)
-    terminal_server_include_in_backup: bool = setting("terminal_server", boolean_value, True)
     terminal_server_secret_file: Path = setting("terminal_server", path_value, TERMINAL_SECRET)
     terminal_server_apt_source_file: Path | None = setting("terminal_server", apt_source_file_value, None)
     terminal_server_apt_repository_dir: Path | None = setting("terminal_server", optional_path_value, None)
@@ -556,11 +576,9 @@ class Settings:
 
     mcpo_enabled: bool = setting("mcpo", boolean_value, False)
     mcpo_config_file: Path = setting("mcpo", mcpo_path_value, Path("mcpo.json"))
-    mcpo_include_in_backup: bool = setting("mcpo", boolean_value, True)
     mcpo_npm_registry: str = setting("mcpo", npm_registry_value, NPM_REGISTRY)
 
     web_search_enabled: bool = setting("web_search", boolean_value, False, env="LOAF_WEB_SEARCH_ENABLE")
-    web_search_include_in_backup: bool = setting("web_search", boolean_value, True)
     web_search_confirmation: bool = setting("web_search", boolean_value, True, env="LOAF_WEB_SEARCH_CONFIRMATION")
     web_search_image: str = setting("images", image_value, WEB_SEARCH_IMAGE)
     web_search_image_hash: str = setting("images", image_hash_value, WEB_SEARCH_IMAGE_HASH)
@@ -592,7 +610,6 @@ class Settings:
                                                  env="LOAF_INSIGHT_OPENLIT_BIND_ADDRESS")
     insight_openlit_url: str | None = setting("insight.openlit", public_url_value, None)
     insight_openlit_secret_file: Path = setting("insight.openlit", path_value, Path("config/insight-openlit.env"))
-    insight_openlit_include_in_backup: bool = setting("insight.openlit", boolean_value, True)
 
     run_docker_tests: bool = setting("tests", boolean_value, False)
     run_gpu_tests: bool = setting("tests", boolean_value, False)
@@ -695,6 +712,18 @@ def setting_tables() -> tuple[dict[str, dict], dict[tuple[str, str], str]]:
 
 
 SECTIONS, FIELD_NAMES = setting_tables()
+
+# Settings that earlier releases read, with what replaces them.
+_INCLUDE_REPLACEMENT = ("An export without types takes what [transfer] default_volumes_included, "
+                        "default_images_included and default_optional_parts list.")
+RETIRED_SETTINGS = {
+    ("transfer", "export_models"): "Save a chat model's Modelfile with 'loaf model export NAME --to DIR'.",
+    ("transfer", "import_models"): "'loaf run offline' replays the saved Modelfiles; 'loaf import' starts nothing.",
+    ("transfer", "backup_dir"): "Use [transfer] export_dir; the default folder is now exports/.",
+    ("transfer", "backup_version_min"): "Use [transfer] archive_version_min.",
+    **{(section, "include_in_backup"): _INCLUDE_REPLACEMENT
+       for section in ("terminal_server", "mcpo", "web_search", "insight.openlit")},
+}
 
 
 SECTION_LINE = re.compile(r"\s*\[(?P<name>[^]]+)\]\s*")
@@ -814,7 +843,7 @@ def layers(defaults: Path, local: Path) -> tuple[Path, ...]:
 def read_terminal_secret(path: Path) -> bytes:
     if not path.is_file():
         raise FileNotFoundError(f"Terminal server key file is missing: {path}. Create it with 'loaf setup "
-                                "terminal-server-key'. Run in a backup folder, that takes the backup's key.")
+                                "terminal-server-key'. Run in an export folder, that takes the export's key.")
     # Read only enough to detect an overlong key file, without exposing its contents.
     with path.open("rb") as source:
         key = source.read(515)
@@ -856,6 +885,9 @@ def _read_values(path: Path) -> dict:
             try:
                 convert = SECTIONS[section][key]
             except KeyError as exc:
+                if (section, key) in RETIRED_SETTINGS:
+                    raise ConfigError(f"{path}: [{section}] {key} has been removed. "
+                                      f"{RETIRED_SETTINGS[section, key]}") from exc
                 raise ConfigError(f"{path}: unknown setting [{section}] {key}.") from exc
 
             # Values must stay single-line because the Compose files and banners embed them.

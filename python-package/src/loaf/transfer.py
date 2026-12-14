@@ -22,8 +22,8 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
 from typing import Callable, Iterable, Sequence
 import zlib
 
-from . import assets, config, docs, insight, locks, mcpo, websearch
-from .progress import Progress, TrackedStream
+from . import assets, config, docs, insight, locks, mcpo, training, websearch
+from .progress import Progress, TrackedStream, format_bytes
 from .selection import Selection
 from .setup import (
     INSTALL_CACHE, PYTHON_PACKAGE_DIR, PYTHON_RUNTIME_DIR, PYTHON_VENV_DEB_DIR, PYTHON_WHEEL_DIR, RELEASE_DIR,
@@ -41,46 +41,51 @@ STDIN = Path("-")
 MANIFEST_LIMIT = 1024 * 1024
 BUNDLE_NAME = "local-ai-ferry"
 INSTALLER_ARCHIVE_ROOT = PurePosixPath("install-cache")
-# Backup folders before 0.5.0 also held a SHA256SUMS file. loaf.json records every hash now; a release download
+# Export folders before 0.5.0 also held a SHA256SUMS file. loaf.json records every hash now; a release download
 # folder keeps its own SHA256SUMS for the release files.
 CHECKSUMS = "SHA256SUMS"
 LAUNCHER = "loaf"
-EXECUTABLE_HEADER = b"#!/bin/bash\n# loaf standalone backup launcher v1\n"
+EXECUTABLE_HEADER = b"#!/bin/bash\n# loaf standalone export launcher v1\n"
 # The gzip-compressed runtime payload follows this marker.
 PAYLOAD_MARKER = b"\n__LOAF_PAYLOAD__\n\x1f\x8b"
 # Types of earlier releases that this one cannot restore: the login service, vLLM's checkpoint volume and the
 # staged research configuration and runs of the removed live research controller.
 RETIRED_TYPES = ("login", "vllm", "research", "research-runs")
+# Type names of format 3 archives and the names this release gives them. Their data is not migrated.
+RENAMED_TYPES = {"webui": "chats", "terminal": "terminals", "mcpo": "tools", "research-models": "models-research",
+                 "research-training": "models-training", "insight-openlit": "telemetry"}
 RETIRED_IMAGES = ("loaf/login", "loaf/vllm")
 # Archive types in backup and restore order. Each type has one destination.
-TYPES = ("source", "config", "installers", "images", "models", "research-models", "webui", "terminal", "mcpo",
-         "research-training", "insight-openlit")
+TYPES = ("source", "config", "installers", "images", "models", "models-research", "chats", "terminals", "tools",
+         "models-training", "telemetry")
 ALIASES = {"project": ("config", "installers"),
-           "volumes": ("models", "research-models", "webui", "terminal", "mcpo", "research-training")}
-REQUIRED_TYPES = {"terminal": ("webui",)}
+           "volumes": ("models", "models-research", "chats", "terminals", "tools", "models-training")}
+REQUIRED_TYPES = {"terminals": ("chats",)}
 # Types without namespaced Docker resources or settings can restore into another namespace.
-PORTABLE_TYPES = ("source", "installers", "models", "research-models", "research-training")
+PORTABLE_TYPES = ("source", "installers", "models", "models-research", "models-training")
+# The types that hold the data of Docker volumes.
+VOLUME_TYPES = tuple(kind for kind in TYPES if kind not in ("source", "config", "installers", "images"))
 # Types whose capture requires stopped services. Models use a consistent snapshot instead.
-SERVICE_TYPES = ("webui", "terminal", "mcpo", "insight-openlit")
+SERVICE_TYPES = ("chats", "terminals", "tools", "telemetry")
 # Each volume of the research models, the MS-SWIFT worker and the insight services, by archive type, with its
 # directory in the archive.
 MANAGED_VOLUMES = {
-    "insight-openlit": {"openlit-clickhouse": "clickhouse", "openlit-data": "data"},
-    # The research models that loaf download models and loaf import models copy into their own folders.
-    "research-models": {"research-models": "data"},
+    "telemetry": {"telemetry": "clickhouse", "telemetry-dashboard": "data"},
+    # The research models that loaf download models and loaf model import copy into their own folders.
+    "models-research": {"models-research": "data"},
     # The adapters, evaluations and exports of the MS-SWIFT worker.
-    "research-training": {"research-training": "data"},
+    "models-training": {"models-training": "data"},
 }
-INSIGHT_TYPES = ("insight-openlit",)
-TRAINING_TYPES = ("research-training",)
-TERMINAL_VOLUME = "terminal/users.tar"
-TERMINAL_KEY = "terminal/terminal-server.key"
-MCPO_DEFINITION = "mcpo/definition.json"
+INSIGHT_TYPES = ("telemetry",)
+TRAINING_TYPES = ("models-training",)
+TERMINAL_VOLUME = "terminals/users.tar"
+TERMINAL_KEY = "terminals/terminal-server.key"
+MCPO_DEFINITION = "tools/definition.json"
 # The secret file that each managed type carries, by archive member, with the service that reads it.
-MANAGED_SECRETS = {f"insight-{name}/secrets.env": name for name in insight.SECRET_NAMES}
+MANAGED_SECRETS = {f"telemetry/{name}-secrets.env": name for name in insight.SECRET_NAMES}
 MEMBER_NAMES = frozenset({*(f"{kind}.tar" for kind in TYPES), TERMINAL_VOLUME, TERMINAL_KEY, MCPO_DEFINITION,
                           *MANAGED_SECRETS})
-CHECKOUT_RESERVED_PATHS = {CHECKSUMS, "backup", "dist", LAUNCHER, ".run.lock"}
+CHECKOUT_RESERVED_PATHS = {CHECKSUMS, "exports", "dist", LAUNCHER, ".run.lock"}
 # Preserve the exclusion for credentials left by older deployments.
 CHECKOUT_GENERATED_PATHS = tuple(map(PurePosixPath, ("data/dist", "data/install-cache", "data/tests", "data/login",
                                                       "data/logs")))
@@ -90,7 +95,7 @@ TERMINAL_KEY_STAGING = ".loaf-terminal-key-"
 IMAGES = ("loaf/ollama-online", "loaf/ollama-offline", "loaf/open-webui")
 TERMINAL_IMAGE = "loaf/open-terminal"
 # Compose volume keys and their archive types. The namespace prefixes each volume name.
-VOLUMES = {"ollama": "ollama", "open-webui": "webui"}
+VOLUMES = {"models": "models", "chats": "chats"}
 COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
 COMPOSE_VOLUME_LABEL = "com.docker.compose.volume"
 # Match the ownership labels set by the terminal provisioner.
@@ -110,7 +115,7 @@ set -eu
 for directory do
     entry=$(find "$directory" -mindepth 1 -print -quit)
     if [ -n "$entry" ]; then
-        echo "Restore requires empty volumes. $directory already contains data." >&2
+        echo "Import requires empty volumes. $directory already contains data." >&2
         exit 1
     fi
 done
@@ -202,11 +207,11 @@ def type_selection(names) -> Selection:
 def expand_types(names, *, terminal_available: bool = True, mcpo_available: bool = False,
                  insight_available: bool = False,
                  training_available: bool = False, defaults=()) -> tuple[str, ...]:
-    """Resolve archive types and aliases. The terminal type needs the WebUI data that owns its accounts.
+    """Resolve archive types and aliases. The terminals type needs the chats data that owns its accounts.
 
     An alias leaves out the types of disabled services; a named type stays.
     """
-    unavailable = {kind for kind, available in (("terminal", terminal_available), ("mcpo", mcpo_available))
+    unavailable = {kind for kind, available in (("terminals", terminal_available), ("tools", mcpo_available))
                    if not available}
     unavailable |= set() if insight_available else set(INSIGHT_TYPES)
     unavailable |= set() if training_available else set(TRAINING_TYPES)
@@ -214,16 +219,60 @@ def expand_types(names, *, terminal_available: bool = True, mcpo_available: bool
     return selection.resolve(defaults, aliases=ALIASES, available=set(TYPES) - unavailable, requires=REQUIRED_TYPES)
 
 
-# Include only the types this deployment and checkout can actually provide.
-def default_backup_types(project: Path, *, terminal: bool, mcpo_enabled: bool = False,
-                         managed: Sequence[str] = ()) -> tuple[str, ...]:
-    """Back up every available type. The source exists only in a checkout; the settings decide the terminal, MCPO,
-    insight and training types, of which managed names the insight and training ones."""
-    checkout = checkout_paths(project) is not None
-    absent = {kind for kind, available in (("source", checkout), ("terminal", terminal), ("mcpo", mcpo_enabled))
-              if not available}
-    absent |= set(INSIGHT_TYPES + TRAINING_TYPES) - set(managed)
-    return tuple(kind for kind in TYPES if kind not in absent)
+# The types that the three [transfer] default_* settings select, as far as the deployment has them.
+def default_export_types(project: Path, settings: config.Settings, *, terminal: bool, mcpo_enabled: bool,
+                         insight_enabled: bool, training_enabled: bool) -> tuple[str, ...]:
+    """The archive types of an export without types: the listed volumes and optional parts, and images when any
+    image group is listed. The source exists only in a checkout; the services decide the terminal, MCPO, insight and
+    training volumes."""
+    available = {"source": checkout_paths(project) is not None, "terminals": terminal, "tools": mcpo_enabled,
+                 "telemetry": insight_enabled, "models-training": training_enabled}
+    chosen = {*settings.default_volumes_included, *settings.default_optional_parts,
+              *(("images",) if settings.default_images_included else ())}
+
+    return tuple(kind for kind in TYPES if kind in chosen and available.get(kind, True))
+
+
+# The image tags of each [transfer] default_images_included group.
+def image_groups(settings: config.Settings, namespace: str) -> dict[str, tuple[str, ...]]:
+    """The image tags of every group, in archive order. The insight group holds the enabled insight services' images;
+    the MS-SWIFT worker image belongs to the swift group."""
+    core = image_names(namespace)
+    worker = training.image_name(namespace)
+    managed = tuple(image for image in insight.images(settings, namespace) if image != worker)
+
+    return {"ollama": core[:2], "open-webui": core[2:], "open-terminal": (image_names(namespace, include_terminal=True)[-1],),
+            "mcpo": (mcpo.image_name(namespace),), "web-search": (websearch.image_name(namespace),),
+            "swift": (worker,), "insight": managed}
+
+
+# Choose the images that an export saves.
+def export_images(project: Path, settings: config.Settings, namespace: str, groups: Sequence[str], *,
+                  skip_terminal_server: bool = False, skip_mcpo: bool = False,
+                  skip_web_search: bool = False) -> tuple[str, ...]:
+    """The tags of the chosen groups. The Ollama and Open WebUI images are required when chosen; every other
+    group's images are saved only when the service is enabled and its image exists locally."""
+    chosen = image_groups(settings, namespace)
+    # Only the services that the deployment has are saved, and none that the command leaves out.
+    skipped = {name for name, skip in (
+        ("open-terminal", skip_terminal_server or not settings.terminal_server_enabled),
+        ("mcpo", skip_mcpo or not settings.mcpo_enabled),
+        ("web-search", skip_web_search or not settings.web_search_enabled),
+        ("swift", chosen["swift"][0] not in insight.images(settings, namespace))) if skip}
+    images = []
+
+    for group in config.TRANSFER_IMAGES:
+        if group not in groups or group in skipped:
+            continue
+        required = group in ("ollama", "open-webui")
+        for image in chosen[group]:
+            if local_image(project, image):
+                images.append(image)
+            elif required:
+                raise TransferError(f"The {image} image is not on this host. Build or load it, or remove {group} "
+                                    "from [transfer] default_images_included.")
+
+    return tuple(dict.fromkeys(images))
 
 
 # Choose a unique timestamped backup folder name.
@@ -310,18 +359,18 @@ def find_bundle(directory: Path, selection: Path | None) -> Path | None:
     return None
 
 
-# Move a downloaded bundle into backup/ while keeping the restore path predictable.
+# Move a downloaded bundle into exports/ while keeping the restore path predictable.
 def adopt_bundle(folder: Path, *, keep_launcher: bool = True) -> Path:
-    """Move a backup to backup/<name>/ and optionally keep its fallback launcher at the project root."""
+    """Move a backup to exports/<name>/ and optionally keep its fallback launcher at the project root."""
     found = bundle_archive(folder)
     if found is None:
-        raise TransferError(f"{folder} is not a backup folder with {LAUNCHER} and one loaf archive.")
+        raise TransferError(f"{folder} is not an export folder with {LAUNCHER} and one loaf archive.")
 
     archive = found.name
-    # The archive keeps the folder's original name, which later restores find in the default backup directory.
-    target = folder / "backup" / archive.removesuffix(".tar.gz")
+    # The archive keeps the folder's original name, which later restores find in the default export directory.
+    target = folder / "exports" / archive.removesuffix(".tar.gz")
     if target.exists() or target.is_symlink():
-        raise TransferError(f"Cannot move the backup to {target}, which already exists.")
+        raise TransferError(f"Cannot move the export to {target}, which already exists.")
     target.parent.mkdir(exist_ok=True)
     launcher = folder / LAUNCHER
     # A backup folder from before 0.5.0 also holds SHA256SUMS, which moves with it.
@@ -370,7 +419,7 @@ def release_executable(project: Path) -> Path:
     output = project / RELEASE_DIR / LAUNCHER if (project / PYTHON_PACKAGE_DIR / "pyproject.toml").is_file() \
         else project / "dist/loaf"
     raise TransferError(
-        f"A backup carries the standalone loaf executable, but this loaf has none. Run backup with the release "
+        f"An export carries the standalone loaf executable, but this loaf has none. Run export with the release "
         f"executable, or build the source checkout's executable at {output}.")
 
 
@@ -457,7 +506,7 @@ def validate_manifest(data, minimum: int, name: str) -> dict:
         accepted = str(ARCHIVE_VERSION) if minimum == ARCHIVE_VERSION else f"{minimum} to {ARCHIVE_VERSION}"
         raise TransferError(
             f"{name} uses archive format {version}. This loaf accepts format {accepted}, limited by "
-            "[transfer] backup_version_min. Restore it with the loaf release that created it.")
+            "[transfer] archive_version_min. Import it with the loaf release that created it.")
     deployment = data.get("deployment")
     if not isinstance(deployment, str):
         raise invalid("missing deployment namespace.")
@@ -475,11 +524,24 @@ def validate_manifest(data, minimum: int, name: str) -> dict:
         kind = item.get("type") if isinstance(item, dict) else None
         members = item.get("members") if isinstance(item, dict) else None
         if kind in RETIRED_TYPES:
-            raise TransferError(f"{name} contains the retired {kind} type. Restore it with the loaf release that "
-                                "created the backup.")
+            raise TransferError(f"{name} contains the retired {kind} type. Import it with the loaf release that "
+                                "created the export.")
+        if kind in RENAMED_TYPES:
+            raise TransferError(f"{name} contains the {kind} type, which this release names {RENAMED_TYPES[kind]}. "
+                                "Archives of the renamed volumes are not imported; see \"Move data to the renamed "
+                                "volumes\" in docs/upgrade.md.")
         if kind not in TYPES or kind in kinds or not isinstance(members, list) or not members:
             raise invalid(f"unexpected item {kind!r}.")
         kinds.add(kind)
+        for field in ("files", "bytes"):
+            if field in item and (type(item[field]) is not int or item[field] < 0):
+                raise invalid(f"unexpected {field} of {kind}.")
+        details = item.get("image_details", {})
+        if not isinstance(details, dict) or (details and kind != "images") or any(
+                not isinstance(tag, str) or not isinstance(info, dict) or any(
+                    type(info.get(key)) is not int or info[key] < 0 for key in ("size", "layers"))
+                or not isinstance(info.get("id"), str) for tag, info in details.items()):
+            raise invalid(f"unexpected image_details of {kind}.")
         for member in members:
             path = member.get("path") if isinstance(member, dict) else None
             if (path not in MEMBER_NAMES or path in paths or not (path == f"{kind}.tar" or path.startswith(f"{kind}/"))
@@ -487,20 +549,20 @@ def validate_manifest(data, minimum: int, name: str) -> dict:
                     or not isinstance(member.get("sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", member["sha256"])):
                 raise invalid(f"unexpected member {path!r}.")
             paths.add(path)
-    if "terminal" in kinds and "webui" not in kinds:
-        raise invalid("terminal without the WebUI data that owns its accounts.")
+    if "terminals" in kinds and "chats" not in kinds:
+        raise invalid("terminals without the chats data that owns its accounts.")
 
     # Skip flags are only meaningful when the corresponding type is absent.
-    if data.get("skip_terminal_server", True) is not True or ("skip_terminal_server" in data and "terminal" in kinds):
+    if data.get("skip_terminal_server", True) is not True or ("skip_terminal_server" in data and "terminals" in kinds):
         raise invalid("unexpected skip_terminal_server.")
-    if data.get("skip_mcpo", True) is not True or ("skip_mcpo" in data and "mcpo" in kinds):
+    if data.get("skip_mcpo", True) is not True or ("skip_mcpo" in data and "tools" in kinds):
         raise invalid("unexpected skip_mcpo.")
     if data.get("skip_web_search", True) is not True:
         raise invalid("unexpected skip_web_search.")
 
     # MCPO restores only with both its prepared volume and its definition.
-    if "mcpo" in kinds and not {"mcpo.tar", MCPO_DEFINITION} <= paths:
-        raise invalid("mcpo requires a volume and its definition.")
+    if "tools" in kinds and not {"tools.tar", MCPO_DEFINITION} <= paths:
+        raise invalid("tools requires a volume and its definition.")
 
     # Older backups have no launcher record; newer ones must carry a valid hash.
     # Backups since 0.5.0 record the launcher that the folder carries.
@@ -520,7 +582,7 @@ def manifest_member(members: tarfile.TarFile, label: str) -> bytes:
     if member is None or member.name != MANIFEST or not member.isfile() or member.size > MANIFEST_LIMIT:
         raise TransferError(
             f"{label} does not begin with {MANIFEST}. Archives from loaf releases before format "
-            f"{ARCHIVE_VERSION} need the loaf release that created them; their backup folder contains it.")
+            f"{ARCHIVE_VERSION} need the loaf release that created them; their export folder contains it.")
 
     with members.extractfile(member) as payload:
         return payload.read()
@@ -538,7 +600,7 @@ def parse_manifest(data: bytes, minimum: int, label: str) -> dict:
 # Read only the first member of a file archive; unpack checks the rest.
 def read_manifest(path: Path, minimum: int) -> dict:
     if path.is_symlink() or not path.is_file():
-        raise TransferError(f"Backup archive not found: {path}. Use --backup-dir or --archive to locate it.")
+        raise TransferError(f"Export archive not found: {path}. Use --export-dir or --archive to locate it.")
 
     try:
         with gzip.open(path, "rb") as compressed, tarfile.open(fileobj=compressed, mode="r|") as members:
@@ -608,12 +670,12 @@ def open_archive(selection: Path, *, minimum: int = ARCHIVE_VERSION, verify_laun
 
     archive = bundle_archive(selection)
     if archive is None:
-        raise TransferError(f"{selection} is not a backup folder with {LAUNCHER} and one loaf archive (*.tar.gz).")
+        raise TransferError(f"{selection} is not an export folder with {LAUNCHER} and one loaf archive (*.tar.gz).")
 
     manifest = read_manifest(archive, minimum)
     executable = selection / LAUNCHER
     if not standalone_executable(executable):
-        raise TransferError(f"Standalone backup launcher missing or invalid: {executable}")
+        raise TransferError(f"Standalone export launcher missing or invalid: {executable}")
 
     matches = None
     if verify_launcher and manifest.get("launcher") is not None:
@@ -658,14 +720,14 @@ def check_member(name: str, stream):
             identities = {}
             platforms = saved_image_tags(stream, name, identities=identities)
             if retired := next((tag for tag in platforms if tag.partition(":")[0] in RETIRED_IMAGES), None):
-                raise TransferError(f"The backup contains the retired image {retired}. Restore it with the loaf "
-                                    "release that created the backup.")
+                raise TransferError(f"The export contains the retired image {retired}. Import it with the loaf "
+                                    "release that created the export.")
             return platforms, identities
         if name == "models.tar":
             validate_model_archive(stream, name)
-        elif name == "webui.tar":
+        elif name == "chats.tar":
             validate_volume_payload(stream, {"webui"}, name)
-        elif name == "mcpo.tar":
+        elif name == "tools.tar":
             return validate_mcpo_payload(stream)
         elif name.removesuffix(".tar") in MANAGED_VOLUMES:
             validate_volume_payload(stream, set(MANAGED_VOLUMES[name.removesuffix(".tar")].values()), name)
@@ -678,7 +740,7 @@ def check_member(name: str, stream):
             try:
                 return mcpo.parse(stream.read(mcpo.LIMIT + 1))
             except ValueError as exc:
-                raise TransferError(f"Invalid MCPO definition in the backup: {exc}.") from exc
+                raise TransferError(f"Invalid MCPO definition in the export: {exc}.") from exc
         elif name == TERMINAL_VOLUME:
             validate_volume_payload(stream, {"users"}, name)
         elif name == "config.tar":
@@ -688,9 +750,9 @@ def check_member(name: str, stream):
         elif name == "source.tar":
             check_checkout(stream, name)
         elif name == TERMINAL_KEY and not config.TERMINAL_KEY_PATTERN.fullmatch(stream.read(515)):
-            raise TransferError("Invalid terminal server key in the backup.")
+            raise TransferError("Invalid terminal server key in the export.")
     except tarfile.TarError as exc:
-        raise TransferError(f"Invalid {name} in the backup: {exc}") from exc
+        raise TransferError(f"Invalid {name} in the export: {exc}") from exc
     return None
 
 
@@ -942,7 +1004,7 @@ def check_checkout_members(members: Iterable[tarfile.TarInfo], label: str) -> No
     # A usable checkout needs its package metadata and documentation.
     if PurePosixPath(PYTHON_PACKAGE_DIR, "pyproject.toml") not in files or not any(
             path.parts[0] == "docs" for path in seen):
-        raise TransferError("The source type in this backup is not a complete loaf checkout.")
+        raise TransferError("The source type in this export is not a complete loaf checkout.")
 
 
 # Stream-check a tar as a checkout.
@@ -971,18 +1033,31 @@ def checkout_paths(project: Path) -> set[Path] | None:
 
 
 # Write entries as a tar stream with a live progress bar.
-def write_tar(destination: Path, label: str, entries) -> None:
+def write_tar(destination: Path, label: str, entries, *, filter=None) -> None:
     with Progress(f"  {label}") as progress, destination.open("wb") as output:
         stream = TrackedStream(output, progress)
         with tarfile.open(fileobj=stream, mode="w|", bufsize=COPY_BUFFER, copybufsize=COPY_BUFFER) as archive:
             for path, name in entries:
-                archive.add(path, arcname=name, recursive=False)
+                archive.add(path, arcname=name, recursive=False, filter=filter)
 
 
-# Archive only configuration files and reject links that leave the set.
-def archive_config(config_dir: Path, destination: Path, *, exclude_file: Path | None,
-                   mcpo_definition: Path | None = None) -> None:
-    """Archive settings and saved Modelfiles. Links stay links and must name one of the archived files."""
+# The number and total size of the regular files among the entries of a tar that write_tar would write.
+def entry_stats(entries) -> dict:
+    files = [path for path, _ in entries if path.is_file() and not path.is_symlink()]
+    return {"files": len(files), "bytes": sum(path.stat().st_size for path in files)}
+
+
+# The same numbers, read back from a tar that is written.
+def tar_stats(path: Path) -> dict:
+    with tarfile.open(path, "r:") as archive:
+        sizes = [member.size for member in archive if member.isreg()]
+    return {"files": len(sizes), "bytes": sum(sizes)}
+
+
+# The configuration files that an export archives, with the links among them checked.
+def config_entries(config_dir: Path, *, exclude_file: Path | None,
+                   mcpo_definition: Path | None = None) -> list[tuple[Path, str]]:
+    """Settings and saved Modelfiles. Links stay links and must name one of the archived files."""
     selected = Path(os.path.abspath(mcpo_definition)) if mcpo_definition is not None else None
     files = sorted(path for path in config_dir.rglob("*")
                    if (path.suffix in CONFIG_SUFFIXES or path == selected or path.name == mcpo.DEFINITION)
@@ -998,11 +1073,17 @@ def archive_config(config_dir: Path, destination: Path, *, exclude_file: Path | 
             target = link_target(PurePosixPath(path.relative_to(config_dir).as_posix()), link)
             if target is None or config_dir / target not in regular:
                 raise TransferError(
-                    f"{path} links to {link}. A backup keeps a link only when it points, relatively, to another "
+                    f"{path} links to {link}. An export keeps a link only when it points, relatively, to another "
                     f"configuration file in {config_dir}. Replace it with such a link or a copy.")
 
+    return [(path, (Path("config") / path.relative_to(config_dir)).as_posix()) for path in files]
+
+
+# Archive only configuration files and reject links that leave the set.
+def archive_config(config_dir: Path, destination: Path, *, exclude_file: Path | None,
+                   mcpo_definition: Path | None = None) -> None:
     write_tar(destination, "Archive config.tar",
-              ((path, (Path("config") / path.relative_to(config_dir)).as_posix()) for path in files))
+              config_entries(config_dir, exclude_file=exclude_file, mcpo_definition=mcpo_definition))
 
 
 # Explain how to cache the toolkit packages that GPU inference needs.
@@ -1014,7 +1095,7 @@ def toolkit_warning(project: Path, problem: str | None) -> str:
         "Warning: The installers type holds no NVIDIA Container Toolkit packages"
         + (f": {problem}" if problem else "."),
         "The destination needs the toolkit for GPU inference; CPU inference works without it. To include its",
-        "packages in the backup, cache them while connected and back up again:",
+        "packages in the export, cache them while connected and export again:",
         "  Source checkout:        loaf setup",
         "  Standalone executable:  loaf setup toolkit",
         f"  Debian package:         sudo mkdir -p {cache} && cd {cache} && sudo apt-get download {packages}",
@@ -1022,13 +1103,21 @@ def toolkit_warning(project: Path, problem: str | None) -> str:
     ])
 
 
+# Build or reuse the cached Python wheels of a source checkout; other deployments carry theirs already.
+def prepare_installer_wheels(project: Path) -> None:
+    """Fail with SetupError when a checkout's wheels are neither current nor buildable from the local cache."""
+    if (project / PYTHON_PACKAGE_DIR / "pyproject.toml").is_file():
+        prepare_python_wheels(project)
+
+
 # Cache offline installation material, warning when the toolkit is absent.
-def archive_installers(project: Path, destination: Path, *, exclude_file: Path | None,
-                       prepare_wheels: bool = True) -> None:
-    """Archive the cached installers: Python wheels and test requirements, the NVIDIA, Docker and Python venv
+def installer_entries(project: Path, *, exclude_file: Path | None, prepare_wheels: bool = True,
+                      warn: bool = True) -> list[tuple[Path, str]]:
+    """The cached installers: Python wheels and test requirements, the NVIDIA, Docker and Python venv
     Debian packages, the test APT repository and the standalone build's Python runtimes.
 
-    Missing NVIDIA toolkit packages only cause a warning: the backup still serves CPU inference.
+    Missing NVIDIA toolkit packages only cause a warning: the backup still serves CPU inference. Without
+    prepare_wheels and warn, the list only reads the cache, as the review before an export does.
     """
     paths = set()
     cache = data_path(project, INSTALL_CACHE)
@@ -1036,12 +1125,12 @@ def archive_installers(project: Path, destination: Path, *, exclude_file: Path |
         packages, problem = toolkit_files(project), None
     except SetupError as exc:
         packages, problem = [], str(exc)
-    if not packages:
+    if not packages and warn:
         print(toolkit_warning(project, problem), file=sys.stderr, flush=True)
 
     wheels = data_path(project, PYTHON_WHEEL_DIR)
-    if prepare_wheels and (project / PYTHON_PACKAGE_DIR / "pyproject.toml").is_file():
-        prepare_python_wheels(project)
+    if prepare_wheels:
+        prepare_installer_wheels(project)
     # The test wheels from loaf setup test-packages share the cache with their own record.
     for record in (wheels / WHEEL_CACHE_RECORD, wheels / TEST_WHEEL_RECORD):
         if record.is_file() and not record.is_symlink():
@@ -1077,18 +1166,24 @@ def archive_installers(project: Path, destination: Path, *, exclude_file: Path |
                 recorded = json.loads(record.read_text(encoding="utf-8")).get("inputs", {}).get("requirements")
             except (OSError, ValueError):
                 recorded = None
-            if recorded is not None and recorded != file_digest(requirements):
+            if recorded is not None and recorded != file_digest(requirements) and warn:
                 print("Warning: the cached test wheels do not match tests/requirements.txt. "
                       "Run loaf setup test-packages before backing up.", file=sys.stderr, flush=True)
         entries.append((requirements.resolve(),
                         (INSTALLER_ARCHIVE_ROOT / "tests/requirements.txt").as_posix()))
 
-    write_tar(destination, "Archive installers.tar", entries)
+    return entries
 
 
-# Archive the complete checkout without generated or backup folders.
-def archive_source(project: Path, destination: Path, *, exclude_file: Path | None = None) -> None:
-    """Archive the Git history and working tree. Settings and installers have their own types."""
+# Archive the cached installers.
+def archive_installers(project: Path, destination: Path, *, exclude_file: Path | None,
+                       prepare_wheels: bool = True) -> None:
+    write_tar(destination, "Archive installers.tar",
+              installer_entries(project, exclude_file=exclude_file, prepare_wheels=prepare_wheels))
+
+
+# The checkout files that an export archives: the Git history and the tracked and unignored working tree.
+def source_entries(project: Path, *, exclude_file: Path | None = None) -> list[tuple[Path, str]]:
     paths = checkout_paths(project)
     if paths is None:
         raise TransferError("The source type needs a Git checkout. Omit source for this deployment.")
@@ -1097,34 +1192,42 @@ def archive_source(project: Path, destination: Path, *, exclude_file: Path | Non
     bundle_dirs = {path.parent for path in paths
                    if path.name == CHECKSUMS and path.parent != Path(".") and (project / path.parent / LAUNCHER).is_file()}
     project_parts = CHECKOUT_RESERVED_PATHS | {"config", ".venv", ".test-artifacts"}
+    history = project / ".git"
+    entries = [(history, ".git")]
+    for directory, folders, files in os.walk(history):
+        folders.sort()
+        entries += [(Path(directory, name), Path(directory, name).relative_to(project).as_posix())
+                    for name in (*folders, *sorted(files))]
 
-    # Drop the excluded archive file and reject links that leave the checkout.
+    # Add tracked paths individually so ignored files stay out.
+    for relative in sorted(paths):
+        path = project / relative
+        # Staging folders of this and other loaf operations stay out, like the backup folders.
+        if (relative.parts[0] in project_parts or relative.parts[0].startswith(".venv-before-install-")
+                or any(part.startswith(".loaf-") for part in relative.parts)
+                or any(relative.is_relative_to(directory) for directory in CHECKOUT_GENERATED_PATHS)
+                or path == exclude_file or path.name == "terminal-server.key.old"
+                or any(relative.is_relative_to(bundle) for bundle in bundle_dirs)):
+            continue
+        if path.exists() or path.is_symlink():
+            entries.append((path, relative.as_posix()))
+
+    return [entry for entry in entries if entry[0] != exclude_file]
+
+
+# Archive the complete checkout without generated or backup folders.
+def archive_source(project: Path, destination: Path, *, exclude_file: Path | None = None) -> None:
+    """Archive the Git history and working tree. Settings and installers have their own types."""
+    entries = source_entries(project, exclude_file=exclude_file)
+
+    # Restore refuses links that leave the checkout, so the backup refuses them first.
     def checked(member):
-        if project / member.name == exclude_file:
-            return None
-        # Restore refuses links that leave the checkout, so the backup refuses them first.
         if member.issym() and link_target(PurePosixPath(member.name), member.linkname) is None:
             raise TransferError(f"{project / member.name} links to {member.linkname}, outside the checkout. "
-                                "A source backup keeps only links that stay inside it.")
+                                "A source export keeps only links that stay inside it.")
         return member
 
-    with Progress("  Archive source.tar") as progress, destination.open("wb") as output:
-        stream = TrackedStream(output, progress)
-        with tarfile.open(fileobj=stream, mode="w|", bufsize=COPY_BUFFER, copybufsize=COPY_BUFFER) as archive:
-            archive.add(project / ".git", arcname=".git", filter=checked)
-
-            # Add tracked paths individually so ignored files stay out.
-            for relative in sorted(paths):
-                path = project / relative
-                # Staging folders of this and other loaf operations stay out, like the backup folders.
-                if (relative.parts[0] in project_parts or relative.parts[0].startswith(".venv-before-install-")
-                        or any(part.startswith(".loaf-") for part in relative.parts)
-                        or any(relative.is_relative_to(directory) for directory in CHECKOUT_GENERATED_PATHS)
-                        or path == exclude_file or path.name == "terminal-server.key.old"
-                        or any(relative.is_relative_to(bundle) for bundle in bundle_dirs)):
-                    continue
-                if path.exists() or path.is_symlink():
-                    archive.add(path, arcname=relative.as_posix(), recursive=False, filter=checked)
+    write_tar(destination, "Archive source.tar", entries, filter=checked)
 
 
 # Extract validated file members, preserving internal config links.
@@ -1155,10 +1258,10 @@ def project_file_targets(source: Path, target: Path) -> list[tuple[Path, Path]]:
         destination = target / path.relative_to(source)
         if (destination.parent.resolve() != destination.parent
                 or (destination.exists() and not (destination.is_file() or destination.is_symlink()))):
-            raise TransferError(f"Cannot restore a file to {destination}.")
+            raise TransferError(f"Cannot import a file to {destination}.")
         for parent in destination.parents:
             if parent.exists() and not parent.is_dir():
-                raise TransferError(f"Cannot restore through {parent}.")
+                raise TransferError(f"Cannot import through {parent}.")
             if parent == target:
                 break
         files.append((path, destination))
@@ -1302,9 +1405,9 @@ def checkout_targets(checkout: Path, project: Path) -> list[tuple[Path, Path]]:
                 yield from collect(entry, target / entry.name)
         elif source_dir and (target.exists() or target.is_symlink()) and target not in replaced:
             # Never write a directory through a link or over a file.
-            raise TransferError(f"Cannot restore the source directory {target} over a file or link.")
+            raise TransferError(f"Cannot import the source directory {target} over a file or link.")
         elif target_dir:
-            raise TransferError(f"Cannot restore the source file {target} over a directory.")
+            raise TransferError(f"Cannot import the source file {target} over a directory.")
         else:
             yield source, target
 
@@ -1349,7 +1452,7 @@ def local_image(project: Path, image: str) -> bool:
 def require_helper_image(project: Path, namespace: str) -> None:
     image = image_names(namespace)[0]
     if not local_image(project, image):
-        raise TransferError(f"Restoring volumes without images requires the local helper image {image}.")
+        raise TransferError(f"Importing volumes without images requires the local helper image {image}.")
 
 
 # Look up a volume by exact name, not a loose filter match.
@@ -1376,7 +1479,7 @@ def require_empty_volume(project: Path, namespace: str, name: str) -> dict | Non
     image = image_names(namespace)[0]
     if not local_image(project, image):
         raise TransferError(f"The {name} volume exists. Checking that it is empty needs the local image {image}. "
-                            "Restore the images first, then the volumes.")
+                            "Import the images first, then the volumes.")
 
     # Use the transfer image offline to inspect the volume without copying it.
     entry = subprocess.check_output([
@@ -1386,7 +1489,7 @@ def require_empty_volume(project: Path, namespace: str, name: str) -> dict | Non
     ], cwd=project)
     if entry.strip():
         raise TransferError(
-            f"Restore needs a new or empty {name} volume, but it holds data. Save it with loaf backup if you need "
+            f"Import needs a new or empty {name} volume, but it holds data. Save it with loaf export if you need "
             f"it, then remove it with 'docker volume rm {name}'.")
 
     return volume
@@ -1399,7 +1502,7 @@ def remove_volumes_on_failure(project: Path, created: Sequence[str], targets: Se
     try:
         yield
     except BaseException:
-        print("Restore failed. Roll back the volumes this restore created.", file=sys.stderr, flush=True)
+        print("Import failed. Roll back the volumes this import created.", file=sys.stderr, flush=True)
 
         for name in created:
             if existing_volume(project, name) is None:
@@ -1408,13 +1511,13 @@ def remove_volumes_on_failure(project: Path, created: Sequence[str], targets: Se
             detail = (result.stderr or "").strip().splitlines()
             print(f"  Removed {name}." if result.returncode == 0 else
                   f"  Could not remove {name}: {detail[-1] if detail else 'docker volume rm failed'}. "
-                  f"Remove it with 'docker volume rm {name}' before the next restore.", file=sys.stderr, flush=True)
+                  f"Remove it with 'docker volume rm {name}' before the next import.", file=sys.stderr, flush=True)
 
         # Report pre-existing volumes; they may hold partial data now.
         for name in targets:
             if name not in created:
-                print(f"  {name} existed before the restore and stays. It can hold part of the archive now; check "
-                      f"it, then remove it with 'docker volume rm {name}' before the next restore.",
+                print(f"  {name} existed before the import and stays. It can hold part of the archive now; check "
+                      f"it, then remove it with 'docker volume rm {name}' before the next import.",
                       file=sys.stderr, flush=True)
 
         raise
@@ -1477,6 +1580,32 @@ def docker_archive(project: Path, command: list[str], path: Path, label: str, *,
                     with process.stdout as pipe:
                         # Report available pipe data without waiting for a full buffer.
                         copy_payload(pipe.read1, payload, progress)
+
+                if status := process.wait():
+                    raise subprocess.CalledProcessError(status, command)
+        finally:
+            log.seek(0)
+            for line in log:
+                sys.stderr.write("    " + line.decode("utf-8", errors="replace"))
+            sys.stderr.flush()
+
+
+# Read the standard output of a Docker helper as it arrives, without a copy on disk.
+@contextmanager
+def docker_stream(project: Path, command: list[str], label: str):
+    """Yield the helper's output as a stream that counts bytes for the progress line. A failing helper raises after
+    the block, with its diagnostics shown; a failing block ends the helper."""
+    with TemporaryFile() as log:
+        try:
+            with (
+                Progress(f"  {label}", None, docker=True) as progress,
+                subprocess.Popen(command, cwd=project, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=log) as process,
+            ):
+                with process.stdout as pipe:
+                    yield TrackedStream(pipe, progress)
+                    # A tar reader stops at its end marker; the helper must still be able to finish writing.
+                    copy_payload(pipe.read1, None, progress)
 
                 if status := process.wait():
                     raise subprocess.CalledProcessError(status, command)
@@ -1568,7 +1697,7 @@ def check_backup_modelfiles(project: Path, models: Path, staging: Path, namespac
 
     # Ask Ollama to render current definitions into a temporary tar.
     current = staging / "modelfiles.tar"
-    volume = f"{namespace}-ollama"
+    volume = f"{namespace}-models"
     command = [
         "docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
         "--tmpfs", "/tmp", "--mount", f"type=volume,source={volume},target=/ollama,volume-nocopy,readonly",
@@ -1592,7 +1721,8 @@ def check_backup_modelfiles(project: Path, models: Path, staging: Path, namespac
                     problems.append(f"{prefix / name}: could not compare the current Ollama definition ({exc}).")
                     continue
                 if current_definition != saved:
-                    problems.append(f"{prefix / name}: differs from the current Ollama definition.")
+                    problems.append(f"{prefix / name}: differs from the current Ollama definition. "
+                                    f"Save the current one with 'loaf model export {model} --to DIR'.")
     except (OSError, subprocess.CalledProcessError, tarfile.TarError):
         problems.append("Could not compare saved Modelfiles with the model store.")
     finally:
@@ -1636,16 +1766,17 @@ def saved_image_tags(source, label: str | None = None, *, identities: dict | Non
     return platforms
 
 
-# Reject image sets from another namespace or an incomplete service set.
+# Reject image sets from another namespace or from services that the archive does not record.
 def check_image_tags(platforms: dict[str, set[str]], namespace: str, *, skip_mcpo: bool = False,
                      skip_web_search: bool = False) -> dict[str, set[str]]:
-    core = set(image_names(namespace))
+    """Any subset of the namespace's images may be archived, the Ollama and Open WebUI images too. An import
+    warns about core images that nothing provides; see missing_core_images."""
     allowed = set(image_names(namespace, include_terminal=True, include_mcpo=not skip_mcpo,
-                            include_web_search=not skip_web_search, include_insight=True))
-    if not core <= platforms.keys() <= allowed:
+                              include_web_search=not skip_web_search, include_insight=True))
+    if not platforms.keys() <= allowed:
         raise TransferError(
-            f"Backup image tags {', '.join(sorted(platforms))} do not match namespace {namespace}. Select the "
-            "matching --namespace, or restore the images with the loaf release that created the backup.")
+            f"Export image tags {', '.join(sorted(platforms))} do not match namespace {namespace}. Select the "
+            "matching --namespace, or import the images with the loaf release that created the export.")
     return platforms
 
 
@@ -1722,7 +1853,7 @@ def validate_mcpo_payload(source) -> dict[str, str]:
         generation = parts[2]
         if len(parts) == 4 and parts[-1] in ("ready.json", "definition.json"):
             if not member.isfile() or member.size > mcpo.LIMIT:
-                raise TransferError("Invalid MCPO preparation metadata in mcpo.tar.")
+                raise TransferError("Invalid MCPO preparation metadata in tools.tar.")
             content = archive.extractfile(member).read()
             if parts[-1] == "ready.json":
                 metadata[generation] = json.loads(content)
@@ -1730,12 +1861,12 @@ def validate_mcpo_payload(source) -> dict[str, str]:
                 definitions[generation] = mcpo.parse(content)
         if len(parts) == 6 and parts[3] == "tools" and parts[-1] == "entrypoint.json":
             if not member.isfile() or member.size > mcpo.LIMIT:
-                raise TransferError("Invalid MCPO entry point in mcpo.tar.")
+                raise TransferError("Invalid MCPO entry point in tools.tar.")
             executables[generation, parts[4]] = json.loads(archive.extractfile(member).read())
 
     # First validate the volume shape and gather metadata by name.
     try:
-        validate_volume_payload(source, {"mcpo"}, "mcpo.tar", inspect=inspect)
+        validate_volume_payload(source, {"mcpo"}, "tools.tar", inspect=inspect)
 
         # A usable MCPO volume needs its key, state directory and one generation.
         if not key_valid or not state_valid or not metadata or metadata.keys() != definitions.keys():
@@ -1765,22 +1896,22 @@ def validate_mcpo_payload(source) -> dict[str, str]:
 
         return verified
     except (ValueError, TypeError, KeyError) as exc:
-        raise TransferError(f"Invalid MCPO volume in the backup: {exc}.") from exc
+        raise TransferError(f"Invalid MCPO volume in the export: {exc}.") from exc
 
 
 # Cross-check the MCPO definition with prepared generations and saved images.
 def check_mcpo_members(checked: dict, namespace: str) -> set[str]:
-    if "mcpo.tar" not in checked:
+    if "tools.tar" not in checked:
         return set()
 
-    generations = checked["mcpo.tar"]
+    generations = checked["tools.tar"]
     definition = checked[MCPO_DEFINITION]
     matching = {image for identity, image in generations.items() if mcpo.generation(definition, image) == identity}
     if "images.tar" in checked:
         matching &= set(checked["images.tar"][1].get(mcpo.image_name(namespace), {}))
 
     if not matching:
-        raise TransferError("The backup has no prepared MCPO generation for its selected definition and image.")
+        raise TransferError("The export has no prepared MCPO generation for its selected definition and image.")
 
     return matching
 
@@ -1943,7 +2074,7 @@ def validate_model_archive(source, label: str | None = None) -> None:
 
 # Build the model snapshot or import command, refusing unsafe consumers.
 def model_volume_command(project: Path, namespace: str, *, restore: bool = False, delete: bool = False) -> list[str]:
-    volume = f"{namespace}-ollama"
+    volume = f"{namespace}-models"
     if not restore:
         subprocess.check_output(["docker", "volume", "inspect", volume], cwd=project)
 
@@ -1986,7 +2117,7 @@ def workspace_prefix(namespace: str) -> str:
 # The users volume holds one account folder per chat user.
 def terminal_volume(namespace: str) -> str:
     """The provisioner's user volume. Each chat container mounts only its account's folder of it."""
-    return f"{workspace_prefix(namespace)}users"
+    return f"{namespace}-terminals"
 
 
 # Labels identify the provisioner's ownership for safe volume checks.
@@ -2043,7 +2174,7 @@ def drop_webui_connections(project: Path, namespace: str, volume: str, kinds: tu
 
 # Require the MCPO volume's Compose labels and local driver.
 def check_mcpo_volume(volume: dict, namespace: str) -> None:
-    labels = {COMPOSE_PROJECT_LABEL: namespace, COMPOSE_VOLUME_LABEL: "mcpo"}
+    labels = {COMPOSE_PROJECT_LABEL: namespace, COMPOSE_VOLUME_LABEL: "tools"}
     if (volume["Labels"] or {}) != labels or volume["Driver"] != "local" or volume["Options"]:
         raise TransferError(f"The MCPO volume {volume['Name']} does not match the deployment's ownership or storage.")
 
@@ -2055,8 +2186,8 @@ def matching_terminal_key(path: Path, key: bytes) -> bool:
     existing = config.read_terminal_secret(path)
     if existing.rstrip(b"\r\n") != key.rstrip(b"\r\n"):
         raise TransferError(
-            f"Terminal server key at {path} differs from the backup's key, which its Open WebUI data uses. "
-            "Restore into a project with an unused key path, or omit the terminal and webui types.")
+            f"Terminal server key at {path} differs from the export's key, which its Open WebUI data uses. "
+            "Import into a project with an unused key path, or omit the terminals and chats types.")
     return True
 
 
@@ -2113,7 +2244,7 @@ def restore_managed_secret(path: Path, content: bytes, name: str, *, group: str 
         if not path.exists() and not path.is_symlink():
             return False
         if path.is_symlink() or insight.read_secrets(path, name) != insight.parse_secrets(content, name, path):
-            raise TransferError(f"The credentials at {path} differ from the backup. Restore into a project "
+            raise TransferError(f"The credentials at {path} differ from the export. Import into a project "
                                 "with the matching credentials or an unused credential path.")
         return True
 
@@ -2145,7 +2276,7 @@ class Terminal:
 
 # Read terminal metadata after unpack has validated the members.
 def read_terminal(item: dict, staging: Path) -> Terminal:
-    """Read the terminal type that unpack already checked."""
+    """Read the terminals type that unpack already checked."""
     return Terminal((staging / TERMINAL_KEY).read_bytes(), TERMINAL_VOLUME in {member["path"] for member in item["members"]})
 
 
@@ -2157,10 +2288,10 @@ def check_backup_types(project: Path, config_dir: Path, types: tuple[str, ...], 
     """Refuse types this deployment cannot back up, before any service stops. Dry runs use the same checks."""
     if not types or set(types) - set(TYPES):
         raise TransferError(f"Select archive types from {', '.join(TYPES)}.")
-    if "terminal" in types and "webui" not in types:
-        raise TransferError("The terminal type needs the WebUI data that owns its accounts. Add webui.")
-    if "terminal" in types and skip_terminal_server:
-        raise TransferError("--no-terminal-server leaves out the terminal type. Omit one of them.")
+    if "terminals" in types and "chats" not in types:
+        raise TransferError("The terminals type needs the chats data that owns its accounts. Add chats.")
+    if "terminals" in types and skip_terminal_server:
+        raise TransferError("--no-terminal-server leaves out the terminals type. Omit one of them.")
 
     # Source and config need a real checkout; config may also come from layers.
     checkout = checkout_paths(project) is not None if {"source", "config"} & set(types) else False
@@ -2169,11 +2300,46 @@ def check_backup_types(project: Path, config_dir: Path, types: tuple[str, ...], 
 
     # Settings can come entirely from the system or packaged layers, but the directory must be a deployment.
     if "config" in types and not (config_dir.is_dir() or checkout):
-        raise TransferError("Backup needs a deployment prepared by loaf setup or a Git checkout.")
+        raise TransferError("Export needs a deployment prepared by loaf setup or a Git checkout.")
 
-    # A terminal backup must have a readable key.
-    if "terminal" in types:
+    # A terminals backup must have a readable key.
+    if "terminals" in types:
         config.read_terminal_secret(terminal_key)
+
+
+# Fail before the executable builds or any service stops if the export cannot be written.
+def check_export(project: Path, destination: Path, types: tuple[str, ...], *, namespace: str, config_dir: Path,
+                 terminal_key: Path,
+                 skip_terminal_server: bool = False, skip_mcpo: bool = False,
+                 secret_settings: config.Settings | None = None) -> dict[str, str]:
+    """Refuse an export that cannot succeed, without changing anything. Returns the managed credentials to archive.
+
+    loaf export runs this before it asks for confirmation, and the export runs it again before it writes.
+    """
+    # Never place an export inside the Git metadata directory.
+    if destination.is_relative_to(project / ".git"):
+        raise TransferError("Choose an export directory outside .git.")
+    check_backup_types(project, config_dir, types, terminal_key=terminal_key, skip_terminal_server=skip_terminal_server)
+    if "tools" in types and skip_mcpo:
+        raise TransferError("--no-mcpo leaves out the tools type. Omit one of them.")
+    # The export stops no research service; the web UI of the MS-SWIFT worker must not write these volumes.
+    for kind in ("models-research", "models-training"):
+        if kind in types:
+            try:
+                require_inactive_volume(project, f"{namespace}-{kind}")
+            except TransferError as exc:
+                raise TransferError(f"{exc} Run 'loaf stop research' first.") from exc
+    if "terminals" in types:
+        config.read_terminal_secret(terminal_key)
+
+    # Managed credentials must be readable before any archive is written.
+    credentials = {}
+    for member, name in MANAGED_SECRETS.items():
+        if member.split("/")[0] in types:
+            path = insight.secret_file(secret_settings or config.Settings(), project, name)
+            values = insight.read_secrets(path, name)
+            credentials[member] = "".join(f"{key}={value}\n" for key, value in values.items())
+    return credentials
 
 
 # Build one validated archive from staged member tars.
@@ -2190,8 +2356,7 @@ def backup(
     skip_terminal_server: bool = False,
     skip_mcpo: bool = False,
     skip_web_search: bool = False,
-    include_mcpo_image: bool = False,
-    managed_images: Sequence[str] = (),
+    images: Sequence[str] = (),
     secret_settings: config.Settings | None = None,
     mcpo_definition: Path | None = None,
     mcpo_registry: str = config.NPM_REGISTRY,
@@ -2201,31 +2366,23 @@ def backup(
 ) -> str:
     """Write one archive: loaf.json first, then the members of each selected type.
 
-    skip_terminal_server leaves out the terminal image and type and records that in loaf.json, so restore
-    disables the terminal server. Returns the SHA-256 of the archive file.
+    skip_terminal_server leaves out the terminals type and records that in loaf.json, so import disables the
+    terminal server. images are the tags that the images type saves. Every item records its file count and size,
+    and the images their identities, for the review that export and import show. Returns the SHA-256 of the
+    archive file.
     """
 
-    # Never place a backup inside the Git metadata directory.
-    if destination.is_relative_to(project / ".git"):
-        raise TransferError("Choose a backup directory outside .git.")
     terminal_key = terminal_key or project / config.TERMINAL_SECRET
     config_dir = config_dir or project / "config"
-    check_backup_types(project, config_dir, types, terminal_key=terminal_key, skip_terminal_server=skip_terminal_server)
-    key = config.read_terminal_secret(terminal_key) if "terminal" in types else None
-
-    # Managed credentials must be readable before any archive is written.
-    managed_credentials = {}
-    for member, name in MANAGED_SECRETS.items():
-        if member.split("/")[0] in types:
-            path = insight.secret_file(secret_settings or config.Settings(), project, name)
-            values = insight.read_secrets(path, name)
-            managed_credentials[member] = "".join(f"{key}={value}\n" for key, value in values.items())
+    managed_credentials = check_export(project, destination, types, namespace=namespace, config_dir=config_dir,
+                                       terminal_key=terminal_key,
+                                       skip_terminal_server=skip_terminal_server, skip_mcpo=skip_mcpo,
+                                       secret_settings=secret_settings)
+    key = config.read_terminal_secret(terminal_key) if "terminals" in types else None
 
     # Prepare MCPO before the image and volume sections use its definition.
     definition = None
-    if "mcpo" in types:
-        if skip_mcpo:
-            raise TransferError("--no-mcpo leaves out the mcpo type. Omit one of them.")
+    if "tools" in types:
         definition = mcpo.read(mcpo_definition or config_dir / mcpo.DEFINITION)
         mcpo.prepare(project, namespace, definition, mcpo_registry, online=False)
 
@@ -2244,90 +2401,81 @@ def backup(
             print("\nCollect project files", file=sys.stderr, flush=True)
         if "source" in types:
             archive_source(project, staging / "source.tar", exclude_file=terminal_key)
-            add("source", "source.tar")
+            add("source", "source.tar", **tar_stats(staging / "source.tar"))
         if "config" in types:
             archive_config(config_dir, staging / "config.tar", exclude_file=terminal_key,
                            mcpo_definition=mcpo_definition)
-            add("config", "config.tar")
+            add("config", "config.tar", **tar_stats(staging / "config.tar"))
         if "installers" in types:
             print("  Collecting cached installers…", file=sys.stderr, flush=True)
             archive_installers(project, staging / "installers.tar", exclude_file=terminal_key,
                                prepare_wheels=not system)
-            add("installers", "installers.tar")
+            add("installers", "installers.tar", **tar_stats(staging / "installers.tar"))
 
-        # Save only images that exist locally; the backup records the exact list.
+        # The archive records the exact list of saved images and what identifies each of them.
         if "images" in types:
             print("\nSave Docker images", file=sys.stderr, flush=True)
-            images = image_names(namespace)
-            if not skip_terminal_server:
-                terminal_image = image_names(namespace, include_terminal=True)[-1]
-                if subprocess.check_output(
-                    ["docker", "image", "ls", "--quiet", "--filter", f"reference={terminal_image}"], cwd=project,
-                ).strip():
-                    images += (terminal_image,)
-            if not skip_mcpo and (include_mcpo_image or definition is not None):
-                mcpo_image = mcpo.image_name(namespace)
-                if local_image(project, mcpo_image):
-                    images += (mcpo_image,)
-            if not skip_web_search:
-                search_image = websearch.image_name(namespace)
-                if local_image(project, search_image):
-                    images += (search_image,)
-            images += tuple(image for image in managed_images if local_image(project, image))
+            images = tuple(images)
+            if not images:
+                raise TransferError("No images selected. List image groups in [transfer] default_images_included.")
+            details = image_details(project, images)
             docker_archive(project, ["docker", "image", "save", *images], staging / "images.tar", "Save images.tar")
-            add("images", "images.tar", images=list(images))
+            add("images", "images.tar", images=list(images), image_details={
+                image: info for image, info in details.items() if info is not None})
 
         # Volumes need stopped services unless the model store uses its snapshot path.
         if {"models", *SERVICE_TYPES} & set(types):
             print("\nSave Docker volumes", file=sys.stderr, flush=True)
-            print("  Preparing services for the backup…", file=sys.stderr, flush=True)
+            print("  Preparing services for the export…", file=sys.stderr, flush=True)
             prepare_services()
         if "models" in types:
             docker_archive(project, model_volume_command(project, namespace), staging / "models.tar", "Save models.tar")
             validate_model_archive(staging / "models.tar")
             for problem in check_backup_modelfiles(project, staging / "models.tar", staging, namespace):
                 print(f"Warning: {problem}", file=sys.stderr, flush=True)
-            add("models", "models.tar")
+            add("models", "models.tar", **tar_stats(staging / "models.tar"))
 
         # WebUI data is archived with ownership checks and the transfer image.
-        if "webui" in types:
-            webui = next(name for name, role in volume_names(namespace).items() if role == "webui")
+        if "chats" in types:
+            webui = next(name for name, role in volume_names(namespace).items() if role == "chats")
             require_inactive_volume(project, webui)
             # A deployment that never started WebUI saves an empty volume.
-            ensure_compose_volume(project, namespace, "open-webui")
+            ensure_compose_volume(project, namespace, "chats")
             # CodeQL py/clear-text-storage-sensitive-data: a backup intentionally
             # carries WebUI data such as API keys and the terminal connection.
             # The archive is published owner/group-readable and is documented as
             # sensitive; encrypt it if it leaves a trusted host.
             docker_archive(project, volume_command(namespace=namespace, volumes={webui: "webui"}),
-                           staging / "webui.tar", "Save webui.tar")
-            add("webui", "webui.tar")
+                           staging / "chats.tar", "Save chats.tar")
+            add("chats", "chats.tar", **tar_stats(staging / "chats.tar"))
 
         # The terminal key is always archived; user data only when it exists.
-        if "terminal" in types:
-            (staging / "terminal").mkdir()
+        if "terminals" in types:
+            (staging / "terminals").mkdir()
             members = []
+            stats = {"files": 0, "bytes": 0}
             if terminal_volume_exists(project, namespace):
                 users = terminal_volume(namespace)
                 require_inactive_volume(project, users)
                 docker_archive(project, volume_command(namespace=namespace, volumes={users: "users"}),
                                staging / TERMINAL_VOLUME, f"Save {TERMINAL_VOLUME}")
                 members.append(TERMINAL_VOLUME)
+                stats = tar_stats(staging / TERMINAL_VOLUME)
             # CodeQL py/clear-text-storage-sensitive-data (disregarded): the
             # terminal connection is internal and the key must survive a restore.
             # The archive is owner/group-readable only.
             (staging / TERMINAL_KEY).write_bytes(key)
-            add("terminal", *members, TERMINAL_KEY)
+            add("terminals", *members, TERMINAL_KEY, **stats)
         if definition is not None:
             volume = mcpo.volume_name(namespace)
             require_inactive_volume(project, volume)
             (staging / MCPO_DEFINITION).parent.mkdir()
             (staging / MCPO_DEFINITION).write_bytes(mcpo.json_bytes(definition))
             docker_archive(project, volume_command(namespace=namespace, volumes={volume: "mcpo"}),
-                           staging / "mcpo.tar", "Save mcpo.tar")
-            with (staging / "mcpo.tar").open("rb") as payload:
+                           staging / "tools.tar", "Save tools.tar")
+            with (staging / "tools.tar").open("rb") as payload:
                 validate_mcpo_payload(payload)
-            add("mcpo", "mcpo.tar", MCPO_DEFINITION)
+            add("tools", "tools.tar", MCPO_DEFINITION, **tar_stats(staging / "tools.tar"))
 
         # Managed volumes follow the same validation and credential rules.
         for kind, keys in MANAGED_VOLUMES.items():
@@ -2341,12 +2489,12 @@ def backup(
             docker_archive(project, volume_command(namespace=namespace, volumes=volumes),
                            staging / f"{kind}.tar", f"Save {kind}.tar")
             members = [f"{kind}.tar"]
-            secret = f"{kind}/secrets.env"
-            if secret in managed_credentials:
-                (staging / secret).parent.mkdir()
-                (staging / secret).write_text(managed_credentials[secret], encoding="ascii")
-                members.append(secret)
-            add(kind, *members)
+            for secret in MANAGED_SECRETS:
+                if secret.startswith(f"{kind}/") and secret in managed_credentials:
+                    (staging / secret).parent.mkdir(exist_ok=True)
+                    (staging / secret).write_text(managed_credentials[secret], encoding="ascii")
+                    members.append(secret)
+            add(kind, *members, **tar_stats(staging / f"{kind}.tar"))
 
         # The manifest is the archive's contract; write it after all payloads pass.
         manifest = {
@@ -2359,7 +2507,7 @@ def backup(
         }
         # Publish only after all payloads are complete, preserving any old backup
         # if a command fails or the operation is interrupted.
-        print("\nWrite backup archive", file=sys.stderr, flush=True)
+        print("\nWrite export archive", file=sys.stderr, flush=True)
 
         # Publish by rename so a failed backup leaves the previous one intact.
         with TemporaryDirectory(prefix=".loaf-backup-", dir=destination.parent) as publish:
@@ -2379,7 +2527,7 @@ def backup_bundle(project: Path, destination: Path, prepare_services: Callable[[
     Returns the SHA-256 of the published archive and launcher by path, for a check on another channel.
     """
     if destination.is_relative_to(project / ".git"):
-        raise TransferError("Choose a backup directory outside .git.")
+        raise TransferError("Choose an export directory outside .git.")
     if executable is None:
         executable = release_executable(project)
     elif not standalone_executable(executable):
@@ -2406,6 +2554,262 @@ def backup_bundle(project: Path, destination: Path, prepare_services: Callable[[
     return {str(destination / archive.name): digest, str(destination / LAUNCHER): launcher["sha256"]}
 
 
+# --- Review before a change ---
+
+# Count and add up the files below some folders of mounted volumes; a missing folder counts as empty.
+MEASURE_VOLUMES = """\
+set -eu
+for path do
+    if [ -d "$path" ]; then
+        find "$path" -type f -printf '%s\\n' | awk -v path="$path" '{ files++; bytes += $1 } END { print path, files + 0, bytes + 0 }'
+    else
+        echo "$path 0 0"
+    fi
+done
+"""
+
+
+# The volumes and folders that make up each volume-backed archive type.
+def volume_sources(namespace: str, kind: str) -> list[tuple[str, tuple[str, ...]]]:
+    """Each volume of an archive type with the folders of it that the archive holds; none means all of it."""
+    if kind == "models":
+        return [(f"{namespace}-models", ("models", "config"))]
+    if kind == "chats":
+        return [(f"{namespace}-chats", ())]
+    if kind == "terminals":
+        return [(terminal_volume(namespace), ())]
+    if kind == "tools":
+        return [(mcpo.volume_name(namespace), ())]
+    return [(f"{namespace}-{key}", ()) for key in MANAGED_VOLUMES[kind]]
+
+
+# Count the files and bytes of the volumes behind archive types, with one disposable container.
+def volume_stats(project: Path, namespace: str, kinds: Sequence[str]) -> dict[str, dict | None]:
+    """The file count and size of each type's volumes now, or None when Docker cannot tell.
+
+    The container has no network and mounts each volume read-only. Volumes that do not exist yet count as empty
+    and are not mounted, because Docker would create them.
+    """
+    wanted = {kind: volume_sources(namespace, kind) for kind in kinds}
+    stats: dict[str, dict | None] = {kind: {"files": 0, "bytes": 0} for kind in kinds}
+
+    try:
+        present = [volume for volume in dict.fromkeys(name for sources in wanted.values() for name, _ in sources)
+                   if existing_volume(project, volume) is not None]
+        paths = {}
+        for volume in present:
+            for kind, sources in wanted.items():
+                for name, folders in sources:
+                    if name == volume:
+                        paths.setdefault(kind, []).extend(
+                            f"/transfer/{present.index(volume)}" + (f"/{folder}" if folder else "") for folder in folders or ("",))
+        if not paths:
+            return stats
+
+        command = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only"]
+        for index, volume in enumerate(present):
+            command += ["--mount", f"type=volume,source={volume},target=/transfer/{index},readonly,volume-nocopy"]
+        command += ["--entrypoint", "/bin/sh", image_names(namespace)[0], "-c", MEASURE_VOLUMES,
+                    "loaf-measure-volumes", *(path for kind in paths for path in paths[kind])]
+        counted = {}
+        for line in subprocess.check_output(command, cwd=project, stderr=subprocess.DEVNULL).decode().splitlines():
+            path, files, size = line.rsplit(" ", 2)
+            counted[path] = int(files), int(size)
+        for kind, kind_paths in paths.items():
+            stats[kind] = {"files": sum(counted[path][0] for path in kind_paths),
+                           "bytes": sum(counted[path][1] for path in kind_paths)}
+    except (OSError, ValueError, KeyError, json.JSONDecodeError, subprocess.CalledProcessError):
+        return {kind: None for kind in kinds}
+
+    return stats
+
+
+# Read what identifies each local image: its ID, size and layer count.
+def image_details(project: Path, images: Sequence[str]) -> dict[str, dict | None]:
+    """The identity of each image on this host: {} for an image that is missing, None when Docker cannot tell."""
+    details = {}
+
+    for image in images:
+        try:
+            result = subprocess.run(["docker", "image", "inspect", "--format", "{{.Id}} {{.Size}} {{len .RootFS.Layers}}",
+                                     image], cwd=project, capture_output=True)
+        except OSError:
+            details[image] = None
+            continue
+        if result.returncode:
+            details[image] = {}
+            continue
+        try:
+            identity, size, layers = result.stdout.decode().split()
+            details[image] = {"id": identity, "size": int(size), "layers": int(layers)}
+        except ValueError:
+            details[image] = None
+
+    return details
+
+
+# One side of a review row.
+def files_text(stat: dict | None) -> str:
+    if stat is None or not isinstance(stat.get("files"), int) or not isinstance(stat.get("bytes"), int):
+        return "unknown"
+    return f"{stat['files']:,} files, {format_bytes(stat['bytes'])}"
+
+
+def image_text(info: dict | None) -> str:
+    if info == {}:
+        return "missing"
+    if info is None or not {"id", "size", "layers"} <= info.keys():
+        return "unknown"
+    return f"{info['id'].removeprefix('sha256:')[:12]}, {format_bytes(info['size'])}, {info['layers']} layers"
+
+
+# The items of an archive's loaf.json by type; format 3 holds no file counts, sizes or image identities.
+def recorded_items(manifest: dict | None) -> dict[str, dict]:
+    return {item["type"]: item for item in manifest["items"]} if manifest else {}
+
+
+# What an images item records about one tag.
+def recorded_image(item: dict | None, tag: str) -> str:
+    if item is None or tag not in item.get("images", ()):
+        return "not in it"
+    details = item.get("image_details")
+    return image_text(details.get(tag)) if isinstance(details, dict) else "unknown"
+
+
+# Lay the rows out as aligned columns.
+def review_table(heading: str, columns: tuple[str, str], rows: list[tuple[str, str, str, str]]) -> str:
+    header = ("Part", "Item", *columns, "")
+    cells = [header, *((part, item, before, after, "(unchanged)" if before == after and before != "unknown" else "")
+                       for part, item, before, after in rows)]
+    widths = [max(len(row[column]) for row in cells) for column in range(4)]
+    lines = [heading, ""]
+    for row in cells:
+        lines.append("  " + "  ".join(f"{value:<{width}}" for value, width in zip(row, widths)) + f"  {row[4]}".rstrip())
+    return "\n".join(line.rstrip() for line in lines)
+
+
+# Describe the previous export, if any, for the heading of the review.
+def previous_export(directory: Path, namespace: str, minimum: int) -> tuple[Path, dict] | None:
+    """The newest export of the namespace in directory with its loaf.json, or None. An unreadable one is reported
+    and compared as unknown."""
+    folder = latest_backup(directory, namespace=namespace)
+    if folder is None:
+        return None
+
+    try:
+        return folder, open_archive(folder, minimum=minimum, verify_launcher=False).manifest
+    except (OSError, TransferError) as exc:
+        print(f"Warning: cannot read the previous export {folder}: {exc}", file=sys.stderr, flush=True)
+        return folder, {}
+
+
+# Show what an export would save against the newest earlier export of the namespace.
+def export_review(project: Path, namespace: str, types: Sequence[str], images: Sequence[str], *,
+                  previous: tuple[Path, dict] | None, config_dir: Path, terminal_key: Path,
+                  mcpo_definition: Path | None = None) -> str:
+    """The review table of an export: each selected part as the previous export recorded it and as it is now.
+
+    File counts of the project parts come from the file lists that the export archives. Volumes are counted in
+    one disposable, network-less container that reads only metadata, and images come from docker image inspect.
+    """
+    old = recorded_items(previous[1] if previous else None)
+    rows = []
+
+    # A part that the previous export did not hold is new.
+    def before(kind: str) -> str:
+        if previous is None:
+            return "no previous export"
+        return files_text(old[kind]) if kind in old else "not in it"
+
+    for kind in ("source", "config", "installers"):
+        if kind not in types:
+            continue
+        try:
+            entries = {"source": lambda: source_entries(project, exclude_file=terminal_key),
+                       "config": lambda: config_entries(config_dir, exclude_file=terminal_key,
+                                                        mcpo_definition=mcpo_definition),
+                       "installers": lambda: installer_entries(project, exclude_file=terminal_key,
+                                                               prepare_wheels=False, warn=False)}[kind]()
+            after = files_text(entry_stats(entries))
+        except (OSError, SetupError, subprocess.CalledProcessError):
+            after = "unknown"
+        rows.append((kind, "files", before(kind), after))
+
+    if "images" in types:
+        current = image_details(project, images)
+        saved = old.get("images")
+        for tag in dict.fromkeys((*images, *(saved or {}).get("images", ()))):
+            rows.append(("images", tag, "no previous export" if previous is None else recorded_image(saved, tag),
+                         image_text(current[tag]) if tag in current else "not exported"))
+
+    kinds = [kind for kind in types if kind in VOLUME_TYPES]
+    stats = volume_stats(project, namespace, kinds) if kinds else {}
+    rows += [(kind, "volume", before(kind), files_text(stats[kind])) for kind in kinds]
+
+    heading = "Export review"
+    if previous is None:
+        heading += "\n  There is no earlier export of this deployment in the export directory."
+    else:
+        details = previous[1]
+        heading += f"\n  Compared with {previous[0]}" + (
+            f" (loaf {details.get('loaf', 'unknown')}, created {details.get('created', 'unknown')})" if details else "")
+    return review_table(heading, ("Previous export", "This export"), rows)
+
+
+# Warn about core images that neither the archive nor this host has.
+def missing_core_images(project: Path, namespace: str, archive: "Archive", requested: Sequence[str]) -> list[str]:
+    """The Ollama and Open WebUI images that an import leaves this host without: the archive lacks them and
+    the host has none. Imports of portable types only do not serve, so they have nothing to miss."""
+    if set(requested) <= set(PORTABLE_TYPES):
+        return []
+    saved = set(archive.items["images"].get("images", ())) if "images" in requested else set()
+
+    try:
+        return [image for image in image_names(namespace) if image not in saved and not local_image(project, image)]
+    except OSError:
+        return []
+
+
+# Show what an import would change against what this host holds now.
+def import_review(project: Path, namespace: str, archive: "Archive", requested: Sequence[str], *,
+                  config_dir: Path, terminal_key: Path) -> str:
+    """The review table of an import: each requested part as this host holds it now and as the archive records it.
+
+    The archive side is read from loaf.json alone. Format 3 archives record no file counts, sizes or image
+    identities, which shows as unknown.
+    """
+    recorded = recorded_items(archive.manifest)
+    cwd = project if project.is_dir() else Path.cwd()
+    rows = []
+
+    for kind in ("source", "config", "installers"):
+        if kind not in requested:
+            continue
+        try:
+            entries = {"source": lambda: source_entries(project, exclude_file=terminal_key) if (project / ".git").is_dir() else [],
+                       "config": lambda: config_entries(config_dir, exclude_file=terminal_key),
+                       "installers": lambda: installer_entries(project, exclude_file=terminal_key,
+                                                               prepare_wheels=False, warn=False)}[kind]()
+            current = files_text(entry_stats(entries))
+        except (OSError, SetupError, TransferError, subprocess.CalledProcessError):
+            current = "unknown"
+        rows.append((kind, "files", current, files_text(recorded[kind])))
+
+    if "images" in requested:
+        item = recorded["images"]
+        current = image_details(cwd, item.get("images", ()))
+        rows += [("images", tag, image_text(current[tag]), recorded_image(item, tag)) for tag in item.get("images", ())]
+
+    kinds = [kind for kind in requested if kind in VOLUME_TYPES]
+    stats = volume_stats(cwd, namespace, kinds) if kinds else {}
+    rows += [(kind, "volume", files_text(stats[kind]), files_text(recorded[kind])) for kind in kinds]
+
+    manifest = archive.manifest
+    heading = (f"Import review\n  Archive {archive.location}, created {manifest.get('created', 'unknown')} "
+               f"by loaf {manifest.get('loaf', 'unknown')}")
+    return review_table(heading, ("This host", "Archive"), rows)
+
+
 # --- Verify and restore ---
 
 # Render a compact aligned transfer report.
@@ -2418,7 +2822,7 @@ def report(title: str, *fields: tuple[str, str | Path]) -> str:
 # Run restore's archive validation without touching Docker state.
 def verify_backup(archive: Archive, namespace: str, *, sha256_hex: str | None = None) -> None:
     """Run restore's archive checks on the stream, without Docker or temporary copies."""
-    print(report("Check backup archive", ("Archive", archive.location)), file=sys.stderr, flush=True)
+    print(report("Check export archive", ("Archive", archive.location)), file=sys.stderr, flush=True)
     checked, digest = unpack(archive, None, set(), sha256_hex=sha256_hex)
 
     platforms = check_image_tags(checked["images.tar"][0], namespace, skip_mcpo=archive.skip_mcpo,
@@ -2440,9 +2844,9 @@ def verify_backup(archive: Archive, namespace: str, *, sha256_hex: str | None = 
         size = sum(member["size"] for member in item["members"])
         print(f"  {item['type']:<10} {size:>15,} bytes")
     if archive.skip_terminal_server:
-        print("  Restore disables the terminal server.")
+        print("  Import disables the terminal server.")
     if archive.skip_mcpo:
-        print("  Restore disables MCPO.")
+        print("  Import disables MCPO.")
     if platforms:
         print("\nImage platforms")
         for image, supported in sorted(platforms.items()):
@@ -2458,8 +2862,8 @@ def verify_backup(archive: Archive, namespace: str, *, sha256_hex: str | None = 
 # Print checksums in sha256sum format with channel-comparison advice.
 def file_hashes(hashes: dict[str, str], *, created: bool = False) -> str:
     """The SHA-256 lines of a backup in sha256sum's format, with why to compare them on another channel."""
-    advice = ("Record them apart from the transfer media on a trusted channel and compare them before a restore" if created
-              else "Compare them with the values recorded when the backup was made")
+    advice = ("Record them apart from the transfer media on a trusted channel and compare them before an import" if created
+              else "Compare them with the values recorded when the export was made")
     return (f"SHA-256 checksums\n  {advice}.\n\n"
             + "\n".join(f"{digest}  {path}" for path, digest in hashes.items()))
 
@@ -2469,7 +2873,7 @@ def setup_from_archive(archive: Archive, project: Path, *, installers: bool) -> 
     """Recover the archived terminal key and, on request, the cached installers before setup."""
     items = archive.items
     if installers and "installers" not in items:
-        raise TransferError("The backup has no installers type containing cached host installers.")
+        raise TransferError("The export has no installers type containing cached host installers.")
 
     with TemporaryDirectory(prefix="loaf-restore-", dir=assets.disk_temp_dir()) as folder:
         staging = Path(folder)
@@ -2483,7 +2887,7 @@ def setup_from_archive(archive: Archive, project: Path, *, installers: bool) -> 
         if key.is_file():
             data = key.read_bytes()
             if not config.TERMINAL_KEY_PATTERN.fullmatch(data):
-                raise TransferError("Invalid terminal server key in the backup.")
+                raise TransferError("Invalid terminal server key in the export.")
             return data
 
     return None
@@ -2523,17 +2927,78 @@ def check_mcpo_image(project: Path, namespace: str, mcpo_images: set[str], saved
         candidates = {saved[image] for image in mcpo_images if image in saved}
     else:
         if not local_image(project, restored_image):
-            raise TransferError(f"Restore requires the MCPO image {restored_image}. Restore images first.")
+            raise TransferError(f"Import requires the MCPO image {restored_image}. Import the images first.")
         local_platform, layers = subprocess.check_output([
             "docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}} {{json .RootFS.Layers}}", restored_image,
         ], cwd=project, text=True).split(maxsplit=1)
 
         if mcpo.image_identity(json.loads(layers)) not in mcpo_images:
-            raise TransferError(f"The local MCPO image {restored_image} does not match the backup's tools.")
+            raise TransferError(f"The local MCPO image {restored_image} does not match the export's tools.")
         candidates = {local_platform}
 
     if not any(item == platform or item.startswith(platform + "/") for item in candidates):
-        raise TransferError(f"The backup has no MCPO image for the target Docker platform {platform}.")
+        raise TransferError(f"The export has no MCPO image for the target Docker platform {platform}.")
+
+
+# What the Docker-side import checks found, for the steps that follow them.
+@dataclass(frozen=True)
+class ImportTargets:
+    webui: str
+    users: str
+    existing_users: dict | None
+    managed_targets: dict
+    created_managed: list
+    mcpo_volume: str
+    restores_mcpo: bool
+    drop_connection: bool
+    drop_mcpo: bool
+
+
+# Refuse an import that Docker's current state rejects, from loaf.json alone and without changing anything.
+def import_targets(project: Path, archive: Archive, requested: tuple[str, ...], namespace: str) -> ImportTargets:
+    """Check the helper and image prerequisites and that every target volume is new, idle or empty.
+
+    This reads no archive payload, so loaf import runs it before it asks for confirmation and import runs it again
+    before it changes anything. Checks that need the archive's content, such as the terminal key, come later.
+    """
+    items = archive.items
+    if {"models", *SERVICE_TYPES} & set(requested) and "images" not in requested:
+        require_helper_image(project, namespace)
+    webui = next(name for name, role in volume_names(namespace).items() if role == "chats")
+    if "chats" in requested:
+        require_empty_volume(project, namespace, webui)
+    users = terminal_volume(namespace)
+    restores_users = "terminals" in requested and TERMINAL_VOLUME in {
+        member["path"] for member in items["terminals"]["members"]}
+    existing_users = require_empty_volume(project, namespace, users) if restores_users else None
+    managed_targets = {kind: {f"{namespace}-{key}": directory for key, directory in MANAGED_VOLUMES[kind].items()}
+                        for kind in MANAGED_VOLUMES if kind in requested}
+    if managed_targets and "images" not in requested:
+        require_helper_image(project, namespace)
+    # A failed restore removes the managed volumes it created, so a retry finds them new again.
+    created_managed = [volume for volumes in managed_targets.values() for volume in volumes
+                        if require_empty_volume(project, namespace, volume) is None]
+    mcpo_volume = mcpo.volume_name(namespace)
+    restores_mcpo = "tools" in requested
+    if restores_mcpo and (existing_mcpo := require_empty_volume(project, namespace, mcpo_volume)) is not None:
+        check_mcpo_volume(existing_mcpo, namespace)
+    drop_connection = archive.skip_terminal_server and "chats" in requested
+    drop_mcpo = archive.skip_mcpo and "chats" in requested
+    webui_image = image_names(namespace)[2]
+    if (drop_connection or drop_mcpo) and "images" not in requested and not local_image(project, webui_image):
+        raise TransferError(f"Removing saved tool connections from the imported WebUI data needs the local image "
+                            f"{webui_image}, which is missing. "
+                            "Import the images too.")
+    return ImportTargets(webui, users, existing_users, managed_targets, created_managed, mcpo_volume, restores_mcpo,
+                         drop_connection, drop_mcpo)
+
+
+# Run the import's content-independent refusals, for the review before the confirmation.
+def check_import(project: Path, archive: Archive, types, *, namespace: str) -> None:
+    """Refuse an import that would fail before changing anything, without reading the archive payload."""
+    # The project directory is created only after the confirmation; Docker runs beside its nearest existing parent.
+    existing = next(path for path in (project, *project.parents) if path.is_dir())
+    import_targets(existing, archive, requested_types(archive, types), namespace)
 
 
 # Apply a verified archive in dependency order, rolling back new volumes.
@@ -2557,39 +3022,17 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
     project.mkdir(parents=True, exist_ok=True)
 
     # Docker checks that need only loaf.json run before the archive is read, which can take long.
-    if {"models", *SERVICE_TYPES} & set(requested) and "images" not in requested:
-        require_helper_image(project, namespace)
-    webui = next(name for name, role in volume_names(namespace).items() if role == "webui")
-    if "webui" in requested:
-        require_empty_volume(project, namespace, webui)
-    users = terminal_volume(namespace)
-    restores_users = "terminal" in requested and TERMINAL_VOLUME in {
-        member["path"] for member in items["terminal"]["members"]}
-    existing_users = require_empty_volume(project, namespace, users) if restores_users else None
-    managed_targets = {kind: {f"{namespace}-{key}": directory for key, directory in MANAGED_VOLUMES[kind].items()}
-                        for kind in MANAGED_VOLUMES if kind in requested}
-    if managed_targets and "images" not in requested:
-        require_helper_image(project, namespace)
-    # A failed restore removes the managed volumes it created, so a retry finds them new again.
-    created_managed = [volume for volumes in managed_targets.values() for volume in volumes
-                        if require_empty_volume(project, namespace, volume) is None]
-    mcpo_volume = mcpo.volume_name(namespace)
-    restores_mcpo = "mcpo" in requested
-    if restores_mcpo and (existing_mcpo := require_empty_volume(project, namespace, mcpo_volume)) is not None:
-        check_mcpo_volume(existing_mcpo, namespace)
-    drop_connection = archive.skip_terminal_server and "webui" in requested
-    drop_mcpo = archive.skip_mcpo and "webui" in requested
-    webui_image = image_names(namespace)[2]
-    if (drop_connection or drop_mcpo) and "images" not in requested and not local_image(project, webui_image):
-        raise TransferError(f"Removing saved tool connections from the restored WebUI data needs the local image "
-                            f"{webui_image}, which is missing. "
-                            "Restore the images too.")
+    targets = import_targets(project, archive, requested, namespace)
+    webui, users, existing_users = targets.webui, targets.users, targets.existing_users
+    managed_targets, created_managed = targets.managed_targets, targets.created_managed
+    mcpo_volume, restores_mcpo = targets.mcpo_volume, targets.restores_mcpo
+    drop_connection, drop_mcpo = targets.drop_connection, targets.drop_mcpo
     model_command = model_volume_command(project, namespace, restore=True, delete=delete) if "models" in requested else None
 
     # Stage extraction and publication in one ExitStack so failures unwind.
     with ExitStack() as stack:
         staging = Path(stack.enter_context(TemporaryDirectory(prefix="loaf-restore-", dir=assets.disk_temp_dir())))
-        print(report("Check backup archive", ("Archive", archive.location)), file=sys.stderr, flush=True)
+        print(report("Check export archive", ("Archive", archive.location)), file=sys.stderr, flush=True)
         checked = unpack(archive, staging, {member["path"] for kind in requested for member in items[kind]["members"]},
                          sha256_hex=sha256_hex)[0]
 
@@ -2603,7 +3046,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
                              checked["images.tar"][1] if "images" in requested else None)
 
         # Read terminal metadata only after all archive checks pass.
-        terminal = read_terminal(items["terminal"], staging) if "terminal" in requested else None
+        terminal = read_terminal(items["terminals"], staging) if "terminals" in requested else None
         checkout_staging = staging
 
         # The checkout must be on the project's filesystem for atomic renames.
@@ -2647,7 +3090,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
         # The key keeps its own content and mode; a restored settings file never replaces it.
         if any(path in (active_key, terminal_key, previous_key)
                for _, path in config_targets + installer_targets + checkout_entries):
-            raise TransferError("The backup uses the terminal key path for a configuration file.")
+            raise TransferError("The export uses the terminal key path for a configuration file.")
 
         # A terminal restore must not overwrite an unrelated or rotated key.
         if terminal is not None:
@@ -2677,7 +3120,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
         for member, path in managed_credentials.items():
             name = MANAGED_SECRETS[member]
             if path in other_files:
-                raise TransferError(f"The backup uses the credential path {path} for another file.")
+                raise TransferError(f"The export uses the credential path {path} for another file.")
             if (staging / member).exists():
                 stack.enter_context(restore_managed_secret(path, (staging / member).read_bytes(), name,
                                                           group=SYSTEM_GROUP if system else None))
@@ -2686,13 +3129,13 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
                 insight.read_secrets(path, name)
 
         if checkout_entries or config_targets or installer_targets:
-            print("\nRestore project files", file=sys.stderr, flush=True)
+            print("\nImport project files", file=sys.stderr, flush=True)
             if checkout_entries:
                 print("  Apply source checkout", file=sys.stderr, flush=True)
             if config_targets:
                 print("  Apply settings and configuration files", file=sys.stderr, flush=True)
             if installer_targets:
-                print("  Restore cached installers", file=sys.stderr, flush=True)
+                print("  Import cached installers", file=sys.stderr, flush=True)
 
         # Publish project files before Docker state changes.
         publish_checkout(checkout_entries, checkout_staging / "replaced")
@@ -2704,14 +3147,14 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
             print("\nLoad Docker images", file=sys.stderr, flush=True)
             docker_archive(project, ["docker", "image", "load"], staging / "images.tar", "Load images.tar", send=True)
         if {"models", *MANAGED_VOLUMES, *SERVICE_TYPES} & set(requested):
-            print("\nRestore volumes and runtime data", file=sys.stderr, flush=True)
+            print("\nImport volumes and runtime data", file=sys.stderr, flush=True)
         if model_command is not None:
-            ensure_compose_volume(project, namespace, "ollama")
-            docker_archive(project, model_command, staging / "models.tar", "Restore models.tar", send=True)
-        if "webui" in requested:
-            ensure_compose_volume(project, namespace, "open-webui")
+            ensure_compose_volume(project, namespace, "models")
+            docker_archive(project, model_command, staging / "models.tar", "Import models.tar", send=True)
+        if "chats" in requested:
+            ensure_compose_volume(project, namespace, "chats")
             docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={webui: "webui"}),
-                           staging / "webui.tar", "Restore webui.tar", send=True)
+                           staging / "chats.tar", "Import chats.tar", send=True)
             if drop_connection or drop_mcpo:
                 drop_webui_connections(project, namespace, webui,
                                        ("terminal",) * drop_connection + ("mcpo",) * drop_mcpo)
@@ -2720,13 +3163,13 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
                 create_labeled_volume(project, users, terminal_volume_labels(namespace),
                                       settings.terminal_server_volume_driver, users_options)
                 docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={users: "users"}),
-                               staging / TERMINAL_VOLUME, f"Restore {TERMINAL_VOLUME}", send=True)
+                               staging / TERMINAL_VOLUME, f"Import {TERMINAL_VOLUME}", send=True)
         if restores_mcpo:
-            ensure_compose_volume(project, namespace, "mcpo")
+            ensure_compose_volume(project, namespace, "tools")
             volume, = json.loads(subprocess.check_output(["docker", "volume", "inspect", mcpo_volume], cwd=project))
             check_mcpo_volume(volume, namespace)
             docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={mcpo_volume: "mcpo"}),
-                           staging / "mcpo.tar", "Restore mcpo.tar", send=True)
+                           staging / "tools.tar", "Import tools.tar", send=True)
 
         # Managed volumes are removed again if a later step fails.
         with remove_volumes_on_failure(project, created_managed,
@@ -2735,7 +3178,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
                 for key in MANAGED_VOLUMES[kind]:
                     ensure_compose_volume(project, namespace, key)
                 docker_archive(project, volume_command(restore=True, namespace=namespace, volumes=volumes),
-                               staging / f"{kind}.tar", f"Restore {kind}.tar", send=True)
+                               staging / f"{kind}.tar", f"Import {kind}.tar", send=True)
 
     if terminal is not None:
         print(f"  Terminal server key available at {terminal_key}.", file=sys.stderr, flush=True)

@@ -224,7 +224,7 @@ def rehearse(executable, root, compression, retain, *, chat_only, ollama_mode, o
         if chat_only:
             return
         launch("backup", "--no-terminal-server", timeout=600)
-        [bundle] = (source / "backup").iterdir()
+        [bundle] = (source / "exports").iterdir()
         [archive] = bundle.glob("*.tar.gz")
         print(f"Backup archive: {archive.stat().st_size:,} bytes", flush=True)
         if retain:

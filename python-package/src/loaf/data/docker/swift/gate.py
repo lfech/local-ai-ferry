@@ -23,7 +23,7 @@ import time
 from urllib.parse import parse_qs
 
 ACCOUNTS_FILE = Path(os.environ.get("LOAF_RESEARCH_UI_ACCOUNTS", "/run/secrets/research-ui-accounts"))
-BACKEND = os.environ.get("LOAF_RESEARCH_UI_BACKEND", "http://research-ui:7860")
+BACKEND = os.environ.get("LOAF_RESEARCH_UI_BACKEND", "http://research-ui-backend:7860")
 LISTEN_PORT = 7860
 # The namespace in the name keeps the gates of separate deployments on one host from signing each other out.
 COOKIE = "loaf_research_ui_" + re.sub(r"[^A-Za-z0-9_-]", "_", os.environ.get("LOAF_RESEARCH_UI_NAMESPACE", "loaf"))

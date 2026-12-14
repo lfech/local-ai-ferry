@@ -66,7 +66,7 @@ class CompletionScriptTests(unittest.TestCase):
         # The options appear as in the command's help.
         from contextlib import redirect_stdout
         import io
-        for command in ("run", "backup", "research export"):
+        for command in ("run", "export", "research export"):
             with self.subTest(command=command), redirect_stdout(io.StringIO()) as output, \
                     self.assertRaises(SystemExit):
                 cli.main([*command.split(), "--help"])
@@ -96,7 +96,7 @@ class CompletionScriptTests(unittest.TestCase):
             (("package", ""), ["binary", "debian"]),
             (("download", ""), ["models", "mcpo"]),
             (("download", "mcpo", ""), ["models"]),
-            (("import", ""), ["models"]),
+            (("model", ""), ["import", "export"]),
             (("run", ""), ["offline", "online", "insight", "research"]),
             (("research", ""), list(cli.RESEARCH_HELP)),
             (("setup", ""), ["all", *cli.SETUP_PARTS]),
@@ -105,10 +105,10 @@ class CompletionScriptTests(unittest.TestCase):
             (("install", "link"), []),
             (("setup", "t"), ["toolkit", "test-packages", "terminal-server-key"]),
             (("setup", "i"), ["insight-key"]),
-            (("backup", "models", "res"), ["research-models", "research-training"]),
+            (("export", "models", "mod"), ["models-research", "models-training"]),
             (("setup", "-do"), ["-docker", "-docs"]),
             (("setup", "tests"), []),
-            (("backup", "models", "vo"), ["volumes"]),
+            (("export", "models", "vo"), ["volumes"]),
         ):
             with self.subTest(words=words):
                 self.assertEqual(self.positionals(*words), expected)
@@ -123,16 +123,17 @@ class CompletionScriptTests(unittest.TestCase):
         self.assertIn("--no-remove-containers", self.complete("stop", "-"))
         self.assertNotIn("-n", self.complete("stop", "-"))
         self.assertIn("--models-file", self.complete("download", "--"))
-        self.assertIn("--models-file", self.complete("import", "--"))
+        self.assertIn("--models-file", self.complete("model", "import", "--"))
+        self.assertNotIn("--models-file", self.complete("import", "--"))
         self.assertEqual(self.positionals("run", ""), ["offline", "online", "insight", "research"])
         self.assertEqual(self.complete("stop", "on"), ["online"])
         self.assertEqual(self.positionals("restart", ""), ["offline", "online", "insight", "research"])
         self.assertIn("--cpu", self.complete("run", "offline", "--c"))
-        self.assertEqual(self.complete("--project-dir", "/tmp", "restore", "mo"), ["models"])
-        self.assertEqual(self.complete("backup", "--namespace", "=", "v1", "vol"), ["volumes"])
+        self.assertEqual(self.complete("--project-dir", "/tmp", "import", "mo"), ["models", "models-research", "models-training"])
+        self.assertEqual(self.complete("export", "--namespace", "=", "v1", "vol"), ["volumes"])
         self.assertEqual(self.complete("frobnicate", "--h"), ["--help"])
-        self.assertEqual(self.complete("backup", "--no-e"), ["--no-export"])
-        self.assertEqual(self.complete("restore", "--no-i"), ["--no-import"])
+        self.assertEqual(self.complete("export", "--ye"), ["--yes"])
+        self.assertEqual(self.complete("import", "--no-i"), [])
         self.assertEqual(self.complete("package", "--full"), ["--full-licenses"])
         self.assertEqual(self.complete("package", "debian", "--default"), ["--default-config-dir"])
         self.assertEqual(self.complete("package", "binary", "--default"), ["--default-config-dir"])
@@ -145,8 +146,8 @@ class CompletionScriptTests(unittest.TestCase):
         self.assertEqual(self.complete("download", "mcpo", "--m"), [])
         self.assertEqual(self.complete("download", "mcpo", "models", "--m"), ["--models-file"])
         self.assertEqual(self.complete("download", "mcpo", "-a"), [])
-        self.assertEqual(self.complete("backup", "--verify", "--a"), ["--archive", "--allow-root"])
-        self.assertEqual(self.complete("backup", "--verify", "mo"), [])
+        self.assertEqual(self.complete("export", "--verify", "--a"), ["--archive", "--allow-root"])
+        self.assertEqual(self.complete("export", "--verify", "mo"), [])
 
     # A consumed positional stops being offered as a candidate.
     def test_completion_respects_consumed_positionals(self):
@@ -161,8 +162,8 @@ class CompletionScriptTests(unittest.TestCase):
 
     # An empty `--namespace=` value does not swallow the next word or its options.
     def test_empty_namespace_leaves_the_next_word_available(self):
-        self.assertIn("volumes", self.complete("--namespace", "=", "backup", "", line="loaf --namespace= backup "))
-        self.assertEqual(self.complete("backup", "--namespace", "=", "v", line="loaf backup --namespace= v"),
+        self.assertIn("volumes", self.complete("--namespace", "=", "export", "", line="loaf --namespace= export "))
+        self.assertEqual(self.complete("export", "--namespace", "=", "v", line="loaf export --namespace= v"),
                          ["volumes"])
         self.assertEqual(self.complete("backup", "--namespace", "=", "v", line="loaf backup --namespace=v"), [])
 

@@ -3,17 +3,17 @@
 [Project overview](../README.md) · [Commands](cli-help.md#research) ·
 [Settings](configuration.md#settings-and-shipped-defaults)
 
-The MS-SWIFT web UI trains and evaluates research models of the research models volume; its outputs are kept in the
-`ui/` folder of the `NAMESPACE-research-training` volume. Loaf adds one command, `loaf research export`, which turns a
+The MS-SWIFT web UI trains and evaluates research models of the `NAMESPACE-models-research` volume; its outputs are kept in the
+`ui/` folder of the `NAMESPACE-models-training` volume. Loaf adds one command, `loaf research export`, which turns a
 checkpoint of that folder into an Ollama chat model.
 
 ## Enable research
 
-`[research.training] enabled = true` and `loaf build` build the `loaf/swift` worker image, which carries MS-SWIFT,
-and, in the CUDA variant, vLLM, plus the llama.cpp converter. `[images] swift_mode` selects the variant (bases `vllm_image` and `swift_image`):
-`cuda` (default, about 26 GB, uses the GPUs), `cuda-slim` (GPU variant on a slim Python base) or `cpu` (2.6 GB, without vLLM, for hosts without a GPU
-and for tests). Serving-only deployments never build it. The web UI is described [below](#the-ms-swift-web-ui).
-The training volume is saved by backups as `research-training` with the worker image.
+`[research.training] enabled = true` and `loaf build` build the `loaf/swift` worker image, which carries MS-SWIFT
+and the llama.cpp converter. vLLM has no switch of its own: `[images] swift_mode` decides. `cuda` (default, about 26 GB, uses the GPUs)
+builds on `vllm_image` with vLLM preinstalled; `cuda-slim` (GPU variant on a slim Python base) installs pinned vLLM wheels on
+`swift_image`; `cpu` (2.6 GB) builds on `swift_image` without vLLM, for hosts without a GPU and for tests. Serving-only deployments never build it. The web UI is described [below](#the-ms-swift-web-ui).
+The training volume is the `models-training` export type; the worker image belongs to the `swift` image group.
 [Configuration](configuration.md#settings-and-shipped-defaults)
 
 ## Export a checkpoint
@@ -39,11 +39,12 @@ weight, configuration and tokenizer file of the checkpoint, the base model with 
 the quantization, the tool versions and the GGUF's SHA-256. Pickled checkpoint files (`optimizer.pt`, `*.bin`) are never
 read.
 
-Loaf then registers the GGUF as the chat model `NAME` without interrupting serving. With a serving profile running, a
-disposable container copies the GGUF into the Ollama volume and checks its SHA-256, `ollama create` runs in the running
-Ollama container, the saved Modelfile that offline startup replays is written, and the temporary copy is removed.
-Without a running Ollama, the disposable import container of `loaf import models` registers it. An existing chat model
-is never replaced. `chat-import.json` next to the manifest records the chat name and the GGUF's SHA-256.
+Loaf then registers the GGUF as the chat model `NAME` through the offline import container, as `loaf model import`
+does. The serving profile that runs stops for the import and starts again afterwards, on CPU if it served on CPU; the
+research web UI keeps running. The GGUF is copied into the models volume, its SHA-256 is checked, `ollama create`
+registers it, and the saved Modelfile that offline startup replays is written. Without a running serving profile, the
+command prints `loaf run offline` as the next step. An existing chat model is never replaced.
+`chat-import.json` next to the manifest records the chat name and the GGUF's SHA-256.
 
 An exported model stays hidden from Open WebUI users until the administrator grants access to it. Quantization changes the
 model's behavior, so measure it through Ollama with MS-SWIFT's evaluation in the web UI first. `loaf research list` shows
@@ -72,8 +73,8 @@ loaf run research                         # refuses to start the UI without an a
 The accounts live in `[research.ui] accounts_file`, `config/research-ui.accounts` by default, as one
 `NAME:scrypt-hash` line each with owner-only permissions; loaf generates every password. The gate reads the file when
 it starts, so `ui-account` restarts a running gate, which signs every account out, and refuses to remove the last
-account while the UI runs. A session lasts 12 hours, or until `/loaf/logout`. Backups do not carry the accounts file;
-create the accounts again after a restore.
+account while the UI runs. A session lasts 12 hours, or until `/loaf/logout`. Exports do not carry the accounts file;
+create the accounts again after an import.
 
 Other services of the host, such as Open WebUI on another port, count as the same site for browser cookies. The
 gate therefore forwards no cookies to the UI, answers no request that scripts of another origin send, and forbids
@@ -102,7 +103,7 @@ downloaded):
 
 | Dataset | One JSON line | Metrics |
 | --- | --- | --- |
-| `general_qa` | `{"question": "Which tool serves chat models?", "answer": "Ollama."}` (or `messages`) | BLEU, Rouge |
+| `general_qa` | `{"question": "Which tool serves chat models?", "answer": "Ollama."}` (or `query`, or `messages`, with the target in `answer` or `response`) | BLEU, Rouge |
 | `general_mcq` | `{"id": "1", "question": "Which tool serves chat models?", "A": "Ollama", "B": "MS-SWIFT", "answer": "A"}` (choices A to J) | accuracy |
 
 For `general_mcq` use `--eval_dataset general_mcq`. Set `--check_model false` to stop MS-SWIFT from asking modelscope.cn for a
@@ -126,13 +127,13 @@ SHA-256, EvalScope and MS-SWIFT versions, limit, scores) and EvalScope's report.
 latest score. Compare it with the checkpoint's evaluation score on the same dataset before the administrator grants
 access to the chat model.
 
-## Backups
+## Export and import
 
-Transfer settings and images with the research data for disconnected use. The `research-models` and
-`research-training` types carry the safetensors models and the MS-SWIFT outputs; the worker image travels with the
-`images` type. Insight types are described in [Insight](insight.md#backups). [Archive types](transfer.md#select-archive-types)
+Transfer settings and images with the research data for disconnected use. The `models-research` and
+`models-training` types carry the safetensors models and the MS-SWIFT outputs. The worker image is in the `swift`
+group of `images`, which the default selection leaves out. Insight types are described in [Insight](insight.md#export-and-import). [Archive types](transfer.md#select-archive-types)
 
-Archives of the removed live research controller, with its `research` and `research-runs` types, are restored with the
+Archives of the removed live research controller, with its `research` and `research-runs` types, are imported with the
 release that created them. [Upgrade](upgrade.md#remove-the-research-controller)
 
 ## Acceptance check

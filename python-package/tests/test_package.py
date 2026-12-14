@@ -117,7 +117,7 @@ class PackageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='loaf project with spaces ') as folder, ThreadPoolExecutor(4) as workers:
             root = self.project(folder)
             # Backup previews need the standalone executable that the folder carries, like a real backup.
-            result = self.invoke_project(folder, 'backup', '--dry-run')
+            result = self.invoke_project(folder, 'export', '--dry-run')
             if assets.debian_package():
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn(str(assets.STANDALONE_EXECUTABLE).encode(), result.stdout)
@@ -132,7 +132,7 @@ class PackageTests(unittest.TestCase):
                 mode: workers.submit(
                     self.invoke_project, folder, mode, *(('offline',) if mode in ('run', 'restart') else ()), '--dry-run',
                 )
-                for mode in (*cli.COMPOSE_COMMANDS, "backup")
+                for mode in (*cli.COMPOSE_COMMANDS, "export")
             }
             for mode, preview in previews.items():
                 with self.subTest(mode=mode):
@@ -142,9 +142,9 @@ class PackageTests(unittest.TestCase):
                     self.assertIn(str(root.resolve()), output)
                     if mode == 'download':
                         self.assertIn('hf.co/test/cwd-selected:Q4_K_M', output)
-            result = self.invoke_project(folder, 'restore', '--dry-run')
+            result = self.invoke_project(folder, 'import', '--dry-run')
             self.assertEqual(result.returncode, 1, result.stdout)
-            self.assertIn(f'No backup found in {root.resolve() / "backup"}'.encode(), result.stderr)
+            self.assertIn(f'No export found in {root.resolve() / "exports"}'.encode(), result.stderr)
             self.assertFalse((root/'.run.lock').exists())
 
     # Verbose dry runs print copyable Compose commands.
@@ -177,7 +177,7 @@ class PackageTests(unittest.TestCase):
             root = self.project(folder)
             (root / "dist").mkdir()
             (root / "dist/loaf").write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
-            result = self.invoke_project(folder, "backup", "+project", "--dry-run", "-installers")
+            result = self.invoke_project(folder, "export", "+project", "--dry-run", "-installers")
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn(b"Contents    config\n", result.stdout)
             result = self.invoke_project(folder, "download", "-mcpo", "--dry-run", "+models")
@@ -698,6 +698,22 @@ class PackageTests(unittest.TestCase):
 
 
 class PackageDataTests(unittest.TestCase):
+    # Compose refuses the whole project when any file mounts an undeclared named volume, so a rename must reach every
+    # overlay. Named mounts are the short form NAME:/path and the long form source: NAME of type volume.
+    def test_every_named_volume_mount_is_declared(self):
+        import re
+
+        compose = (DATA / "compose.yml").read_text()
+        declared = set(re.findall(r"^  ([a-z][a-z0-9-]*):\n", compose.split("\nvolumes:\n", 1)[1].split("\nnetworks:")[0],
+                                  re.M))
+        self.assertIn("models", declared)
+        for path in sorted(DATA.glob("compose*.yml")):
+            text = path.read_text()
+            used = set(re.findall(r"(?:^\s*- |volumes: \[)([a-z][a-z0-9-]*):/", text, re.M))
+            used |= set(re.findall(r"type: volume\n\s+source: ([a-z][a-z0-9-]*)", text))
+            with self.subTest(path=path.name):
+                self.assertEqual(used - declared, set())
+
     # A wheel or Debian install has only what package-data names: every deployment file must be among it.
     def test_package_data_names_every_deployment_file(self):
         import fnmatch

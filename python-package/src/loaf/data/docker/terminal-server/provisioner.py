@@ -350,7 +350,7 @@ class Policy:
     # The one volume that holds every account's folder.
     @property
     def users_volume(self):
-        return self.asset_name("users")
+        return f"{self.project}-terminals"
 
     # Labels mark the shared user volume as this deployment's.
     @property

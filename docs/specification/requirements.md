@@ -17,9 +17,9 @@ Roles: the **loaf administrator** (host account with Docker access) runs the CLI
 accounts; **Open WebUI users** chat with released models; **Open WebUI** and **OpenLIT administrators** manage their
 applications; **researchers** operate the MS-SWIFT web UI.
 
-- [x] **SYS-1** Offline first: after preparation on a connected host, a disconnected host installs, restores, serves and exports without any network access.
+- [x] **SYS-1** Offline first: after preparation on a connected host, a disconnected host installs, imports, serves and exports without any network access.
 - [x] **SYS-2** Local and private: models, chats, traces and research data stay on the deployment's hosts; nothing is sent to external services by default.
-- [x] **SYS-3** Reproducible: every component is pinned and verified by hash, so the same backup yields the same deployment on another host.
+- [x] **SYS-3** Reproducible: every component is pinned and verified by hash, so the same export yields the same deployment on another host.
 - [x] **SYS-4** One CLI: every deployment change goes through `loaf`, which plans, validates, locks and reports it; plain Docker commands remain usable for inspection.
 - [x] **SYS-5** Lightweight by default: serving needs only Ollama and Open WebUI; every other service is optional, off by default and adds nothing when off.
 - [x] **SYS-6** Least privilege: each service gets only the networks, mounts and capabilities it needs; only Open WebUI is published, on loopback.
@@ -44,7 +44,7 @@ How settings are found and layered, and who may read them. A deployment is a pro
 - [x] **CFG-2** Exported `OLLAMA_IMAGE` (tag with digest), `OLLAMA_MODE`, `OPEN_WEBUI_IMAGE`, `OLLAMA_CONTEXT_LENGTH`, `OLLAMA_STARTUP_TIMEOUT` and `CUDA_VISIBLE_DEVICES` override the settings for Compose, for one-off runs without editing files.
 - [x] **CFG-3** A project `.env` is ignored unless `[launcher] docker_env_enable = true`; then its variables override settings too and `loaf status` lists the file, so no hidden file changes a deployment.
 - [x] **CFG-4** A project holds only settings and data, never code; `--project-dir`, `--config-dir` and `--system` select it; the default is the current directory, for the Debian package the system deployment.
-- [x] **CFG-5** Settings, keys and restored installers are owner-only in a project; in the system deployment readable by group `docker`, with new directories 0750; a key never inherits a directory's mode.
+- [x] **CFG-5** Settings, keys and imported installers are owner-only in a project; in the system deployment readable by group `docker`, with new directories 0750; a key never inherits a directory's mode.
 - [x] **CFG-6** The Debian package upgrades with apt like any package: dpkg asks before replacing a changed `/etc/loaf/config.ini`, and the terminal key survives the upgrade.
 - [x] **CFG-7** `loaf secrets` lists the Open WebUI sign-up, the initial OpenLIT password and the terminal key by name and location; values print only with `-v` after confirmation (`--allow-secrets-printing` for scripts).
 
@@ -79,7 +79,7 @@ Every command reads as a short list of actions, so that a long run and its failu
 
 - [x] **SET-1** `loaf setup` runs named parts or `all`, the parts that fit the installation type; a default part the host cannot use yet is skipped with its reason, a named one fails with it.
 - [x] **SET-2** `--force` replaces only the parts named on the command line and is refused with `all` or none; a replaced settings file is saved as `NAME.old` in a private temporary directory, whose path is printed.
-- [x] **SET-3** The `docker` part installs Engine, CLI, Compose and Buildx from a local APT index in the installer cache: Debian 12 from Docker's repository via a pinned key, Debian 13 from its own packages; the same works offline from a backup.
+- [x] **SET-3** The `docker` part installs Engine, CLI, Compose and Buildx from a local APT index in the installer cache: Debian 12 from Docker's repository via a pinned key, Debian 13 from its own packages; the same works offline from an export.
 
 ### 4.4 Images and maintenance
 
@@ -90,7 +90,7 @@ Local images are built from pinned bases and recipes; maintenance commands inspe
 - [ ] **IMG-3** Every `[images] <name>_image` names the upstream base (`repository:tag`) that loaf's recipe patches; `<name>_image_hash` optionally pins its digest; `<name>_mode` picks the recipe variant where one exists (`ollama_mode` = cpu, cuda12, cuda13, full or rocm, which also replaces the former `[ollama] gpu_backend`; rocm and a `-rocm` tag require each other; `swift_mode` = cuda on `vllm_image`, cuda-slim or cpu on `swift_image`); this covers Ollama, Open WebUI, vLLM, the MS-SWIFT worker, Open Terminal, SearXNG and the OpenLit app and ClickHouse images; variants already named by the tag are documented, not configured twice.
 - [x] **STS-1** `loaf status` reports deployment, project, WebUI URL, settings files, Docker and Compose versions, configuration, images, GPU access and services, using disposable network-disabled probes; Compose 2.26.1–2.29.x warns, older fails.
 - [x] **DCK-1** `loaf docker` lists or removes the deployment's containers, images, volumes and networks by namespace; removal asks unless `--force`.
-- [x] **CLN-1** `loaf clean` removes caches, temporary files and bytecode; `--full` also the virtualenv and build output and asks before removing cached installers; Git work, backups, settings, credentials and Docker data are always kept.
+- [x] **CLN-1** `loaf clean` removes caches, temporary files and bytecode; `--full` also the virtualenv and build output and asks before removing cached installers; Git work, exports, settings, credentials and Docker data are always kept.
 - [x] **DOC-1** `loaf version`, `loaf docs` and `loaf completion` report the installation, print the release's guides and manual page, and complete commands, types and options in Bash.
 
 ## 5. Serving
@@ -129,7 +129,7 @@ Ollama is built from pinned recipes for CPU, CUDA and ROCm and replays saved mod
 
 Open WebUI is the user-facing chat application; accounts are its own, chats stay private.
 
-- [x] **WUI-1** Accounts, chats and settings persist in the `open-webui` volume; the first sign-up creates the administrator and closes sign-up; later accounts are created by the administrator.
+- [ ] **WUI-1** Accounts, chats and settings persist in the `chats` volume; the first sign-up creates the administrator and closes sign-up; later accounts are created by the administrator.
 - [x] **WUI-2** `ENABLE_ADMIN_CHAT_ACCESS` and `ENABLE_ADMIN_EXPORT` are `false`: no account, administrators included, reads or exports another account's chats.
 - [x] **WUI-3** Model access control stays on (`BYPASS_MODEL_ACCESS_CONTROL` unset): a new Ollama model is visible to administrators only until an administrator grants access.
 - [x] **WUI-4** API keys are enabled by default (`[webui] api_keys_enable`); a non-admin account needs the administrator's **API Keys** permission.
@@ -147,11 +147,11 @@ Reaching a deployment from other machines and tools is the administrator's expli
 
 Two model stores with one format and engine each: GGUF chat models for Ollama and safetensors research models for MS-SWIFT. Every model is pinned and verified before it enters a store.
 
-- [x] **MOD-1** Two stores with one format and engine each: chat models as GGUF in `NAMESPACE-ollama` for Ollama; research models as safetensors in `NAMESPACE-research-models` for MS-SWIFT.
+- [ ] **MOD-1** Two stores with one format and engine each: chat models as GGUF in `NAMESPACE-models` for Ollama; research models as safetensors in `NAMESPACE-models-research` for MS-SWIFT. Volumes and their archive types are named after their function (decision 12).
 - [x] **MOD-2** A `[models.chat.<name>]` section has exactly one source: `model_gguf = hf.co/OWNER/REPO:QUANT` with a 40-character `revision_gguf`, whose quantization selects exactly one `.gguf` of that commit, or `path` to one GGUF file.
 - [x] **MOD-3** A `[models.research.<name>]` section has exactly one source: `model_safetensors = hf.co/OWNER/REPO` with a 40-character `revision_safetensors`, or `path` to a Hugging Face layout folder with `config.json`, tokenizer and `*.safetensors`.
 - [x] **MOD-4** Unknown keys, unpinned or abbreviated revisions, both sources or none are configuration errors; a relative `path` resolves against the folder of the INI that names it.
-- [x] **MOD-5** `loaf download models` fetches Hugging Face entries on a connected host and checks each file's size and SHA-256 against the repository metadata; `loaf import models` imports `path` entries without network.
+- [ ] **MOD-5** `loaf download models` fetches Hugging Face entries on a connected host and checks each file's size and SHA-256 against the repository metadata; `loaf model import PATH --as NAME` registers a local GGUF file, an exported chat model folder or a safetensors folder without network, stopping chat serving and starting it again as `research export` does, and writes its models.ini entry; `loaf model export NAME --to DIR` copies a chat model's Modelfile with every file it references, or a research model's folder, out with no more extra disk than the model's size, and refreshes the saved Modelfile.
 - [x] **MOD-6** Chat import runs `ollama create` in a network-disabled container, keeping Ollama's own layout; research import copies files with `loaf-model.json` (source, revision or origin, per-file size and SHA-256) and refuses a different existing folder of that name.
 - [x] **MOD-7** A local model INI replaces the whole selected list; named sections replace `[models.default]`; `name` sets the Ollama alias, by default `<name>:latest`.
 
@@ -199,7 +199,7 @@ Scope and footprint of the research stack.
 - [x] **RES-1** Research is optional: without `[research.training]` or `[research.ui]` enabled, no research image is built and no research service runs.
 - [x] **RES-2** MS-SWIFT owns training and checkpoint evaluation (EvalScope during training); loaf adds no training commands and only `loaf research measure` for the exported model, until MS-SWIFT's `swift eval` works offline without `opencompass` (then it is removed).
 - [x] **RES-3** Chat and research may run at the same time; loaf does not divide the GPU, and heavy training is scheduled apart from chat use by the operators.
-- [ ] **RES-4** The worker image `loaf/swift` (`[images] swift_image`) has targets `loaf-swift-cuda` (default; MS-SWIFT, EvalScope, vLLM with its GGUF plugin) and `loaf-swift-cpu` (no vLLM, for tests), both with one pinned llama.cpp converter and `llama-quantize`.
+- [ ] **RES-4** The worker image `loaf/swift` has one variant per `[images] swift_mode`: `cuda` (default) on `vllm_image`, `cuda-slim` with pinned vLLM and CUDA PyTorch wheels on `swift_image`, both with MS-SWIFT, EvalScope and vLLM with its GGUF plugin, and `cpu` on `swift_image` without vLLM, for tests and hosts without a GPU; every variant carries one pinned llama.cpp converter and `llama-quantize`. vLLM has no switch of its own: the variant decides.
 
 ### 9.2 Web UI
 
@@ -207,7 +207,7 @@ The MS-SWIFT web UI is a powerful operator tool, so it stays behind a loopback s
 
 - [x] **RUI-1** `[research.ui] enabled = true|manual|false`: `true` starts with serving, `manual` with `loaf run research`; `loaf stop research` stops it; a serving stop or restart leaves a running UI and its jobs alone.
 - [x] **RUI-2** Only `research-ui-gate` reaches the UI; the gate listens on the host's loopback (`[research.ui] port`, default 7861) and admits accounts created by `loaf research ui-account`; nobody self-registers; remote access is an SSH tunnel.
-- [x] **RUI-3** Accounts are `NAME:scrypt` lines in `[research.ui] accounts_file` with owner-only permissions; loaf generates every password and prints it once; the UI never sees the file; backups exclude it.
+- [x] **RUI-3** Accounts are `NAME:scrypt` lines in `[research.ui] accounts_file` with owner-only permissions; loaf generates every password and prints it once; the UI never sees the file; exports exclude it.
 - [x] **RUI-4** The gate sets an `HttpOnly`, `SameSite=Strict` session cookie for 12 h, forwards no cookies, answers no cross-origin requests, forbids framing, takes 4 sign-ins at a time (429 beyond), waits 1 s after a failure and logs every sign-in.
 - [x] **RUI-5** The UI has no route out; it reads research models and a copy of the datasets read-only, and writes only `ui/` of the training volume.
 - [x] **RUI-6** A second internal network without a route out connects the UI to the stock Ollama, whose OpenAI-compatible API is the `eval_url` of an MS-SWIFT evaluation; Ollama is never wrapped or patched.
@@ -216,13 +216,13 @@ The MS-SWIFT web UI is a powerful operator tool, so it stays behind a loopback s
 
 ### 9.3 Export
 
-The one research command of loaf: turning a web UI checkpoint into a chat model, reproducibly and without interrupting chat.
+The one research command of loaf: turning a web UI checkpoint into a chat model, reproducibly.
 
 - [x] **EXP-1** `loaf research export CHECKPOINT --as NAME` accepts an MS-SWIFT LoRA or full-parameter checkpoint folder given relative to `ui/`, and refuses absolute paths, `..` and anything resolving outside `ui/`.
 - [x] **EXP-2** The checkpoint's base model must resolve to a research model of the store; the GGUF is built from that model's own safetensors merged with the adapter, never from an independently downloaded GGUF.
 - [x] **EXP-3** The export runs in a disposable container without network, reads research models and `ui/` read-only, and writes only its own export folder; a failed export leaves no merged model behind.
 - [x] **EXP-4** The export manifest records checkpoint path and `args.json`, base model and its `loaf-model.json` digest, checkpoint file SHA-256s, quantization, tool versions and the GGUF SHA-256, which identifies the chat model.
-- [x] **EXP-5** The GGUF is registered with the running Ollama under `NAME` without stopping chat (offline replay included); an existing chat model of that name is never replaced.
+- [ ] **EXP-5** The GGUF is registered under `NAME` like `loaf model import`: chat serving stops, the offline import container registers it, and the serving profile that ran before starts again; an existing chat model of that name is never replaced.
 - [x] **EXP-6** `loaf research list` shows each export with checkpoint, chat model, GGUF SHA-256 and whether Ollama still serves that GGUF.
 - [x] **EXP-7** `loaf research measure EXPORT --dataset FILE` runs the pinned EvalScope from the worker image against the running Ollama (`http://ollama-offline:11434/v1`, network `research-llm` only), with the same dataset format and metrics as the checkpoint evaluation (EvalScope defaults: BLEU and Rouge for text, accuracy for multiple choice), after checking that Ollama serves the export's exact GGUF.
 - [x] **EXP-8** A measurement runs in a disposable, read-only container that reads the dataset read-only and writes only `measure-<time>/` with `measurement.json` (dataset SHA-256, chat model, GGUF SHA-256, EvalScope version, scores) into its export folder; `loaf research list` shows the latest scores.
@@ -235,32 +235,33 @@ An exported model reaches users only after it was measured in the runtime that s
 - [x] **REL-2** The previous chat model stays in Ollama, so rollback is withdrawing access to the new one; nothing is deleted by a release.
 - [x] **REL-3** Chats become training data only with recorded consent; loaf ships no path from chats to datasets.
 
-## 10. Backup and restore
+## 10. Export and import
 
-A backup moves a whole deployment, or parts of it, to a disconnected host as one verifiable archive with its own launcher.
+An export moves a whole deployment, or parts of it, to a disconnected host as one verifiable archive with its own launcher.
 
 ### 10.1 Archive
 
-What a backup contains and how its integrity is recorded.
+What an export contains and how its integrity is recorded.
 
-- [x] **BAK-1** `loaf backup` publishes one `YYYYMMDD-HHMM_local-ai-ferry/` folder per successful run, with a gzip tar and the standalone launcher that can restore it.
+- [ ] **BAK-1** `loaf export` publishes one `YYYYMMDD-HHMM_local-ai-ferry/` folder per successful run, with a gzip tar and the standalone launcher that can import it.
 - [x] **BAK-2** The first archive member `loaf.json` records format, namespace, launcher size and SHA-256, and every member's path, size and SHA-256, so readers learn the types before any payload.
-- [x] **BAK-3** Backup and `backup --verify` print the archive and launcher SHA-256 for comparison over another channel; `--sha256` refuses an archive with another hash before any change.
-- [x] **BAK-4** Types: `source`, `config`, `installers`, `images`, `models`, `webui`, `terminal`, `mcpo`, `research-models`, `research-training`; aliases `project` (`config`, `installers`) and `volumes` (`models`, `webui`, `terminal`).
-- [x] **BAK-5** A backup without types takes every available one (`source` only from a checkout; `terminal` only when enabled and `include_in_backup`); `--no-terminal-server`, `--no-mcpo`, `--no-web-search` leave theirs out and restore disables them.
-- [x] **BAK-6** Backup stops all project services before capturing `webui` or `terminal`, and only the downloader for `models`, so chat continues during a model backup.
+- [ ] **BAK-3** `loaf export` and `export --verify` print the archive and launcher SHA-256 for comparison over another channel; `--sha256` refuses an archive with another hash before any change.
+- [ ] **BAK-4** Types: `source`, `config`, `installers`, `images`, `models`, `models-research`, `chats`, `terminals`, `tools`, `models-training`, `telemetry`; aliases `project` (`config`, `installers`) and `volumes` (`models`, `models-research`, `chats`, `terminals`, `tools`, `models-training`); `terminals` adds `chats`.
+- [ ] **BAK-5** An export without types takes the volumes, images and optional parts listed in `[transfer] default_volumes_included`, `default_images_included` and `default_optional_parts` that the deployment has (`source` only from a checkout, service parts only when the service is enabled); a selection that starts with `PART` or `+PART` starts from nothing and one that starts with `-PART` starts from these defaults; `--no-terminal-server`, `--no-mcpo`, `--no-web-search` leave theirs out and import disables them.
+- [ ] **BAK-6** Export stops all project services before capturing `chats` or `terminals`, and only the downloader for `models`, so chat continues during a model export.
+- [ ] **BAK-7** Export and import read the archive definition (`loaf.json`, format 4) first and print every part from version to version (export: against the newest export of the namespace in `export_dir`; images with ID, size and layers, volumes with size and files), then ask before they change anything; without a terminal they refuse unless `--yes`; `--dry-run` stops after the table. Checks that can refuse run before the question.
 
-### 10.2 Restore
+### 10.2 Import
 
-Restore checks everything before it changes anything, and never overwrites data in use.
+Import checks everything before it changes anything, and never overwrites data in use.
 
-- [x] **RST-1** Restore reads `loaf.json` first and refuses formats outside `[transfer] backup_version_min` to the release's format, and named types missing from the archive.
+- [ ] **RST-1** Import reads `loaf.json` first and refuses formats outside `[transfer] archive_version_min` to the release's format, and named types missing from the archive.
 - [x] **RST-2** Every member is checked against `loaf.json` before any change; links stay inside their type, and volume paths, image tags and model manifests are validated while reading each member once.
 - [x] **RST-3** Target volumes in use, holding data or carrying another deployment's labels, and a different existing terminal key, are refused; types apply in the fixed table order.
-- [x] **RST-4** Restore and `backup --verify` read an archive once from a file, standard input or a pipe, so a backup can come from `ssh`; `--verify` needs no Docker and no temporary copy.
-- [x] **RST-5** Only `source`, `installers`, `models`, `research-models` and `research-training` restore into another namespace; the rest belong to their deployment.
-- [x] **RST-6** `--import` starts offline Ollama alone after `models` and replays saved Modelfiles (`--cpu` for CPU); a prepared compatible host restores and starts offline without network.
-- [x] **RST-7** All Docker work of backup and restore uses disposable, network-disabled containers from local images; neither direction copies the model store first.
+- [ ] **RST-4** Import and `export --verify` read an archive once from a file, standard input or a pipe, so an export can come from `ssh`; `--verify` needs no Docker and no temporary copy.
+- [ ] **RST-5** Only `source`, `installers`, `models`, `models-research` and `models-training` import into another namespace; the rest belong to their deployment.
+- [ ] **RST-6** Import never starts services; `loaf run offline` then replays the saved Modelfiles; a prepared compatible host imports and starts offline without network. An archive may lack any image; import warns only when the archive and the host both lack a mandatory one.
+- [x] **RST-7** All Docker work of export and import uses disposable, network-disabled containers from local images; neither direction copies the model store first.
 
 ## 11. Releases and integrity
 

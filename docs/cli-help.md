@@ -27,7 +27,7 @@ loaf integration systemd --help
 | Option | Effect |
 | --- | --- |
 | `-h`, `--help` | Print help for `loaf`, a command, an integration or a `docker` command and exit. |
-| `--project-dir PATH` | Select the checkout or deployment explicitly. The checkout launcher and standalone executable default to the current directory. Setup and restore can adopt a backup folder as the project. [Debian restore](transfer.md#debian-restore) |
+| `--project-dir PATH` | Select the checkout or deployment explicitly. The checkout launcher and standalone executable default to the current directory. Setup and import can adopt an export folder as the project. [Debian import](transfer.md#debian-import) |
 | `--system` | Select the Debian package's system configuration and data directories. This is the Debian launcher's default from any directory. [Debian package](installation.md#debian-package) |
 | `-v`, `--verbose` | Show the live output of each step. `run`, `stop` and `restart` (including its `--force-recreate` pass) stream Docker Compose's output; with `test`, add each suite and with `-vv` each case; with `status`, the AMD GPU details; with `setup`, the full output of each part. Use `-vv` (or `-v -v`) to also print every external command loaf calls, with its environment. |
 | `--allow-root` | Let root change a project that another user owns. Without it, a command that writes to the project refuses to run as root there, because the user could not change root's files afterwards: run it as that user, who needs [Docker access](debian.md#docker-access). `status`, `integration`, `docker ps` and dry runs need no option. |
@@ -50,8 +50,8 @@ Each command lists the shared options it uses.
 | `-a`, `--attach` | Follow new Compose logs after a successful operation. Commands that start services follow those services; others follow the selected deployment. Press Ctrl+C to leave the log view with services still running. |
 | `--wait-timeout SECONDS` | Override `[launcher] wait_timeout`, the readiness wait for service startup. `0` waits without a limit; negative values are refused. The packaged default is 300 seconds. On a terminal, Compose shows each service's elapsed time; other output gets a line every 10 seconds. |
 | `--models-file PATH` | Select a model INI for this run. It overrides `[launcher] models_file`. [Model selection](launcher.md#select-models) |
-| `--backup-dir PATH` | Override `[transfer] backup_dir`. The packaged default is `backup/` relative to the project. Use either `--backup-dir` or `--archive`. |
-| `--archive PATH` | Select an explicit archive or backup folder, as specified by the command. `restore` and `backup --verify` also read `-`, standard input, or another pipe, for example `ssh host cat backup.tar.gz \| loaf restore --archive -`. They read it once, while they check and stage it. |
+| `--export-dir PATH` | Override `[transfer] export_dir`, where `export` writes and `import` finds export folders. The packaged default is `exports/` relative to the project. Use either `--export-dir` or `--archive`. |
+| `--archive PATH` | Select an explicit archive or export folder, as specified by the command. `import` and `export --verify` also read `-`, standard input, or another pipe, for example `ssh host cat backup.tar.gz \| loaf import --archive -`. They read it once, while they check and stage it. |
 
 During a run, `loaf` reports the major steps and keeps the progress of Docker
 and Ollama visible. Transfers report bytes and throughput.
@@ -65,17 +65,17 @@ additions and removals are applied in order. The selected parts execute in
 the command's usual order.
 
 ```bash
-loaf backup -models --dry-run
-loaf restore +project --archive /media/ferry/backup-folder --dry-run
+loaf export -models --dry-run
+loaf import +project --archive /media/ferry/export-folder --dry-run
 loaf download -mcpo --dry-run
 loaf setup -toolkit -apt-repository --dry-run
 loaf package -binary --dry-run
 loaf docker rm -volumes --dry-run
 ```
 
-Selecting `terminal` also selects `webui`. Removing `webui` also removes
-`terminal`. The `--no-terminal-server` and `--no-mcpo` backup options
-also affect the saved images and what restore disables.
+Selecting `terminals` also selects `chats`. Removing `chats` also removes
+`terminals`. The `--no-terminal-server` and `--no-mcpo` export options
+also affect the saved images and what import disables.
 
 ## Commands
 
@@ -110,9 +110,9 @@ its password on a line of its own.
 | `test-packages` | Caches the pinned test packages as wheels and installs them for `loaf test`. [Test packages](installation.md#test-packages) | Yes | Yes | Yes |
 | `config` | Creates the project's settings: a `config.ini` with every key commented out and a copy of the model list in effect. [Settings files](configuration.md#project-configuration) | Yes | Yes | Named |
 | `docs` | Writes the guides of the release to `docs/`. A source checkout carries its own guides. | No | Yes | Named |
-| `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with a backup folder, it takes the backup's key, which the backup's Open WebUI data uses. Without the part name, setup skips it while the terminal server is disabled. [Terminal server key](terminal-server.md#enable-and-connect) | Yes | Yes | Yes |
+| `terminal-server-key` | Creates the configured terminal server key with owner-only permissions. Run in or with an export folder, it takes the export's key, which the export's Open WebUI data uses. Without the part name, setup skips it while the terminal server is disabled. [Terminal server key](terminal-server.md#enable-and-connect) | Yes | Yes | Yes |
 | `insight-key` | Creates the passwords and keys of the enabled OpenLIT once and never replaces them, because its database keeps the first ones. Adds entries introduced by later versions to an existing file. With OpenLIT disabled there is nothing to create. [Insight](insight.md#enable-insight) | Yes | Yes | Yes |
-| `apt-repository` | Builds the local APT test repository from the built terminal image in the installer cache's `deb/test-repository/`, which backups carry, and names the guide that explains its settings. It needs network access. Without the part name, setup skips it while the terminal server is disabled or its image is missing. [APT file repository test](terminal-server.md#apt-file-repository-test) | Yes | Yes | Yes |
+| `apt-repository` | Builds the local APT test repository from the built terminal image in the installer cache's `deb/test-repository/`, which exports carry, and names the guide that explains its settings. It needs network access. Without the part name, setup skips it while the terminal server is disabled or its image is missing. [APT file repository test](terminal-server.md#apt-file-repository-test) | Yes | Yes | Yes |
 | `signature-key` | Downloads the release's public signing key from `[package] code_signature_key_url`, prints its SHA-256, and pins it with `code_signature = authentication` in the deployment's `config.ini`. It refuses a key that did not sign the running installation, and replaces a different pinned key only with `--force`. A wheel deployment has no signature. [Code signature checks](configuration.md#code-signature-checks) | No | Named | Named |
 
 "Named" parts run only when named: the Debian package prepares the system
@@ -132,13 +132,13 @@ contexts and the packaged defaults that `loaf version` locates. A project holds
 only settings and data. A source checkout is a project; elsewhere, the settings
 that `setup config` creates make one.
 
-- Run in a backup folder, setup makes the folder the project, moves the
-  backup to `backup/`, copies the backup's launcher into the project and
-  prints the restore command to run next. There, the `docker`, `toolkit` and
-  `test-packages` parts install from the backup's `installers` without
-  downloads; a part whose installers are missing from the backup is skipped.
-- `--archive PATH` selects the backup folder or archive for setup outside the
-  backup folder.
+- Run in an export folder, setup makes the folder the project, moves the
+  export to `exports/`, copies the export's launcher into the project and
+  prints the import command to run next. There, the `docker`, `toolkit` and
+  `test-packages` parts install from the export's `installers` without
+  downloads; a part whose installers are missing from the export is skipped.
+- `--archive PATH` selects the export folder or archive for setup outside the
+  export folder.
 - `-f`, `--force` replaces what the named parts would keep, for example
   `loaf setup config --force`.
 - Run setup as the project's owner; the APT steps use `sudo`. As root in
@@ -154,7 +154,7 @@ the system packages, and first tries `python3-aiohttp`, `python3-httpx` and
 `python3-yarl` from APT. The standalone runtime installs into a private
 directory under `dist/tests/`. The part needs Python 3.11 or newer and the
 pinned requirements of a source checkout, the Debian package's bundled suite
-or a restored `installers` type.
+or an imported `installers` type.
 
 Uses `--config-dir PATH` and `--dry-run`. `--archive` needs a project. The
 former part names `docker-deps`, `create-file-repository` and `tests` and the
@@ -164,7 +164,7 @@ options `--with-docker-deps`, `--terminal-server-key` and
 `docker-project` link.
 
 [Inspect the containers](launcher.md#inspect-the-containers) ·
-[Debian restore](transfer.md#debian-restore) · [Test packages](installation.md#test-packages)
+[Debian import](transfer.md#debian-import) · [Test packages](installation.md#test-packages)
 
 ### install
 
@@ -178,7 +178,7 @@ also publishes a Python wheel. Builds need Linux
 on amd64. Use `--dry-run` to preview them.
 
 - `binary` builds or replaces the standalone executable `data/dist/loaf` and its `data/dist/LICENSE.txt`.
-- `debian` builds `data/dist/loaf_<version>_all.deb` with the standalone executable that system backups carry. It needs `dpkg-deb`. [Debian build settings](configuration.md#debian-package-build-settings)
+- `debian` builds `data/dist/loaf_<version>_all.deb` with the standalone executable that system exports carry. It needs `dpkg-deb`. [Debian build settings](configuration.md#debian-package-build-settings)
 - `--default-config-dir DIR` selects package defaults from `DIR` instead of the checkout's `config/` as committed in Git. Relative directories are resolved from the checkout. [Build with packaged defaults](releases.md#build-with-packaged-defaults)
 - `--full-licenses` adds the bundled notice texts to the generated `LICENSE.txt`. Both formats include the project's license, a commercial-use and redistribution guide, source locations and a notice index. The option applies to the standalone executable produced by either target.
 - `--reset-version-counter` resets the checkout's local build number so the next build uses `1`. Use it on its own or with `--dry-run`. [Local build versions](releases.md#local-build-versions)
@@ -194,11 +194,11 @@ the selected project. Uses `--dry-run`.
 - `--full` also removes the project virtualenv and generated build and release
   files. It asks before it removes cached installers, which an offline host
   cannot download again, and keeps them without a terminal.
-- `-f`, `--force` with `--full` removes cached installers without asking. The former `--yes` names it.
+- `-f`, `--force` with `--full` removes cached installers without asking.
 
-Both modes keep Git history and working files, saved backups, settings,
-credentials and Docker data. A generated directory that holds Git work, a
-backup archive or a mount stays, with a note; the checked Python downloads in
+Both modes keep Git history and working files, saved exports, settings,
+credentials and Docker data. A generated directory that holds Git work, an
+export archive or a mount stays, with a note; the checked Python downloads in
 the installer cache are build inputs. Lock files stay so that commands can
 coordinate. Cleanup resolves the configured terminal key path first, so an
 invalid configuration stops it. After a full clean, run setup again with the
@@ -226,11 +226,10 @@ deployment files. The Debian package also installs the manual page for
 ### completion
 
 Manage Bash completion for `loaf`. It completes commands, subcommands,
-archive and resource types, guide names and options, including `--no-export`
-and `--no-import`. An empty word lists the candidates in the order of the help:
+archive and resource types, guide names and options. An empty word lists the candidates in the order of the help:
 subcommands or arguments, the command's options, then the global options.
 Option values complete
-as directories for `--project-dir`, `--config-dir` and `--backup-dir`, and as
+as directories for `--project-dir`, `--config-dir` and `--export-dir`, and as
 files for `--models-file` and `--archive`. Takes the global options.
 
 [Bash completion setup](launcher.md#bash-completion)
@@ -276,12 +275,12 @@ Pull updated upstream base images and rebuild the same local images as
 Omit parts to download the selected chat and research models and prepare tools
 when MCPO is enabled.
 
-- `models` fetches the entries of `models.ini` that name a Hugging Face model at
-  their pinned commit and imports them with the `path` entries: chat GGUF files
-  into the Ollama store, research folders into the research models volume. It
-  stops serving, downloads and verifies on the host, then imports in one
-  disposable container without a network. This part accepts `--models-file PATH`.
-  [Select models](launcher.md#select-models)
+- `models` fetches the `[models.chat.NAME]` and `[models.research.NAME]` entries
+  that name a Hugging Face commit, checks them against the published checksums and
+  imports them into the Ollama and `models-research` volumes. It stops serving,
+  downloads and verifies on the host, then imports in one disposable container
+  without a network. Entries with a `path` are left to [`model import`](#model).
+  This part accepts `--models-file PATH`. [Select models](launcher.md#select-models)
 - `mcpo` requires MCPO to be enabled. It prepares missing tools for the
   selected definition and image without switching serving profiles. It shows
   each download and prints diagnostics for the tools that fail. When both
@@ -291,15 +290,6 @@ All three parts accept `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
 The command prints how to start offline serving after the downloads.
 
 [Model selection](launcher.md#select-models) · [MCPO setup](mcpo.md)
-
-### import
-
-Import the `path` entries of `models.ini` without a network: chat GGUF files
-into the Ollama store and research folders into the research models volume.
-A research folder of that name that differs is refused; an identical one is kept.
-Hugging Face entries are skipped, so a disconnected host needs no download.
-Use `--models-file PATH`, `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
-[Select models](launcher.md#select-models)
 
 ### run
 
@@ -398,7 +388,7 @@ directory, WebUI URL and settings files, with the project's `.env` when
   Ollama's discovery log lines. [AMD GPUs](launcher.md#serve-on-amd-gpus)
 - Storage and networking: volume readability, local model data including
   Ollama's `manifests-v2` catalog, and the WebUI host ports. A missing model
-  volume names `loaf download` and `loaf restore models`; a missing WebUI
+  volume names `loaf download` and `loaf model import PATH --as NAME`; a missing WebUI
   volume is created on first startup. Host port checks need a local Docker
   endpoint.
 
@@ -442,7 +432,7 @@ disposable MS-SWIFT worker container without a network and takes `--dry-run`, `-
 
 | Command | Behavior |
 | --- | --- |
-| `research export CHECKPOINT --as CHAT` | Converts the LoRA or full-parameter MS-SWIFT checkpoint folder CHECKPOINT, given relative to `ui/` of the training volume, to a GGUF file (`--quantization`, default `Q8_0`; `--template`) and imports it as the Ollama chat model CHAT without interrupting serving. An existing model is never replaced. |
+| `research export CHECKPOINT --as CHAT` | Converts the LoRA or full-parameter MS-SWIFT checkpoint folder CHECKPOINT, given relative to `ui/` of the training volume, to a GGUF file (`--quantization`, default `Q8_0`; `--template`) and imports it as the Ollama chat model CHAT through the offline import container. The serving profile that runs stops for the import and starts again afterwards, on CPU if it served on CPU; without one running, the command prints `loaf run offline`. The research web UI keeps running. An existing model is never replaced. |
 | `research measure EXPORT --dataset FILE` | Scores the served export through the running Ollama with EvalScope (`general_qa`: BLEU and Rouge; `general_mcq`: accuracy; `--type` overrides the format detected from the first record; `--limit N`). FILE is in a settings layer's `research/datasets/`. Needs `[research.ui] enabled` and `loaf run` for the `research-llm` network. Writes `measure-<time>/measurement.json` to the export folder. [Measure an exported model](research.md#measure-an-exported-model-through-ollama) |
 | `research list` | Lists the exports with their checkpoint, chat model, GGUF SHA-256, whether Ollama still serves that GGUF and the latest measurement. |
 | `research ui-account NAME` | Creates the MS-SWIFT web UI account NAME, or gives it a new generated password, and prints the password once. `--remove` deletes the account. A running sign-in gate restarts, which signs every account out. Takes `--config-dir` and `--namespace`. [The MS-SWIFT web UI](research.md#the-ms-swift-web-ui) |
@@ -457,7 +447,7 @@ with the deployment namespace, `loaf` or `loaf-NAME`. Both commands use
 | --- | --- |
 | Containers | Compose services such as `loaf-open-webui-1`, and the terminal server's chat containers `loaf-terminal-KEY`. |
 | Images | `loaf/ollama-online`, `loaf/ollama-offline`, `loaf/open-webui` and `loaf/open-terminal`, tagged `latest` or the namespace name. |
-| Volumes | `loaf-ollama` holds the models, `loaf-open-webui` the Open WebUI accounts and chats, and `loaf-terminal-users` the terminal user folders. |
+| Volumes | `loaf-models` holds the chat models, `loaf-chats` the Open WebUI accounts and chats, and `loaf-terminals` the terminal user folders. Others such as `loaf-models-research` and `loaf-tools` follow the same pattern. |
 | Networks | Compose networks such as `loaf_inference`, and the terminal server's chat networks `loaf-terminal-KEY`. |
 
 #### docker ps
@@ -476,111 +466,157 @@ prints the command that includes `containers`. A removed image tag that
 another deployment also uses keeps the image for that deployment. Base
 images, build cache and other projects' resources stay. Uses `--dry-run`.
 
-- `-f`, `--force` removes without asking. Without a terminal, `rm` requires `--force`. The former `--yes` names it.
+- `-f`, `--force` removes without asking. Without a terminal, `rm` requires `--force`.
 
-Removed volumes cannot be recovered; save them first with `loaf backup volumes`.
-An offline host cannot rebuild removed images; `loaf restore images` brings
+Removed volumes cannot be recovered; save them first with `loaf export volumes`.
+An offline host cannot rebuild removed images; `loaf import images` brings
 them back.
 
-### backup
+### export
 
-Create a dated backup folder with the archive and the standalone `loaf`
-executable that can restore it. The archive's first member, `loaf.json`,
-records the hash of every member and of the executable. Backup shows progress
-by stage, then reports the saved folder, its contents and the SHA-256 values
-to record apart from the transfer media.
+Save the deployment in a portable export folder: the archive and the standalone
+`loaf` executable that can import it. The archive's first member, `loaf.json`,
+records the hash of every member and of the executable. Before it changes
+anything, export prints a table of each part: images with their image id, size
+and layers, and volumes with their file count and size. Each part is compared
+with the newest earlier export of the namespace in the export directory. Export
+then asks `Proceed? [y/N]`. Without a terminal it refuses unless you add `--yes`.
+`--dry-run` prints the table and the planned actions and stops. Export shows
+progress by stage, then reports the saved folder, its contents and the SHA-256
+values to record apart from the transfer media.
 
-Name the types to save, or omit them to save every available type. The types are `source`, `config`,
-`installers`, `images`, `models`, `webui`, `terminal`, `mcpo`, `research-models`,
-`research-training` and `insight-openlit`. The aliases `project` (`config` and `installers`) and `volumes`
-group the others. `source` needs a source checkout, and `terminal` adds `webui`. Which types a backup includes
-by default, and what each one holds, is in [Archive contents](transfer.md#select-archive-types).
+Name the types to save, or omit them to save the [default selection](transfer.md#default-selection).
+The types are `source`, `config`, `installers`, `images`, `models`,
+`models-research`, `chats`, `terminals`, `tools`, `models-training` and
+`telemetry`. The aliases `project` (`config` and `installers`) and `volumes`
+group the others. `source` needs a source checkout, and `terminals` adds `chats`.
+[Archive types](transfer.md#select-archive-types)
 
 A source checkout builds the executable from its working files first. Other
 installations include the running standalone executable, or the one that the
 release wheel and the Debian package carry, or else `loaf` or `dist/loaf` in
-the project; the dry run checks this too. Backing up `webui` or `terminal`, or
-refreshing Modelfiles, stops the deployment's services, and backup then prints
+the project; the dry run checks this too. Exporting `chats`, `terminals`,
+`tools` or `telemetry` stops the deployment's services, and export then prints
 the command that resumes serving. An `installers` type without NVIDIA toolkit
 packages only gets a warning that names the command that caches them.
 
-Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, `--backup-dir PATH`,
-and `-a` or `--attach`.
+Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, `--export-dir PATH`,
+`--yes`, and `-a` or `--attach`.
 
-- `--verify` runs restore's checks on every member against the hashes in
-  `loaf.json`, without Docker or temporary copies, lists the types and reports
-  the image platforms. A launcher with another hash than `loaf.json` records
-  only gets a warning. It ends with the SHA-256 of the archive and the
-  launcher to compare with the recorded values. `--archive PATH` selects the
-  backup to verify; `--sha256 HEX` fails unless the archive file has that
-  SHA-256.
+- `--verify` checks an existing export without Docker or temporary copies: it
+  runs import's checks on every member against the hashes in `loaf.json`, lists
+  the types and reports the image platforms. A launcher with another hash than
+  `loaf.json` records only gets a warning. It ends with the SHA-256 of the
+  archive and the launcher to compare with the recorded values. `--archive PATH`
+  selects the export to verify; `--sha256 HEX` fails unless the archive file has
+  that SHA-256.
 - `--no-terminal-server` leaves out the terminal server: the Open Terminal
-  image, the `terminal` type with its user volume and bearer key. Restoring
-  such a backup disables the terminal server in the restored settings and
-  removes loaf's saved terminal connection from the restored WebUI data.
-  Without the option, backup includes the matching local terminal image when
-  it exists.
-- `--no-mcpo` leaves out the MCPO image and the `mcpo` type. Restore
-  disables the service in restored settings and removes only its managed
-  connections and tool selections from restored WebUI data; other WebUI
-  settings stay. [MCPO transfer](mcpo.md#transfer-the-tools)
-- `--no-web-search` leaves out the `loaf/searxng` image. Restoring such a
-  backup disables web search in the restored settings.
+  image, and the `terminals` type with its user volume and bearer key.
+  Importing such an export disables the terminal server in the restored
+  settings and removes loaf's saved terminal connection from the restored WebUI
+  data. Without the option, export includes the matching local terminal image
+  when it exists.
+- `--no-mcpo` leaves out the MCPO image and the `tools` type. Import disables
+  the service in restored settings and removes only its managed connections and
+  tool selections from restored WebUI data; other WebUI settings stay.
+  [MCPO transfer](mcpo.md#transfer-the-tools)
+- `--no-web-search` leaves out the `loaf/searxng` image. Importing such an export
+  disables web search in the restored settings.
   [Web search](web-search.md#transfer)
-- `--export`, `--no-export` enable or disable refreshing the selected
-  Modelfiles from the cached models before saving `models`. The default comes
-  from `[transfer] export_models`.
-- `--models-file PATH`, `--wait-timeout SECONDS` apply when refreshing Modelfiles.
 
 [Archive contents](transfer.md#archive-contents) ·
-[Check a copied backup](transfer.md#check-a-copied-backup) ·
-[Archive types](transfer.md#select-archive-types)
+[Check a copied export](transfer.md#check-a-copied-export) ·
+[Default selection](transfer.md#default-selection)
 
-### restore
+### import
 
-Check a backup and restore its types. All members are checked against the
+Check an export and import its types. All members are checked against the
 hashes in `loaf.json` before the first change, and Docker preconditions, such
 as empty target volumes, before the archive is read. Name the types as for
-`backup`, or omit them to restore everything in the archive. A type added
-by name must be in the archive. An alias selects the types of its group that the
+`export`, or omit them to import everything in the archive. A type added by
+name must be in the archive. An alias selects the types of its group that the
 archive contains.
 
-- `models` merge into the Ollama store; `--delete` mirrors them.
-- `webui` and `terminal` need new or empty volumes; `terminal` adds `webui`.
-- `source` replaces existing files with the archived ones and keeps the others.
+Before it changes anything, import prints each part as this host holds it and as
+the archive records it, then asks `Proceed? [y/N]`. Without a terminal it refuses
+unless you add `--yes`. `--dry-run` prints the table and stops. It warns when
+neither the archive nor this host has the Ollama or Open WebUI image.
+Archives of format 4 record file counts, sizes and image identities; format 3
+archives import only their source, config, installers, images and models, with
+those values shown as `unknown`; their renamed volume types are refused.
 
-Run in a backup folder, restore makes it the project and moves the backup to
-`backup/`. A missing project directory is created once the backup and the
+Import starts no service. [`run offline`](#run) then starts the deployment and
+replays the saved model definitions.
+
+- `models` merge into the model store; `--delete` mirrors them.
+- `chats` and `terminals` need new or empty volumes; `terminals` adds `chats`.
+- `source` replaces the archived files in the project and keeps the others.
+
+Run inside a copied export folder to make it the project; the folder moves to
+`exports/`. A missing project directory is created once the archive and the
 other checks have passed, so a mistyped `--project-dir` changes nothing. A
 project without settings gets the default `config.ini` and model list, as
-from `setup config`. Restoring `source` over guides that standalone
-setup exported replaces them with the checkout's `docs/` as a whole. Restore
-groups progress into archive checks and the stages that apply the selected
-data. **Next step** shows `setup terminal-server-key` when the terminal
-server is enabled and its key is missing. Otherwise it shows `run offline`,
-with `--cpu` after a CPU replay. A note follows when the settings let models
-run chat container commands as root. A selected backup supplies its saved
-namespace. Only `source`, `installers`, `models`, `research-models` and `research-training` restore
-into another `--namespace`.
+from `setup config`. Importing `source` over guides that standalone setup
+exported replaces them with the checkout's `docs/` as a whole. Import groups
+progress into archive checks and the stages that apply the selected data.
+**Next step** shows `setup terminal-server-key` when the terminal server is
+enabled and its key is missing. Otherwise it shows `run offline`, with `--cpu`
+after a CPU replay. A note follows when the settings let models run chat
+container commands as root. A selected export supplies its saved namespace.
+Only `source`, `installers`, `models`, `models-research` and `models-training`
+import into another `--namespace`.
 
-Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, and `-a` or
-`--attach`. `--archive PATH` selects a backup folder or archive.
-`--backup-dir PATH` selects the newest backup for the namespace in that
-directory; without one, restore names a backup of another namespace to select
+Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, `--yes`, and `-a` or
+`--attach`. `--archive PATH` selects an export folder or archive file.
+`--export-dir PATH` selects the newest export for the namespace in that
+directory; without one, import names an export of another namespace to select
 with `--archive`.
 
-- `--sha256 HEX` restores only an archive file with that SHA-256, the value
-  that backup printed. Restore reads the whole archive before the first
-  change, so a different archive changes nothing. A dry run does not read the
-  archive and does not check it.
+- `--sha256 HEX` imports only an archive file with that SHA-256, the value
+  that export printed. Import reads the whole archive before the first change,
+  so a different archive changes nothing. A dry run does not read the archive
+  and does not check it.
 - `--delete` mirrors the archived models by removing destination-only blobs, manifests and Modelfiles.
-- `--with-project` restores into the current directory as a project. Omit
+- `--with-project` imports into the current directory as a project. Omit
   `--system` and `--project-dir` when using it.
-- `--import`, `--no-import` enable or disable starting offline Ollama to apply saved Modelfiles after restoring `models`. The default comes from `[transfer] import_models`.
-- `--cpu` uses CPU inference when starting Ollama to apply Modelfiles.
-- `--wait-timeout SECONDS` applies when starting Ollama to import Modelfiles.
 
-[Restore behavior](transfer.md#restore-behavior)
+[Import behavior](transfer.md#import-behavior)
+
+### model
+
+Import a local model file or folder, or export a model for another host, without
+network access. `loaf run offline` applies the saved Modelfiles afterwards. [Move a local model](transfer.md#move-a-local-model)
+
+#### model import
+
+`loaf model import PATH --as NAME` takes a GGUF file, which `ollama create`
+registers in the models volume as the chat model NAME; a folder that `model export`
+wrote, detected by its `Modelfile`, which becomes a chat model the same way with
+every file the Modelfile names; or a folder in Hugging Face safetensors layout,
+which becomes the research model NAME in its own folder of the `models-research`
+volume. A chat import stops the serving profile that runs and starts it again
+afterwards, on CPU if it served on CPU; without a running profile it prints the
+command that starts one. `--as` also names the entry
+`[models.chat.NAME]` or `[models.research.NAME]` with the `path`, which loaf adds
+to the model list in effect. An existing entry or Ollama name is never replaced.
+
+Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run` and `--models-file PATH`,
+which selects the model INI for the run.
+
+#### model export
+
+`loaf model export NAME --to DIR` copies a model out of the volumes so that
+`model import` can take it on another host. NAME is a chat model of the model
+list or of Ollama, or a research model. A chat model leaves in DIR a `Modelfile`
+that refers to each file as `./NAME`, and every file it names: `model.gguf` and
+further files such as a vision projector or adapter, stored under their
+`sha256-<hex>` names. The files are copied one at a time straight from the
+volume, so the export needs one model's size of extra disk; DIR and its files are
+owner-only. Its saved definition in the models volume is written again from
+Ollama's current one. A research model leaves its files in DIR. DIR must be new
+or empty.
+
+Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run` and `--models-file PATH`.
 
 ### integration
 

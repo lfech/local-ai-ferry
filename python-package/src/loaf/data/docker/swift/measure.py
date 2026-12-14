@@ -24,15 +24,38 @@ API_URL = "http://ollama-offline:11434/v1"
 TYPES = ("general_qa", "general_mcq")
 
 
+# The fields a record of a format needs, as groups of which one name must be present. EvalScope's general_qa reads
+# the prompt from question, query or messages and the expected answer from answer or response. Chat messages that
+# hold the answer only inside messages give an empty target, which always scores 0, so a target is required.
+REQUIRED = {"general_qa": (("question", "query", "messages"), ("answer", "response")),
+            "general_mcq": (("question",), ("A",), ("B",), ("answer",))}
+
+
 def dataset_type(path, requested):
-    """general_mcq for records with the choices A and B and an answer, else general_qa; --type overrides."""
-    if requested:
-        return requested
-    lines = path.read_text(encoding="utf-8").splitlines()
-    first = next((json.loads(line) for line in lines if line.strip()), None)
-    if not isinstance(first, dict):
+    """general_mcq for records with the choices A and B and an answer, else general_qa; --type overrides.
+
+    Every record must carry the fields of that format; the first one that does not is named.
+    """
+    records = []
+    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if line.strip():
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                record = None
+            if not isinstance(record, dict):
+                fail(f"{path.name} line {number} is not a JSON object")
+            records.append((number, record))
+    if not records:
         fail(f"{path.name} holds no JSON lines of records")
-    return "general_mcq" if {"A", "B", "answer"} <= first.keys() else "general_qa"
+    kind = requested or ("general_mcq" if {"A", "B", "answer"} <= records[0][1].keys() else "general_qa")
+    for number, record in records:
+        missing = [" or ".join(names) for names in REQUIRED[kind] if not any(name in record for name in names)]
+        if missing:
+            fail(f"{path.name} line {number} lacks {', '.join(missing)} of the {kind} format "
+                 f"(chat messages without a separate answer or response are training data, not a measurement "
+                 f"dataset)")
+    return kind
 
 
 def main():

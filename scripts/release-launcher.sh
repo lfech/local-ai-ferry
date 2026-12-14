@@ -1,5 +1,5 @@
 #!/bin/bash
-# loaf standalone backup launcher v1
+# loaf standalone export launcher v1
 set -euo pipefail
 
 # The embedded runtime target is Linux amd64 only.

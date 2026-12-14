@@ -63,21 +63,14 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(set(cli.PROFILES) <= set(steps[0].profiles))
         self.assertEqual(steps[-1].arguments, ('exec', '-T', 'open-webui-online', 'python3', '-c', cli.WEBUI_SYNC))
 
-    # Import restarts the backend with a health wait and leaves WebUI stopped.
-    def test_import_restarts_backend_with_health_wait_and_leaves_webui_stopped(self):
-        # Import must rerun the existing startup wrapper, not `up` an already
-        # healthy backend unchanged or accidentally start WebUI through its profile.
-        steps = cli.plan('offline', wait_timeout=123, import_definitions=True)
-        self.assertEqual(steps[0], cli.Step(cli.PROFILES, ('stop',)))
-        startup = steps[1].arguments
-
-        self.assertEqual(startup[-1], 'ollama-offline')
-        self.assertNotIn('open-webui', startup)
-        self.assertIn('--no-build', startup)
-        self.assertEqual(startup[startup.index('--pull')+1], 'never')
-        self.assertIn('--wait', startup)
-        self.assertEqual(startup[startup.index('--wait-timeout')+1], '123')
-        self.assertTrue(all(s.arguments[0] not in ('build', 'pull', 'exec') for s in steps))
+    # The plans only serve: loaf import replays no Modelfiles itself, 'loaf run offline' does.
+    def test_no_plan_starts_ollama_alone_to_import_modelfiles(self):
+        with self.assertRaises(TypeError):
+            cli.plan('offline', import_definitions=True)
+        for steps in (cli.plan('offline', wait_timeout=123), cli.plan('online')):
+            startup = steps[1].arguments
+            self.assertIn('open-webui', ' '.join(startup))
+            self.assertEqual(startup[startup.index('--pull')+1], 'never')
 
     # Build and upgrade build each image once without switching mode.
     def test_build_and_upgrade_build_each_image_once_without_switching_mode(self):
@@ -375,19 +368,20 @@ class HelpTests(unittest.TestCase):
             "clean": ("--full", "--dry-run", "--force"),
             "setup": ("--repository-dir DIR",),
             "run": ("--cpu", "--wait-timeout SECONDS"),
-            "backup": ("--verify", "--no-terminal-server", "--export", "--no-export"),
-            "restore": ("--import", "--no-import", "--archive PATH", "--cpu"),
+            "export": ("--verify", "--no-terminal-server", "--yes", "--archive PATH"),
+            "import": ("--yes", "--archive PATH", "--delete"),
+            "model import": ("--as NAME", "--models-file PATH"),
             "stop": ("--no-remove-containers",),
             "test": ("--config-dir PATH", "--badges", "--cpu", "--check-deps"),
         }
 
         for command, expected in flags.items():
             with self.subTest(command=command):
-                output = self.read_help(command, "--help")
+                output = self.read_help(*command.split(), "--help")
                 options = output.split("\nGlobal options:\n", 1)[0]
                 for flag in expected:
                     self.assertIn(flag, output if not flag.startswith("-") else options)
-                for flag in ("--cpu", "--full", "--verify", "--no-terminal-server", "--no-import", "--badges",
+                for flag in ("--cpu", "--full", "--verify", "--no-terminal-server", "--yes", "--badges",
                      "--check-deps"):
                     self.assertEqual(flag in options, flag in expected, flag)
 
@@ -651,7 +645,7 @@ class CliTests(StockDefaultsTestCase):
 
         forms = [(mode,) for mode in cli.COMPOSE_COMMANDS if mode not in ("run", "restart")]
 
-        for form in (*forms, ("run", "offline"), ("run", "online"), ("restart", "online"), ("backup",)):
+        for form in (*forms, ("run", "offline"), ("run", "online"), ("restart", "online")):
             with (
                 self.subTest(form=form), patch('loaf.cli.subprocess.run') as run,
                 redirect_stdout(io.StringIO()) as output,
@@ -981,7 +975,7 @@ class CliTests(StockDefaultsTestCase):
                 self.assertRaises(SystemExit):
             self.invoke('run', 'offline', '--models-file', 'not-present', '--dry-run')
 
-        self.assertIn('--models-file is supported by download, import', errors.getvalue())
+        self.assertIn('--models-file is supported by download, model', errors.getvalue())
         mocked.assert_not_called()
 
     # Web search starts with serving and can be omitted.
@@ -1062,20 +1056,19 @@ class CliTests(StockDefaultsTestCase):
             (("package", "debian", "--namespace", "v2"), "Unexpected option for package"),
             (("package", "binary", "--attach"), "--attach is available for Compose"),
             (("package", "debian"), "package requires the loaf source directory"),
-            (("backup", "logs"), "Unknown archive type logs"),
-            (("backup", "images", "images"), "Specify each archive type once"),
+            (("export", "logs"), "Unknown archive type logs"),
+            (("export", "images", "images"), "Specify each archive type once"),
             (("run", "offline", "--no-remove-containers"), "only supported by stop"),
-            (("restore", "--verify"), "--verify is only supported by backup"),
-            (("backup", "images", "--verify"), "--verify checks the whole archive"),
-            (("backup", "terminal", "--no-terminal-server"), "--no-terminal-server leaves out the terminal type"),
-            (("restore", "--no-terminal-server"), "only supported when creating a backup"),
+            (("import", "--verify"), "--verify is only supported by export"),
+            (("export", "images", "--verify"), "--verify checks the whole archive"),
+            (("export", "chats", "terminals", "--no-terminal-server"), "--no-terminal-server leaves out the terminals type"),
+            (("import", "--no-terminal-server"), "only supported when creating an export"),
             (("clean", "--force"), "--force is only supported by setup, docker rm and clean --full"),
-            (("clean", "--full", "-y"), "--yes is now --force"),
             (("run", "offline", "--wait-timeout", "-5"), "expected 0 to wait without a limit"),
-            (("backup", "--delete"), "--delete is only supported by restore"),
-            (("restore", "config", "--delete"), "--delete applies to the models type"),
+            (("export", "--delete"), "--delete is only supported by import"),
+            (("import", "config", "--delete"), "--delete applies to the models type"),
             (("build", "--cpu"), "--cpu is only supported by"),
-            (("restore", "--models-only"), "unrecognized arguments: --models-only"),
+            (("import", "--models-only"), "unrecognized arguments: --models-only"),
             (("setup", "--all"), "unrecognized arguments: --all"),
             (("run", "offline", "--with-docker-deps"), "--with-docker-deps is now loaf setup docker."),
             (("setup", "--create-file-repository"), "--create-file-repository is now loaf setup apt-repository"),
@@ -1092,14 +1085,17 @@ class CliTests(StockDefaultsTestCase):
             (("run", "offline", "--check-deps"), "--check-deps is only supported by test"),
             (("test", "--check-deps", "--badges"), "--check-deps does not run tests, so it cannot update badges"),
             (("run", "offline", "--full"), "--full is only supported by clean"),
-            (("run", "offline", "--backup-dir", "backup"), "--backup-dir is only supported by backup"),
-            (("backup", "--verify", "--attach"), "--attach is available for Compose"),
+            (("run", "offline", "--export-dir", "exports"), "--export-dir is only supported by export"),
+            (("export", "--verify", "--attach"), "--attach is available for Compose"),
             (("clean", "--namespace", "v2"), "Unexpected option for clean"),
-            (("restore", "--backup-dir", "a", "--archive", "b"), "Use either --backup-dir or --archive"),
+            (("import", "--export-dir", "a", "--archive", "b"), "Use either --export-dir or --archive"),
             (("run", "offline", "--archive", "a.tar.gz"), "--archive is for standalone setup"),
-            (("run", "offline", "--import"), "--import/--no-import are only supported by restore"),
-            (("restore", "images", "--import"), "--import requires the models type"),
-            (("backup", "images", "--export"), "--export requires the models type"),
+            (("export", "--export"), "unrecognized arguments: --export"),
+            (("import", "--no-import"), "unrecognized arguments: --no-import"),
+            (("import", "--cpu"), "--cpu is only supported"),
+            (("run", "offline", "--yes"), "--yes is only supported by export and import"),
+            (("setup", "config", "--yes"), "Setup replaces files with --force"),
+            (("export", "--attach"), "--attach is available for Compose"),
             (("build", "--wait-timeout", "5"), "--wait-timeout is only supported by commands that start services"),
             (("setup", "extra"), "invalid setup part. Use all, docker, toolkit, venv, wheels, editable, test-packages"),
             (("setup", "config", "--repository-dir", "repo"), "--repository-dir requires the setup part apt-repository"),
@@ -1118,30 +1114,30 @@ class CliTests(StockDefaultsTestCase):
     # The CPU option is rejected when creating a backup.
     def test_cpu_option_is_rejected_when_creating_a_backup(self):
         with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit) as raised:
-            self.invoke("backup", "--cpu")
+            self.invoke("export", "--cpu")
 
         self.assertEqual(raised.exception.code, 2)
         self.assertIn("--cpu is only supported", errors.getvalue())
 
     # --no-terminal-server only applies when creating a backup.
     def test_no_terminal_server_only_applies_when_creating_a_backup(self):
-        for arguments in (("restore",), ("backup", "--verify")):
+        for arguments in (("import",), ("export", "--verify")):
             with self.subTest(arguments=arguments), redirect_stderr(io.StringIO()) as errors:
                 with self.assertRaises(SystemExit) as raised:
                     self.invoke(*arguments, "--no-terminal-server")
                 self.assertEqual(raised.exception.code, 2)
-                self.assertIn("--no-terminal-server is only supported when creating a backup", errors.getvalue())
+                self.assertIn("--no-terminal-server is only supported when creating an export", errors.getvalue())
 
     # A restore dry run reports a missing backup like a real run.
     def test_restore_dry_run_reports_a_missing_backup_like_a_real_run(self):
         with tempfile.TemporaryDirectory() as folder:
             child = subprocess.run([
-                sys.executable, '-m', 'loaf', '--project-dir', str(self.project), 'restore', 'models',
-                '--backup-dir', 'archives', '--dry-run',
+                sys.executable, '-m', 'loaf', '--project-dir', str(self.project), 'import', 'models',
+                '--export-dir', 'archives', '--dry-run',
             ], cwd=folder, capture_output=True, text=True)
 
         self.assertEqual(child.returncode, 1, child.stdout)
-        self.assertIn(f'No backup found in {Path(folder).resolve() / "archives"}', child.stderr)
+        self.assertIn(f'No export found in {Path(folder).resolve() / "archives"}', child.stderr)
         self.assertNotIn('+ ', child.stdout)
 
     # Online rejects previous download options before Docker.

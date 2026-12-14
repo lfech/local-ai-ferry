@@ -30,12 +30,12 @@ Qwen3's published presets request 40960 context tokens and 32768 output tokens;
 explicitly override them for the memory estimates in [the model guide](models.md).
 See [Open WebUI's context settings](https://docs.openwebui.com/getting-started/quick-start/connect-a-provider/starting-with-ollama/#context-length-num_ctx-and-ollama_context_length).
 
-The WebUI volume holds accounts, chats, settings and the
+The chats volume holds accounts, chats, settings and the
 `.webui_secret_key` used to sign sessions. Open WebUI creates the key on
 first start. The same volume is used across restarts and profile switches.
-The `webui` backup type carries the key and the account data to another host.
+The `chats` export type carries the key and the account data to another host.
 
-[WebUI data in backups](transfer.md#select-archive-types) ·
+[WebUI data in exports](transfer.md#select-archive-types) ·
 [Conversation roles must alternate](#conversation-roles-must-alternate)
 
 ### Accounts and private chats
@@ -49,7 +49,7 @@ reset a password, or sign out all devices when revoking access.
 
 Each account's chats stay private. Loaf sets `ENABLE_ADMIN_CHAT_ACCESS` and
 `ENABLE_ADMIN_EXPORT` to `false`, so WebUI administrators can neither open other accounts' chats nor download
-the chat database or all chats. Move WebUI data with the `webui` backup type.
+the chat database or all chats. Move WebUI data with the `chats` export type.
 [Open WebUI environment variables](https://docs.openwebui.com/getting-started/env-configuration/)
 
 ### API keys
@@ -235,8 +235,8 @@ The downloaded functions carry [Fu-Jie's upstream MIT license](examples/function
 
 ### Move installed functions
 
-The default SQLite database stores the function source and settings. Back
-up and restore the [`webui` archive type](transfer.md#select-archive-types)
+The default SQLite database stores the function source and settings. Export
+and import the [`chats` archive type](transfer.md#select-archive-types)
 to move them with the WebUI data. If a function installs extra Python
 dependencies into the running container, prepare those separately for
 the destination so they remain available after container replacement.

@@ -595,7 +595,7 @@ run_logged bash -eu -c '
     test ! -e .git
     test ! -e python-package
     "$launcher" download --dry-run
-    "$launcher" backup config --dry-run | grep -Fxq "  Include the standalone executable $launcher"
+    "$launcher" export config --dry-run | grep -Fxq "  Include the standalone executable $launcher"
     "$launcher" --license | cmp - "$4"
 ' bash "$stage/project" "$stage/data" "$dist/loaf" "$dist/LICENSE.txt" "$version_tag"
 

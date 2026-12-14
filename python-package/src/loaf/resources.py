@@ -22,7 +22,7 @@ COLUMNS = {
     "volumes": ("CONTENT", "DRIVER", "NAME"),
     "networks": ("PURPOSE", "INTERNAL", "NAME"),
 }
-VOLUME_CONTENT = {"ollama": "Ollama models", "webui": "Open WebUI accounts and chats"}
+VOLUME_CONTENT = {"models": "Ollama models", "chats": "Open WebUI accounts and chats"}
 TERMINAL_VOLUME_CONTENT = "terminal user folders"
 COMPOSE_SERVICE_LABEL = "com.docker.compose.service"
 COMPOSE_NETWORK_LABEL = "com.docker.compose.network"
@@ -131,11 +131,11 @@ def images(namespace: str) -> list[Resource]:
 def volumes(namespace: str) -> list[Resource]:
     expected = {name: VOLUME_CONTENT[kind] for name, kind in transfer.volume_names(namespace).items()}
     expected[transfer.terminal_volume(namespace)] = TERMINAL_VOLUME_CONTENT
-    expected[f"{namespace}-mcpo"] = "MCPO tools and state"
+    expected[f"{namespace}-tools"] = "MCPO tools and state"
     for kind, keys in transfer.MANAGED_VOLUMES.items():
         for key in keys:
-            expected[f"{namespace}-{key}"] = {"research-models": "Research models",
-                                              "research-training": "Research training outputs"}.get(
+            expected[f"{namespace}-{key}"] = {"models-research": "Research models",
+                                              "models-training": "Research training outputs"}.get(
                 kind, f"Insight data ({kind})")
     listed = {}
 
@@ -200,7 +200,7 @@ def plan(namespace: str, kinds: Sequence[str]) -> list[str]:
         "containers": f"Stop the running services of deployment {namespace}, then remove all of its containers",
         "networks": "Remove its Compose networks and terminal workspace networks",
         "volumes": "Remove the volumes " + ", ".join(
-            [*transfer.volume_names(namespace), transfer.terminal_volume(namespace), f"{namespace}-mcpo",
+            [*transfer.volume_names(namespace), transfer.terminal_volume(namespace), f"{namespace}-tools",
              *(f"{namespace}-{key}" for keys in transfer.MANAGED_VOLUMES.values() for key in keys)]),
         "images": "Remove the images " + ", ".join(
             transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True,

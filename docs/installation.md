@@ -58,14 +58,14 @@ the host Python its venv support in `data/install-cache/deb/python/`.
 `wheels` caches the launcher wheel and its declared build and runtime
 requirements in `data/install-cache/wheels/`. `editable` installs the
 checkout in editable mode from that wheel directory only. The bootstrap,
-setup and backup reuse the wheel cache when it matches the checkout and
+setup and export reuse the wheel cache when it matches the checkout and
 Python environment. Setup tries local wheels first and fetches missing
 requirements through pip's configured sources. Older caches without a cache
 record are refreshed once.
 
 Repeat setup reuses a working editable installation with current package
 metadata. Python preparation prints short status messages and shows pip's
-output when the step fails. Backup bundles the wheels, their cache record and
+output when the step fails. Export bundles the wheels, their cache record and
 the venv packages for recovery.
 
 After recovering a Debian checkout, run the same bootstrap command. On a host
@@ -89,10 +89,10 @@ python -m pip install --no-index --find-links data/install-cache/wheels local-ai
 
 Outside a source checkout, `loaf setup` from a wheel installation prepares a
 deployment like the standalone executable. The release wheel carries the
-standalone executable that backups include; a wheel built from the checkout
+standalone executable that exports include; a wheel built from the checkout
 does not. Use the source checkout for host setup when installing from a wheel.
 
-[Backup and transfer](transfer.md) · [Release executable setup](#standalone-executable)
+[Export and import](transfer.md) · [Release executable setup](#standalone-executable)
 
 ### Test packages
 
@@ -122,9 +122,9 @@ loaf setup test-packages
 
 Repeat runs reuse the cache when the pins and Python are unchanged. Setup
 tries local wheels first and fetches missing packages through pip's
-configured sources. A default `loaf backup` includes the `installers`
+configured sources. A default `loaf export` includes the `installers`
 type, which carries the cached test wheels, their record and the pinned
-requirements. Use `loaf backup installers` to save just the installer cache.
+requirements. Use `loaf export installers` to save just the installer cache.
 A recovered checkout or deployment with the same Python version and
 platform can install them offline. Some wheels are platform-specific.
 `loaf clean --full` asks before it removes them with the rest of the install cache.
@@ -133,7 +133,7 @@ platform can install them offline. Some wheels are platform-specific.
 
 ## Standalone executable
 
-Use the Linux amd64 launcher in a transferred backup when the Debian
+Use the Linux amd64 launcher in a transferred export when the Debian
 package is unavailable. The release executable is also available from
 Releases with `LICENSE.txt` and `SHA256SUMS` for verifying the binary.
 
@@ -150,8 +150,8 @@ original executable.
 
 In a new deployment directory, `loaf setup` creates the settings, guides and
 terminal server key and prepares Docker, the NVIDIA toolkit and, with test
-requirements from a restored backup, the test packages.
-Restore the backup using the [Debian restore guide](transfer.md#debian-restore).
+requirements from an imported export, the test packages.
+Import the export using the [Debian import guide](transfer.md#debian-import).
 
 [Python Build Standalone release](https://github.com/astral-sh/python-build-standalone/releases/tag/20261110) ·
 [What setup prepares](cli-help.md#setup) · [Debian setup](debian.md)
@@ -178,10 +178,10 @@ paths before building it. [Debian build settings](configuration.md#debian-packag
 
 The Debian launcher defaults to the system deployment regardless of the
 current directory. It keeps its settings in
-`/etc/loaf` and its data, backups and lock in `/var/lib/loaf`. Root, members of the
-`docker` group and the `loaf` systemd service can operate it. Its backups in
-`/var/lib/loaf/backup` are readable by that group, so any member can restore
-them. The package carries the standalone executable that each backup folder
+`/etc/loaf` and its data, exports and lock in `/var/lib/loaf`. Root, members of the
+`docker` group and the `loaf` systemd service can operate it. Its exports in
+`/var/lib/loaf/exports` are readable by that group, so any member can import
+them. The package carries the standalone executable that each export folder
 includes. The package creates the terminal server key
 `/etc/loaf/terminal-server.key`. Select a portable deployment directory with
 `loaf --project-dir PATH`. A portable deployment reads `/etc/loaf` below its
@@ -192,9 +192,9 @@ packages and, once the terminal image is built, the APT test repository under
 to invoke the Debian launcher. `/usr/bin/loaf test` runs the bundled suite
 from any directory. [Test command](cli-help.md#test)
 
-To restore a copied backup into the system deployment, run
-`sudo /usr/bin/loaf --system restore --archive PATH` with the backup folder. Settings in
-`/etc/loaf` need root. Restored settings, installers and the terminal server
+To import a copied export into the system deployment, run
+`sudo /usr/bin/loaf --system import --archive PATH` with the export folder. Settings in
+`/etc/loaf` need root. Imported settings, installers and the terminal server
 key stay readable by the `docker` group, and the key stays at
 `/etc/loaf/terminal-server.key`.
 Start offline serving at
@@ -207,26 +207,26 @@ sudo systemctl enable --now loaf.service
 `man loaf` and `loaf docs` show the documentation for the installed release.
 The package also installs Bash completion for `loaf`, which bash-completion
 loads in new shells.
-Purging the package removes the active key and empty directories. Backups,
-a previous key saved by restore and Docker volumes with models and chats remain.
+Purging the package removes the active key and empty directories. Exports,
+a previous key saved by import and Docker volumes with models and chats remain.
 
 [Docker installation](debian.md#install-docker-from-dockers-repository) ·
 [Local builds](releases.md#build-and-check-locally) ·
 [Settings layers](configuration.md#project-configuration) ·
-[Restore behavior](transfer.md#restore-behavior) · [Bash completion](launcher.md#bash-completion)
+[Import behavior](transfer.md#import-behavior) · [Bash completion](launcher.md#bash-completion)
 
 ## Disconnected Debian installation
 
-Copy the trusted backup folder to the destination and restore it there, as
-[Debian restore](transfer.md#debian-restore) shows. The folder's fallback
+Copy the trusted export folder to the destination and import it there, as
+[Debian import](transfer.md#debian-import) shows. The folder's fallback
 launcher brings its own Python. For a fresh deployment, use the
 [Debian package](#debian-package).
 
 The destination needs Docker access for your login and, for GPU inference, a
 compatible NVIDIA driver. On Debian 12 or 13 without the Loaf Debian package,
-`./loaf setup` uses the backup's fallback launcher to install Docker, the
-NVIDIA Toolkit and the test packages from the backup's installers for the
-same release and architecture. It skips a part whose installers the backup
+`./loaf setup` uses the export's fallback launcher to install Docker, the
+NVIDIA Toolkit and the test packages from the export's installers for the
+same release and architecture. It skips a part whose installers the export
 lacks. After a fresh Docker install, enable it and register the NVIDIA
 runtime when it is safe to restart Docker.
 

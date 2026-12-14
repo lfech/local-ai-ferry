@@ -57,19 +57,24 @@ client, so no extra image or network container is needed, and it checks every fi
 and checksum against the repository metadata of the pinned commit (the LFS SHA-256 for
 GGUF and safetensors files, the git blob id for small files). Then one disposable
 container without a network registers each chat model with `ollama create` from a
-Modelfile `FROM <file>` in `NAMESPACE-ollama`, so Ollama keeps its own layout, and copies
-each research model into its own folder of `NAMESPACE-research-models`, next to
+Modelfile `FROM <file>` in the `NAMESPACE-models` volume, so Ollama keeps its own layout, and copies
+each research model into its own folder of `NAMESPACE-models-research`, next to
 `loaf-model.json`, which records the source, the revision or local origin and every
 file's size and SHA-256. The container verifies every checksum again while it copies.
 A different folder of that name is refused, an identical one is left alone, and a
 rejected import changes nothing. Both serving profiles stop first, because the import
 writes their volumes.
 
-`loaf import models` does the same offline for the entries with a `path`: a GGUF file
-becomes a chat model, and a folder becomes a research model. Use it on a host without
-internet access, or for files that you trained or converted yourself. Neither command
-touches the other command's entries. Vision projectors are not part of the file
-import.
+`loaf download models` leaves the entries with a `path` alone. `loaf model import PATH --as NAME`
+does the same offline for a local file: a GGUF file becomes a chat model, a folder that
+`loaf model export` wrote (a `Modelfile` and the files it names) becomes a chat model with
+all of those files, and a folder in Hugging Face safetensors layout becomes a research model.
+A chat import stops the serving profile that runs and starts it again afterwards. Use it on a host without
+internet access, or for files that you trained or converted yourself. It writes the
+`[models.chat.NAME]` or `[models.research.NAME]` entry with the `path` into the model list
+in effect. [Command reference](cli-help.md#model) Neither command
+touches the other command's entries. A bare GGUF file imports alone; a folder from
+`loaf model export` also brings the vision projector and the other files its Modelfile names.
 
 [Command reference](cli-help.md#download) · [Import](cli-help.md#import) ·
 [Storage layout](configuration.md#services-and-storage)
@@ -118,7 +123,7 @@ Use `loaf run online --cpu` when you want the connected serving profile. CPU
 serving uses the same images, volumes, model imports, and optional terminal
 server. CPU inference uses system RAM and can take longer than GPU inference.
 `loaf restart` keeps serving on CPU without `--cpu`; `loaf run offline`
-without it returns to GPU inference. Run `loaf backup` as usual and start the
+without it returns to GPU inference. Run `loaf export` as usual and start the
 destination with `loaf run offline` for NVIDIA inference.
 
 ### Serve on AMD GPUs
@@ -165,7 +170,7 @@ ROCm index or UUID; blank uses all of them. `--cpu` serves on CPU with the
 ROCm image too, and `loaf restart` keeps it there.
 
 The ROCm recipe, selected by the `-rocm` tag, is Ollama's ROCm build on the Debian base of
-the other recipes, about 3 GB. Backups carry it like any other image, so the
+the other recipes, about 3 GB. Exports carry it like any other image, so the
 destination needs no download, but it needs the host requirement above.
 AMD's compatibility lists name supported GPUs and Ubuntu releases; a
 combination outside them may not work.
@@ -224,12 +229,12 @@ underscores. A release number works well, for example `v1-2-3` for 1.2.3.
 ```bash
 loaf --namespace v1-2-3 build
 loaf --namespace v1-2-3 download
-loaf --namespace v1-2-3 backup models
+loaf --namespace v1-2-3 export models
 loaf --namespace v1-2-3 run offline
 ```
 
 This uses Compose project `loaf-v1-2-3`, image tags such as
-`loaf/ollama-offline:v1-2-3`, and volumes such as `loaf-v1-2-3-ollama`.
+`loaf/ollama-offline:v1-2-3`, and volumes such as `loaf-v1-2-3-models`.
 Set `[launcher]` `namespace` in `config.ini` to select it by default, and
 `--namespace=` to select the default namespace `loaf` for one command. The
 default namespace has images tagged `latest`, so `latest` is not available as
@@ -295,9 +300,9 @@ and exports remain. A failed pull can leave the downloader running, so resume th
 preparation or explicitly run offline mode. An interrupted launcher returns
 status 130. There is no automatic deletion or rollback of model data.
 
-If a definition fails during backend startup, import returns a nonzero status
-and WebUI stays stopped. Earlier successful registrations can remain. Fix the
-definitions/blobs, then retry the import and start WebUI with `loaf run offline`.
+If a saved Modelfile fails to replay during backend startup, `loaf run offline`
+returns a nonzero status and WebUI stays stopped. Earlier successful registrations can
+remain. Fix the definitions or blobs, then run `loaf run offline` again.
 
 ## Export details
 

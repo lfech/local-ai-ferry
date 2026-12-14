@@ -6,7 +6,7 @@ x-mcpo-webui: &mcpo-webui
     LOAF_MCPO_GENERATION: "${LOAF_MCPO_GENERATION:-}"
   networks: [mcpo-control]
   volumes:
-    - mcpo:/run/loaf-mcpo:ro
+    - tools:/run/loaf-mcpo:ro
 
 # Both serving profiles share the connection.
 services:

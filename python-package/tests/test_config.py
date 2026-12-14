@@ -146,9 +146,7 @@ class ConfigTests(StockDefaultsTestCase):
         defaults = self.project / "defaults"
         defaults.mkdir()
         (defaults / "config.ini").write_text("[images]\nterminal_server_image=upstream:default\nterminal_server_image_hash=\n")
-        self.path.write_text("[terminal_server]\ninclude_in_backup=true\n")
         settings = config.load(defaults, self.config_dir)
-        self.assertTrue(settings.terminal_server_include_in_backup)
         self.assertEqual(settings.compose_variables()["LOAF_TERMINAL_BASE_IMAGE"], "upstream:default")
         with self.path.open("a") as source:
             source.write("[images]\nterminal_server_image=upstream:current\n")
@@ -230,6 +228,16 @@ class ConfigTests(StockDefaultsTestCase):
             ("[terminal-server]\nenabled=true\n", r"unknown section \[terminal-server\]"),
             ("[terminal_server]\nbase_image=upstream:test\n", "unknown setting.*base_image"),
             ("[tests]\nrun_tool_server_tests=true\n", "unknown setting.*run_tool_server_tests"),
+        ):
+            with self.subTest(ini=source), self.assertRaisesRegex(config.ConfigError, message):
+                self.path.write_text(source)
+                config.load(self.config_dir)
+
+    # The former backup names are rejected with their replacements.
+    def test_retired_backup_settings_are_rejected(self):
+        for source, message in (
+            ("[transfer]\nbackup_dir=old\n", "backup_dir has been removed. Use .*export_dir"),
+            ("[transfer]\nbackup_version_min=3\n", "backup_version_min has been removed. Use .*archive_version_min"),
         ):
             with self.subTest(ini=source), self.assertRaisesRegex(config.ConfigError, message):
                 self.path.write_text(source)

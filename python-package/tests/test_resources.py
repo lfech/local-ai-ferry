@@ -49,8 +49,8 @@ class FakeDocker:
             "n4": {"Name": "loaf-v2_inference", "Internal": True,
                    "Labels": {"com.docker.compose.project": "loaf-v2", "com.docker.compose.network": "inference"}},
         }
-        self.volumes = [f"{namespace}-ollama", f"{namespace}-terminal-users", f"{namespace}-login",
-                        "ollama", "loaf-v2-ollama"]
+        self.volumes = [f"{namespace}-models", f"{namespace}-terminals", f"{namespace}-login",
+                        "models", "loaf-v2-models"]
         tag = "latest" if namespace == "loaf" else namespace.removeprefix("loaf-")
         self.images = [f"loaf/open-webui:{tag}", f"loaf/login:{tag}", "loaf/open-webui:v2",
                        "local/open-webui:latest", "<none>:<none>"]
@@ -157,8 +157,8 @@ Images (1)
 
 Volumes (2)
   CONTENT                DRIVER  NAME
-  Ollama models          local   loaf-ollama
-  terminal user folders  local   loaf-terminal-users
+  Ollama models          local   loaf-models
+  terminal user folders  local   loaf-terminals
 
 Networks (3)
   PURPOSE             INTERNAL  NAME
@@ -173,7 +173,7 @@ Networks (3)
         code, output, _ = self.invoke("ps", "--namespace", "v2")
         self.assertEqual(code, 0)
         self.assertIn("Docker resources of deployment loaf-v2", output)
-        for name in ("loaf-v2-open-webui-1", "loaf/open-webui:v2", "loaf-v2-ollama", "loaf-v2_inference"):
+        for name in ("loaf-v2-open-webui-1", "loaf/open-webui:v2", "loaf-v2-models", "loaf-v2_inference"):
             self.assertIn(name, output)
         self.assertNotIn("loaf-open-webui-1", output)
 
@@ -195,7 +195,7 @@ Networks (3)
         # The stopped provisioner removed a bridge after the listing; only existing networks are removed.
         self.assertIn(["docker", "network", "rm", "loaf_inference", "loaf-terminal-connected"], self.docker.calls)
         self.assertEqual(sorted(self.docker.containers), ["c5", "c6"])
-        self.assertEqual(self.docker.volumes, ["loaf-login", "ollama", "loaf-v2-ollama"])
+        self.assertEqual(self.docker.volumes, ["loaf-login", "models", "loaf-v2-models"])
         self.assertEqual(self.docker.images, ["loaf/login:latest", "loaf/open-webui:v2",
                                              "local/open-webui:latest", "<none>:<none>"])
         self.assertIn("Removed 9 Docker resources of deployment loaf.", output)
@@ -232,7 +232,7 @@ Networks (3)
         self.assertEqual(code, 0, errors)
         self.prompt.assert_not_called()
         self.assertEqual(self.docker.removals(), [["volume", "rm"]])
-        self.assertIn("+ docker volume rm loaf-ollama loaf-terminal-users", output)
+        self.assertIn("+ docker volume rm loaf-models loaf-terminals", output)
         self.assertIn("Removed 2 Docker resources of deployment loaf.", output)
         self.assertEqual(self.invoke("rm", "volumes", "--force")[1].splitlines()[-1], "Nothing to remove.")
 
@@ -244,8 +244,8 @@ Networks (3)
         self.assertEqual(output, """\
 Plan for deployment loaf-v2
   Require that deployment loaf-v2 has no containers
-  Remove the volumes loaf-v2-ollama, loaf-v2-open-webui, loaf-v2-terminal-users, loaf-v2-mcpo, \
-loaf-v2-openlit-clickhouse, loaf-v2-openlit-data, loaf-v2-research-models, loaf-v2-research-training
+  Remove the volumes loaf-v2-models, loaf-v2-chats, loaf-v2-terminals, loaf-v2-tools, \
+loaf-v2-telemetry, loaf-v2-telemetry-dashboard, loaf-v2-models-research, loaf-v2-models-training
   Remove the images loaf/ollama-online:v2, loaf/ollama-offline:v2, loaf/open-webui:v2, loaf/open-terminal:v2, \
 loaf/mcpo:v2, loaf/searxng:v2, loaf/insight-openlit-clickhouse:v2, loaf/insight-openlit:v2, loaf/telemetry:v2, loaf/swift:v2
 """)
@@ -288,18 +288,18 @@ class ComposeVolumeTests(unittest.TestCase):
         # Fake Docker where only the first volume is missing.
         def docker(command, **kwargs):
             calls.append(command)
-            missing = command[1:3] == ["volume", "inspect"] and command[3] == "loaf-v2-ollama"
+            missing = command[1:3] == ["volume", "inspect"] and command[3] == "loaf-v2-models"
             return subprocess.CompletedProcess(command, 1 if missing else 0, stdout=b"")
 
         with TemporaryDirectory() as folder, patch("loaf.transfer.subprocess.run", side_effect=docker), \
                 patch("loaf.transfer.subprocess.check_output", side_effect=lambda command, **_: docker(command).stdout):
-            transfer.ensure_compose_volume(folder, "loaf-v2", "ollama")
-            transfer.ensure_compose_volume(folder, "loaf-v2", "open-webui")
+            transfer.ensure_compose_volume(folder, "loaf-v2", "models")
+            transfer.ensure_compose_volume(folder, "loaf-v2", "chats")
         self.assertEqual(calls, [
-            ["docker", "volume", "inspect", "loaf-v2-ollama"],
+            ["docker", "volume", "inspect", "loaf-v2-models"],
             ["docker", "volume", "create", "--label", "com.docker.compose.project=loaf-v2",
-             "--label", "com.docker.compose.volume=ollama", "loaf-v2-ollama"],
-            ["docker", "volume", "inspect", "loaf-v2-open-webui"],
+             "--label", "com.docker.compose.volume=models", "loaf-v2-models"],
+            ["docker", "volume", "inspect", "loaf-v2-chats"],
         ])
 
 

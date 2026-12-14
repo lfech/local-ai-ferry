@@ -46,7 +46,7 @@ A workspace without settings has no project configuration: run `loaf setup
 config` to create it.
 
 This example selects a separate deployment, a different model list and port,
-and an external backup directory.
+and an external export directory.
 
 ```ini
 [launcher]
@@ -58,28 +58,27 @@ wait_timeout = 600
 port = 3001
 
 [transfer]
-backup_dir = /media/transfer
+export_dir = /media/transfer
 ```
 
 Use bare values and put comments on separate lines. Paths are literal.
 `wait_timeout = 0` waits for readiness without a limit.
 For a relative `models_file`, `loaf` checks the override directory and then the
 packaged configuration directory. Leave it blank to select `models.ini`.
-Relative `backup_dir` paths start at the project directory. Relative CLI paths
+Relative `export_dir` paths start at the project directory. Relative CLI paths
 start at the current directory.
 
-`[transfer] backup_version_min` names the oldest archive format that restore
-accepts. This release writes and reads format 3, so 3 is the only valid
-value. Archives from earlier releases need the launcher in their backup
-folder.
+`[transfer] archive_version_min` names the oldest archive format that import
+accepts: 3 or 4. This release writes format 4. Format 3 archives import only their source, config, installers,
+images and models; their volume types carry the previous names and are refused.
+Archives from earlier releases need the launcher in their export folder.
 
 `[terminal_server]` configures the Open Terminal service. [Terminal server](terminal-server.md)
 
-`[mcpo]` configures the tool server, its definition path, registry and backup
-selection. [MCPO setup](mcpo.md)
+`[mcpo]` configures the tool server, its definition path and its registry. [MCPO setup](mcpo.md)
 
 `[web_search]` configures the SearXNG backend that gives Open WebUI keyless
-web search, its confirmation or banner disclosure, and backup selection.
+web search and its confirmation or banner disclosure.
 [Web search](web-search.md)
 
 `[images]` holds the pinned Docker base images for Ollama, Open WebUI, Open
@@ -99,7 +98,7 @@ Each setting's shipped value and the reason for it are listed in
 Set these values in `[package]` before running `loaf package debian`.
 The build records them in the Debian package. `system_config_dir` holds the
 system INIs, the MCPO definition and the default terminal server key.
-`system_data_dir` holds the backup folders, installer caches, test results and
+`system_data_dir` holds the export folders, installer caches, test results and
 the deployment lock. `system_create_test_repository = true` also builds and
 includes the APT test repository under `dist/install-cache/deb/test-repository/`
 in the system data directory.
@@ -197,15 +196,13 @@ These versions were tested together:
 | OpenTelemetry Collector | 0.166.0 |
 
 Ollama's store moves only to the same or a newer Ollama. A serving start, a
-download or a restore with an older Ollama than the one that last used the
+download or an import with an older Ollama than the one that last used the
 store fails before it changes any model.
 
 ### Overrides
 
-- CLI options override the matching INI values. Use `--no-export` and
-  `--no-import` to cancel configured transfer steps for one run. Backup
-  still checks saved Modelfiles with either `export_models` setting. Use
-  `--namespace=` to select the default namespace `loaf`.
+- CLI options override the matching INI values. Use `--namespace=` to select
+  the default namespace `loaf`.
 - The Compose variables `OLLAMA_IMAGE`, `OLLAMA_MODE`, `OPEN_WEBUI_IMAGE`,
   `OLLAMA_CONTEXT_LENGTH`, and `OLLAMA_STARTUP_TIMEOUT` override the INI
   settings when they are exported in the shell. An empty value falls back to
@@ -229,7 +226,7 @@ store fails before it changes any model.
   workflow runs on CPU and then on GPU. The legacy bridge option runs the
   terminal-server test with ordinary internal bridges on Docker Engine 26 or 27.
 
-[Modelfile checks](transfer.md#check-saved-modelfiles-during-backup) ·
+[Modelfile checks](transfer.md#check-saved-modelfiles-during-export) ·
 [Compose interpolation](https://docs.docker.com/reference/compose-file/interpolation/) ·
 [Ollama GPU selection](https://docs.ollama.com/gpu#gpu-selection) ·
 [Terminal server acceptance checks](terminal-server.md#acceptance-checks)
@@ -293,7 +290,7 @@ describe what a setting does. Change a value in the system or project
 | `[images] ollama_mode` | `cuda12` | Runs with NVIDIA drivers from 550, Debian 13's own driver package included. CUDA 13 (the code default `cuda13`) needs driver 580. [Ollama build recipes](#select-an-ollama-build-recipe) |
 | `[images] webui_image` | `ghcr.io/open-webui/open-webui:v0.13.4-slim` | The `-slim` tag carries chat and SQLite: about 610 MB instead of 4.6 GB for the tag without `-slim`. |
 | `[images] webui_image_hash` | `0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676` | Pins the Open WebUI base by digest. |
-| `[images] vllm_image` | `vllm/vllm-openai:v0.34.0` | vLLM, the inference backend of MS-SWIFT and the base of the `cuda` research worker, built only with `[research.training]` or `[research.ui]`. |
+| `[images] vllm_image` | `vllm/vllm-openai:v0.34.0` | vLLM, the inference backend of MS-SWIFT and the base of the `cuda` research worker, built only with `[research.training]` or `[research.ui]`. vLLM has no switch of its own: `swift_mode` decides whether the worker has it. |
 | `[images] vllm_image_hash` | `20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1` | Pins the vLLM base by digest. |
 | `[images] swift_image` | `python:3.12-slim-trixie` | The Python base of the `cuda-slim` and `cpu` research workers. |
 | `[images] swift_image_hash` | `5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016` | Pins the Python base by digest. |
@@ -330,13 +327,13 @@ describe what a setting does. Change a value in the system or project
 | `[webui] disable_startup_config_sync` | `false` | `config.ini` stays the one source of these WebUI settings; each start replaces admin panel changes. |
 | `[online] ollama_cloud` | `true` | The online profile exists for connected use. |
 | `[online] webui_downloads` | `true` | The online profile exists for connected use. |
-| `[transfer] backup_dir` | `backup` | Backups stay in the project. |
-| `[transfer] export_models` | `false` | Backup and restore need no running Ollama; `--export` and `--import` ask for it once. |
-| `[transfer] import_models` | `false` | Backup and restore need no running Ollama; `--export` and `--import` ask for it once. |
+| `[transfer] export_dir` | `exports` | Export folders stay in the project. |
+| `[transfer] default_volumes_included` | `models, models-research, chats, terminals, tools, telemetry` | The volumes that an export without type names saves. `models-training` is large, so it is off by default. [Default selection](transfer.md#default-selection) |
+| `[transfer] default_images_included` | `ollama, open-webui, open-terminal, mcpo, web-search, insight` | The image groups of an export without type names. `swift`, the MS-SWIFT worker image, is large, so it is off by default. |
+| `[transfer] default_optional_parts` | `source, config, installers` | `source` applies only in a checkout. `config` and `installers` let a disconnected host run without downloads. |
 | `[transfer] compression_level` | `4` | Balances archive size and compression time. |
-| `[transfer] backup_version_min` | `3` | The only archive format this release reads. |
+| `[transfer] archive_version_min` | `3` | Format 4 is the one this release writes; format 3 imports only its source, config, installers, images and models. |
 | `[terminal_server] enabled` | `true` | Models get a shell, compilers and package installation. |
-| `[terminal_server] include_in_backup` | `true` | A restored Open WebUI keeps its account folders and a working terminal connection. |
 | `[terminal_server] secret_file` | `config/terminal-server.key` | The key stays with the project's settings, readable by its owner only. |
 | `[terminal_server] apt_source_file` | blank | Chat containers use the image's own APT sources. |
 | `[terminal_server] apt_repository_dir` | blank | No local repository is mounted. |
@@ -357,14 +354,12 @@ describe what a setting does. Change a value in the system or project
 | `[terminal_server] volume_options` | `{}` | Docker's own driver needs no options. |
 | `[mcpo] enabled` | `true` | Models get the prepared tools, by default the Time and Date tool. |
 | `[mcpo] config_file` | `mcpo.json` | The definition stays beside `config.ini`. |
-| `[mcpo] include_in_backup` | `true` | The prepared tools move with the deployment. |
 | `[mcpo] npm_registry` | `https://registry.npmjs.org/` | The public registry serves the preparation; a LAN mirror can replace it. |
 | `[web_search] enabled` | `true` | Models can search the web. SearXNG sends queries to third-party search engines whenever the host has a route, also with the offline profile; `run` prints a note. |
-| `[web_search] include_in_backup` | `true` | The search image moves with the deployment. |
 | `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
-| `[research.training] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_mode` with `loaf build` and turns on `loaf research export`. Backups without types then save the research training volume and the worker image. Serving-only deployments stay light. [Research](research.md#export-a-checkpoint) |
+| `[research.training] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_mode` with `loaf build` and turns on `loaf research export`. Exports then save the research training volume with `models-training` and the worker image with the `swift` group. Serving-only deployments stay light. [Research](research.md#export-a-checkpoint) |
 | `[research.ui] enabled` | `false` | The MS-SWIFT web interface for the operator: `true` starts it with the serving profile, `manual` with `loaf run research`. It builds the worker image too. |
 | `[research.ui] port` | `7861` | Host port of the web interface's sign-in gate, which listens on `127.0.0.1` only. |
 | `[research.ui] accounts_file` | `config/research-ui.accounts` | The sign-in accounts of the web interface, relative to the project, which `loaf research ui-account` manages. [MS-SWIFT web UI](research.md#the-ms-swift-web-ui) |
@@ -375,7 +370,6 @@ describe what a setting does. Change a value in the system or project
 | `[insight.openlit] bind_address` | `127.0.0.1` | The UI answers only on this host. |
 | `[insight.openlit] url` | blank | OpenLIT at `bind_address:port`. `https://NAME` puts it behind a TLS reverse proxy: its sign-in redirects there, and `loaf integration nginx` or `apache2` prints its site. [Insight](insight.md#dashboards-behind-a-reverse-proxy) |
 | `[insight.openlit] secret_file` | `config/insight-openlit.env` | OpenLIT's database and local administrator passwords stay with the project's settings. |
-| `[insight.openlit] include_in_backup` | `true` | Traces, metrics and dashboards move with the deployment. |
 | `[tests] log_file` | blank | Non-verbose runs log to the deployment's test directory. |
 | `[tests] run_docker_tests` | `false` | Opt-in: needs Docker and builds images. |
 | `[tests] run_gpu_tests` | `false` | Opt-in: needs a GPU and a model download. |
@@ -432,17 +426,17 @@ connects to Open WebUI through the internal `terminal-control` network.
 | `research-ui`, `research-ui-gate` | [swift](../python-package/src/loaf/data/docker/swift/) | MS-SWIFT web UI and the sign-in gate in front of it. [Research](research.md) |
 | `insight-telemetry`, `insight-openlit`, `insight-openlit-clickhouse` | [telemetry](../python-package/src/loaf/data/docker/telemetry/), [insight-openlit-app](../python-package/src/loaf/data/docker/insight-openlit-app/), [insight-openlit](../python-package/src/loaf/data/docker/insight-openlit/) | Chat trace collection and the OpenLIT dashboards. [Insight](insight.md) |
 
-All services have `scale: 1`. In the default project `loaf`, the Ollama services mount the `loaf-ollama`
+All services have `scale: 1`. In the default project `loaf`, the Ollama services mount the `loaf-models`
 volume at `/ollama`, with `OLLAMA_MODELS=/ollama/models`. Its `models/` directory
 contains weights and manifests, including newer Ollama catalog entries under
 `models/manifests-v2/`. The volume's `config/` contains exported text Modelfiles.
-The `loaf-open-webui` volume mounts at `/app/backend/data` for accounts, chats,
+The `loaf-chats` volume mounts at `/app/backend/data` for accounts, chats,
 settings, caches and the key that signs sign-in sessions. Stopping containers
-preserves both volumes. The `loaf-terminal-users` volume holds each account's
+preserves both volumes. The `loaf-terminals` volume holds each account's
 `/home/user` folder of the [terminal server](terminal-server.md#offline-transfer-and-shutdown).
-The `loaf-research-models` volume holds the safetensors research models, one folder per
-model with its `loaf-model.json`. Only the disposable import container of `loaf download models` and
-`loaf import models` mounts it now, and the research worker reads it. Separate namespaces use
-separate volume names such as `loaf-v1-2-3-ollama` with the same mount paths.
+The `loaf-models-research` volume holds the safetensors research models, one folder per
+model with its `loaf-model.json`. The disposable import containers of `loaf download models` and
+`loaf model import` mount it, and the research worker reads it. Separate namespaces use
+separate volume names such as `loaf-v1-2-3-models` with the same mount paths.
 
 [Separate namespaces](launcher.md#run-a-separate-namespace) · [Docker resources](cli-help.md#docker)

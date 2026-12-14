@@ -20,10 +20,10 @@ inference and [AMD ROCm](docs/launcher.md#serve-on-amd-gpus).
 > provided mail address - at my home, I do sadly not have an AMD graphics card.
 
 Prepare a deployment on a connected machine with the [Quick Setup](#quick-setup),
-then move it with `loaf backup` and restore the backup folder on the offline
+then move it with `loaf export` and import the export folder on the offline
 host.
 
-[Backup and recovery](docs/transfer.md#debian-restore)
+[Export and import](docs/transfer.md#debian-import)
 
 ## Quick Setup
 
@@ -34,8 +34,8 @@ host.
 On Debian amd64, the release executable includes Python and the deployment
 files. On Debian 12 or 13, the Debian package installs `loaf` as a system
 application instead.
-Run `loaf setup` to prepare the default configuration. For a copied backup,
-follow the [restore guide](docs/transfer.md#debian-restore).
+Run `loaf setup` to prepare the default configuration. For a copied export,
+follow the [import guide](docs/transfer.md#debian-import).
 
 [Debian package](docs/installation.md#debian-package) ·
 [Download and bootstrap](docs/installation.md#standalone-executable)
@@ -60,8 +60,8 @@ Setup runs every part that a checkout uses. On Debian 12 or 13 it installs
 Docker Engine, Compose and Buildx and the NVIDIA Container Toolkit when they
 are missing, installs `loaf` into `.venv`, caches the Python wheels and test
 packages, and creates the settings and the terminal server key. It caches the
-installers under the Git-ignored `data/install-cache/` directory, which a
-backup carries to the offline host. Leave out a part with `-PART`, for
+installers under the Git-ignored `data/install-cache/` directory, which an
+export carries to the offline host. Leave out a part with `-PART`, for
 example `setup -toolkit`. Then activate the virtualenv with
 `source .venv/bin/activate` to run `loaf` from the checkout root. Configure
 the NVIDIA container runtime before starting GPU inference.
@@ -95,10 +95,10 @@ To open WebUI from another device on the same network, follow the
 Once the test succeeds, create the transfer archive.
 
 ```bash
-loaf backup
+loaf export
 ```
 
-Backup saves a folder in `backup/` and prints the command that resumes
+Export saves a folder in `exports/` and prints the command that resumes
 serving.
 
 [Debian host setup](docs/debian.md) · [WSL2 setup](docs/debian.md#debian-in-wsl2) ·
@@ -106,8 +106,8 @@ serving.
 [Terminal server setup](docs/terminal-server.md#enable-and-connect) ·
 [CPU serving](docs/launcher.md#serve-on-cpu) · [Model selection](docs/launcher.md#select-models) ·
 [Local configuration](docs/configuration.md#project-configuration) ·
-[WebUI settings](docs/open-webui.md#webui-settings) · [What a backup holds](docs/transfer.md) ·
-[backup options](docs/cli-help.md#backup)
+[WebUI settings](docs/open-webui.md#webui-settings) · [What an export holds](docs/transfer.md) ·
+[export options](docs/cli-help.md#export)
 
 ### If a command fails
 
@@ -165,8 +165,8 @@ examples need an explicit `num_ctx`.
 The [storage table](docs/configuration.md#services-and-storage) lists the
 volumes with the models, the Open WebUI accounts and chats and the terminal
 user folders. `loaf stop` stops the deployment, and `loaf docker` lists or
-removes its Docker resources. To move computers, back up and restore the
-deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
+removes its Docker resources. To move computers, export and import the
+deployment as [the transfer guide](docs/transfer.md#debian-import) describes.
 
 [Offline behavior](docs/configuration.md#networking-and-offline-operation)
 
@@ -181,7 +181,7 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [Configuration](docs/configuration.md) | Settings layers, Ollama images, deployment networking and storage |
 | [Open WebUI](docs/open-webui.md) | Sign-in, model settings, functions, browser access and desktop and editor integrations |
 | [Local network access](docs/local-network.md) | Publish Open WebUI on Debian or WSL2 and return to loopback access |
-| [Backup and transfer](docs/transfer.md) | Full Debian deployment recovery and model-only archives |
+| [Export and import](docs/transfer.md) | Full Debian deployment recovery and model-only archives |
 | [Upgrade](docs/upgrade.md) | New releases of each installation channel and of the terminal server, and the old deployment names |
 | [Terminal server setup](docs/terminal-server.md) | Optional per-user Open Terminal workspaces, credentials and acceptance checks |
 | [Host integrations](docs/integrations.md) | Run loaf as a systemd service |

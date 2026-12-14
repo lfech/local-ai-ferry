@@ -231,7 +231,7 @@ def manual_page() -> str:
     lines += [
         ".SH FILES",
         ".TP", "\\fI/etc/loaf/config.ini\\fR, \\fI/etc/loaf/models.ini\\fR", "System settings and model list.",
-        ".TP", "\\fI/var/lib/loaf\\fR", "System deployment data, backups and lock.",
+        ".TP", "\\fI/var/lib/loaf\\fR", "System deployment data, exports and lock.",
         ".TP", "\\fIconfig/config.ini\\fR, \\fIconfig/models.ini\\fR", "A project's settings and model list.",
         ".TP", "\\fI~/.local/share/loaf/runtime\\fR", "Runtime unpacked by the standalone executable.",
         ".SH SEE ALSO",

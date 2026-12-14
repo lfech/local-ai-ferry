@@ -86,6 +86,9 @@ socket. If your account was just added to the `docker` group, log out and back
 in so the next shell inherits the membership. Check the current shell with
 `id -nG`. The group grants root-level control of the host.
 
+The system deployment writes its exports to `/var/lib/loaf/exports`, the default `[transfer] export_dir`;
+`loaf --system export` and `loaf --system import` use that folder ([Debian export](transfer.md#debian-export)).
+
 loaf shares its files through the same group, as Docker shares its socket:
 the system deployment's directories in `/var/lib/loaf` belong to `docker`
 with the setgid bit, and a project's lock file `.run.lock` belongs to `docker`
@@ -122,7 +125,7 @@ caches the launcher wheel in `data/install-cache/wheels/`, installs the
 editable launcher from those wheels, and caches and installs the test
 packages. Then it creates the settings and the terminal server key and, once
 the terminal image is built, the APT test repository. The installers land in
-`data/install-cache/` so that a backup carries them. The bootstrap uses APT
+`data/install-cache/` so that an export carries them. The bootstrap uses APT
 for missing venv support only when APT owns that Python, and caches those
 Debian packages in `data/install-cache/deb/python/` for an offline copy of
 the checkout. It ends with the command that activates the virtualenv,

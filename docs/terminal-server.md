@@ -45,7 +45,7 @@ secret_file = config/terminal-server.key
 owner-only permissions and keeps an existing key unless `--force` replaces it;
 plain setup creates it too while the terminal server is enabled. After a replacement, the next Open WebUI start
 updates the key of the saved terminal connection automatically.
-A restore of the `terminal` type brings the backup's key instead. For a new
+Importing the `terminals` type brings the export's key instead. For a new
 deployment, run these commands while connected.
 
 ```bash
@@ -59,7 +59,7 @@ loaf run offline
 Set `secret_file` to another path if needed. Relative paths start at the
 project directory. The file holds one bearer key of 32–512 printable ASCII
 characters without spaces, optionally terminated by one LF or CRLF.
-Setup and restore copy the archived bytes when creating a key from a backup.
+Setup and import copy the archived bytes when creating a key from an export folder.
 Enter the characters before the line ending as the WebUI bearer credential.
 Both the launcher and the
 provisioner validate this format. Compose mounts the file
@@ -67,7 +67,7 @@ only in the provisioner. Run `loaf status` to check the key under
 **Configuration** and the Open Terminal image under **Local images and GPU**
 or **Local images** with `--cpu`.
 The container list shows the provisioner's current health.
-Keep the file outside Git. Full backups can include the saved connection record
+Keep the file outside Git. Full exports can include the saved connection record
 in WebUI's own volume. To rotate the key, stop the deployment, replace the key
 file, start the deployment, and update the stored WebUI connection.
 
@@ -306,8 +306,8 @@ prompt names the update step.
 
 The packages stay in the chat's container while the chat exists, also while
 the container is stopped. Other chats and new chats start from the shared
-terminal image. Backups do not include installed packages; install them again
-after a restore. Moving `apt_source_file` or `apt_repository_dir` to another
+terminal image. Exports do not include installed packages; install them again
+after an import. Moving `apt_source_file` or `apt_repository_dir` to another
 path, switching between `.list` and `.sources`, changing
 `apt_keep_default_sources`, or switching network modes can replace existing
 chat containers and their packages on the next start.
@@ -356,7 +356,6 @@ shipped values and the reasons for them are in
 | Setting | Purpose |
 | --- | --- |
 | `enabled` | Start the provisioner with `loaf run online` and `loaf run offline`. |
-| `include_in_backup` | Include the `terminal` type in `loaf backup` without type names while the terminal server is enabled: the user volume and the bearer key that Open WebUI's saved connection uses. |
 | `secret_file` | Source for the Compose bearer secret. |
 | `apt_source_file` | Configure a `.list` or `.sources` file for chat containers. [Apply changes to chat containers](#edit-an-apt-source-on-the-offline-host) |
 | `apt_repository_dir` | Host directory for a `file:` repository, mounted read-only in chat containers. [Install packages in a chat](#install-packages-in-a-chat) |
@@ -540,12 +539,12 @@ the updated file the next time it starts. [Mount path and format changes](#insta
 
 ## Offline transfer and shutdown
 
-Backups carry the Open Terminal image, the user volume with every account's
+Exports carry the Open Terminal image, the user volume with every account's
 `/home/user` folder and the bearer key, as the
 [archive types](transfer.md#select-archive-types) describe; chat folders and
-installed packages stay behind. After a restore of a backup made with
+installed packages stay behind. After an import of an export made with
 `--no-terminal-server`, enable the server again as described in
-[Enable and connect](#enable-and-connect). Restore into the matching namespace,
+[Enable and connect](#enable-and-connect). Import into the matching namespace,
 so that the volume name and the WebUI account IDs match; the destination's
 `volume_driver` and `volume_options` decide how the user volume is created.
 
@@ -559,21 +558,21 @@ docker image load -i open-terminal.tar
 ```
 
 To move the user volume separately, stop the provisioner and preserve its
-name, ownership labels, and data. Restore the matching Open WebUI data so the
+name, ownership labels, and data. Import the matching chats data so the
 account IDs still match the folders, which are named by a hash of the
-account ID. The user volume is `loaf-terminal-users`, or
-`loaf-NAME-terminal-users` in the namespace `loaf-NAME`. The chat containers
+account ID. The user volume is `loaf-terminals`, or
+`loaf-NAME-terminals` in the namespace `loaf-NAME`. The chat containers
 and their networks are named `loaf-terminal-KEY`. `loaf docker ps` lists them.
 
 ```bash
-docker volume inspect --format '{{json .Labels}}' loaf-terminal-users
+docker volume inspect --format '{{json .Labels}}' loaf-terminals
 ```
 
 When an administrator deletes an Open WebUI account, the provisioner removes
 the account's draft container and its folder in the user volume within an
-hour, or at its next start. Chat containers go with their chats. Backups made
+hour, or at its next start. Chat containers go with their chats. Exports made
 before keep the folder. If Open WebUI's data is replaced, for example by a
-new `open-webui` volume, the folders of accounts that the new data lacks go
+new `chats` volume, the folders of accounts that the new data lacks go
 too; nothing is removed while Open WebUI has no accounts. To remove an
 account's folder at once, restart the terminal server with `loaf restart`.
 
@@ -583,7 +582,7 @@ containers and keeps them. To disable the extension, set
 saved connection in Open WebUI to hide it from the terminal menu. The user
 volume and the stopped chat containers remain available for re-enabling.
 
-[Restore behavior](transfer.md#restore-behavior) · [Docker resources](cli-help.md#docker) ·
+[Import behavior](transfer.md#import-behavior) · [Docker resources](cli-help.md#docker) ·
 [Shutdown options](cli-help.md#stop)
 
 ## Acceptance checks
@@ -661,7 +660,7 @@ which can name the `apt-test-repository.list` file inside it, is optional. For a
 repository, leave `apt_source_file` blank and set `apt_keep_default_sources = false`.
 
 The default directory is `deb/test-repository/` in the installer cache, for
-example `data/install-cache/deb/test-repository/` in a checkout, so a backup's
+example `data/install-cache/deb/test-repository/` in a checkout, so an export's
 `installers` type carries it to an offline host. Pick another path with
 `--repository-dir`.
 

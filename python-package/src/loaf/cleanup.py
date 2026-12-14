@@ -19,7 +19,7 @@ FULL_PATHS = (".venv", "dist", setup.INSTALL_CACHE,
               "python-package/build", "python-package/dist")
 # Full paths that an offline host cannot download again; clean asks before removing them.
 OFFLINE_ONLY_PATHS = (setup.INSTALL_CACHE,)
-PROTECTED_NAMES = {".git", "backup", transfer.CHECKSUMS, ".env", config.TERMINAL_SECRET.name,
+PROTECTED_NAMES = {".git", "exports", transfer.CHECKSUMS, ".env", config.TERMINAL_SECRET.name,
                    "terminal-server.key.old"}
 # Staged archive members inside backup and restore directories.
 STAGED_MEMBERS = {Path(name).name for name in transfer.MEMBER_NAMES}
@@ -45,7 +45,7 @@ def project_targets(project: Path, full: bool, *, system: bool = False) -> set[P
     checkout_cache = setup.data_path(project, setup.INSTALL_CACHE)
     release = project / setup.RELEASE_DIR if checkout_cache != project / setup.INSTALL_CACHE else project / "dist"
     for directory in (
-        project, project / "backup", project / "config", project / "dist", release,
+        project, project / "exports", project / "config", project / "dist", release,
         project / setup.INSTALL_CACHE, project / setup.PYTHON_WHEEL_DIR, project / setup.DOCKER_DEB_DIR,
         project / setup.PYTHON_RUNTIME_DIR, checkout_cache,
         setup.data_path(project, setup.PYTHON_WHEEL_DIR), setup.data_path(project, setup.DOCKER_DEB_DIR),
@@ -244,7 +244,7 @@ def clean(project: Path, *, full: bool, dry_run: bool, confirm: Callable[[Path],
                 continue
             downloads = path / runtime_downloads if path in caches else setup.data_path(project, setup.PYTHON_RUNTIME_DIR)
             if any(item.is_relative_to(path) for item in protected) or contains_saved_data(path, runtime, downloads):
-                print(f"Keep {path} (protected Git work, backup, credentials or mount).")
+                print(f"Keep {path} (protected Git work, export, credentials or mount).")
                 continue
             if path in caches:
                 if dry_run:

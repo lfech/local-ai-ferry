@@ -1,8 +1,9 @@
-"""Import prepared models into the Ollama and research-models volumes. Runs in a container without a network.
+"""Import prepared models into the Ollama and models-research volumes. Runs in a container without a network.
 
-loaf mounts a plan.json that names each chat model's GGUF file and each research model's folder, with the
-SHA-256 of every file that loaf computed on the host. This script checks every file again after it copied it:
-chat models are registered with `ollama create` from a Modelfile `FROM <file>`, so Ollama keeps its own layout;
+loaf mounts a plan.json that names each chat model's GGUF file or exported folder and each research model's folder,
+with the SHA-256 of every file that loaf computed on the host. This script checks every file again after it copied it:
+chat models are registered with `ollama create` from a Modelfile `FROM <file>`, or from the Modelfile of an exported
+folder with the mounted paths that loaf wrote into the plan, so Ollama keeps its own layout;
 research models are copied into /research-models/<name>/ together with loaf-model.json.
 """
 
@@ -115,15 +116,23 @@ def write_atomic(path: Path, text: str) -> None:
     temporary.replace(path)
 
 
-# Register a GGUF file as a chat model and refresh its saved Modelfile, which offline startup replays.
+# The files of a chat model with the SHA-256 that loaf computed: one GGUF file, or the files of an exported folder.
+def chat_files(item: dict) -> list[tuple[Path, str]]:
+    folder = Path(item["path"])
+    if item.get("files"):
+        return [(folder / name, info["sha256"]) for name, info in item["files"].items()]
+    return [(folder, item["sha256"])]
+
+
+# Register a model as a chat model and refresh its saved Modelfile, which offline startup replays.
 def import_chat(item: dict, state: str) -> None:
-    path = Path(item["path"])
-    if digest(path) != item["sha256"]:
-        fail(f"{path.name} changed after loaf checked it; nothing was imported for {item['name']}.")
+    for path, expected in chat_files(item):
+        if digest(path) != expected:
+            fail(f"{path.name} changed after loaf checked it; nothing was imported for {item['name']}.")
     if state == "same":
         print(f"Chat model {item['name']} is already registered.", flush=True)
     else:
-        Path("/tmp/Modelfile").write_text(f"FROM {path}\n", encoding="utf-8")
+        Path("/tmp/Modelfile").write_text(item.get("modelfile") or f"FROM {item['path']}\n", encoding="utf-8")
         print(f"Register chat model {item['name']}", flush=True)
         ollama("create", "--file", "/tmp/Modelfile", item["name"])
     # A stale saved Modelfile of an earlier registration would revert this one at the next offline start.
@@ -183,16 +192,25 @@ def main(plan_file: str) -> None:
     RESEARCH_VOLUME.mkdir(exist_ok=True)
     # Check everything that can be refused before the first copy, so a rejected import changes nothing.
     new = [item for item in plan["research"] if check_research(item)]
+    # loaf model import only adds: a research folder that exists already is refused, even an identical one.
+    for item in plan["research"]:
+        if plan.get("new_only") and item not in new:
+            fail(f"{RESEARCH_VOLUME / item['name']} exists already. Choose another name with --as.")
     for item in plan["research"]:
         if item not in new:
             print(f"Research model {item['name']} is already imported.", flush=True)
     for item in plan["chat"]:
-        if digest(Path(item["path"])) != item["sha256"]:
-            fail(f"{Path(item['path']).name} changed after loaf checked it; nothing was imported.")
+        for path, expected in chat_files(item):
+            if digest(path) != expected:
+                fail(f"{path.name} changed after loaf checked it; nothing was imported.")
     server = start_server() if plan["chat"] else None
     try:
         # Every name is checked before the first copy or registration, so a refused import changes nothing.
         states = {item["name"]: check_chat(item) for item in plan["chat"]}
+        for name, state in states.items():
+            if plan.get("new_only") and state != "new":
+                fail(f"Ollama already has {name}. loaf model import adds new models only; choose another name "
+                     "with --as.")
         for item in new:
             import_research(item)
         for item in plan["chat"]:
