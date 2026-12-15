@@ -359,7 +359,7 @@ describe what a setting does. Change a value in the system or project
 | `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
-| `[research.training] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_mode` with `loaf build` and turns on `loaf research export`. Exports then save the research training volume with `models-training` and the worker image with the `swift` group. Serving-only deployments stay light. [Research](research.md#export-a-checkpoint) |
+| `[research.training] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_mode` with `loaf build` and turns on `loaf research export` and `loaf research measure`. Exports then save the research training volume with `models-training` and the worker image with the `swift` group. Serving-only deployments stay light. [Research](research.md#export-a-checkpoint) |
 | `[research.ui] enabled` | `false` | The MS-SWIFT web interface for the operator: `true` starts it with the serving profile, `manual` with `loaf run research`. It builds the worker image too. |
 | `[research.ui] port` | `7861` | Host port of the web interface's sign-in gate, which listens on `127.0.0.1` only. |
 | `[research.ui] accounts_file` | `config/research-ui.accounts` | The sign-in accounts of the web interface, relative to the project, which `loaf research ui-account` manages. [MS-SWIFT web UI](research.md#the-ms-swift-web-ui) |

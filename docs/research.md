@@ -4,8 +4,8 @@
 [Settings](configuration.md#settings-and-shipped-defaults)
 
 The MS-SWIFT web UI trains and evaluates research models of the `NAMESPACE-models-research` volume; its outputs are kept in the
-`ui/` folder of the `NAMESPACE-models-training` volume. Loaf adds one command, `loaf research export`, which turns a
-checkpoint of that folder into an Ollama chat model.
+`ui/` folder of the `NAMESPACE-models-training` volume. Loaf adds two commands: `loaf research export` turns a
+checkpoint of that folder into an Ollama chat model, and `loaf research measure` scores that model through Ollama.
 
 ## Enable research
 
@@ -47,7 +47,7 @@ command prints `loaf run offline` as the next step. An existing chat model is ne
 `chat-import.json` next to the manifest records the chat name and the GGUF's SHA-256.
 
 An exported model stays hidden from Open WebUI users until the administrator grants access to it. Quantization changes the
-model's behavior, so measure it through Ollama with MS-SWIFT's evaluation in the web UI first. `loaf research list` shows
+model's behavior, so [measure it through Ollama](#measure-an-exported-model-through-ollama) first. `loaf research list` shows
 each export with its checkpoint, chat model, GGUF SHA-256 and whether Ollama still serves exactly that GGUF.
 
 ## The MS-SWIFT web UI
@@ -93,8 +93,14 @@ does not ship. Evaluate during training instead. In the training tab open "Extra
 "Other params" (the `--name value` form, without spaces inside the JSON):
 
 ```text
---eval_use_evalscope true --eval_steps 50 --eval_limit 20 --eval_dataset general_qa --eval_dataset_args {"general_qa":{"local_path":"/datasets/qa.jsonl"}}
+--eval_use_evalscope true --eval_steps 50 --eval_limit 20 --eval_generation_config {"max_tokens":512,"temperature":0} --eval_dataset general_qa --eval_dataset_args {"general_qa":{"local_path":"/datasets/ferry-qa.jsonl"}}
 ```
+
+The project ships two samples in `config/research/datasets/`: `ferry-facts.jsonl`, 30 chat examples to train on, and
+`ferry-qa.jsonl`, the same facts as `general_qa` questions and answers to evaluate and measure with. They show whether
+training took, not how well a model generalizes; evaluate real work on examples kept out of training.
+`--eval_generation_config` above matches the settings of `loaf research measure` (greedy, at most 512 tokens), so both
+scores of the same dataset can be compared.
 
 Each evaluation writes EvalScope's reports below the run's `eval/` folder and logs `test_general_qa`, the first metric's
 score, next to the loss. `/datasets` holds the settings layers' `research/datasets/` files. Two EvalScope formats work
@@ -117,7 +123,7 @@ operators can also manage chat models through it. After the export, measure the 
 dataset and metrics:
 
 ```bash
-loaf research measure tuned --dataset qa.jsonl --limit 50
+loaf research measure qwen-facts --dataset ferry-qa.jsonl --limit 20
 ```
 
 The command refuses unless Ollama runs, serves exactly the export's GGUF and joins `research-llm` (`[research.ui]

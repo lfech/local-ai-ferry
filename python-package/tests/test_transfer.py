@@ -1,6 +1,6 @@
 """Exercise the typed archive workflow with a real checkout and simulated Docker."""
 
-from contextlib import closing, redirect_stderr, redirect_stdout
+from contextlib import closing, nullcontext, redirect_stderr, redirect_stdout
 from datetime import datetime
 import grp
 import gzip
@@ -271,9 +271,9 @@ class TransferTests(StockDefaultsTestCase):
         return [(label, path.read_bytes()) for label, path in self.received]
 
     # Run the CLI with Docker, installer and output capture replaced by fixtures.
-    def invoke(self, mode, *arguments, custom=True, project="source", yes=True):
+    def invoke(self, mode, *arguments, custom=True, project="source", yes=True, terminal=False):
         options = ["--export-dir", str(self.export_dir)] if custom else []
-        # Tests run without a terminal, where export and import ask for --yes.
+        # Without a terminal, export and import ask for --yes. The run's own stdin may be one, so it is replaced.
         if yes and mode in ("export", "import") and "--verify" not in arguments:
             options.append("--yes")
         project = self.project if project == "source" else project
@@ -296,6 +296,9 @@ class TransferTests(StockDefaultsTestCase):
             patch("loaf.transfer.subprocess.Popen", side_effect=self.docker_stream),
             patch("loaf.transfer.toolkit_files", return_value=[self.toolkit]),
             patch("loaf.transfer.prepare_python_wheels", side_effect=self.export_wheels),
+            # A test's piped stdin stays; only a terminal answer that differs replaces it.
+            (nullcontext() if sys.stdin.isatty() == terminal else
+             patch("loaf.cli.sys.stdin", **{"isatty.return_value": terminal})),
             redirect_stdout(self.output),
             redirect_stderr(self.progress),
         ):
@@ -1487,9 +1490,8 @@ class TransferTests(StockDefaultsTestCase):
 
     # Run a command as if a person typed it at a terminal that answers.
     def invoke_at_terminal(self, answer, *arguments, **options):
-        with patch("loaf.cli.sys.stdin") as stdin, patch("builtins.input", return_value=answer) as asked:
-            stdin.isatty.return_value = True
-            code = self.invoke(*arguments, yes=False, **options)
+        with patch("builtins.input", return_value=answer) as asked:
+            code = self.invoke(*arguments, yes=False, terminal=True, **options)
         return code, asked
 
     # A refusal that needs no change to detect comes before the question, also for a user who would answer yes.

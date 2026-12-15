@@ -16,7 +16,7 @@ flowchart LR
   WEBUI -.-> SEARX[SearXNG] -.-> WEB((Internet))
   WEBUI -. traces .-> COLL[Telemetry collector] -.-> OPENLIT[OpenLIT]
   RES[Researcher] -->|loopback| GATE[Sign-in gate] --> SWUI[MS-SWIFT web UI]
-  SWUI -. eval_url .-> OLLAMA
+  CLI -. research measure .-> OLLAMA
   CLI[loaf CLI] -->|Docker Compose| WEBUI
   CLI -->|export| OLLAMA
 ```
@@ -119,7 +119,7 @@ flowchart LR
   RES[Researcher] --> GATE[research-ui-gate] --> SWUI[MS-SWIFT web UI: train, evaluate]
   SWUI -->|checkpoint in ui/| EXPORT[loaf research export]
   EXPORT -->|import through the offline container, serving restarts| OLLAMA[Ollama]
-  SWUI -. eval_url: measure the export .-> OLLAMA
+  MEASURE[loaf research measure] -. research-llm: measure the export .-> OLLAMA
   WADM[Open WebUI administrator] -->|grants access| WEBUI[Open WebUI] --> OLLAMA
 ```
 
@@ -127,8 +127,9 @@ flowchart LR
 2. The loaf administrator runs `loaf research export CHECKPOINT --as NAME`: a network-disabled worker merges the
    adapter into the research model's own safetensors, converts and quantizes to GGUF, and registers it with Ollama.
    The serving profile stops for the import and starts again afterwards; the web UI keeps running.
-3. The researcher measures the chat model through Ollama with the same MS-SWIFT evaluation, because quantization
-   changes the model.
+3. The loaf administrator runs `loaf research measure EXPORT --dataset FILE`: the pinned EvalScope in a worker on the
+   internal `research-llm` network measures the chat model through Ollama with the checkpoint evaluation's dataset
+   format and metrics, because quantization changes the model.
 4. The Open WebUI administrator grants users access; until then only administrators see the model.
 
 - The web UI is an operator tool: it can run arbitrary commands, has no accounts of its own and writes only `ui/`

@@ -2936,7 +2936,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         if args.cpu:
             env.update(RUN_DOCKER_TESTS="1", RUN_CPU_TESTS="1", RUN_GPU_TESTS="0")
         try:
-            return subprocess.run(command, cwd=tests_project,
+            # Tests never read the caller's terminal: a confirmation prompt would wait unseen behind captured output.
+            return subprocess.run(command, cwd=tests_project, stdin=subprocess.DEVNULL,
                                   check=False, env=env).returncode
         except OSError as exc:
             print(f"Error: {exc}", file=sys.stderr)

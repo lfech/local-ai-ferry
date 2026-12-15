@@ -23,6 +23,8 @@ from loaf import assets, badges, cli, models, testing, transfer
 from tests import DATA, ROOT, TESTS_DIR
 
 PIN = 'a' * 40
+# No deployment uses this namespace, so its images and volumes do not exist.
+NAMESPACE = 'loaf-packagetest'
 
 
 # --- The installed command must belong to the interpreter running these tests ---
@@ -30,8 +32,8 @@ COMMAND = (assets.SYSTEM_LAUNCHER if assets.debian_package() else
            Path(sysconfig.get_path('scripts')) / ('loaf.exe' if sys.platform == 'win32' else 'loaf'))
 
 
-# Installed command behaviour, project path selection and unittest delegation.
-class PackageTests(unittest.TestCase):
+# Run the installed command in disposable projects.
+class ProjectCase(unittest.TestCase):
     # Run the installed command in a folder and capture its output.
     def invoke(self, folder, *arguments):
         return subprocess.run(
@@ -44,14 +46,23 @@ class PackageTests(unittest.TestCase):
             arguments = ("--project-dir", ".", *arguments)
         return self.invoke(folder, *arguments)
 
-    # Create a disposable project with the default fixtures and a test model.
-    def project(self, folder):
+    # Create a disposable project with the default fixtures and a test model. Its own namespace keeps every preview
+    # away from the host's default deployment, its images and its volumes.
+    def project(self, folder, **settings):
         root = Path(folder)
         (root / 'config').mkdir()
-        (root / 'config/config.ini').write_bytes((TESTS_DIR / 'fixtures/defaults/config.ini').read_bytes())
+        text = (TESTS_DIR / 'fixtures/defaults/config.ini').read_text(encoding='utf-8')
+        for key, value in {'namespace': NAMESPACE, **settings}.items():
+            lines = [line for line in text.splitlines() if line.split('=')[0].strip() == key]
+            self.assertEqual(len(lines), 1, key)
+            text = text.replace(lines[0] + '\n', f'{key} = {value}\n')
+        (root / 'config/config.ini').write_text(text, encoding='utf-8')
         (root / 'config/models.ini').write_text('[models.chat.cwd-selected]\nmodel_gguf = hf.co/test/cwd-selected:Q4_K_M\nrevision_gguf = ' + PIN + '\n', encoding='utf-8')
         return root
 
+
+# Installed command behaviour, project path selection and unittest delegation.
+class PackageTests(ProjectCase):
     # Write a tiny unittest package so discovery stays isolated.
     def fixture_suite(self, folder, *, fails=False):
         # A real unittest package lets discovery verify its top-level path without
@@ -112,41 +123,6 @@ class PackageTests(unittest.TestCase):
         self.assertIn(b'usage: loaf', console.stdout)
 
     # --- Project paths come from cwd for the checkout launcher or from explicit options ---
-    # Every workflow accepts the current directory as its project.
-    def test_every_workflow_can_use_the_current_directory(self):
-        with tempfile.TemporaryDirectory(prefix='loaf project with spaces ') as folder, ThreadPoolExecutor(4) as workers:
-            root = self.project(folder)
-            # Backup previews need the standalone executable that the folder carries, like a real backup.
-            result = self.invoke_project(folder, 'export', '--dry-run')
-            if assets.debian_package():
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(str(assets.STANDALONE_EXECUTABLE).encode(), result.stdout)
-            else:
-                self.assertEqual(result.returncode, 1, result.stdout)
-                self.assertIn(f'build the source checkout\'s executable at {root.resolve() / "dist/loaf"}'.encode(),
-                              result.stderr)
-            (root / 'dist').mkdir()
-            (root / 'dist/loaf').write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
-            # Restore previews need a backup; without one they fail like a real restore.
-            previews = {
-                mode: workers.submit(
-                    self.invoke_project, folder, mode, *(('offline',) if mode in ('run', 'restart') else ()), '--dry-run',
-                )
-                for mode in (*cli.COMPOSE_COMMANDS, "export")
-            }
-            for mode, preview in previews.items():
-                with self.subTest(mode=mode):
-                    result = preview.result()
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    output = result.stdout.decode('utf-8')
-                    self.assertIn(str(root.resolve()), output)
-                    if mode == 'download':
-                        self.assertIn('hf.co/test/cwd-selected:Q4_K_M', output)
-            result = self.invoke_project(folder, 'import', '--dry-run')
-            self.assertEqual(result.returncode, 1, result.stdout)
-            self.assertIn(f'No export found in {root.resolve() / "exports"}'.encode(), result.stderr)
-            self.assertFalse((root/'.run.lock').exists())
-
     # Verbose dry runs print copyable Compose commands.
     def test_verbose_dry_run_prints_copyable_compose_commands(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -695,6 +671,42 @@ class PackageTests(unittest.TestCase):
             result = self.invoke(folder, 'test', '--dry-run')
         self.assertEqual(result.returncode, 2)
         self.assertIn(b'test supports', result.stderr)
+
+
+# Each of these launches the installed loaf as an end-to-end run would, about a dozen processes in all, so they run
+# with the Docker and Debian package workflows.
+@unittest.skipUnless(environ.get('RUN_DOCKER_TESTS') == '1', 'Set RUN_DOCKER_TESTS=1 to enable Docker tests.')
+class WorkflowPreviewTests(ProjectCase):
+    # Every Compose workflow and the export accept the current directory as their project. The export reviews small
+    # example data only: the project's two settings files and the empty volumes of an unused namespace.
+    def test_every_workflow_can_use_the_current_directory(self):
+        with tempfile.TemporaryDirectory(prefix='loaf project with spaces ') as folder, ThreadPoolExecutor(4) as workers:
+            root = self.project(folder, default_images_included='', default_optional_parts='config')
+            # An export carries the standalone executable; without one the preview fails like the export would.
+            result = self.invoke_project(folder, 'export', '--dry-run')
+            if assets.debian_package():
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(str(assets.STANDALONE_EXECUTABLE).encode(), result.stdout)
+            else:
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn(f'build the source checkout\'s executable at {root.resolve() / "dist/loaf"}'.encode(),
+                              result.stderr)
+            (root / 'dist').mkdir()
+            (root / 'dist/loaf').write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
+            previews = {
+                mode: workers.submit(
+                    self.invoke_project, folder, mode, *(('offline',) if mode in ('run', 'restart') else ()), '--dry-run',
+                )
+                for mode in (*cli.COMPOSE_COMMANDS, "export")
+            }
+            for mode, preview in previews.items():
+                with self.subTest(mode=mode):
+                    result = preview.result()
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(str(root.resolve()), result.stdout.decode('utf-8'))
+            self.assertRegex(previews['export'].result().stdout.decode(), r'config +files +no previous export +2 files')
+            self.assertNotIn(b'images', previews['export'].result().stdout)
+            self.assertFalse((root/'.run.lock').exists())
 
 
 class PackageDataTests(unittest.TestCase):

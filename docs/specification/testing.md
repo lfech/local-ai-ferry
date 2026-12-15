@@ -20,6 +20,12 @@ loaf test -v
 loaf test -vv
 ```
 
+Every test of the fast suite finishes within two seconds on the reference host.
+A longer test belongs to an opt-in group: the launcher's previews of every
+workflow in a disposable project run with the Docker and Debian package
+workflows (`RUN_DOCKER_TESTS=1`). Test projects use a namespace of their own
+and small example data, never the host's deployment.
+
 The default report shows one overall counter: the progress bar, the outcome
 counts and the ETA. `-v` adds each test suite with its own counter and ETA.
 `-vv` adds each test name and result, like the old `-v` report. The runner

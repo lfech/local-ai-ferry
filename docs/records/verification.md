@@ -9,6 +9,40 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-15 10:45 CET — M1 gate live on CPU; fast default test run
+
+- Scope: working tree on `llm-research` after commit 2c74577, project copy from `git archive` in namespace `rx`
+  (`swift_mode = cpu`, research training on, web UI `manual` on 7871, Open WebUI on 3101, optional services off,
+  `--cpu`). No GPU adapter was visible in WSL (`nvidia-container-cli`: "no adapters were found"). The author's default
+  deployment was not touched.
+- Unit suite: 610 tests, 72 opt-in skips, all others pass, 22 s. The slowest default test took 5.4 s
+  (`test_every_workflow_can_use_the_current_directory`), mostly measuring the host's default deployment; in its own
+  namespace it takes 1.4 s and runs with `RUN_DOCKER_TESTS=1` (`test_package` 32 tests, OK). The slowest default tests
+  now take about 0.8 s. The standard groups report no opt-in skip.
+- At a terminal (`script`): `loaf test` and a direct unittest discovery pass (610 and 609 cases, 72 skips); before
+  the fix, `test_export_and_import_need_a_terminal_or_yes` failed there or waited for an answer.
+- Workflow: `build`, `download models`, `research ui-account`, `run offline --cpu`, `run research` (gate and UI
+  healthy). Gate: unauthenticated `/` and a wrong password 401, the right password sets `loaf_research_ui_loaf-rx` and
+  serves the UI.
+- Training in the UI container with the guide's evaluation arguments on the shipped `ferry-facts.jsonl` and
+  `ferry-qa.jsonl`: 4 steps scored `test_general_qa` 0.2259 at checkpoint (16 tokens) and 0.0546 measured through Ollama
+  (512 tokens); with matching generation settings 0.2165 against 0.0546, the difference being one short answer ("T5."
+  against "T5.0") of 3 samples. 40 steps (learning rate 5e-4, batch 4, 17 min) reached train loss 0.35 and scored 1.0
+  at the checkpoint and 1.0 measured on the Q8_0 export (10 samples).
+- `research export` stopped and restarted chat serving on CPU in 111 s; the UI container's start time stayed the same,
+  and a running training survived `loaf stop offline` and `run offline`. `research list` showed checkpoint, chat model,
+  GGUF SHA-256, "served by Ollama" and the latest score.
+- Release through the Open WebUI API on a fresh `chats` volume: first sign-up is admin, a second self-registration 403;
+  the new user sees no model and gets "Model not found"; after the administrator's grant through
+  `/api/v1/models/model/access/update` the user sees and chats with `ferry-tuned` only; an empty grant list hides it
+  again while the administrator still sees it.
+- Audit (same model, fresh context, desk review; not a formal independent review): author test steps 9 (export with
+  the UI running, missing helper image for the import namespace) and 3 (evaluation count) would have failed or
+  misled; wrong MOD IDs; untracked `ferry-qa.jsonl`; stale research wording in README, research and configuration
+  guides. All fixed, except `docs/architecture.md` and RUI-6, which need the author.
+- Not run: CUDA worker and GPU training, the browser steps of the author test, export/import of the research stores
+  (last checked 2026-12-14), the Docker-gated suites.
+
 ## 2026-12-14 18:00 CET — Answers Q5–Q9, I12–I14 live on CPU
 
 - Unit suite 610 tests, 71 opt-in skips, all others pass.
@@ -957,87 +991,3 @@ Older entries use the current command and project names in examples.
   documentation and setup tests pass. A real browser sign-in through Open WebUI with the new default was not
   run, and the running deployment still uses the previous TLS configuration until the next `loaf run`.
 
-## 2026-12-05 13:09 +0100 — Setup status lines
-
-- In a pseudo-terminal, `loaf setup config research-key login-key` in a new standalone project replaced each
-  `[working]` line in place with a green `[ok]` and listed the created files below it. A failing
-  `test-packages` part showed a red `[failed]`, the log path and the error. The log held each part's output.
-- New fast tests cover the log, results, skip reasons, a failed step's tail, `--verbose` and an unwritable
-  log location; output from child processes reaches the log. The fast suite ran 516 tests with 84 opt-in
-  skips. Four settings-table checks fail and one settings-layer test errors, because the working `config.ini`
-  sets `[login]` and the research telemetry, Langfuse and OpenLIT sections to `true`. A real `apt-get` install
-  with a sudo password prompt was not run.
-
-## 2026-12-05 12:55 +0100 — Login service in a real browser
-
-Same host as the 10:23 session, with a disposable namespace on its own ports and login subnet.
-
-- **Administrator.** Playwright with Chromium signed in as `[login] admin_email` through the login service.
-  Open WebUI gave the role admin and refused the password sign-in and sign-up with 403; its stored login form
-  and sign-up were off. Langfuse made the account OWNER of its organisation. OpenLIT listed only the Okta
-  provider, made the account its instance administrator and refused a password sign-in with 400.
-- **Other accounts.** An account created in the login service with role `user` became an Open WebUI user, a
-  Langfuse viewer and an OpenLIT member. An account without a role stayed pending in Open WebUI.
-- **Turning it off.** With `[login] enabled = false`, `loaf run` stopped the login service and Open WebUI's
-  login form returned. `loaf status` reported the login secret file, certificate and image as OK while enabled.
-- **Automated suites.** The fast suite ran 512 tests with 84 opt-in skips. New login tests cover the settings,
-  secrets, certificate renewal, runtime files, plans, archive types and the Open WebUI switch. Three
-  settings-table checks fail because the working `config.ini` sets the research telemetry, Langfuse and OpenLIT
-  sections to `true`, while the guide documents `false`. The Docker suites and a real login backup and
-  restore were not run.
-- **Finding.** OpenLIT still shows its password form, although it refuses passwords.
-  [Active issues](../issues/issues.md)
-- `loaf docker rm all --force` removed the test deployment.
-
-## 2026-12-05 11:02 +0100 — Finish the CLI rehearsal and the full badge run
-
-Continued the 10:23 session on the same host, private package snapshot and disposable namespaces.
-
-- **Packaged SearXNG.** The restored standalone deployment started every service except SearXNG, which
-  stayed unhealthy because it could not read the owner-only settings file mounted from the bundle. An image
-  built from a `0600` settings input with `COPY --chmod=0644` and no bind mount came up healthy.
-- **Restored CLI deployment.** With that image, the restored project reported all 15 services running and
-  healthy: serving, Open WebUI, Open Terminal, MCPO, SearXNG, the research controller and collector, and both
-  telemetry stacks. `loaf research reproduce` reproduced the archived CUDA run with `0` nats drift and
-  qualified both operations within the `0.02`-nat conformance limit. A completed run submitted for a pinned
-  runner generation replayed after that generation was unloaded, and a new request for the ended generation
-  was refused with 409. `loaf docker rm all --force` then removed the deployment's 53 resources.
-- **Automated suites.** `loaf test --badges` with every opt-in group, the research gate included, passed
-  518 of 518 cases in 1011.9 s. [Badge run](testing.md#2026-12-05-110210-0100--test-badge-run) The fast suite
-  in a fresh editable installation of the worktree, including the new SearXNG contract check, passed with
-  83 opt-in skips.
-- **Still open.** The partial-restore question in the active issues awaits the author's decision. No AMD GPU
-  was available for ROCm. [Active issues](../issues/issues.md)
-
-## 2026-12-05 10:23 +0100 — Resolve issues and rehearse setup from the CLI
-
-Verified the fixes on the selected research branch on Debian 13 under WSL2. The system had Docker Engine
-26.1.5, Compose 2.26.1 and an RTX 4070 Ti SUPER. Work used a private package-build snapshot and separately
-named CLI and automated test deployments.
-
-- **Issue fixes and audit.** Added regression inputs for a running but unhealthy OpenLIT service, a missing
-  research volume, an adapter whose bytes change without changing its size, a pinned generation that ends
-  while the job is queued, an idempotency retry after the runner and manifest disappear, incomplete results
-  with identical observed margins, and backup-based setup with missing wheels. The fast suite passed 430 of
-  493 tests, with 63 opt-in skips. A real network-disabled Compose service showed `FAIL OpenLIT` while
-  unhealthy. A second check confirmed that status left the missing research volume absent.
-- **Engine 28 workspace check.** All seven Open Terminal cases passed on Docker Engine 28.5.2 and Compose
-  2.40.3 with the fixed test fixtures. The isolated nested daemon had cgroup delegation for the workspace
-  CPU and memory limits.
-- **Release fixture.** The standard `release_handoff.py` passed with a standalone executable and `.deb` from
-  the private snapshot in 137.6 s. The nested destination started with no images, volumes or internet route;
-  setup installed the saved test wheels, restore replayed the saved chat, and the Debian launcher verified the
-  same archive. The corrupted-model check still reported a readable store and failed inference.
-- **CLI-only setup.** Started with `loaf --help`, `setup --help`, `version`, `status`, and subcommand help.
-  The first project inherited a system model list, and the old download error suggested repeating the same
-  command without identifying the missing model-list entry. A project-local settings layer and the corrected
-  bundled list pulled Granite and the research model. The project built and launched Open Terminal, MCPO,
-  SearXNG, Langfuse and OpenLIT with the CPU/GPU choice visible in the command output. The CUDA reference
-  experiment qualified both operations.
-- **Restore layer regression.** The CLI rehearsal's full archive verified. Its first restore into an empty
-  project saw the host's default terminal key despite the archived project opting out of system settings.
-  Restore now resolves the settings from the archived layer selector before matching keys. The system key
-  retained its original modification timestamp. All 67 transfer and documentation unit tests passed.
-- **Open design question.** A restore error after one of several research volumes is applied can leave state
-  that a retry regards as populated. The active issue records the choice between resumability and rollback.
-  No physical AMD GPU was available for a ROCm inference rerun. [Active issues](../issues/issues.md)

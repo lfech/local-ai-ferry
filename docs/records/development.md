@@ -9,6 +9,32 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-15 10:45 CET — M1 prepared for the author test; fast default test run
+
+- Author direction: no merge of `main`, no new functionality; stabilize M1 and prepare the proposal for the author test.
+- `docs/proposals/llm-research.md` matches the code and decision I12: requirements map to specification IDs, S3 says
+  the export stops chat serving only for the import, volumes carry their new names, §7 is a ten-step M1 author test.
+  The to-do has an M1 section with M1.6 (author test) open.
+- Samples: `ferry-qa.jsonl` (the facts as `general_qa`) ships for checkpoint evaluation and `research measure`;
+  `ferry-prompts.jsonl`, used only by the removed `compare`, is gone. The research guide's evaluation arguments use it
+  with `--eval_generation_config {"max_tokens":512,"temperature":0}`, the settings of `research measure`.
+- Guides: README, research and configuration name `research measure` and drop "comparison".
+- Tests (author request): a default test takes at most about two seconds. The one slower test,
+  `test_every_workflow_can_use_the_current_directory`, reviewed the host's default deployment (its images and about
+  1 GiB of volumes) in its export preview. It now runs as `test_package.WorkflowPreviewTests` in the opt-in group
+  "Docker and Debian package workflows" (`RUN_DOCKER_TESTS`). Every disposable test project uses the unused namespace
+  `loaf-packagetest`, and the preview's export covers only the two settings files and that namespace's empty volumes.
+  Redundant checks left the test: an unreachable `download` branch and the missing-export import preview
+  (`test_launcher`, `test_transfer` cover it). `test_docker_swift` reports as its own opt-in group "Research worker
+  workflow" instead of skipping inside "Other checkout tests"; stale "Login service" runtime scores removed.
+- Fix (author report): in a terminal, `loaf test` stopped at "Archives and resources" 46/93.
+  `test_export_and_import_need_a_terminal_or_yes` assumed stdin was no terminal, so the export asked
+  `Proceed? [y/N]` behind the captured output and waited. `loaf test` now gives the test process `/dev/null` as stdin,
+  and the transfer tests set the terminal state themselves, also for direct unittest runs.
+- Author approval (same day): `docs/specification/testing.md` states the two-second limit for the fast suite and
+  that test projects use their own namespace and small example data. Requirement RUI-6 and `docs/architecture.md`
+  name `loaf research measure` on the `research-llm` network instead of an MS-SWIFT `eval_url` evaluation.
+
 ## 2026-12-14 18:00 CET — Author answers Q5–Q9, I12–I14
 
 - Q8: `[transfer] export_dir` (default `exports/`, Debian `/var/lib/loaf/exports`) and `archive_version_min` replace
@@ -756,242 +782,3 @@ Earlier entries use the current names for commands, paths and artifacts.
   The text is taken verbatim; superseded plan items, completed handoff tasks and cleaned-up environment notes
   were left out. Links in the README, research guide and records point to the new files.
 
-## 2026-12-05 11:05 CET — Restore settings layers and the SearXNG settings file
-
-- Restore preflight resolves the settings layers from the archived project's layer selector before comparing
-  keys, so a project that opted out of `/etc/loaf` is no longer refused because of the host's system key.
-- SearXNG starts with the `settings.yml` baked into its image, copied with mode `0644`. The compose file no
-  longer bind-mounts the settings, which the container could not read from an owner-only standalone bundle.
-  A compose contract test pins the copy mode next to the existing tmpfs-only mount check.
-  [Verification](verification.md#2026-12-05-1102-0100--finish-the-cli-rehearsal-and-the-full-badge-run)
-
-## 2026-12-05 10:35 CET — Research, offline handoff and CLI corrections
-
-- Status checks an existing research volume and includes service health in readiness. Staging verifies cached
-  adapter bytes and replaces damaged copies on the next download.
-- The controller keeps an accepted request's runner generation and replays idempotent submissions after the
-  runner or manifest disappears. Incomplete measurements now fail conformance and reproduction checks.
-- The standard release handoff stages its test wheels and installs the Debian package after standalone setup.
-  Backup-based setup uses local wheels. The Engine 28 test fixtures give health probes a start period and wait
-  for workspace-network removal before counting networks.
-- The packaged model list includes both the chat and research models. CLI help now describes inherited
-  settings, optional images, research lifecycle commands and both observability backup types.
-  [Verification](verification.md#2026-12-05-1023-0100--resolve-issues-and-rehearse-setup-from-the-cli)
-
-## 2026-12-05 10:06 CET — Research reference tolerances and release records
-
-- Synced the release history with GitHub's published `v0.10.0` and `v0.11.0` releases. The `v0.11.0`
-  asset list omits the signing key named in the release notes.
-- Set the reference experiment's conformance tolerance to `0.02` nats and the pinned CPU gate's
-  reference check to `0.001` nats. The same-backend reproduction limit remains `0.0001` nats.
-- Verified the research branch selected by the author against the `v0.11.0` tag and recorded deployment,
-  packaging, telemetry and restore results. [Verification](archive.tar.gz)
-- Repointed two earlier research reports to the Git revision that preserves the author's original decisions.
-
-## 2026-12-04 15:01 CET — Managed research telemetry and transfer on llm-research
-
-- The master research switch controls the dispatcher. The controller, collector, Langfuse and OpenLIT each
-  support automatic, manual and off modes. A manual research start keeps the serving containers in place.
-- Loaf builds the pinned Langfuse and OpenLIT stacks, generates their credentials and publishes their browser
-  interfaces on configurable loopback ports by default. A fresh Debian install initializes the research key.
-- The collector routes research and chat traces, relays batched Langfuse scores, and sends runner metrics to
-  OpenLIT. The packaged OpenLIT dashboard charts experiment margins, latency and runner throughput.
-- The Langfuse and OpenLIT archive types save their databases and credential files together. Restore checks
-  credential conflicts before applying volumes and publishes new credential files after the volume restore.
-- The managed acceptance test covers the CPU fixture alongside ordinary requests, live telemetry, an OpenLIT
-  outage and the Langfuse restore. [Research guide](../research.md) · [Verification](verification.md)
-
-## 2026-12-04 13:26 CET — Telemetry collector for Langfuse and OpenLIT, gate 2 (branch llm-research)
-
-Gate 2 of the [research to-do](../proposals/done/llm-insight.md#acceptance-gates). See the
-[Gate 2 verification](archive.tar.gz) for measurements.
-
-- New `[telemetry]` section: `enabled`, `network`, `langfuse_endpoint`, `langfuse_key_file`, `openlit_endpoint`,
-  `retry_seconds`, with cross-checks before Docker runs.
-- Service `telemetry-collector` in `compose.yml` (profile `research`) and the overlay `compose.telemetry.yml`.
-  The collector starts and stops with the research controller, which then sends its traces to it over the
-  internal `telemetry` network. A leftover collector is removed once `[telemetry]` is off.
-- `loaf/research` carries the OpenTelemetry Collector 0.166.0 core binary, pinned by digest. `collector.py` builds
-  its configuration with a bounded queue and bounded retries per destination. It reads the Langfuse key as root
-  and runs the collector as `nobody` without capabilities.
-- `loaf status` reports the spans sent and dropped per destination, and warns on drops.
-- The gate test also covers the collector, with stand-in destinations, one of them down.
-- `loaf setup editable` reinstalls when the license files change, not only `pyproject.toml`.
-- Docs: [Research telemetry](../insight.md#openlit),
-  [Configuration](../configuration.md), [CLI reference](../cli-help.md#research), and the third-party notice.
-
-## 2026-12-04 12:40 CET — Research contracts, gate 1, and two terminal fixes (branch llm-research)
-
-Iteration on the consolidated research to-do. The [research summary](../proposals/done/llm-insight.md) carries
-the scope, experiments and open decisions. `main`
-(65062ea) is merged into the working tree; the merge commit awaits the author's signature.
-
-- **Terminal issues.**
-  - "Failed to save recent folders" came from an account at `max_workspaces_per_account`: its draft container
-    could not start, and Open WebUI hid the terminal server's reason. The account's least recently used
-    container without a request, terminal stream or process now gives up its slot at once instead of after
-    `idle_seconds`.
-  - The preset terminal connection is named "Open Terminal". WebUI's startup sync renames a stored connection
-    that still has the earlier preset name "Terminal".
-- **Dispatcher.**
-  - Completions name adapters by SHA-256 or by runner ID, always with every loaded adapter.
-  - Nonzero global scales are refused (409), `cache_prompt` is forced off, and an answer with reused cached
-    tokens is refused (502).
-  - Each runner reports its ggml backends as its device.
-- **Controller.**
-  - API v2: `GET /v2/capabilities`, and `POST /v2/runs` pinned to a staged manifest digest with
-    `Idempotency-Key` (202, 409, 422).
-  - Conformance qualification per runner build and device, and `requires`.
-  - Provenance of device, adapter vectors, identity, sampler, cache policy and missing-score reasons.
-  - A runner reloads when its adapters differ from the staged hook.
-- **Staging.**
-  - It checks finite coefficients (F32, F16, BF16, Q8_0) and refuses activated LoRA.
-  - It writes an identity record per adapter and mirrors `[research] recipes`, which gives rollback.
-  - Recipes may name a local adapter `file` from `research/adapters/`.
-- **CLI**: `loaf research capabilities`; `runners` and `show` print the device and the conformance.
-- **Compose**: the research controller, its secret, volumes and network are defined in `compose.yml` under profile
-  `research`. A restart after turning research off failed with "no such service: research-controller".
-- **Fixture and gate 1**:
-  - `adapter-margin` carries its pinned margins as the conformance fixture.
-  - `tests/test_docker_research.py` (`RUN_DOCKER_TESTS=1 RUN_RESEARCH_TESTS=1`) runs it beside ordinary streams
-    and reproduces it after a restore into a second namespace.
-- **Docs**: [Research](../research.md), [CLI reference](../cli-help.md#research),
-  [Terminal server](../terminal-server.md#workspace-policy) and [Troubleshooting](../troubleshooting.md#terminal-connection).
-  The links to the moved proposal files are fixed.
-- `docs/specification/` is unchanged; the report lists the proposed additions.
-
-## 2026-12-03 14:10 CET — Live model research through a dispatcher in the Ollama image (branch llm-research)
-
-Implements the author's decisions D1–D10. The [research summary](../proposals/done/llm-insight.md) carries the
-decisions, implementation details and evidence.
-
-- The Ollama images install `research-runner` in front of the bundled llama-server and
-  `research-dispatcher.py`. With `[research] enabled = true`, model runners preload staged adapters at scale 0
-  and the serving container runs the dispatcher on the internal `research-control` network.
-- New `loaf/research` controller image, `compose.research*.yml` overlays, `[research]` settings, the
-  `research-key` setup part, the `research` download part, `loaf run|stop|restart research`,
-  `loaf research submit|list|show|cancel|export|reproduce|runners`, a research block in `loaf status`, and the
-  backup types `research` and `research-runs`.
-- The CPU reference recipe `stories15m-moe-shakespeare`, the `adapter-margin` experiment and
-  `model-examples/models.research.ini`.
-- OTLP/HTTP export of runs with GenAI and Langfuse experiment attributes, Langfuse scores, and the example WebUI
-  function `otel_chat_traces.py`.
-- Deviation from D7: the controller runs as root with only `DAC_OVERRIDE`, like the terminal server, to read
-  the owner-only key that Compose bind-mounts.
-- `docs/specification/` is unchanged: the edits were not permitted in this session; the report drafts them.
-
-## 2026-12-02 23:54 CET — Explain the Debian package test's configuration mismatch
-
-- `test_debian` stops before it starts the Debian containers when `config/config.ini`, `models.ini` or
-  `mcpo.json` differ from Git's `HEAD`. Its message says to commit them: the package embeds the
-  committed defaults, while its installed tests and documentation come from the working tree. Before, the
-  test ran the installed suite for several minutes and reported seven unexplained settings mismatches.
-- `tests/debian_package_checks.sh` expects the current warning, "code integrity check failed". Since the
-  `[package] code_signature` setting arrived, the warning names the integrity or authentication check;
-  the script still expected "code signature check failed".
-
-## 2026-12-02 23:43 CET — Run the CPU and GPU model workflows in one test run
-
-The author approved the specification change in [testing](../specification/testing.md): the CPU and GPU
-model workflows no longer exclude each other.
-
-- `tests/test_docker_gpu.py` holds the six cases in `ModelWorkflow`. `CpuModelWorkflowTests` runs them with
-  `RUN_CPU_TESTS`, `GpuModelWorkflowTests` with `RUN_GPU_TESTS`; only the GPU class has the GPU precondition.
-  With both flags, each class downloads the model and uses its own Compose projects.
-- `RUN_CPU_TESTS` no longer turns `RUN_GPU_TESTS` off. `loaf test --cpu` still runs only the CPU workflow.
-- The test groups are "Model serving and transfer on CPU", then "on GPU". The badges stay as they were: the CPU
-  workflow counts toward Docker, the GPU workflow toward GPU inference. One run with both flags refreshes both.
-- Docs: the combined command and the class selectors in the testing guide, `--cpu` in the
-  [CLI reference](../cli-help.md) and the test flags in [Configuration](../configuration.md).
-- `python-package/src/loaf/data/config/config.ini` is a symbolic link to `config/config.ini` again. An earlier
-  `sed -i` in this cycle had replaced it with a copy of the same content.
-
-## 2026-12-02 23:23 CET — Restore keeps WebUI settings; split cli.main; declarative settings
-
-The author asked to implement the evaluated complexity items.
-
-- **Restore cleanup (fixes the reset of stored web search settings).**
-  - Restore of `webui` from a backup that leaves out MCPO no longer runs the full startup sync with an empty
-    environment, which reset `web.search.*` and removed loaf's banner.
-  - `mcpo_connections.py` has one cleanup entry point, `drop_restored`, which restore runs as
-    `python3 -c SCRIPT terminal mcpo` in the restored WebUI image. It removes only loaf's terminal connection,
-    its MCPO connections, and their default and per-model selections.
-  - `transfer.drop_webui_connections` replaces `DROP_TERMINAL_CONNECTION` and the two runner functions.
-  - The startup sync and the cleanup share `open_settings` and `select_model_tools`.
-- **`cli.main`.**
-  - Version, docs and completion, package and clean, status, backup, the restore preview and restore are
-    handlers. `main` went from 909 to 673 lines.
-  - A frozen `Scope` dataclass carries project, config and override directories, layers, settings,
-    namespace, namespace name and system mode. `main` builds it once; `setup_command`, `status_command` and
-    the transfer handlers take it.
-  - Behaviour is unchanged: every string constant of `cli.py` is the same except new docstrings.
-- **`transfer.restore`.** The MCPO image and platform check is `check_mcpo_image`; the rest of `restore`
-  stays linear because its phase order carries the rule that nothing changes before every check passed.
-  Shared save and restore helpers for volumes were dropped: they would save no lines.
-- **Settings.**
-  - Each `Settings` field declares its section, parser, default and, if it passes unchanged to Compose, its
-    variable, for example `port: int = setting("webui", port_value, 3000, env="LOAF_WEBUI_PORT")`.
-  - `SECTIONS`, the mapping from INI keys to fields and the direct Compose variables are derived from those
-    declarations. `PREFIXED_SECTIONS` keeps the rule that `[terminal_server]`, `[mcpo]`, `[web_search]` and
-    `[package]` fields carry their section name. Derived Compose variables stay hand-written.
-  - `config.py` is 81 lines shorter. Only the order of the variable assignments that `-v` prints can differ.
-- **Tests.**
-  - The restore cleanup for each kind of left-out service.
-  - The MCPO image check.
-  - The `--attach` log modes of backup and restore, including dry runs.
-  - The restore preview of a backup without the terminal server.
-- **Docs.** The `--no-mcpo` restore text in the [CLI reference](../cli-help.md) says what restore removes.
-
-## 2026-12-02 22:55 CET — Resolve audit issues 1–13 with the author's decisions
-
-Decisions: [problem fix decisions](../issues/resolutions.md#problem-fix-decisions). The author approved
-the specification changes: [architecture](../architecture.md) (root mode, per-account
-workspace limits, proxy sandbox, account sweep, run notes, `--sha256` and piped archives, volume links,
-lock group, `--allow-root`, the settings table link) and [testing](../specification/testing.md) (the
-local APT case now uses `sudo apt`).
-
-- 1 — The Debian `postinst` creates `/var/lib/loaf/dist` and `dist/install-cache` with mode `2770` and
-  gives existing cache folders the group and mode.
-- 2 — [Settings and shipped defaults](../configuration.md#settings-and-shipped-defaults) is the one table
-  with every setting, its shipped value and the reason. Other guides no longer state defaults or "off by
-  default". A documentation test compares the table with `config/config.ini`.
-- 2, 12 — `loaf run` and `restart` print a `Note:` for `[terminal_server] network = host|local`, enabled
-  web search, `[terminal_server] root = true` and `[webui] auth = false`, also when Open WebUI serves on
-  localhost only. `auth = false` with a non-loopback `bind_address` is refused.
-- 3 — The shared-namespace warning and `config.shared_system_deployment` are removed; the namespace is
-  the user's choice.
-- 4 — `[package] code_signature = integrity | authentication`. `loaf setup signature-key` (named only;
-  standalone and Debian) downloads the key from `code_signature_key_url`, requires it to be the key that
-  signs the installation, pins its SHA-256 and switches to `authentication`. A different pin needs
-  `--force`. The release build and workflow publish `loaf-signing-key.pem` as a release asset;
-  [Releases](../releases.md) documents the Ed25519 key format and the lasting key and GitHub secret.
-- 5 — The terminal proxy sends `Content-Security-Policy: sandbox` for active types and
-  `X-Content-Type-Options: nosniff` on every proxied response.
-- 6 — `[terminal_server] root = false` (new default): the runner renames the image's UID 1000 account
-  after the Open WebUI account, gives it the account folders, allows `apt`, `apt-get`, `apt-cache` and
-  `dpkg` through a sudoers file and serves every command as that user. `root = true` keeps root and adds
-  `no-new-privileges`. `loaf run`, `restart` and `restore` note root mode.
-- 7 — Restore accepts symbolic links only inside their volume; inside an account home of `users`,
-  absolute links are also accepted (they resolve in the chat container), an account folder itself must
-  not be a link.
-- 8 — The provisioner removes draft containers and folders of deleted Open WebUI accounts.
-- 9 — `max_workspaces_per_account = 3` and `max_workspaces = 45`.
-- 10 — The NVIDIA repository key is checked against a pinned fingerprint; [Debian](../debian.md)
-  names it.
-- 11 — `--wait-timeout` and `wait_timeout` accept at most one week.
-- 13:
-  - `loaf --version` prints the release; `loaf version` keeps the installation details. A checkout reports
-    its `pyproject.toml` version before stale package metadata.
-  - Locks are `0660` in the `docker` group, which every loaf user needs anyway. A separate loaf group
-    would add nothing, because Docker access is root-equivalent and Linux groups do not nest. A lock that
-    another user owns names the `chown` that fixes it.
-  - `--allow-root` is a global option: root refuses to change another user's project without it, except
-    for dry runs, `status`, `integration` and `docker ps`.
-  - `--archive -`, `/dev/stdin` and FIFOs stream a backup (for example from `ssh`) for `restore` and
-    `backup --verify`. `--sha256 HEX` refuses an archive with another hash before anything changes.
-  - The systemd unit lists `[Unit]`, `[Service]` and `[Install]` in that order.
-- Comments: `config.ini` names `loaf setup apt-repository`; the terminal Dockerfile describes both modes.
-  [Terminal server](../terminal-server.md) states that `sudo dpkg` still yields root inside the
-  container and adds an [untrusted input](../terminal-server.md#untrusted-input) section.
-- [Upgrade](../upgrade.md) notes that existing chat containers switch to the account user.
-- Rebuild `loaf/open-terminal` (`loaf build`) to get the new runner and provisioner.

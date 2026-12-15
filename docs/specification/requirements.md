@@ -210,7 +210,7 @@ The MS-SWIFT web UI is a powerful operator tool, so it stays behind a loopback s
 - [x] **RUI-3** Accounts are `NAME:scrypt` lines in `[research.ui] accounts_file` with owner-only permissions; loaf generates every password and prints it once; the UI never sees the file; exports exclude it.
 - [x] **RUI-4** The gate sets an `HttpOnly`, `SameSite=Strict` session cookie for 12 h, forwards no cookies, answers no cross-origin requests, forbids framing, takes 4 sign-ins at a time (429 beyond), waits 1 s after a failure and logs every sign-in.
 - [x] **RUI-5** The UI has no route out; it reads research models and a copy of the datasets read-only, and writes only `ui/` of the training volume.
-- [x] **RUI-6** A second internal network without a route out connects the UI to the stock Ollama, whose OpenAI-compatible API is the `eval_url` of an MS-SWIFT evaluation; Ollama is never wrapped or patched.
+- [x] **RUI-6** A second internal network without a route out (`research-llm`) connects the UI and the measurement worker of `loaf research measure` (EXP-7) to the stock Ollama's OpenAI-compatible API; Ollama is never wrapped or patched.
 - [x] **RUI-7** Checkpoint evaluation runs offline inside MS-SWIFT training (`--eval_use_evalscope`) on custom datasets from `config/research/datasets/`; no benchmark download is attempted; NLTK's `punkt_tab` is pinned in the image, so EvalScope's default metrics (BLEU, Rouge) work offline.
 - [x] **RUI-8** Every UI account is a trusted operator with full access to one shared UI process that can run arbitrary commands and, via Ollama's API, manage chat models; removing the account ends access.
 

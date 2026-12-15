@@ -26,7 +26,8 @@ from .statusline import shorten
 # Each group holds one subject. The standard groups run first, ordered by their runtime, shortest first, so a
 # broken basic check fails early. The opt-in groups, which are skipped without their [tests] switch, follow strictly
 # after them, again shortest first. A class with opt-in tests must hold only opt-in tests, so that the standard
-# groups never show an opt-in skip. Keep fixtures together within each group.
+# groups never show an opt-in skip. Keep fixtures together within each group. A standard test finishes within two
+# seconds on the reference host; a longer one belongs to an opt-in group, such as the Docker and Debian package workflows.
 TEST_GROUPS = (
     # Standard groups.
     ("Acceleration", ("test_acceleration.AccelerationTests",)),
@@ -55,11 +56,13 @@ TEST_GROUPS = (
     ("Docker and Debian package workflows", (
         "test_acceleration.AccelerationDockerTests", "test_docker.ComposeContractTests",
         "test_docker.BuiltImageTests", "test_docker.ShellHelperTests", "test_docker.DockerTests", "test_debian",
+        "test_package.WorkflowPreviewTests",
     )),
     ("Open Terminal and MCPO workflows", ("test_terminal_server.TerminalServerDockerTests", "test_mcpo.McpoWorkflowTests")),
     ("Native account workflow", ("test_docker_native_accounts",)),
     ("Model serving and transfer on CPU", ("test_docker_gpu.CpuModelWorkflowTests",)),
     ("Model serving and transfer on GPU", ("test_docker_gpu.GpuModelWorkflowTests",)),
+    ("Research worker workflow", ("test_docker_swift",)),
 )
 MODEL_WORKFLOW_ORDER = {
     name: order for order, name in enumerate((
@@ -84,7 +87,6 @@ PRECONDITION_GROUP = "Test Precondition"
 CAPABILITY_SCORES = {
     PRECONDITION_GROUP: 0.02,
     "Acceleration": 0.03,
-    "Login service": 0.03,
     "Setup and deployment": 0.05,
     "WebUI, Open Terminal and MCPO unit tests": 0.03,
     "Configuration and CLI": 0.03,
@@ -95,7 +97,8 @@ CAPABILITY_SCORES = {
     "Model catalog": 0.05,
     "Docker and Debian package workflows": 15.0,
     "Open Terminal and MCPO workflows": 30.0,
-    "Login service workflow": 4.0,
+    "Native account workflow": 4.0,
+    "Research worker workflow": 120.0,
     "Model serving and transfer on CPU": 60.0,
     "Model serving and transfer on GPU": 120.0,
 }

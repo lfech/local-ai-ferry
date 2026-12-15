@@ -1,6 +1,6 @@
 # LLM research implementation to-do
 
-Status: implementation started · account changes revised 2026-12-10, pending author review
+Status: M0 done, M1 implemented and awaiting the author test (2026-12-15) · account changes revised 2026-12-10, pending author review
 
 **Target:** Ollama serves GGUF chat models to Open WebUI. MS-SWIFT with vLLM trains and evaluates safetensors research models, whose results are exported as GGUF chat models and re-evaluated in Ollama before release (author decision, 2026-12-10). MS-SWIFT is the sole primary research platform. OpenLIT is the sole supported observability dashboard. Ferry owns offline deployment, experiment orchestration, artifact provenance, promotion and rollback; upstream tools own the learning algorithms. A working prototype (M0) comes first; all other milestones follow it.
 
@@ -48,6 +48,23 @@ extends the prototype. [Research requirements](../specification/requirements.md#
 
 **M0 gate:** On one host, a chat model answers in Open WebUI, and a research model is trained, exported,
 re-evaluated in Ollama and used in Open WebUI, offline after preparation, and both stores survive backup and restore.
+
+## M1 — MS-SWIFT owns research
+
+[Proposal roadmap](llm-research.md#6-roadmap) · [Author test](llm-research.md#7-m1-author-test)
+
+- [x] **M1.1 · Export from UI checkpoints.** `loaf research export CHECKPOINT --as NAME` takes LoRA and full
+  checkpoints below `ui/`; `train`, `evaluate` and `compare` are removed.
+- [x] **M1.2 · Offline checkpoint evaluation.** EvalScope runs inside MS-SWIFT training on the dataset folder.
+- [x] **M1.3 · Measurement through Ollama.** `loaf research measure` scores the served export over `research-llm`.
+- [x] **M1.4 · Registration like `model import`.** The export stops chat serving only for the import (decision I12);
+  the UI and its jobs keep running.
+- [x] **M1.5 · Live check on CPU.** UI training, export, measurement, release to one Open WebUI user and withdrawal
+  (2026-12-15). [Verification record](../records/verification.md)
+- [ ] **M1.6 · Author test** on the GPU host, including the CUDA worker and the browser steps.
+
+**M1 gate:** A checkpoint trained and evaluated in the UI is exported, measured through Ollama, released to one Open
+WebUI user and withdrawn again, while the UI keeps running.
 
 ## Later milestones
 
@@ -115,7 +132,7 @@ Rauthy sign-in, device grants and cold restore checks are historical evidence. [
 
 **OBS gate:** Verified legacy archive restoration, telemetry reconciliation, rollback rehearsal, privacy enforcement and preservation of required experiment/evaluation workflows. If a necessary workflow has no qualified replacement, defer final removal rather than silently lose it.
 
-[Proposal §7](llm-research.md#data-accounts-insight-and-backup)
+[Proposal §5](llm-research.md#data-accounts-insight-and-export)
 
 ## P1 — Shared-base inference and artifact ownership
 
@@ -200,7 +217,7 @@ Specialist tools remain isolated job integrations, not competing primary researc
 
 **P2 gate — mandatory usability acceptance:** An engineer with no Python/ML-framework experience, using the documented supported workflow, can select an objective and prepared dataset, start an approved recipe, follow progress, compare candidate against baseline and submit the artifact for approval without custom code. Record a representative usability walkthrough, actual time/steps and friction points. Also require isolated job/UI execution, budget enforcement, release rejection/rollback, fresh offline restore and researcher-scoped comparison. If the native UI is unsuitable, deliver the minimal safe recipe launcher/report workflow before marking P2 complete.
 
-[Proposal §6](llm-research.md#release)
+[Proposal §5](llm-research.md#release)
 
 ## P3 — Qualify additional methods independently
 
@@ -221,7 +238,7 @@ Specialist tools remain isolated job integrations, not competing primary researc
 
 **P3 gate:** Each method and adapter lifecycle capability is independently qualified and discoverable via the catalog; unsupported methods remain disabled. No regression in shared serving, privacy or P2 usability.
 
-[Proposal §5](llm-research.md#6-roadmap)
+[Proposal §6](llm-research.md#6-roadmap)
 
 ## P4 — Optional isolated advanced research and repeated learning
 

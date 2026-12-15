@@ -187,7 +187,7 @@ deployment as [the transfer guide](docs/transfer.md#debian-import) describes.
 | [Host integrations](docs/integrations.md) | Run loaf as a systemd service |
 | [MCPO tool server](docs/mcpo.md) | Prepare and transfer pinned npm and Python tools for Open WebUI |
 | [Web search](docs/web-search.md) | Optional keyless SearXNG backend for Open WebUI web search |
-| [Research](docs/research.md) | MS-SWIFT training, evaluation, export and comparison of research models, with the web UI |
+| [Research](docs/research.md) | MS-SWIFT training and evaluation in the web UI, export of checkpoints as chat models and their measurement through Ollama |
 | [Insight](docs/insight.md) | OpenLIT and the telemetry collector for chat traces |
 | [Troubleshooting](docs/troubleshooting.md) | GPU access, imports and deployment failures |
 | [CLI reference](docs/cli-help.md) | Every command and its options, the one place that explains them |
@@ -211,8 +211,8 @@ deployment as [the transfer guide](docs/transfer.md#debian-import) describes.
 | [AMD GPU proposal](docs/proposals/done/amd-gpu-support.md) | ROCm and ROCDXG acceleration for native Debian and WSL2; implemented, ⚠️ untested on AMD hardware |
 | [Live model research and insight](docs/proposals/done/llm-insight.md) | Summary of the research workbench and the insight dashboards: decisions, evidence, gates and open items |
 | [Login service proposal](docs/proposals/rejected/login-service.md) | Historical design of the retired shared sign-in service |
-| [Research and adaptation platform proposal](docs/proposals/llm-research.md) | Proposed next research slice: MS-SWIFT, optional vLLM and OpenLIT as the one dashboard; not implemented |
-| [LLM research implementation to-do](docs/proposals/llm-research-todo.md) | Requirements, implementation steps and acceptance checks awaiting approval |
+| [Research and adaptation platform proposal](docs/proposals/llm-research.md) | MS-SWIFT research with export to Ollama; M0 and M1 implemented, M1 author test pending |
+| [LLM research implementation to-do](docs/proposals/llm-research-todo.md) | Milestones, implementation steps and acceptance checks; later milestones awaiting approval |
 
 ## Development disclosure
 
