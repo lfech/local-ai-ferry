@@ -580,14 +580,14 @@ class DockerTests(unittest.TestCase):
             # setup's settings make the directory a project with the packaged deployment files.
             (project / "config").mkdir()
             (project / "config/config.ini").write_bytes((TESTS_DIR / "fixtures/defaults/config.ini").read_bytes())
-            # Every backup folder carries a launcher; the fixture stands in for the standalone executable.
+            # Every export folder carries a launcher; the fixture stands in for the standalone executable.
             (project / "dist").mkdir()
             (project / "dist/loaf").write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
             launcher = [sys.executable, "-m", "loaf"]
-            command([*launcher, "--namespace", source, "backup", "models", "--export-dir", "archives"], cwd=project)
+            command([*launcher, "--namespace", source, "export", "models", "--export-dir", "archives", "--yes"], cwd=project)
             bundle, = (project / "archives").iterdir()
-            # Models carry no namespaced resources, so they restore into another deployment version.
-            restore = [*launcher, "--namespace", target, "restore", "models", "--archive", str(bundle)]
+            # Models carry no namespaced resources, so they import into another deployment version.
+            restore = [*launcher, "--namespace", target, "import", "models", "--archive", str(bundle), "--yes"]
             command(restore, cwd=project)
             self.assertEqual(store_shell(target_volume, "ls /ollama/config").split(), ["local.model", "source.model"])
             command([*restore, "--delete"], cwd=project)

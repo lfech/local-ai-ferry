@@ -9,6 +9,69 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-16 11:22 CET — M1 author test walked in a browser; whole-program reviews
+
+- Scope: working tree on `llm-research` after commit 9613e31 with the 10:30 changes. Five subagent reviews (AI
+  reviews, not qualified or independent reviews): a code review of the checkpoint list, a live user-perspective walk
+  of the §7 author test, line coverage, requirement traceability and a whole-program defect review.
+- Live walk (09:58–11:19, namespaces `rx` and `rx2`, `swift_mode = cpu`, `run offline --cpu`, Playwright 1.57
+  Chromium): steps 1–8 and 10 pass; the MS-SWIFT UI trained through the sign-in gate with the unchanged "Other params"
+  (150 steps, about 22 min, training precision `float32`); `research list` showed a checkpoint every 30 steps with loss
+  and `test_general_qa` (0.7368 at step 30, then 1.0000) while training ran; the UI container's start time was the same
+  before and after both exports; measured 1.0000 (30 samples) against the checkpoint's 1.0000, and 0.6353 for an
+  8-step run against 0.7433 at 5 samples. Open WebUI: the new user saw no model, after the grant only the export, after
+  the revoke none; a second self-registration got 403. Step 9 failed as written: an export without `installers` in a
+  source checkout did not build the launcher, and §7 named `ollama-offline` instead of the import's helper image
+  `ollama-online`. With both worked around, both stores arrived in `rx2` with 9 and 263 files and `research list
+  --namespace rx2` listed 11 checkpoints and both exports. The default deployment was untouched (start times).
+- Fixed after the walk: export builds the launcher for every type selection (regression test fails without the fix);
+  §7 names `ollama-online`, the UI's fields, buttons and accordions, `ferry-tuned:latest` and the access dialog;
+  the guide gives the real path `output/<model>/v<N>-<time>/checkpoint-<step>`, the CPU precision and the log refresh;
+  the checkpoint line shows `(eval_limit N)` beside the scores.
+- Code review of the list: crash paths on odd `trainer_state.json` (deep nesting, non-list history, huge integers),
+  a FIFO that blocked the list, a false "changed" marker above 16 MiB, LoRA/full shown for checkpoints that export
+  refuses for other reasons, unbounded operator text. All fixed with tests; the script ran in `loaf/ollama-offline:rx`
+  with the production options on a tree with a FIFO.
+- Coverage (stdlib `sys.monitoring`, fast suite): 83.5 % of lines. Least covered: `swift/export.py` 0 %, `mcpo/runtime.py`
+  24 %, `swift/gate.py` 46 %, `testing.py` 60 %, `locks.py` 70 %, `signing.py` 70 %. Ranked gaps in issue 15.
+- Traceability and defect review: opt-in tests and the release and Debian checks still called the removed `backup` and
+  `restore` (fixed, not run: they need Docker); a gate accounts line with a regex-valid but unusable hash failed at
+  sign-in (now refused at start); a superscript digit in a run folder crashed `research list` (fixed); dead constants
+  and functions, stale comments and messages (fixed); the swift build context gained a `.dockerignore` (cached build
+  checked). Findings that need the author are issues 1–18.
+- Suite: 616 tests, 72 opt-in skips, all others pass (`loaf test --badges`).
+- Not run: GPU and the CUDA worker; the Docker, Debian and release suites after their command fix; gate expiry,
+  logout and the 429 limit in a browser.
+
+## 2026-12-16 10:30 CET — Checkpoints in research list; author-test workflow
+
+- Scope: working tree on `llm-research` after commit 9613e31: `loaf research list` with the web UI's checkpoints,
+  next-command hints of `research list`, `export` and `measure`, the proposal's §7 author test. The author's default
+  deployment was not touched.
+- Implementation: a read-only, network-less container of the offline Ollama image walks `ui/` and reads each
+  `checkpoint-N/trainer_state.json` and `args.json`; loaf prints path, what `research export` makes of it (the export
+  worker's own rule: `tuner_type`/`train_type` and `adapter_config.json`; a path that `checked_checkpoint` refuses),
+  base model, step, last loss, last `test_*` scores with their step, and exports made from it. The SHA-256 of the
+  trainer state is compared with the export manifest's.
+- Expected: a real MS-SWIFT checkpoint is listed with its step, loss and both EvalScope scores; malformed files,
+  ten or more runs and operator-made folder names neither break nor garble the list; hints keep `--namespace`.
+- Observed: unit suite 615 tests, 72 opt-in skips, all others pass (`loaf test --badges`, 21 s). The CPU worker gate
+  `test_evaluation_in_training_and_the_measurement_of_the_export_run_offline` (images `loaf/swift:rx`,
+  `loaf/ollama-offline:rx`, MS-SWIFT 4.6.2) passed in 79 s with the new checks: step 2, tuner `lora`, base
+  `/models/tiny`, `test_general_qa` and `test_general_mcq` read from the real checkpoint, and its trainer-state
+  SHA-256 equals the export manifest's. `loaf research list` in a scratch project copy (namespace `rx`) printed the
+  empty hints, then a synthetic volume's checkpoint with "exported as" through Docker; the volume was removed.
+- §7 setup block: with an uncommitted checkout it writes nothing (the checkout's `config.ini` stayed unchanged); with
+  a clean copy `loaf status` showed namespace `loaf-rx`, packaged defaults plus the copy's `config.ini`, optional
+  services skipped. MS-SWIFT 4.6.2 checked in the image: the web UI appends "Other params" after its own arguments,
+  so `--eval_steps 30 --save_steps 30` win; default batch size 1 and `split_dataset_ratio` 0.
+- Audit (auditor subagent, fresh context; AI review, not a qualified review): forgeable scores next to the release
+  decision, LoRA/full label differing from the export's rule, hints without `--namespace`, run order v10 before v2,
+  a malformed file breaking the list, `eval`/`runs`/`logs` pruned outside run folders and a depth limit of 4, scores
+  of an earlier step unmarked, and the §7 copy differing from the working tree. All fixed and covered by tests.
+  The author approved the EXP-6 amendment for the checkpoint listing.
+- Not run: GPU, the CUDA worker, the browser steps of the author test, the full M1 walk with the new list.
+
 ## 2026-12-15 10:45 CET — M1 gate live on CPU; fast default test run
 
 - Scope: working tree on `llm-research` after commit 2c74577, project copy from `git archive` in namespace `rx`
@@ -810,184 +873,3 @@ Older entries use the current command and project names in examples.
 - Ran the seven documentation tests before and after the draft. The local-link test reports the same 12
   references in the development and verification records to moved or removed proposals. The new to-do’s
   links and README entry pass. Runtime and Docker checks are pending implementation approval.
-
-## 2026-12-05 18:40 +0100 — Chat trace filter installed with telemetry
-
-- Before: OpenLIT's `otel_traces` had 0 rows, `otel_metrics_gauge` 2410 and `otel_metrics_sum` 1000 (scrapes),
-  and Open WebUI had no functions.
-- After `loaf build` and `loaf run online`: Open WebUI holds `loaf_chat_traces` (filter, active, global, owned by
-  the administrator). The filter's `outlet`, called in the Open WebUI container with a test chat, produced a span
-  `chat loaf-check` of service `open-webui-chats` in OpenLIT's `otel_traces` within seconds; the test row was
-  deleted from OpenLIT again. Its copy in Langfuse stays.
-- A first build failed because the Open WebUI `.dockerignore` admits only listed files; it now lists the filter.
-- A unit test covers install, owner, code update, the kept administrator switch and removal. The standard suite
-  ran 539 tests, OK with 63 opt-in skips. Not verified: a chat through the browser.
-
-## 2026-12-05 18:32 +0100 — One administrator address per namespace, OpenLIT's ClickHouse host
-
-- After `loaf build` and `loaf run online` on this host: OpenLIT's `DatabaseConfig` and its ClickHouse connector
-  name `insight-openlit-clickhouse` instead of `research-openlit-clickhouse`; OpenLIT's and Langfuse's only
-  accounts and the login account are `admin@loaf.localhost`; the restored Rauthy-only login image is healthy.
-- A new unit test covers the namespace-derived `tls_host`, also with `--namespace`. The standard suite (538, 63
-  opt-in skips) and the Compose contract Docker tests pass.
-- The Caddy redirect was verified before its removal (302 from `localhost:3100` to `login.localhost:3100`) and is
-  no longer in the image.
-
-## 2026-12-05 17:57 +0100 — Insight rename, build step count, Langfuse on dotless domains, orphan removal
-
-- Standard suite after the rename and the later changes: 537 tests, OK with 63 opt-in skips.
-- `docker compose config` with and without the research overlay: the collector gets `insight-langfuse-secrets` and
-  the `telemetry` network, and with research also `research-key` and `research-control`.
-- A real `loaf run online` after the rename failed: `loaf-insight-langfuse-clickhouse-1` and the OpenLIT ClickHouse
-  restarted with exit 76 while the orphaned `loaf-research-*` containers held the same volumes; PostgreSQL shut down
-  once on its invalid lock file and restarted cleanly, and its `users` table still answers. The orphaned containers
-  were stopped (not removed), after which every insight store became healthy. A throwaway Compose project
-  confirmed that `up --remove-orphans` removes only the container of a removed service, keeping another profile's
-  service and a one-off container.
-- The build step count gives 64/64 on the finished `data/logs/build.log`; without crediting exports it gave 59/64,
-  as BuildKit showed five shared steps only once.
-- The Langfuse patch replaced 39 patterns in the server bundle, 4 in the browser bundle and 2 in zod's package.
-  With `LANGFUSE_INIT_USER_EMAIL=admin@localhost`, the upstream image stops with `Invalid environment variables:
-  LANGFUSE_INIT_USER_EMAIL`, the patched one starts.
-- Not verified: an OIDC sign-in to Langfuse as `<user>@localhost` through the login service; the research gate; a
-  new `loaf run` that removes the stopped orphans; the step count during a live build.
-
-## 2026-12-05 17:19 +0100 — Faster lifecycle and status, dashboard proxy sites, step progress, example adapters
-
-- Lifecycle times on this host (WSL2, warm images), before → after: `loaf run online` 18.6 s → about 15.9 s,
-  `loaf restart` about 34 s → 26 s, `loaf stop` about 16 s → 9–11 s. A first start with an empty OpenLIT volume
-  took 88 s; OpenLIT's ClickHouse alone went 64.6 s → 5.2 s on its first start and 33 s → 1.4 s to stop.
-- `loaf status` went 3.9 s → 1.7–1.9 s with the deployment stopped and 3.2 s → 2.3 s with it running. Apart from
-  the times, its output was the same.
-- The real headers of the example recipe's base model and both adapters (first 24 MB and 4 MB, fetched by HTTP
-  range) pass `gguf.adapter_identity`: 198 pairs each, ranks 64 and 32, alpha equal to the rank, F32 tensors.
-  Before the fix they failed on `token_embd.weight`. The recipe passes `validate_recipe`. Not run: staging and a
-  run with the 4.7 GB model on a GPU.
-- New unit tests cover the flipped embedding pair, the dashboard proxy sites and url validation, and the progress
-  text with its width limit. The standard suite ran 535 tests, OK with 63 opt-in skips.
-- Not verified: the research gate after the controller pin (the run was interrupted); Langfuse and OpenLIT
-  sign-in behind a real proxy; whether an existing login service database takes over changed client redirects;
-  the progress text during a real build or download.
-
-## 2026-12-05 16:18 +0100 — Progress line during long tests and fixtures
-
-- A new unit test checks both running labels and their 5 s threshold. The progress tests pass.
-
-## 2026-12-05 16:11 +0100 — Test groups by subject and runtime
-
-- `loaf test -v` on this host listed the groups in the new order. The precondition and the eight standard groups
-  passed 469 tests without a skip; all 63 skips fell into the six opt-in groups after them (catalog 1, Docker and Debian 41, Open
-  Terminal and MCPO 8, research workflow 1, CPU 6, GPU 6).
-- The default report showed only the indented `Total` line, then `Ran 532 tests` and `OK (skipped=63)`.
-- With `RUN_DOCKER_TESTS=1`, `ComposeContractTests` passed 15/15 after the stage fix.
-- Not run: the other opt-in groups. `AccelerationDockerTests` needs no Docker fixture and runs before the
-  fixture classes of its group.
-
-## 2026-12-05 16:25 +0100 — Compact default test progress
-
-- The default progress tests pass. Captured output now updates one total line with a trailing status instead
-  of printing a line at each group; the terminal layout keeps the separate `OK [in progress]` second line.
-- The full suite ran 531 tests with 84 opt-in skips. Three package tests error only because the local install
-  has no editable-install metadata and no installed license files.
-
-## 2026-12-05 16:15 +0100 — Aligned test progress counters
-
-- `loaf test -v` shows the suite and total counts in the same columns for 11-case and 531-case totals, with the
-  `| ETA` separator. The progress-format tests pass, and the full suite ran 531 tests with the usual 3
-  environment-only package errors.
-
-## 2026-12-05 16:05 +0100 — Unified failure output and advisory guides
-
-- The failure-output test checks the `    |` indentation and the `Full output: dist/tests/test.log` line, and
-  the KeyboardInterrupt test checks the 130 exit and `Interrupted.` message.
-- The full suite ran 531 tests with 84 opt-in skips. Three package tests error only because the local install
-  has no editable-install metadata and no installed license files.
-
-## 2026-12-05 15:55 +0100 — Step ETAs, test grouping and interrupt handling
-
-- New tests cover the statusline bar/ETA and the learned moving-average duration, and that `loaf test`
-  returns 130 with `Interrupted.` on `KeyboardInterrupt`.
-- The regrouped suite reports `Other checkout tests` with 68 tests and no static skips; the `Acceleration`
-  group holds the two AMD-only skips, and the Docker research gate sits with the Docker workflows.
-- The full suite ran 531 tests with 84 opt-in skips. Three package tests error only because the local install
-  has no editable-install metadata and no installed license files. An interrupted `loaf test` printed
-  `Interrupted.` without a traceback.
-
-## 2026-12-05 15:20 +0100 — Readability comments across the codebase
-
-- A snapshot of 128 code files was compared after the pass: all Python token streams and all comment-stripped
-  non-Python lines are identical, so no code or string changed.
-- The fast suite ran 529 tests with 84 opt-in skips. Three package tests error only because the local install
-  has no editable-install metadata and no installed license files.
-
-## 2026-12-05 14:45 +0100 — SLOC counter
-
-- `bash -n scripts/slocs.sh` passes. Running it on the checkout counted 137 source files, 31,276 SLOC without
-  comments and 32,659 with comments.
-
-## 2026-12-05 14:40 +0100 — Quiet downloads and updated completion
-
-- New tests assert that `download mcpo` and `download research` print their status line and hide the MCPO and
-  adapter output without `-v`, while `-v` shows it.
-- `loaf completion print` contains `secrets` and `--allow-secrets-printing`; `loaf completion install` updated
-  `/home/lukas/.local/share/bash-completion/completions/loaf`.
-- The fast suite ran 529 tests with 84 opt-in skips. Three package tests error only because the local install
-  has no editable-install metadata and no installed license files.
-
-## 2026-12-05 14:30 +0100 — Test output levels, runtime estimates and loaf secrets
-
-- `loaf secrets` printed the secret labels and their files without values. `-v` refused on a pipe without
-  `--allow-secrets-printing`; with the flag it printed the values and omitted the CA, TLS certificate and key.
-  The tests also cover login disabled and the permission-without-verbose error.
-- `loaf test` showed the overall counter by default, each suite with `-v`, and each case with `-vv`. The
-  first-run note counted the estimated cases, and the host factor replaced `n/a`.
-- The fast suite ran 527 tests with 84 opt-in skips. Three package tests error only because the local install
-  has no editable-install metadata and no installed license files.
-
-## 2026-12-05 14:15 +0100 — Command output levels and the loaf.localhost administrator
-
-- `loaf --dry-run run offline -v` printed the step descriptions without `+` command lines; `-vv` printed the
-  Compose commands, including `LOAF_LOGIN_ADMIN_EMAIL=admin@loaf.localhost` and
-  `LOAF_LANGFUSE_ADMIN_EMAIL=admin@loaf.localhost`.
-- The fast suite ran 522 tests with 84 opt-in skips. Three package tests error only because the local install
-  has no editable-install metadata and no installed license files.
-- Not run: a live `loaf run` with `-v`/`-vv` against Docker; the Compose output path is covered by the mocked
-  launcher tests.
-
-## 2026-12-05 14:05 +0100 — Faster startup and the login administrator from TLS_HOST
-
-- A full `loaf run online` start completed in 13.5 s with every container healthy; the login ready message
-  names `admin@localhost`. A `loaf run research` restart completed in 17.7 s. Before, OpenLIT waited about 66 s
-  for its ClickHouse container, whose entrypoint ran the init scripts through a temporary server on every start.
-  The ClickHouse container now starts in a few seconds on a populated volume.
-- Rauthy's bootstrap administrator is `admin@localhost` for the default `tls_host = localhost`. Langfuse's
-  validator rejects that address, so its init owner is `admin@localhost.localdomain`; the stack starts and the
-  caveat is documented for sharing the account with a real domain.
-- The fast suite ran 521 tests with 84 opt-in skips; three package tests error only because the local install
-  has no editable-install metadata and no installed license files. The login, documentation, setup and
-  deployment tests pass.
-- Not run: a first-start ClickHouse init after removing the volume. The first start keeps the 120 s
-  healthcheck start period.
-
-## 2026-12-05 13:55 +0100 — Research startup modes, login defaults and Rauthy MFA
-
-- The fast suite ran 521 tests with 84 opt-in skips. Three package tests error because the local install has no
-  editable-install metadata and no installed license files; the research, login, readiness, deployment, setup
-  and documentation tests pass.
-- New fast tests cover the master `manual` mode holding every service back while the hook stays on, the
-  services and images each mode selects, and Open WebUI restoring sign-up when the login service is turned
-  off. The shipped-values check now follows the working config, which enables login and the research services.
-- Not run: a real `loaf run research` with `[research] enabled = manual`, and the email OTP flow, which has no
-  SMTP server in this deployment.
-
-## 2026-12-05 13:45 +0100 — Login service over plain HTTP and behind a reverse proxy
-
-- A disposable Rauthy 0.38.0 container with `LISTEN_SCHEME=http`, `PUB_URL=login.localhost:3199`,
-  `RP_ID=login.localhost`, `RP_ORIGIN=http://login.localhost:3199` and `COOKIE_MODE=danger-insecure` answered
-  `/auth/v1/account` and `/auth/v1/health` with 200 over plain HTTP, also when the request carried
-  `Host: localhost:3199`. Its discovery document named `http://login.localhost:3199/auth/v1/`.
-- The fast suite ran 520 tests with 84 opt-in skips. Three package tests error in the scratch copy because
-  its virtualenv has no editable-install metadata and no installed license files; the login, integration,
-  documentation and setup tests pass. A real browser sign-in through Open WebUI with the new default was not
-  run, and the running deployment still uses the previous TLS configuration until the next `loaf run`.
-

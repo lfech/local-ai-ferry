@@ -591,7 +591,7 @@ class Settings:
                                            env="LOAF_WEB_SEARCH_RESULT_COUNT")
 
 
-    # [research.training] enabled builds the MS-SWIFT worker image and turns on loaf research export. [research.ui] starts the worker's MS-SWIFT web interface behind a sign-in gate on this host.
+    # [research.training] enabled builds the MS-SWIFT worker image and turns on loaf research list, export and measure. [research.ui] starts the worker's MS-SWIFT web interface behind a sign-in gate on this host.
     research_training_enabled: bool = setting("research.training", boolean_value, False)
     research_ui_enabled: str = setting("research.ui", service_mode_value, "false")
     research_ui_port: int = setting("research.ui", port_value, 7861, env="LOAF_RESEARCH_UI_PORT")

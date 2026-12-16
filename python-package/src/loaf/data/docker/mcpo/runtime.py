@@ -65,7 +65,7 @@ def check_lock(lock, registry, name, version):
 # Build a self-contained venv from a hash-pinned requirements lock using uv.
 def prepare_python(project, spec, output):
     if not shutil.which("uv"):
-        raise ValueError("The MCPO image lacks Python tool support. Rebuild it with 'loaf build' or restore a compatible image.")
+        raise ValueError("The MCPO image lacks Python tool support. Rebuild it with 'loaf build' or import a compatible image with 'loaf import images'.")
 
     requirements = project / "requirements.in"
     requirements.write_text(spec + "\n", encoding="ascii")

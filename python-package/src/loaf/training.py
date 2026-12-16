@@ -11,14 +11,12 @@ from datetime import datetime, timezone
 import importlib.util
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
-import sys
 from typing import Sequence
 
 from . import assets, config, models
-from .deployment import Step
 
 IMAGE = "loaf/swift"
 UI_SERVICE = "research-ui"
@@ -39,7 +37,6 @@ EXPORTS_FOLDER = "exports"
 IMPORT_RECORD = "chat-import.json"
 # The internal network between Ollama and the research web UI, and the folder prefix of one measurement.
 LLM_NETWORK = "research-llm"
-MEASURE_PREFIX = "measure-"
 MEASURE_TYPES = ("general_qa", "general_mcq")
 
 
@@ -298,7 +295,7 @@ def checked_checkpoint(value: str) -> str:
     parts = value.split("/")
     if not all(CHECKPOINT_PART.fullmatch(part) and part != ".." for part in parts):
         raise TrainingError(f"{value!r} is not a checkpoint path below ui/ of {VOLUME}: give it relative to ui/, such "
-                            "as output/v0-20261212-101010/checkpoint-50, without '..' or an absolute path.")
+                            "as output/qwen2.5-0.5b-instruct/v0-20261212-101010/checkpoint-50, without '..' or an absolute path.")
     return value
 
 
@@ -515,6 +512,148 @@ def describe_outputs(entries: Sequence[dict]) -> list[str]:
     return lines
 
 
-# Print a training error in the CLI's expected format.
-def print_error(message: str) -> None:
-    print(f"Error: {message}", file=sys.stderr)
+# --- Listing the checkpoints of the web UI ---
+# Runs inside the Ollama image: one JSON list of the checkpoint folders below ROOT (ui/ of the training volume), with
+# the facts that choose one to export. trainer_state.json of a checkpoint holds the log up to its step: the last
+# train loss and the last EvalScope scores, which MS-SWIFT logs as test_<dataset>. Web UI operators can write all of
+# it, so the values are reported, not trusted, and the SHA-256 of the state lets the list notice a change after export.
+CHECKPOINT_SCRIPT = """
+import hashlib, json, math, os, re, stat, sys
+LIMIT = 16 << 20
+def number(value):
+    # Finite numbers only: no bool, NaN, infinity or integers too large for a float.
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        value = float(value) if isinstance(value, int) and abs(value) >= 2 ** 53 else value
+    except OverflowError:
+        return None
+    return value if math.isfinite(value) else None
+def load(path):
+    # A regular file only (no link, FIFO or device that could block); hashed whole, parsed up to LIMIT bytes.
+    try:
+        handle = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except OSError:
+        return None, None
+    with os.fdopen(handle, "rb") as file:
+        if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
+            return None, None
+        digest, data = hashlib.sha256(), bytearray()
+        try:
+            while chunk := file.read(1 << 20):
+                digest.update(chunk)
+                if len(data) <= LIMIT:
+                    data += chunk
+        except OSError:
+            return None, None
+    try:
+        value = json.loads(bytes(data)) if len(data) <= LIMIT else None
+    except Exception:
+        value = None
+    return (value if isinstance(value, dict) else None), digest.hexdigest()
+root, found = sys.argv[1], []
+for folder, children, files in os.walk(root):
+    depth = folder[len(root):].count(os.sep)
+    if re.fullmatch(r"checkpoint-[0-9]+", os.path.basename(folder)) and "trainer_state.json" in files:
+        children[:] = []
+        state, digest = load(os.path.join(folder, "trainer_state.json"))
+        arguments = (load(os.path.join(folder, "args.json"))[0] if "args.json" in files else None) or {}
+        history = state.get("log_history") if state else None
+        history = [entry for entry in history if isinstance(entry, dict)] if isinstance(history, list) else []
+        loss = next((number(entry.get("loss")) for entry in reversed(history) if number(entry.get("loss")) is not None), None)
+        scored = next((entry for entry in reversed(history)
+                       if any(key.startswith("test_") and number(value) is not None for key, value in entry.items())), {})
+        tuner, model = arguments.get("tuner_type") or arguments.get("train_type"), arguments.get("model")
+        found.append({"path": os.path.relpath(folder, root), "step": number((state or {}).get("global_step")),
+                      "tuner": tuner if isinstance(tuner, str) else None, "adapter": "adapter_config.json" in files,
+                      "weights": {"adapter": "adapter_model.safetensors" in files, "config": "config.json" in files,
+                                  "safetensors": any(name.endswith(".safetensors") for name in files)},
+                      "plugins": bool(arguments.get("external_plugins")),
+                      "model": model if isinstance(model, str) else None, "loss": loss,
+                      "scores": dict(sorted((key, number(value)) for key, value in scored.items()
+                                            if key.startswith("test_") and number(value) is not None)[:20]),
+                      "scores_step": number(scored.get("step")), "eval_limit": number(arguments.get("eval_limit")),
+                      "state_sha256": digest})
+    elif depth >= 6:
+        children[:] = []
+    elif "args.json" in files:
+        # A run folder: its EvalScope, TensorBoard and log folders hold no checkpoints.
+        children[:] = [child for child in children if child not in ("eval", "runs", "logs")]
+print(json.dumps(found))
+"""
+
+
+# The checkpoints that the web UI saved below ui/: runs in natural order (v2 before v10), each run by step.
+def checkpoints(project: Path, namespace: str, *, verbose: int = 0) -> list[dict]:
+    target = f"/runs/{UI_FOLDER}"
+    if subprocess.run(["docker", "volume", "inspect", volume_name(namespace)], cwd=project, stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL).returncode or not volume_has(
+            project, namespace, volume_name(namespace), "/runs", target):
+        return []
+    command = volume_command(namespace, volume_name(namespace), "/runs", "python3", "-c", CHECKPOINT_SCRIPT, target)
+    found = json.loads(run(command, project, verbose=verbose, what="Listing the checkpoints",
+                           stdout=subprocess.PIPE).stdout)
+
+    def natural(text: str) -> list:
+        return [(0, int(part), "") if index % 2 else (1, 0, part) for index, part in enumerate(re.split(r"([0-9]+)", text))]
+
+    return sorted(found, key=lambda entry: (natural(os.path.dirname(entry["path"])), entry["step"] or 0))
+
+
+# Text that web UI operators control, such as folder names: no control characters for the terminal, at most limit
+# characters.
+def printable(value: object, limit: int = 160) -> str:
+    text = "".join(character if character.isprintable() else "?" for character in str(value))
+    return text if len(text) <= limit else text[:limit - 3] + "..."
+
+
+# What loaf research export makes of a checkpoint, by the export worker's own checks in its order: LoRA, full, or
+# why it refuses. Only that the base model exists in the store is left to the export.
+def checkpoint_kind(entry: dict) -> str:
+    try:
+        checked_checkpoint(entry["path"])
+    except TrainingError:
+        return "not exportable: path"
+    if entry["plugins"]:
+        return "not exportable: external plugins"
+    model = PurePosixPath(entry["model"] or "")
+    if str(model.parent) != "/models" or model.name in ("", ".", ".."):
+        return "not exportable: base model not /models/NAME"
+    weights = entry["weights"]
+    if entry["tuner"] == "lora" and entry["adapter"]:
+        return "LoRA" if weights["adapter"] else "not exportable: no adapter_model.safetensors"
+    if entry["tuner"] == "full":
+        return "full" if weights["safetensors"] and weights["config"] else "not exportable: no safetensors and config.json"
+    return f"not exportable: {entry['tuner'] or 'no tuner in args.json'}"
+
+
+# One line per checkpoint, with the export folders that were made from it. The step, loss and scores are those that
+# the web UI logged; an export whose checkpoint state changed afterwards is marked.
+def describe_checkpoints(found: Sequence[dict], exports: Sequence[dict]) -> list[str]:
+    exported: dict[str, list[tuple[str, str | None]]] = {}
+    for entry in exports:
+        if manifest := entry.get("export-manifest.json"):
+            state = manifest["checkpoint"].get("files", {}).get("trainer_state.json", {}).get("sha256")
+            exported.setdefault(manifest["checkpoint"]["path"], []).append((entry["name"], state))
+    lines = []
+    for entry in found:
+        parts = [printable(entry["path"]), checkpoint_kind(entry), f"base {printable(entry['model'] or 'unknown')}"]
+        if entry["step"] is not None:
+            parts.append(f"step {entry['step']:g}")
+        if entry["loss"] is not None:
+            parts.append(f"loss {entry['loss']:.4f}")
+        parts += [f"{printable(key, 60)} {value:.4f}" for key, value in sorted(entry["scores"].items())]
+        if entry["scores"] and entry["scores_step"] not in (None, entry["step"]):
+            parts.append(f"(scored at step {entry['scores_step']:g})")
+        if entry["scores"] and entry["eval_limit"] is not None:
+            # The measurement of an export names its sample count too: compare scores of the same limit.
+            parts.append(f"(eval_limit {entry['eval_limit']:g})")
+        for name, state in exported.get(entry["path"], []):
+            # The export hashed the regular file; an unreadable one, such as a link, cannot be compared.
+            note = "" if state is None or state == entry["state_sha256"] else \
+                " (trainer state unreadable)" if entry["state_sha256"] is None else \
+                " (trainer state changed since the export)"
+            parts.append(f"exported as {name}{note}")
+        lines.append("  " + printable("  ".join(parts), limit=1000))
+    return lines
+

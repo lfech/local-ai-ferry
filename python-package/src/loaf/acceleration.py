@@ -11,8 +11,6 @@ import re
 from . import assets
 
 
-BACKENDS = ("cuda", "rocm")
-PLATFORMS = ("auto", "native", "wsl2")
 # One overlay per platform. Each resets the NVIDIA device request of the base Compose file.
 OVERLAYS = {"native": "compose.rocm.yml", "wsl2": "compose.rocm-wsl.yml"}
 OSRELEASE = Path("/proc/sys/kernel/osrelease")

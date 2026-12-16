@@ -1,6 +1,6 @@
 # Proposal: LLM research with MS-SWIFT
 
-**Status:** M0 and M1 implemented on `llm-research`; M1 awaits the [author test](#7-m1-author-test) ·
+**Status:** M0 and M1 implemented on `llm-research`; M1 awaits the [author test](llm-research-author-test.md) ·
 **Revised:** 2026-12-15 · [Implementation to-do](llm-research-todo.md) ·
 [Requirements](../specification/requirements.md#9-research) · [Architecture](../architecture.md#research-with-ms-swift) ·
 [Research guide](../research.md)
@@ -166,35 +166,15 @@ stock image: loaf configures it, never wraps or patches it.
 | Phase | Deliverable | Gate |
 | --- | --- | --- |
 | M0 | Two model stores, worker, export, compare, gated web UI | Done 2026-12-10: chat, train, evaluate, export, compare, backup and restore passed live offline |
-| M1 | Export from UI checkpoints, offline checkpoint evaluation, measurement through Ollama, removal of `train`, `evaluate` and `compare` | Implemented 2026-12-14, checked live on CPU 2026-12-15; the [author test](#7-m1-author-test) decides. Gate: a checkpoint trained and evaluated in the UI is exported, measured through Ollama, released to one Open WebUI user and withdrawn again, while the UI keeps running |
+| M1 | Export from UI checkpoints, offline checkpoint evaluation, measurement through Ollama, removal of `train`, `evaluate` and `compare` | Implemented 2026-12-14, checked live on CPU 2026-12-15; the [author test](llm-research-author-test.md) decides. Gate: a checkpoint trained and evaluated in the UI is exported, measured through Ollama, released to one Open WebUI user and withdrawn again, while the UI keeps running |
 
 Later, each in its own proposal: consent-based chat datasets, researcher workspaces, and specialist research (SEAL,
 model editing, merging) outside MS-SWIFT.
 
 ## 7. M1 author test
 
-The test walks the M1 gate on the author's GPU host. It uses a disposable namespace, so the default deployment
-keeps running; each step lists what to expect. Commands run with the checkout's `.venv/bin/loaf` from a copy of
-the checkout (`git archive HEAD`) whose `config/config.ini` sets `[launcher] namespace = m1`, `[webui] port = 3101`,
-`[research.ui] port = 7871`, `[research.training] enabled = true`, `[research.ui] enabled = manual`, and `enabled =
-false` in `[terminal_server]`, `[mcpo]`, `[web_search]`, `[insight.telemetry]` and `[insight.openlit]`.
-
-| # | Step | Expected |
-| --- | --- | --- |
-| 1 | `loaf build`, `loaf download models` (shipped `models.ini`: Granite 350M chat, Qwen2.5-0.5B-Instruct research) | The `loaf/swift:m1` worker (`swift_mode = cuda`, about 26 GB) is built; both models are imported, the research model with `loaf-model.json`. |
-| 2 | `loaf research ui-account alice`, `loaf run offline`, `loaf run research` | The password is printed once; serving and research report ready; `http://127.0.0.1:7871` asks for a sign-in and admits `alice` only. |
-| 3 | In the UI's training tab: model `/models/qwen2.5-0.5b-instruct`, dataset `/datasets/ferry-facts.jsonl`, LoRA, learning rate `5e-4`, 5 epochs; under "Other params" the evaluation arguments of [Evaluate checkpoints while training](../research.md#evaluate-checkpoints-while-training) with `ferry-qa.jsonl`, `--eval_limit 30`, `--check_model false`, and `--gradient_accumulation_steps 1 --eval_steps 30 --save_steps 30`. Start. | Training runs offline; the log shows `test_general_qa` next to the loss at each of the five evaluations, rising from the first; checkpoints appear below `output/` of `ui/`. |
-| 4 | `loaf research export output/<run>/checkpoint-<step> --as ferry-tuned` | Chat serving stops and starts again, the UI's start time is unchanged; `research list` shows the checkpoint, `ferry-tuned:latest` and "served by Ollama". |
-| 5 | `loaf research measure ferry-tuned --dataset ferry-qa.jsonl --limit 30` (the same limit as `--eval_limit`) | `measurement.json` records the dataset SHA-256, the GGUF SHA-256 and the scores; `research list` shows the score. It is close to, not equal to, the checkpoint's last `test_general_qa`. |
-| 6 | Open WebUI at port 3101: sign up the administrator, create a user, sign in as the user | The user sees no model; a second self-registration is refused. |
-| 7 | As administrator, give the user read access to `ferry-tuned` (Admin Panel, Settings, Models, the model's access; the user directly or through a group); chat as the user | The user sees and chats with `ferry-tuned` only; answers reflect the ferry facts. |
-| 8 | Remove the user from the model's access again | The user sees no model again; the administrator still sees `ferry-tuned` and Granite in Ollama. |
-| 9 | `loaf stop research`, `loaf export models-research models-training`, `docker tag loaf/ollama-offline:m1 loaf/ollama-offline:m1b` (the import's helper image), then `loaf import models-research models-training --archive FOLDER --namespace m1b` | Both commands show the parts and ask first; both research stores arrive with the same file counts; `loaf research list --namespace m1b` lists the export. |
-| 10 | `loaf docker rm all`, and again with `--namespace m1b`; delete the export folder | Only `loaf-m1` and `loaf-m1b` resources are listed and removed; the default deployment is untouched. |
-
-Checked live on CPU on 2026-12-15 (steps 2 to 8 through the API instead of the browser, a 4-step training instead of
-step 3). Not yet checked: the CUDA worker and GPU training since 2026-12-10, steps 3 and 7 in a browser.
-[Verification record](../records/verification.md)
+The [author test](llm-research-author-test.md#m1-author-test-on-the-gpu-host) walks the M1 gate on the author's GPU
+host in disposable namespaces, step by step with the expected results and a results table.
 
 ## 8. Sources
 

@@ -57,7 +57,6 @@ COMPONENTS = (
 )
 COMPONENT = {component.name: component for component in COMPONENTS}
 ALL_IMAGES = tuple(dict.fromkeys(image for component in COMPONENTS for image in component.images))
-ALL_SERVICES = tuple(service for component in COMPONENTS for service in component.services)
 PROFILE_SERVICES = {profile: tuple(service for component in COMPONENTS if component.profile == profile
                                    for service in component.services) for profile in PROFILES}
 

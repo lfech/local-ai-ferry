@@ -85,7 +85,7 @@ def cold_handoff(bundle, name, namespace, port, fixture, deb=None):
         target("docker", "info", "--format", "Storage driver: {{.Driver}}")
         launcher = ("env", "XDG_DATA_HOME=/work/cache", "/handoff/loaf")
         target(*launcher, "setup", timeout=300)
-        target(*launcher, "restore", timeout=600)
+        target(*launcher, "import", "--yes", timeout=600)
         target(*launcher, "run", "offline", "--cpu")
         target("python3", "-c", (FIXTURES / "webui_chat.py").read_text(),
                f"http://127.0.0.1:{port}", MODEL, input=json.dumps(fixture))
@@ -122,8 +122,8 @@ def cold_handoff(bundle, name, namespace, port, fixture, deb=None):
             target("dpkg", "--force-depends", "-i", "/handoff/loaf.deb")
             if "Debian package" not in target("loaf", "version", capture=True):
                 raise AssertionError("The installed loaf does not report the Debian package.")
-            target("loaf", "backup", "--verify", "--archive", "/handoff")
-            print("Debian package check passed. The system launcher verified the transferred backup offline.")
+            target("loaf", "export", "--verify", "--archive", "/handoff")
+            print("Debian package check passed. The system launcher verified the transferred export offline.")
     except (subprocess.SubprocessError, AssertionError, RuntimeError):
         subprocess.run(["docker", "logs", "--tail", "40", name], check=False)
         raise
@@ -223,10 +223,10 @@ def rehearse(executable, root, compression, retain, *, chat_only, ollama_mode, o
         print(f"Authenticated {device} inference and chat storage passed.", flush=True)
         if chat_only:
             return
-        launch("backup", "--no-terminal-server", timeout=600)
+        launch("export", "--no-terminal-server", "--yes", timeout=600)
         [bundle] = (source / "exports").iterdir()
         [archive] = bundle.glob("*.tar.gz")
-        print(f"Backup archive: {archive.stat().st_size:,} bytes", flush=True)
+        print(f"Export archive: {archive.stat().st_size:,} bytes", flush=True)
         if retain:
             retain.mkdir(mode=0o700)
             shutil.move(bundle, retain)
@@ -235,7 +235,7 @@ def rehearse(executable, root, compression, retain, *, chat_only, ollama_mode, o
             with os.fdopen(fd, "w", encoding="utf-8") as output:
                 json.dump(credentials, output, indent=2)
                 output.write("\n")
-            print(f"Retained backup: {bundle}", flush=True)
+            print(f"Retained export: {bundle}", flush=True)
         cold_handoff(bundle, version + "-cold", namespace, port, {
             "credentials": credentials, "account": account, "chat_id": chat_id, "messages": messages,
         }, deb)
@@ -250,7 +250,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path, help="Standalone loaf executable to test")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--keep", type=Path, help="Retain the backup and fixture login in a new directory")
+    mode.add_argument("--keep", type=Path, help="Retain the export and fixture login in a new directory")
     mode.add_argument("--chat-only", action="store_true", help="Run the short authenticated chat without a handoff")
     parser.add_argument("--gpu", action="store_true", help="Use the CUDA 13 fixture for --chat-only")
     parser.add_argument("--compression", type=int, choices=range(10), default=1,

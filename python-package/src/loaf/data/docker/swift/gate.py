@@ -56,14 +56,26 @@ def hash_password(password: str, *, n: int = 2 ** 14, r: int = 8, p: int = 1, sa
     return f"scrypt${n}${r}${p}${base64.b64encode(salt).decode()}${base64.b64encode(digest).decode()}"
 
 
-def verify_password(password: str, stored: str) -> bool:
+# The scrypt parameters, salt and digest of a stored hash, or None when hashlib.scrypt could not use them.
+def hash_parts(stored: str) -> tuple[int, int, int, bytes, bytes] | None:
     match = HASH_FORMAT.fullmatch(stored)
     if match is None:
-        return False
+        return None
     n, r, p = (int(value) for value in match.group(1, 2, 3))
-    if n > 2 ** 16 or r > 16 or p > 4:
+    if not (2 <= n <= 2 ** 16 and n & (n - 1) == 0 and 1 <= r <= 16 and 1 <= p <= 4):
+        return None
+    try:
+        salt, expected = (base64.b64decode(value, validate=True) for value in match.group(4, 5))
+    except ValueError:
+        return None
+    return (n, r, p, salt, expected) if salt and len(expected) >= 16 else None
+
+
+def verify_password(password: str, stored: str) -> bool:
+    parts = hash_parts(stored)
+    if parts is None:
         return False
-    salt, expected = (base64.b64decode(value) for value in match.group(4, 5))
+    n, r, p, salt, expected = parts
     digest = hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=len(expected), maxmem=128 * 2 ** 20)
     return hmac.compare_digest(digest, expected)
 
@@ -76,7 +88,7 @@ def parse_accounts(text: str) -> dict[str, str]:
         if not line or line.startswith("#"):
             continue
         name, _, stored = line.partition(":")
-        if not ACCOUNT_NAME.fullmatch(name) or not HASH_FORMAT.fullmatch(stored) or name in accounts:
+        if not ACCOUNT_NAME.fullmatch(name) or hash_parts(stored) is None or name in accounts:
             raise ValueError(f"line {number} of the accounts file is not a unique NAME:scrypt$... entry")
         accounts[name] = stored
     return accounts

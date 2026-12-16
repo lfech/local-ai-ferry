@@ -51,7 +51,7 @@ re-evaluated in Ollama and used in Open WebUI, offline after preparation, and bo
 
 ## M1 — MS-SWIFT owns research
 
-[Proposal roadmap](llm-research.md#6-roadmap) · [Author test](llm-research.md#7-m1-author-test)
+[Proposal roadmap](llm-research.md#6-roadmap) · [Author test](llm-research-author-test.md)
 
 - [x] **M1.1 · Export from UI checkpoints.** `loaf research export CHECKPOINT --as NAME` takes LoRA and full
   checkpoints below `ui/`; `train`, `evaluate` and `compare` are removed.
@@ -61,7 +61,7 @@ re-evaluated in Ollama and used in Open WebUI, offline after preparation, and bo
   the UI and its jobs keep running.
 - [x] **M1.5 · Live check on CPU.** UI training, export, measurement, release to one Open WebUI user and withdrawal
   (2026-12-15). [Verification record](../records/verification.md)
-- [ ] **M1.6 · Author test** on the GPU host, including the CUDA worker and the browser steps.
+- [ ] **M1.6 · [Author test](llm-research-author-test.md)** on the GPU host, including the CUDA worker and the browser steps.
 
 **M1 gate:** A checkpoint trained and evaluated in the UI is exported, measured through Ollama, released to one Open
 WebUI user and withdrawn again, while the UI keeps running.

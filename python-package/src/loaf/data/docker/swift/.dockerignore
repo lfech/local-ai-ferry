@@ -1,0 +1,8 @@
+# The Dockerfile copies only the worker scripts and the pinned requirements.
+*
+!Dockerfile
+!swift_common.py
+!export.py
+!measure.py
+!gate.py
+!requirements*.txt

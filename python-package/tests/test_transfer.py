@@ -1535,6 +1535,23 @@ class TransferTests(StockDefaultsTestCase):
         self.assertIn("Cannot export Python wheels from the local cache.", self.progress.getvalue())
         self.assertFalse(self.export_dir.exists())
 
+    # A source checkout builds the launcher for every export, not only for one with installers (M1 walk, step 9).
+    def test_a_checkout_builds_the_launcher_for_an_export_without_installers(self):
+        (self.project / cli.PACKAGE_SCRIPT).parent.mkdir(parents=True, exist_ok=True)
+        (self.project / cli.PACKAGE_SCRIPT).write_text("#!/bin/sh\n")
+        (self.project / "python-package").mkdir(exist_ok=True)
+        (self.project / "python-package/pyproject.toml").write_text("")
+        launcher = (self.project / cli.DIST_DIR / "loaf").read_bytes()
+        (self.project / cli.DIST_DIR / "loaf").unlink()
+
+        def build(project, script, verbose=0):
+            (project / cli.DIST_DIR / "loaf").write_bytes(launcher)
+            return 0
+
+        with patch("loaf.cli.build_executable", side_effect=build) as built:
+            self.assertEqual(self.invoke("export", "config"), 0, self.progress.getvalue())
+        built.assert_called_once()
+
     # Without a terminal, export and import show their table and refuse to change anything unless --yes is given.
     def test_export_and_import_need_a_terminal_or_yes(self):
         self.assertEqual(self.invoke("export", "config", yes=False), 1)

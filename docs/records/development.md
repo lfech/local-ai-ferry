@@ -9,6 +9,48 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-16 11:22 CET — Author-test fixes from the browser walk and the whole-program reviews
+
+- Author direction: amend EXP-6 for the checkpoint listing; deep code and user-perspective test; review the whole
+  program for untested code and code without requirements.
+- `loaf export` of a source checkout builds the launcher for every selection of types, not only with `installers`
+  (step 9 of the author test failed without it).
+- `research list` shows `(eval_limit N)` of a checkpoint's scores; robust against malformed, huge, linked or FIFO
+  state files; the checkpoint kind follows all of the export worker's refusals except the store lookup.
+- Gate: `parse_accounts` refuses hashes that scrypt cannot use (power of two, base64, sizes), so the gate fails at
+  start instead of at a sign-in.
+- Opt-in tests, `release_handoff.py` and `debian_package_checks.sh` use `export`/`import --yes` instead of the removed
+  `backup`/`restore`.
+- Removed dead code (`training.print_error`, `MEASURE_PREFIX`, `insight.ALL_SERVICES`, `acceleration.BACKENDS`,
+  `PLATFORMS`, six vLLM-era keys in `mcpo_connections.py`); `drop_restored` is `drop_imported`; stale backup/restore
+  wording in messages and comments; settings comments of `[research.*]` match RUI-1 and the default selection.
+- Guides: §7 of the proposal with the UI's real controls, `ferry-tuned:latest`, the access dialog and the right helper
+  image; research guide with the real checkpoint path, the CPU precision, the log refresh and a measured sample line.
+- Issues 1–18 record the findings that need the author, with proposed fixes; four complexity proposals.
+- Author request: the M1 author test moved from §7 of the proposal into its own guide,
+  `docs/proposals/llm-research-author-test.md`, with prerequisites, setup, ten steps and a results table; §7, the
+  to-do, the proposal status and the README link to it.
+
+## 2026-12-16 10:30 CET — M1 author-test workflow: checkpoints in research list
+
+- Author direction: continue the author-test preparation with the focus on a good workflow.
+- `loaf research list` lists the web UI's checkpoints below `ui/` before the exports: the path that `research export`
+  takes, LoRA or full, base model, step, last train loss, the last `test_<dataset>` scores that MS-SWIFT logs into
+  `trainer_state.json`, and the exports made from it. Before, the author had to find the run folder and the
+  checkpoint's score in the UI's log. A read-only, network-less Ollama-image container walks `ui/` (six folder levels;
+  `eval/`, `runs/` and `logs/` of a run folder are skipped); control characters of operator-made folder names are
+  not printed. After the audit: the kind follows the export worker's rule and names why export would refuse a
+  checkpoint; runs sort naturally (v2 before v10); malformed files are skipped field by field; scores of an earlier
+  step say so; an export is marked when the checkpoint's `trainer_state.json` no longer has the SHA-256 that its
+  manifest recorded, because web UI accounts can rewrite it.
+- Author approval (same day): requirement EXP-6 now names the checkpoint listing beside the export listing.
+- Empty lists name the next command; `research export` ends with the `research measure` command for the new export,
+  and `research measure` says that the list shows both scores.
+- The proposal's §7 author test is copyable: a setup block writes the disposable project's `config.ini`, step 3 gives
+  the complete "Other params" line, step 4 picks the checkpoint from `research list` and names the `docker inspect`
+  check of the UI's start time.
+- Guides: CLI reference and research guide (with a sample listing) describe the list.
+
 ## 2026-12-15 10:45 CET — M1 prepared for the author test; fast default test run
 
 - Author direction: no merge of `main`, no new functionality; stabilize M1 and prepare the proposal for the author test.

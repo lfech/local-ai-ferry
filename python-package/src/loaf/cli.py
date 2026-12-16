@@ -926,7 +926,7 @@ COMMAND_HELP = {
         "Without a profile, stop stops every service.",
     ),
     "docker": CommandHelp("List or remove the deployment's containers, images, volumes and networks."),
-    "research": CommandHelp("Export MS-SWIFT checkpoints as chat models, and manage the web UI accounts."),
+    "research": CommandHelp("List, export and measure MS-SWIFT checkpoints as chat models, and manage the web UI accounts."),
     "export": CommandHelp(
         "Save the deployment in a portable export folder.",
         (*TRANSFER_OPTIONS, "--verify", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--yes"),
@@ -998,13 +998,17 @@ COMPLETION_HELP = {
 RESEARCH_OPTIONS = ("--config-dir", "--namespace")
 RESEARCH_HELP = {
     "list": CommandHelp(
-        "List the GGUF exports of MS-SWIFT checkpoints.", RESEARCH_OPTIONS,
-        "Each export shows its checkpoint, chat model and GGUF SHA-256, and whether Ollama still serves that GGUF."),
+        "List the MS-SWIFT checkpoints of the web UI and their GGUF exports.", RESEARCH_OPTIONS,
+        "Each checkpoint below ui/ shows its path for 'loaf research export', LoRA, full or why export refuses it,\n"
+        "base model, step, last train loss and last evaluation scores as the web UI logged them, and the exports made\n"
+        "from it. Each export shows its checkpoint, chat model and GGUF SHA-256, whether Ollama still serves that\n"
+        "GGUF, and its latest measurement."),
     "export": CommandHelp(
         "Convert an MS-SWIFT checkpoint to a GGUF file and import it into Ollama as a chat model.",
         (*RESEARCH_OPTIONS, "--dry-run", "--as", "--quantization", "--template"),
-        "CHECKPOINT is a checkpoint folder below ui/ of the research training volume, given relative to ui/, such as\n"
-        "output/v0-20261212-101010/checkpoint-50, LoRA or full-parameter, trained on a research model of the store.\n"
+        "CHECKPOINT is a checkpoint folder below ui/ of the research training volume, given relative to ui/ as\n"
+        "'loaf research list' shows it, such as output/qwen2.5-0.5b-instruct/v0-20261212-101010/checkpoint-50, LoRA or\n"
+        "full-parameter, trained on a research model of the store.\n"
         "--as names the new chat model; an existing Ollama model is never replaced. The import stops the serving\n"
         "profile that runs and starts it again afterwards (on CPU if it served on CPU). Quantizations: " + ", ".join(training.QUANTIZATIONS) + " (default Q8_0)."),
     "measure": CommandHelp(
@@ -1885,12 +1889,13 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
             # Fails here, before the executable builds, when the wheels are not cached. It builds the cache that the
             # archive step reuses, so it cannot run before the confirmation, which must not change anything.
             transfer.prepare_installer_wheels(scope.project_dir)
-            if script is not None:
-                print("Build fallback launcher", file=sys.stderr, flush=True)
-                result = build_executable(scope.project_dir, script, verbose=args.verbose)
-                if result:
-                    return result
-                executable = scope.project_dir / DIST_DIR / "loaf"
+        # Every export folder carries the launcher that imports it, whatever the types.
+        if script is not None:
+            print("Build fallback launcher", file=sys.stderr, flush=True)
+            result = build_executable(scope.project_dir, script, verbose=args.verbose)
+            if result:
+                return result
+            executable = scope.project_dir / DIST_DIR / "loaf"
 
         # Run the export's preparatory Compose steps as the bundle is written.
         def prepare_services():
@@ -2063,7 +2068,7 @@ def import_command(args, scope: Scope, *, archive: transfer.Archive, components,
 # --- loaf model import and loaf model export ---
 # Register a local GGUF file or Hugging Face folder as a model and add its entry to the model list.
 def model_import_command(args, scope: Scope, compose: Compose, models_file: Path, source: str) -> int:
-    """Import PATH with the container that loaf import used to run, then add [models.<store>.NAME] with its path."""
+    """Import PATH with the offline import container, then add [models.<store>.NAME] with its path."""
     path = Path(source).expanduser().resolve()
     model_set, section = models.local_entry(models_file, args.as_name, path)
     lock_path = scope.project_dir / PROJECT_LOCK
@@ -2083,9 +2088,13 @@ def model_import_command(args, scope: Scope, compose: Compose, models_file: Path
 def resume_note(scope: Scope, resumed: Sequence[str]) -> str:
     if resumed:
         return f"The {' and '.join(resumed)} serving profile runs again."
-    return "No serving profile ran. Next: " + next_command(
-        scope.project_dir, scope.override_dir, None if scope.namespace_name == scope.settings.namespace_name
-        else scope.namespace_name, "run", "offline", system=scope.system_mode)
+    return "No serving profile ran. Next: " + scope_command(scope, "run", "offline")
+
+
+# A copyable follow-up command for the deployment of scope, with --namespace only when it is not the configured one.
+def scope_command(scope: Scope, *arguments: str) -> str:
+    return next_command(scope.project_dir, scope.override_dir, None if scope.namespace_name == scope.settings.namespace_name
+                        else scope.namespace_name, *arguments, system=scope.system_mode)
 
 
 # Copy a model out of its volume for another host.
@@ -2362,7 +2371,7 @@ def measure_export(args, scope: Scope, compose: Compose, export: str) -> int:
     if measurement:
         print(f"Measured {export} on {args.dataset}: score {measurement['score']:.4f} "
               f"({measurement['samples']} samples, {measurement['folder']}). Compare it with the checkpoint's "
-              "evaluation before the administrator grants access.", flush=True)
+              "evaluation, which loaf research list shows beside it, before the administrator grants access.", flush=True)
     return 0
 
 
@@ -2393,14 +2402,20 @@ def research_ui_account(args, scope: Scope, compose: Compose, name: str) -> int:
     return 0
 
 
-# loaf research list: the exports.
+# loaf research list: the web UI's checkpoints, then the exports.
 def research_list(args, scope: Scope, compose: Compose) -> int:
     settings, namespace = scope.settings, scope.namespace
     training.require_enabled(settings)
-    lines = training.describe_outputs(training.outputs(scope.project_dir, namespace, container=running_ollama(compose),
-                                                       verbose=args.verbose))
-    print(f"Exports ({training.volume_name(namespace)}, {training.EXPORTS_FOLDER}/)")
-    print("\n".join(lines) if lines else "  none", flush=True)
+    exports = training.outputs(scope.project_dir, namespace, container=running_ollama(compose), verbose=args.verbose)
+    found = training.checkpoints(scope.project_dir, namespace, verbose=args.verbose)
+    volume = training.volume_name(namespace)
+    print(f"Checkpoints ({volume}, {training.UI_FOLDER}/)")
+    print("\n".join(training.describe_checkpoints(found, exports)) if found else
+          f"  none: train in the MS-SWIFT web UI ({scope_command(scope, 'research', 'ui-account', 'NAME')}, then "
+          f"{scope_command(scope, 'run', 'research')})")
+    lines = training.describe_outputs(exports)
+    print(f"Exports ({volume}, {training.EXPORTS_FOLDER}/)")
+    print("\n".join(lines) if lines else f"  none: {scope_command(scope, 'research', 'export', 'CHECKPOINT', '--as', 'NAME')}", flush=True)
     return 0
 
 
@@ -2436,7 +2451,8 @@ def export_chat(args, scope: Scope, compose: Compose, checkpoint: str, options: 
                                  settings=scope.settings)
     training.record_import(project, namespace, name, ollama_name, verbose=args.verbose)
     print(f"Export {name} is imported as {ollama_name}. {resume_note(scope, resumed)} "
-          "The model stays hidden from Open WebUI users until the administrator grants access.", flush=True)
+          "The model stays hidden from Open WebUI users until the administrator grants access. Measure it first: "
+          + scope_command(scope, "research", "measure", name, "--dataset", "FILE"), flush=True)
 
 
 # Parse arguments, validate the workflow and dispatch to a command.

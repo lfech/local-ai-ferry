@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 from textwrap import dedent
 import time
@@ -23,6 +24,7 @@ from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
 from uuid import uuid4
 
+from loaf import training
 from tests import DATA
 
 DOCKER_TESTS = os.environ.get("RUN_DOCKER_TESTS") == "1"
@@ -180,9 +182,19 @@ class SwiftCpuEndToEndTests(SwiftWorkerCase):
         qa = json.loads(next(path for path in reports if path.name == "general_qa.json").read_text(encoding="utf-8"))
         self.assertIn("mean_bleu-1", [metric["name"] for metric in qa["metrics"]])
         self.assertIn("mean_Rouge-L-R", [metric["name"] for metric in qa["metrics"]])
+        # loaf research list reads the step, the loss and both scores from the checkpoint's trainer state.
+        listed = subprocess.run([sys.executable, "-I", "-c", training.CHECKPOINT_SCRIPT, str(workspace.ui)],
+                                capture_output=True, text=True, check=True)
+        found = {entry["path"]: entry for entry in json.loads(listed.stdout)}
+        self.assertEqual((found[checkpoint]["step"], found[checkpoint]["tuner"], found[checkpoint]["model"]),
+                         (2, "lora", "/models/tiny"))
+        self.assertEqual(set(found[checkpoint]["scores"]), {"test_general_qa", "test_general_mcq"})
+        self.assertIsInstance(found[checkpoint]["loss"], float)
 
         workspace.export(self.image, checkpoint, "measured")
         manifest = workspace.read("measured", "export-manifest.json")
+        # The list marks an export only when the checkpoint's state changed afterwards: here it matches.
+        self.assertEqual(manifest["checkpoint"]["files"]["trainer_state.json"]["sha256"], found[checkpoint]["state_sha256"])
         (workspace.exports / "measured/chat-import.json").write_text(json.dumps(
             {"chat": "exported:latest", "gguf_sha256": manifest["gguf"]["sha256"]}), encoding="utf-8")
         network = f"loaf-measure-test-{uuid4().hex[:8]}"

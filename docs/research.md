@@ -18,11 +18,26 @@ The training volume is the `models-training` export type; the worker image belon
 
 ## Export a checkpoint
 
-Train in the web UI, then name a checkpoint folder relative to `ui/`:
+Train in the web UI, then pick a checkpoint and name its folder relative to `ui/`:
 
 ```bash
-loaf research export output/v0-20261212-101010/checkpoint-50 --as qwen-facts
 loaf research list
+loaf research export output/qwen2.5-0.5b-instruct/v0-20261212-101010/checkpoint-50 --as qwen-facts
+```
+
+`loaf research list` shows every checkpoint below `ui/` (up to six folder levels deep) with that path, LoRA, full or
+why `research export` would refuse it (path, external plugins, a base model outside `/models/NAME`, tuner or missing
+safetensors; that the base model is in the store, the export itself checks), the base model, the step, the last train loss and the last
+[evaluation scores](#evaluate-checkpoints-while-training), and the exports made from it. The step, loss and scores
+are what the web UI logged in the checkpoint's `trainer_state.json`, which every web UI account can change; an
+export whose checkpoint state changed after the export is marked, since the export manifest holds its SHA-256:
+
+```text
+Checkpoints (loaf-models-training, ui/)
+  output/qwen2.5-0.5b-instruct/v0-20261212-101010/checkpoint-50  LoRA  base /models/qwen2.5-0.5b-instruct  step 50  loss 0.3512  test_general_qa 0.9120  (eval_limit 20)  exported as qwen-facts
+Exports (loaf-models-training, exports/)
+  qwen-facts  checkpoint output/qwen2.5-0.5b-instruct/v0-20261212-101010/checkpoint-50  chat qwen-facts:latest  GGUF 3f2a9c81d0e4  served by Ollama
+    measured 0.8840 on ferry-qa.jsonl (general_qa, 20 samples) at 2026-12-12T10:45:12+00:00
 ```
 
 The checkpoint is LoRA or full-parameter and its `args.json` names a research model of the store, `/models/NAME` in the
@@ -90,7 +105,9 @@ the UI from another machine through your own SSH tunnel to the port; do not publ
 
 MS-SWIFT's own `swift eval` and the UI's evaluation tab cannot run offline: they import `opencompass`, which the worker
 does not ship. Evaluate during training instead. In the training tab open "Extra settings" and enter the arguments in
-"Other params" (the `--name value` form, without spaces inside the JSON):
+"Other params" (the `--name value` form, without spaces inside the JSON). With `swift_mode = cpu`, set the training
+precision to `float32`: the default `bfloat16` needs a GPU, and the UI then only shows "Error", the reason being in
+`docker logs` of the `research-ui` container:
 
 ```text
 --eval_use_evalscope true --eval_steps 50 --eval_limit 20 --eval_generation_config {"max_tokens":512,"temperature":0} --eval_dataset general_qa --eval_dataset_args {"general_qa":{"local_path":"/datasets/ferry-qa.jsonl"}}
@@ -103,7 +120,8 @@ training took, not how well a model generalizes; evaluate real work on examples 
 scores of the same dataset can be compared.
 
 Each evaluation writes EvalScope's reports below the run's `eval/` folder and logs `test_general_qa`, the first metric's
-score, next to the loss. `/datasets` holds the settings layers' `research/datasets/` files. Two EvalScope formats work
+score, next to the loss; `loaf research list` shows it with the checkpoint. The UI's log view stops updating early:
+press "Show running status" again to refresh it. `/datasets` holds the settings layers' `research/datasets/` files. Two EvalScope formats work
 offline, with the default metrics (BLEU, Rouge and accuracy; the worker image carries NLTK's `punkt_tab`, so nothing is
 downloaded):
 
@@ -130,8 +148,8 @@ The command refuses unless Ollama runs, serves exactly the export's GGUF and joi
 enabled`, then `loaf run`). A disposable read-only worker without capabilities reads the dataset read-only and writes
 only `measure-<UTC time>/` into the export's folder: `measurement.json` (dataset and its SHA-256, chat model, GGUF
 SHA-256, EvalScope and MS-SWIFT versions, limit, scores) and EvalScope's report. `loaf research list` shows the
-latest score. Compare it with the checkpoint's evaluation score on the same dataset before the administrator grants
-access to the chat model.
+latest score below the export, and the checkpoint's evaluation score in the checkpoint's line. Compare both on the
+same dataset before the administrator grants access to the chat model.
 
 ## Export and import
 

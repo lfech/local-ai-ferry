@@ -1,8 +1,8 @@
 """Apply loaf's settings, managed MCPO connections, terminal defaults, the current terminal key and the chat trace
 filter to Open WebUI.
 
-Restore runs this file as a script in the restored WebUI image: python3 -c SCRIPT [terminal] [mcpo] removes only
-loaf's connections for the services that the backup left out.
+Import runs this file as a script in the imported WebUI image: python3 -c SCRIPT [terminal] [mcpo] removes only
+loaf's connections for the services that the export left out.
 
 Open WebUI stores most settings in its database and reads them on each request, so writing the rows takes effect
 in a running WebUI. It seeds a missing row from the environment; this sync also replaces stored rows with loaf's
@@ -23,12 +23,6 @@ DATABASE = Path("/app/backend/data/webui.db")
 CONFIG_KEY = "tool_server.connections"
 MODEL_DEFAULTS_KEY = "models.default_metadata"
 API_KEYS_KEY = "auth.enable_api_keys"
-OLLAMA_BASE_URLS_KEY = "ollama.base_urls"
-OLLAMA_API_CONFIGS_KEY = "ollama.api_configs"
-OPENAI_ENABLE_KEY = "openai.enable"
-OPENAI_BASE_URLS_KEY = "openai.api_base_urls"
-OPENAI_API_KEYS_KEY = "openai.api_keys"
-OPENAI_API_CONFIGS_KEY = "openai.api_configs"
 TERMINAL_CONNECTIONS_KEY = "terminal_server.connections"
 BANNERS_KEY = "ui.banners"
 LOGIN_FORM_KEY = "ui.enable_login_form"
@@ -426,11 +420,11 @@ def open_settings(database):
     return db
 
 
-# Remove only loaf's records for services that a restored backup left out.
-def drop_restored(kinds, database=DATABASE):
-    """Remove what loaf saved for the services that a backup left out ("terminal", "mcpo"), and nothing else.
+# Remove only loaf's records for services that an imported export left out.
+def drop_imported(kinds, database=DATABASE):
+    """Remove what loaf saved for the services that an export left out ("terminal", "mcpo"), and nothing else.
 
-    Restore runs this in the restored WebUI image. An emptied terminal list loses its row, so that a later start
+    Import runs this in the imported WebUI image. An emptied terminal list loses its row, so that a later start
     with the terminal server enabled seeds loaf's connection again.
     """
     db = open_settings(database)
@@ -453,7 +447,7 @@ def drop_restored(kinds, database=DATABASE):
                     db.execute("UPDATE config SET value = ? WHERE key = ?", (json.dumps(kept), TERMINAL_CONNECTIONS_KEY))
                 else:
                     db.execute("DELETE FROM config WHERE key = ?", (TERMINAL_CONNECTIONS_KEY,))
-                print("Removed loaf's saved terminal connection from the restored Open WebUI data.")
+                print("Removed loaf's saved terminal connection from the imported Open WebUI data.")
 
         # Strip loaf's defaults from model metadata, leaving other model settings alone.
         def without_loaf(metadata):
@@ -463,7 +457,7 @@ def drop_restored(kinds, database=DATABASE):
                 metadata = select_tools(metadata, [])
             if "terminal" in kinds and metadata.get("terminalId") == TERMINAL_CONNECTION_ID:
                 metadata = select_terminal(metadata, False)
-                print("Removed loaf's default terminal machine from the restored Open WebUI data.")
+                print("Removed loaf's default terminal machine from the imported Open WebUI data.")
             return metadata
 
         update_setting(db, MODEL_DEFAULTS_KEY, {}, without_loaf)
@@ -512,4 +506,4 @@ def environment(environ, database=DATABASE):
 
 # Restore hook: argv lists services whose saved records must be removed.
 if __name__ == "__main__":
-    drop_restored(set(sys.argv[1:]))
+    drop_imported(set(sys.argv[1:]))

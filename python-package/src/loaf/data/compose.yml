@@ -83,7 +83,7 @@ x-webui: &webui
     # active, and removes it again with false.
     LOAF_CHAT_TRACES: "${LOAF_CHAT_TRACES:-false}"
     # Keep the session signing key with the accounts, so that sign-ins survive new containers and profile
-    # switches and move with the webui backup type. Open WebUI's start.sh creates the file when it is missing.
+    # switches and move with the chats export type. Open WebUI's start.sh creates the file when it is missing.
     WEBUI_SECRET_KEY_FILE: /app/backend/data/.webui_secret_key
   ports:
     - target: 8080
@@ -519,7 +519,7 @@ secrets:
   terminal-apt-repository-source:
     environment: LOAF_TERMINAL_BUILD_APT_REPOSITORY_SOURCE
 
-# --- Durable data: these literal names are also used by backup/restore commands ---
+# --- Durable data: these literal names are also used by export/import commands ---
 volumes:
   models:
     # The deployment namespace, loaf or loaf-NAME, starts each literal name; the key is the archive type.

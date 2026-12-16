@@ -2,10 +2,10 @@
 
 > ℹ️ [AI and Development Disclosure](#development-disclosure)&nbsp;&nbsp;-&nbsp;&nbsp;Read before use
 
-[![CLI baseline · 2026-12-10 20:36 — 488/490 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-10-203623-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
+[![CLI baseline · 2026-12-16 11:22 — 522/522 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-16-112233-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
 
 [![Docker · 2026-12-05 16:24 — 42/43 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-12-05-162401-0100--test-badge-run)
-[![Open Terminal · 2026-12-10 20:36 — 21/21 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-10-203623-0100--test-badge-run)
+[![Open Terminal · 2026-12-16 11:22 — 21/21 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-16-112233-0100--test-badge-run)
 [![GPU inference · 2026-12-05 16:24 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-12-05-162401-0100--test-badge-run)
 [![Model catalog · 2026-12-05 11:02 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-12-05-110210-0100--test-badge-run)
 
@@ -212,6 +212,7 @@ deployment as [the transfer guide](docs/transfer.md#debian-import) describes.
 | [Live model research and insight](docs/proposals/done/llm-insight.md) | Summary of the research workbench and the insight dashboards: decisions, evidence, gates and open items |
 | [Login service proposal](docs/proposals/rejected/login-service.md) | Historical design of the retired shared sign-in service |
 | [Research and adaptation platform proposal](docs/proposals/llm-research.md) | MS-SWIFT research with export to Ollama; M0 and M1 implemented, M1 author test pending |
+| [LLM research author test](docs/proposals/llm-research-author-test.md) | Step-by-step M1 author test on the GPU host with expected results and a results table |
 | [LLM research implementation to-do](docs/proposals/llm-research-todo.md) | Milestones, implementation steps and acceptance checks; later milestones awaiting approval |
 
 ## Development disclosure

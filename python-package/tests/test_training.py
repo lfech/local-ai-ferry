@@ -6,8 +6,10 @@ import dataclasses
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -346,7 +348,6 @@ class MeasureTests(StockDefaultsTestCase):
     def test_the_worker_refuses_records_without_the_fields_of_their_format(self):
         """Chat messages would score 0 against an empty target, so the worker names the first unusable line."""
         import importlib.util
-        import sys
         swift = DATA / "docker/swift"
         sys.path.insert(0, str(swift))
         self.addCleanup(sys.path.remove, str(swift))
@@ -431,6 +432,157 @@ class ListTests(unittest.TestCase):
         self.assertIn("/runs/exports", training.LIST_SCRIPT)
 
 
+class CheckpointListTests(unittest.TestCase):
+    """loaf research list names the web UI's checkpoints with the facts that choose one to export."""
+
+    def run_script(self, root):
+        result = subprocess.run([sys.executable, "-I", "-c", training.CHECKPOINT_SCRIPT, str(root)],
+                                capture_output=True, text=True, check=True)
+        return {entry["path"]: entry for entry in json.loads(result.stdout)}
+
+    def checkpoint(self, root, path, state, arguments=None, files=("adapter_config.json",)):
+        folder = root / path
+        folder.mkdir(parents=True)
+        for name in files:
+            (folder / name).write_text("{}")
+        if arguments is not None:
+            (folder / "args.json").write_text(json.dumps(arguments))
+            (folder.parent / "args.json").write_text(json.dumps(arguments))
+        (folder / "trainer_state.json").write_text(state if isinstance(state, str) else json.dumps(state))
+
+    def test_the_script_reads_step_loss_scores_tuner_and_base_model(self):
+        lora = {"model": "/models/qwen", "tuner_type": "lora"}
+        history = [{"loss": 2.5, "step": 10}, {"test_general_qa": 0.25, "step": 10},
+                   {"loss": 0.75, "step": 20}, {"test_general_qa": 0.5, "step": 20}]
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for step in (10, 20):
+                self.checkpoint(root, f"output/v0-1/checkpoint-{step}", {"global_step": step, "log_history": [
+                    entry for entry in history if entry["step"] <= step]}, lora)
+            self.checkpoint(root, "output/v1-2/checkpoint-5", {"global_step": 5, "log_history": []}, None, ("config.json",))
+            # Not checkpoints: no trainer state, or a checkpoint name inside a run's eval/ folder.
+            (root / "output/v0-1/checkpoint-30").mkdir()
+            (root / "output/v0-1/eval/checkpoint-40").mkdir(parents=True)
+            (root / "output/v0-1/eval/checkpoint-40/trainer_state.json").write_text("{}")
+            # A free-text output folder named runs/ outside a run folder is searched, six levels deep.
+            self.checkpoint(root, "runs/a/b/c/v0-3/checkpoint-1", {"global_step": 1}, lora)
+            found = self.run_script(root)
+            digest = hashlib.sha256((root / "output/v0-1/checkpoint-20/trainer_state.json").read_bytes()).hexdigest()
+        self.assertEqual(set(found), {"output/v0-1/checkpoint-10", "output/v0-1/checkpoint-20", "output/v1-2/checkpoint-5",
+                                      "runs/a/b/c/v0-3/checkpoint-1"})
+        self.assertEqual(found["output/v0-1/checkpoint-20"],
+                         {"path": "output/v0-1/checkpoint-20", "step": 20, "tuner": "lora", "adapter": True,
+                          "weights": {"adapter": False, "config": False, "safetensors": False}, "plugins": False,
+                          "model": "/models/qwen", "loss": 0.75, "scores": {"test_general_qa": 0.5}, "scores_step": 20,
+                          "eval_limit": None, "state_sha256": digest})
+        self.assertEqual(found["output/v0-1/checkpoint-10"]["scores"], {"test_general_qa": 0.25})
+        self.assertEqual((found["output/v1-2/checkpoint-5"]["tuner"], found["output/v1-2/checkpoint-5"]["model"]),
+                         (None, None))
+
+    def test_the_script_survives_malformed_files(self):
+        """One odd file must not hide the other checkpoints or the exports."""
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            self.checkpoint(root, "output/v0/checkpoint-1", "[1, 2]", ["not", "a", "dict"])
+            self.checkpoint(root, "output/v0/checkpoint-2", "{broken", {"tuner_type": 3})
+            self.checkpoint(root, "output/v0/checkpoint-3", {"global_step": "3", "log_history": [
+                "text", {"loss": "high"}, {"test_general_qa": "good", "test_general_mcq": 0.5, "step": 2}]},
+                {"model": "/models/qwen", "train_type": "lora"})
+            found = self.run_script(root)
+            # Web UI accounts can write anything: deep nesting, odd types, huge or non-finite numbers, a FIFO that
+            # would block a reader, a link, a state too large to parse.
+            self.checkpoint(root, "output/v1/checkpoint-1", "[" * 100000, {"model": "/models/qwen"})
+            self.checkpoint(root, "output/v1/checkpoint-2", {"global_step": 1, "log_history": 5})
+            self.checkpoint(root, "output/v1/checkpoint-3", '{"global_step": 1e400, "log_history": [{"loss": 1' + "0" * 400
+                            + '}, {"loss": NaN}, {"test_a": Infinity, "test_b": 0.5, "step": 1}]}')
+            fifo = root / "output/v1/checkpoint-4"
+            fifo.mkdir()
+            os.mkfifo(fifo / "trainer_state.json")
+            linked = root / "output/v1/checkpoint-5"
+            linked.mkdir()
+            (linked / "trainer_state.json").symlink_to(root / "output/v0/checkpoint-3/trainer_state.json")
+            self.checkpoint(root, "output/v1/checkpoint-6", '{"global_step": 6, "log_history": [' + ",".join(
+                ['{"loss": 1.0, "step": 1}'] * 1000000) + "]}")
+            found = self.run_script(root)
+        self.assertEqual(len(found), 9)
+        self.assertEqual(found["output/v0/checkpoint-1"]["step"], None)
+        self.assertEqual(found["output/v0/checkpoint-2"]["tuner"], None)
+        third = found["output/v0/checkpoint-3"]
+        self.assertEqual((third["step"], third["loss"], third["scores"], third["scores_step"], third["tuner"]),
+                         (None, None, {"test_general_mcq": 0.5}, 2, "lora"))
+        self.assertEqual((found["output/v1/checkpoint-1"]["step"], found["output/v1/checkpoint-2"]["loss"]), (None, None))
+        odd = found["output/v1/checkpoint-3"]
+        self.assertEqual((odd["step"], odd["loss"], odd["scores"]), (None, None, {"test_b": 0.5}))
+        self.assertEqual([found[f"output/v1/checkpoint-{step}"]["state_sha256"] for step in (4, 5)], [None, None])
+        # Too large to parse, but hashed whole, so that the export's SHA-256 still matches.
+        large = found["output/v1/checkpoint-6"]
+        self.assertEqual(large["step"], None)
+        self.assertRegex(large["state_sha256"], r"^[0-9a-f]{64}$")
+        self.assertTrue(all(line.startswith("  output/") for line in training.describe_checkpoints(list(found.values()), [])))
+
+    def test_the_lines_sort_naturally_name_exports_and_mark_what_export_refuses(self):
+        def entry(path, step, tuner="lora", **extra):
+            return {"path": path, "step": step, "tuner": tuner, "adapter": True, "plugins": False,
+                    "weights": {"adapter": True, "config": True, "safetensors": True}, "model": "/models/qwen",
+                    "loss": None, "scores": {}, "scores_step": None, "eval_limit": None, "state_sha256": "s", **extra}
+        found = [entry("output/v10-2/checkpoint-5", 5), entry("output/v2-1/checkpoint-100", 100, loss=0.25,
+                                                               scores={"test_general_qa": 0.9}, scores_step=90,
+                                                               eval_limit=30),
+                 entry("output/v2-1/checkpoint-20", 20)]
+        docker = FakeDocker(existing={"/runs/ui"})
+        docker.replies = {"trainer_state.json": json.dumps(found).encode()}
+        with patch("loaf.training.subprocess.run", docker):
+            ordered = training.checkpoints(Path("."), "loaf")
+        self.assertEqual([item["path"] for item in ordered],
+                         ["output/v2-1/checkpoint-20", "output/v2-1/checkpoint-100", "output/v10-2/checkpoint-5"])
+        # Digits that str.isdigit accepts but int does not, such as superscripts, sort as text.
+        docker.replies = {"trainer_state.json": json.dumps([entry("1\u00b2/checkpoint-5", 5), entry("12/checkpoint-1", 1)]).encode()}
+        with patch("loaf.training.subprocess.run", docker):
+            self.assertEqual(len(training.checkpoints(Path("."), "loaf")), 2)
+        manifest = {"checkpoint": {"path": "output/v2-1/checkpoint-100",
+                                   "files": {"trainer_state.json": {"sha256": "s"}}}}
+        exports = [{"name": "tuned", "export-manifest.json": manifest},
+                   {"name": "older", "export-manifest.json": {"checkpoint": {**manifest["checkpoint"], "files": {
+                       "trainer_state.json": {"sha256": "other"}}}}},
+                   {"name": "broken"}, {"name": "legacy", "export-manifest.json": {"checkpoint": {
+                       "path": "output/v2-1/checkpoint-20"}}}]
+        lines = training.describe_checkpoints(ordered, exports)
+        self.assertEqual(lines[:2], [
+            "  output/v2-1/checkpoint-20  LoRA  base /models/qwen  step 20  exported as legacy",
+            "  output/v2-1/checkpoint-100  LoRA  base /models/qwen  step 100  loss 0.2500  test_general_qa 0.9000  "
+            "(scored at step 90)  (eval_limit 30)  exported as tuned  exported as older (trainer state changed since the export)"])
+        # The export worker's refusals (export.py), in its order.
+        none = {"adapter": False, "config": False, "safetensors": False}
+        cases = ((("o/checkpoint-1", "full"), {"adapter": False}, "full"),
+                 (("o/checkpoint-1", "vera"), {}, "not exportable: vera"),
+                 (("o/checkpoint-1", None), {}, "not exportable: no tuner in args.json"),
+                 (("o/checkpoint-1", "lora"), {"adapter": False}, "not exportable: lora"),
+                 (("o x/checkpoint-1", "lora"), {}, "not exportable: path"),
+                 (("o/checkpoint-1", "lora"), {"plugins": True}, "not exportable: external plugins"),
+                 (("o/checkpoint-1", "lora"), {"model": "Qwen/Qwen2.5"}, "not exportable: base model not /models/NAME"),
+                 (("o/checkpoint-1", "lora"), {"model": "/models/a/b"}, "not exportable: base model not /models/NAME"),
+                 (("o/checkpoint-1", "lora"), {"model": None}, "not exportable: base model not /models/NAME"),
+                 (("o/checkpoint-1", "lora"), {"weights": none}, "not exportable: no adapter_model.safetensors"),
+                 (("o/checkpoint-1", "full"), {"weights": {**none, "safetensors": True}},
+                  "not exportable: no safetensors and config.json"))
+        for (path, tuner), extra, expected in cases:
+            with self.subTest(expected=expected, extra=extra):
+                self.assertEqual(training.checkpoint_kind(entry(path, 1, tuner, **extra)), expected)
+        # Operator text is bounded: a long key or folder name is cut.
+        long = training.describe_checkpoints([entry("o/" + "x" * 500 + "/checkpoint-1", 1,
+                                                    scores={"test_" + "y" * 500: 1.0}, scores_step=1)], [])[0]
+        self.assertLess(len(long), 400)
+        # Folder names come from web UI operators: no control characters reach the terminal.
+        odd = [entry("output/\x1b[2Jv0/checkpoint-20", 20)]
+        self.assertEqual(training.describe_checkpoints(odd, []), ["  output/?[2Jv0/checkpoint-20  not exportable: path  base /models/qwen  step 20"])
+
+    def test_a_volume_without_ui_has_no_checkpoints(self):
+        docker = FakeDocker()
+        with patch("loaf.training.subprocess.run", docker):
+            self.assertEqual(training.checkpoints(Path("."), "loaf"), [])
+        self.assertFalse([call for call in docker.calls if "python3" in call])
+
+
 class CommandLineTests(StockDefaultsTestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -450,6 +602,17 @@ class CommandLineTests(StockDefaultsTestCase):
             except SystemExit as exc:
                 code = exc.code
         return code, output.getvalue(), errors.getvalue()
+
+    def test_empty_lists_name_the_next_command_of_the_selected_namespace(self):
+        with patch("loaf.cli.running_ollama", return_value=None), \
+                patch("loaf.training.outputs", return_value=[]), patch("loaf.training.checkpoints", return_value=[]):
+            code, output, _ = self.invoke("research", "list")
+        self.assertEqual(code, 0)
+        self.assertIn("Checkpoints (loaf-v2-models-training, ui/)", output)
+        lines = output.splitlines()
+        self.assertRegex(lines[1], r"none: train in the MS-SWIFT web UI \(.*--namespace v2 research ui-account NAME, "
+                                   r"then .*--namespace v2 run research\)$")
+        self.assertRegex(lines[3], r"none: .*--namespace v2 research export CHECKPOINT --as NAME$")
 
     # Operands and options are checked before any Docker call.
     def test_arguments_are_checked_before_docker(self):
@@ -649,7 +812,14 @@ class GateTests(unittest.TestCase):
         # Parameters beyond the gate's limits are refused instead of exhausting memory.
         self.assertFalse(self.gate.verify_password("secret", stored.replace("scrypt$1024$", "scrypt$1048576$")))
         self.assertEqual(self.gate.parse_accounts(f"# comment\n\nalice:{stored}\n"), {"alice": stored})
-        for text in ("alice\n", f"Alice:{stored}\n", f"alice:{stored}\nalice:{stored}\n", "alice:md5$x\n"):
+        # Hand-edited hashes that match the format but that scrypt cannot use stop the gate at start, not a sign-in.
+        salt = stored.split("$")[4]
+        broken = (stored.replace("scrypt$1024$", "scrypt$1000$"), stored.replace(f"${salt}$", "$abc$"),
+                  stored.replace("$8$1$", "$0$1$"))
+        for value in broken:
+            self.assertFalse(self.gate.verify_password("secret", value))
+        for text in ("alice\n", f"Alice:{stored}\n", f"alice:{stored}\nalice:{stored}\n", "alice:md5$x\n",
+                     *(f"alice:{value}\n" for value in broken)):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 self.gate.parse_accounts(text)
 

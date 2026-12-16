@@ -165,7 +165,7 @@ class CompletionScriptTests(unittest.TestCase):
         self.assertIn("volumes", self.complete("--namespace", "=", "export", "", line="loaf --namespace= export "))
         self.assertEqual(self.complete("export", "--namespace", "=", "v", line="loaf export --namespace= v"),
                          ["volumes"])
-        self.assertEqual(self.complete("backup", "--namespace", "=", "v", line="loaf backup --namespace=v"), [])
+        self.assertEqual(self.complete("export", "--namespace", "=", "v", line="loaf export --namespace=v"), [])
 
     # Path options complete directories, files, or nothing according to their type.
     def test_option_values_complete_directories_files_or_nothing(self):

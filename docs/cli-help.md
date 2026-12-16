@@ -423,7 +423,7 @@ how a real run decides.
 
 ### research
 
-Export MS-SWIFT checkpoints as chat models, and manage the web UI accounts.
+List, export and measure MS-SWIFT checkpoints as chat models, and manage the web UI accounts.
 `loaf run research` and `loaf stop research` start and stop the MS-SWIFT web UI and its sign-in gate.
 
 `research export` needs `[research.training] enabled = true` and the worker image from `loaf build`. It runs one
@@ -434,7 +434,7 @@ disposable MS-SWIFT worker container without a network and takes `--dry-run`, `-
 | --- | --- |
 | `research export CHECKPOINT --as CHAT` | Converts the LoRA or full-parameter MS-SWIFT checkpoint folder CHECKPOINT, given relative to `ui/` of the training volume, to a GGUF file (`--quantization`, default `Q8_0`; `--template`) and imports it as the Ollama chat model CHAT through the offline import container. The serving profile that runs stops for the import and starts again afterwards, on CPU if it served on CPU; without one running, the command prints `loaf run offline`. The research web UI keeps running. An existing model is never replaced. |
 | `research measure EXPORT --dataset FILE` | Scores the served export through the running Ollama with EvalScope (`general_qa`: BLEU and Rouge; `general_mcq`: accuracy; `--type` overrides the format detected from the first record; `--limit N`). FILE is in a settings layer's `research/datasets/`. Needs `[research.ui] enabled` and `loaf run` for the `research-llm` network. Writes `measure-<time>/measurement.json` to the export folder. [Measure an exported model](research.md#measure-an-exported-model-through-ollama) |
-| `research list` | Lists the exports with their checkpoint, chat model, GGUF SHA-256, whether Ollama still serves that GGUF and the latest measurement. |
+| `research list` | Lists the checkpoints that the web UI saved below `ui/`, each with the path that `research export` takes, LoRA, full or why export would refuse it, base model, step, last train loss, last evaluation scores (`test_general_qa`) as the web UI logged them, and the exports made from it, marked when the checkpoint's state changed after the export; then the exports with their checkpoint, chat model, GGUF SHA-256, whether Ollama still serves that GGUF and the latest measurement. |
 | `research ui-account NAME` | Creates the MS-SWIFT web UI account NAME, or gives it a new generated password, and prints the password once. `--remove` deletes the account. A running sign-in gate restarts, which signs every account out. Takes `--config-dir` and `--namespace`. [The MS-SWIFT web UI](research.md#the-ms-swift-web-ui) |
 
 ### docker

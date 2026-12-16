@@ -2162,7 +2162,7 @@ def create_labeled_volume(project: Path, name: str, labels: dict[str, str], driv
 
 # Remove stale saved tool connections from restored WebUI data.
 def drop_webui_connections(project: Path, namespace: str, volume: str, kinds: tuple[str, ...]) -> None:
-    """Remove loaf's saved terminal or MCPO connections from restored Open WebUI data, with the network-less WebUI
+    """Remove loaf's saved terminal or MCPO connections from imported Open WebUI data, with the network-less WebUI
     image and this loaf's cleanup script."""
     script = assets.DATA_DIR / "docker/open-webui/mcpo_connections.py"
     subprocess.run([
