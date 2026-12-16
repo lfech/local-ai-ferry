@@ -64,7 +64,7 @@ class SettingsTests(StockDefaultsTestCase):
     def test_defaults_and_validation(self):
         settings = self.load("")
         self.assertEqual((settings.research_training_enabled, settings.research_ui_enabled, settings.research_ui_port,
-                          settings.swift_mode), (False, "false", 7861, "cuda"))
+                          settings.swift_mode), (False, "false", 3002, "cuda"))
         self.assertTrue(training.uses_gpu(settings))
         self.assertFalse(training.enabled(settings))
         custom = self.load("[images]\nswift_mode = cpu\n[research.training]\nenabled = true\n"
@@ -80,6 +80,31 @@ class SettingsTests(StockDefaultsTestCase):
                      "[research.ui]\nbind_address = 0.0.0.0"):
             with self.subTest(text=text), self.assertRaises(config.ConfigError):
                 self.load(text + "\n")
+
+    # data_dir and online add their Compose overlays only with the web UI; a missing folder stops before any change.
+    def test_data_folder_and_online_access(self):
+        def names(settings):
+            return [path.name for path in insight.compose_files(settings)]
+
+        off = self.load("[research.ui]\nenabled = manual\n")
+        self.assertEqual((off.research_ui_data_dir, off.research_ui_online), (None, False))
+        self.assertEqual(names(off), ["compose.research-llm.yml"])
+        self.assertIsNone(training.ui_data_dir(Path("/project"), off))
+        on = self.load("[research.ui]\nenabled = manual\ndata_dir = missing\nonline = true\n")
+        self.assertEqual(names(on), ["compose.research-llm.yml", "compose.research-data.yml", "compose.research-online.yml"])
+        self.assertEqual(names(dataclasses.replace(on, research_ui_enabled="false")), [])
+        self.assertEqual(training.ui_data_dir(Path("/project"), on), Path("/project/missing"))
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(training, "require_accounts"), \
+                mock.patch.object(training, "copy_ui_datasets"), mock.patch.object(training, "prepare_volume"), \
+                mock.patch.object(training, "prepare_downloads") as downloads:
+            project = Path(folder)
+            with self.assertRaisesRegex(training.TrainingError, "data_dir .*missing is not a folder"):
+                training.prepare_ui(project, "loaf-v2", on, ())
+            downloads.assert_not_called()
+            (project / "missing").mkdir()
+            training.prepare_ui(project, "loaf-v2", on, ())
+            downloads.assert_called_once()
+        self.assertIn("read_only: true", (DATA / "compose.research-data.yml").read_text())
 
     # The image is built and backed up with training, or with the web UI, and not otherwise.
     def test_the_worker_image_follows_training_and_the_ui(self):
@@ -97,7 +122,7 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertEqual(insight.services(ui, "manual", profile="research"), (training.UI_SERVICE, training.GATE_SERVICE))
         self.assertEqual(insight.services(ui, "manual", profile="insight"), ())
         self.assertEqual(insight.ready_entries(ui, "manual", profile="research"),
-                         [("MS-SWIFT web UI", "http://localhost:7861")])
+                         [("MS-SWIFT web UI", "http://localhost:3002")])
 
     # The web UI and its gate form the research profile; OpenLIT and the collector the insight profile.
     def test_profiles_hold_their_services(self):
@@ -108,7 +133,7 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertNotIn("research-controller", compose)
         ui, gate = compose.split("  research-ui:\n")[1].split("\n# Secret files")[0].split("  research-ui-gate:\n")
         for expected in ("profiles: [research]", "read_only: true", "user: \"1000:1000\"",
-                         "swift, web-ui, --server_name, research-ui-backend,", "target: loaf-swift-${LOAF_INI_SWIFT_MODE:-cuda}",
+                         "python3, /opt/loaf-swift/webui.py, --server_name, research-ui-backend,", "target: loaf-swift-${LOAF_INI_SWIFT_MODE:-cuda}",
                          "models-research\n        target: /models\n        read_only: true",
                          "networks:\n      research-ui-backend:\n        aliases: [research-ui-backend]",
                          "research-ui-backend:7860/"):
@@ -160,6 +185,7 @@ class WorkerTests(StockDefaultsTestCase):
         self.cuda = config.Settings(research_training_enabled=True)
         self.cpu = dataclasses.replace(self.cuda, swift_mode="cpu")
         self.docker = FakeDocker(existing={f"/runs/ui/{CHECKPOINT}/args.json", "/runs/exports"})
+        self.docker.replies = {"iterdir": b"[]"}
         for target in ("loaf.training.subprocess.run", "loaf.transfer.subprocess.run"):
             patcher = patch(target, self.docker)
             patcher.start()
@@ -190,11 +216,11 @@ class WorkerTests(StockDefaultsTestCase):
     # The export checks the image, volumes, checkpoint and names, then runs the script once.
     def test_export_runs_the_worker_after_the_checks(self):
         name, command = self.export(options={"quantization": "Q4_K_M"})
-        self.assertEqual(name, "tuned")
+        self.assertEqual(name, ".pending-tuned")
         script, = self.docker.scripts()
         self.assertEqual(script[script.index("loaf/swift:v2") + 1:],
-                         ["/opt/loaf-swift/export.py", CHECKPOINT, "tuned", "--quantization", "Q4_K_M"])
-        self.assertEqual(self.export(chat="tuned:v2")[0], "tuned@v2")
+                         ["/opt/loaf-swift/export.py", CHECKPOINT, ".pending-tuned", "--quantization", "Q4_K_M"])
+        self.assertEqual(self.export(chat="tuned:v2")[0], ".pending-tuned@v2")
         # The volume's folders are prepared for the worker's user before it mounts them.
         prepare = next(call for call in self.docker.calls if any("mkdir -p /runs/ui /runs/exports" in p for p in call))
         self.assertIn("chown 1000:1000 /runs /runs/ui /runs/exports", prepare[-1])
@@ -210,17 +236,68 @@ class WorkerTests(StockDefaultsTestCase):
             ("volume", self.cpu, CHECKPOINT, "t:latest", {"failing": {"models-research"}}, "models-research is missing"),
             ("no args.json", self.cpu, "output/other", "t:latest", {}, "no MS-SWIFT checkpoint"),
             ("chat", self.cpu, CHECKPOINT, "tuned:latest", {"existing": existing | {"tuned:latest"}}, "Ollama already has"),
-            ("export", self.cpu, CHECKPOINT, "tuned:latest", {"existing": existing | {"/runs/exports/tuned"}},
-             "already exists"),
+            ("kept", self.cpu, CHECKPOINT, "tuned:v1", {"replies": self.listing("tuned:v1", kept=True)}, "kept version"),
+            ("changed", self.cpu, CHECKPOINT, "tuned:latest",
+             {"existing": existing | {"tuned:latest"}, "replies": self.listing("tuned:latest", live="b" * 64)},
+             "not the model of an earlier export"),
         ):
             self.docker.calls.clear()
             self.docker.existing, self.docker.failing = set(existing), set()
+            self.docker.replies = {"iterdir": b"[]"}
             for key, value in change.items():
                 setattr(self.docker, key, value)
             with self.subTest(label), self.assertRaisesRegex(training.TrainingError, message):
                 self.export(settings, checkpoint, chat)
             self.assertEqual(self.docker.scripts(), [])
             self.assertFalse([call for call in self.docker.calls if "exec" in call])
+
+    # The replies of a volume that holds one export, whose chat model Ollama has with the GGUF live.
+    def listing(self, chat, live="a" * 64, **record):
+        entry = {"name": training.export_folder(chat), "export-manifest.json": MANIFEST,
+                 "chat-import.json": {"chat": chat, "gguf_sha256": "a" * 64, **record}}
+        return {"iterdir": json.dumps([entry]).encode(), "application/vnd.ollama.image.model": json.dumps({chat: live}).encode()}
+
+    # The same name again replaces the model of the earlier export: a new folder first, then it takes the name.
+    def test_an_export_replaces_the_one_of_the_same_name(self):
+        self.docker.existing.add("tuned:latest")
+        self.docker.replies = self.listing("tuned:latest")
+        self.assertEqual(self.export()[0], ".pending-tuned")
+        self.assertEqual(training.finish_export(self.root, "loaf-v2", ".pending-tuned"), "tuned")
+        self.assertEqual(self.docker.calls[-1][-2:], [".pending-tuned", "tuned"])
+
+    # keep copies the served export under a fixed version; latest, an existing version and a stopped Ollama are refused.
+    def test_versions_are_kept_and_removed(self):
+        self.docker.replies = {**self.listing("tuned:latest"),
+                               "--modelfile": b"FROM /ollama/models/blobs/sha256-" + b"a" * 64 + b"\n"}
+        keep = lambda version, container="c1": training.keep_version(  # noqa: E731
+            self.root, "loaf-v2", "tuned", version, container)
+        self.assertEqual(keep("v1"), "tuned:v1")
+        record = json.loads(self.docker.files["/runs/exports/tuned@v1/chat-import.json"])
+        self.assertEqual((record["chat"], record["kept"], record["gguf_sha256"]), ("tuned:v1", True, "a" * 64))
+        with self.assertRaisesRegex(training.TrainingError, "the one that exports replace"):
+            keep("latest")
+        with self.assertRaisesRegex(training.TrainingError, "No serving Ollama runs"):
+            keep("v2", None)
+        self.docker.existing.add("tuned:v1")
+        with self.assertRaisesRegex(training.TrainingError, "tuned:v1 exists already"):
+            keep("v1")
+        self.docker.calls.clear()
+        training.remove_chat(self.root, "loaf-v2", "tuned:latest", "c1")
+        self.assertTrue(any("ollama rm" in part for part in self.docker.calls[0]))
+        self.assertEqual(self.docker.calls[-1][-1], "tuned")
+
+    # The default checkpoint is the one saved last that export accepts.
+    def test_the_newest_exportable_checkpoint(self):
+        weights = {"adapter": True, "config": True, "safetensors": True}
+        entry = lambda path, modified, **extra: {"path": path, "modified": modified, "step": 5, "tuner": "lora",  # noqa: E731
+                                                 "adapter": True, "weights": weights, "plugins": False,
+                                                 "model": "/models/qwen", **extra}
+        found = [entry("o/checkpoint-9", 1.0), entry("o/checkpoint-5", 2.0), entry("o/checkpoint-7", 3.0, model="hub/x")]
+        with patch("loaf.training.checkpoints", return_value=found):
+            self.assertEqual(training.newest_checkpoint(self.root, "loaf-v2")["path"], "o/checkpoint-5")
+        with patch("loaf.training.checkpoints", return_value=found[2:]), \
+                self.assertRaisesRegex(training.TrainingError, "no checkpoint that can be exported"):
+            training.newest_checkpoint(self.root, "loaf-v2")
 
     def test_a_failing_worker_is_reported(self):
         self.docker.failing = {"export.py"}
@@ -231,7 +308,7 @@ class WorkerTests(StockDefaultsTestCase):
         with redirect_stdout(io.StringIO()) as output:
             name, command = self.export(dry_run=True, options={"template": "qwen3"})
         self.assertEqual(self.docker.calls, [])
-        self.assertIn("export.py output/v0-20261212-101010/checkpoint-50 tuned --quantization Q8_0 --template qwen3",
+        self.assertIn("export.py output/v0-20261212-101010/checkpoint-50 .pending-tuned --quantization Q8_0 --template qwen3",
                       output.getvalue())
 
     def test_the_import_is_recorded_next_to_the_manifest(self):
@@ -418,6 +495,25 @@ class ListTests(unittest.TestCase):
         self.assertNotIn("served", lines[2].replace("not imported", ""))
         self.assertIn("incomplete", lines[3])
 
+    # The list names what the web UI's model field takes; unfinished folders and datasets in the Hub cache are no models.
+    def test_research_models_show_their_path_or_hugging_face_name(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for name, manifest in (("qwen", {"source": "hf.co/Qwen/Q", "revision": "a" * 40}),
+                                   ("own", {"source": "path", "origin": "/data/own"})):
+                (root / name).mkdir()
+                (root / name / "loaf-model.json").write_text(json.dumps(manifest))
+            (root / "unfinished").mkdir()
+            (root / "hub/models--Org--My-Model/snapshots/1").mkdir(parents=True)
+            (root / "hub/models--Org--My-Model/snapshots/1/config.json").touch()
+            (root / "hub/models--Org--Partial").mkdir()
+            (root / "hub/datasets--Org--Data/snapshots/1").mkdir(parents=True)
+            script = training.MODELS_SCRIPT.replace('Path("/models")', f"Path({folder!r})")
+            result = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True, text=True, check=True)
+        self.assertEqual(training.describe_models(json.loads(result.stdout)), [
+            "  /models/own  from /data/own", "  /models/qwen  from hf.co/Qwen/Q",
+            "  Org/My-Model  downloaded in the web UI; research export refuses its checkpoints"])
+
     def test_outputs_compare_the_live_digest_with_the_exported_one(self):
         docker = FakeDocker(existing={"/runs/exports"})
         entries = [{"name": "a", "export-manifest.json": MANIFEST,
@@ -474,7 +570,7 @@ class CheckpointListTests(unittest.TestCase):
                          {"path": "output/v0-1/checkpoint-20", "step": 20, "tuner": "lora", "adapter": True,
                           "weights": {"adapter": False, "config": False, "safetensors": False}, "plugins": False,
                           "model": "/models/qwen", "loss": 0.75, "scores": {"test_general_qa": 0.5}, "scores_step": 20,
-                          "eval_limit": None, "state_sha256": digest})
+                          "eval_limit": None, "state_sha256": digest, "modified": mock.ANY})
         self.assertEqual(found["output/v0-1/checkpoint-10"]["scores"], {"test_general_qa": 0.25})
         self.assertEqual((found["output/v1-2/checkpoint-5"]["tuner"], found["output/v1-2/checkpoint-5"]["model"]),
                          (None, None))
@@ -605,14 +701,16 @@ class CommandLineTests(StockDefaultsTestCase):
 
     def test_empty_lists_name_the_next_command_of_the_selected_namespace(self):
         with patch("loaf.cli.running_ollama", return_value=None), \
-                patch("loaf.training.outputs", return_value=[]), patch("loaf.training.checkpoints", return_value=[]):
+                patch("loaf.training.outputs", return_value=[]), patch("loaf.training.checkpoints", return_value=[]), \
+                patch("loaf.training.research_models", return_value=[]):
             code, output, _ = self.invoke("research", "list")
         self.assertEqual(code, 0)
         self.assertIn("Checkpoints (loaf-v2-models-training, ui/)", output)
         lines = output.splitlines()
-        self.assertRegex(lines[1], r"none: train in the MS-SWIFT web UI \(.*--namespace v2 research ui-account NAME, "
+        self.assertRegex(lines[1], r"none: name one in models.ini, then .*--namespace v2 download models$")
+        self.assertRegex(lines[3], r"none: train in the MS-SWIFT web UI \(.*--namespace v2 research ui-account NAME, "
                                    r"then .*--namespace v2 run research\)$")
-        self.assertRegex(lines[3], r"none: .*--namespace v2 research export CHECKPOINT --as NAME$")
+        self.assertRegex(lines[5], r"none: .*--namespace v2 research export CHECKPOINT --as NAME$")
 
     # Operands and options are checked before any Docker call.
     def test_arguments_are_checked_before_docker(self):
@@ -620,14 +718,16 @@ class CommandLineTests(StockDefaultsTestCase):
             (("research", "train", "tiny", "data"), "invalid research command"),
             (("research", "evaluate", "tiny", "data"), "invalid research command"),
             (("research", "compare", "ev", "chat"), "invalid research command"),
-            (("research", "export"), "research export takes CHECKPOINT"),
-            (("research", "export", "a", "b"), "research export takes CHECKPOINT"),
+            (("research", "export"), "requires --as"),
+            (("research", "export", "a", "b"), "research export takes [CHECKPOINT]"),
             (("research", "export", "run1"), "requires --as"),
             (("research", "export", "r", "--as", "x", "--name", "y"), "unrecognized arguments: --name"),
             (("research", "list", "--template", "qwen3"), "--template is not supported by research list"),
             (("research", "ui-account", "bob", "--quantization", "Q8_0"), "--quantization is not supported"),
             (("research", "export", "r", "--as", "x", "--quantization", "Q3"), "invalid choice"),
             (("research", "list", "--dry-run"), "Omit --dry-run"),
+            (("research", "keep", "tuned"), "research keep takes NAME VERSION"),
+            (("research", "keep", "tuned", "v1", "--dry-run"), "has no preview"),
             (("research", "measure", "tuned"), "requires --dataset"),
             (("research", "measure", "tuned", "--dataset", "a.jsonl", "--as", "x"), "--as is not supported by research measure"),
             (("research", "export", "r", "--as", "x", "--limit", "3"), "--limit is not supported by research export"),
@@ -645,9 +745,9 @@ class CommandLineTests(StockDefaultsTestCase):
         with patch("loaf.training.subprocess.run") as run:
             code, output, _ = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned", "--dry-run")
             self.assertEqual(code, 0)
-            self.assertIn(f"export.py {CHECKPOINT} tuned --quantization Q8_0", output)
+            self.assertIn(f"export.py {CHECKPOINT} .pending-tuned --quantization Q8_0", output)
             self.assertIn("volume-subpath=ui,readonly", output)
-            self.assertIn("import exports/tuned/model.gguf as tuned:latest with the offline import container, which "
+            self.assertIn("import exports/.pending-tuned/model.gguf as tuned:latest with the offline import container, which "
                           "stops the serving profile that runs and starts it again", output)
             code, _, errors = self.invoke("research", "export", "../x", "--as", "t", "--dry-run")
             self.assertEqual(code, 1)
@@ -683,26 +783,30 @@ class CommandLineTests(StockDefaultsTestCase):
         for resumed, message in ((("offline",), "The offline serving profile runs again."),
                                  ((), "No serving profile ran. Next: ")):
             with self.subTest(resumed=resumed), \
-                    patch("loaf.training.export_gguf", return_value=("tuned", [])) as export, \
+                    patch("loaf.training.export_gguf", return_value=(".pending-tuned", [])) as export, \
+                    patch("loaf.training.finish_export", return_value="tuned") as finish, \
                     patch("loaf.training.download_output"), patch("loaf.training.record_import") as record, \
                     patch("loaf.cli.models_command", return_value=resumed) as imported:
                 code, output, _ = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned")
                 self.assertEqual(code, 0, output)
                 self.assertEqual(export.call_args.args[4], "tuned:latest")
-                self.assertTrue(imported.call_args.kwargs["resume"] and imported.call_args.kwargs["new_only"])
+                self.assertTrue(imported.call_args.kwargs["resume"])
+                finish.assert_called_once()
                 record.assert_called_once()
                 self.assertIn(message, output)
                 self.assertFalse(hasattr(training, "register_running"))
 
     # A refused import records nothing and leaves no chat-import.json.
     def test_a_failed_import_records_nothing(self):
-        with patch("loaf.training.export_gguf", return_value=("tuned", [])), patch("loaf.training.download_output"), \
+        with patch("loaf.training.export_gguf", return_value=(".pending-tuned", [])), \
+                patch("loaf.training.download_output"), patch("loaf.training.discard_export") as discard, \
                 patch("loaf.training.record_import") as record, \
                 patch("loaf.cli.models_command", side_effect=models.ModelError("import failed")):
             code, _, errors = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned")
         self.assertEqual(code, 1)
         self.assertIn("import failed", errors)
         record.assert_not_called()
+        discard.assert_called_once()
 
     # loaf run research needs a research service set to manual or true, and the UI is one.
     def test_run_research_starts_the_manual_ui_only(self):
@@ -710,7 +814,8 @@ class CommandLineTests(StockDefaultsTestCase):
         code, _, errors = self.invoke("run", "research", "--dry-run")
         self.assertEqual(code, 1)
         self.assertIn("has no accounts", errors)
-        self.assertEqual(self.invoke("research", "ui-account", "operator")[0], 0)
+        with patch("loaf.cli.docker_query", return_value=""):
+            self.assertEqual(self.invoke("research", "ui-account", "operator")[0], 0)
         code, output, _ = self.invoke("run", "research", "--dry-run", "-vv")
         self.assertEqual(code, 0)
         up = next(line for line in output.splitlines() if " up " in line)
@@ -772,7 +877,7 @@ class CommandLineTests(StockDefaultsTestCase):
                                    (("research", "ui-account"), "research ui-account takes NAME"),
                                    (("research", "list", "--remove"), "--remove is only supported by research ui-account"),
                                    (("research", "ui-account", "x", "--dry-run"), "changes only the accounts file")):
-            with self.subTest(arguments=arguments):
+            with self.subTest(arguments=arguments), patch("loaf.cli.docker_query", return_value=""):
                 code, _, errors = self.invoke(*arguments)
                 self.assertIn(code, (1, 2))
                 self.assertIn(message, errors)

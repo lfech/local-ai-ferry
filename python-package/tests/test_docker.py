@@ -175,7 +175,7 @@ class ComposeContractTests(unittest.TestCase):
             with self.subTest(service=name):
                 service = self.services[name]
                 self.assertTrue(any(
-                    mount["source"] == "ollama" and mount["target"] == "/ollama"
+                    mount["source"] == "models" and mount["target"] == "/ollama"
                     for mount in service["volumes"]
                 ))
                 self.assertFalse(service.get("ports"))
@@ -219,25 +219,6 @@ class ComposeContractTests(unittest.TestCase):
         self.assertEqual(webui["environment"]["WEBUI_AUTH"], "true")
         self.assertEqual(webui["depends_on"]["ollama-offline"]["condition"], "service_healthy")
 
-    # Web search adds an internal SearXNG with no published ports.
-    def test_web_search_profile_adds_internal_searxng_without_published_ports(self):
-        settings = config.Settings(web_search_enabled=True)
-        rendered = compose_config(profiles=(*cli.PROFILES, "web-search"), settings=settings)
-        service = rendered["services"]["searxng"]
-        self.assertEqual(service["profiles"], ["web-search"])
-        self.assertEqual(set(service["networks"]), {"search-control", "web"})
-        self.assertTrue(rendered["networks"]["search-control"]["internal"])
-        self.assertNotIn("ports", service)
-        self.assertIn("ALL", service["cap_drop"])
-        self.assertTrue(all(mount["type"] == "tmpfs" for mount in service["volumes"]))
-        # Without a settings mount, the image's copy must stay readable when the build input is owner-only.
-        dockerfile = (DOCKER_DIR / "searxng" / "Dockerfile").read_text()
-        self.assertIn("COPY --chmod=0644 settings.yml /etc/searxng/settings.yml", dockerfile)
-        webui = rendered["services"]["open-webui"]
-        self.assertEqual(webui["environment"]["ENABLE_WEB_SEARCH"], "true")
-        self.assertEqual(webui["environment"]["WEB_SEARCH_ENGINE"], "searxng")
-        self.assertEqual(webui["environment"]["SEARXNG_QUERY_URL"], "http://searxng:8080/search")
-
     # Connected serving keeps the offline alias and enables cloud downloads.
     def test_connected_serving_retains_backend_alias_and_allows_downloads(self):
         connected = self.services["ollama-connected"]
@@ -250,43 +231,6 @@ class ComposeContractTests(unittest.TestCase):
         self.assertEqual(webui["environment"]["OLLAMA_BASE_URL"], "http://ollama-offline:11434")
         self.assertEqual(webui["environment"]["WEBUI_AUTH"], "true")
         self.assertEqual(webui["depends_on"]["ollama-connected"]["condition"], "service_healthy")
-
-    # The terminal server stays on its private control network with the key secret.
-    def test_optional_terminal_uses_the_internal_control_network_and_private_key(self):
-        namespace = config.namespace("terminal-contract")
-        rendered = compose_config(namespace, profiles=(*cli.PROFILES, "terminal"))
-        services = rendered["services"]
-        terminal = services["terminal-server"]
-        self.assertEqual(terminal["image"], "loaf/open-terminal:terminal-contract")
-        self.assertEqual(terminal["pull_policy"], "never")
-        self.assertEqual(set(terminal["networks"]), {"terminal-control"})
-        self.assertTrue(rendered["networks"]["terminal-control"]["internal"])
-        self.assertFalse(terminal.get("ports"))
-        self.assertTrue(terminal["read_only"])
-        webui_data, = [mount for mount in terminal["volumes"] if mount["target"] == "/var/lib/loaf-webui"]
-        self.assertEqual(webui_data["source"], "open-webui")
-        self.assertEqual(rendered["volumes"]["chats"]["name"], f"{namespace}-chats")
-        self.assertTrue(webui_data["read_only"])
-        self.assertEqual({secret["source"] for secret in terminal["secrets"]}, {"terminal-server-key"})
-        for name, service in services.items():
-            if name != "terminal-server":
-                self.assertFalse(service.get("secrets"), name)
-        for webui in ("open-webui", "open-webui-online"):
-            self.assertIn("terminal-control", services[webui]["networks"])
-
-    # Both WebUI services get the key and access mode when the terminal is enabled.
-    def test_enabled_terminal_gives_both_webui_services_the_key_for_their_connection(self):
-        with tempfile.TemporaryDirectory() as folder:
-            key = Path(folder) / "terminal-server.key"
-            key.write_text("k" * 32)
-            settings = config.Settings(terminal_server_enabled=True, terminal_server_secret_file=key,
-                                       terminal_server_webui_access="users")
-            services = compose_config(profiles=(*cli.PROFILES, "terminal"), settings=settings)["services"]
-        for name in ("open-webui", "open-webui-online"):
-            with self.subTest(service=name):
-                self.assertEqual([secret["source"] for secret in services[name]["secrets"]], ["terminal-server-key"])
-                self.assertEqual(services[name]["environment"]["LOAF_TERMINAL_WEBUI_ACCESS"], "users")
-        self.assertFalse(services["ollama-offline"].get("secrets"))
 
     # A named deployment gets distinct images, volumes and networks.
     def test_versioned_compose_uses_separate_images_and_volumes(self):
@@ -388,6 +332,68 @@ class ComposeContractTests(unittest.TestCase):
         self.assertEqual(resolved["services"]["open-webui"]["ports"][0]["published"], "3000")
         self.assertEqual(Path(resolved["services"]["ollama-download"]["build"]["context"]), DOCKER_DIR / "ollama")
 
+
+
+# The Compose configuration of the services that a deployment can switch on.
+@unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 to enable Docker tests.")
+class OptionalServiceContractTests(unittest.TestCase):
+    preconditions = (DOCKER_COMPOSE,)
+
+    # Web search adds an internal SearXNG with no published ports.
+    def test_web_search_profile_adds_internal_searxng_without_published_ports(self):
+        settings = config.Settings(web_search_enabled=True)
+        rendered = compose_config(profiles=(*cli.PROFILES, "web-search"), settings=settings)
+        service = rendered["services"]["searxng"]
+        self.assertEqual(service["profiles"], ["web-search"])
+        self.assertEqual(set(service["networks"]), {"search-control", "web"})
+        self.assertTrue(rendered["networks"]["search-control"]["internal"])
+        self.assertNotIn("ports", service)
+        self.assertIn("ALL", service["cap_drop"])
+        self.assertTrue(all(mount["type"] == "tmpfs" for mount in service["volumes"]))
+        # Without a settings mount, the image's copy must stay readable when the build input is owner-only.
+        dockerfile = (DOCKER_DIR / "searxng" / "Dockerfile").read_text()
+        self.assertIn("COPY --chmod=0644 settings.yml /etc/searxng/settings.yml", dockerfile)
+        webui = rendered["services"]["open-webui"]
+        self.assertEqual(webui["environment"]["ENABLE_WEB_SEARCH"], "true")
+        self.assertEqual(webui["environment"]["WEB_SEARCH_ENGINE"], "searxng")
+        self.assertEqual(webui["environment"]["SEARXNG_QUERY_URL"], "http://searxng:8080/search")
+
+    # The terminal server stays on its private control network with the key secret.
+    def test_optional_terminal_uses_the_internal_control_network_and_private_key(self):
+        namespace = config.namespace("terminal-contract")
+        rendered = compose_config(namespace, profiles=(*cli.PROFILES, "terminal"))
+        services = rendered["services"]
+        terminal = services["terminal-server"]
+        self.assertEqual(terminal["image"], "loaf/open-terminal:terminal-contract")
+        self.assertEqual(terminal["pull_policy"], "never")
+        self.assertEqual(set(terminal["networks"]), {"terminal-control"})
+        self.assertTrue(rendered["networks"]["terminal-control"]["internal"])
+        self.assertFalse(terminal.get("ports"))
+        self.assertTrue(terminal["read_only"])
+        webui_data, = [mount for mount in terminal["volumes"] if mount["target"] == "/var/lib/loaf-webui"]
+        self.assertEqual(webui_data["source"], "chats")
+        self.assertEqual(rendered["volumes"]["chats"]["name"], f"{namespace}-chats")
+        self.assertTrue(webui_data["read_only"])
+        self.assertEqual({secret["source"] for secret in terminal["secrets"]}, {"terminal-server-key"})
+        for name, service in services.items():
+            if name != "terminal-server":
+                self.assertFalse(service.get("secrets"), name)
+        for webui in ("open-webui", "open-webui-online"):
+            self.assertIn("terminal-control", services[webui]["networks"])
+
+    # Both WebUI services get the key and access mode when the terminal is enabled.
+    def test_enabled_terminal_gives_both_webui_services_the_key_for_their_connection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            key = Path(folder) / "terminal-server.key"
+            key.write_text("k" * 32)
+            settings = config.Settings(terminal_server_enabled=True, terminal_server_secret_file=key,
+                                       terminal_server_webui_access="users")
+            services = compose_config(profiles=(*cli.PROFILES, "terminal"), settings=settings)["services"]
+        for name in ("open-webui", "open-webui-online"):
+            with self.subTest(service=name):
+                self.assertEqual([secret["source"] for secret in services[name]["secrets"]], ["terminal-server-key"])
+                self.assertEqual(services[name]["environment"]["LOAF_TERMINAL_WEBUI_ACCESS"], "users")
+        self.assertFalse(services["ollama-offline"].get("secrets"))
 
 
 @unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 to enable Docker tests.")
@@ -589,9 +595,9 @@ class DockerTests(unittest.TestCase):
             # Models carry no namespaced resources, so they import into another deployment version.
             restore = [*launcher, "--namespace", target, "import", "models", "--archive", str(bundle), "--yes"]
             command(restore, cwd=project)
-            self.assertEqual(store_shell(target_volume, "ls /ollama/config").split(), ["local.model", "source.model"])
+            self.assertEqual(store_shell(target_volume, "cd /ollama/config; ls *.model").split(), ["local.model", "source.model"])
             command([*restore, "--delete"], cwd=project)
-            self.assertEqual(store_shell(target_volume, "ls /ollama/config").split(), ["source.model"])
+            self.assertEqual(store_shell(target_volume, "cd /ollama/config; ls *.model").split(), ["source.model"])
 
     # Stand up the downloader service so stop behavior can be tested.
     def start_stop_fixture(self):

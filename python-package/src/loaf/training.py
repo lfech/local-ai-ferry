@@ -28,7 +28,9 @@ WORKER_USER = "1000:1000"
 SCRIPTS = "/opt/loaf-swift"
 LABEL = "loaf.research.worker"
 DATASETS_DIR = Path("research/datasets")
-COMMANDS = {"export": "CHECKPOINT", "measure": "EXPORT"}
+# An export is written here first and takes its name once Ollama has its model.
+PENDING = ".pending-"
+COMMANDS = {"export": "[CHECKPOINT]", "measure": "EXPORT"}
 QUANTIZATIONS = ("Q8_0", "Q6_K", "Q5_K_M", "Q4_K_M", "F16")
 # The web UI's own folder in the training volume. Loaf never reads release records from it.
 UI_FOLDER = "ui"
@@ -161,6 +163,7 @@ def download_output(project: Path, namespace: str, path: str, target: Path, *, v
 # --- Web UI accounts: the gate's accounts file, which the loaf administrator manages with loaf research ui-account ---
 ACCOUNTS_HEADER = ("# MS-SWIFT web UI accounts of the sign-in gate: NAME:scrypt hash. Manage them with\n"
                    "# loaf research ui-account NAME [--remove]; the gate reads this file when it starts.\n")
+PASSWORDS_HEADER = "# MS-SWIFT web UI passwords in plain text: NAME:password, for loaf secrets -v. Keep this file private.\n"
 
 
 # The gate script also hashes and reads the accounts on the launcher's side, so that both use one format.
@@ -186,14 +189,37 @@ def read_accounts(path: Path) -> dict[str, str]:
         raise TrainingError(f"Cannot read the web UI accounts file {path}: {exc}") from exc
 
 
-# Replace the accounts file atomically with owner-only permissions.
-def write_accounts(path: Path, accounts: dict[str, str]) -> None:
+# The generated passwords in plain text, beside the accounts file, for loaf secrets -v. No container mounts it.
+def passwords_file(path: Path) -> Path:
+    return path.with_name(path.name + ".passwords")
+
+
+# The passwords by account name; empty when the file is missing.
+def read_passwords(path: Path) -> dict[str, str]:
+    try:
+        lines = passwords_file(path).read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError) as exc:
+        raise TrainingError(f"Cannot read the web UI passwords: {exc}") from exc
+    return {name: password for name, separator, password in (line.partition(":") for line in lines)
+            if separator and not name.startswith("#")}
+
+
+# The stored password of an account, or None without one that still fits its hash.
+def stored_password(path: Path, name: str) -> str | None:
+    password, stored = read_passwords(path).get(name), read_accounts(path).get(name)
+    return password if password and stored and gate_module().verify_password(password, stored) else None
+
+
+# Write an accounts or passwords file atomically with owner-only permissions.
+def write_accounts(path: Path, accounts: dict[str, str], header: str = ACCOUNTS_HEADER) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     pending = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
         descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            file.write(ACCOUNTS_HEADER + "".join(f"{name}:{stored}\n" for name, stored in sorted(accounts.items())))
+            file.write(header + "".join(f"{name}:{stored}\n" for name, stored in sorted(accounts.items())))
         pending.replace(path)
     finally:
         pending.unlink(missing_ok=True)
@@ -216,6 +242,7 @@ def set_account(path: Path, name: str) -> tuple[str, bool]:
     existed = account_name(name) in accounts
     accounts[name] = gate_module().hash_password(password)
     write_accounts(path, accounts)
+    write_accounts(passwords_file(path), {**read_passwords(path), name: password}, PASSWORDS_HEADER)
     return password, existed
 
 
@@ -226,6 +253,9 @@ def remove_account(path: Path, name: str) -> None:
         raise TrainingError(f"The web UI has no account {name}.")
     del accounts[name]
     write_accounts(path, accounts)
+    passwords = read_passwords(path)
+    if passwords.pop(name, None) is not None:
+        write_accounts(passwords_file(path), passwords, PASSWORDS_HEADER)
 
 
 # The web UI starts only behind its gate, and the gate only with at least one account.
@@ -261,6 +291,24 @@ def ui_datasets_dir(project: Path, namespace: str) -> Path:
     return assets.data_path(project, Path(f"dist/research/{namespace}-ui-datasets"))
 
 
+# The host folder of [research.ui] data_dir, which the web UI mounts read-only at /data.
+def ui_data_dir(project: Path, settings: config.Settings) -> Path | None:
+    configured = settings.research_ui_data_dir
+    return None if configured is None else assets.deployment_path(project, configured)
+
+
+# Create the folders that an online web UI downloads into: models and datasets, each in its own volume.
+def prepare_downloads(project: Path, namespace: str, *, verbose: int = 0) -> None:
+    from .transfer import ensure_compose_volume
+
+    ensure_compose_volume(project, namespace, "models-research")
+    command = [*base_command(user="0:0"), "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE",
+               "-v", f"{namespace}-models-research:/models", "-v", f"{volume_name(namespace)}:/runs",
+               "--entrypoint", "sh", models.image_name(namespace), "-c",
+               f"mkdir -p /models/hub /runs/datasets && chown {WORKER_USER} /models/hub /runs/datasets"]
+    run(command, project, verbose=verbose, what="Preparing the download folders")
+
+
 # Copy the datasets of the settings layers into the web UI's folder, which then holds exactly these files.
 def copy_ui_datasets(layer_dirs: Sequence[Path], target: Path) -> None:
     import shutil
@@ -281,8 +329,13 @@ def copy_ui_datasets(layer_dirs: Sequence[Path], target: Path) -> None:
 def prepare_ui(project: Path, namespace: str, settings: config.Settings, layer_dirs: Sequence[Path], *,
                verbose: int = 0) -> None:
     require_accounts(accounts_file(project, settings))
+    data_dir = ui_data_dir(project, settings)
+    if data_dir is not None and not data_dir.is_dir():
+        raise TrainingError(f"[research.ui] data_dir {data_dir} is not a folder.")
     copy_ui_datasets(layer_dirs, ui_datasets_dir(project, namespace))
     prepare_volume(project, namespace, verbose=verbose)
+    if settings.research_ui_online:
+        prepare_downloads(project, namespace, verbose=verbose)
 
 
 # --- The export ---
@@ -334,13 +387,118 @@ def chat_exists(project: Path, namespace: str, ollama_name: str) -> bool:
     return probe(command, project, f"Looking for {ollama_name} in Ollama")
 
 
+# An export replaces only the model that the last export of the same name created, never a kept version or another model.
+def check_replaceable(project: Path, namespace: str, ollama_name: str, *, verbose: int = 0) -> None:
+    entry = find_export(outputs(project, namespace, verbose=verbose), ollama_name)
+    if entry and entry.get(IMPORT_RECORD, {}).get("kept"):
+        raise TrainingError(f"{ollama_name} is a kept version, which no export replaces. Choose another --as name, or "
+                            f"remove it with loaf model rm {ollama_name}.")
+    if chat_exists(project, namespace, ollama_name) and not (entry and entry["served"]):
+        raise TrainingError(f"Ollama already has {ollama_name}, which is not the model of an earlier export. Choose "
+                            f"another --as name, or remove it with loaf model rm {ollama_name}.")
+
+
+# The entry of outputs() for a chat model's export folder, or None.
+def find_export(entries: Sequence[dict], ollama_name: str) -> dict | None:
+    return next((entry for entry in entries if entry["name"] == export_folder(ollama_name)), None)
+
+
+# Run a shell script on exports/, the working directory, with the folder names as its arguments.
+def change_exports(project: Path, namespace: str, script: str, *names: str, what: str, verbose: int = 0) -> None:
+    command = volume_command(namespace, volume_name(namespace), "/runs", "sh", "-ec",
+                             f"cd /runs/{EXPORTS_FOLDER}; {script}", "sh", *names, writable=True)
+    run(command, project, verbose=verbose, what=what)
+
+
+def discard_export(project: Path, namespace: str, name: str, *, verbose: int = 0) -> None:
+    change_exports(project, namespace, 'rm -rf -- "$1"', name, what=f"Removing {name}", verbose=verbose)
+
+
+# Put an imported export in place of the previous one of its name; returns the folder's final name.
+def finish_export(project: Path, namespace: str, pending: str, *, verbose: int = 0) -> str:
+    name = pending.removeprefix(PENDING)
+    change_exports(project, namespace, 'rm -rf -- "$2"; mv -- "$1" "$2"', pending, name,
+                   what=f"Saving the export {name}", verbose=verbose)
+    return name
+
+
+# The checkpoint that was saved last among those that an export accepts.
+def newest_checkpoint(project: Path, namespace: str, *, verbose: int = 0) -> dict:
+    found = [entry for entry in checkpoints(project, namespace, verbose=verbose)
+             if checkpoint_kind(entry) in ("LoRA", "full")]
+    if not found:
+        raise TrainingError("The web UI has no checkpoint that can be exported. Train on a model of /models first; "
+                            "loaf research list shows every checkpoint.")
+    return max(found, key=lambda entry: (entry["modified"], entry["step"] or 0))
+
+
+# --- Versions of a chat model: loaf research keep and loaf model rm, through the running Ollama ---
+OLLAMA_CONFIG = "/ollama/config"
+# Offline startup replays the saved Modelfiles of OLLAMA_CONFIG, so a copy needs one and a removal deletes it.
+KEEP_SCRIPT = f"""cd {OLLAMA_CONFIG}
+ollama cp "$1" "$2" >&2
+ollama show --modelfile "$2" > "$2.model.tmp"
+mv -- "$2.model.tmp" "$2.model"
+printf '{{"section": "kept version"}}' > "$2.loaf.json"
+"""
+REMOVE_SCRIPT = f"""cd {OLLAMA_CONFIG}
+if ollama show --modelfile "$1" >/dev/null 2>&1; then ollama rm "$1" >&2; fi
+rm -f -- "$1.model" "$1.loaf.json"
+"""
+
+
+# Run one of the scripts above in the serving container.
+def change_ollama(project: Path, container: str | None, script: str, *names: str, what: str, verbose: int = 0) -> None:
+    run(["docker", "exec", "-e", "OLLAMA_HOST=127.0.0.1:11434", require_ollama(container), "sh", "-ec", script, "sh",
+         *names], project, verbose=verbose, what=what)
+
+
+def require_ollama(container: str | None) -> str:
+    if container is None:
+        raise TrainingError("No serving Ollama runs. Start it with loaf run first.")
+    return container
+
+
+# Save the current model of an export under NAME:VERSION, which later exports of NAME leave alone.
+def keep_version(project: Path, namespace: str, name: str, version: str, container: str | None, *,
+                 verbose: int = 0) -> str:
+    source = chat_name(name)
+    target = chat_name(f"{source.partition(':')[0]}:{version}")
+    if target.endswith(":latest"):
+        raise TrainingError("The version latest is the one that exports replace. Choose a fixed name, such as v1.")
+    require_ollama(container)
+    entries = outputs(project, namespace, container=container, verbose=verbose)
+    entry = find_export(entries, source)
+    if not entry or not entry["served"]:
+        raise TrainingError(f"Ollama serves no exported model {source}. See loaf research list.")
+    if find_export(entries, target) or chat_exists(project, namespace, target):
+        raise TrainingError(f"{target} exists already. Choose another version, or remove it with loaf model rm {target}.")
+    change_ollama(project, container, KEEP_SCRIPT, source, target, what=f"Keeping {target}", verbose=verbose)
+    # Hard links: a later export replaces the folder of NAME, not its files, so the kept GGUF takes no extra space.
+    folder = export_folder(target)
+    change_exports(project, namespace, 'cp -al -- "$1" "$2"; rm -f -- "$2/$3"', entry["name"], folder, IMPORT_RECORD,
+                   what=f"Saving the export {folder}", verbose=verbose)
+    record = {**entry[IMPORT_RECORD], "chat": target, "kept": True}
+    write_output(project, namespace, f"{EXPORTS_FOLDER}/{folder}/{IMPORT_RECORD}",
+                 (json.dumps(record, indent=2) + "\n").encode(), verbose=verbose)
+    return target
+
+
+# Remove a chat model from Ollama with its saved definition and, if it came from an export, its export folder.
+def remove_chat(project: Path, namespace: str, ollama_name: str, container: str | None, *, verbose: int = 0) -> None:
+    change_ollama(project, container, REMOVE_SCRIPT, ollama_name, what=f"Removing {ollama_name}", verbose=verbose)
+    for entry in outputs(project, namespace, container=container, verbose=verbose):
+        if entry.get(IMPORT_RECORD, {}).get("chat") == ollama_name:
+            discard_export(project, namespace, entry["name"], verbose=verbose)
+
+
 # Convert a checkpoint of the web UI to a GGUF file in exports/ of the training volume.
 def export_gguf(project: Path, namespace: str, settings: config.Settings, checkpoint: str, ollama_name: str,
                 options: dict, *, dry_run: bool, verbose: int = 0) -> tuple[str, list[str]]:
     """Check everything that can be refused, run export.py and return the export folder name and its command."""
     require_enabled(settings)
     checkpoint = checked_checkpoint(checkpoint)
-    name = export_folder(ollama_name)
+    name = PENDING + export_folder(ollama_name)
     command = worker_command(namespace, checkpoint, name, options.get("quantization") or "Q8_0", options.get("template"))
     if dry_run:
         print("Would run: " + " ".join(map(str, command)))
@@ -350,11 +508,8 @@ def export_gguf(project: Path, namespace: str, settings: config.Settings, checkp
     if not volume_has(project, namespace, volume_name(namespace), "/runs", f"/runs/{UI_FOLDER}/{checkpoint}/args.json"):
         raise TrainingError(f"{checkpoint} is no MS-SWIFT checkpoint below ui/ of {volume_name(namespace)}: it has no "
                             "args.json. Train in the web UI first and give the checkpoint folder relative to ui/.")
-    if chat_exists(project, namespace, ollama_name):
-        raise TrainingError(f"Ollama already has {ollama_name}. Choose another --as name; loaf does not replace models.")
-    if volume_has(project, namespace, volume_name(namespace), "/runs", f"/runs/{EXPORTS_FOLDER}/{name}"):
-        raise TrainingError(f"{EXPORTS_FOLDER}/{name} already exists in {volume_name(namespace)}. Choose another "
-                            "--as name.")
+    check_replaceable(project, namespace, ollama_name, verbose=verbose)
+    discard_export(project, namespace, name, verbose=verbose)
     run(command, project, verbose=verbose, what="Export")
     return name, command
 
@@ -433,7 +588,7 @@ LIST_SCRIPT = """
 import json, pathlib
 found = []
 for folder in sorted(pathlib.Path("/runs/exports").iterdir()):
-    if not folder.is_dir():
+    if not folder.is_dir() or folder.name.startswith("."):
         continue
     entry = {"name": folder.name}
     for record in ("export-manifest.json", "chat-import.json"):
@@ -493,6 +648,38 @@ def outputs(project: Path, namespace: str, *, container: str | None = None, verb
     return entries
 
 
+# Runs inside the Ollama image: the models that the web UI's model field takes.
+MODELS_SCRIPT = """
+import json, pathlib
+root = pathlib.Path("/models")
+found = []
+for path in sorted(root.glob("*/loaf-model.json")):
+    manifest = json.loads(path.read_text())
+    found.append({"model": f"/models/{path.parent.name}", "source": manifest.get("origin") or manifest.get("source")})
+# The Hugging Face cache names the folder of ORG/NAME models--ORG--NAME.
+found += [{"model": path.name.removeprefix("models--").replace("--", "/", 1), "source": None}
+          for path in sorted(root.glob("hub/models--*")) if any(path.glob("snapshots/*/config.json"))]
+print(json.dumps(found))
+"""
+
+
+# The research models in the volume: pinned ones by path, downloads of the web UI by their Hugging Face name.
+def research_models(project: Path, namespace: str, *, verbose: int = 0) -> list[dict]:
+    volume = f"{namespace}-models-research"
+    if subprocess.run(["docker", "volume", "inspect", volume], cwd=project, stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL).returncode:
+        return []
+    command = volume_command(namespace, volume, "/models", "python3", "-c", MODELS_SCRIPT)
+    return json.loads(run(command, project, verbose=verbose, what="Listing the research models",
+                          stdout=subprocess.PIPE).stdout)
+
+
+# One line per research model.
+def describe_models(entries: Sequence[dict]) -> list[str]:
+    return [f"  {printable(entry['model'])}  " + (f"from {printable(entry['source'])}" if entry["source"] else
+            "downloaded in the web UI; research export refuses its checkpoints") for entry in entries]
+
+
 # One line per export folder.
 def describe_outputs(entries: Sequence[dict]) -> list[str]:
     lines = []
@@ -502,6 +689,7 @@ def describe_outputs(entries: Sequence[dict]) -> list[str]:
             lines.append(f"  {entry['name']}  incomplete export without export-manifest.json")
             continue
         chat = record["chat"] if record else "not imported"
+        chat += " (kept)" if record and record.get("kept") else ""
         served = "served by Ollama" if entry["served"] else "not served by Ollama" if record else ""
         lines.append(f"  {entry['name']}  checkpoint {manifest['checkpoint']['path']}  chat {chat}  "
                      f"GGUF {manifest['gguf']['sha256'][:12]}  {served}".rstrip())
@@ -573,7 +761,7 @@ for folder, children, files in os.walk(root):
                       "scores": dict(sorted((key, number(value)) for key, value in scored.items()
                                             if key.startswith("test_") and number(value) is not None)[:20]),
                       "scores_step": number(scored.get("step")), "eval_limit": number(arguments.get("eval_limit")),
-                      "state_sha256": digest})
+                      "state_sha256": digest, "modified": os.lstat(os.path.join(folder, "trainer_state.json")).st_mtime})
     elif depth >= 6:
         children[:] = []
     elif "args.json" in files:

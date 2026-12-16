@@ -55,7 +55,7 @@ models_file = model-examples/models.8gb.ini
 wait_timeout = 600
 
 [webui]
-port = 3001
+port = 3100
 
 [transfer]
 export_dir = /media/transfer
@@ -219,7 +219,7 @@ store fails before it changes any model.
   comma-separated NVIDIA device IDs or UUIDs. `ROCR_VISIBLE_DEVICES` and
   `rocr_visible_devices` work the same way for AMD GPUs.
 - For `loaf test`, an exported `RUN_DOCKER_TESTS`, `RUN_GPU_TESTS`, `RUN_CPU_TESTS`,
-  `RUN_CATALOG_TESTS`, `RUN_TERMINAL_SERVER_TESTS`, `RUN_MCPO_TESTS`,
+  `RUN_CATALOG_TESTS`, `RUN_TERMINAL_SERVER_TESTS`, `RUN_MCPO_TESTS`, `RUN_BROWSER_TESTS`,
   `ALLOW_LEGACY_TERMINAL_BRIDGE`, or `USE_MEMORY_TMP`
   overrides its matching INI key. The value `1` enables the option. The
   CPU and GPU model workflows also require the Docker check; with both enabled, the model
@@ -361,12 +361,14 @@ describe what a setting does. Change a value in the system or project
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
 | `[research.training] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_mode` with `loaf build` and turns on `loaf research list`, `loaf research export` and `loaf research measure`. Exports then save the research training volume with `models-training` and the worker image with the `swift` group. Serving-only deployments stay light. [Research](research.md#export-a-checkpoint) |
 | `[research.ui] enabled` | `false` | The MS-SWIFT web interface for the operator: `true` starts it with the serving profile, `manual` with `loaf run research`. It builds the worker image too. |
-| `[research.ui] port` | `7861` | Host port of the web interface's sign-in gate, which listens on `127.0.0.1` only. |
+| `[research.ui] port` | `3002` | Host port of the web interface's sign-in gate, which listens on `127.0.0.1` only. |
 | `[research.ui] accounts_file` | `config/research-ui.accounts` | The sign-in accounts of the web interface, relative to the project, which `loaf research ui-account` manages. [MS-SWIFT web UI](research.md#the-ms-swift-web-ui) |
+| `[research.ui] data_dir` | blank | No extra folder is mounted. A host folder appears read-only at `/data` in the web UI, without a copy. [Train on your own data](research.md#train-on-your-own-data) |
+| `[research.ui] online` | `false` | The web UI has no route out. `true` lets it download from Hugging Face, and lets its operators send data out. [Download in the web UI](research.md#download-in-the-web-ui) |
 | `[insight.telemetry] enabled` | `true` | Forwards Open WebUI's chat traces to OpenLIT. [Insight](insight.md) |
 | `[insight.telemetry] retry_seconds` | `120` | How long the OTLP exporter retries a failed request, from 5 to 3600 seconds. |
 | `[insight.openlit] enabled` | `true` | Starts OpenLIT and its ClickHouse database with the serving profile; `manual` starts them with `loaf run insight`. |
-| `[insight.openlit] port` | `3002` | Host port for the OpenLIT UI. |
+| `[insight.openlit] port` | `3001` | Host port for the OpenLIT UI. |
 | `[insight.openlit] bind_address` | `127.0.0.1` | The UI answers only on this host. |
 | `[insight.openlit] url` | blank | OpenLIT at `bind_address:port`. `https://NAME` puts it behind a TLS reverse proxy: its sign-in redirects there, and `loaf integration nginx` or `apache2` prints its site. [Insight](insight.md#dashboards-behind-a-reverse-proxy) |
 | `[insight.openlit] secret_file` | `config/insight-openlit.env` | OpenLIT's database and local administrator passwords stay with the project's settings. |
@@ -377,6 +379,7 @@ describe what a setting does. Change a value in the system or project
 | `[tests] run_catalog_tests` | `false` | Opt-in: needs internet access. |
 | `[tests] run_terminal_server_tests` | `false` | Opt-in: needs Docker and the built images. |
 | `[tests] run_mcpo_tests` | `false` | Opt-in: needs Docker and builds the MCPO image. |
+| `[tests] run_browser_tests` | `false` | Opt-in: needs Docker, an NVIDIA GPU and internet access, and trains two small models. |
 | `[tests] allow_legacy_terminal_bridge` | `false` | The tests check the production isolation, which needs Docker Engine 28. |
 | `[tests] use_memory_tmp` | `false` | Model scratch space stays on disk in `/var/tmp`. |
 | `[package] system_config_dir` | `/etc/loaf` | The Debian location for host configuration. |

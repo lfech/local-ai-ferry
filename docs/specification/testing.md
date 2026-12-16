@@ -21,7 +21,7 @@ loaf test -vv
 ```
 
 Every test of the fast suite finishes within two seconds on the reference host.
-A longer test belongs to an opt-in group: the launcher's previews of every
+A longer test belongs to an opt-in end-to-end group: the launcher's previews of every
 workflow in a disposable project run with the Docker and Debian package
 workflows (`RUN_DOCKER_TESTS=1`). Test projects use a namespace of their own
 and small example data, never the host's deployment.
@@ -36,6 +36,27 @@ the live traceback and writes no log. The exit status is nonzero.
 `Ctrl-C` stops the run, saves the timings of the tests that finished, prints
 `Interrupted.`, and exits with status 130 instead of a traceback.
 An empty suite exits with status 5.
+
+## Suites and their order
+
+The high-level suites are the groups in
+[`testgroups.py`](../../python-package/src/loaf/testgroups.py). Each holds
+low-level suites, the test classes of one subject.
+
+| Kind | Groups | Runs |
+| --- | --- | --- |
+| Functional | Configuration and credentials; setup, deployment and cleanup; command line; models; WebUI, Open Terminal and MCPO; research and insight; archives and resources; packaging and documentation | Always, first |
+| End-to-end | Model catalog; Open WebUI accounts; Docker and Debian package; terminal and web search configuration; OpenLIT accounts; MCPO; Open Terminal; model serving on CPU and on GPU; research worker; browser workflow | With their `[tests]` switch, last |
+
+Within each kind the group with the shortest total runtime runs first, in a
+group the shortest class, and in a class the shortest test. The order follows
+the measured runtimes, so it can change between runs; a test that has no
+measurement counts with its group's score. The end-to-end groups stay last
+also when they are enabled. The steps of the browser workflow keep their fixed
+order, because each one builds on the one before.
+
+A new test module or opt-in class needs an entry in `testgroups.py`; a test of
+the fast suite checks this.
 
 ## Runtime estimates
 
@@ -319,13 +340,13 @@ RUN_CATALOG_TESTS=1 loaf test -v
 Run all opt-in checks together. With both `RUN_CPU_TESTS` and `RUN_GPU_TESTS`,
 the model workflow runs once on CPU and once on GPU, each with its own model
 download and Compose projects. The two runs report as "Model serving and
-transfer on CPU" and "on GPU", and count toward the Docker and the GPU
-inference badges, so one `--badges` run refreshes every badge. `loaf test --cpu`
+transfer on CPU" and "on GPU", and both count toward the
+GPU/CPU inference badge, so one `--badges` run refreshes every badge. `loaf test --cpu`
 runs only the CPU workflow.
 
 ```bash
 RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 RUN_GPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1\
-RUN_CATALOG_TESTS=1 RUN_MCPO_TESTS=1\
+RUN_CATALOG_TESTS=1 RUN_MCPO_TESTS=1 RUN_BROWSER_TESTS=1\
     loaf test -v
 ```
 
@@ -337,6 +358,24 @@ the platform's device nodes and libraries. In `loaf status`, it uses the
 status probe's result instead: the AMD section's Ollama discovery. It exits
 nonzero only when the default CLI baseline is incomplete. `loaf status`
 includes the same readiness table.
+
+## Browser workflow check
+
+Run this opt-in suite before a release. It walks the whole user workflow in a real Chromium browser: first sign-up,
+chat with a terminal command and a web search, two trainings in the MS-SWIFT web UI, and `research export`, `research
+keep`, the update of an exported model and `model rm`, with the resulting models checked in Open WebUI. It needs
+Docker, an NVIDIA GPU for the training, internet access and the local `loaf/ollama-offline:latest` image for the GPU
+check. It takes about 8 minutes with cached images.
+
+```bash
+RUN_BROWSER_TESTS=1 loaf test -v
+```
+
+Set `[tests] run_browser_tests = true` to include it in every `loaf test`. `RUN_DOCKER_TESTS` is not needed. The suite
+uses a namespace and ports of its own and removes its containers, volumes and images afterwards, also after `Ctrl-C`.
+After a failed step the later steps are skipped, and the test output names a folder with the browser screenshots and the container logs.
+
+[Training workflow](../research.md#the-workflow-in-short)
 
 ## Check a release candidate
 
@@ -376,8 +415,8 @@ python3 python-package/tests/release_handoff.py data/dist/loaf \
 
 ## README test badges
 
-The README badges show each group's latest recorded local date and time
-and its pass count. Each badge links to the environment and results.
+The README badges show the latest recorded local date and time
+and pass count of six groups of suites. Each badge links to the environment and results.
 Run `loaf test --badges` to record the run, generate the SVGs in `docs/badges/`,
 and update the README links. Use `-v` to display individual results as usual.
 The [GitHub Verify workflow](../../.github/workflows/verify.yml) runs
@@ -387,44 +426,43 @@ tests run too, and builds the Debian package and installs it on Debian 12 and
 13. A failed check does not skip the others: the package and wheel checks
 still run, and the job fails.
 
-The badge total counts the test cases that executed in that run. For
-example, a run that passes four Open Terminal cases shows `4/4 passed` when
-the other Open Terminal cases are skipped. Failures count toward the total
-and make the badge red. Groups with zero executed cases retain their
-previous badge and link. Plain `loaf test` and `loaf test -v` report to the terminal.
-
-| Badge | What counts |
+| Badge | Suites |
 | --- | --- |
-| CLI baseline | Core tests with the `RUN_*_TESTS` opt-ins disabled, including CLI, configuration, setup, transfers, and documentation. The local rsync check needs `rsync` on `PATH`. |
-| Docker | Compose configuration, image contracts, shell helpers, volume transfer, container lifecycle, and model workflows run on CPU. |
-| Open Terminal | The provisioner and runner API tests and the opt-in Open WebUI workspace tests. |
-| GPU inference | The real Ollama GPU workflows, including inference and model transfer. |
-| Model catalog | One test with subtests for each distinct Hugging Face model reference. |
+| CLI baseline | All functional suites, which run by default |
+| GPU/CPU inference | Ollama model serving and transfer on GPU and on CPU |
+| Core services | Open WebUI and Ollama: Docker and Debian package workflows, Open WebUI accounts, model catalog |
+| Optional services | Open Terminal, MCPO, OpenLIT accounts, terminal and web search configuration |
+| Research | MS-SWIFT worker: checkpoints, exports, evaluation and the web UI sign-in |
+| Browser Workflow | The [browser workflow check](#browser-workflow-check) |
 
-Run the CLI baseline from the checkout root. Open Terminal API cases depend
-on optional packages and count toward the Open Terminal badge if they run.
+Only the CLI baseline badge counts tests that run by default, so a default run leaves the others as they are. A
+badge counts the test cases that executed in its latest run: with only some of its suites enabled, its total is
+lower. Failures count toward the total and make the badge red. The test run record lists every suite with its own
+count. Plain `loaf test` and `loaf test -v` report to the terminal only.
+
+Run the default tests alone from the checkout root:
 
 ```bash
-RUN_DOCKER_TESTS=0 RUN_GPU_TESTS=0 RUN_TERMINAL_SERVER_TESTS=0 \
-    RUN_CPU_TESTS=0 RUN_CATALOG_TESTS=0 loaf test --badges
+RUN_DOCKER_TESTS=0 RUN_GPU_TESTS=0 RUN_TERMINAL_SERVER_TESTS=0 RUN_MCPO_TESTS=0 \
+    RUN_CPU_TESTS=0 RUN_CATALOG_TESTS=0 RUN_BROWSER_TESTS=0 loaf test --badges
 ```
 
-Use the following selectors from `python-package/` to count each advanced
-group independently. See the prerequisites for [Docker](#docker-configuration-and-real-shell-scripts),
+Use the following selectors from `python-package/` to run single end-to-end
+suites. See the prerequisites for [Docker](#docker-configuration-and-real-shell-scripts),
 [GPU](#full-isolated-gpu-workflow), [Open Terminal](#terminal-server-checks), and
 [catalog](#check-the-model-example-specifiers) above.
 
 ```bash
 RUN_DOCKER_TESTS=1 ../.venv/bin/python -m unittest -bv \
-    tests.test_docker.ComposeContractTests tests.test_docker.BuiltImageTests \
+    tests.test_docker.ComposeContractTests tests.test_docker.OptionalServiceContractTests \
+    tests.test_docker.BuiltImageTests \
     tests.test_docker.ShellHelperTests tests.test_docker.DockerTests
 RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 ../.venv/bin/python -m unittest -bv tests.test_docker_gpu.GpuModelWorkflowTests
 RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 ../.venv/bin/python -m unittest -bv tests.test_docker_gpu.CpuModelWorkflowTests
 RUN_TERMINAL_SERVER_TESTS=1 ../.venv/bin/python -m unittest -bv \
     tests.test_terminal_server.TerminalServerDockerTests
-../.venv/bin/python -m unittest -bv \
-    tests.test_terminal_server.ProvisionerTests tests.test_terminal_server.RunnerTests
 RUN_CATALOG_TESTS=1 ../.venv/bin/python -m unittest -bv tests.test_catalog
+RUN_BROWSER_TESTS=1 ../.venv/bin/python -m unittest -v tests.test_browser_workflow
 ```
 
 ## Verification coverage
@@ -452,6 +490,7 @@ or override them for a run with the flags below. Transfer tests require Git.
 | Docker | Checks resolved Compose profiles, INI settings that reach Compose with exported variables winning and a project `.env` only with `docker_env_enable`, the restart policy that brings back the serving services and the terminal server but not the downloader, CPU and GPU device settings, image settings, and that each Dockerfile and build secret stays inside its build context. Tests each export and startup shell scenario, verifies container removal and the stop opt-out, and runs a two-volume archive round trip. `loaf docker rm all` removes exactly the resources of a disposable deployment and keeps the shared image. |
 | CPU and GPU model workflows | Check downloaded model exports, offline Granite 4.0 H 350M inference, startup failure and recovery, explicit Modelfile replay, and model archive mirroring with the connected services running. |
 | Terminal server | Checks the WebUI connection preset from the key with `webui_access`, the key secret for both WebUI services and the Compose override that adds it, credential validation, the system prompt that the terminal server answers without a container, the `run_command` description and the configured wait added to command calls without one, a running command's stdout and stderr reaching Open WebUI's command stream for the Terminal pane before the command ends, HTTP and WebSocket proxying to the chat's container, the root container policy with only the account's folder of the user volume, network access settings, a runtime APT source that replaces the image's sources and whose replaced file a chat sees on its next start without a new container, runtime scripts at one project path with a revision from the mount paths, `apt install` without `-y` or a terminal, resuming stopped containers and replacing them after a configuration change, startup reconciliation and shutdown, closing the disconnected shells of an idle container before it stops, file browsing and chat deletion, `apt` as root, development tools through Open WebUI, and export and import of the image, user volume and key. Transfer tests also cover automatic image inclusion and `--no-terminal-server`. Docker-backed workflows are opt-in. |
+| Browser Workflow | The [browser workflow check](#browser-workflow-check): Open WebUI chat with a terminal and web search, training in the MS-SWIFT web UI, and export, update, keep and removal of a model. |
 | Model catalog | Checks that the example and default model specifiers resolve to Ollama-compatible manifests. The test fetches each distinct manifest once with up to four requests in flight. |
 
 ## Coverage limits
@@ -461,8 +500,8 @@ The compact handoff uses SmolLM2-135M-Instruct Q2_K. The shell suite
 exercises export of both a model blob and a multimodal projector with a
 synthetic fixture. Catalog checks
 verify the model references. Hardware fits for the example profiles are
-estimates. Native Debian GPU inference, interactive browser login, vision
-input, and Tether desktop installation and sign-in are outside direct test
+estimates. The browser workflow check signs in and trains with Qwen2.5 0.5B Instruct in Chromium, on the offline
+profile only. Native Debian GPU inference, vision input, and Tether desktop installation and sign-in are outside direct test
 coverage.
 
 Docker logs can contain invalid UTF-8. Regression tests cover strict decoding

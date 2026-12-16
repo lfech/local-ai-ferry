@@ -56,6 +56,9 @@ SUITES = (
     Suite("catalog", "Model catalog", "run_catalog_tests", network=(("huggingface.co", 443),)),
     Suite("mcpo", "MCPO tools", "run_mcpo_tests", docker=True,
           network=(("registry.npmjs.org", 443), ("pypi.org", 443)), images=("mcpo", "open-webui")),
+    # Training in the browser workflow needs an NVIDIA GPU, whatever GPU the deployment serves on.
+    Suite("browser", "Browser workflow", "run_browser_tests", tools=("nvidia-smi",), docker=True,
+          network=(("mcr.microsoft.com", 443), ("pypi.org", 443), ("huggingface.co", 443)), images=("ollama-offline",)),
 )
 IMAGE_ROLES = {
     "ollama-offline": lambda namespace: transfer.image_names(namespace)[1],

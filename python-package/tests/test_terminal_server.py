@@ -1735,7 +1735,7 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
             volume_shell(f"install -d -m 0700 /users/{folder_name} && printf 'persistent work' > /users/{folder_name}/code.c"
                          f" && chown 1000:1000 /users/{folder_name}/code.c")
             transfer.backup(project, archive, lambda: None, types=("images", "chats", "terminals"), namespace=namespace,
-                            compression_level=0, terminal_key=key)
+                            compression_level=0, terminal_key=key, images=tags)
             command(["docker", "volume", "rm", *volumes])
             command(["docker", "image", "rm", tags[-1]])
             target = project / config.TERMINAL_SECRET

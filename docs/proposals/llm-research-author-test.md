@@ -83,7 +83,7 @@ loaf run research
 loaf research list
 ```
 
-Expect: the password for `alice` is printed once; keep it for step 3. Both `run` commands report ready.
+Expect: the password for `alice` is printed for step 3; `loaf secrets -v` shows it again. Both `run` commands report ready.
 `http://127.0.0.1:7871` asks for a sign-in: `alice` with the password gets in, a wrong password or another name does
 not. `research list` shows no checkpoint and no export; each empty list names the command that fills it.
 

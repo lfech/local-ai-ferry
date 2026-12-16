@@ -2,12 +2,14 @@
 
 > ℹ️ [AI and Development Disclosure](#development-disclosure)&nbsp;&nbsp;-&nbsp;&nbsp;Read before use
 
-[![CLI baseline · 2026-12-16 11:22 — 522/522 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-16-112233-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
+**This is software not production-ready - use for testing only.**
 
-[![Docker · 2026-12-05 16:24 — 42/43 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-12-05-162401-0100--test-badge-run)
-[![Open Terminal · 2026-12-16 11:22 — 21/21 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-16-112233-0100--test-badge-run)
-[![GPU inference · 2026-12-05 16:24 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-12-05-162401-0100--test-badge-run)
-[![Model catalog · 2026-12-05 11:02 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-12-05-110210-0100--test-badge-run)
+[![CLI baseline · 2026-12-16 22:35 — 559/559 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
+[![GPU/CPU inference · 2026-12-16 22:35 — 12/12 passed](docs/badges/inference.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
+[![Core services · 2026-12-16 22:35 — 43/43 passed](docs/badges/core.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)<br>
+[![Optional services · 2026-12-16 22:35 — 12/12 passed](docs/badges/optional.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
+[![Research · 2026-12-16 22:35 — 4/4 passed](docs/badges/research.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
+[![Browser Workflow · 2026-12-16 22:35 — 6/6 passed](docs/badges/browser.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
 
 Local AI Ferry prepares and runs local AI deployments and transfers them to
 offline or air-gapped machines (web-connected usage is also supported). 
@@ -141,7 +143,7 @@ flowchart LR
 ```
 
 All Ollama services share one volume, so one serving profile runs at a time;
-`loaf run` switches between them. `loaf` works on the current directory. The
+`loaf run` switches between them. `loaf` works on the current directory, else on the project of the activated virtualenv. The
 Python source and [deployment data](python-package/src/loaf/data/) live in
 `python-package/`.
 
@@ -258,6 +260,6 @@ Third-party components carry their own license terms.
 
 ## Badges refresh
 
-Run `loaf test -v --badges` to refresh the badges for the groups that run.
+Run `loaf test -v --badges` to refresh the badges whose suites run.
 
 [Test groups and GitHub Actions](docs/specification/testing.md#readme-test-badges)

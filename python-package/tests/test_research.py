@@ -82,7 +82,7 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertNotIn("LOAF_RESEARCH_OTLP_ENDPOINT", variables)
         self.assertEqual(variables["LOAF_INSIGHT_TELEMETRY_OPENLIT"], "http://insight-openlit:4318")
         self.assertEqual(Path(variables["LOAF_INSIGHT_OPENLIT_SECRET_FILE"]).name, "insight-openlit.env")
-        self.assertEqual(variables["LOAF_INSIGHT_OPENLIT_URL"], "http://localhost:3300")
+        self.assertEqual(variables["LOAF_INSIGHT_OPENLIT_URL"], "http://localhost:3001")
         self.assertFalse(any("LANGFUSE" in name or "SCORES" in name for name in variables))
         self.assertEqual(insight.describe_modes(settings), "ui true, telemetry manual, openlit manual")
         self.assertIsNone(insight.problem(settings))
@@ -297,7 +297,7 @@ class CliTests(StockDefaultsTestCase):
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(self.invoke("research", "export", "output/v0-1/checkpoint-5", "--as", "tuned:v2",
                                          "--quantization", "Q4_K_M", "--dry-run"), 0)
-        for expected in ("export.py output/v0-1/checkpoint-5 tuned@v2 --quantization Q4_K_M",
+        for expected in ("export.py output/v0-1/checkpoint-5 .pending-tuned@v2 --quantization Q4_K_M",
                          "dst=/models,readonly", "dst=/ui,volume-subpath=ui,readonly", "dst=/exports,volume-subpath=exports"):
             self.assertIn(expected, output.getvalue())
 

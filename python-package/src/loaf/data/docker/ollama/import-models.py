@@ -22,6 +22,7 @@ CONFIG = Path("/ollama/config")
 MODELS = Path("/ollama/models")
 MANIFEST = "loaf-model.json"
 CHUNK = 1024 * 1024
+REPLACED = "loaf-replaced:latest"
 SAFE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 OLLAMA = {**os.environ, "OLLAMA_HOST": "127.0.0.1:11434", "OLLAMA_MODELS": "/ollama/models",
           "OLLAMA_NO_CLOUD": "1", "OLLAMA_NOPRUNE": "true"}
@@ -134,7 +135,12 @@ def import_chat(item: dict, state: str) -> None:
     else:
         Path("/tmp/Modelfile").write_text(item.get("modelfile") or f"FROM {item['path']}\n", encoding="utf-8")
         print(f"Register chat model {item['name']}", flush=True)
+        # OLLAMA_NOPRUNE keeps the GGUF of a replaced model, but removing its last name deletes it.
+        if state == "replace" and registered_digest(item["name"]):
+            ollama("cp", item["name"], REPLACED)
         ollama("create", "--file", "/tmp/Modelfile", item["name"])
+        if registered_digest(REPLACED):
+            ollama("rm", REPLACED)
     # A stale saved Modelfile of an earlier registration would revert this one at the next offline start.
     shown = ollama("show", "--modelfile", item["name"], check=False)
     if shown.returncode:

@@ -21,59 +21,9 @@ import unittest
 from .badges import BadgeResult, update_badges
 from .locks import AlreadyRunningError, lock_file, shared_directory
 from .statusline import shorten
+from .testgroups import END_TO_END_GROUPS, FUNCTIONAL_GROUPS, find_group
 
 
-# Each group holds one subject. The standard groups run first, ordered by their runtime, shortest first, so a
-# broken basic check fails early. The opt-in groups, which are skipped without their [tests] switch, follow strictly
-# after them, again shortest first. A class with opt-in tests must hold only opt-in tests, so that the standard
-# groups never show an opt-in skip. Keep fixtures together within each group. A standard test finishes within two
-# seconds on the reference host; a longer one belongs to an opt-in group, such as the Docker and Debian package workflows.
-TEST_GROUPS = (
-    # Standard groups.
-    ("Acceleration", ("test_acceleration.AccelerationTests",)),
-    ("Service credentials", ("test_secrets",)),
-    ("Setup and deployment", ("test_deployment", "test_setup", "test_cleanup", "test_testdeps")),
-    ("WebUI, Open Terminal and MCPO unit tests", (
-        "test_open_webui_filter", "test_terminal_server.TerminalServerSettingsTests",
-        "test_terminal_server.ProvisionerTests", "test_terminal_server.RunnerTests",
-        "test_mcpo.McpoDefinitionTests",
-    )),
-    ("Configuration and CLI", (
-        "test_config", "test_models", "test_launcher.CommandDisplayTests",
-        "test_launcher.LockTests", "test_launcher.PlanTests", "test_launcher.HelpTests",
-        "test_launcher.CliTests", "test_readiness", "test_integrations", "test_completion",
-        "test_docker.CommandRunnerTests", "test_docker.ModelScratchTests",
-    )),
-    ("Archives and resources", (
-        "test_resources", "test_transfer.ArchiveValidationTests", "test_transfer.ProgressTests",
-        "test_transfer.ModelTransferTests", "test_transfer.VolumeRestoreTests", "test_transfer",
-    )),
-    ("Packaging and documentation", ("test_documentation", "test_release", "test_signing", "test_package")),
-    ("Research", ("test_research", "test_training")),
-    ("Other checkout tests", ()),
-    # Opt-in groups.
-    ("Model catalog", ("test_catalog",)),
-    ("Docker and Debian package workflows", (
-        "test_acceleration.AccelerationDockerTests", "test_docker.ComposeContractTests",
-        "test_docker.BuiltImageTests", "test_docker.ShellHelperTests", "test_docker.DockerTests", "test_debian",
-        "test_package.WorkflowPreviewTests",
-    )),
-    ("Open Terminal and MCPO workflows", ("test_terminal_server.TerminalServerDockerTests", "test_mcpo.McpoWorkflowTests")),
-    ("Native account workflow", ("test_docker_native_accounts",)),
-    ("Model serving and transfer on CPU", ("test_docker_gpu.CpuModelWorkflowTests",)),
-    ("Model serving and transfer on GPU", ("test_docker_gpu.GpuModelWorkflowTests",)),
-    ("Research worker workflow", ("test_docker_swift",)),
-)
-MODEL_WORKFLOW_ORDER = {
-    name: order for order, name in enumerate((
-        "test_download_exports_source_and_display_alias_modelfiles",
-        "test_import_only_rebuilds_a_missing_manifest_without_starting_webui",
-        "test_explicit_import_refresh_replays_new_definition_before_webui_reopens",
-        "test_invalid_modelfile_blocks_serving_until_the_definition_is_fixed",
-        "test_offline_inference_uses_the_selected_device_at_default_context",
-        "test_model_archive_mirrors_the_store_without_restarting_connected_services",
-    ))
-}
 COLORS = {"PASS": 32, "OK": 32, "SKIP": 33, "SKIPPED": 33, "XFAIL": 33,
           "FAIL": 31, "ERROR": 31, "XPASS": 31, "FAILED": 31}
 FAILURE_STATUSES = {"FAIL", "ERROR", "XPASS"}
@@ -81,27 +31,10 @@ COUNT_LABELS = {"PASS": "passed", "FAIL": "failed", "ERROR": "with errors", "SKI
                 "XFAIL": "expected failures", "XPASS": "unexpected passes"}
 RUNTIME_FILE = "runtime_measurements.json"
 PRECONDITION_GROUP = "Test Precondition"
-# Rough work scores in seconds on the reference host. A test inherits its group's score, and the host factor
-# scales it from real measurements: estimate = capability_score * host_factor. The score is a heuristic work
-# score for the test, not an AI model benchmark.
-CAPABILITY_SCORES = {
-    PRECONDITION_GROUP: 0.02,
-    "Acceleration": 0.03,
-    "Setup and deployment": 0.05,
-    "WebUI, Open Terminal and MCPO unit tests": 0.03,
-    "Configuration and CLI": 0.03,
-    "Archives and resources": 0.04,
-    "Packaging and documentation": 0.05,
-    "Research": 0.05,
-    "Other checkout tests": 0.03,
-    "Model catalog": 0.05,
-    "Docker and Debian package workflows": 15.0,
-    "Open Terminal and MCPO workflows": 30.0,
-    "Native account workflow": 4.0,
-    "Research worker workflow": 120.0,
-    "Model serving and transfer on CPU": 60.0,
-    "Model serving and transfer on GPU": 120.0,
-}
+# A test inherits its group's score, and the host factor scales it from real measurements:
+# estimate = capability_score * host_factor. The score is a heuristic work score for the test, not an AI model benchmark.
+CAPABILITY_SCORES = {PRECONDITION_GROUP: 0.02,
+                     **{group.title: group.score for group in (*FUNCTIONAL_GROUPS, *END_TO_END_GROUPS)}}
 DEFAULT_CAPABILITY_SCORE = 0.05
 # Seconds past its estimate before the progress line names a running test or fixture.
 OVERRUN_SECONDS = 5
@@ -160,26 +93,36 @@ def test_cases(suite):
             yield item
 
 
-# Sort discovered tests into the fixed display groups and preserve each group's internal order.
-def grouped_suites(suite):
-    order = {selector: (group, priority) for group, (_, selectors) in enumerate(TEST_GROUPS)
-             for priority, selector in enumerate(selectors)}
-    fallback, = (group for group, (_, selectors) in enumerate(TEST_GROUPS) if not selectors)
+# Sort the discovered tests into the groups, each kind of group, each class in it and each test by runtime.
+def grouped_suites(suite, measurements=None):
+    """Return (title, suite) pairs: the functional groups, then the end-to-end groups, each shortest first.
 
-    # Resolve a test to its group, selector priority and optional named workflow order.
-    def position(test):
-        case = type(test)
-        module = case.__module__.rsplit(".", 1)[-1]
-        group, priority = order.get(f"{module}.{case.__name__}", order.get(module, (fallback, 0)))
-        method = (MODEL_WORKFLOW_ORDER.get(test._testMethodName, len(MODEL_WORKFLOW_ORDER))
-                  if module == "test_docker_gpu" else 0)
-        return group, priority, method
+    A class stays together, because it can share a fixture. fixed_order = True on a class keeps its tests in the
+    alphabetical order of unittest, for steps that build on each other.
+    """
+    measurements = measurements or {}
 
-    buckets = [[] for _ in TEST_GROUPS]
-    for test in sorted(test_cases(suite), key=position):
-        buckets[position(test)[0]].append(test)
+    # A test that never ran counts with its group's score, also when it is skipped now: the order stays the same.
+    def runtime(tests, group):
+        return sum(group.score if (seconds := measurements.get(test.id())) is None else seconds for test in tests)
 
-    return [(title, unittest.TestSuite(tests)) for (title, _), tests in zip(TEST_GROUPS, buckets) if tests]
+    classes = {}
+    for test in test_cases(suite):
+        group, priority = find_group(type(test))
+        classes.setdefault(group, {}).setdefault((priority, type(test)), []).append(test)
+
+    ordered = []
+    for table in (FUNCTIONAL_GROUPS, END_TO_END_GROUPS):
+        found = []
+        for group in (group for group in table if group in classes):
+            suites = [tests if getattr(case, "fixed_order", False)
+                      else sorted(tests, key=lambda test: runtime([test], group))
+                      for (_, case), tests in sorted(classes[group].items(), key=lambda item: item[0][0])]
+            suites.sort(key=lambda tests: runtime(tests, group))
+            found.append((group, [test for tests in suites for test in tests]))
+        found.sort(key=lambda entry: runtime(entry[1], entry[0]))
+        ordered += [(group.title, unittest.TestSuite(tests)) for group, tests in found]
+    return ordered
 
 
 # Read stored runtimes, rejecting an unsafe path and dropping unusable entries.
@@ -754,8 +697,16 @@ def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, outp
     if private.is_dir() and str(private) not in sys.path:
         sys.path.insert(0, str(private))
 
+    # Earlier runtimes decide the order and the estimates.
+    path = Path(runtime_dir) / RUNTIME_FILE
+    try:
+        measurements = load_measurements(path)
+    except (OSError, UnicodeError, ValueError, OverflowError) as exc:
+        print(f"Could not read test runtimes from {path}: {exc}", file=output)
+        measurements = {}
+
     suite = unittest.defaultTestLoader.discover(str(tests_dir), top_level_dir=str(tests_dir.parent))
-    groups = grouped_suites(suite)
+    groups = grouped_suites(suite, measurements)
     if not groups:
         print(f"No tests discovered in {tests_dir}.", file=output)
         return 5
@@ -783,13 +734,6 @@ def run_suite(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, outp
 
     progress = None
     if verbose < 2:
-        path = Path(runtime_dir) / RUNTIME_FILE
-        try:
-            measurements = load_measurements(path)
-        except (OSError, UnicodeError, ValueError, OverflowError) as exc:
-            print(f"Could not read test runtimes from {path}: {exc}", file=output)
-            measurements = {}
-
         progress = TestProgress(groups, measurements, show_groups=verbose >= 1)
 
     # Color only on a terminal that did not opt out.

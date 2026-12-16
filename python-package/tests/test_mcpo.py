@@ -775,6 +775,7 @@ with urlopen(Request(tool['url'] + '/' + tool['path'], headers={'Authorization':
             archive_file = project / "test.tar.gz"
             namespace_name = config.namespace_name(namespace)
             transfer.backup(project, archive_file, lambda: None, types=("images", "tools"), namespace=namespace,
+                            images=transfer.image_groups(config.load(config_dir), namespace)["mcpo"],
                             namespace_name=namespace_name, mcpo_definition=selected)
             archive = transfer.open_archive(archive_file)
             transfer.verify_backup(archive, namespace)

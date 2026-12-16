@@ -27,7 +27,7 @@ flowchart LR
 - **Channels:** one launcher in three forms: the source checkout, the standalone Linux amd64 executable (carries its
   own Python) and the Debian package (system deployment, settings in `/etc/loaf`, data in `/var/lib/loaf`).
 - **Projects:** a project holds only settings and data; every channel runs Compose with its own deployment files.
-  `loaf` uses the current directory; `--project-dir`, `--config-dir` and `--system` select another.
+  `loaf` uses the current directory, then the project of the activated virtualenv; `--project-dir`, `--config-dir` and `--system` select another.
 - **Settings layers:** packaged defaults, then `/etc/loaf`, then `config/config.ini`; later layers win. Exported
   `OLLAMA_IMAGE`, `OLLAMA_MODE`, `OPEN_WEBUI_IMAGE`, `OLLAMA_CONTEXT_LENGTH`, `OLLAMA_STARTUP_TIMEOUT` and `CUDA_VISIBLE_DEVICES`
   override them; a project `.env` counts only with `[launcher] docker_env_enable = true`.

@@ -5,6 +5,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
+import importlib
 import importlib.metadata
 from io import StringIO
 import json
@@ -19,7 +20,7 @@ from textwrap import dedent
 import unittest
 from unittest.mock import patch
 
-from loaf import assets, badges, cli, models, testing, transfer
+from loaf import assets, badges, cli, config, models, testgroups, testing, transfer
 from tests import DATA, ROOT, TESTS_DIR
 
 PIN = 'a' * 40
@@ -215,7 +216,8 @@ class PackageTests(ProjectCase):
             result = self.invoke(folder, '--project-dir', '.', 'run', 'offline', '--dry-run')
         self.assertEqual(result.returncode, 2)
         self.assertIn(b'has no settings in', result.stderr)
-        self.assertIn(b'Run loaf setup there', result.stderr)
+        self.assertIn(b'--project-dir PATH', result.stderr)
+        self.assertIn(b'--system', result.stderr)
         self.assertEqual(result.stdout, b'')
 
     # A checkout uses the running loaf's Compose and model defaults.
@@ -488,7 +490,7 @@ class PackageTests(ProjectCase):
                 else:
                     self.assertEqual(result.returncode, 0, output)
                     self.assertIn("FixtureTests.test_example ... PASS", output)
-                    self.assertIn(f"| CLI baseline | {3 if enabled else 1}/{3 if enabled else 1} |",
+                    self.assertIn(f"| Other checkout tests | {3 if enabled else 1}/{3 if enabled else 1} |",
                                   record.read_text(encoding="utf-8"))
                 if enabled:
                     self.assertEqual(output.count("Fixture engine ..."), 1)
@@ -498,6 +500,87 @@ class PackageTests(ProjectCase):
                 if enabled and not broken:
                     self.assertLess(output.index("Test Precondition"), output.index("Other checkout tests"))
                     self.assertIn("OptIn.test_first ... PASS", output)
+
+    # Functional groups come before end-to-end groups; in each, the shortest group, class and test run first.
+    def test_groups_classes_and_tests_run_shortest_first_with_opt_in_groups_last(self):
+        def case(module, name, *methods, **attributes):
+            return type(name, (unittest.TestCase,), {
+                **{method: lambda self: None for method in methods}, "__module__": f"tests.{module}", **attributes})
+
+        seconds = {}
+        suite = unittest.TestSuite()
+        for kind, runtimes in (
+            (case("test_transfer", "Slow", "test_a", "test_b"), (3, 2)),
+            (case("test_transfer", "Quick", "test_a", "test_b"), (2, 1)),
+            (case("test_config", "Config", "test_a"), (9,)),
+            (case("test_catalog", "Catalog", "test_a", __unittest_skip__=True), (0.5,)),
+            (case("test_browser_workflow", "Steps", "test_1", "test_2", fixed_order=True), (0.2, 0.1)),
+        ):
+            for test, runtime in zip(unittest.defaultTestLoader.loadTestsFromTestCase(kind), runtimes):
+                seconds[test.id()] = runtime
+                suite.addTest(test)
+        self.assertEqual([(title, [test.id().removeprefix("tests.") for test in tests])
+                          for title, tests in testing.grouped_suites(suite, seconds)], [
+            ("Archives and resources", ["test_transfer.Quick.test_b", "test_transfer.Quick.test_a",
+                                        "test_transfer.Slow.test_b", "test_transfer.Slow.test_a"]),
+            ("Configuration and credentials", ["test_config.Config.test_a"]),
+            ("Browser workflow", ["test_browser_workflow.Steps.test_1", "test_browser_workflow.Steps.test_2"]),
+            ("Model catalog", ["test_catalog.Catalog.test_a"]),
+        ])
+
+    # Every test of the checkout has a group, and the tests behind a RUN_* switch are in the end-to-end groups.
+    def test_every_test_belongs_to_a_group_of_its_kind(self):
+        opt_in = {group.title for group in testgroups.END_TO_END_GROUPS}
+        flags = [flag.upper() for flag in config.TEST_FLAGS]
+        for path in sorted((ROOT / "python-package/tests").glob("test_*.py")):
+            module = importlib.import_module(f"tests.{path.stem}")
+            for test in testing.test_cases(unittest.defaultTestLoader.loadTestsFromModule(module)):
+                with self.subTest(test=test.id()):
+                    group, _ = testgroups.find_group(type(test))
+                    self.assertTrue(group.selectors, "Name the suite in testgroups.py.")
+                    method = getattr(type(test), test._testMethodName)
+                    reason = getattr(type(test), "__unittest_skip_why__", "") + getattr(method, "__unittest_skip_why__", "")
+                    if any(flag in reason for flag in flags):
+                        self.assertIn(group.title, opt_in)
+        # A badge counts either tests that always run or opt-in tests.
+        badges_of = [{group.badge for group in table} for table in (testgroups.FUNCTIONAL_GROUPS, testgroups.END_TO_END_GROUPS)]
+        self.assertFalse(badges_of[0] & badges_of[1])
+        self.assertEqual(badges_of[0] | badges_of[1], set(badges.BADGES))
+
+    # A run of every suite updates each badge of the README in place, and a default run only the first.
+    def test_badge_runs_update_the_links_of_the_readme(self):
+        shipped = (ROOT / "README.md").read_text(encoding="utf-8")
+        found = badges.BADGE_LINK.findall(shipped)
+        self.assertEqual(found, list(badges.BADGES))
+        self.assertEqual(shipped.count("](docs/badges/"), len(found))
+
+        # A passing run of one test for each suite of the tables.
+        def run(groups):
+            suite = unittest.TestSuite()
+            for group in groups:
+                module, _, name = group.selectors[0].partition(".") if group.selectors else ("test_other", "", "")
+                case = type(name or "Case", (unittest.TestCase,), {"test": lambda self: None, "__module__": module})
+                suite.addTest(case("test"))
+            return unittest.TextTestRunner(stream=StringIO(), resultclass=badges.BadgeResult).run(suite)
+
+        with tempfile.TemporaryDirectory() as folder, redirect_stdout(StringIO()):
+            project = Path(folder)
+            readme = project / "README.md"
+            readme.write_text(shipped, encoding="utf-8")
+            badges.update_badges(project, run((*testgroups.FUNCTIONAL_GROUPS, *testgroups.END_TO_END_GROUPS)))
+            full = readme.read_text(encoding="utf-8").splitlines()
+            self.assertEqual([badge for badge in badges.BADGES if (project / f"docs/badges/{badge}.svg").is_file()], found)
+            self.assertEqual(len(full), len(shipped.splitlines()))
+            for badge, label in badges.BADGES.items():
+                total = sum(group.badge == badge for group in (*testgroups.FUNCTIONAL_GROUPS, *testgroups.END_TO_END_GROUPS))
+                line, = [line for line in full if f"docs/badges/{badge}.svg" in line]
+                self.assertTrue(line.startswith(f"[![{label} · "), line)
+                self.assertIn(f"{total}/{total} passed]", line)
+                self.assertIn("docs/records/testing.md#", line)
+            badges.update_badges(project, run(testgroups.FUNCTIONAL_GROUPS))
+            changed = [line for line, before in zip(readme.read_text(encoding="utf-8").splitlines(), full) if line != before]
+            self.assertEqual(len(changed), 1)
+            self.assertIn("docs/badges/cli.svg", changed[0])
 
     # Badges refresh only groups that executed tests and keep other files intact.
     def test_badges_refresh_only_groups_with_executed_tests(self):
@@ -527,8 +610,8 @@ class PackageTests(ProjectCase):
             project = Path(folder)
             badges = project / "docs/badges"
             badges.mkdir(parents=True)
-            gpu = badges / "gpu.svg"
-            gpu.write_bytes(b"<svg>previous GPU badge</svg>")
+            browser = badges / "browser.svg"
+            browser.write_bytes(b"<svg>previous browser badge</svg>")
             report = project / "docs/records/testing.md"
             history = "# Test run record\n\n## Initial run\n\nGPU tests passed.\n"
             report.parent.mkdir()
@@ -537,12 +620,12 @@ class PackageTests(ProjectCase):
             findings = "# Verification record\n\nVerify the GPU fixture by hand.\n"
             verification.write_text(findings, encoding="utf-8")
             readme = project / "README.md"
-            old_gpu = "[![Previous GPU](docs/badges/gpu.svg)](docs/records/testing.md#initial-run)"
+            old_browser = "[![Previous browser](docs/badges/browser.svg)](docs/records/testing.md#initial-run)"
             readme.write_text(
                 "# Fixture\n\n"
-                "[![Previous CLI](docs/badges/cli.svg)](docs/records/verification.md#initial-run)\n"
-                "[![Previous Docker](docs/badges/docker.svg)](docs/records/testing.md#initial-run)\n"
-                f"{old_gpu}\n",
+                "[![Previous baseline](docs/badges/cli.svg)](docs/records/verification.md#initial-run)\n"
+                "[![Previous containers](docs/badges/core.svg)](docs/records/testing.md#initial-run)\n"
+                f"{old_browser}\n",
                 encoding="utf-8",
             )
 
@@ -559,19 +642,20 @@ class PackageTests(ProjectCase):
             self.assertLess(result.stderr.index(b"Model serving and transfer on CPU"),
                             result.stderr.index(b"Model serving and transfer on GPU"))
             self.assertEqual(result.stderr.count(b"teardown Docker fixture"), 1)
-            self.assertIn(b"Updated test badges for CLI baseline, Docker.", result.stdout)
-            self.assertCountEqual([path.name for path in badges.iterdir()], ["cli.svg", "docker.svg", "gpu.svg"])
-            self.assertIn("1/1 passed", (badges / "cli.svg").read_text(encoding="utf-8"))
-            self.assertIn("2/2 passed", (badges / "docker.svg").read_text(encoding="utf-8"))
-            self.assertEqual(gpu.read_bytes(), b"<svg>previous GPU badge</svg>")
+            self.assertIn(b"Updated test badges for CLI baseline, GPU/CPU inference, Core services.", result.stdout)
+            self.assertCountEqual([path.name for path in badges.iterdir()], ["cli.svg", "core.svg", "inference.svg", "browser.svg"])
+            for name in ("cli", "core", "inference"):
+                self.assertIn("1/1 passed", (badges / f"{name}.svg").read_text(encoding="utf-8"))
+            self.assertEqual(browser.read_bytes(), b"<svg>previous browser badge</svg>")
             links = readme.read_text(encoding="utf-8")
-            self.assertIn(old_gpu, links)
-            self.assertNotIn("Previous CLI", links)
-            self.assertNotIn("Previous Docker", links)
+            self.assertIn(old_browser, links)
+            self.assertNotIn("Previous baseline", links)
+            self.assertNotIn("Previous containers", links)
             self.assertNotIn("records/verification.md", links)
             self.assertEqual(links.count("docs/records/testing.md#"), 3)
             entry = report.read_text(encoding="utf-8")
-            self.assertIn("| CLI baseline | 1/1 |\n| Docker | 2/2 |", entry)
+            self.assertIn("| Other checkout tests | 1/1 |\n| Docker and Debian package workflows | 1/1 |\n"
+                          "| Model serving and transfer on CPU | 1/1 |", entry)
             self.assertTrue(entry.endswith(history.split("\n\n", 1)[1]))
             self.assertEqual(verification.read_text(encoding="utf-8"), findings)
 

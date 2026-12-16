@@ -96,7 +96,7 @@ class CompletionScriptTests(unittest.TestCase):
             (("package", ""), ["binary", "debian"]),
             (("download", ""), ["models", "mcpo"]),
             (("download", "mcpo", ""), ["models"]),
-            (("model", ""), ["import", "export"]),
+            (("model", ""), ["import", "export", "rm"]),
             (("run", ""), ["offline", "online", "insight", "research"]),
             (("research", ""), list(cli.RESEARCH_HELP)),
             (("setup", ""), ["all", *cli.SETUP_PARTS]),

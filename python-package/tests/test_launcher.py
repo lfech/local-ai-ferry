@@ -259,17 +259,22 @@ class CommandDisplayTests(unittest.TestCase):
             entry = project / ".venv/bin/loaf"
             entry.parent.mkdir(parents=True)
             entry.touch(mode=0o700)
+            short_form = shlex.join([sys.executable, "-m", "loaf", "run", "offline"])
             long_form = shlex.join([sys.executable, "-m", "loaf", "--project-dir", str(project), "run", "offline"])
 
             with (patch("loaf.cli.sys.platform", "linux"), patch("loaf.cli.assets.debian_package", return_value=False),
                   patch.dict("os.environ", {"VIRTUAL_ENV": ""})):
                 with patch.object(Path, "cwd", return_value=project):
-                    self.assertEqual(cli.next_command(project, None, None, "run", "offline"), long_form)
+                    self.assertEqual(cli.next_command(project, None, None, "run", "offline"), short_form)
 
                     (project / "loaf").symlink_to(".venv/bin/loaf")
-                    self.assertEqual(cli.next_command(project, None, None, "run", "offline"), long_form)
+                    self.assertEqual(cli.next_command(project, None, None, "run", "offline"), short_form)
 
-                # Elsewhere, the activated virtualenv's loaf is on PATH.
+                    # The Debian package would select the system deployment without the project.
+                    with patch("loaf.cli.assets.debian_package", return_value=True):
+                        self.assertIn(f"--project-dir {project} run", cli.next_command(project, None, None, "run"))
+
+                # From another folder, a command needs the project.
                 self.assertEqual(cli.next_command(project, None, None, "run", "offline"), long_form)
                 (project / "python-package").mkdir()
                 (project / "python-package/pyproject.toml").touch()
@@ -278,6 +283,40 @@ class CommandDisplayTests(unittest.TestCase):
                 with patch.dict("os.environ", {"VIRTUAL_ENV": sys.prefix}):
                     self.assertEqual(cli.next_command(project, None, None, "run", "offline"),
                                      f"loaf --project-dir {project} run offline")
+                with patch.object(Path, "cwd", return_value=project):
+                    self.assertEqual(cli.next_command(project, None, None, "run", "offline"), ".venv/bin/loaf run offline")
+
+
+    # Without --project-dir, the current folder comes first, then the project of the activated virtualenv.
+    def test_default_project_is_the_current_folder_then_the_active_virtualenvs_project(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project, elsewhere = Path(folder).resolve() / "project", Path(folder).resolve() / "elsewhere"
+            (project / ".venv").mkdir(parents=True)
+            elsewhere.mkdir()
+            with (patch.object(Path, "cwd", return_value=elsewhere), patch("loaf.cli.sys.prefix", str(project / ".venv")),
+                  patch("loaf.cli.sys.platform", "linux"), patch("loaf.cli.assets.debian_package", return_value=False)):
+                with patch.dict("os.environ", {"VIRTUAL_ENV": str(project / ".venv")}):
+                    # A virtualenv outside a project selects nothing.
+                    self.assertEqual(cli.default_project(), elsewhere)
+                    (project / "config").mkdir()
+                    (project / "config/config.ini").touch()
+                    self.assertEqual(cli.default_project(), project)
+                    self.assertEqual(cli.next_command(project, None, None, "run"), "loaf run")
+                    self.assertEqual(cli.next_command(elsewhere, None, None, "run"),
+                                     f"loaf --project-dir {elsewhere} run")
+                    # Setup makes the current folder a project; import adopts the export folder that it runs in.
+                    self.assertEqual(cli.default_project("setup"), elsewhere)
+                    self.assertEqual(cli.default_project("import"), project)
+                    with patch("loaf.cli.transfer.is_bundle", return_value=True):
+                        self.assertEqual(cli.default_project("import"), elsewhere)
+                with patch.dict("os.environ", {"VIRTUAL_ENV": ""}):
+                    self.assertEqual(cli.default_project(), elsewhere)
+                # A project in the current folder comes before the virtualenv's.
+                (elsewhere / "config").mkdir()
+                (elsewhere / "config/config.ini").touch()
+                with patch.dict("os.environ", {"VIRTUAL_ENV": str(project / ".venv")}):
+                    self.assertEqual(cli.default_project(), elsewhere)
+                    self.assertEqual(cli.next_command(elsewhere, None, None, "run"), "loaf run")
 
 
 # --- Real OS locking: contention, exceptions and a separate interpreter ---
@@ -389,7 +428,7 @@ class HelpTests(unittest.TestCase):
     def test_help_lists_arguments_then_command_options_then_global_options(self):
         run = self.read_help("run", "--help")
 
-        self.assertLess(run.index("Profiles are offline and online"), run.index("\nOptions:\n"))
+        self.assertLess(run.index("Profiles are offline (the default) and online"), run.index("\nOptions:\n"))
         self.assertLess(run.index("\nOptions:\n"), run.index("\nGlobal options:\n"))
         # The help wraps to the terminal width, so check the last option rather than its last line.
         global_options = run.split("\nGlobal options:\n", 1)[1]
@@ -656,6 +695,15 @@ class CliTests(StockDefaultsTestCase):
             self.assertTrue(output.getvalue().splitlines()[-1].endswith(suffix))
 
         self.assertFalse((self.project / '.run.lock').exists())
+
+    # run without a profile is run offline.
+    def test_run_defaults_to_offline(self):
+        plans = []
+        for form in (("run",), ("run", "offline")):
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(self.invoke(*form, "--dry-run"), 0)
+            plans.append(output.getvalue())
+        self.assertEqual(*plans)
 
     # Stopping one profile keeps the terminal server while the other serves.
     def test_stopping_one_profile_keeps_the_terminal_server_while_the_other_serves(self):
@@ -1048,7 +1096,6 @@ class CliTests(StockDefaultsTestCase):
             ((), "A command is required"),
             (("run", "offline", "extra"), "run takes one profile"),
             (("offline",), "loaf offline is now loaf run offline"),
-            (("run",), "run requires a profile"),
             (("status", "systemd"), "Use the integration name with loaf integration"),
             (("integration",), "integration requires a name"),
             (("package", "images"), "invalid package target"),
@@ -1093,7 +1140,7 @@ class CliTests(StockDefaultsTestCase):
             (("export", "--export"), "unrecognized arguments: --export"),
             (("import", "--no-import"), "unrecognized arguments: --no-import"),
             (("import", "--cpu"), "--cpu is only supported"),
-            (("run", "offline", "--yes"), "--yes is only supported by export and import"),
+            (("run", "offline", "--yes"), "--yes is only supported by export, import and model rm"),
             (("setup", "config", "--yes"), "Setup replaces files with --force"),
             (("export", "--attach"), "--attach is available for Compose"),
             (("build", "--wait-timeout", "5"), "--wait-timeout is only supported by commands that start services"),

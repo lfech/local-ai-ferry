@@ -35,7 +35,7 @@ see [Research](research.md#the-ms-swift-web-ui).
 
 | Destination | Data | First sign-in |
 | --- | --- | --- |
-| OpenLIT | Chat traces | Open `http://localhost:3002` and use the native OpenLIT sign-in. For a fresh deployment, the account is `user@openlit.io` and its initial password is `LOAF_OPENLIT_ADMIN_PASSWORD` in the OpenLIT secret file. Use `loaf setup insight-key` to create that file. |
+| OpenLIT | Chat traces | Open `http://localhost:3001` and use the native OpenLIT sign-in. For a fresh deployment, the account is `user@openlit.io` and its initial password is `LOAF_OPENLIT_ADMIN_PASSWORD` in the OpenLIT secret file. Use `loaf setup insight-key` to create that file. |
 
 The loaf administrator maintains the OpenLIT account in the application.
 The pinned OpenLIT release supports one instance administrator. The dashboard

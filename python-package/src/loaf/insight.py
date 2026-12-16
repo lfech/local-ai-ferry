@@ -164,6 +164,9 @@ def dashboard_url(settings: config.Settings, name: str) -> str:
                                                                getattr(settings, f"insight_{name}_port"))
 
 
+# The account that a new OpenLIT database starts with.
+OPENLIT_ACCOUNT = "user@openlit.io"
+
 SECRET_NAMES = {
     "openlit": {"CLICKHOUSE_PASSWORD", "INIT_DB_PASSWORD", "NEXTAUTH_SECRET", "LOAF_OPENLIT_ADMIN_PASSWORD"},
 }
@@ -281,6 +284,10 @@ def compose_files(settings: config.Settings) -> tuple[Path, ...]:
     if enabled(settings, "ui"):
         # The web UI reaches the serving Ollama over its own internal network.
         files += (assets.DATA_DIR / "compose.research-llm.yml",)
+        if settings.research_ui_data_dir is not None:
+            files += (assets.DATA_DIR / "compose.research-data.yml",)
+        if settings.research_ui_online:
+            files += (assets.DATA_DIR / "compose.research-online.yml",)
     return files
 
 

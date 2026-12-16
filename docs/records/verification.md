@@ -9,6 +9,73 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-16 22:36 CET — Every suite with the new order and badges
+
+- Scope: staged tree on `llm-research` after commit 151f2fa, exported to a separate folder with the shipped
+  `config.ini`; RTX 4070 Ti SUPER; every opt-in switch on.
+- `loaf test -v --badges`: 651 cases including 14 preconditions, 650 passed, 1 skipped, 27.5 minutes. The
+  [test run record](testing.md) lists the suites; the README badges come from this run.
+- Badges: a default run on a clean copy changed only CLI baseline. A fast test runs the update on the shipped README.
+- Earlier runs of the day failed and led to fixes: the tools volume label (a product fault: imported MCPO tools were
+  refused), stale opt-in tests, f-string syntax unknown to Python 3.11, and a volume that the model tests left behind.
+- Project lookup observed with the active virtualenv: an empty folder used the checkout, a folder with another project
+  used that one, and `--system` with `--project-dir` was refused.
+- `loaf research list` named `/models/qwen2.5-0.5b-instruct`; the browser workflow chose it in the MS-SWIFT list.
+- In the author's checkout `loaf test` fails one test, the settings table, because of the uncommitted
+  `[research.training]` and `[research.ui]` settings.
+- Open: one earlier browser run showed "No models available" right after the first sign-up. Three fresh starts and the
+  final run did not repeat it, and the cause is unknown; failed runs now keep the container logs.
+- Not tested: AMD ROCm hardware, the online profile in the browser workflow, an import of tools into an existing
+  deployment with the older volume label (covered by a unit test only). No independent audit.
+
+## 2026-12-16 20:37 CET — Whole workflow in a browser
+
+- Scope: working tree on `llm-research` after commit 151f2fa; `tests/workflow_e2e.py` from an empty deployment in
+  namespace `e2e` (removed afterwards), RTX 4070 Ti SUPER, offline profile, Playwright 1.66 Chromium.
+- Passed, in about 8 minutes with cached images: first sign-up; chat with `granite-4.0-h-350m`, with a terminal command and a
+  web search; two GPU trainings of `qwen2.5-0.5b-instruct` started in the MS-SWIFT form on files of `data_dir`; export of
+  the newest checkpoint; `keep`; update. `ferry:latest` then answered from the second dataset and `ferry:v1` from the
+  first, the list had one entry for each, and a user's access to `ferry:latest` survived the update.
+- A third export as `Q4_K_M` left less data in Ollama's store than before it, so the replaced GGUF was deleted. Exports
+  to a kept and to a downloaded model were refused. A removed version did not return after `loaf stop` and `loaf run`.
+- The small chat model needed two attempts for the web search answer; the test allows three.
+- `loaf test`: 625 cases, 552 passed, 72 skipped, 1 failed: the settings table test, because of the author's
+  uncommitted `[research.training]` and `[research.ui]` settings.
+- Not tested: the online profile, full-parameter checkpoints, models larger than 0.5B, an export that fails halfway on
+  a live deployment. No independent audit.
+
+## 2026-12-16 19:00 CET — Default ports and stored research web UI passwords
+
+- Scope: working tree on `llm-research` after commit 151f2fa; fast suite only, no containers recreated.
+- `loaf test`: 621 cases, 548 passed, 72 skipped, 1 failed: the settings table test, because of the author's
+  uncommitted `[research.training]` and `[research.ui]` settings.
+- By code review: the config export takes only its listed file suffixes, the source export leaves out `config/`, and Git
+  ignores the passwords file.
+- Not tested: the running deployment on the new ports.
+
+## 2026-12-16 18:25 CET — Research web UI data folder and online mode
+
+- Scope: working tree on `llm-research` after commit 151f2fa, through `loaf` in namespace `pubtest` (removed afterwards)
+  with the CUDA image on the CPU.
+- Observed: a 287 MB JSON Lines file (300,000 examples) and a CSV file in a subfolder loaded from `/data`, which refused
+  writes; the caches took 555 MB on the volume and 32 KB of `/tmp`; Hugging Face was unreachable with `online = false`.
+- With `online = true`: `yahma/alpaca-cleaned` and `HuggingFaceTB/SmolLM2-135M-Instruct` downloaded to the documented
+  folders and survived `loaf restart research`; `/models` outside `hub/` refused writes; a two-step LoRA training with
+  `/data/train.jsonl` saved a checkpoint, which `research list` marks as not exportable. Switching back removed the route
+  out and the mounts. A missing `data_dir` stops with a message.
+- Not tested: the browser form with these paths, GPU training on them, data larger than 287 MB. No independent audit.
+
+## 2026-12-16 17:56 CET — loaf publish
+
+- Scope: working tree on `llm-research` after commit 151f2fa. Live check in namespace `pubtest`: TensorBoard 2.22.0
+  from `loaf/swift:latest` on `localhost` in a container without a network, Docker on WSL2.
+- Observed: page, `/data/environment` and the 6 MB `index.js` answered 200 through the tunnel; it listened on
+  127.0.0.1 only; a busy host port and a UI that does not run exit 1 with a message; Ctrl+C exits 0 and leaves no relay
+  process in the container. The default deployment's UI kept its start time.
+- `loaf test`: 619 cases, 546 passed, 72 skipped, 1 failed: the settings table test, because the author's uncommitted
+  `config/config.ini` sets `[research.training]` and `[research.ui]` to `true`.
+- Not tested: the UI's own "Start TensorBoard" button with the tunnel in a browser. No independent audit.
+
 ## 2026-12-16 11:22 CET — M1 author test walked in a browser; whole-program reviews
 
 - Scope: working tree on `llm-research` after commit 9613e31 with the 10:30 changes. Five subagent reviews (AI

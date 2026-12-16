@@ -374,7 +374,7 @@ services:
     environment:
       TELEMETRY_ENABLED: "false"
       # The browser address: [insight.openlit] url behind a reverse proxy, else the published port.
-      NEXTAUTH_URL: "${LOAF_INSIGHT_OPENLIT_URL:-http://localhost:3300}"
+      NEXTAUTH_URL: "${LOAF_INSIGHT_OPENLIT_URL:-http://localhost:3001}"
       INIT_DB_HOST: insight-openlit-clickhouse
       INIT_DB_PORT: "8123"
       INIT_DB_DATABASE: openlit
@@ -390,7 +390,7 @@ services:
     volumes: [telemetry-dashboard:/app/client/data]
     ports:
       - target: 3000
-        published: "${LOAF_INSIGHT_OPENLIT_PORT:-3300}"
+        published: "${LOAF_INSIGHT_OPENLIT_PORT:-3001}"
         host_ip: "${LOAF_INSIGHT_OPENLIT_BIND_ADDRESS:-127.0.0.1}"
     networks: [insight-openlit, insight-ui, telemetry]
     # The published bridge must not resolve names outside the deployment; service names still resolve.
@@ -428,7 +428,12 @@ services:
     working_dir: /runs
     # It listens on its address in the internal network alone, where only the gate connects. The alias exists only in
     # that network: the service name also resolves to its address in research-llm when the UI joins it.
-    command: [swift, web-ui, --server_name, research-ui-backend, --server_port, "7860", --lang, en]
+    command: [python3, /opt/loaf-swift/webui.py, --server_name, research-ui-backend, --server_port, "7860", --lang, en]
+    environment:
+      # Prepared datasets can exceed the /tmp memory disk, so their caches are on the training volume.
+      HF_DATASETS_CACHE: /runs/.cache/datasets
+      HF_XET_CACHE: /runs/.cache/xet
+      MODELSCOPE_CACHE: /runs/.cache/modelscope
     tmpfs:
       - /tmp:rw,exec,nosuid,nodev,size=4g
     labels:
@@ -488,7 +493,7 @@ services:
     secrets: [research-ui-accounts]
     ports:
       - target: 7860
-        published: "${LOAF_RESEARCH_UI_PORT:-7861}"
+        published: "${LOAF_RESEARCH_UI_PORT:-3002}"
         host_ip: 127.0.0.1
     networks: [research-ui, research-ui-backend]
     # The published bridge must not resolve names outside the deployment; service names still resolve.

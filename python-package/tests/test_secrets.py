@@ -4,7 +4,7 @@ from pathlib import Path
 import tempfile
 from unittest import mock
 
-from loaf import cli, config, setup
+from loaf import cli, config, setup, training
 from tests import StockDefaultsTestCase
 
 
@@ -40,7 +40,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
         status, output, _ = self.run_secrets()
         self.assertEqual(status, 0)
         self.assertIn("Open WebUI at the first sign-up", output)
-        self.assertIn(f"{self.openlit} (LOAF_OPENLIT_ADMIN_PASSWORD)", output)
+        self.assertIn("\nOpenLIT user@openlit.io  config/insight-openlit.env\n", output)
         self.assertIn("Terminal server key", output)
         for value in ("admin-password", "terminal-key"):
             self.assertNotIn(value, output)
@@ -82,6 +82,24 @@ class SecretsCommandTests(StockDefaultsTestCase):
         self.assertEqual(status, 0)
         self.assertIn("Open WebUI at the first sign-up", output)
         self.assertNotIn("Langfuse", output)
-        self.assertIn(f"{self.config / 'insight-openlit.env'} (LOAF_OPENLIT_ADMIN_PASSWORD)", output)
-        self.assertIn("missing; run loaf setup insight-key", output)
+        self.assertIn("missing: loaf setup insight-key", output)
         self.assertNotIn("openlituser", output)
+
+    # -v shows a web UI password that still fits its account; the hash and a stale password never print.
+    def test_research_accounts(self):
+        self.write("[research.ui]\nenabled = manual\n")
+        self.assertIn("missing: loaf research ui-account NAME", self.run_secrets()[1])
+        path = self.config / "research-ui.accounts"
+        password, _ = training.set_account(path, "alice")
+        passwords = training.passwords_file(path)
+        self.assertEqual(passwords.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(password, self.run_secrets()[1])
+        _, output, _ = self.run_secrets("-v", "--allow-secrets-printing")
+        self.assertRegex(output, rf"\nResearch UI alice +{password} +config/research-ui.accounts.passwords\n")
+        self.assertNotIn("scrypt", output)
+        passwords.write_text("alice:stale\n")
+        _, output, _ = self.run_secrets("-v", "--allow-secrets-printing")
+        self.assertNotIn("stale", output)
+        self.assertIn("not stored, renew: loaf research ui-account alice", output)
+        training.remove_account(path, "alice")
+        self.assertEqual(training.read_passwords(path), {})

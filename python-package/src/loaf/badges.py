@@ -1,4 +1,4 @@
-"""Publish test results and refresh the README badges for the groups that ran."""
+"""Publish test results and refresh the README badges whose suites ran."""
 
 from collections import Counter
 from datetime import datetime
@@ -13,38 +13,23 @@ import unittest
 
 from . import assets
 from .config import TEST_FLAGS
+from .testgroups import END_TO_END_GROUPS, FUNCTIONAL_GROUPS, find_group
 
 
-GROUPS = {
-    # Label and minimum widths of the two SVG cells.
-    "cli": ("CLI baseline", 77, 109),
-    "docker": ("Docker", 72, 87),
-    "open-terminal": ("Open Terminal", 91, 87),
-    "gpu": ("GPU inference", 94, 83),
-    "catalog": ("Model catalog", 90, 80),
+# The label of each badge of testgroups.py: one for all tests that always run, and the others for the opt-in suites.
+BADGES = {
+    "cli": "CLI baseline",
+    "inference": "GPU/CPU inference",
+    "core": "Core services",
+    "optional": "Optional services",
+    "research": "Research",
+    "browser": "Browser Workflow",
 }
-DOCKER_CASES = {"ComposeContractTests", "BuiltImageTests", "ShellHelperTests", "DockerTests"}
-TERMINAL_CASES = {"TerminalServerDockerTests", "ProvisionerTests", "RunnerTests"}
 TEST_RECORD = "docs/records/testing.md"
 BADGE_LINK = re.compile(
     r"(?m)^\[!\[[^\]\n]*\]\(docs/badges/([a-z-]+)\.svg\)\]"
     r"\(docs/records/(?:testing|verification)\.md(?:#[^)\n]+)?\)"
 )
-
-
-# Classify a test into the badge group that reports it.
-def test_group(test: unittest.TestCase) -> str:
-    module = type(test).__module__.rsplit(".", 1)[-1]
-    case = type(test).__name__
-
-    if module == "test_docker" and case in DOCKER_CASES:
-        return "docker"
-    if module == "test_terminal_server" and case in TERMINAL_CASES:
-        return "open-terminal"
-    if module == "test_docker_gpu":
-        return "docker" if getattr(test, "cpu", False) else "gpu"
-
-    return "catalog" if module == "test_catalog" else "cli"
 
 
 class BadgeResult(unittest.TextTestResult):
@@ -73,7 +58,8 @@ class BadgeResult(unittest.TextTestResult):
         if err is None:
             self.passed.add(test)
 
-    def badge_counts(self) -> dict[str, tuple[int, int]]:
+    def suite_counts(self) -> dict[str, tuple[int, int]]:
+        """The passed and executed tests of each suite that ran, by its title."""
         # unittest reports subtest outcomes separately. Count each test
         # method once and include it if any of its subtests ran.
         failed = {
@@ -85,16 +71,17 @@ class BadgeResult(unittest.TextTestResult):
         skipped_subtests = {getattr(test, "test_case", test) for test, _ in self.skipped}
         unattempted = skipped | (skipped_subtests - self.passed)
         ran = self.started - (unattempted - failed)
-        totals = Counter(test_group(test) for test in ran)
-        passes = Counter(test_group(test) for test in (ran & self.passed) - failed)
+        totals = Counter(find_group(type(test))[0].title for test in ran)
+        passes = Counter(find_group(type(test))[0].title for test in (ran & self.passed) - failed)
 
-        return {group: (passes[group], totals[group]) for group in GROUPS if totals[group]}
+        return {group.title: (passes[group.title], totals[group.title])
+                for group in (*FUNCTIONAL_GROUPS, *END_TO_END_GROUPS) if totals[group.title]}
 
 
-# Render one two-cell SVG badge, widening each cell to fit its text.
-def badge_svg(label: str, timestamp: str, text: str, left: int, right: int, *, passed: bool) -> str:
-    left = max(left, 6 * len(timestamp) + 12)
-    right = max(right, 7 * len(text) + 10)
+# Render one two-cell SVG badge. The wider of label and timestamp sets the left width.
+def badge_svg(label: str, timestamp: str, text: str, *, passed: bool) -> str:
+    left = max(6 * len(timestamp), 7 * len(label)) + 12
+    right = 7 * len(text) + 10
     width = left + right
     color = "#1a7f37" if passed else "#b42318"
 
@@ -115,10 +102,10 @@ def badge_svg(label: str, timestamp: str, text: str, left: int, right: int, *, p
 """
 
 
-# Publish the record and README badges for the groups that actually ran.
+# Publish the record of every suite that ran, and the badges that add them up.
 def update_badges(project: Path, result: BadgeResult) -> None:
-    counts = result.badge_counts()
-    if not counts:
+    suites = result.suite_counts()
+    if not suites:
         print("No executed tests to record in the README badges.")
         return
 
@@ -151,20 +138,24 @@ def update_badges(project: Path, result: BadgeResult) -> None:
             f"`loaf test --badges` {outcome} on {platform.system()} with Python {platform.python_version()}.",
             f"Unittest reported {result.testsRun} cases and {len(result.skipped)} skips.",
             f"Enabled test options were {flags}." if flags else "All opt-in test options were disabled.", "",
-            "| Group | Passed / executed |", "| --- | ---: |",
+            "| Suite | Passed / executed |", "| --- | ---: |",
+            *(f"| {title} | {passed}/{total} |" for title, (passed, total) in suites.items()),
         ]
 
         contents = {}
         links = {}
 
-        # Build one badge file and one README link per group that ran.
-        for group, (passed, total) in counts.items():
-            label, left, right = GROUPS[group]
+        # Build one badge file and one README link per badge whose suites ran.
+        for badge, label in BADGES.items():
+            counts = [suites[group.title] for group in (*FUNCTIONAL_GROUPS, *END_TO_END_GROUPS)
+                      if group.badge == badge and group.title in suites]
+            if not counts:
+                continue
+            passed, total = map(sum, zip(*counts))
             text = f"{passed}/{total} passed"
-            contents[directory / f"{group}.svg"] = badge_svg(label, timestamp, text, left, right, passed=passed == total)
-            entry.append(f"| {label} | {passed}/{total} |")
+            contents[directory / f"{badge}.svg"] = badge_svg(label, timestamp, text, passed=passed == total)
             alt = f"{label} · {timestamp} — {text}"
-            links[group] = f"[![{alt}](docs/badges/{group}.svg)]({TEST_RECORD}#{anchor})"
+            links[badge] = f"[![{alt}](docs/badges/{badge}.svg)]({TEST_RECORD}#{anchor})"
 
         # Insert the new entry above the newest existing one.
         first_entry = re.search(r"(?m)^## ", record)
@@ -195,4 +186,4 @@ def update_badges(project: Path, result: BadgeResult) -> None:
             for path, temporary in staged.items():
                 temporary.replace(path)
 
-    print("Updated test badges for " + ", ".join(GROUPS[group][0] for group in counts) + ".")
+    print("Updated test badges for " + ", ".join(BADGES[badge] for badge in links) + ".")

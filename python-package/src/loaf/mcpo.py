@@ -11,6 +11,9 @@ from . import config
 
 IMAGE = "loaf/mcpo"
 SERVICE = "mcpo"
+# Compose's key of the tools volume. Volumes from before its rename carry the service name instead.
+VOLUME_KEY = "tools"
+VOLUME_LABELS = (VOLUME_KEY, SERVICE)
 PROFILE = "mcpo"
 DEFINITION = "mcpo.json"
 VOLUME = "/srv/mcpo"
@@ -191,7 +194,7 @@ def prepare(project: Path, namespace: str, definition: dict, registry: str, *, o
         archive = json.loads(subprocess.check_output(["docker", "volume", "inspect", volume], cwd=project))[0]
 
         if ((archive.get("Labels") or {}).get("com.docker.compose.project") != namespace
-                or (archive.get("Labels") or {}).get("com.docker.compose.volume") != SERVICE
+                or (archive.get("Labels") or {}).get("com.docker.compose.volume") not in VOLUME_LABELS
                 or archive.get("Driver") != "local" or archive.get("Options")):
             raise config.ConfigError(f"The MCPO volume {volume} does not belong to this deployment.")
 
@@ -227,7 +230,7 @@ def prepare(project: Path, namespace: str, definition: dict, registry: str, *, o
 
         if archive is None:
             subprocess.run(["docker", "volume", "create", "--label", f"com.docker.compose.project={namespace}",
-                            "--label", "com.docker.compose.volume=mcpo", volume], cwd=project, check=True,
+                            "--label", f"com.docker.compose.volume={VOLUME_KEY}", volume], cwd=project, check=True,
                            stdout=subprocess.DEVNULL)
 
         docker_run(project, image_id, "publish", key, namespace=namespace, writable=True, stdin=payload,

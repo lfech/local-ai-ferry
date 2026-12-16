@@ -1168,7 +1168,7 @@ class TransferTests(StockDefaultsTestCase):
 
             # The dry run describes the move without performing it.
             self.assertEqual(self.invoke("setup", "--dry-run", custom=False, project=None), 0, self.progress.getvalue())
-            self.assertIn(f"Move the export to {folder / "exports"} and make {folder} the project.", self.output.getvalue())
+            self.assertIn(f"Move the export to {folder / 'exports'} and make {folder} the project.", self.output.getvalue())
             self.assertEqual({path.name: path.read_bytes() for path in folder.iterdir()}, before)
 
             # The real setup adopts the folder and restores config without an explicit archive.

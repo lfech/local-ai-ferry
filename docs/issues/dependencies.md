@@ -144,7 +144,9 @@ two months. vLLM 0.35.0 moves to Python 3.14 and CUDA 13.2.1, which the hashed r
 The UI has no sign-in and can run commands (GHSA-9g2v-fgfh-65rx), so the gate and the internal network are its only
 barriers. The gate forwards HTTP and SSE without cookies or forwarded headers and refuses WebSocket upgrades;
 Gradio 5.32.1 uses a WebSocket only for streaming inputs. The environment variable `WEBUI_SERVER` would override
-`--server_name`.
+`--server_name`. [webui.py](../../python-package/src/loaf/data/docker/swift/webui.py) adds the local models to
+`MODEL_MAPPING` with `ModelGroup` and `Model` before it starts the UI with `webui_main`; without these names the UI
+would not start, so check them on an update.
 
 **History:** MS-SWIFT requires `gradio<5.33`, while Gradio is at 6.33. GitHub lists advisories for 5.32.1, such as
 GHSA-7hp7-4p35-3cx2 (cookie injection); the gate drops cookies, but exploitability was not tested.

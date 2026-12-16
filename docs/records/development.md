@@ -9,6 +9,73 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-16 21:52 CET — Browser suite in loaf test, suites by runtime, project lookup, model paths for MS-SWIFT
+
+- Author requests. CFG-4 and EXP-6 amended, RUI-9 added; `testing.md` describes the suites and their order.
+- `loaf test` runs the functional suites, then the end-to-end suites. Suites, classes and tests run shortest first by
+  their measured time; opt-in suites run last. `testgroups.py` holds the groups for both the order and the badges.
+- The browser workflow is the opt-in suite `test_browser_workflow.py` (`[tests] run_browser_tests` or
+  `RUN_BROWSER_TESTS=1`) and replaces `workflow_e2e.py`.
+- Badges, author decision: CLI baseline for all default tests; GPU/CPU inference, Core services, Optional services,
+  Research and Browser Workflow for the opt-in suites. The test run record lists every suite.
+- Project lookup: `--project-dir` or `--system`, which exclude each other; then the current folder; then the project of
+  the active virtualenv; otherwise a hint names both options. Printed commands leave out `--project-dir` where this
+  lookup finds the project.
+- `loaf research list` prints the model paths for the web UI, and `webui.py` registers them, so MS-SWIFT's model list
+  offers them. Existing deployments need `loaf build`.
+- Fixed: after `loaf import tools`, loaf refused the imported volume, and import refused a volume that loaf had
+  prepared. The two sides used different labels since the volume was renamed in 2c74577; both labels are accepted now.
+- Opt-in Docker, MCPO, terminal and model tests adapted to 2c74577 (volume names, image selection, `loaf restart` for
+  changed Modelfiles). One test used f-string syntax that Python 3.10 and 3.11 do not have.
+
+## 2026-12-16 20:54 CET — Browser workflow check in the verification guide
+
+- Author approval: `testing.md` describes `tests/workflow_e2e.py` as an opt-in check before a release, outside
+  `loaf test`.
+
+## 2026-12-16 20:37 CET — One short workflow from training to chat, with versions
+
+- Author request: use chat, terminals, web search, training and export through the web pages and simple commands, and
+  update exported models without a growing list. EXP-1, EXP-5 and SRV-2 amended; EXP-9 and MOD-8 added.
+- `loaf research export --as NAME` takes the newest checkpoint and replaces the model of the earlier export of NAME;
+  the new GGUF is converted first, as `.pending-NAME`. `loaf research keep NAME VERSION` keeps a version without
+  copying the GGUF. `loaf model rm NAME` removes a model with its saved definition. `loaf run` means `loaf run offline`.
+- The importer (`import-models.py`) gives a replaced model a temporary second name and removes it, because
+  `OLLAMA_NOPRUNE` would keep the old GGUF. Existing deployments need `loaf build`.
+- `tests/workflow_e2e.py` with `workflow_browser.py` walks the whole workflow in Chromium, in a namespace of its own.
+
+## 2026-12-16 19:00 CET — loaf secrets shows the research web UI passwords
+
+- Author decision: RUI-3 and CFG-7 amended; the passwords are stored in plain text, as for OpenLIT.
+- `research ui-account` writes `research-ui.accounts.passwords` beside the accounts file (mode 0600, ignored by Git, not
+  exported, mounted nowhere). `loaf secrets -v` shows a password only while it fits the account's hash.
+
+## 2026-12-16 18:45 CET — Consecutive default ports
+
+- Author request: Open WebUI 3000 (unchanged), OpenLIT 3001 (was 3002 in the settings and 3300 built in), MS-SWIFT web
+  UI 3002 (was 7861), in the settings, the built-in defaults, RUI-2 and the guides. Guide examples that used 3001 for
+  Open WebUI use 3100.
+
+## 2026-12-16 18:25 CET — Own data folder and online mode of the research web UI; shorter loaf secrets
+
+- Author requests: train on gigabytes of own data in place; let the web UI download; RUI-5 amended as approved, with
+  `data_dir` and the shared Hub cache named.
+- `[research.ui] data_dir` mounts a host folder read-only at `/data` (`compose.research-data.yml`).
+- `[research.ui] online = true` (default `false`) adds a route out and Hugging Face downloads
+  (`compose.research-online.yml`): models to `hub/` of the research model volume, prepared datasets to `datasets/` of
+  the training volume. The Hub cache is one folder, so the raw files of datasets are in `hub/` too.
+- Dataset caches moved from the 4 GB `/tmp` memory disk to `ui/.cache/` of the training volume.
+- `loaf secrets`: one line per secret, paths relative to the project, the OpenLIT account name, and the research web UI
+  accounts by name.
+
+## 2026-12-16 17:56 CET — loaf publish: a temporary tunnel to the web UI container
+
+- Author request: a command to publish a port such as TensorBoard's, as simple as possible; RUI-2 amended for it.
+- `loaf publish swift HOST:CONTAINER` (`publish.py`) listens on `127.0.0.1` until Ctrl+C and runs one `docker exec`
+  relay per connection to `localhost` in the running `research-ui` container. No restart, network or image change.
+  Container port 7860, the UI itself, is refused. No sign-in on the tunnel, as documented.
+- Help, Bash completion, CLI reference and research guide follow.
+
 ## 2026-12-16 11:22 CET — Author-test fixes from the browser walk and the whole-program reviews
 
 - Author direction: amend EXP-6 for the checkpoint listing; deep code and user-perspective test; review the whole

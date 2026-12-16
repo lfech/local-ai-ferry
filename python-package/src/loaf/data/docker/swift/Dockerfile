@@ -50,7 +50,7 @@ COPY --from=llama-cpp /llama.cpp/conversion /opt/llama.cpp/conversion
 COPY --from=llama-cpp /llama.cpp/gguf-py/gguf /opt/llama.cpp/gguf-py/gguf
 COPY --from=llama-quantize /build/bin/llama-quantize /opt/llama.cpp/llama-quantize
 COPY --from=nltk-data /nltk_data /usr/share/nltk_data
-COPY --chmod=0644 swift_common.py export.py measure.py gate.py /opt/loaf-swift/
+COPY --chmod=0644 swift_common.py export.py measure.py gate.py webui.py /opt/loaf-swift/
 
 # CPU variant. torch comes from the PyTorch CPU index; requirements-cpu.txt pins every package with hashes
 # (how it is generated is documented in its header).

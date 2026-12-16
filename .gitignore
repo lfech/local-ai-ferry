@@ -24,6 +24,7 @@ terminal-server.key.old
 insight-openlit.env
 login.env
 research-ui.accounts
+research-ui.accounts.passwords
 
 # Deployment backups and model exports
 /exports/

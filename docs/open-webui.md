@@ -270,10 +270,10 @@ while the host is connected. Disconnect the host for an isolated deployment.
 From a Debian or WSL2 shell, open an SSH forward to a headless host.
 
 ```bash
-ssh -N -L 3001:127.0.0.1:3000 user@debian-host
+ssh -N -L 3100:127.0.0.1:3000 user@debian-host
 ```
 
-Keep that terminal open and browse to **http://localhost:3001**. Use a free local port for the forward.
+Keep that terminal open and browse to **http://localhost:3100**. Use a free local port for the forward.
 
 ### Reverse proxy for Open WebUI
 

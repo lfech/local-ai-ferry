@@ -9,8 +9,10 @@ guides describe workflows and link here.
 loaf [GLOBAL OPTIONS] COMMAND [OPTIONS]
 ```
 
-Run `loaf` from the project directory, or select another one with
-`--project-dir PATH`. `loaf --help` lists commands and global options, and
+`--project-dir PATH` or `--system` selects the project; they exclude each
+other. Without them, `loaf` uses the current directory if it is a project, then
+the project that holds the activated virtualenv. Otherwise it stops and names
+both options. `loaf --help` lists commands and global options, and
 `loaf COMMAND --help` its subcommands or arguments first, then its options and
 the global options. Options can appear before or
 after the command. Relative paths start at the shell's current directory.
@@ -27,7 +29,7 @@ loaf integration systemd --help
 | Option | Effect |
 | --- | --- |
 | `-h`, `--help` | Print help for `loaf`, a command, an integration or a `docker` command and exit. |
-| `--project-dir PATH` | Select the checkout or deployment explicitly. The checkout launcher and standalone executable default to the current directory. Setup and import can adopt an export folder as the project. [Debian import](transfer.md#debian-import) |
+| `--project-dir PATH` | Select the checkout or deployment explicitly. The default is the current directory if it is a project, then the project that holds the activated virtualenv, such as a source checkout. Setup always prepares the current directory. Not with `--system`. Setup and import can adopt an export folder as the project. [Debian import](transfer.md#debian-import) |
 | `--system` | Select the Debian package's system configuration and data directories. This is the Debian launcher's default from any directory. [Debian package](installation.md#debian-package) |
 | `-v`, `--verbose` | Show the live output of each step. `run`, `stop` and `restart` (including its `--force-recreate` pass) stream Docker Compose's output; with `test`, add each suite and with `-vv` each case; with `status`, the AMD GPU details; with `setup`, the full output of each part. Use `-vv` (or `-v -v`) to also print every external command loaf calls, with its environment. |
 | `--allow-root` | Let root change a project that another user owns. Without it, a command that writes to the project refuses to run as root there, because the user could not change root's files afterwards: run it as that user, who needs [Docker access](debian.md#docker-access). `status`, `integration`, `docker ps` and dry runs need no option. |
@@ -293,7 +295,7 @@ The command prints how to start offline serving after the downloads.
 
 ### run
 
-`loaf run offline` or `loaf run online` starts Ollama and WebUI with the
+`loaf run` (the same as `loaf run offline`) or `loaf run online` starts Ollama and WebUI with the
 saved model store, and the terminal server when enabled. Starting one profile
 stops the other, because both use the same volumes. One Compose `up` starts the
 serving services; MCPO, web search and the terminal server start as Compose
@@ -432,10 +434,22 @@ disposable MS-SWIFT worker container without a network and takes `--dry-run`, `-
 
 | Command | Behavior |
 | --- | --- |
-| `research export CHECKPOINT --as CHAT` | Converts the LoRA or full-parameter MS-SWIFT checkpoint folder CHECKPOINT, given relative to `ui/` of the training volume, to a GGUF file (`--quantization`, default `Q8_0`; `--template`) and imports it as the Ollama chat model CHAT through the offline import container. The serving profile that runs stops for the import and starts again afterwards, on CPU if it served on CPU; without one running, the command prints `loaf run offline`. The research web UI keeps running. An existing model is never replaced. |
+| `research export [CHECKPOINT] --as CHAT` | Converts the LoRA or full-parameter MS-SWIFT checkpoint folder CHECKPOINT, given relative to `ui/` of the training volume, by default the newest that can be exported, to a GGUF file (`--quantization`, default `Q8_0`; `--template`) and imports it as the Ollama chat model CHAT through the offline import container. The serving profile that runs stops for the import and starts again afterwards, on CPU if it served on CPU; without one running, the command prints `loaf run offline`. The research web UI keeps running. The same CHAT again replaces the model of the earlier export; a kept version or any other model is never replaced. |
+| `research keep NAME VERSION` | Saves the current exported model `NAME:latest` as `NAME:VERSION`, which later exports leave alone. Ollama must run. [Update and keep versions](research.md#update-and-keep-versions) |
 | `research measure EXPORT --dataset FILE` | Scores the served export through the running Ollama with EvalScope (`general_qa`: BLEU and Rouge; `general_mcq`: accuracy; `--type` overrides the format detected from the first record; `--limit N`). FILE is in a settings layer's `research/datasets/`. Needs `[research.ui] enabled` and `loaf run` for the `research-llm` network. Writes `measure-<time>/measurement.json` to the export folder. [Measure an exported model](research.md#measure-an-exported-model-through-ollama) |
-| `research list` | Lists the checkpoints that the web UI saved below `ui/`, each with the path that `research export` takes, LoRA, full or why export would refuse it, base model, step, last train loss, last evaluation scores (`test_general_qa`) as the web UI logged them, and the exports made from it, marked when the checkpoint's state changed after the export; then the exports with their checkpoint, chat model, GGUF SHA-256, whether Ollama still serves that GGUF and the latest measurement. |
-| `research ui-account NAME` | Creates the MS-SWIFT web UI account NAME, or gives it a new generated password, and prints the password once. `--remove` deletes the account. A running sign-in gate restarts, which signs every account out. Takes `--config-dir` and `--namespace`. [The MS-SWIFT web UI](research.md#the-ms-swift-web-ui) |
+| `research list` | Lists the research models with what to enter in the web UI's model field, then the checkpoints that the web UI saved below `ui/`, each with the path that `research export` takes, LoRA, full or why export would refuse it, base model, step, last train loss, last evaluation scores (`test_general_qa`) as the web UI logged them, and the exports made from it, marked when the checkpoint's state changed after the export; then the exports with their checkpoint, chat model, GGUF SHA-256, whether Ollama still serves that GGUF and the latest measurement. |
+| `research ui-account NAME` | Creates the MS-SWIFT web UI account NAME, or gives it a new generated password, and prints the password. `loaf secrets -v` shows it again. `--remove` deletes the account. A running sign-in gate restarts, which signs every account out. Takes `--config-dir` and `--namespace`. [The MS-SWIFT web UI](research.md#the-ms-swift-web-ui) |
+
+### publish
+
+`loaf publish swift HOST_PORT:CONTAINER_PORT` opens a temporary tunnel from `127.0.0.1:HOST_PORT` to a port in the
+running MS-SWIFT web UI container, until Ctrl+C. It restarts nothing. The tunnel has no sign-in: every user of the host
+can use it while it is open. Port 7860, the web UI itself, is refused. Takes `--config-dir` and `--namespace`.
+[TensorBoard](research.md#tensorboard)
+
+```bash
+loaf publish swift 6006:6006
+```
 
 ### docker
 
@@ -584,7 +598,7 @@ with `--archive`.
 
 ### model
 
-Import a local model file or folder, or export a model for another host, without
+Import a local model file or folder, export a model for another host, or remove one, without
 network access. `loaf run offline` applies the saved Modelfiles afterwards. [Move a local model](transfer.md#move-a-local-model)
 
 #### model import
@@ -617,6 +631,15 @@ Ollama's current one. A research model leaves its files in DIR. DIR must be new
 or empty.
 
 Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run` and `--models-file PATH`.
+
+#### model rm
+
+`loaf model rm NAME` removes a chat model such as `ferry:v1` after a confirmation, or at once with `--yes`. A name
+without a version means `NAME:latest`. It also removes the saved definition, which would otherwise register the model
+again at the next offline start, and the model's export folder. Chats in Open WebUI stay. Ollama must run. A model of
+`models.ini` returns with the next `loaf download`.
+
+Uses `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
 
 ### integration
 
@@ -670,9 +693,11 @@ that has an https `url`. Uses `--config-dir PATH`.
 
 ### secrets
 
-List the Open WebUI administrator sign-up, the initial OpenLIT administrator
-password and the terminal server key. By default, the command prints the
-names and locations. Use `-v` to print the values after confirmation.
+List the Open WebUI administrator sign-up, the initial OpenLIT account and
+password, the terminal server key and the research web UI accounts. By
+default, the command prints the names and locations, relative to the project.
+An account of the research web UI without a stored password needs a new one:
+`loaf research ui-account NAME`. Use `-v` to print the values after confirmation.
 `--allow-secrets-printing` skips the question for non-interactive use.
 Uses `--config-dir PATH`.
 
@@ -713,12 +738,12 @@ scratch space, and the pinned dependencies for the Open Terminal runner API
 as needed by the selected tests. A failed check reports what to fix and
 stops the run before the test suites start.
 
-Local checks run before integration and end-to-end workflows. Use `-vv`
+Functional suites run before the opt-in end-to-end suites, each the shortest first. Use `-vv`
 to see each case name and result on one line. Terminals show green for
 passes, yellow for skips and expected failures, and red for failures.
 Set `NO_COLOR` for plain output.
 
-- `--badges` records the run and refreshes badges for the groups that ran.
+- `--badges` records the run and refreshes the badges whose suites ran.
   In a checkout, it updates the [test run record](records/testing.md) and
   README links. The bundled suite writes reports and badges under
   `tests/docs/` in the deployment data directory.

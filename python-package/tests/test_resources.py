@@ -4,11 +4,12 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import subprocess
+from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from loaf import cli, resources, transfer
+from loaf import cli, config, mcpo, resources, transfer
 from tests import StockDefaultsTestCase
 
 
@@ -301,6 +302,31 @@ class ComposeVolumeTests(unittest.TestCase):
              "--label", "com.docker.compose.volume=models", "loaf-v2-models"],
             ["docker", "volume", "inspect", "loaf-v2-chats"],
         ])
+
+    # Import and preparation accept each other's tools volume, also one from before its label changed.
+    def test_import_and_preparation_accept_the_same_tools_volumes(self):
+        for key, accepted in ((mcpo.VOLUME_KEY, True), ("mcpo", True), ("chats", False)):
+            volume = {"Name": "loaf-tools", "Driver": "local", "Options": None,
+                      "Labels": {"com.docker.compose.project": "loaf", "com.docker.compose.volume": key}}
+
+            # Answer the Docker queries of mcpo.prepare.
+            def output(command, **_):
+                if command[1] == "version":
+                    return "1.45\n"
+                if command[1] == "image":
+                    return 'sha256:1 ["sha256:2"]'
+                return "loaf-tools\n" if command[2] == "ls" else json.dumps([volume])
+
+            with self.subTest(key=key), patch("loaf.mcpo.subprocess.check_output", side_effect=output), \
+                    patch("loaf.mcpo.docker_run", return_value=subprocess.CompletedProcess([], 0)):
+                if accepted:
+                    transfer.check_mcpo_volume(volume, "loaf")
+                    self.assertTrue(mcpo.prepare(Path("."), "loaf", {"mcpServers": {}}, config.NPM_REGISTRY, online=False))
+                else:
+                    with self.assertRaises(transfer.TransferError):
+                        transfer.check_mcpo_volume(volume, "loaf")
+                    with self.assertRaisesRegex(config.ConfigError, "does not belong"):
+                        mcpo.prepare(Path("."), "loaf", {"mcpServers": {}}, config.NPM_REGISTRY, online=False)
 
 
 # Standalone discovery entry point for the resource tests.

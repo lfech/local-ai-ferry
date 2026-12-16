@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from hashlib import sha256
 from ipaddress import ip_address
@@ -23,7 +23,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Callable, Sequence
 import zlib
 
-from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, insight, integrations, mcpo, readiness, models, resources, setup, statusline, testdeps, training, transfer, websearch
+from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, insight, integrations, mcpo, readiness, models, publish, resources, setup, statusline, testdeps, training, transfer, websearch
 from .locks import AlreadyRunningError, PROJECT_LOCK, project_lock
 from .progress import wait_status
 from .selection import Selection
@@ -350,6 +350,8 @@ class Compose:
             variables["LOAF_TERMINAL_SECRET_FILE"] = str(self.terminal_secret_file())
         if self.datasets_dir is not None:
             variables["LOAF_RESEARCH_DATASETS_DIR"] = str(self.datasets_dir)
+        if (data_dir := training.ui_data_dir(self.project_dir, self.settings)) is not None:
+            variables["LOAF_RESEARCH_DATA_DIR"] = str(data_dir)
         # Also with the UI turned off, while its gate may still run until loaf stop research.
         if insight.enabled(self.settings, "ui") or training.accounts_file(self.project_dir, self.settings).is_file():
             variables["LOAF_RESEARCH_UI_ACCOUNTS_FILE"] = str(training.accounts_file(self.project_dir, self.settings))
@@ -909,7 +911,7 @@ COMMAND_HELP = {
     ),
     "run": CommandHelp(
         "Start Ollama and WebUI: offline for disconnected use, online with internet access.",
-        (*START_OPTIONS, "--cpu"), "Profiles are offline and online. Starting one stops the other.\n"
+        (*START_OPTIONS, "--cpu"), "Profiles are offline (the default) and online. Starting one stops the other.\n"
         "insight starts the enabled dashboards and telemetry alongside the serving profile.\n"
         "research starts the MS-SWIFT web UI.",
     ),
@@ -926,7 +928,14 @@ COMMAND_HELP = {
         "Without a profile, stop stops every service.",
     ),
     "docker": CommandHelp("List or remove the deployment's containers, images, volumes and networks."),
-    "research": CommandHelp("List, export and measure MS-SWIFT checkpoints as chat models, and manage the web UI accounts."),
+    "research": CommandHelp("Export MS-SWIFT checkpoints as chat models, keep versions, and manage the web UI accounts."),
+    "publish": CommandHelp(
+        "Open a temporary tunnel from this host to a port in the running MS-SWIFT web UI container.",
+        ("--config-dir", "--namespace"),
+        "'loaf publish swift 6006:6006' makes TensorBoard, started in the web UI, reachable at http://localhost:6006\n"
+        "until Ctrl+C. The tunnel listens on 127.0.0.1 only and asks for no sign-in: every user of this host can use\n"
+        "it while it is open. The web UI's own port is refused; it stays behind its sign-in gate.",
+    ),
     "export": CommandHelp(
         "Save the deployment in a portable export folder.",
         (*TRANSFER_OPTIONS, "--verify", "--sha256", "--no-terminal-server", "--no-mcpo", "--no-web-search", "--yes"),
@@ -952,7 +961,7 @@ COMMAND_HELP = {
         "replays the saved model definitions.\n"
         + ADOPT_NOTE.rstrip("\n"),
     ),
-    "model": CommandHelp("Import a local model file or folder, or export a model for another host."),
+    "model": CommandHelp("Import a local model file or folder, export a model for another host, or remove one."),
     "integration": CommandHelp("Print a host integration."),
     "secrets": CommandHelp("Show where the service credentials are, and with -v their values.",
                            ("--config-dir", "--allow-secrets-printing")),
@@ -998,7 +1007,8 @@ COMPLETION_HELP = {
 RESEARCH_OPTIONS = ("--config-dir", "--namespace")
 RESEARCH_HELP = {
     "list": CommandHelp(
-        "List the MS-SWIFT checkpoints of the web UI and their GGUF exports.", RESEARCH_OPTIONS,
+        "List the models for MS-SWIFT, the checkpoints of its web UI and their GGUF exports.", RESEARCH_OPTIONS,
+        "Each model shows what to enter as the model in the web UI.\n"
         "Each checkpoint below ui/ shows its path for 'loaf research export', LoRA, full or why export refuses it,\n"
         "base model, step, last train loss and last evaluation scores as the web UI logged them, and the exports made\n"
         "from it. Each export shows its checkpoint, chat model and GGUF SHA-256, whether Ollama still serves that\n"
@@ -1009,7 +1019,8 @@ RESEARCH_HELP = {
         "CHECKPOINT is a checkpoint folder below ui/ of the research training volume, given relative to ui/ as\n"
         "'loaf research list' shows it, such as output/qwen2.5-0.5b-instruct/v0-20261212-101010/checkpoint-50, LoRA or\n"
         "full-parameter, trained on a research model of the store.\n"
-        "--as names the new chat model; an existing Ollama model is never replaced. The import stops the serving\n"
+        "Without CHECKPOINT, the newest one that can be exported is taken. --as names the chat model; the same name again\n"
+        "replaces the model of the earlier export, and never another model or a kept version. The import stops the serving\n"
         "profile that runs and starts it again afterwards (on CPU if it served on CPU). Quantizations: " + ", ".join(training.QUANTIZATIONS) + " (default Q8_0)."),
     "measure": CommandHelp(
         "Measure an exported chat model through the running Ollama on a custom dataset.",
@@ -1022,12 +1033,17 @@ RESEARCH_HELP = {
         "written to measure-<UTC time>/ in the export folder and shown by 'loaf research list'."),
 }
 RESEARCH_HELP["ui-account"] = CommandHelp(
-    "Create a sign-in account of the MS-SWIFT web UI, or give it a new password, and print the password once.",
+    "Create a sign-in account of the MS-SWIFT web UI, or give it a new password, and print the password.",
     (*RESEARCH_OPTIONS, "--remove"),
     "NAME is a lower-case account name. The password is generated. --remove deletes the account instead. A running\n"
     "web UI gate restarts, which signs every account out. The accounts are [research.ui] accounts_file.",
 )
-RESEARCH_OPERANDS = {"list": "", **training.COMMANDS, "ui-account": "NAME"}
+RESEARCH_HELP["keep"] = CommandHelp(
+    "Keep the current version of an exported chat model as NAME:VERSION.", RESEARCH_OPTIONS,
+    "Exports of NAME replace NAME:latest and never a kept version. Ollama must run. 'loaf model rm NAME:VERSION'\n"
+    "removes a version.",
+)
+RESEARCH_OPERANDS = {"list": "", **training.COMMANDS, "ui-account": "NAME", "keep": "NAME VERSION"}
 MODEL_OPTIONS = (*DEPLOYMENT_OPTIONS, "--models-file")
 MODEL_HELP = {
     "import": CommandHelp(
@@ -1048,7 +1064,12 @@ MODEL_HELP = {
         "--to DIR, copied straight from the volume, and its saved definition in the Ollama volume is written\n"
         "again from Ollama's current one. A research model leaves its files in DIR. DIR must be new or empty."),
 }
-MODEL_OPERANDS = {"import": "PATH", "export": "NAME"}
+MODEL_HELP["rm"] = CommandHelp(
+    "Remove a chat model from Ollama for good.", (*DEPLOYMENT_OPTIONS, "--yes"),
+    "NAME is a chat model such as ferry:v1; without a version it is NAME:latest. The saved definition goes too, so the\n"
+    "model does not return at the next offline start, and the export of 'loaf research export'. Ollama must run.",
+)
+MODEL_OPERANDS = {"import": "PATH", "export": "NAME", "rm": "NAME"}
 SUBCOMMAND_HELP = {"integration": INTEGRATION_HELP, "docker": DOCKER_HELP, "completion": COMPLETION_HELP,
                    "research": RESEARCH_HELP, "model": MODEL_HELP}
 CLI_USAGE = "%(prog)s [GLOBAL OPTIONS] COMMAND [OPTIONS]"
@@ -1166,15 +1187,15 @@ def command_arguments(command: str, subcommand: str | None = None) -> str:
         return "[OPTIONS] [PART ...]"
     if command == "package":
         return "[OPTIONS] [TARGET ...]"
-    if command == "run":
-        return "[OPTIONS] PROFILE"
     if command == "research" and subcommand is not None:
         operand = RESEARCH_OPERANDS[subcommand]
         return f"{operand} [OPTIONS]" if operand else "[OPTIONS]"
     if command == "model" and subcommand is not None:
         return f"{MODEL_OPERANDS[subcommand]} [OPTIONS]"
-    if command in ("stop", "restart"):
+    if command in ("run", "stop", "restart"):
         return "[OPTIONS] [PROFILE]"
+    if command == "publish":
+        return "swift HOST_PORT:CONTAINER_PORT [OPTIONS]"
     if command == "docs":
         return "[NAME]"
     if command == "integration" and subcommand is None:
@@ -1254,6 +1275,19 @@ def active_virtualenv() -> bool:
     return bool(environment) and Path(environment).resolve() == Path(sys.prefix).resolve()
 
 
+# The project of a command without --project-dir: the current folder, else the one that holds the activated virtualenv.
+def default_project(mode: str | None = None) -> Path:
+    folder = Path.cwd().resolve()
+    # Setup makes the current folder a project, and import adopts the export folder that it runs in.
+    if mode in INSTALL_MODES or project_ready(folder, folder / "config") or (mode == "import" and transfer.is_bundle(folder)):
+        return folder
+    if active_virtualenv():
+        project = Path(sys.prefix).resolve().parent
+        if project_ready(project, project / "config"):
+            return project
+    return folder
+
+
 # True when a follow-up command can use the backup's local launcher.
 def own_launcher(project: Path) -> bool:
     """Whether follow-up commands can use the export's local fallback."""
@@ -1265,19 +1299,34 @@ def own_launcher(project: Path) -> bool:
 # Pick a launcher the caller can actually run for follow-up commands.
 def next_command(project: Path, config_dir: Path | None, namespace_name: str | None, *arguments: str,
                  system: bool = False) -> str:
-    """A copyable follow-up command with a launcher available to the caller."""
+    """A copyable follow-up command with a launcher available to the caller.
+
+    It names the project only when loaf would not find it. The Debian package always needs the name, because it selects
+    the system deployment by default.
+    """
     command = project_command(project, config_dir, namespace_name, system=system)
+    if project == default_project() and not system and not assets.debian_package():
+        option = command.index("--project-dir")
+        del command[option:option + 2]
 
     if not system and own_launcher(project):
-        command[:command.index("--project-dir") + 2] = ["./loaf"]
+        command[:command.index("loaf") + 1 if "loaf" in command else 1] = ["./loaf"]
     elif command[:3] == [sys.executable, "-m", "loaf"]:
         entry = project / ".venv/bin/loaf"
         if active_virtualenv():
             command[:3] = ["loaf"]
         elif os.access(entry, os.X_OK) and (project / setup.PYTHON_PACKAGE_DIR / "pyproject.toml").is_file():
-            command[:3] = [str(entry)]
+            command[:3] = [str(entry.relative_to(project) if project == Path.cwd().resolve() else entry)]
 
     return display_command([*command, *arguments])
+
+
+# How to select a project in a folder that is none, naming the source checkout that this loaf runs from.
+def project_hint(system: str = "--system") -> str:
+    checkout = Path(__file__).resolve().parents[3]
+    example = (f", for example --project-dir {shlex.quote(str(checkout))}"
+               if (checkout / setup.PYTHON_PACKAGE_DIR / "pyproject.toml").is_file() else "")
+    return f"Select a project with --project-dir PATH{example}, or the Debian deployment with {system}."
 
 
 # Point at the bundled guides using a launcher available here.
@@ -2155,7 +2204,6 @@ class ServiceCredential:
     label: str
     where: str
     value: str | None
-    note: str = ""
 
 
 # Read a KEY=value entry, or the whole key file when key is None.
@@ -2180,22 +2228,33 @@ def read_secret_value(path: Path, key: str | None) -> str | None:
 # Collect the credentials a person needs to sign in.
 def service_credentials(settings: config.Settings, project: Path) -> list[ServiceCredential]:
     """The secrets a person needs to sign in, with the file and key that hold each one."""
-    entries = []
+    # Paths inside the project are shown relative to it.
+    def place(path: Path) -> str:
+        return str(path.relative_to(project) if path.is_relative_to(project) else path)
 
-    entries.append(ServiceCredential("Open WebUI administrator", "Open WebUI at the first sign-up", None,
-                                     "Open WebUI creates its administrator at the first sign-up."))
+    entries = [ServiceCredential("Open WebUI admin", "Open WebUI at the first sign-up", None)]
     if insight.enabled(settings, "openlit"):
         path = insight.secret_file(settings, project, "openlit")
         password = read_secret_value(path, "LOAF_OPENLIT_ADMIN_PASSWORD")
         entries.append(ServiceCredential(
-            "OpenLIT initial administrator password",
-            f"{path} (LOAF_OPENLIT_ADMIN_PASSWORD)", password,
-            "" if password else "missing; run loaf setup insight-key"))
+            f"OpenLIT {insight.OPENLIT_ACCOUNT}", place(path) if password else "missing: loaf setup insight-key", password))
 
     if settings.terminal_server_enabled:
         path = config.terminal_secret_path(project, settings.terminal_server_secret_file)
-        entries.append(ServiceCredential("Terminal server key", str(path), read_secret_value(path, None),
-                                   "" if path.is_file() else "missing; run loaf setup terminal-server-key"))
+        key = read_secret_value(path, None)
+        entries.append(ServiceCredential(
+            "Terminal server key", place(path) if path.is_file() else "missing: loaf setup terminal-server-key", key))
+
+    if insight.enabled(settings, "ui"):
+        # Accounts from before loaf kept the passwords have only a hash, until ui-account gives them a new one.
+        path = training.accounts_file(project, settings)
+        for name in training.read_accounts(path):
+            password = training.stored_password(path, name)
+            entries.append(ServiceCredential(
+                f"Research UI {name}", place(training.passwords_file(path)) if password else
+                f"not stored, renew: loaf research ui-account {name}", password))
+        if not training.read_accounts(path):
+            entries.append(ServiceCredential("Research UI", "missing: loaf research ui-account NAME", None))
 
     return entries
 
@@ -2220,23 +2279,13 @@ def secrets_command(args, scope: Scope) -> int:
             print("Secret values not printed; showing where they are.", file=sys.stderr)
             show_values = False
 
-    print(f"Deployment  {scope.namespace}", flush=True)
-
-    width = max((len(entry.label) for entry in entries), default=0)
-    if show_values:
-        value_width = max((len(entry.value or "missing") for entry in entries), default=0)
-        print(f"\n{'Secret':<{width}}  {'Value':<{value_width}}  Where", flush=True)
-        for entry in entries:
-            value = entry.value or "missing"
-            print(f"{entry.label:<{width}}  {value:<{value_width}}  {entry.where}", flush=True)
-            if entry.note:
-                print(f"{'':<{width}}  {'':<{value_width}}  {entry.note}", flush=True)
-    else:
-        print(f"\n{'Secret':<{width}}  Where", flush=True)
-        for entry in entries:
-            print(f"{entry.label:<{width}}  {entry.where}", flush=True)
-            if entry.note:
-                print(f"{'':<{width}}  {entry.note}", flush=True)
+    print(f"Deployment {scope.namespace} in {scope.project_dir}\n", flush=True)
+    rows = [("Secret", "Value", "Where"), *((entry.label, entry.value or "-", entry.where) for entry in entries)]
+    if not show_values:
+        rows = [(label, where) for label, _, where in rows]
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    for row in rows:
+        print("  ".join(f"{cell:<{width}}" for cell, width in zip(row, widths)).rstrip(), flush=True)
 
     return 0
 
@@ -2354,7 +2403,7 @@ def training_command(args, scope: Scope, compose: Compose, command: str, operand
     training.require_enabled(scope.settings)
     if command == "measure":
         return measure_export(args, scope, compose, operands[0])
-    export_chat(args, scope, compose, operands[0], {name: getattr(args, name) for name in TRAINING_OPTION_NAMES[command]})
+    export_chat(args, scope, compose, operands[0] if operands else None, {name: getattr(args, name) for name in TRAINING_OPTION_NAMES[command]})
     return 0
 
 
@@ -2393,7 +2442,7 @@ def research_ui_account(args, scope: Scope, compose: Compose, name: str) -> int:
             password, existed = training.set_account(path, name)
             # Printed before the restart, so that a failing restart cannot lose it.
             print(f"{'Replaced the password of' if existed else 'Created'} the web UI account {name} in {path}.\n"
-                  f"Password: {password}\nHand it over on a trusted channel; loaf cannot show it again.", flush=True)
+                  f"Password: {password}\nHand it over on a trusted channel. loaf secrets -v shows it again.", flush=True)
         if gate:
             # The gate reads the accounts once, so a new gate applies the change and ends every session.
             compose.execute(Step((deployment.RESEARCH_PROFILE,), (
@@ -2408,6 +2457,10 @@ def research_list(args, scope: Scope, compose: Compose) -> int:
     training.require_enabled(settings)
     exports = training.outputs(scope.project_dir, namespace, container=running_ollama(compose), verbose=args.verbose)
     found = training.checkpoints(scope.project_dir, namespace, verbose=args.verbose)
+    available = training.describe_models(training.research_models(scope.project_dir, namespace, verbose=args.verbose))
+    print(f"Models for the web UI's model field ({namespace}-models-research)")
+    print("\n".join(available) if available else
+          f"  none: name one in models.ini, then {scope_command(scope, 'download', 'models')}")
     volume = training.volume_name(namespace)
     print(f"Checkpoints ({volume}, {training.UI_FOLDER}/)")
     print("\n".join(training.describe_checkpoints(found, exports)) if found else
@@ -2416,6 +2469,24 @@ def research_list(args, scope: Scope, compose: Compose) -> int:
     lines = training.describe_outputs(exports)
     print(f"Exports ({volume}, {training.EXPORTS_FOLDER}/)")
     print("\n".join(lines) if lines else f"  none: {scope_command(scope, 'research', 'export', 'CHECKPOINT', '--as', 'NAME')}", flush=True)
+    return 0
+
+
+# loaf publish TARGET HOST_PORT:CONTAINER_PORT: tunnel until Ctrl+C.
+def publish_port(compose: Compose, target: str, host_port: int, container_port: int) -> int:
+    service = publish.TARGETS[target]
+    step = Step((deployment.RESEARCH_PROFILE,), ("ps", "--status", "running", "--format", "{{.Service}} {{.ID}}"))
+    output = docker_query(compose.command(step), compose.environment(compose.variables(step)), compose.project_dir)
+    container = dict(line.split(maxsplit=1) for line in output.splitlines() if line.strip()).get(service)
+    if container is None:
+        raise training.TrainingError(f"{service} does not run. Start it with loaf run research.")
+    with publish.Tunnel(container, host_port, container_port) as tunnel:
+        print(f"http://localhost:{host_port} reaches port {container_port} of {service}, without a sign-in, "
+              "until Ctrl+C.", flush=True)
+        try:
+            tunnel.serve_forever()
+        except KeyboardInterrupt:
+            print("\nThe tunnel is closed.", flush=True)
     return 0
 
 
@@ -2428,9 +2499,13 @@ def running_ollama(compose: Compose) -> str | None:
 
 
 # Convert a checkpoint to a GGUF file and import it as an Ollama chat model; chat serving stops for the import.
-def export_chat(args, scope: Scope, compose: Compose, checkpoint: str, options: dict) -> None:
+def export_chat(args, scope: Scope, compose: Compose, checkpoint: str | None, options: dict) -> None:
     project, namespace = scope.project_dir, scope.namespace
     ollama_name = training.chat_name(args.as_name)
+    if checkpoint is None:
+        entry = training.newest_checkpoint(project, namespace, verbose=args.verbose)
+        checkpoint = entry["path"]
+        print("Newest checkpoint:" + training.describe_checkpoints([entry], [])[0], flush=True)
     if args.dry_run:
         name, _ = training.export_gguf(project, namespace, scope.settings, checkpoint, ollama_name, options,
                                        dry_run=True, verbose=args.verbose)
@@ -2440,19 +2515,58 @@ def export_chat(args, scope: Scope, compose: Compose, checkpoint: str, options: 
 
     name, _ = training.export_gguf(project, namespace, scope.settings, checkpoint, ollama_name, options,
                                    dry_run=False, verbose=args.verbose)
-    with models.scratch_folder() as folder:
-        gguf = Path(folder) / "model.gguf"
-        compose.status.run(f"Copy {name}/model.gguf", lambda: training.download_output(
-            project, namespace, f"{training.EXPORTS_FOLDER}/{name}/model.gguf", gguf, verbose=args.verbose),
-            show_progress=True)
-        chat = models.ChatModel(args.as_name, ollama_name, path=gguf)
-        resumed = models_command(compose, models.ModelSet(chat=(chat,)), gguf, download=False,
-                                 lock_path=project / PROJECT_LOCK, dry_run=False, new_only=True, resume=True,
-                                 settings=scope.settings)
+    try:
+        with models.scratch_folder() as folder:
+            gguf = Path(folder) / "model.gguf"
+            compose.status.run(f"Copy the GGUF of {ollama_name}", lambda: training.download_output(
+                project, namespace, f"{training.EXPORTS_FOLDER}/{name}/model.gguf", gguf, verbose=args.verbose),
+                show_progress=True)
+            # The full Ollama name as the section: the importer lets only an earlier export of it be replaced.
+            chat = models.ChatModel(ollama_name, ollama_name, path=gguf)
+            resumed = models_command(compose, models.ModelSet(chat=(chat,)), gguf, download=False,
+                                     lock_path=project / PROJECT_LOCK, dry_run=False, resume=True,
+                                     settings=scope.settings)
+    except BaseException:
+        # The next export of the name removes the folder too, so a failing cleanup must not hide the cause.
+        with suppress(training.TrainingError):
+            training.discard_export(project, namespace, name, verbose=args.verbose)
+        raise
     training.record_import(project, namespace, name, ollama_name, verbose=args.verbose)
-    print(f"Export {name} is imported as {ollama_name}. {resume_note(scope, resumed)} "
-          "The model stays hidden from Open WebUI users until the administrator grants access. Measure it first: "
-          + scope_command(scope, "research", "measure", name, "--dataset", "FILE"), flush=True)
+    name = training.finish_export(project, namespace, name, verbose=args.verbose)
+    repository = ollama_name.partition(":")[0]
+    print(f"{ollama_name} is ready in Open WebUI. {resume_note(scope, resumed)}\n"
+          "Other users see it once the administrator grants access there; an update keeps that access.\n"
+          "Measure:              " + scope_command(scope, "research", "measure", name, "--dataset", "FILE") + "\n"
+          "Keep this version:    " + scope_command(scope, "research", "keep", repository, "v1"), flush=True)
+
+
+# loaf research keep NAME VERSION.
+def keep_command(args, scope: Scope, compose: Compose, name: str, version: str) -> int:
+    training.require_enabled(scope.settings)
+    with project_lock(scope.project_dir / PROJECT_LOCK):
+        kept = training.keep_version(scope.project_dir, scope.namespace, name, version, running_ollama(compose),
+                                     verbose=args.verbose)
+    print(f"Kept {kept}. Later exports leave it alone; remove it with: " + scope_command(scope, "model", "rm", kept),
+          flush=True)
+    return 0
+
+
+# loaf model rm NAME: remove a chat model for good, after a confirmation.
+def model_remove_command(args, scope: Scope, compose: Compose, name: str) -> int:
+    ollama_name = training.chat_name(name)
+    container = running_ollama(compose)
+    if not training.chat_exists(scope.project_dir, scope.namespace, ollama_name):
+        raise training.TrainingError(f"Ollama has no chat model {ollama_name}.")
+    print(f"Remove the chat model {ollama_name} from Ollama, with its export if it has one. Chats stay in Open WebUI.")
+    if args.dry_run:
+        return 0
+    training.require_ollama(container)
+    if not confirm_transfer(args.yes):
+        return 1
+    with project_lock(scope.project_dir / PROJECT_LOCK):
+        training.remove_chat(scope.project_dir, scope.namespace, ollama_name, container, verbose=args.verbose)
+    print(f"Removed {ollama_name}. An entry in models.ini would bring it back with the next loaf download.", flush=True)
+    return 0
 
 
 # Parse arguments, validate the workflow and dispatch to a command.
@@ -2472,7 +2586,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     if verify_code:
         from . import signing
 
-        signature_project = (args.project_dir or Path.cwd()).resolve()
+        signature_project = (args.project_dir or default_project(args.mode)).resolve()
         if not signing.check(verify_code, project=signature_project, config_dir=args.config_dir,
                              system=system_mode):
             return 1
@@ -2494,6 +2608,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     docker_types = ()
     completion_command = None
     research_command = None
+    publish_ports = None
     model_command = None
     model_operands: list[str] = []
     research_operand = None
@@ -2541,6 +2656,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         if len(args.arguments) != 1 or args.arguments[0] not in COMPLETION_HELP:
             parser.error("invalid completion command. Use install, remove or print.")
         completion_command = args.arguments[0]
+    elif args.mode == "run" and not args.arguments:
+        serving = "offline"
     elif args.mode in ("run", "stop", "restart") and args.arguments:
         if len(args.arguments) != 1 or args.arguments[0] not in (*SERVING, *insight.PROFILES):
             parser.error(f"{args.mode} takes one profile: offline, online, insight or research.")
@@ -2549,11 +2666,22 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         research_command, *research_operands = args.arguments
         if research_command not in RESEARCH_HELP:
             parser.error(f"invalid research command. Use {', '.join(RESEARCH_HELP)}.")
-        if not args.help and len(research_operands) != len(RESEARCH_OPERANDS[research_command].split()):
+        words = RESEARCH_OPERANDS[research_command].split()
+        required = [word for word in words if not word.startswith("[")]
+        if not args.help and not len(required) <= len(research_operands) <= len(words):
             parser.error(f"research {research_command} takes "
                          + (RESEARCH_OPERANDS[research_command] or "no arguments")
                          + f". See 'loaf research {research_command} --help'.")
         research_operand = research_operands[0] if research_operands else None
+    elif args.mode == "publish" and not args.help:
+        if len(args.arguments) != 2 or args.arguments[0] not in publish.TARGETS:
+            parser.error("publish takes swift HOST_PORT:CONTAINER_PORT. See 'loaf publish --help'.")
+        if args.dry_run:
+            parser.error("publish changes nothing. Omit --dry-run.")
+        try:
+            publish_ports = publish.parse_ports(args.arguments[1])
+        except ValueError as exc:
+            parser.error(f"publish: {exc}.")
     elif args.mode == "package":
         if args.reset_version_counter:
             if args.arguments or args.full_licenses or args.default_config_dir is not None:
@@ -2596,8 +2724,6 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
     if args.mode == "integration" and integration is None:
         parser.error(f"integration requires a name: {', '.join(INTEGRATION_HELP)}.")
-    if args.mode == "run" and serving is None:
-        parser.error("run requires a profile: offline, online or insight.")
     if args.mode == "restart" and serving is None and args.dry_run:
         parser.error("A dry run cannot ask Docker which profile serves. Name offline or online.")
     if args.mode == "docker" and docker_command is None:
@@ -2618,15 +2744,15 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error("--as is only supported by research export and model import.")
     if args.yes and args.mode in INSTALL_MODES:
         parser.error("--yes is only supported by export and import. Setup replaces files with --force.")
-    if args.yes and args.mode not in TRANSFER_MODES:
-        parser.error("--yes is only supported by export and import.")
+    if args.yes and args.mode not in TRANSFER_MODES and model_command != "rm":
+        parser.error("--yes is only supported by export, import and model rm.")
 
     if args.remove and research_command != "ui-account":
         parser.error("--remove is only supported by research ui-account.")
     if research_command == "ui-account" and args.dry_run:
         parser.error("research ui-account changes only the accounts file and a running gate. Omit --dry-run.")
     if args.mode == "research" and args.dry_run and research_command not in training.COMMANDS:
-        parser.error("research list only reads the training volume. Omit --dry-run.")
+        parser.error(f"research {research_command} has no preview. Omit --dry-run.")
     if args.mode == "research":
         check_training_options(parser, args, research_command)
 
@@ -2726,10 +2852,11 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 return 1
             except KeyboardInterrupt:
                 return 130
-        tests_project = assets.SYSTEM_TEST_SOURCE if system_mode else (args.project_dir or Path.cwd()).resolve()
+        tests_project = assets.SYSTEM_TEST_SOURCE if system_mode else (args.project_dir or default_project()).resolve()
         tests_dir = tests_project / TESTS_DIR
         if not tests_dir.is_dir():
-            parser.error(f"No tests directory at {tests_dir}. Run test from the source checkout or use --project-dir.")
+            parser.error(f"No tests directory at {tests_dir}. "
+                         + project_hint())
         if assets.debian_package() and not system_mode and (
                 (tests_project / setup.PYTHON_PACKAGE_DIR / "pyproject.toml").is_file()
                 or (tests_project / ".venv").is_dir()):
@@ -2751,7 +2878,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                   "Install the Debian package, or omit --system.", file=sys.stderr)
             return 1
     else:
-        project_dir = (args.project_dir or Path.cwd()).resolve()
+        project_dir = (args.project_dir or default_project(args.mode)).resolve()
         # Setup and import make a backup folder they run in the project; other commands need a project.
         adopt_backup = transfer.is_bundle(project_dir) and not args.verify
         if adopt_backup and args.project_dir is None and assets.system_deployment_installed():
@@ -2976,13 +3103,12 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     compose_types = {"models", *transfer.SERVICE_TYPES}
     if not (editor_integration or args.verify or (args.mode == "export" and not compose_types & set(selected))
             or args.mode in (*INSTALL_MODES, "import") or system_mode or project_ready(project_dir, config_dir)):
-        message = (f"{project_dir} has no settings in {config_dir}. Run loaf setup there, or select a project "
-                   "with --project-dir.")
+        system = "--system"
         if args.project_dir is None and args.config_dir is None and assets.system_deployment_installed():
             original = sys.argv[1:] if argv is None else argv
-            command = display_command([str(assets.SYSTEM_LAUNCHER), "--system", *original])
-            message += f" For the Debian deployment, run {command}."
-        parser.error(message)
+            system = display_command([str(assets.SYSTEM_LAUNCHER), "--system", *original])
+        parser.error(f"{project_dir} has no settings in {config_dir}. {project_hint(system)} "
+                     "loaf setup makes a folder a project.")
 
     # restart, and stop PROFILE with the terminal server, ask Docker what runs. A real run asks and plans under the
     # project lock, so that a concurrent loaf command cannot change the answer before the steps run.
@@ -3133,8 +3259,12 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             return training_command(args, scope, compose, research_command, research_operands)
         if args.mode == "research" and research_command == "ui-account":
             return research_ui_account(args, scope, compose, research_operand)
+        if args.mode == "research" and research_command == "keep":
+            return keep_command(args, scope, compose, *research_operands)
         if args.mode == "research" and research_command == "list":
             return research_list(args, scope, compose)
+        if args.mode == "publish":
+            return publish_port(compose, args.arguments[0], *publish_ports)
 
         if settings.terminal_server_enabled and args.mode in ("run", "restart"):
             if not compose.terminal_secret_file().exists():
@@ -3182,6 +3312,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             models_file = select_models_file(layer_dirs, args.models_file, settings.models_file)
             if model_command == "import":
                 return model_import_command(args, scope, compose, models_file, model_operands[0])
+            if model_command == "rm":
+                return model_remove_command(args, scope, compose, model_operands[0])
             return model_export_command(args, scope, models_file, model_operands[0])
 
         if args.mode == "status":

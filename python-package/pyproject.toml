@@ -46,6 +46,8 @@ loaf = [
     "data/compose.insight-telemetry.yml",
     "data/compose.research-ui-gpu.yml",
     "data/compose.research-llm.yml",
+    "data/compose.research-data.yml",
+    "data/compose.research-online.yml",
     "data/config/*.ini",
     "data/config/mcpo.json",
     "data/config/research/datasets/*.jsonl",

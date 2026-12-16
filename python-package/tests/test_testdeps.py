@@ -24,7 +24,7 @@ class TestDepsTests(unittest.TestCase):
             statuses = testdeps.check("loaf")
         self.assertTrue(all(status.ok for status in statuses))
         self.assertEqual([status.suite.key for status in statuses],
-                         ["cli", "docker", "cpu", "gpu", "open-terminal", "catalog", "mcpo"])
+                         ["cli", "docker", "cpu", "gpu", "open-terminal", "catalog", "mcpo", "browser"])
 
     # Missing probes must surface the specific prerequisite names, not a generic gap.
     def test_missing_probes_name_the_suite_prerequisites(self):

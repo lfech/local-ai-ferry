@@ -1,0 +1,9 @@
+# compose.research-data.yml - loaf adds this file when [research.ui] data_dir is set.
+# The host folder appears read-only at /data in the MS-SWIFT web UI, without a copy.
+services:
+  research-ui:
+    volumes:
+      - type: bind
+        source: ${LOAF_RESEARCH_DATA_DIR:?}
+        target: /data
+        read_only: true

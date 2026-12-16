@@ -2174,8 +2174,8 @@ def drop_webui_connections(project: Path, namespace: str, volume: str, kinds: tu
 
 # Require the MCPO volume's Compose labels and local driver.
 def check_mcpo_volume(volume: dict, namespace: str) -> None:
-    labels = {COMPOSE_PROJECT_LABEL: namespace, COMPOSE_VOLUME_LABEL: "tools"}
-    if (volume["Labels"] or {}) != labels or volume["Driver"] != "local" or volume["Options"]:
+    accepted = [{COMPOSE_PROJECT_LABEL: namespace, COMPOSE_VOLUME_LABEL: key} for key in mcpo.VOLUME_LABELS]
+    if (volume["Labels"] or {}) not in accepted or volume["Driver"] != "local" or volume["Options"]:
         raise TransferError(f"The MCPO volume {volume['Name']} does not match the deployment's ownership or storage.")
 
 

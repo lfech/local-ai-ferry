@@ -7,6 +7,21 @@ The MS-SWIFT web UI trains and evaluates research models of the `NAMESPACE-model
 `ui/` folder of the `NAMESPACE-models-training` volume. Loaf adds two commands: `loaf research export` turns a
 checkpoint of that folder into an Ollama chat model, and `loaf research measure` scores that model through Ollama.
 
+## The workflow in short
+
+| Step | Where | What to do |
+| --- | --- | --- |
+| Start | Terminal | `loaf run` starts the chat and every service that is `enabled = true`: terminals, web search, the MS-SWIFT web UI |
+| Train | MS-SWIFT web UI, `http://localhost:3002` | Type `/models` in the model field and choose a model, type a dataset path such as `/data/train.jsonl` and press Enter, then "Begin" |
+| Export | Terminal | `loaf research export --as ferry` takes the newest checkpoint |
+| Chat | Open WebUI, `http://localhost:3000` | Choose `ferry:latest` |
+| Update | Terminal | The same export command again |
+| Keep a version | Terminal | `loaf research keep ferry v1` adds `ferry:v1` |
+| Remove a version | Terminal | `loaf model rm ferry:v1` |
+
+Set `enabled = true` in `[research.training]` and `[research.ui]` first, run `loaf build`, `loaf download models` and
+`loaf research ui-account NAME`. `loaf secrets -v` shows the sign-in.
+
 ## Enable research
 
 `[research.training] enabled = true` and `loaf build` build the `loaf/swift` worker image, which carries MS-SWIFT
@@ -22,6 +37,7 @@ Train in the web UI, then pick a checkpoint and name its folder relative to `ui/
 
 ```bash
 loaf research list
+loaf research export --as qwen-facts                  # the newest checkpoint
 loaf research export output/qwen2.5-0.5b-instruct/v0-20261212-101010/checkpoint-50 --as qwen-facts
 ```
 
@@ -58,24 +74,44 @@ Loaf then registers the GGUF as the chat model `NAME` through the offline import
 does. The serving profile that runs stops for the import and starts again afterwards, on CPU if it served on CPU; the
 research web UI keeps running. The GGUF is copied into the models volume, its SHA-256 is checked, `ollama create`
 registers it, and the saved Modelfile that offline startup replays is written. Without a running serving profile, the
-command prints `loaf run offline` as the next step. An existing chat model is never replaced.
+command prints `loaf run offline` as the next step.
 `chat-import.json` next to the manifest records the chat name and the GGUF's SHA-256.
 
 An exported model stays hidden from Open WebUI users until the administrator grants access to it. Quantization changes the
 model's behavior, so [measure it through Ollama](#measure-an-exported-model-through-ollama) first. `loaf research list` shows
 each export with its checkpoint, chat model, GGUF SHA-256 and whether Ollama still serves exactly that GGUF.
 
+### Update and keep versions
+
+An export to the same name replaces the model of the earlier export, once the new GGUF is converted. Open WebUI then
+still lists one `ferry:latest`, with the access that the administrator granted, and Ollama deletes the old GGUF. An
+export never replaces a kept version, a downloaded model or a model that was changed outside loaf.
+
+```bash
+loaf research export --as ferry     # ferry:latest, new or updated
+loaf research keep ferry v1         # keeps the current ferry:latest as ferry:v1
+loaf model rm ferry:v1              # removes it again
+```
+
+Without `keep`, the replaced version is gone. Open WebUI lists every kept version, hidden from other users until the
+administrator grants access. Remove models with `loaf model rm`, not in Open WebUI: the next offline start registers a
+model again whose saved definition still exists.
+
 ## The MS-SWIFT web UI
 
-`[research.ui] enabled = true` starts `swift web-ui` from the worker image with the same mounts and an offline
+`[research.ui] enabled = true` starts the MS-SWIFT web UI (`swift web-ui`) from the worker image with the same mounts and an offline
 environment; `manual` starts it with `loaf run research`, and `loaf stop research` stops it. The upstream UI has no
 accounts and can start training and run arbitrary commands inside its container, so loaf never publishes it. A
-sign-in gate, the `research-ui-gate` service from the same image, is the only way in:
+sign-in gate, the `research-ui-gate` service from the same image, is the only way in, apart from a [temporary tunnel](#tensorboard) to another port of the container:
 
 | Part | Network | Sees |
 | --- | --- | --- |
-| `research-ui-gate` | Published on `127.0.0.1` at `[research.ui] port` (default 7861), and the internal network to the UI | The accounts file, read-only. No volumes. |
-| `research-ui` | The internal network alone, without a route out | The research models read-only, at `/datasets` a read-only copy of every settings layer's `research/datasets/` that loaf refreshes before each start, the `ui/` folder of the training volume and the GPUs. Never the accounts file. |
+| `research-ui-gate` | Published on `127.0.0.1` at `[research.ui] port` (default 3002), and the internal network to the UI | The accounts file, read-only. No volumes. |
+| `research-ui` | The internal network alone, without a route out unless [`online = true`](#download-in-the-web-ui) | The research models read-only, at `/datasets` a read-only copy of every settings layer's `research/datasets/` that loaf refreshes before each start, the `ui/` folder of the training volume and the GPUs. Never the accounts file. |
+
+`loaf research list` shows the models for the model field. At its start the UI adds each `/models/NAME` to its model
+lists: type `/models` in the field and choose one. After `loaf download models`, `loaf restart research` adds the new
+ones. A model whose type MS-SWIFT cannot detect is not in the lists; type its path and choose its model type.
 
 The loaf administrator creates the accounts; nobody can register:
 
@@ -86,9 +122,11 @@ loaf run research                         # refuses to start the UI without an a
 ```
 
 The accounts live in `[research.ui] accounts_file`, `config/research-ui.accounts` by default, as one
-`NAME:scrypt-hash` line each with owner-only permissions; loaf generates every password. The gate reads the file when
+`NAME:scrypt-hash` line each with owner-only permissions; loaf generates every password
+and keeps it in plain text in `research-ui.accounts.passwords` beside it, readable by the owner only, which
+`loaf secrets -v` shows. No container sees that file. The gate reads the file when
 it starts, so `ui-account` restarts a running gate, which signs every account out, and refuses to remove the last
-account while the UI runs. A session lasts 12 hours, or until `/loaf/logout`. Exports do not carry the accounts file;
+account while the UI runs. A session lasts 12 hours, or until `/loaf/logout`. Exports carry neither file;
 create the accounts again after an import.
 
 Other services of the host, such as Open WebUI on another port, count as the same site for browser cookies. The
@@ -100,6 +138,63 @@ every sign-in with its account name. The session cookie, `loaf_research_ui_` and
 Every account has the same full access to one shared UI process, with no separate researcher workspaces: an
 account is for operators who may run anything in the worker container, and removing it is how access ends. Reach
 the UI from another machine through your own SSH tunnel to the port; do not publish it to a network.
+
+### Train on your own data
+
+Set a host folder in `config/config.ini`, then start the web UI again:
+
+```ini
+[research.ui]
+data_dir = /path/to/my-data
+```
+
+```bash
+loaf run research
+```
+
+The folder appears read-only at `/data`, without a copy, so its size does not matter. In the training tab, type the path
+of a file, such as `/data/train.jsonl`, as the dataset and press Enter; several files can be added. JSON Lines, JSON, CSV
+and Parquet work. One JSON line holds one example:
+
+```json
+{"messages": [{"role": "user", "content": "Question"}, {"role": "assistant", "content": "Answer"}]}
+```
+
+New files in the folder appear at once. Changing `data_dir` recreates the web UI, which stops a running training. User
+1000 of the container must be able to read the files. Symbolic links that leave the folder do not work.
+
+MS-SWIFT prepares each dataset on disk, in `ui/.cache/` of the training volume, which took about twice the size of the
+data in a test. While no training runs, delete it with
+`docker exec loaf-research-ui-1 rm -rf /runs/.cache`; `loaf export models-training` would otherwise save it too.
+
+### Download in the web UI
+
+With `[research.ui] online = true`, the web UI can download models and datasets from Hugging Face by their
+`OWNER/NAME`. Changing the setting recreates the web UI.
+
+| Download | Location |
+| --- | --- |
+| Models, and the raw files of datasets | `hub/` of the `loaf-models-research` volume |
+| Datasets, prepared for training | `datasets/` of the `loaf-models-training` volume |
+
+Web UI operators can run any command, so with this setting they can send data out and reach the host's network.
+Downloads are not pinned or checked as those of `loaf download` are. The models that loaf imported stay read-only.
+
+`loaf research export` refuses checkpoints of a downloaded model: add the model to
+[models.ini](models.md), run `loaf download models` and train on `/models/NAME`.
+
+### TensorBoard
+
+"Start TensorBoard" in the UI starts it on `localhost` inside the container, on port 6006 or the next free one. Open a
+tunnel to the port that the UI shows, then browse to `http://localhost:6006` on the host:
+
+```bash
+loaf publish swift 6006:6006     # HOST_PORT:CONTAINER_PORT, until Ctrl+C
+```
+
+The tunnel listens on the host's loopback only and restarts nothing, so a running training continues. It has no
+sign-in: every user of the host can use it while it is open, and web UI operators decide what answers on the port.
+Close it when you are done.
 
 ### Evaluate checkpoints while training
 

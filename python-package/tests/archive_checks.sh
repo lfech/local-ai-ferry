@@ -12,17 +12,17 @@ case "${1:-}" in
 esac
 
 # Create a namespaced model, a binary blob and Open WebUI state as transfer fixtures.
-model="$root/ollama/config/hf.co/owner/repo:Q4_K_M.model"
-mkdir -p "$(dirname "$model")" "$root/ollama/models/blobs" "$root/webui"
+model="$root/models/config/hf.co/owner/repo:Q4_K_M.model"
+mkdir -p "$(dirname "$model")" "$root/models/models/blobs" "$root/chats"
 printf 'FROM /ollama/models/blobs/weights\n' > "$model"
-printf 'model-fixture\000binary\377' > "$root/ollama/models/blobs/weights"
+printf 'model-fixture\000binary\377' > "$root/models/models/blobs/weights"
 
-printf '{"num_ctx":16384}' > "$root/webui/settings.json"
-printf 'SQLite format 3\000fixture\377' > "$root/webui/webui.db"
+printf '{"num_ctx":16384}' > "$root/chats/settings.json"
+printf 'SQLite format 3\000fixture\377' > "$root/chats/webui.db"
 
 # The restored transfer tree must match the generated fixtures byte for byte.
 if [[ "$1" == verify ]]; then
-    diff -r -x ollama-version "$root/ollama" /transfer/ollama
+    diff -r -x ollama-version "$root/models" /transfer/models
 
-    diff -r "$root/webui" /transfer/webui
+    diff -r "$root/chats" /transfer/chats
 fi

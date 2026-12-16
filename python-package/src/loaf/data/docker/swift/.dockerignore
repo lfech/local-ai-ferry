@@ -5,4 +5,5 @@
 !export.py
 !measure.py
 !gate.py
+!webui.py
 !requirements*.txt

@@ -398,7 +398,7 @@ class ChatScriptTests(unittest.TestCase):
         self.script = load_script()
         self.script.CONFIG = self.root / "config"
         self.script.MODELS = self.root / "models"
-        self.registered = {}
+        self.registered, self.removed = {}, []
         self.script.ollama = self.fake_ollama
         self.files = {}
 
@@ -408,6 +408,12 @@ class ChatScriptTests(unittest.TestCase):
             source = next(line for line in Path(arguments[2]).read_text().splitlines()
                           if line.startswith("FROM ")).split(" ", 1)[1].strip()
             self.registered[arguments[3]] = self.files[source]
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+        if arguments[0] == "cp":
+            self.registered[arguments[2]] = self.registered[arguments[1]]
+            return subprocess.CompletedProcess(arguments, 0, "", "")
+        if arguments[0] == "rm":
+            self.removed.append(self.registered.pop(arguments[1]))
             return subprocess.CompletedProcess(arguments, 0, "", "")
         digest = self.registered.get(arguments[2])
         if digest is None:
@@ -483,7 +489,9 @@ class ChatScriptTests(unittest.TestCase):
         again = self.item(b"changed")
         self.assertEqual(self.script.check_chat(again), "replace")
         self.run_import(again)
-        self.assertEqual(self.registered["tuned:latest"], sha256(b"changed").hexdigest())
+        self.assertEqual(self.registered, {"tuned:latest": sha256(b"changed").hexdigest()})
+        # The last name of the replaced GGUF is removed, so that Ollama deletes the file.
+        self.assertEqual(self.removed, [sha256(b"abc").hexdigest()])
         self.assertIn(again["sha256"], (self.script.CONFIG / "tuned:latest.model").read_text())
         # A model that Ollama has from elsewhere, without loaf's record, is never replaced either.
         self.registered["pulled:latest"] = "d" * 64

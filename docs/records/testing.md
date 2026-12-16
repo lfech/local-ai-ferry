@@ -5,6 +5,34 @@
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-16 22:35:33 +0100 — Test badge run
+
+`loaf test --badges` passed on Linux with Python 3.13.5.
+Unittest reported 651 cases and 1 skips.
+Enabled test options were `RUN_DOCKER_TESTS=1`, `RUN_GPU_TESTS=1`, `RUN_CPU_TESTS=1`, `RUN_CATALOG_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1`, `RUN_MCPO_TESTS=1`, `RUN_BROWSER_TESTS=1`.
+
+| Suite | Passed / executed |
+| --- | ---: |
+| Configuration and credentials | 43/43 |
+| Setup, deployment and cleanup | 96/96 |
+| Command line | 93/93 |
+| Models | 52/52 |
+| WebUI, Open Terminal and MCPO | 58/58 |
+| Research and insight | 71/71 |
+| Archives and resources | 95/95 |
+| Packaging and documentation | 51/51 |
+| Model catalog | 1/1 |
+| Open WebUI accounts | 1/1 |
+| Docker and Debian package workflows | 41/41 |
+| Terminal and web search configuration | 3/3 |
+| OpenLIT accounts | 1/1 |
+| MCPO workflow | 1/1 |
+| Open Terminal workflows | 7/7 |
+| Model serving and transfer on CPU | 6/6 |
+| Model serving and transfer on GPU | 6/6 |
+| Research worker workflow | 4/4 |
+| Browser workflow | 6/6 |
+
 ## 2026-12-16 11:22:33 +0100 — Test badge run
 
 `loaf test --badges` passed on Linux with Python 3.13.5.

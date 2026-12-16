@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import redirect_stderr, redirect_stdout
+from fnmatch import fnmatch
 import grp
 import io
 import os
@@ -51,6 +52,22 @@ class DeploymentFilesTests(StockDefaultsTestCase):
         (settings / "config.ini").touch()
         # The settings of --config-dir count as well.
         self.assertEqual(self.plan("--config-dir", str(settings))[0], 0)
+
+
+class BuildContextTests(unittest.TestCase):
+    # A file that .dockerignore hides fails the build only in Docker.
+    def test_every_copied_file_is_in_the_build_context(self):
+        for dockerfile in sorted((assets.DATA_DIR / "docker").glob("*/Dockerfile")):
+            kept = [line[1:] for line in (dockerfile.parent / ".dockerignore").read_text(encoding="utf-8").splitlines()
+                    if line.startswith("!")]
+            for line in dockerfile.read_text(encoding="utf-8").splitlines():
+                words = line.split()
+                if words[:1] != ["COPY"] or "--from=" in line:
+                    continue
+                for name in [word for word in words[1:] if not word.startswith("--")][:-1]:
+                    with self.subTest(context=dockerfile.parent.name, file=name):
+                        self.assertTrue((dockerfile.parent / name).is_file())
+                        self.assertTrue(any(fnmatch(name, pattern) for pattern in kept), ".dockerignore hides the file.")
 
 
 class SettingsLayerTests(unittest.TestCase):

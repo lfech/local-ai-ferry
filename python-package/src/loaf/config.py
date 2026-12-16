@@ -66,7 +66,7 @@ CODE_SIGNATURE_MODES = ("integrity", "authentication")
 TERMINAL_KEY_PATTERN = re.compile(rb"[!-~]{32,512}(?:\r?\n)?")
 TEST_FLAGS = (
     "run_docker_tests", "run_gpu_tests", "run_cpu_tests", "run_catalog_tests", "run_terminal_server_tests",
-    "run_mcpo_tests", "allow_legacy_terminal_bridge", "use_memory_tmp",
+    "run_mcpo_tests", "run_browser_tests", "allow_legacy_terminal_bridge", "use_memory_tmp",
 )
 NPM_REGISTRY = "https://registry.npmjs.org/"
 
@@ -594,8 +594,11 @@ class Settings:
     # [research.training] enabled builds the MS-SWIFT worker image and turns on loaf research list, export and measure. [research.ui] starts the worker's MS-SWIFT web interface behind a sign-in gate on this host.
     research_training_enabled: bool = setting("research.training", boolean_value, False)
     research_ui_enabled: str = setting("research.ui", service_mode_value, "false")
-    research_ui_port: int = setting("research.ui", port_value, 7861, env="LOAF_RESEARCH_UI_PORT")
+    research_ui_port: int = setting("research.ui", port_value, 3002, env="LOAF_RESEARCH_UI_PORT")
     research_ui_accounts_file: Path = setting("research.ui", path_value, Path("config/research-ui.accounts"))
+    # A host folder that the web UI mounts read-only at /data, and whether it may download from Hugging Face.
+    research_ui_data_dir: Path | None = setting("research.ui", optional_path_value, None)
+    research_ui_online: bool = setting("research.ui", boolean_value, False)
 
     # Each [insight.<service>] section decides its own service alone: false, true (it starts with the serving
     # profile) or manual (loaf run insight).
@@ -605,7 +608,7 @@ class Settings:
                                                     env="LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS")
 
     insight_openlit_enabled: str = setting("insight.openlit", service_mode_value, "false")
-    insight_openlit_port: int = setting("insight.openlit", port_value, 3300, env="LOAF_INSIGHT_OPENLIT_PORT")
+    insight_openlit_port: int = setting("insight.openlit", port_value, 3001, env="LOAF_INSIGHT_OPENLIT_PORT")
     insight_openlit_bind_address: str = setting("insight.openlit", address_value, "127.0.0.1",
                                                  env="LOAF_INSIGHT_OPENLIT_BIND_ADDRESS")
     insight_openlit_url: str | None = setting("insight.openlit", public_url_value, None)
@@ -617,6 +620,7 @@ class Settings:
     run_catalog_tests: bool = setting("tests", boolean_value, False)
     run_terminal_server_tests: bool = setting("tests", boolean_value, False)
     run_mcpo_tests: bool = setting("tests", boolean_value, False)
+    run_browser_tests: bool = setting("tests", boolean_value, False)
     allow_legacy_terminal_bridge: bool = setting("tests", boolean_value, False)
     use_memory_tmp: bool = setting("tests", boolean_value, False)
     log_file: Path | None = setting("tests", optional_path_value, None)

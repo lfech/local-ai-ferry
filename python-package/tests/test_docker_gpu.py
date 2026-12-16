@@ -126,6 +126,8 @@ class ModelWorkflow:
         # Download once. Each workflow gets its own copy of the stopped model store.
         seed = cls.create_project(cls.addClassCleanup)
         cls.seed_volume = cls.model_volume(seed)
+        # The importer also creates the research store, which no service of the fixture uses.
+        cls.addClassCleanup(cls.remove_volume_if_present, f"{seed.project_name}-models-research")
         with models.scratch_folder() as folder:
             downloaded = models.download_chat(GRANITE, Path(folder))
             models.import_models(ROOT, seed.project_name, Path(folder),
@@ -153,7 +155,7 @@ class ModelWorkflow:
         command([
             "docker", "volume", "create",
             "--label", f"com.docker.compose.project={project}",
-            "--label", "com.docker.compose.volume=ollama", volume,
+            "--label", "com.docker.compose.volume=models", volume,
         ])
         # Explicit fallback covers setup failures before Compose creates containers.
         add_cleanup(cls.remove_volume_if_present, volume)
@@ -285,8 +287,8 @@ class ModelWorkflow:
         self.assertIn("100% CPU" if self.cpu else "100% GPU", placement)
         self.assertIn("16384", placement)
 
-    # Import rebuilds a deleted manifest without starting WebUI or the backend.
-    def test_import_only_rebuilds_a_missing_manifest_without_starting_webui(self):
+    # Offline startup rebuilds a deleted manifest from the saved Modelfile; a second run keeps the backend.
+    def test_offline_start_rebuilds_a_missing_manifest(self):
         compose = self.new_deployment()
         repository, _, tag = CACHED_MODEL.partition(":")
         self.volume_script(self.model_volume(compose), """\
@@ -301,14 +303,13 @@ class ModelWorkflow:
                 tag.unlink()
         """, f"{repository}/{tag}")
         self.workflow(compose, "offline")
-        self.assertEqual(self.invoke(compose, "offline", "ps", "--all", "--quiet", "open-webui").strip(), "")
         backend = self.container_id(compose, "offline", "ollama-offline")
         self.workflow(compose, "offline")
         self.assertEqual(self.container_id(compose, "offline", "ollama-offline"), backend)
         self.assertEqual(self.model_names(compose, "offline"), {CACHED_MODEL, DISPLAY_NAME})
 
-    # A new definition is imported before WebUI reopens; plain restart ignores it.
-    def test_explicit_import_refresh_replays_new_definition_before_webui_reopens(self):
+    # loaf restart registers a new definition; another plain run keeps the containers and ignores it.
+    def test_restart_replays_a_new_definition_and_a_plain_run_ignores_it(self):
         compose = self.new_deployment()
         self.workflow(compose, "offline")
         backend = self.container_id(compose, "offline", "ollama-offline")
@@ -327,9 +328,9 @@ class ModelWorkflow:
         self.assertEqual(self.container_id(compose, "offline", "open-webui"), webui)
         self.assertNotIn(alias, self.model_names(compose, "offline"))
 
-        self.workflow(compose, "offline")
-        self.assert_stopped(webui)
-        self.workflow(compose, "offline")
+        self.workflow(compose, "restart", serving="offline")
+        self.assertNotEqual(self.container_id(compose, "offline", "ollama-offline"), backend)
+        self.assertNotEqual(self.container_id(compose, "offline", "open-webui"), webui)
         self.assertEqual(self.model_names(compose, "offline"), {CACHED_MODEL, DISPLAY_NAME, alias})
 
     # A malformed Modelfile blocks serving until the file is removed.
