@@ -216,6 +216,9 @@ deployment as [the transfer guide](docs/transfer.md#debian-import) describes.
 | [Research and adaptation platform proposal](docs/proposals/llm-research.md) | MS-SWIFT research with export to Ollama; M0 and M1 implemented, M1 author test pending |
 | [LLM research author test](docs/proposals/llm-research-author-test.md) | Step-by-step M1 author test on the GPU host with expected results and a results table |
 | [LLM research implementation to-do](docs/proposals/llm-research-todo.md) | Milestones, implementation steps and acceptance checks; later milestones awaiting approval |
+| [Knowledge-base training evaluation](docs/evaluation/llm-research-local.md) | Evaluation of continued pre-training, SFT data generation and Open WebUI knowledge bases for an offline engineering knowledge base, with gaps and decisions for the author |
+| [Knowledge-base training to-do](docs/evaluation/llm-research-todo.md) | Step-by-step pilot for the evaluation: the reduced toolset (Docling, Data-Juicer, glue scripts, special paths for PCB and code), each step's tools, effort, compute and disk |
+| [Luntu research UI evaluation](docs/evaluation/llm-research-luntu.md) | Evaluation of Luntu, a researcher web UI that ties conversion, curation, SFT generation, training and release together behind a typed job runner; deep check of the requirements, decisions, tools and assumptions against it, with options, effort and decisions for the author |
 
 ## Development disclosure
 
