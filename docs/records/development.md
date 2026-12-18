@@ -286,7 +286,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 - Author decision: Ollama serves GGUF chat models, MS-SWIFT with vLLM trains safetensors research models, and
   results return to chat as exported GGUF models. Approved architecture section
   [Chat and research models](../architecture.md#research-with-ms-swift); M0 prototype milestone
-  added at the top of the [research backlog](../proposals/llm-research-todo.md#m0--working-prototype).
+  added at the top of the [research backlog](../proposals/llm-research/todo.md#m0--working-prototype).
 - `models.ini` takes `[models.chat.<name>]` and `[models.research.<name>]`, each with one revision-pinned Hugging
   Face source or a local `path`. `loaf download models` fetches and verifies the files on the host and imports them
   in a network-disabled Ollama container; `loaf import models` imports local entries. Research models land in
@@ -309,7 +309,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 - Documented recovery using the previous release before cutover, migration of verified existing accounts, and
   configuration and legacy archive diagnostics. The MS-SWIFT deployment and account checks remain in P2.
   [Deployment upgrade](../upgrade.md#switch-to-native-application-accounts) ·
-  [Research backlog](../proposals/llm-research-todo.md#p02--local-accounts-and-ownership)
+  [Research backlog](../proposals/llm-research/todo.md#p02--local-accounts-and-ownership)
 - Moved older records to the [record archive](archive.tar.gz) at entry boundaries.
 
 ## 2026-12-06 22:31 CET — Backend switch in models.ini
@@ -510,7 +510,7 @@ Earlier entries use the current names for commands, paths and artifacts.
   OpenLIT. `loaf setup insight-key` adds the entry to an older secret file without touching its database
   passwords. `loaf secrets` lists it in place of the default. [Langfuse and OpenLIT](../insight.md#openlit)
 - Reviewed the remaining direct routes and service credentials for the research checklist.
-  [Checklist](../proposals/llm-research-todo.md#p02--local-accounts-and-ownership)
+  [Checklist](../proposals/llm-research/todo.md#p02--local-accounts-and-ownership)
 
 ## 2026-12-06 11:51 CET — Route authenticated Ollama requests
 
@@ -527,7 +527,7 @@ Earlier entries use the current names for commands, paths and artifacts.
   a separate key and an exact internal origin. An assertion identifies an opaque Ferry account and expires
   after 30 seconds. It binds to the request method and target. The WebUI drops supplied identity headers
   and sends its assertion without cookies or redirects. Production routing and alias authorization remain
-  open in the [research checklist](../proposals/llm-research-todo.md#p02--local-accounts-and-ownership).
+  open in the [research checklist](../proposals/llm-research/todo.md#p02--local-accounts-and-ownership).
 
 ## 2026-12-06 11:34 CET — Research account execution and downloads
 
@@ -566,7 +566,7 @@ Earlier entries use the current names for commands, paths and artifacts.
 - Began P0 from `df639c0` without merging `main`. Deferred vLLM cache salting in the future backlog.
   The Rauthy bootstrap defines `user`, `researcher` and `admin`. Open WebUI links sign-in to the OIDC subject
   and disables the native administrator chat-access and export switches under Rauthy. The research controller
-  now binds to container loopback and operators reach it through `loaf research`. [Checklist](../proposals/llm-research-todo.md#p0--preserve-live-research-and-enforce-ownership)
+  now binds to container loopback and operators reach it through `loaf research`. [Checklist](../proposals/llm-research/todo.md#p0--preserve-live-research-and-enforce-ownership)
 - OpenLIT checks dashboard and API access against an administrator session and revalidates the current Ferry
   role with Rauthy. The login page follows the configured provider list. Langfuse defaults off after the CPU
   reference archive restored successfully. An isolated legacy deployment remains available for migration.
@@ -575,13 +575,13 @@ Earlier entries use the current names for commands, paths and artifacts.
 ## 2026-12-06 00:00 CET — Research compatibility decision
 
 - The author confirmed that existing experiment API contracts, clients and deployments may be changed or rebuilt.
-  The proposal and checklist now record that decision. [Research implementation to-do](../proposals/llm-research-todo.md#before-implementation)
+  The proposal and checklist now record that decision. [Research implementation to-do](../proposals/llm-research/todo.md#before-implementation)
 
 ## 2026-12-05 23:36 CET — Research implementation plan
 
 - Turned the research proposal into a phased checklist for the canonical `user`, `researcher` and `admin` roles,
   Langfuse retirement, OpenLIT qualification, vLLM serving, MS-SWIFT training and release verification.
-  Implementation awaits the author’s go-ahead. [Research implementation to-do](../proposals/llm-research-todo.md)
+  Implementation awaits the author’s go-ahead. [Research implementation to-do](../proposals/llm-research/todo.md)
 
 ## 2026-12-05 23:26 CET — One research and insight summary
 
@@ -590,7 +590,7 @@ Earlier entries use the current names for commands, paths and artifacts.
   login service), the author's decisions, the evidence behind them, gate states and the open items. Open items
   now include the unapplied specification sections, the missing AGENTS.md map rows and the decision to make
   Langfuse administrator-only. Links in the README and research guide follow; the login service proposal's links
-  are fixed after its move to `done/`, and the README lists the new [research platform proposal](../proposals/llm-research.md).
+  are fixed after its move to `done/`, and the README lists the new [research platform proposal](../proposals/llm-research/platform.md).
 
 ## 2026-12-05 18:40 CET — Chat trace filter installed with telemetry
 

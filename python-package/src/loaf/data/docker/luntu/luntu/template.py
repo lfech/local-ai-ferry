@@ -1,0 +1,141 @@
+"""The worker template of Luntu's runner: configuration and the exact Docker container bodies. Pure, no aiohttp.
+
+Every worker is created from `container_body`: pinned local image, read-only root, no capabilities,
+`no-new-privileges`, non-root, no network unless it is the download worker, resource limits, labels (RUI-10).
+"""
+
+from dataclasses import dataclass
+import json
+import os
+from pathlib import Path
+
+from . import jobs
+from .workers import source
+
+WORKER_USER = "1000:1000"
+LABEL_JOB = "loaf.luntu.job"
+LABEL_WORKER = "loaf.research.worker"
+LABEL_NAMESPACE = "loaf.luntu.namespace"
+LABEL_TYPE = "loaf.luntu.type"
+LABEL_ATTEMPT = "loaf.luntu.attempt"
+
+
+@dataclass
+class Config:
+    namespace: str = "loaf"
+    image: str = "loaf/swift:loaf"
+    cpu_variant: bool = False
+    models_volume: str = "loaf-models-research"
+    training_volume: str = "loaf-models-training"
+    datasets_volume: str = "loaf-research-datasets"
+    gpus: str = "all"
+    online: bool = False
+    online_network: str = ""
+    key_file: str = "/run/secrets/luntu-runner-key"
+    state: str = "/state"
+    socket: str = "/var/run/docker.sock"
+    memory: int = 0
+    cpus: float = 0.0
+    hf_endpoint: str = ""
+
+    @classmethod
+    def from_env(cls, env=os.environ) -> "Config":
+        namespace = env.get("LOAF_NAMESPACE", "loaf")
+        return cls(
+            namespace=namespace, image=env.get("LOAF_LUNTU_WORKER_IMAGE", f"loaf/swift:{namespace}"),
+            cpu_variant=env.get("LOAF_LUNTU_WORKER_VARIANT", "cuda") == "cpu",
+            models_volume=env.get("LOAF_LUNTU_MODELS_VOLUME", f"{namespace}-models-research"),
+            training_volume=env.get("LOAF_LUNTU_TRAINING_VOLUME", f"{namespace}-models-training"),
+            datasets_volume=env.get("LOAF_LUNTU_DATASETS_VOLUME", f"{namespace}-research-datasets"),
+            gpus=env.get("LOAF_RESEARCH_UI_GPUS", "all"), online=env.get("LOAF_RESEARCH_UI_ONLINE") == "true",
+            online_network=env.get("LOAF_RESEARCH_ONLINE_NETWORK", ""),
+            key_file=env.get("LOAF_LUNTU_RUNNER_KEY_FILE", "/run/secrets/luntu-runner-key"),
+            state=env.get("LOAF_LUNTU_STATE", "/state"), socket=env.get("LOAF_LUNTU_DOCKER_SOCKET", "/var/run/docker.sock"),
+            memory=int(env.get("LOAF_LUNTU_WORKER_MEMORY") or default_memory()),
+            cpus=float(env.get("LOAF_LUNTU_WORKER_CPUS") or max(1, (os.cpu_count() or 2) - 1)),
+            hf_endpoint=env.get("HF_ENDPOINT", ""))
+
+    @property
+    def cpu_mode(self) -> bool:
+        return self.gpus == "none" or self.cpu_variant
+
+    @property
+    def device_ids(self) -> list[int] | None:
+        """The assigned host GPU indices, sorted; None for all of them."""
+        if self.gpus in ("all", "none", ""):
+            return None
+        return sorted({int(item) for item in self.gpus.split(",") if item.strip().isdigit()})
+
+
+def default_memory() -> int:
+    """Four fifths of the host's memory for one worker."""
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemTotal:"):
+                return int(line.split()[1]) * 1024 * 8 // 10
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def container_body(config: Config, *, entrypoint: str, command: list[str], mounts: list[dict], labels: dict,
+                   env: dict, network: str = "none", device_ids: list[int] | None = (), tmpfs: str = "4g") -> dict:
+    """The fixed template of every worker; `device_ids` is None for all GPUs and empty for none."""
+    host = {"ReadonlyRootfs": True, "CapDrop": ["ALL"], "SecurityOpt": ["no-new-privileges:true"],
+            "NetworkMode": network, "Tmpfs": {"/tmp": f"rw,exec,size={tmpfs}"}, "ShmSize": 2 << 30, "PidsLimit": 4096,
+            "Mounts": mounts, "AutoRemove": False}
+    if config.memory:
+        host["Memory"] = config.memory
+    if config.cpus:
+        host["NanoCpus"] = int(config.cpus * 1e9)
+    if device_ids is None or device_ids:
+        host["DeviceRequests"] = [{"Driver": "nvidia", "Capabilities": [["gpu"]],
+                                   **({"Count": -1} if device_ids is None else {"DeviceIDs": [str(i) for i in device_ids]})}]
+    return {"Image": config.image, "User": WORKER_USER, "Entrypoint": [entrypoint], "Cmd": command, "WorkingDir": "/tmp",
+            "Env": [f"{key}={value}" for key, value in {"HOME": "/tmp", **env}.items()],
+            "Labels": {LABEL_WORKER: "1", LABEL_NAMESPACE: config.namespace, **labels}, "HostConfig": host,
+            "NetworkDisabled": network == "none"}
+
+
+def volume_mount(volume: str, target: str, *, subpath: str | None = None, readonly: bool = False) -> dict:
+    mount = {"Type": "volume", "Source": volume, "Target": target, "ReadOnly": readonly}
+    if subpath:
+        mount["VolumeOptions"] = {"Subpath": subpath}
+    return mount
+
+
+def train_body(config: Config, job: dict, batch: dict, attempt: int, attempts: list, image_id: str) -> dict:
+    arguments = jobs.swift_arguments(job, batch)
+    inputs = [job["dataset"]] + [value for name in ("val_dataset",) for value in
+                                  (arguments.get(name) if isinstance(arguments.get(name), list) else [arguments.get(name)])
+                                  if isinstance(value, str)]
+    spec = {"id": job["id"], "account": job["account"], "project": job["project"], "type": job["type"],
+            "command": jobs.TRAIN_TYPES[job["type"]], "argv": jobs.argument_vector(arguments), "arguments": arguments,
+            "inputs": inputs, "model": job["model"], "attempt": attempt, "attempts": attempts, "batch": batch,
+            "image_id": image_id}
+    mounts = [volume_mount(config.models_volume, "/models", readonly=True),
+              volume_mount(config.training_volume, "/out", subpath=f"ui/{jobs.run_folder(job)}")]
+    for target, subpath in jobs.dataset_mounts(job):
+        mounts.append(volume_mount(config.datasets_volume, target, subpath=subpath, readonly=True))
+    if jobs.uses_checkpoint(job):
+        mounts.append(volume_mount(config.training_volume, "/ckpt", subpath=f"ui/{jobs.source_folder(job)}", readonly=True))
+    env = {"LOAF_LUNTU_JOB": json.dumps(spec)}
+    if batch["nproc"] > 1:
+        env["NPROC_PER_NODE"] = str(batch["nproc"])
+    devices = () if config.cpu_mode else sorted(batch["gpus"])
+    labels = {LABEL_JOB: job["id"], LABEL_TYPE: job["type"], LABEL_ATTEMPT: str(attempt)}
+    return container_body(config, entrypoint="python3", command=["-I", "-c", source("train")], mounts=mounts,
+                          labels=labels, env=env, device_ids=devices)
+
+
+def download_body(config: Config, job: dict) -> dict:
+    model = job["kind"] == "model"
+    mounts = [volume_mount(config.models_volume if model else config.datasets_volume, "/target", subpath="hub")]
+    request = {"kind": job["kind"], "repository": job["repository"], "revision": job.get("revision") or "main"}
+    env = {"LOAF_LUNTU_DOWNLOAD": json.dumps(request), "HF_HUB_OFFLINE": "0", "TRANSFORMERS_OFFLINE": "0",
+           "HF_DATASETS_OFFLINE": "0", **({"HF_ENDPOINT": config.hf_endpoint} if config.hf_endpoint else {})}
+    labels = {LABEL_JOB: job["id"], LABEL_TYPE: job["type"], LABEL_ATTEMPT: "1"}
+    return container_body(config, entrypoint="python3", command=["-I", "-c", source("download")], mounts=mounts,
+                          labels=labels, env=env, network=config.online_network)
+
+

@@ -1,8 +1,9 @@
-"""Research training: the MS-SWIFT worker image, its web UI's support and the export of checkpoints to chat models.
+"""Research training: the MS-SWIFT worker image, Luntu's support and the export of checkpoints to chat models.
 
-[research.training] enabled = true builds loaf/swift and turns on loaf research export. The MS-SWIFT web UI trains and
-evaluates; loaf only converts a checkpoint of its ui/ folder to a GGUF file in one disposable worker container
-without a network, and registers that file with Ollama. [research.ui] starts the web UI; insight.py plans its lifecycle.
+[research.training] enabled = true builds loaf/swift and turns on loaf research export. Luntu, the research web UI,
+trains and evaluates through its runner, which starts MS-SWIFT workers; loaf only converts a checkpoint of the ui/
+folder to a GGUF file in one disposable worker container without a network, and registers that file with Ollama.
+[research.ui] starts Luntu; insight.py plans its lifecycle.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from datetime import datetime, timezone
 import importlib.util
 import json
 import os
+import secrets
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -18,11 +20,34 @@ from typing import Sequence
 
 from . import assets, config, models
 
+# The worker image: Luntu's runner starts it for training jobs, and the export and measurement commands use it.
 IMAGE = "loaf/swift"
+# Luntu's image, shared by Luntu, the runner and the gate.
+UI_IMAGE = "loaf/luntu"
+# Luntu itself, which has no route out and no Docker socket.
 UI_SERVICE = "research-ui"
-# The published sign-in gate in front of the web UI, which has no accounts of its own.
+# The only research service with the Docker socket; it starts the workers.
+RUNNER_SERVICE = "luntu-runner"
+# The published sign-in gate in front of Luntu, which has no accounts of its own.
 GATE_SERVICE = "research-ui-gate"
-GATE_SCRIPT = assets.DATA_DIR / "docker/swift/gate.py"
+# Builds the worker image and never runs: a service of its own, because Luntu's service builds loaf/luntu.
+WORKER_SERVICE = "research-worker"
+GATE_SCRIPT = assets.DATA_DIR / "docker/luntu/gate.py"
+# The two secrets that loaf generates when [research.ui] is enabled, in the deployment's config folder: the key that
+# signs the gate's account headers (the gate and Luntu read it) and the bearer key of Luntu's calls to the runner
+# (Luntu and the runner read it).
+SIGNING_KEY = Path("config/research-ui.signing.key")
+RUNNER_KEY = Path("config/luntu-runner.key")
+# Luntu runs as this user, so it must be able to read both keys and write its volume.
+UI_USER = 1000
+# Luntu's own volume, which holds its ledger of projects, datasets and runs.
+STATE_VOLUME = "luntu"
+# The processed datasets of Luntu's accounts. samples/ holds the settings layers' research/datasets/ files, which loaf
+# copies in before each start; hub/ holds the dataset downloads of online mode.
+DATASETS_VOLUME = "research-datasets"
+SAMPLES_FOLDER = "samples"
+# The network with a route out that only a download worker joins, while [research.ui] online is true.
+ONLINE_NETWORK = "research-online"
 VOLUME = "models-training"
 WORKER_USER = "1000:1000"
 SCRIPTS = "/opt/loaf-swift"
@@ -32,12 +57,12 @@ DATASETS_DIR = Path("research/datasets")
 PENDING = ".pending-"
 COMMANDS = {"export": "[CHECKPOINT]", "measure": "EXPORT"}
 QUANTIZATIONS = ("Q8_0", "Q6_K", "Q5_K_M", "Q4_K_M", "F16")
-# The web UI's own folder in the training volume. Loaf never reads release records from it.
+# Luntu's and the workers' folder in the training volume. Loaf never reads release records from it.
 UI_FOLDER = "ui"
 EXPORTS_FOLDER = "exports"
 # The records that loaf writes next to the worker's manifests.
 IMPORT_RECORD = "chat-import.json"
-# The internal network between Ollama and the research web UI, and the folder prefix of one measurement.
+# The internal network between Ollama and the measurement worker, and the folder prefix of one measurement.
 LLM_NETWORK = "research-llm"
 MEASURE_TYPES = ("general_qa", "general_mcq")
 
@@ -52,7 +77,7 @@ def image_name(namespace: str) -> str:
     return f"{IMAGE}:{config.namespace_name(namespace) or 'latest'}"
 
 
-# The volume that holds the worker's adapters, evaluations, exports and web interface outputs.
+# The volume that holds the worker's adapters, evaluations, exports and Luntu's runs.
 def volume_name(namespace: str) -> str:
     return f"{namespace}-{VOLUME}"
 
@@ -93,7 +118,7 @@ def base_command(*, user: str = WORKER_USER, network: str = "none") -> list[str]
             "--label", f"{LABEL}=1"]
 
 
-# The command line of the export worker. The research models and the web UI's ui/ folder are read-only; the only
+# The command line of the export worker. The research models and the ui/ folder are read-only; the only
 # writable mount is the volume's exports/ folder, through a volume subpath, so a worker cannot touch ui/ or the root.
 def worker_command(namespace: str, checkpoint: str, export: str, quantization: str, template: str | None) -> list[str]:
     volume = volume_name(namespace)
@@ -160,10 +185,10 @@ def download_output(project: Path, namespace: str, path: str, target: Path, *, v
         run(command, project, verbose=verbose, what=f"Copying {path}", stdout=output)
 
 
-# --- Web UI accounts: the gate's accounts file, which the loaf administrator manages with loaf research ui-account ---
-ACCOUNTS_HEADER = ("# MS-SWIFT web UI accounts of the sign-in gate: NAME:scrypt hash. Manage them with\n"
+# --- Luntu accounts: the gate's accounts file, which the loaf administrator manages with loaf research ui-account ---
+ACCOUNTS_HEADER = ("# Luntu accounts of the sign-in gate: NAME:scrypt hash. Manage them with\n"
                    "# loaf research ui-account NAME [--remove]; the gate reads this file when it starts.\n")
-PASSWORDS_HEADER = "# MS-SWIFT web UI passwords in plain text: NAME:password, for loaf secrets -v. Keep this file private.\n"
+PASSWORDS_HEADER = "# Luntu passwords in plain text: NAME:password, for loaf secrets -v. Keep this file private.\n"
 
 
 # The gate script also hashes and reads the accounts on the launcher's side, so that both use one format.
@@ -186,7 +211,7 @@ def read_accounts(path: Path) -> dict[str, str]:
     try:
         return gate_module().parse_accounts(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as exc:
-        raise TrainingError(f"Cannot read the web UI accounts file {path}: {exc}") from exc
+        raise TrainingError(f"Cannot read the Luntu accounts file {path}: {exc}") from exc
 
 
 # The generated passwords in plain text, beside the accounts file, for loaf secrets -v. No container mounts it.
@@ -201,7 +226,7 @@ def read_passwords(path: Path) -> dict[str, str]:
     except FileNotFoundError:
         return {}
     except (OSError, UnicodeDecodeError) as exc:
-        raise TrainingError(f"Cannot read the web UI passwords: {exc}") from exc
+        raise TrainingError(f"Cannot read the Luntu passwords: {exc}") from exc
     return {name: password for name, separator, password in (line.partition(":") for line in lines)
             if separator and not name.startswith("#")}
 
@@ -228,7 +253,7 @@ def write_accounts(path: Path, accounts: dict[str, str], header: str = ACCOUNTS_
 # Check an account name: lower-case letters, digits, dots, hyphens and underscores.
 def account_name(value: str) -> str:
     if not gate_module().ACCOUNT_NAME.fullmatch(value):
-        raise TrainingError(f"{value!r} is not a valid web UI account name: use lower-case letters, digits, dots, "
+        raise TrainingError(f"{value!r} is not a valid Luntu account name: use lower-case letters, digits, dots, "
                             "hyphens and underscores, starting with a letter or digit, at most 64 characters.")
     return value
 
@@ -250,7 +275,7 @@ def set_account(path: Path, name: str) -> tuple[str, bool]:
 def remove_account(path: Path, name: str) -> None:
     accounts = read_accounts(path)
     if account_name(name) not in accounts:
-        raise TrainingError(f"The web UI has no account {name}.")
+        raise TrainingError(f"Luntu has no account {name}.")
     del accounts[name]
     write_accounts(path, accounts)
     passwords = read_passwords(path)
@@ -258,10 +283,10 @@ def remove_account(path: Path, name: str) -> None:
         write_accounts(passwords_file(path), passwords, PASSWORDS_HEADER)
 
 
-# The web UI starts only behind its gate, and the gate only with at least one account.
+# Luntu starts only behind its gate, and the gate only with at least one account.
 def require_accounts(path: Path) -> None:
     if not read_accounts(path):
-        raise TrainingError(f"The MS-SWIFT web UI has no accounts in {path}. Create one with "
+        raise TrainingError(f"Luntu has no accounts in {path}. Create one with "
                             "loaf research ui-account NAME.")
 
 
@@ -273,7 +298,7 @@ def require_enabled(settings: config.Settings) -> None:
                             "loaf build.")
 
 
-# Create the training volume with the web UI's and the exports' folders, owned by the worker's user.
+# Create the training volume with the ui/ and exports/ folders, owned by the worker's user.
 def prepare_volume(project: Path, namespace: str, *, verbose: int = 0) -> None:
     # Import here to keep the transfer dependency local.
     from .transfer import ensure_compose_volume
@@ -286,56 +311,122 @@ def prepare_volume(project: Path, namespace: str, *, verbose: int = 0) -> None:
     run(command, project, verbose=verbose, what="Preparing the training volume")
 
 
-# The folder that the web UI mounts read-only at /datasets: a copy of the datasets of every settings layer.
-def ui_datasets_dir(project: Path, namespace: str) -> Path:
-    return assets.data_path(project, Path(f"dist/research/{namespace}-ui-datasets"))
-
-
-# The host folder of [research.ui] data_dir, which the web UI mounts read-only at /data.
+# The host folder of [research.ui] data_dir, with the owner's raw sources, which Luntu mounts read-only at /data.
 def ui_data_dir(project: Path, settings: config.Settings) -> Path | None:
     configured = settings.research_ui_data_dir
     return None if configured is None else assets.deployment_path(project, configured)
 
 
-# Create the folders that an online web UI downloads into: models and datasets, each in its own volume.
+# Create hub/ in the research models volume, where Luntu's model download workers write.
 def prepare_downloads(project: Path, namespace: str, *, verbose: int = 0) -> None:
     from .transfer import ensure_compose_volume
 
     ensure_compose_volume(project, namespace, "models-research")
     command = [*base_command(user="0:0"), "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE",
-               "-v", f"{namespace}-models-research:/models", "-v", f"{volume_name(namespace)}:/runs",
-               "--entrypoint", "sh", models.image_name(namespace), "-c",
-               f"mkdir -p /models/hub /runs/datasets && chown {WORKER_USER} /models/hub /runs/datasets"]
-    run(command, project, verbose=verbose, what="Preparing the download folders")
+               "-v", f"{namespace}-models-research:/models", "--entrypoint", "sh", models.image_name(namespace), "-c",
+               f"mkdir -p /models/hub && chown {WORKER_USER} /models/hub"]
+    run(command, project, verbose=verbose, what="Preparing the model download folder")
 
 
-# Copy the datasets of the settings layers into the web UI's folder, which then holds exactly these files.
-def copy_ui_datasets(layer_dirs: Sequence[Path], target: Path) -> None:
-    import shutil
+# The settings layers' dataset files as one tar stream: every file read-only (0444) and owned by Luntu's user.
+def samples_archive(layer_dirs: Sequence[Path]) -> bytes:
+    import io
+    import tarfile
 
-    target.mkdir(parents=True, exist_ok=True)
-    available = datasets(layer_dirs)
-    for stale in target.iterdir():
-        if stale.name not in available:
-            shutil.rmtree(stale) if stale.is_dir() and not stale.is_symlink() else stale.unlink()
-    for name, source in available.items():
-        # copy2 keeps the source's permissions, so an owner-only dataset stays owner-only.
-        pending = target / f".{name}.tmp"
-        shutil.copy2(source, pending)
-        pending.replace(target / name)
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        for name, source in sorted(datasets(layer_dirs).items()):
+            entry = tarfile.TarInfo(name)
+            entry.size, entry.mode, entry.uid, entry.gid = source.stat().st_size, 0o444, UI_USER, UI_USER
+            with source.open("rb") as file:
+                archive.addfile(entry, file)
+    return buffer.getvalue()
 
 
-# Prepare what the web UI's containers need: an account for the gate, its folder in the volume and the datasets.
+# Replace samples/ of the research datasets volume with the settings layers' datasets, owned by Luntu's user and
+# read-only. The new folder is complete before it takes the old one's place, and online mode adds hub/ for the
+# dataset download workers. The files travel as a tar stream into a disposable container, which has no network.
+def copy_samples(project: Path, namespace: str, layer_dirs: Sequence[Path], *, online: bool, verbose: int = 0) -> None:
+    from .transfer import ensure_compose_volume
+
+    archive = samples_archive(layer_dirs)
+    ensure_compose_volume(project, namespace, DATASETS_VOLUME)
+    script = ("set -eu; cd /datasets; rm -rf .samples-new .samples-old; mkdir .samples-new; "
+              "tar -xf - -C .samples-new --numeric-owner; "
+              f"chown -R {UI_USER}:{UI_USER} .samples-new; chown {UI_USER}:{UI_USER} /datasets; chmod 0555 .samples-new; "
+              f"if [ -e {SAMPLES_FOLDER} ]; then mv {SAMPLES_FOLDER} .samples-old; fi; "
+              f"mv .samples-new {SAMPLES_FOLDER}; rm -rf .samples-old"
+              + (f"; mkdir -p hub; chown {UI_USER}:{UI_USER} hub" if online else ""))
+    command = [*base_command(user="0:0"), "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "-i",
+               "-v", f"{namespace}-{DATASETS_VOLUME}:/datasets", "--entrypoint", "sh", models.image_name(namespace),
+               "-c", script]
+    run(command, project, verbose=verbose, what="Copying the sample datasets", input=archive,
+        stderr=subprocess.PIPE)
+
+
+# Create Luntu's two secrets when they are missing. They are bind-mounted Compose secrets that keep their host owner and
+# mode, so the gate, Luntu and the runner read them as root before Luntu drops to uid 1000. Existing files are never
+# replaced: a new signing key would only sign everybody out, and a
+# new runner key needs a restart of both services, which loaf run does.
+def ensure_ui_keys(project: Path) -> list[Path]:
+    paths = [assets.deployment_path(project, SIGNING_KEY), assets.deployment_path(project, RUNNER_KEY)]
+    for path in paths:
+        if path.exists() and not path.is_file():
+            raise TrainingError(f"{path} must be a regular file.")
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            pending = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+            try:
+                descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(descriptor, "w", encoding="ascii") as file:
+                    # 32 random bytes as hexadecimal text, without a newline, so that it stays printable ASCII.
+                    file.write(secrets.token_hex(32))
+                # Linking publishes the file only if no concurrent run created it first.
+                try:
+                    os.link(pending, path)
+                except FileExistsError:
+                    pass
+            finally:
+                pending.unlink(missing_ok=True)
+    return paths
+
+
+# The Compose network of the download workers: it has a route out and no service joins it. Compose creates only the
+# networks that a started service uses, so loaf creates it, with the labels that Compose gives its own networks.
+def ensure_online_network(project: Path, namespace: str) -> None:
+    name = f"{namespace}_{ONLINE_NETWORK}"
+    if subprocess.run(["docker", "network", "inspect", name], cwd=project, stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL).returncode:
+        subprocess.check_output(["docker", "network", "create", "--label", f"com.docker.compose.project={namespace}",
+                                 "--label", f"com.docker.compose.network={ONLINE_NETWORK}", name], cwd=project)
+
+
+# Create Luntu's own volume, which holds its ledger, owned by the user that Luntu runs as.
+def prepare_state_volume(project: Path, namespace: str, *, verbose: int = 0) -> None:
+    from .transfer import ensure_compose_volume
+
+    ensure_compose_volume(project, namespace, STATE_VOLUME)
+    command = [*base_command(user="0:0"), "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE",
+               "-v", f"{namespace}-{STATE_VOLUME}:/state", "--entrypoint", "sh", models.image_name(namespace), "-c",
+               f"chown {UI_USER}:{UI_USER} /state"]
+    run(command, project, verbose=verbose, what="Preparing Luntu's volume")
+
+
+# Prepare what Luntu's containers need: an account for the gate, the two secrets, its folder in the training volume,
+# its state volume, the sample datasets and, with online downloads, their folders and network.
 def prepare_ui(project: Path, namespace: str, settings: config.Settings, layer_dirs: Sequence[Path], *,
                verbose: int = 0) -> None:
     require_accounts(accounts_file(project, settings))
     data_dir = ui_data_dir(project, settings)
     if data_dir is not None and not data_dir.is_dir():
         raise TrainingError(f"[research.ui] data_dir {data_dir} is not a folder.")
-    copy_ui_datasets(layer_dirs, ui_datasets_dir(project, namespace))
+    ensure_ui_keys(project)
     prepare_volume(project, namespace, verbose=verbose)
+    prepare_state_volume(project, namespace, verbose=verbose)
+    copy_samples(project, namespace, layer_dirs, online=settings.research_ui_online, verbose=verbose)
     if settings.research_ui_online:
         prepare_downloads(project, namespace, verbose=verbose)
+        ensure_online_network(project, namespace)
 
 
 # --- The export ---
@@ -427,7 +518,7 @@ def newest_checkpoint(project: Path, namespace: str, *, verbose: int = 0) -> dic
     found = [entry for entry in checkpoints(project, namespace, verbose=verbose)
              if checkpoint_kind(entry) in ("LoRA", "full")]
     if not found:
-        raise TrainingError("The web UI has no checkpoint that can be exported. Train on a model of /models first; "
+        raise TrainingError("Luntu has no checkpoint that can be exported. Train on a model of /models first; "
                             "loaf research list shows every checkpoint.")
     return max(found, key=lambda entry: (entry["modified"], entry["step"] or 0))
 
@@ -492,7 +583,7 @@ def remove_chat(project: Path, namespace: str, ollama_name: str, container: str 
             discard_export(project, namespace, entry["name"], verbose=verbose)
 
 
-# Convert a checkpoint of the web UI to a GGUF file in exports/ of the training volume.
+# Convert a checkpoint below ui/ to a GGUF file in exports/ of the training volume.
 def export_gguf(project: Path, namespace: str, settings: config.Settings, checkpoint: str, ollama_name: str,
                 options: dict, *, dry_run: bool, verbose: int = 0) -> tuple[str, list[str]]:
     """Check everything that can be refused, run export.py and return the export folder name and its command."""
@@ -507,7 +598,7 @@ def export_gguf(project: Path, namespace: str, settings: config.Settings, checkp
     prepare_worker(project, namespace, settings, verbose=verbose)
     if not volume_has(project, namespace, volume_name(namespace), "/runs", f"/runs/{UI_FOLDER}/{checkpoint}/args.json"):
         raise TrainingError(f"{checkpoint} is no MS-SWIFT checkpoint below ui/ of {volume_name(namespace)}: it has no "
-                            "args.json. Train in the web UI first and give the checkpoint folder relative to ui/.")
+                            "args.json. Train in Luntu first and give the checkpoint folder relative to ui/.")
     check_replaceable(project, namespace, ollama_name, verbose=verbose)
     discard_export(project, namespace, name, verbose=verbose)
     run(command, project, verbose=verbose, what="Export")
@@ -527,7 +618,7 @@ def record_import(project: Path, namespace: str, export: str, ollama_name: str, 
 
 # --- Measuring an export through Ollama ---
 # The command of the measurement worker: the research-llm network only, the dataset file read-only and the one export
-# folder as the only writable mount, so the worker sees no model, no web UI folder and no other export.
+# folder as the only writable mount, so the worker sees no model, no ui/ folder and no other export.
 def measure_command(namespace: str, export: str, dataset: Path, kind: str | None, limit: int | None) -> list[str]:
     volume = volume_name(namespace)
     command = [*base_command(network=f"{namespace}_{LLM_NETWORK}"), "-e", "HOME=/tmp", "--workdir", "/tmp",
@@ -648,7 +739,7 @@ def outputs(project: Path, namespace: str, *, container: str | None = None, verb
     return entries
 
 
-# Runs inside the Ollama image: the models that the web UI's model field takes.
+# Runs inside the Ollama image: the models that Luntu's model field takes.
 MODELS_SCRIPT = """
 import json, pathlib
 root = pathlib.Path("/models")
@@ -663,7 +754,7 @@ print(json.dumps(found))
 """
 
 
-# The research models in the volume: pinned ones by path, downloads of the web UI by their Hugging Face name.
+# The research models in the volume: pinned ones by path, downloads of Luntu by their Hugging Face name.
 def research_models(project: Path, namespace: str, *, verbose: int = 0) -> list[dict]:
     volume = f"{namespace}-models-research"
     if subprocess.run(["docker", "volume", "inspect", volume], cwd=project, stdout=subprocess.DEVNULL,
@@ -677,7 +768,7 @@ def research_models(project: Path, namespace: str, *, verbose: int = 0) -> list[
 # One line per research model.
 def describe_models(entries: Sequence[dict]) -> list[str]:
     return [f"  {printable(entry['model'])}  " + (f"from {printable(entry['source'])}" if entry["source"] else
-            "downloaded in the web UI; research export refuses its checkpoints") for entry in entries]
+            "downloaded in Luntu; research export refuses its checkpoints") for entry in entries]
 
 
 # One line per export folder.
@@ -700,10 +791,10 @@ def describe_outputs(entries: Sequence[dict]) -> list[str]:
     return lines
 
 
-# --- Listing the checkpoints of the web UI ---
+# --- Listing the checkpoints of Luntu ---
 # Runs inside the Ollama image: one JSON list of the checkpoint folders below ROOT (ui/ of the training volume), with
 # the facts that choose one to export. trainer_state.json of a checkpoint holds the log up to its step: the last
-# train loss and the last EvalScope scores, which MS-SWIFT logs as test_<dataset>. Web UI operators can write all of
+# train loss and the last EvalScope scores, which MS-SWIFT logs as test_<dataset>. Luntu accounts can write all of
 # it, so the values are reported, not trusted, and the SHA-256 of the state lets the list notice a change after export.
 CHECKPOINT_SCRIPT = """
 import hashlib, json, math, os, re, stat, sys
@@ -762,7 +853,7 @@ for folder, children, files in os.walk(root):
                                             if key.startswith("test_") and number(value) is not None)[:20]),
                       "scores_step": number(scored.get("step")), "eval_limit": number(arguments.get("eval_limit")),
                       "state_sha256": digest, "modified": os.lstat(os.path.join(folder, "trainer_state.json")).st_mtime})
-    elif depth >= 6:
+    elif depth >= 9:
         children[:] = []
     elif "args.json" in files:
         # A run folder: its EvalScope, TensorBoard and log folders hold no checkpoints.
@@ -771,7 +862,7 @@ print(json.dumps(found))
 """
 
 
-# The checkpoints that the web UI saved below ui/: runs in natural order (v2 before v10), each run by step.
+# The checkpoints that Luntu and the workers saved below ui/: runs in natural order (v2 before v10), each run by step.
 def checkpoints(project: Path, namespace: str, *, verbose: int = 0) -> list[dict]:
     target = f"/runs/{UI_FOLDER}"
     if subprocess.run(["docker", "volume", "inspect", volume_name(namespace)], cwd=project, stdout=subprocess.DEVNULL,
@@ -788,7 +879,7 @@ def checkpoints(project: Path, namespace: str, *, verbose: int = 0) -> list[dict
     return sorted(found, key=lambda entry: (natural(os.path.dirname(entry["path"])), entry["step"] or 0))
 
 
-# Text that web UI operators control, such as folder names: no control characters for the terminal, at most limit
+# Text that Luntu accounts control, such as folder names: no control characters for the terminal, at most limit
 # characters.
 def printable(value: object, limit: int = 160) -> str:
     text = "".join(character if character.isprintable() else "?" for character in str(value))
@@ -816,7 +907,7 @@ def checkpoint_kind(entry: dict) -> str:
 
 
 # One line per checkpoint, with the export folders that were made from it. The step, loss and scores are those that
-# the web UI logged; an export whose checkpoint state changed afterwards is marked.
+# the training logged; an export whose checkpoint state changed afterwards is marked.
 def describe_checkpoints(found: Sequence[dict], exports: Sequence[dict]) -> list[str]:
     exported: dict[str, list[tuple[str, str | None]]] = {}
     for entry in exports:

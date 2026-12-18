@@ -1,0 +1,105 @@
+"""Run `swift pt|sft` for one Luntu job: copy its output to /out/train.log and write /out/manifest.json afterwards.
+
+Input: the JSON in LOAF_LUNTU_JOB. The arguments are a vector for Popen, never a shell command.
+"""
+
+import hashlib
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+from importlib.metadata import PackageNotFoundError, version
+
+OUT = "/out"
+SAMPLE_SUFFIX = re.compile(r"#\d+$")
+METRIC_DICT = re.compile(r"\{[^{}]*'global_step/max_steps'[^{}]*\}")
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def clean(segment):
+    """The line without progress-bar noise: a metric dict alone, nothing for a bare progress bar."""
+    found = METRIC_DICT.search(segment)
+    if found:
+        return found.group(0)
+    if re.search(r"\d+%\|[^|]*\|", segment):
+        return None
+    return segment.rstrip()
+
+
+def digest_of(path):
+    try:
+        return sha256(path)
+    except OSError:
+        return None
+
+
+def manifest(job, exit_code, started):
+    datasets = []
+    for path in job["inputs"]:
+        path = SAMPLE_SUFFIX.sub("", path)
+        record = os.path.join(os.path.dirname(path), "dataset.json")
+        datasets.append({"path": path, "sha256": digest_of(path),
+                         "record_sha256": digest_of(record) if os.path.isfile(record) else None})
+    folder = job["model"]
+    model_record = next((digest_of(f"{folder}/{name}") for name in ("loaf-model.json", "loaf-download.json")
+                         if os.path.isfile(f"{folder}/{name}")), None)
+    try:
+        swift_version = version("ms-swift")
+    except PackageNotFoundError:
+        swift_version = None
+    attempt = {"attempt": job["attempt"], "per_device_batch": job["batch"]["per_device_batch"],
+               "grad_accum": job["batch"]["grad_accum"], "exit_code": exit_code}
+    return {"format": 1, "job": job["id"], "account": job["account"], "project": job["project"], "type": job["type"],
+            "arguments": job["arguments"], "image_id": job["image_id"], "ms_swift_version": swift_version,
+            "seed": job["arguments"].get("seed"), "nproc": job["batch"]["nproc"], "datasets": datasets,
+            "model": {"path": folder, "record_sha256": model_record},
+            "attempts": [*job["attempts"], attempt], "started": started, "finished": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "exit_code": exit_code}
+
+
+def main():
+    job = json.loads(os.environ["LOAF_LUNTU_JOB"])
+    started = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    log = open(f"{OUT}/train.log", "a", encoding="utf-8", buffering=1)
+    print(f"--- attempt {job['attempt']}: per-device batch {job['batch']['per_device_batch']}, accumulation "
+          f"{job['batch']['grad_accum']}, {job['batch']['nproc']} process(es)", file=log)
+    child = subprocess.Popen(["swift", job["command"], *job["argv"]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    for number in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(number, lambda *_: child.terminate())
+    pending = b""
+    for block in iter(lambda: child.stdout.read1(65536), b""):
+        parts = re.split(rb"[\r\n]", pending + block)
+        pending = parts.pop()
+        for part in parts:
+            line = clean(part.decode("utf-8", "replace"))
+            if line:
+                print(line, file=log)
+                print(line, flush=True)
+    if pending:
+        line = clean(pending.decode("utf-8", "replace"))
+        if line:
+            print(line, file=log)
+            print(line, flush=True)
+    code = child.wait()
+    child.stdout.close()
+    log.close()
+    tmp = f"{OUT}/.manifest.json.tmp"
+    with open(tmp, "w", encoding="utf-8") as stream:
+        json.dump(manifest(job, code, started), stream, indent=2, sort_keys=True)
+        stream.write("\n")
+    os.replace(tmp, f"{OUT}/manifest.json")
+    sys.exit(code if code >= 0 else 128 - code)
+
+
+if __name__ == "__main__":
+    main()

@@ -27,7 +27,7 @@ FUNCTIONAL_GROUPS = (
     Group("WebUI, Open Terminal and MCPO", "cli", 0.03, (
         "test_open_webui_filter", "test_terminal_server.TerminalServerSettingsTests",
         "test_terminal_server.ProvisionerTests", "test_terminal_server.RunnerTests", "test_mcpo.McpoDefinitionTests")),
-    Group("Research and insight", "cli", 0.05, ("test_research", "test_training", "test_publish")),
+    Group("Research and insight", "cli", 0.05, ("test_research", "test_training", "test_luntu_gate")),
     Group("Archives and resources", "cli", 0.04, ("test_resources", "test_transfer")),
     Group("Packaging and documentation", "cli", 0.05, (
         "test_documentation", "test_release", "test_signing", "test_package")),

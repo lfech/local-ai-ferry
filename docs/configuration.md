@@ -359,12 +359,13 @@ describe what a setting does. Change a value in the system or project
 | `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
-| `[research.training] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_mode` with `loaf build` and turns on `loaf research list`, `loaf research export` and `loaf research measure`. Exports then save the research training volume with `models-training` and the worker image with the `swift` group. Serving-only deployments stay light. [Research](research.md#export-a-checkpoint) |
-| `[research.ui] enabled` | `false` | The MS-SWIFT web interface for the operator: `true` starts it with the serving profile, `manual` with `loaf run research`. It builds the worker image too. |
-| `[research.ui] port` | `3002` | Host port of the web interface's sign-in gate, which listens on `127.0.0.1` only. |
-| `[research.ui] accounts_file` | `config/research-ui.accounts` | The sign-in accounts of the web interface, relative to the project, which `loaf research ui-account` manages. [MS-SWIFT web UI](research.md#the-ms-swift-web-ui) |
-| `[research.ui] data_dir` | blank | No extra folder is mounted. A host folder appears read-only at `/data` in the web UI, without a copy. [Train on your own data](research.md#train-on-your-own-data) |
-| `[research.ui] online` | `false` | The web UI has no route out. `true` lets it download from Hugging Face, and lets its operators send data out. [Download in the web UI](research.md#download-in-the-web-ui) |
+| `[research.training] enabled` | `true` | Builds the MS-SWIFT worker image of `[images] swift_mode` with `loaf build` and turns on `loaf research list`, `loaf research export` and `loaf research measure`. Exports then save the research training volume with `models-training` and the worker image with the `swift` group. Serving-only deployments stay light. [Research](research.md#export-a-checkpoint) |
+| `[research.ui] enabled` | `true` | Luntu, the research web UI: `true` starts it with the serving profile, `manual` with `loaf run research`. It builds the worker image too. [Luntu](research.md#luntu-the-research-web-ui) |
+| `[research.ui] port` | `3002` | Host port of Luntu's sign-in gate, which listens on `127.0.0.1` only. |
+| `[research.ui] accounts_file` | `config/research-ui.accounts` | The sign-in accounts of Luntu, relative to the project, which `loaf research ui-account` manages. [Accounts](research.md#accounts) |
+| `[research.ui] data_dir` | blank | No extra folder is mounted. A host folder appears read-only at `/data` in Luntu, without a copy. [Datasets](research.md#datasets) |
+| `[research.ui] gpus` | `all` | The GPUs that Luntu's runner gives to training jobs, one job per GPU: `all`, `none` (training on the CPU) or indices such as `0,1`. [GPUs](research.md#gpus) |
+| `[research.ui] online` | `false` | Luntu itself has no route out. `true` lets its runner start download jobs from Hugging Face, each with its own network for the download only. `false` disables downloads. [Downloads](research.md#downloads) |
 | `[insight.telemetry] enabled` | `true` | Forwards Open WebUI's chat traces to OpenLIT. [Insight](insight.md) |
 | `[insight.telemetry] retry_seconds` | `120` | How long the OTLP exporter retries a failed request, from 5 to 3600 seconds. |
 | `[insight.openlit] enabled` | `true` | Starts OpenLIT and its ClickHouse database with the serving profile; `manual` starts them with `loaf run insight`. |
@@ -426,7 +427,7 @@ connects to Open WebUI through the internal `terminal-control` network.
 | `terminal-server` | [terminal-server](../python-package/src/loaf/data/docker/terminal-server/Dockerfile) | Optional per-user Open Terminal provisioner. [Setup](terminal-server.md) |
 | `mcpo` | [mcpo](../python-package/src/loaf/data/docker/mcpo/) | Optional MCP tool proxy. [Setup](mcpo.md) |
 | `searxng` | [searxng](../python-package/src/loaf/data/docker/searxng/) | Optional web search. [Setup](web-search.md) |
-| `research-ui`, `research-ui-gate` | [swift](../python-package/src/loaf/data/docker/swift/) | MS-SWIFT web UI and the sign-in gate in front of it. [Research](research.md) |
+| `research-ui`, `research-ui-gate`, `luntu-runner` | [luntu](../python-package/src/loaf/data/docker/luntu/) | Luntu, the research web UI, its sign-in gate and its runner of training jobs. [Research](research.md) |
 | `insight-telemetry`, `insight-openlit`, `insight-openlit-clickhouse` | [telemetry](../python-package/src/loaf/data/docker/telemetry/), [insight-openlit-app](../python-package/src/loaf/data/docker/insight-openlit-app/), [insight-openlit](../python-package/src/loaf/data/docker/insight-openlit/) | Chat trace collection and the OpenLIT dashboards. [Insight](insight.md) |
 
 All services have `scale: 1`. In the default project `loaf`, the Ollama services mount the `loaf-models`

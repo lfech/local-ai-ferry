@@ -20,8 +20,8 @@ Each insight section has its own startup mode:
 | `true` | Starts with `loaf run offline` or `loaf run online`. |
 | `manual` | Starts with `loaf run insight`, which starts only the insight services. |
 
-The telemetry collector needs OpenLIT. The MS-SWIFT web UI is a research service: `loaf run research` starts it,
-see [Research](research.md#the-ms-swift-web-ui).
+The telemetry collector needs OpenLIT. Luntu, the research web UI, is a research service: `loaf run research` starts it,
+see [Research](research.md#luntu-the-research-web-ui).
 
 1. Set `enabled` in the sections, then run `loaf setup insight-key` and `loaf build` on the connected preparation
    host. The setup part creates OpenLIT's passwords and keys once.

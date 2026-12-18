@@ -1,17 +1,17 @@
-# Proposal: LLM research with MS-SWIFT
+# Proposal: LLM research with Luntu and MS-SWIFT
 
-**Status:** M0 and M1 implemented on `llm-research`; M1 awaits the [author test](llm-research-author-test.md) ·
-**Revised:** 2026-12-15 · [Implementation to-do](llm-research-todo.md) ·
-[Requirements](../specification/requirements.md#9-research) · [Architecture](../architecture.md#research-with-ms-swift) ·
-[Research guide](../research.md)
+**Status:** Design in force. Luntu's first version (M0) is in progress; see [Luntu](luntu.md) and the [to-do](todo.md) ·
+**Revised:** 2026-12-18 · [Hub](README.md) · [Implementation to-do](todo.md) ·
+[Requirements](../../specification/requirements.md#9-research) · [Architecture](../../architecture.md#research-with-ms-swift) ·
+[Research guide](../../research.md)
 
 ## 1. Goal
 
-Users chat with Ollama models in Open WebUI, while a researcher trains and evaluates research models in the MS-SWIFT
-web UI. Loaf packages and runs MS-SWIFT, and adds two commands of its own: `loaf research export`, which turns a
-finished MS-SWIFT checkpoint into an Ollama chat model for Open WebUI, and `loaf research measure`, which scores that
-chat model through Ollama with the checkpoint's evaluation. Research is optional: a serving-only deployment carries
-none of it.
+Users chat with Ollama models in Open WebUI, while a researcher trains research models in Luntu, the research web UI.
+Luntu runs MS-SWIFT training jobs from fixed templates; MS-SWIFT is used only as a command-line tool. Loaf packages
+MS-SWIFT and adds two commands of its own: `loaf research export`, which turns a finished checkpoint into an Ollama chat
+model for Open WebUI, and `loaf research measure`, which scores that chat model through Ollama with the checkpoint's
+dataset and metrics. Research is optional: a serving-only deployment carries none of it.
 
 Both workflows can run at the same time. Chat and training compete for the GPU, so in practice heavy training is
 scheduled serially to chat use; loaf does not divide the GPU between them.
@@ -25,7 +25,8 @@ flowchart LR
     WEBUI -.-> TOOLS[Optional: terminal server, MCPO, SearXNG]
   end
   subgraph research[Research profile, optional]
-    GATE[research-ui-gate: sign-in on loopback] --> SWUI[MS-SWIFT web UI: train, evaluate checkpoints]
+    GATE[research-ui-gate: sign-in on loopback] --> LUNTU[Luntu: projects, datasets, runs, checkpoints]
+    LUNTU -->|typed jobs| RUN[luntu-runner: fixed templates] --> TRAIN[MS-SWIFT workers: pt, sft]
   end
   subgraph worker[Disposable workers, no route out]
     EXPORT[loaf research export: merge, GGUF, quantize]
@@ -34,25 +35,25 @@ flowchart LR
   subgraph insight[Insight profile, optional]
     COLL[Telemetry collector] --> OPENLIT[OpenLIT]
   end
-  SWUI -->|checkpoint in ui/| EXPORT
+  TRAIN -->|checkpoint in ui/| EXPORT
   EXPORT -->|offline import; serving stops and starts again| OLLAMA
   MEASURE -->|research-llm network| OLLAMA
   GPU{{GPU: shared, used serially}} -.- OLLAMA
-  GPU -.- SWUI
+  GPU -.- TRAIN
   CLI[loaf CLI] --> serving
   CLI --> worker
   CLI --> research
   WEBUI -. chat traces .-> COLL
 ```
 
-Workflow 1 is chat: Open WebUI asks Ollama. Workflow 2 is research: the researcher trains in the MS-SWIFT web UI,
-which evaluates each checkpoint with EvalScope during training. The loaf administrator exports a chosen checkpoint
-with `loaf research export CHECKPOINT --as CHAT` and measures the chat model with `loaf research measure CHAT
---dataset FILE`, the same EvalScope dataset and metrics, through Ollama. Quantization and the change of runtime
-change the model, so this second measurement is what a release decision rests on.
+Workflow 1 is chat: Open WebUI asks Ollama. Workflow 2 is research: the researcher trains in Luntu, whose runs hold out
+part of the dataset and evaluate it during training. The loaf administrator exports a chosen checkpoint with
+`loaf research export CHECKPOINT --as CHAT` and measures the chat model with `loaf research measure CHAT --dataset FILE`,
+the same dataset and metrics, through Ollama. Quantization and the change of runtime change the model, so this second
+measurement is what a release decision rests on.
 
 The export registers the GGUF like `loaf model import`: the serving profile stops for the import and starts again
-afterwards; the research web UI and its jobs keep running (author decision I12, 2026-12-14).
+afterwards; Luntu and its jobs keep running (author decision I12, 2026-12-14).
 
 ## 3. Roles and what they manage
 
@@ -62,16 +63,17 @@ flowchart LR
   ADMIN -->|loaf research export, measure| EXP[Chat models from checkpoints, their scores]
   ADMIN -->|first sign-up, then creates accounts| WADM[Open WebUI administrator]
   ADMIN -->|loaf setup insight-key| OADM[OpenLIT administrator]
-  ADMIN -->|loaf research ui-account| RES[Researcher: web UI operator]
-  RES -->|train, evaluate in ui/| SWUI[MS-SWIFT web UI]
+  ADMIN -->|loaf research ui-account| RES[Researcher: Luntu account]
+  RES -->|train, evaluate in Luntu| LUNTU[Luntu: its runner starts MS-SWIFT]
   RES -.->|names a checkpoint and its scores| ADMIN
   WADM -->|accounts, settings, grants access to measured models| WEBUI[Open WebUI]
   USER[Open WebUI user] -->|own chats with released chat models| WEBUI
   OADM -->|raw traces| OPENLIT[OpenLIT]
 ```
 
-Each application keeps its own accounts, which the loaf administrator manages by hand. A researcher is a trusted
-operator of one shared UI process; releasing a model takes the loaf administrator and the Open WebUI administrator.
+Each application keeps its own accounts, which the loaf administrator manages by hand. A researcher has a Luntu account
+of their own and sees only their projects, datasets and runs. Releasing a model takes the loaf administrator and the
+Open WebUI administrator.
 
 ## 4. Volumes and where they are used
 
@@ -85,10 +87,10 @@ flowchart LR
   TOO[(tools: tool definitions and state)] --- M1[MCPO]
   TOO -. read-only .- W1
   MR[(models-research: safetensors)] -. read-only .- O2
-  MR -. read-only .- R2[MS-SWIFT web UI]
+  MR -. read-only .- R2[Luntu and its training workers]
   DS["config/research/datasets (host folder)"] -. read-only copy .- R2
   DS -. read-only .- O3[Research measure]
-  MT[(models-training)] -->|ui/: checkpoints, evaluations| R2
+  MT[(models-training)] -->|ui/: runs, checkpoints| R2
   MT -. ui/ read-only, exports/ written .- O2
   MT -. exports/NAME/measure-*/ written .- O3
   ACC["config/research-ui.accounts (host file)"] -. read-only .- G1[research-ui-gate]
@@ -96,85 +98,35 @@ flowchart LR
 ```
 
 Each volume name is prefixed with the namespace, such as `loaf-models`. Exports select volumes by archive type; the
-UI accounts file is not exported. [Archive types](../transfer.md#select-archive-types)
+Luntu accounts file is not exported. [Archive types](../../transfer.md#select-archive-types)
 
 ## 5. Requirements
 
-Each requirement is one testable statement; the binding wording is the specification ID beside it. Ollama stays a
-stock image: loaf configures it, never wraps or patches it.
+The binding wording is the specification's. This section only names the areas and the requirement IDs that hold them;
+[requirements §9 Research](../../specification/requirements.md#9-research) has the full text. Ollama stays a stock image:
+loaf configures it, never wraps or patches it.
 
-### Serving
-
-| ID | Requirement | Specification |
+| Area | Summary | Specification |
 | --- | --- | --- |
-| S1 | Ollama is the only chat engine; Open WebUI reaches no other model server. | MOD-1 |
-| S2 | A deployment without research enabled builds and runs no research image or service. | RES-1 |
-| S3 | A research export stops chat serving only for the import and starts the profile that ran before again; nothing else in research stops or restarts chat serving. (Changed by decision I12.) | EXP-5 |
-| S4 | Chat and research can run at the same time; loaf does not divide the GPU, and contention is accepted. | RES-3 |
+| Serving | Ollama is the only chat engine; without research enabled no research image is built and no research service runs; chat and research can run at the same time, and loaf does not divide the GPU. | [MOD-1](../../specification/requirements.md#6-models), [RES-1, RES-3](../../specification/requirements.md#91-general) |
+| Models | Chat models are GGUF in `models`; research models are safetensors in `models-research`; every `models.ini` entry is pinned or local, and a research import records source, revision and file hashes. | [MOD-1 to MOD-6](../../specification/requirements.md#6-models) |
+| Luntu | Optional and offline; only the gate reaches Luntu; accounts come from `loaf research ui-account`; a Luntu account runs only typed jobs and sees only its own work; the runner is the only research service with the Docker socket. | [RUI-1 to RUI-14](../../specification/requirements.md#92-luntu), [RES-2](../../specification/requirements.md#91-general) |
+| Export | An MS-SWIFT checkpoint below `ui/` (LoRA or full) is converted in a disposable network-less container from its research base model; the GGUF is registered under `NAME`; the manifest records the inputs. | [EXP-1 to EXP-5](../../specification/requirements.md#93-export) |
+| Measure | `loaf research measure` scores the served export through Ollama with the checkpoint's dataset and metrics and records the scores with the GGUF SHA-256. | [EXP-7, EXP-8](../../specification/requirements.md#93-export), [RUI-6](../../specification/requirements.md#92-luntu) |
+| Release | An exported chat model stays hidden from Open WebUI users until the Open WebUI administrator grants access; access follows a measurement; the previous chat model stays in Ollama for rollback. | [WUI-3](../../specification/requirements.md#54-open-webui), [REL-1, REL-2](../../specification/requirements.md#94-release) |
+| Data | Training and evaluation data come only from the dataset folder or the research datasets; chats never become training data without recorded consent. | [REL-3](../../specification/requirements.md#94-release) |
+| Accounts | Open WebUI, OpenLIT and Luntu keep their own accounts, managed by the loaf administrator; accounts are never matched across applications; Open WebUI users see only their own chats. | [WUI-1, WUI-2](../../specification/requirements.md#54-open-webui), [RUI-3](../../specification/requirements.md#92-luntu) |
+| Archives | `models-research` and `models-training` carry the research stores; Luntu accounts are recreated after an import. | [BAK-4, RUI-3](../../specification/requirements.md#101-archive) |
 
-### Models
+## 6. Later proposals
 
-| ID | Requirement | Specification |
-| --- | --- | --- |
-| M1 | Chat models are GGUF in the `models` volume; research models are safetensors in the `models-research` volume. | MOD-1 |
-| M2 | Every `models.ini` entry has exactly one source, pinned to a full commit or a local path; loaf never downloads an unpinned model. | MOD-2 to MOD-4 |
-| M3 | A research import records source, revision and each file's SHA-256, and imports offline. | MOD-5, MOD-6 |
+Each in its own proposal: consent-based chat datasets, researcher workspaces, and specialist research (SEAL, model
+editing, merging) outside MS-SWIFT.
 
-### MS-SWIFT web UI: training and evaluation
+## 7. Author test
 
-| ID | Requirement | Specification |
-| --- | --- | --- |
-| U1 | The web UI is optional (`[research.ui] enabled = true, manual, false`), offline, and writes only `ui/` of the training volume. | RUI-1, RUI-5 |
-| U2 | Only `research-ui-gate` reaches the UI; the gate listens on loopback and admits accounts from `loaf research ui-account`; nobody self-registers. | RUI-2 to RUI-4 |
-| U3 | Every UI account is a trusted operator: it shares one UI process that can run arbitrary commands. | RUI-8 |
-| U4 | Training and checkpoint evaluation happen in MS-SWIFT; loaf adds no training command, and only `loaf research measure` for the exported model while `swift eval` cannot run offline. | RES-2 |
-| U5 | Checkpoint evaluation works offline during training (`--eval_use_evalscope`) on datasets of the dataset folder; the UI's evaluation tab needs `opencompass` and is not supported. | RUI-7 |
-| U6 | An internal network without a route out connects the UI and the measure worker to the stock Ollama. Ollama's API is unauthenticated, so UI operators can also manage chat models (U3). | RUI-6, EXP-7 |
-| U7 | A running UI job survives a stop or restart of chat serving. | RUI-1 |
-
-### Export to Open WebUI
-
-| ID | Requirement | Specification |
-| --- | --- | --- |
-| E1 | `loaf research export CHECKPOINT --as NAME` accepts an MS-SWIFT checkpoint folder below `ui/`, LoRA or full-parameter. | EXP-1 |
-| E2 | The checkpoint's base model must be a research model of the store; the GGUF is built from its own safetensors merged with the adapter, never from a separate GGUF. | EXP-2 |
-| E3 | The export runs in a disposable, network-disabled container that reads `ui/` read-only and writes only its export folder. | EXP-3 |
-| E4 | The export registers the GGUF in Ollama under `NAME` and never replaces an existing chat model. | EXP-5 |
-| E5 | The export writes a manifest with the checkpoint's `args.json`, base model, file hashes, quantization, tool versions and the GGUF SHA-256. | EXP-4 |
-| E6 | `loaf research measure` scores the served export through Ollama with the checkpoint's dataset and metrics and records the scores with the GGUF SHA-256. | EXP-7, EXP-8 |
-
-### Release
-
-| ID | Requirement | Specification |
-| --- | --- | --- |
-| R1 | An exported chat model stays hidden from Open WebUI users until the Open WebUI administrator grants access. Open WebUI 0.13.4 does this by default; loaf never sets `BYPASS_MODEL_ACCESS_CONTROL`. | WUI-3 |
-| R2 | Access is granted only after the exported model was measured through Ollama (E6) with the same evaluation as its checkpoint. | REL-1 |
-| R3 | The previous chat model stays in Ollama, so rollback is withdrawing access to the new one. | REL-2 |
-
-### Data, accounts, insight and export
-
-| ID | Requirement | Specification |
-| --- | --- | --- |
-| D1 | Training and evaluation data come only from the dataset folder; chats never become training data without recorded consent. | REL-3 |
-| A1 | Open WebUI, OpenLIT and the web UI keep their own accounts, which the loaf administrator manages; accounts are never matched across applications. | WUI-1, RUI-3 |
-| A2 | Open WebUI users see only their own chats; raw traces stay with the OpenLIT administrator. | WUI-2 |
-| O1 | OpenLIT shows chat traces only; training curves and evaluation reports stay in MS-SWIFT's `ui/` output. | — |
-| B1 | The `models-research` and `models-training` archive types carry the research stores; UI accounts are recreated after an import. | BAK-4, RUI-3 |
-
-## 6. Roadmap
-
-| Phase | Deliverable | Gate |
-| --- | --- | --- |
-| M0 | Two model stores, worker, export, compare, gated web UI | Done 2026-12-10: chat, train, evaluate, export, compare, backup and restore passed live offline |
-| M1 | Export from UI checkpoints, offline checkpoint evaluation, measurement through Ollama, removal of `train`, `evaluate` and `compare` | Implemented 2026-12-14, checked live on CPU 2026-12-15; the [author test](llm-research-author-test.md) decides. Gate: a checkpoint trained and evaluated in the UI is exported, measured through Ollama, released to one Open WebUI user and withdrawn again, while the UI keeps running |
-
-Later, each in its own proposal: consent-based chat datasets, researcher workspaces, and specialist research (SEAL,
-model editing, merging) outside MS-SWIFT.
-
-## 7. M1 author test
-
-The [author test](llm-research-author-test.md#m1-author-test-on-the-gpu-host) walks the M1 gate on the author's GPU
-host in disposable namespaces, step by step with the expected results and a results table.
+The [author test](author-test.md) checks the current design on the author's GPU host in disposable namespaces, step by
+step with the expected results and a results table.
 
 ## 8. Sources
 

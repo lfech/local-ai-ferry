@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from configparser import ConfigParser
 from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
@@ -56,28 +57,34 @@ RENAMED_TYPES = {"webui": "chats", "terminal": "terminals", "mcpo": "tools", "re
                  "research-training": "models-training", "insight-openlit": "telemetry"}
 RETIRED_IMAGES = ("loaf/login", "loaf/vllm")
 # Archive types in backup and restore order. Each type has one destination.
-TYPES = ("source", "config", "installers", "images", "models", "models-research", "chats", "terminals", "tools",
-         "models-training", "telemetry")
+TYPES = ("source", "config", "installers", "images", "models", "models-research", "research-datasets", "chats",
+         "terminals", "tools", "models-training", "luntu", "telemetry")
 ALIASES = {"project": ("config", "installers"),
-           "volumes": ("models", "models-research", "chats", "terminals", "tools", "models-training")}
+           "volumes": ("models", "models-research", "research-datasets", "chats", "terminals", "tools", "models-training",
+                 "luntu")}
 REQUIRED_TYPES = {"terminals": ("chats",)}
 # Types without namespaced Docker resources or settings can restore into another namespace.
-PORTABLE_TYPES = ("source", "installers", "models", "models-research", "models-training")
+PORTABLE_TYPES = ("source", "installers", "models", "models-research", "research-datasets", "models-training")
 # The types that hold the data of Docker volumes.
 VOLUME_TYPES = tuple(kind for kind in TYPES if kind not in ("source", "config", "installers", "images"))
 # Types whose capture requires stopped services. Models use a consistent snapshot instead.
 SERVICE_TYPES = ("chats", "terminals", "tools", "telemetry")
-# Each volume of the research models, the MS-SWIFT worker and the insight services, by archive type, with its
+# Each volume of the research models, the MS-SWIFT worker, Luntu and the insight services, by archive type, with its
 # directory in the archive.
 MANAGED_VOLUMES = {
     "telemetry": {"telemetry": "clickhouse", "telemetry-dashboard": "data"},
     # The research models that loaf download models and loaf model import copy into their own folders.
     "models-research": {"models-research": "data"},
-    # The adapters, evaluations and exports of the MS-SWIFT worker.
+    # The processed datasets of Luntu and the samples that loaf copies in from the settings layers.
+    "research-datasets": {"research-datasets": "data"},
+    # The training outputs of the MS-SWIFT workers: Luntu's runs and the exports.
     "models-training": {"models-training": "data"},
+    # Luntu's own state, its ledger of projects, datasets and runs; it belongs to its deployment.
+    "luntu": {"luntu": "data"},
 }
 INSIGHT_TYPES = ("telemetry",)
-TRAINING_TYPES = ("models-training",)
+# The types that exist only with the research worker or Luntu.
+TRAINING_TYPES = ("research-datasets", "models-training", "luntu")
 TERMINAL_VOLUME = "terminals/users.tar"
 TERMINAL_KEY = "terminals/terminal-server.key"
 MCPO_DEFINITION = "tools/definition.json"
@@ -226,7 +233,8 @@ def default_export_types(project: Path, settings: config.Settings, *, terminal: 
     image group is listed. The source exists only in a checkout; the services decide the terminal, MCPO, insight and
     training volumes."""
     available = {"source": checkout_paths(project) is not None, "terminals": terminal, "tools": mcpo_enabled,
-                 "telemetry": insight_enabled, "models-training": training_enabled}
+                 "telemetry": insight_enabled,
+                 **{kind: training_enabled for kind in TRAINING_TYPES}}
     chosen = {*settings.default_volumes_included, *settings.default_optional_parts,
               *(("images",) if settings.default_images_included else ())}
 
@@ -1312,6 +1320,11 @@ def stage_configuration(recovered: Path, lower: tuple[Path, ...], destination: P
     source = target if target.is_file() else destination / config.CONFIG_NAME
     text = source.read_text(encoding="utf-8-sig") if source.is_file() else ""
 
+    # config.local.ini overrides config.ini key by key, so a value that it sets is pinned there.
+    local_target = recovered / config.LOCAL_CONFIG_NAME
+    local_source = local_target if local_target.is_file() else source.parent / config.LOCAL_CONFIG_NAME
+    local_text = local_source.read_text(encoding="utf-8-sig") if local_source.is_file() else None
+
     # Load the recovered layer stack without losing the destination's lower layers.
     def load(directory: Path) -> config.Settings:
         # A recovered project can choose a different system layer than the destination did before restore.
@@ -1319,14 +1332,20 @@ def stage_configuration(recovered: Path, lower: tuple[Path, ...], destination: P
         return config.load(*directories, system=system)
 
     # Write and reload so callers see the effective settings.
-    def write(content: str) -> config.Settings:
+    def write(content: str, local: str | None) -> config.Settings:
         recovered.mkdir(parents=True, exist_ok=True)
         target.unlink(missing_ok=True)
         target.write_text(content, encoding="utf-8")
+        if local is not None:
+            local_target.unlink(missing_ok=True)
+            local_target.write_text(local, encoding="utf-8")
         return load(recovered)
 
-    current = config.edit_text(text, {("launcher", "system_config"): None} if system else {})
-    settings = write(current) if current != text else load(source.parent)
+    removal = {("launcher", "system_config"): None} if system else {}
+    current = config.edit_text(text, removal)
+    local_current = None if local_text is None else config.edit_text(local_text, removal)
+    settings = (write(current, local_current) if (current, local_current) != (text, local_text)
+                else load(source.parent))
 
     # Pin only values that differ from the recovered settings.
     pinned = {}
@@ -1342,8 +1361,17 @@ def stage_configuration(recovered: Path, lower: tuple[Path, ...], destination: P
         pinned[("mcpo", "enabled")] = "false"
     if disable_web_search and settings.web_search_enabled:
         pinned[("web_search", "enabled")] = "false"
+    if not pinned:
+        return settings
 
-    return write(config.edit_text(current, pinned)) if pinned else settings
+    # A key that config.local.ini sets is pinned there, since the file would override a pin in config.ini.
+    overriding = ConfigParser(interpolation=None)
+    if local_current is not None:
+        overriding.read_string(local_current)
+    local_pins = {key: value for key, value in pinned.items() if overriding.has_option(*key)}
+    main_pins = {key: value for key, value in pinned.items() if key not in local_pins}
+    return write(config.edit_text(current, main_pins),
+                 config.edit_text(local_current, local_pins) if local_current is not None else None)
 
 
 # Extract a validated checkout without following links or preserving ownership.
@@ -2323,7 +2351,7 @@ def check_export(project: Path, destination: Path, types: tuple[str, ...], *, na
     if "tools" in types and skip_mcpo:
         raise TransferError("--no-mcpo leaves out the tools type. Omit one of them.")
     # The export stops no research service; the web UI of the MS-SWIFT worker must not write these volumes.
-    for kind in ("models-research", "models-training"):
+    for kind in ("models-research", "research-datasets", "models-training", "luntu"):
         if kind in types:
             try:
                 require_inactive_volume(project, f"{namespace}-{kind}")

@@ -1,8 +1,8 @@
 # Evaluation: training a local model on an engineering knowledge base
 
-Evaluation · 2026-12-17 · branch `llm-research` · for the author's decision; nothing implemented ·
-[Research guide](../research.md) · [Research proposal](../proposals/llm-research.md) ·
-[Research to-do](../proposals/llm-research-todo.md) · [Requirements §9](../specification/requirements.md#9-research)
+Evaluation · 2026-12-17 · branch `llm-research` · for the author's decision; nothing implemented · [Hub](README.md)
+[Research guide](../../research.md) · [Platform proposal](platform.md) · [Research to-do](todo.md) ·
+[Luntu](luntu.md) · [Requirements §9](../../specification/requirements.md#9-research)
 
 This evaluation asks how an offline loaf deployment can learn from a large engineering knowledge base. The
 knowledge base holds the life-cycle documents of systems (requirements, design descriptions, interface
@@ -17,16 +17,7 @@ software, VHDL and PCB designs. Four questions are evaluated:
 It also tests the working hypothesis against published projects and workflows. The hypothesis: continued
 pre-training gives the abstract understanding, and an Open WebUI knowledge base provides the hard facts.
 
-Evidence marks used below:
-
-| Mark | Meaning |
-| --- | --- |
-| **[P]** | Paper, official documentation or source read |
-| **[A]** | Abstract or search result only |
-| **[L]** | Checked locally in the pinned images: `loaf/swift` with MS-SWIFT 4.6.2, `loaf/open-webui` with Open WebUI 0.13.4 slim |
-| **[E]** | Own estimate or calculation, to be measured |
-
-Version numbers and licences were read on 2026-12-17.
+Evidence marks ([P], [A], [L], [X], [E]) are defined in the [hub](README.md#evidence-marks). Version numbers and licences were read on 2026-12-17.
 
 ## Contents
 
@@ -48,7 +39,7 @@ Version numbers and licences were read on 2026-12-17.
 ## 1. Summary
 
 **Pre-train on the knowledge base offline.** Continued pre-training (CPT) is possible with MS-SWIFT's
-`swift pt`, from the web UI (Train Stage `pt`) or the command line [L]. It pays off for non-public material that the base model has
+`swift pt`, from Luntu's continued pre-training recipe or the command line [L]. It pays off for non-public material that the base model has
 never seen, such as in-house code, VHDL libraries and document conventions, and needs at least tens of
 millions of tokens. A smaller corpus needs heavy rephrasing. The recipe:
 
@@ -92,22 +83,7 @@ The pinned slim image first needs PostgreSQL with pgvector and an embedding mode
 extraction service is needed only for PDF and Office files uploaded in chats. Markdown converted beforehand
 needs none.
 
-**What conversion needs.** Two new tools and a set of glue scripts, plus special paths for special data:
-
-- **Docling** (MIT) is the one converter for nearly every document type, scans included.
-- **Data-Juicer** (Apache-2.0) is the one pipeline: cleaning, redaction, filters, near-duplicate removal,
-  chunking, Q&A generation and judging through Ollama.
-- **Glue scripts** of a few hundred lines collect everything into one JSONL with metadata, flag labels,
-  check quotes, split by document and assemble the training formats.
-- **Special paths:**
-  - PCB files: `kicad-cli` exports, or CAD exports by the PCB team;
-  - git history: `gitleaks`;
-  - generated VHDL: GHDL;
-  - Visio: PDF export;
-  - requirements: CSV export instead of ReqIF.
-
-Loaf has none of these stages yet. [Chosen toolset](#62-chosen-toolset-one-converter-one-pipeline) ·
-[Step-by-step to-do](llm-research-todo.md)
+**What conversion needs.** Two new tools, Docling (MIT, the one converter) and Data-Juicer (Apache-2.0, the one pipeline), plus glue scripts and special paths for PCB files, git history, generated VHDL, Visio and requirements. The details and the reasons are in [§6.2](#62-chosen-toolset-one-converter-one-pipeline). Loaf has none of these stages yet. [Step-by-step to-do](pilot.md)
 
 **Verdict on the hypothesis "CPT for understanding, knowledge base for facts".**
 
@@ -125,29 +101,30 @@ Loaf has none of these stages yet. [Chosen toolset](#62-chosen-toolset-one-conve
 3. Then a CPT pilot on a small model.
 4. Decide on a 7–8B CPT on an 80 GB GPU server only if the pilot measurably beats retrieval plus SFT.
 
-[Staged plan](#13-staged-plan) · [Step-by-step to-do](llm-research-todo.md)
+[Staged plan](#13-staged-plan) · [Step-by-step to-do](pilot.md)
 
 ## 2. Starting point
 
 What loaf offers today and what binds every option below:
 
-- **Training.** The MS-SWIFT 4.6.2 web UI trains LoRA and full-parameter checkpoints on JSONL files that
-  `[research.ui] data_dir` provides read-only at `/data`. Its training tab offers the train stages `pt` and `sft` (default `sft`)
-  and the task types `causal_lm`, `seq_cls` and `embedding`. Options without a field, such as `loss_scale`,
-  `packing`, `streaming` and `truncation_strategy`, go into "Other params" [L]. `loaf research export` merges a
-  checkpoint whose base model is `/models/NAME`, converts it to GGUF and registers it in Ollama.
+- **Training.** Luntu, loaf's research web UI, starts the MS-SWIFT 4.6.2 `pt` and `sft` commands from fixed templates
+  to train LoRA and full-parameter checkpoints on JSONL files: uploads of a project, or the files that
+  `[research.ui] data_dir` provides read-only at `/data`. Its recipes set a few essential settings; the Advanced form and
+  the YAML tab reach every argument of the pinned commands, such as `loss_scale`, `packing`, `streaming` and
+  `truncation_strategy` [L]. `loaf research export` merges a checkpoint whose base model is `/models/NAME`, converts it to
+  GGUF and registers it in Ollama.
   `loaf research measure` scores the served model with EvalScope `general_qa` (BLEU, Rouge) or
-  `general_mcq` (accuracy). [Research guide](../research.md)
+  `general_mcq` (accuracy). [Research guide](../../research.md)
 - **Worker image.** `loaf/swift` (`swift_mode = cuda`) carries MS-SWIFT, PEFT, Transformers 5.22.2 and
   vLLM 0.34.0. It has no bitsandbytes, DeepSpeed or flash-attn [L]. QLoRA therefore cannot run in it today,
   although the planned `knowledge-adaptation` recipe is "SFT + QLoRA"
-  ([to-do P2.3](../proposals/llm-research-todo.md#p23--research-recipe-catalog-and-no-code-usability)).
+  ([to-do P2.3](todo.md#p23--research-recipe-catalog-and-no-code-usability)).
 - **Chat.** Ollama 0.40.18 is the only model server for Open WebUI (NET-2). Open WebUI is
-  `v0.13.4-slim`. [Open WebUI image](../open-webui.md#select-the-webui-image)
+  `v0.13.4-slim`. [Open WebUI image](../../open-webui.md#select-the-webui-image)
 - **Tools.** MCPO runs pinned npm and Python MCP servers without access to host data. Open Terminal gives
   each chat a container with the account's own folders; the only shared host folder it mounts is the APT
   repository, read-only.
-  [MCPO](../mcpo.md) · [Terminal server](../terminal-server.md)
+  [MCPO](../../mcpo.md) · [Terminal server](../../terminal-server.md)
 - **Hardware.** The author's GPU host has an RTX 4070 Ti SUPER (16 GB). The first reference model is
   Qwen2.5-0.5B-Instruct.
 - **Binding requirements.** These hold for every option:
@@ -215,7 +192,7 @@ to use retrieved documents (RAFT).
 Access rights cut across this table: content that not every user of the model may see never goes into
 shared weights ([§11.1](#111-read-access-memorisation-and-access-restrictions)).
 
-Group grants and MCPO tables rely on open items [P0.3](../proposals/llm-research-todo.md#p03--prove-the-privacy-boundary) and [P0.4](../proposals/llm-research-todo.md#p04--organizational-groups-and-resource-acls) of the research to-do: until they are qualified, MCPO tables hold only data every reader may see, and sharing stays disabled.
+Group grants and MCPO tables rely on open items [P0.3](todo.md#p03--prove-the-privacy-boundary) and [P0.4](todo.md#p04--organizational-groups-and-resource-acls) of the research to-do: until they are qualified, MCPO tables hold only data every reader may see, and sharing stays disabled.
 
 ## 5. Continued pre-training
 
@@ -304,7 +281,7 @@ VHDL about 5M. Convert a sample and count with the chosen tokenizer before plann
 | Packing | `--packing true` (bin-packing, padding-free) [P]. The upstream example drops it without flash-attn, which the worker lacks [L] |
 | Large corpora | `--streaming true` needs `--max_steps` [P] |
 | Replay mix | Several `--dataset` entries, with `--interleave_prob` when streaming [P] |
-| Web UI | The training tab has a Train Stage dropdown with `pt` and `sft` (default `sft`; `swift/ui/llm_train/llm_train.py:253`) and a `use_chat_template` checkbox [L]. It has no fields for `loss_scale`, `packing`, `streaming` or `truncation_strategy`; these go into "Other params" (`more_params`) [L]. CPT therefore runs from the UI: Train Stage `pt`, checkbox off, `--loss_scale all --truncation_strategy split` in Other params. The end-to-end run is untested [E] |
+| Luntu | The continued pre-training recipe runs `swift pt`; the Advanced YAML takes `use_chat_template: false`, `loss_scale: all` and `truncation_strategy: split` [L]. The end-to-end run is untested [E] |
 | Fill-in-the-middle | No option; it would have to be written into the text with the base model's sentinel tokens [P, unverified] |
 | Export of a CPT checkpoint | `loaf research export` accepts full-parameter checkpoints whose base is `/models/NAME` |
 | Chaining CPT → merge → SFT → export | Not possible today. A SFT run on a CPT checkpoint, or on a merged model, has a base outside `/models/NAME`, which export refuses (EXP-2). The CPT result would first have to become a research model: copied out of the training volume and registered with `loaf model import`. [§12](#12-gaps-in-loaf-and-decisions-for-the-author) |
@@ -335,7 +312,7 @@ What each stage must add:
    the filter result. Wrap the result in a dataset card. This continues loaf's provenance rule (SYS-3)
    through to the data.
 2. **Scan before anything else.**
-   - Secrets with gitleaks, including git history.
+   - Secrets with gitleaks, including git history. Data-Juicer's redaction is regex-only and in beta, and a leaked key in a model cannot be taken back.
    - Personal data with Presidio for prose. StarPII for code has restrictive terms: use it only for removal
      and never redistribute it.
    - Confidentiality labels in body text, headers, footers and metadata (for example
@@ -361,7 +338,7 @@ What each stage must add:
 ### 6.2 Chosen toolset: one converter, one pipeline
 
 The pilot needs two new tools. Special data gets its own path. The executing steps are in the
-[to-do](llm-research-todo.md#toolset-one-converter-one-pipeline-special-cases-apart).
+[to-do](pilot.md#toolset-one-converter-one-pipeline-special-cases-apart).
 
 | Tool | Covers | Limits found |
 | --- | --- | --- |
@@ -374,11 +351,11 @@ Special paths:
 | Data | Handling |
 | --- | --- |
 | KiCad | `kicad-cli` |
-| Altium | Netlist and BOM exports by the PCB team |
+| Altium | Netlist and BOM exports by the PCB team (binary formats, no free reader) |
 | Git repositories | `gitleaks` |
-| Generated VHDL | GHDL |
+| Generated VHDL | GHDL (only a simulator can check generated HDL) |
 | Visio | PDF export by the owner |
-| Requirements | CSV/XLSX export instead of ReqIF |
+| Requirements | CSV/XLSX export instead of ReqIF (avoids a ReqIF parser; ReqIF is not a Docling format) |
 
 ms-swift 4.6.2 neither ships nor mentions Data-Juicer [L].
 
@@ -584,7 +561,7 @@ on the 16 GB card with a 9–12B model (to be measured; loaf sets no Ollama para
 4. **Chunks:** split along Markdown headings. The document ID, revision and section path go into the chunk
    text, so the model can cite them.
 5. **Partitioning:** one knowledge base per access group and per baseline, not one per project. Grants are
-   only per knowledge base. Group grants and MCPO tables rely on open items [P0.3](../proposals/llm-research-todo.md#p03--prove-the-privacy-boundary) and [P0.4](../proposals/llm-research-todo.md#p04--organizational-groups-and-resource-acls) of the research to-do: until they are qualified, MCPO tables hold only data every reader may see, and sharing stays disabled.
+   only per knowledge base. The rule for group grants and MCPO tables is in [§4](#4-which-part-of-the-knowledge-base-goes-where).
 6. **Reranker:** decide between the full image, no reranker, or a second model server
    ([§12](#12-gaps-in-loaf-and-decisions-for-the-author)).
 
@@ -615,7 +592,7 @@ near-identical identifiers. Build tables from:
 - test management: test ID, requirement, result per baseline;
 - `kicad-cli` netlists and BOMs.
 
-Offer them read-only as an MCP tool through MCPO. Group grants and MCPO tables rely on open items [P0.3](../proposals/llm-research-todo.md#p03--prove-the-privacy-boundary) and [P0.4](../proposals/llm-research-todo.md#p04--organizational-groups-and-resource-acls) of the research to-do: until they are qualified, MCPO tables hold only data every reader may see, and sharing stays disabled. GraphRAG (MIT) and LightRAG (MIT) need many extraction
+Offer them read-only as an MCP tool through MCPO. The rule for group grants and MCPO tables is in [§4](#4-which-part-of-the-knowledge-base-goes-where). GraphRAG (MIT) and LightRAG (MIT) need many extraction
 calls with a model of about 20B parameters or more to be reliable. Try the existing trace links first.
 
 ### 8.5 Retriever tuning
@@ -762,14 +739,14 @@ starts.
 | --- | --- | --- | --- |
 | G1 | No data preparation: conversion, scans, curation, manifests | (a) An optional data-preparation image with Docling and its models, LibreOffice, a slim Data-Juicer in its own environment, the glue scripts and the special tools (`kicad-cli`, gitleaks, GHDL), prepared on the connected host. (b) Leave preparation outside loaf and accept only the finished JSONL in `data_dir` | RES, IMG, BAK; SYS-5 (optional and off by default) |
 | G2 | No generation runner for SFT data | (a) Data-Juicer generation recipes in the G1 image against Ollama over `research-llm`, writing to a dataset folder. (b) Outside loaf | RUI-6, REL-3/D1 (output must land in the dataset folder) |
-| G3 | The worker cannot run QLoRA, DeepSpeed or packing with flash-attn [L] | Add bitsandbytes, DeepSpeed and flash-attn to the CUDA variants, pinned. Document the CPT settings for the web UI (Train Stage `pt`, flags in "Other params") after testing | RES-4, `knowledge-adaptation` recipe |
+| G3 | The worker cannot run QLoRA, DeepSpeed or packing with flash-attn [L] | Add bitsandbytes, DeepSpeed and flash-attn to the CUDA variants, pinned. Document the CPT settings for Luntu (recipe Continued pre-training, flags in the Advanced YAML) after testing | RES-4, `knowledge-adaptation` recipe |
 | G4 | CPT → merge → SFT → export cannot be chained: export needs the base in `/models/NAME` | (a) A command that promotes a checkpoint or merged folder into the research store with `loaf-model.json`. (b) A manual copy and `loaf model import`. A merge tool (MergeKit or the instruction residual) moves forward from P4.3 | EXP-1/EXP-2, MOD-5 |
 | G5 | Knowledge search on slim needs PostgreSQL with pgvector, an extraction service and an embedding model in Ollama; reranking needs a non-Ollama server or the full image | (a) Optional pgvector and docling-serve services with embedding GGUFs in `models.ini`. (b) The full image (Chroma, local extraction and CrossEncoder, larger). (c) Both, with reranking only on the full image | NET-2 (Open WebUI reaches Ollama only; a reranker server violates it unless amended, and the Open WebUI Dockerfile sets `ENABLE_OPENAI_API=false`), MOD-1 (embedding GGUFs), SYS-5, SYS-6, IMG-3, BAK-4/RST-5 (a pgvector volume needs an archive type), WUI-1 (admin-UI settings persist in the `chats` volume) |
-| G6 | No read-only data mount for code and document lookup by tools | (a) A read-only mount of `[research.ui] data_dir`-like folders into Open Terminal or MCPO. (b) Ingest repositories into knowledge bases and use `kb_exec`. Group grants and MCPO tables rely on open items [P0.3](../proposals/llm-research-todo.md#p03--prove-the-privacy-boundary) and [P0.4](../proposals/llm-research-todo.md#p04--organizational-groups-and-resource-acls) of the research to-do: until they are qualified, MCPO tables hold only data every reader may see, and sharing stays disabled. | NET/terminal and MCPO requirements, SYS-6, TRM-3 (a shared data mount into terminals crosses it) |
+| G6 | No read-only data mount for code and document lookup by tools | (a) A read-only mount of `[research.ui] data_dir`-like folders into Open Terminal or MCPO. (b) Ingest repositories into knowledge bases and use `kb_exec`. The rule for group grants and MCPO tables is in [§4](#4-which-part-of-the-knowledge-base-goes-where). | NET/terminal and MCPO requirements, SYS-6, TRM-3 (a shared data mount into terminals crosses it) |
 | G7 | Measurement covers only the closed-book model and BLEU/Rouge | Exact-match and abstention scoring; retrieval evaluation (recall@k) from the evaluation set; a RAG run through Open WebUI's API; GHDL fixtures | EXP-7/EXP-8, RES-2 (only `loaf research measure`), P2.4 fixtures |
 | G8 | Replay corpora, teacher models and tool models are not pinned or transferred | Pin replay slices and teacher GGUF or safetensors like `models.ini` entries; carry them in an archive type | MOD-2/MOD-3, BAK-4 |
 | G9 | Tuned embedding models cannot be served | Verify GGUF conversion of Qwen3-Embedding with the pinned llama.cpp; then export like chat models, hidden from chat | EXP, MOD-1 |
-| G10 | SFT generation at scale has no engine: Ollama's parallelism is not configurable in loaf and it shares the chat GPU | (a) An Ollama parallelism setting (`OLLAMA_NUM_PARALLEL`) through CFG-2 and compose. (b) MS-SWIFT's own batch inference (`swift infer --infer_backend vllm`) in a disposable worker with a safetensors teacher from the research store. (c) Outside loaf. The [Luntu evaluation](llm-research-luntu.md#64-generating-sft-data) recommends (b) | CFG-2, OLL-2, RES-3, MOD-1 |
+| G10 | SFT generation at scale has no engine: Ollama's parallelism is not configurable in loaf and it shares the chat GPU | (a) An Ollama parallelism setting (`OLLAMA_NUM_PARALLEL`) through CFG-2 and compose. (b) MS-SWIFT's own batch inference (`swift infer --infer_backend vllm`) in a disposable worker with a safetensors teacher from the research store. (c) Outside loaf. The [Luntu evaluation](luntu.md#64-generating-sft-data) recommends (b) | CFG-2, OLL-2, RES-3, MOD-1 |
 
 Questions for the author:
 
@@ -787,23 +764,23 @@ Questions for the author:
 
 ## 13. Staged plan
 
-The [to-do](llm-research-todo.md) breaks each stage into steps, with the tools, effort, compute and disk per
-step.
+This section gives the reason and the gate of each stage. The steps, commands and effort figures are in the
+[pilot to-do](pilot.md#stage-0--decide-and-prepare), and the totals are in its
+[effort table](pilot.md#effort-and-resources-in-total).
 
 | Stage | Content | Gate |
 | --- | --- | --- |
-| 0. Decide and prepare (2–3 weeks) | Decisions 1–7. One pilot project with access groups and baselines. Preparation containers. Experts write the evaluation set (200–500 questions) and seed examples. Choose the model family | Evaluation set frozen; containers run offline |
-| 1. Convert and clean (2–3 weeks) | Docling, `kicad-cli` and the requirements export into one corpus file; Data-Juicer cleaning, redaction, label flags, dedup; quarantine decisions; split by document; token count | Clean corpus with inventory; corpus size known |
+| 0. Decide and prepare | Decisions 1–7 (§12). One pilot project with access groups and baselines. Preparation containers. Experts write the evaluation set (200–500 questions) and seed examples. Choose the model family | Evaluation set frozen; containers run offline |
+| 1. Convert and clean | Docling, `kicad-cli` and the requirements export into one corpus file; Data-Juicer cleaning, redaction, label flags, dedup; quarantine decisions; split by document; token count | Clean corpus with inventory; corpus size known |
 | 2. Retrieval baseline | Knowledge bases (pgvector, Qwen3-Embedding via Ollama, hybrid search) from the converted Markdown; code through `kb_exec` or a read-only tool; requirement tables through MCPO; an off-the-shelf 8–14B instruct model | Recall@k and answer accuracy measured. This is the bar for everything after it |
-| 3. RAFT-style SFT | Generated, checked and reviewed data (§7); LoRA on the instruct model; export and measurement through Ollama; optional: a tuned embedding model (outside the to-do's effort figures) | Beats stage 2 with retrieval on held-out documents, without a regression |
-| 4. CPT pilot | 0.5–1.5B base model, full CPT on in-house code, VHDL and documents with 10 % replay, chat restored, then the stage 3 SFT; optional: also as LoRA at about 4B (outside the to-do's effort figures) | Gain over the same model with stage 3 alone on reasoning, code and VHDL tasks |
+| 3. RAFT-style SFT | Generated, checked and reviewed data (§7); LoRA on the instruct model; export and measurement through Ollama; optional: a tuned embedding model (outside the effort figures) | Beats stage 2 with retrieval on held-out documents, without a regression |
+| 4. CPT pilot | 0.5–1.5B base model, full CPT on in-house code, VHDL and documents with 10 % replay, chat restored, then the stage 3 SFT; optional: also as LoRA at about 4B (outside the effort figures) | Gain over the same model with stage 3 alone on reasoning, code and VHDL tasks |
 | 5. Scale-up (optional) | 7–8B CPT on an 80 GB GPU server (on premises for internal data), then SFT and export to the 16 GB host as a Q4–Q8 GGUF | Stage 4 showed a gain worth the cost; repeat the stage 4 gate at size |
 
-The pilot takes about 30–45 engineer-days, 16–31 expert-days and about 50–205 GPU hours on the 16 GB card over
-about 10–17 weeks (2.5–4 months) [E]. Stages 0–3 are a manual precursor of the planned `knowledge-adaptation` recipe
-(SFT + QLoRA). They do not meet the no-code criterion of the P2 gate (P2.3: a researcher must not need to construct
-shell commands). Stage 3 uses bf16 LoRA, because QLoRA needs G3. Stage 4 needs a new `domain-pretraining` recipe in the catalog
-([to-do P2.3](../proposals/llm-research-todo.md#p23--research-recipe-catalog-and-no-code-usability)).
+Stages 0–3 are a manual precursor of the planned `knowledge-adaptation` recipe (SFT + QLoRA). They do not meet the
+no-code criterion of the P2 gate ([to-do P2.3](todo.md#p23--research-recipe-catalog-and-no-code-usability)): a
+researcher must not need to construct shell commands. Stage 3 uses bf16 LoRA, because QLoRA needs G3. Stage 4 needs
+a new `domain-pretraining` recipe in the catalog ([to-do P2.3](todo.md#p23--research-recipe-catalog-and-no-code-usability)).
 
 ## 14. Sources
 

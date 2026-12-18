@@ -136,7 +136,7 @@ terminal server key. Build the images while connected with
 OpenLIT and the telemetry collector are the insight services now: rename their sections from
 `[research.openlit]` and `[research.telemetry]` to `[insight.openlit]` and `[insight.telemetry]`, and the secret
 file from `research-openlit.env` to `insight-openlit.env`, so that OpenLIT's database keeps its passwords. Their
-sections follow only their own settings. `loaf run research` starts only the MS-SWIFT web UI, and the archive
+sections follow only their own settings. `loaf run research` starts only Luntu, the research web UI, and the archive
 type `insight-openlit` is now `telemetry`.
 Run `loaf --system setup insight-key` and `loaf --system build` before starting the upgraded
 deployment; the next `loaf run` removes the containers that still carry the old service names, so that they
@@ -145,8 +145,8 @@ release the kept volumes. [Insight](insight.md)
 ## Remove the research controller
 
 The live research controller is removed, with its research key, the staged recipes and its `research` and
-`research-runs` export types. MS-SWIFT stays: `loaf research`, `[research.training]` and `[research.ui]` are
-unchanged. Its `research-models` and `research-training` types are now `models-research` and `models-training`.
+`research-runs` export types. MS-SWIFT stays as the training tool, and Luntu is the research web UI: `loaf research`,
+`[research.training]` and `[research.ui]` are unchanged. Its `research-models` and `research-training` types are now `models-research` and `models-training`.
 Before starting the new release:
 
 1. With the previous release, export the deployment (`loaf backup`), including the `research` and `research-runs` types. Keep that

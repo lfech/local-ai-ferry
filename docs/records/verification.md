@@ -279,7 +279,7 @@ Older entries use the current command and project names in examples.
   folders, `swift_image = loaf-swift-cuda` (26.6 GB), the shipped `models.ini` and sample datasets, on an RTX 4070
   Ti SUPER. The older default `loaf` deployment kept running beside them and held about 6 GB of GPU memory; it was not
   changed.
-- Expected: the M0 gate in the [research backlog](../proposals/llm-research-todo.md#m0--working-prototype).
+- Expected: the M0 gate in the [research backlog](../proposals/llm-research/todo.md#m0--working-prototype).
 - Observed, workflow 1: `download models` fetched and imported Granite 4.0 H 350M and Qwen2.5-0.5B-Instruct;
   `run offline` served Granite in Open WebUI, which answered through the authenticated chat API.
 - Observed, workflow 2: `research train` (8 epochs, learning rate 3e-4, 240 steps) took 70 s at 1.05 GiB peak;
@@ -392,7 +392,7 @@ Older entries use the current command and project names in examples.
   passed and the package built offline from the local wheel cache.
 - Remaining: full legacy Rauthy-backed cutover and loaf archive round trip with all three data stores, the full CPU
   research workload on the native dashboard, live vLLM GPU inference and MS-SWIFT account provisioning.
-  [Research backlog](../proposals/llm-research-todo.md#p02--local-accounts-and-ownership) ·
+  [Research backlog](../proposals/llm-research/todo.md#p02--local-accounts-and-ownership) ·
   [Automated suites](testing.md)
 
 ## 2026-12-06 22:17 +0100 — Tool calls with vLLM
@@ -501,7 +501,7 @@ Older entries use the current command and project names in examples.
 
 ## 2026-12-06 16:44 +0100 — Duplicate-base admission and GPU placement
 
-- Scope was the [P1.1 residency requirement](../proposals/llm-research-todo.md#p11--offline-selectable-backend).
+- Scope was the [P1.1 residency requirement](../proposals/llm-research/todo.md#p11--offline-selectable-backend).
   Unit checks exercised same-publisher GGUF and explicit mirror lineage, `run` and `restart` before Docker mutation,
   the opt-in path and validated device selectors.
 - A disposable `loaf run offline` rejected a catalogue with Qwen's Q4_K_M GGUF and the pinned Qwen2.5-0.5B-Instruct
@@ -911,7 +911,7 @@ Older entries use the current command and project names in examples.
   of their common ancestor, respectively. A read-only merge preview found a conflict in the specification to-do.
   The source proposal still uses the prefixed roles, grants researchers chat by default and calls for API
   compatibility. Confirm the revised additive permissions and resolve the compatibility instruction against
-  the pre-1.0 rule before changing authorization contracts. [Proposal](../proposals/llm-research.md#3-roles-and-what-they-manage) · [Checklist](../proposals/llm-research-todo.md#before-implementation) · [Development workflow](../specification/development.md#workflow)
+  the pre-1.0 rule before changing authorization contracts. [Proposal](../proposals/llm-research/platform.md#3-roles-and-what-they-manage) · [Checklist](../proposals/llm-research/todo.md#before-implementation) · [Development workflow](../specification/development.md#workflow)
 - Rauthy 0.38.0 distinguishes `rauthy_admin` and supports opt-in bootstrap reconciliation. Open WebUI 0.13.4
   can sign forwarded user identity with its local user ID and native role. Bind that ID to a verified Ferry
   account, look up current grants independently, and reject unsigned fallback. Cover saved sessions,

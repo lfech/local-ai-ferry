@@ -4,6 +4,5 @@
 !swift_common.py
 !export.py
 !measure.py
-!gate.py
-!webui.py
+!schema.py
 !requirements*.txt

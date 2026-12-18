@@ -13,39 +13,58 @@ from playwright.sync_api import expect, sync_playwright
 SHOTS = Path("/shots")
 
 
-# Fill a Gradio dropdown that accepts typed values, or with listed choose the value from its list.
-def choose(page, field, value, listed=False):
-    box = page.locator(f"#llm_train #{field} input").first
-    box.click()
-    box.fill(value)
-    if listed:
-        page.get_by_role("option", name=value).first.click()
-    else:
-        box.press("Enter")
-    page.wait_for_timeout(1500)
-
-
-# MS-SWIFT: sign in at the gate, fill in the training form and begin.
-def train(page, ui, account, password, model, dataset, epochs, other):
+# Luntu: sign in at the gate, open or create the project, and start one training step from the Train stage.
+# The base model and the dataset come from the step's lists, `arguments` (MS-SWIFT names and values) through the
+# Advanced drawer's YAML tab. The step returns once the run is running or finished.
+def train(page, ui, account, password, model, dataset, arguments, project="workflow"):
     page.goto(ui)
-    page.locator("input[name=account], input[type=text]").first.fill(account)
-    page.locator("input[type=password]").fill(password)
-    page.locator("button[type=submit], input[type=submit]").first.click()
-    page.locator("#llm_train #submit").wait_for(timeout=60000)
-    page.wait_for_timeout(3000)
-    choose(page, "model", model, listed=True)
-    page.wait_for_timeout(3000)
-    choose(page, "dataset", dataset)
-    page.locator("#llm_train #hyper_param > button").click()
-    page.locator("#llm_train #learning_rate input, #llm_train #learning_rate textarea").first.fill("5e-4")
-    page.locator("#llm_train #num_train_epochs input, #llm_train #num_train_epochs textarea").first.fill(epochs)
-    page.locator("#llm_train #extra_params > button").click()
-    page.locator("#llm_train #more_params textarea").first.fill(other)
-    page.locator("#llm_train #more_params textarea").first.press("Tab")
-    page.wait_for_timeout(1000)
-    page.locator("#llm_train #submit").click()
-    page.wait_for_timeout(15000)
-    return {"errors": page.locator(".toast-body.error").all_inner_texts()}
+    shell = page.get_by_test_id("new-project")
+    page.locator("input[name=account]").or_(shell).first.wait_for(timeout=60000)
+    if not shell.count():
+        page.locator("input[name=account]").fill(account)
+        page.locator("input[type=password]").fill(password)
+        page.locator("button[type=submit]").click()
+        shell.wait_for(timeout=60000)
+
+    existing = page.get_by_test_id("project-link").filter(has_text=project)
+    if existing.count():
+        existing.first.click()
+    else:
+        shell.click()
+        page.get_by_test_id("project-name").fill(project)
+        page.get_by_test_id("project-create").click()
+    page.get_by_test_id("stage-train").click()
+    page.get_by_test_id("add-step").wait_for(timeout=30000)
+    # A new project offers its first step already; later ones are added.
+    if not page.get_by_test_id("train-step").count():
+        page.get_by_test_id("add-step").click()
+        page.get_by_test_id("recipe-sft-lora").click()
+    card = page.get_by_test_id("train-step").last
+
+    card.get_by_test_id("step-model").select_option(model)
+    # A read-only dataset is listed by its file name, below "Other sources".
+    options = card.get_by_test_id("step-dataset").locator("option")
+    stem = dataset.rsplit(".", 1)[0]
+    value = next(o.get_attribute("value") for o in options.all() if stem in o.inner_text() and o.get_attribute("value"))
+    card.get_by_test_id("step-dataset").select_option(value)
+
+    card.get_by_test_id("step-advanced").click()
+    page.get_by_test_id("drawer-tab-yaml").click()
+    yaml = page.get_by_test_id("drawer-yaml")
+    # The resolved arguments come first; replace their lines of the same name and add the others.
+    lines = [line for line in yaml.input_value().splitlines() if line.split(":")[0] not in arguments]
+    yaml.fill("\n".join(lines + [f"{key}: {value}" for key, value in arguments.items()]) + "\n")
+    page.get_by_test_id("drawer-apply").click()
+    page.get_by_test_id("drawer-done").click()
+
+    card.get_by_test_id("step-start").click()
+    run = page.get_by_test_id("run-card").last
+    run.wait_for(timeout=60000)
+    expect(run).to_have_attribute("data-status", re.compile("running|retrying|succeeded|failed"), timeout=120000)
+    errors = [text for text in page.locator("[role=alert]").all_inner_texts() if text.strip()]
+    if run.get_attribute("data-status") == "failed":
+        errors.append("The run failed.")
+    return {"errors": errors, "run": run.get_attribute("href")}
 
 
 # Open WebUI: sign in, on a fresh deployment by creating the administrator.

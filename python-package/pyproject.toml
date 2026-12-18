@@ -44,7 +44,6 @@ loaf = [
     "data/compose.terminal-webui.yml",
     "data/compose.mcpo-webui.yml",
     "data/compose.insight-telemetry.yml",
-    "data/compose.research-ui-gpu.yml",
     "data/compose.research-llm.yml",
     "data/compose.research-data.yml",
     "data/compose.research-online.yml",
@@ -63,6 +62,11 @@ loaf = [
     "data/docker/telemetry/*.py",
     "data/docker/swift/*.py",
     "data/docker/swift/requirements*.txt",
+    # Luntu: the gate, the Python package, its requirements and the frontend sources (not node_modules or a build).
+    "data/docker/luntu/*.py",
+    "data/docker/luntu/luntu/*.py",
+    "data/docker/luntu/requirements*.txt",
+    "data/docker/luntu/web/**",
     "data/docker/insight-openlit/*.xml",
     "data/docker/insight-openlit/LICENSE-APACHE-2.0.txt",
     "data/docker/insight-openlit-app/*.js",
@@ -82,4 +86,9 @@ loaf = [
 
 # Development records stay out of the installed package.
 [tool.setuptools.exclude-package-data]
-loaf = ["data/docs/records/*.md"]
+loaf = [
+    "data/docs/records/*.md",
+    "data/docker/luntu/web/node_modules/**",
+    "data/docker/luntu/web/build/**",
+    "data/docker/luntu/web/.svelte-kit/**",
+]

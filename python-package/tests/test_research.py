@@ -60,7 +60,8 @@ class SettingsTests(StockDefaultsTestCase):
     def test_each_services_mode_selects_the_services(self):
         settings = self.load("[insight.telemetry]\nenabled = manual\n[insight.openlit]\nenabled = manual\n"
                              "[research.ui]\nenabled = true\n")
-        self.assertEqual(insight.services(settings, "true"), (training.UI_SERVICE, training.GATE_SERVICE))
+        self.assertEqual(insight.services(settings, "true"),
+                         (training.RUNNER_SERVICE, training.UI_SERVICE, training.GATE_SERVICE))
         manual = insight.services(settings, "manual")
         self.assertEqual(manual, (*insight.COMPONENT["openlit"].services, insight.COLLECTOR))
 
@@ -243,7 +244,7 @@ class PlanTests(unittest.TestCase):
         self.assertIn("--no-deps", research.arguments)
         self.assertEqual(research.profiles, ("research",))
 
-    # The internal Ollama network joins the web UI only while it is configured.
+    # The internal Ollama network exists only while Luntu is configured, and only Ollama joins it.
     def test_the_research_network_overlay_follows_the_web_ui_setting(self):
         names = lambda **settings: [path.name for path in insight.compose_files(config.Settings(**settings))]
         self.assertEqual(names(), [])
@@ -252,7 +253,7 @@ class PlanTests(unittest.TestCase):
                          ["compose.insight-telemetry.yml", "compose.research-llm.yml"])
         overlay = (DATA / "compose.research-llm.yml").read_text()
         self.assertEqual(re.findall(r"^  ([a-z-]+):$", overlay, re.M),
-                         ["research-ui", "ollama-offline", "ollama-connected"])
+                         ["ollama-offline", "ollama-connected"])
         base = (DATA / "compose.yml").read_text()
         self.assertRegex(base, r"  research-llm:\n    internal: true")
         # Ollama itself is not changed by the base file: the network is not named by any base service.
@@ -262,7 +263,7 @@ class PlanTests(unittest.TestCase):
     def test_the_insight_lifecycle_never_touches_other_services(self):
         leftover, start = insight.lifecycle_steps("run", wait_timeout=60, start=(training.UI_SERVICE,),
                                                   profile="research")
-        self.assertEqual(leftover.arguments, ("rm", "--stop", "--force", training.GATE_SERVICE))
+        self.assertEqual(leftover.arguments, ("rm", "--stop", "--force", training.RUNNER_SERVICE, training.GATE_SERVICE))
         self.assertEqual(start.profiles, ("research",))
         self.assertIn("--no-deps", start.arguments)
         self.assertEqual(start.arguments[-1], training.UI_SERVICE)

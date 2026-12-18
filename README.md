@@ -213,12 +213,14 @@ deployment as [the transfer guide](docs/transfer.md#debian-import) describes.
 | [AMD GPU proposal](docs/proposals/done/amd-gpu-support.md) | ROCm and ROCDXG acceleration for native Debian and WSL2; implemented, ⚠️ untested on AMD hardware |
 | [Live model research and insight](docs/proposals/done/llm-insight.md) | Summary of the research workbench and the insight dashboards: decisions, evidence, gates and open items |
 | [Login service proposal](docs/proposals/rejected/login-service.md) | Historical design of the retired shared sign-in service |
-| [Research and adaptation platform proposal](docs/proposals/llm-research.md) | MS-SWIFT research with export to Ollama; M0 and M1 implemented, M1 author test pending |
-| [LLM research author test](docs/proposals/llm-research-author-test.md) | Step-by-step M1 author test on the GPU host with expected results and a results table |
-| [LLM research implementation to-do](docs/proposals/llm-research-todo.md) | Milestones, implementation steps and acceptance checks; later milestones awaiting approval |
-| [Knowledge-base training evaluation](docs/evaluation/llm-research-local.md) | Evaluation of continued pre-training, SFT data generation and Open WebUI knowledge bases for an offline engineering knowledge base, with gaps and decisions for the author |
-| [Knowledge-base training to-do](docs/evaluation/llm-research-todo.md) | Step-by-step pilot for the evaluation: the reduced toolset (Docling, Data-Juicer, glue scripts, special paths for PCB and code), each step's tools, effort, compute and disk |
-| [Luntu research UI evaluation](docs/evaluation/llm-research-luntu.md) | Evaluation of Luntu, a researcher web UI that ties conversion, curation, SFT generation, training and release together behind a typed job runner; deep check of the requirements, decisions, tools and assumptions against it, with options, effort and decisions for the author |
+| [LLM research hub](docs/proposals/llm-research/README.md) | Entry point for the LLM research proposals and evaluations: reading order, status, evidence marks, glossary and open author decisions |
+| [Research and adaptation platform](docs/proposals/llm-research/platform.md) | MS-SWIFT research with export to Ollama: goal, services, roles, volumes, requirement areas and roadmap; M0 and M1 implemented, M1 author test pending |
+| [Luntu research UI](docs/proposals/llm-research/luntu.md) | Evaluation of Luntu, the research UI that replaces the MS-SWIFT web UI, and its first version (M0): scope, user interface, frontend stack, author decisions and implementation contract |
+| [LLM research implementation to-do](docs/proposals/llm-research/todo.md) | Milestones M0 and M1 and phases P0 to P4 with their checks; later milestones awaiting approval |
+| [Luntu development state](docs/proposals/llm-research/devstate.md) | Where the stopped Luntu M0 work stands, the failing tests and the next steps |
+| [LLM research author test](docs/proposals/llm-research/author-test.md) | Step-by-step M1 author test on the GPU host with expected results and a results table |
+| [Knowledge-base training evaluation](docs/proposals/llm-research/knowledge.md) | Evaluation of continued pre-training, SFT data generation and Open WebUI knowledge bases for an offline engineering knowledge base, with gaps and decisions for the author |
+| [Knowledge-base training pilot to-do](docs/proposals/llm-research/pilot.md) | Step-by-step pilot for the knowledge-base evaluation: the toolset in use, each step's tools, effort, compute and disk |
 
 ## Development disclosure
 

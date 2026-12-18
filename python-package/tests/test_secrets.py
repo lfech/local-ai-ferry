@@ -95,7 +95,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
         self.assertEqual(passwords.stat().st_mode & 0o777, 0o600)
         self.assertNotIn(password, self.run_secrets()[1])
         _, output, _ = self.run_secrets("-v", "--allow-secrets-printing")
-        self.assertRegex(output, rf"\nResearch UI alice +{password} +config/research-ui.accounts.passwords\n")
+        self.assertRegex(output, rf"\nLuntu alice +{password} +config/research-ui.accounts.passwords\n")
         self.assertNotIn("scrypt", output)
         passwords.write_text("alice:stale\n")
         _, output, _ = self.run_secrets("-v", "--allow-secrets-printing")
@@ -103,3 +103,19 @@ class SecretsCommandTests(StockDefaultsTestCase):
         self.assertIn("not stored, renew: loaf research ui-account alice", output)
         training.remove_account(path, "alice")
         self.assertEqual(training.read_passwords(path), {})
+
+    # The two keys that loaf creates for Luntu are listed, and their values print only on request.
+    def test_luntu_keys(self):
+        self.write("[research.ui]\nenabled = manual\n")
+        _, output, _ = self.run_secrets()
+        self.assertIn("Luntu signing key  created when Luntu starts", output)
+        signing, runner = training.ensure_ui_keys(self.project)
+        _, output, _ = self.run_secrets()
+        self.assertRegex(output, r"Luntu signing key +config/research-ui.signing.key\n")
+        self.assertRegex(output, r"Luntu runner key +config/luntu-runner.key\n")
+        self.assertNotIn(signing.read_text(), output)
+        _, output, _ = self.run_secrets("-v", "--allow-secrets-printing")
+        self.assertIn(signing.read_text(), output)
+        self.assertIn(runner.read_text(), output)
+        self.write("[research.ui]\nenabled = false\n")
+        self.assertNotIn("Luntu signing key", self.run_secrets()[1])

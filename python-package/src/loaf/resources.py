@@ -134,8 +134,9 @@ def volumes(namespace: str) -> list[Resource]:
     expected[f"{namespace}-tools"] = "MCPO tools and state"
     for kind, keys in transfer.MANAGED_VOLUMES.items():
         for key in keys:
-            expected[f"{namespace}-{key}"] = {"models-research": "Research models",
-                                              "models-training": "Research training outputs"}.get(
+            expected[f"{namespace}-{key}"] = {
+                "models-research": "Research models", "research-datasets": "Research datasets",
+                "models-training": "Research training outputs", "luntu": "Luntu state"}.get(
                 kind, f"Insight data ({kind})")
     listed = {}
 

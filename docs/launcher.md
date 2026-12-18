@@ -13,8 +13,8 @@ The [README's Quick Setup](../README.md#quick-setup) lists the steps.
 ## Select models
 
 Loaf keeps two model stores. Chat models are single GGUF files that Ollama serves to
-Open WebUI; research models are safetensors folders that MS-SWIFT trains and vLLM
-evaluates in the research worker. The editable [config/models.ini](../config/models.ini)
+Open WebUI; research models are safetensors folders that Luntu trains with MS-SWIFT in the
+research worker. The editable [config/models.ini](../config/models.ini)
 selects both with one section per model.
 
 ```ini

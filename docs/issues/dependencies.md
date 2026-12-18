@@ -33,11 +33,12 @@ Risk is likelihood × impact. **Breaks** tells what triggers it:
 | [D17](#d17-open-terminal-internals) | Open Terminal's Python functions and API paths stay | Command time limit, idle stop and folders: [runner.py](../../python-package/src/loaf/data/docker/terminal-server/runner.py) | Image update | 3 | 3 | **9** |
 | [D20](#d20-ollama-model-store) | Ollama's `manifests`, `manifests-v2` and `blobs` layout and its Modelfile text | Import, backup and readiness: [import-models.py](../../python-package/src/loaf/data/docker/ollama/import-models.py), [transfer.py](../../python-package/src/loaf/transfer.py), [readiness.py](../../python-package/src/loaf/readiness.py) | Image update | 3 | 4 | **12** |
 | [D22](#d22-ms-swift-worker) | MS-SWIFT's checkpoint layout, `args.json` keys and `swift export` merge options; EvalScope's `EvalType.SERVICE`; the llama.cpp converter and `llama-quantize` | [export.py](../../python-package/src/loaf/data/docker/swift/export.py), [swift_common.py](../../python-package/src/loaf/data/docker/swift/swift_common.py) | Image update | 3 | 3 | **9** |
-| [D23](#d23-ms-swift-web-ui) | The MS-SWIFT web UI speaks plain HTTP and SSE and binds to `--server_name` | [gate.py](../../python-package/src/loaf/data/docker/swift/gate.py), `research-ui` in [compose.yml](../../python-package/src/loaf/data/compose.yml) | Image update | 3 | 4 | **12** |
+| [D23](#d23-ms-swift-command-line) | MS-SWIFT's `pt` and `sft` argument dataclasses, and the metric line that its training log prints | [schema.py](../../python-package/src/loaf/data/docker/swift/schema.py), [metrics.py](../../python-package/src/loaf/data/docker/luntu/luntu/metrics.py), [runner.py](../../python-package/src/loaf/data/docker/luntu/luntu/runner.py) | Image update | 3 | 4 | **12** |
 | [D24](#d24-openlit) | OpenLIT's sign-in routes, seeded account, `user` table, entrypoint and ClickHouse schema | [gate.js](../../python-package/src/loaf/data/docker/insight-openlit-app/gate.js), [start.sh](../../python-package/src/loaf/data/docker/insight-openlit-app/start.sh), [clickhouse-init.sh](../../python-package/src/loaf/data/docker/insight-openlit/clickhouse-init.sh) | Image update | 4 | 3 | **12** |
 | [D25](#d25-telemetry-collector) | The collector's configuration keys and metric names; OpenLIT accepts OTLP without a key | [collector.py](../../python-package/src/loaf/data/docker/telemetry/collector.py), [insight.py](../../python-package/src/loaf/insight.py) | Image update | 3 | 3 | **9** |
 | [D26](#d26-mcpo-and-searxng) | MCPO's flags and `MCPO_API_KEY`; SearXNG's settings and entrypoint | [runtime.py](../../python-package/src/loaf/data/docker/mcpo/runtime.py), [settings.yml](../../python-package/src/loaf/data/docker/searxng/settings.yml) | Image update | 3 | 3 | **9** |
 | [D21](#d21-ollama-environment) | Ollama still reads `OLLAMA_MODELS`, `OLLAMA_NOPRUNE`, `OLLAMA_NO_CLOUD` and `OLLAMA_CONTEXT_LENGTH` | [Dockerfile](../../python-package/src/loaf/data/docker/ollama/Dockerfile), [start-ollama-offline.sh](../../python-package/src/loaf/data/docker/ollama/start-ollama-offline.sh), [compose.yml](../../python-package/src/loaf/data/compose.yml) | Image update | 2 | 3 | **6** |
+| [D31](#d31-luntu-frontend-build) | SvelteKit 3.5.3, Svelte 5.61.1, Vite 8.4.4 and TypeScript 6.0.3 build Luntu's frontend in a pinned Node image, with the packages fetched from npm at build time | [package.json](../../python-package/src/loaf/data/docker/luntu/web/package.json), [Dockerfile](../../python-package/src/loaf/data/docker/luntu/Dockerfile) | Image update | | | |
 | [D27](#d27-vllm-base-image) | The vLLM image has `python3`, the MS-SWIFT packages it does not ship and its own torch and transformers, with the entrypoint cleared by loaf | [Dockerfile](../../python-package/src/loaf/data/docker/swift/Dockerfile), [requirements.txt](../../python-package/src/loaf/data/docker/swift/requirements.txt), [compose.yml](../../python-package/src/loaf/data/compose.yml) | Image update | 4 | 3 | **12** |
 | [D28](#d28-python-base-image) | The Python base has `python3` and `pip` installing into its system site-packages, Python 3.12 and Debian `apt-get` | [mcpo Dockerfile](../../python-package/src/loaf/data/docker/mcpo/Dockerfile), [telemetry Dockerfile](../../python-package/src/loaf/data/docker/telemetry/Dockerfile), [swift Dockerfile](../../python-package/src/loaf/data/docker/swift/Dockerfile) | Image update | 3 | 3 | **9** |
 | [D29](#d29-ollama-image-layout) | The Ollama image keeps `/usr/bin/ollama`, the libraries in `/usr/lib/ollama` and the `cuda_v12`, `cuda_v13` and `rocm*` folders where loaf copies them | [Dockerfile](../../python-package/src/loaf/data/docker/ollama/Dockerfile), [acceleration.py](../../python-package/src/loaf/acceleration.py) | Image update | 3 | 4 | **12** |
@@ -110,7 +111,7 @@ commands another way, the limit ends without an error. The [terminal Dockerfile]
 `import-models.py` finds a model's GGUF in the `FROM` line of `ollama show --modelfile` and replays saved Modelfiles
 with `ollama create`. Backups expect `manifests-v2/HOST/NAMESPACE/MODEL/TAG` links to `blobs/sha256-…` and regular
 files under `manifests/`; restore refuses any other member. Readiness only checks that the folders and a blob exist.
-Research no longer reads the store with a separate compare container (removed 2026-12-12). `loaf research export`
+Research reads the store without a separate compare container. `loaf research export`
 registers its GGUF with the running Ollama's `ollama create`, and its existence check and `loaf research list` ask the
 running Ollama's CLI; only without a running Ollama do they read `manifests*/` and the saved Modelfiles in the volume.
 
@@ -125,31 +126,32 @@ Ollama ignores a variable it no longer knows. Without `OLLAMA_NOPRUNE` it may pr
 
 ### D22 MS-SWIFT worker
 
-Since 2026-12-12 loaf only exports what the MS-SWIFT web UI trained. `export.py` relies on the undocumented
-`vN-DATE/checkpoint-N` layout below `ui/`, on `args.json` keeping `model`, `model_type`, `template`, `tuner_type`
+loaf only exports checkpoints that MS-SWIFT training wrote. `export.py` relies on the undocumented
+`checkpoint-N` folder below `ui/` (Luntu's runs are `luntu/ACCOUNT/PROJECT/RUN/checkpoint-N`), with a `trainer_state.json`, on `args.json` keeping `model`, `model_type`, `template`, `tuner_type`
 (earlier `train_type`) and `external_plugins`, on `adapter_config.json` and `adapter_model.safetensors` for LoRA, and
 on `swift export --merge_lora true --load_args false` with `--model`, `--model_type`, `--template` and `--adapters`.
 These fail loudly. A template that the registry resolves differently than in training does not: the GGUF then carries
 it without an error. The converter consists of `convert_hf_to_gguf.py` and a `conversion/` package, which the
-Dockerfile copies. In-training evaluation relies on `--eval_use_evalscope` and EvalScope 1.10.0, the last release
-with the `EvalType.SERVICE` that MS-SWIFT 4.6.2 uses; `swift eval` itself needs `opencompass` and is not used.
+Dockerfile copies. `loaf research measure` uses EvalScope 1.10.0, the last release with the `EvalType.SERVICE`
+that MS-SWIFT 4.6.2 uses; `swift eval` itself needs `opencompass` and is not used.
 
 **History:** 4.x renamed `swift.llm` to `swift.model` and `train_type` to `tuner_type`. 4.6.0 to 4.6.2 came within
 two months. vLLM 0.35.0 moves to Python 3.14 and CUDA 13.2.1, which the hashed requirements refuse at build time.
 [MS-SWIFT releases](https://github.com/modelscope/ms-swift/releases) ·
 [vLLM 0.35.0](https://github.com/vllm-project/vllm/releases/tag/v0.35.0)
 
-### D23 MS-SWIFT web UI
+### D23 MS-SWIFT command line
 
-The UI has no sign-in and can run commands (GHSA-9g2v-fgfh-65rx), so the gate and the internal network are its only
-barriers. The gate forwards HTTP and SSE without cookies or forwarded headers and refuses WebSocket upgrades;
-Gradio 5.32.1 uses a WebSocket only for streaming inputs. The environment variable `WEBUI_SERVER` would override
-`--server_name`. [webui.py](../../python-package/src/loaf/data/docker/swift/webui.py) adds the local models to
-`MODEL_MAPPING` with `ModelGroup` and `Model` before it starts the UI with `webui_main`; without these names the UI
-would not start, so check them on an update.
+Luntu's runner starts `swift pt` and `swift sft` in the worker image with arguments that come from fixed templates and from the
+settings form. Two parts depend on MS-SWIFT's text. [schema.py](../../python-package/src/loaf/data/docker/swift/schema.py) imports the `PretrainArguments` and
+`SftArguments` dataclasses and dumps the name, type, default, choices and help of every field as JSON; the runner builds the
+Advanced form from that. [metrics.py](../../python-package/src/loaf/data/docker/luntu/luntu/metrics.py) matches the dict that MS-SWIFT prints per logging step
+(`'global_step/max_steps'` with string values) and reads `loss`, `lr`, `epoch` and the `eval_*` values for the run view and
+the Evaluate stage. [jobs.py](../../python-package/src/loaf/data/docker/luntu/luntu/jobs.py) refuses some fields by name (`REFUSED`, `REFUSED_PREFIXES`), so an
+upstream field that loads plugins or reaches the network is refused only once its name is listed there.
 
-**History:** MS-SWIFT requires `gradio<5.33`, while Gradio is at 6.33. GitHub lists advisories for 5.32.1, such as
-GHSA-7hp7-4p35-3cx2 (cookie injection); the gate drops cookies, but exploitability was not tested.
+**History:** the pins are MS-SWIFT 4.6.2. Nothing at build time compares the form, the metrics or the refused list with
+MS-SWIFT; check the Advanced form and a run's loss chart after an MS-SWIFT update.
 
 ### D24 OpenLIT
 
@@ -208,6 +210,15 @@ The [Open WebUI Dockerfile](../../python-package/src/loaf/data/docker/open-webui
 
 **History:** the shipped tag is 0.13.4. D5 and D16 record the 0.13.5 changes to settings and tables; the layout of later releases was not checked for this entry.
 
+### D31 Luntu frontend build
+
+Luntu's static frontend is built in the `web` stage of [Dockerfile](../../python-package/src/loaf/data/docker/luntu/Dockerfile) with `npm ci` and `npm run build`, on the
+`node:24.16.0-trixie-slim` image pinned by digest that [docker/mcpo](../../python-package/src/loaf/data/docker/mcpo/Dockerfile) also uses. npm fetches the packages
+from the registry at build time on a connected host; the Dockerfile says nothing is downloaded at run time. The versions are in
+[package.json](../../python-package/src/loaf/data/docker/luntu/web/package.json): SvelteKit 3.5.3 (`@sveltejs/kit`, with `@sveltejs/adapter-static` 4.0.1), Svelte 5.61.1,
+Vite 8.4.4 (with `@sveltejs/vite-plugin-svelte` 7.3.3) and TypeScript 6.0.3. A release that breaks `npm ci` or the build, such as a
+new SvelteKit major version, needs a new pin.
+
 ## Scope of the checks
 
 Checked on 2026-12-06 with Engine 26.1.5 and Compose 2.26.1 on the WSL2 development host, and with Engine 29.10.1,
@@ -215,4 +226,4 @@ Compose 5.8.0 and Buildx 0.39.1 in a disposable nested daemon. Upstream history 
 and pull requests. The test containers and networks and the nested Docker image were removed; the `loaf` deployment
 was not changed.
 D20 to D26 come from the source at the pinned tags, release notes and `otelcol components` in the local collector image
-on 2026-12-10; the MS-SWIFT web UI and the worker image were not run for this.
+on 2026-12-10; the MS-SWIFT worker image was not run for this.

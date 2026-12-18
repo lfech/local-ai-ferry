@@ -1,63 +1,66 @@
-# Model training with MS-SWIFT
+# Model training with Luntu and MS-SWIFT
 
 [Project overview](../README.md) · [Commands](cli-help.md#research) ·
 [Settings](configuration.md#settings-and-shipped-defaults)
 
-The MS-SWIFT web UI trains and evaluates research models of the `NAMESPACE-models-research` volume; its outputs are kept in the
-`ui/` folder of the `NAMESPACE-models-training` volume. Loaf adds two commands: `loaf research export` turns a
-checkpoint of that folder into an Ollama chat model, and `loaf research measure` scores that model through Ollama.
+Luntu, the research web UI, trains research models of the `NAMESPACE-models-research` volume with MS-SWIFT. Its projects,
+datasets, runs and checkpoints are kept in the `ui/` folder of the `NAMESPACE-models-training` volume. Loaf adds three
+commands: `loaf research export` turns a checkpoint of that folder into an Ollama chat model, `loaf research measure`
+scores that model through Ollama, and `loaf research list` shows the checkpoints and exports. Researchers train in Luntu.
+MS-SWIFT is used only as a command-line tool inside the worker image.
 
 ## The workflow in short
 
 | Step | Where | What to do |
 | --- | --- | --- |
-| Start | Terminal | `loaf run` starts the chat and every service that is `enabled = true`: terminals, web search, the MS-SWIFT web UI |
-| Train | MS-SWIFT web UI, `http://localhost:3002` | Type `/models` in the model field and choose a model, type a dataset path such as `/data/train.jsonl` and press Enter, then "Begin" |
-| Export | Terminal | `loaf research export --as ferry` takes the newest checkpoint |
+| Start | Terminal | `loaf run` starts the chat and every service that is `enabled = true`: terminals, web search, Luntu |
+| Train | Luntu, `http://localhost:3002` | Create a project, add a dataset and start a training step; see [Luntu](#luntu-the-research-web-ui) |
+| Export | Luntu or terminal | Copy the export command that Luntu's Release stage shows, or run `loaf research export --as ferry` for the newest checkpoint |
 | Chat | Open WebUI, `http://localhost:3000` | Choose `ferry:latest` |
 | Update | Terminal | The same export command again |
 | Keep a version | Terminal | `loaf research keep ferry v1` adds `ferry:v1` |
 | Remove a version | Terminal | `loaf model rm ferry:v1` |
 
-Set `enabled = true` in `[research.training]` and `[research.ui]` first, run `loaf build`, `loaf download models` and
-`loaf research ui-account NAME`. `loaf secrets -v` shows the sign-in.
+Check that `[research.training]` and `[research.ui]` are `enabled = true` (both shipped that way), run `loaf build`,
+`loaf download models` and `loaf research ui-account NAME`. `loaf secrets -v` shows the sign-in.
 
 ## Enable research
 
 `[research.training] enabled = true` and `loaf build` build the `loaf/swift` worker image, which carries MS-SWIFT
-and the llama.cpp converter. vLLM has no switch of its own: `[images] swift_mode` decides. `cuda` (default, about 26 GB, uses the GPUs)
+and the llama.cpp converter. `[research.ui] enabled = true` also builds `loaf/luntu`, Luntu's image. vLLM has no switch of its own: `[images] swift_mode` decides. `cuda` (default, about 26 GB, uses the GPUs)
 builds on `vllm_image` with vLLM preinstalled; `cuda-slim` (GPU variant on a slim Python base) installs pinned vLLM wheels on
-`swift_image`; `cpu` (2.6 GB) builds on `swift_image` without vLLM, for hosts without a GPU and for tests. Serving-only deployments never build it. The web UI is described [below](#the-ms-swift-web-ui).
+`swift_image`; `cpu` (2.6 GB) builds on `swift_image` without vLLM, for hosts without a GPU and for tests. Serving-only deployments never build it. Luntu is described [below](#luntu-the-research-web-ui).
 The training volume is the `models-training` export type; the worker image belongs to the `swift` image group.
 [Configuration](configuration.md#settings-and-shipped-defaults)
 
 ## Export a checkpoint
 
-Train in the web UI, then pick a checkpoint and name its folder relative to `ui/`:
+Train in Luntu, then pick a checkpoint and name its folder relative to `ui/`. Luntu's runs are below
+`luntu/ACCOUNT/PROJECT/RUN/`:
 
 ```bash
 loaf research list
-loaf research export --as qwen-facts                  # the newest checkpoint
-loaf research export output/qwen2.5-0.5b-instruct/v0-20261212-101010/checkpoint-50 --as qwen-facts
+loaf research export --as qwen-facts                                          # the newest checkpoint
+loaf research export luntu/alice/p1/r7/checkpoint-50 --as qwen-facts
 ```
 
 `loaf research list` shows every checkpoint below `ui/` (up to six folder levels deep) with that path, LoRA, full or
 why `research export` would refuse it (path, external plugins, a base model outside `/models/NAME`, tuner or missing
 safetensors; that the base model is in the store, the export itself checks), the base model, the step, the last train loss and the last
-[evaluation scores](#evaluate-checkpoints-while-training), and the exports made from it. The step, loss and scores
-are what the web UI logged in the checkpoint's `trainer_state.json`, which every web UI account can change; an
+[evaluation scores](#evaluation), and the exports made from it. The step, loss and scores
+are what the training logged in the checkpoint's `trainer_state.json`, which the `ui/` folder can change; an
 export whose checkpoint state changed after the export is marked, since the export manifest holds its SHA-256:
 
 ```text
 Checkpoints (loaf-models-training, ui/)
-  output/qwen2.5-0.5b-instruct/v0-20261212-101010/checkpoint-50  LoRA  base /models/qwen2.5-0.5b-instruct  step 50  loss 0.3512  test_general_qa 0.9120  (eval_limit 20)  exported as qwen-facts
+  luntu/alice/p1/r7/checkpoint-50  LoRA  base /models/qwen2.5-0.5b-instruct  step 50  loss 0.3512  test_general_qa 0.9120  (eval_limit 20)  exported as qwen-facts
 Exports (loaf-models-training, exports/)
-  qwen-facts  checkpoint output/qwen2.5-0.5b-instruct/v0-20261212-101010/checkpoint-50  chat qwen-facts:latest  GGUF 3f2a9c81d0e4  served by Ollama
+  qwen-facts  checkpoint luntu/alice/p1/r7/checkpoint-50  chat qwen-facts:latest  GGUF 3f2a9c81d0e4  served by Ollama
     measured 0.8840 on ferry-qa.jsonl (general_qa, 20 samples) at 2026-12-12T10:45:12+00:00
 ```
 
-The checkpoint is LoRA or full-parameter and its `args.json` names a research model of the store, `/models/NAME` in the
-web UI, as its base model. Loaf refuses a path with `..`, an absolute path, a path that leaves `ui/` and a base
+The checkpoint is LoRA or full-parameter and its `args.json` names a research model of the store, `/models/NAME`, as its
+base model. Loaf refuses a path with `..`, an absolute path, a path that leaves `ui/` and a base
 model outside the store, before it changes anything. A LoRA checkpoint is merged into the base model; a full-parameter
 checkpoint is converted as it is. Both become a GGUF file with the pinned llama.cpp commit. `--quantization` selects
 `Q8_0` (default), `Q6_K`, `Q5_K_M`, `Q4_K_M` or `F16`; `--template` replaces the chat template of `args.json`.
@@ -71,8 +74,8 @@ the quantization, the tool versions and the GGUF's SHA-256. Pickled checkpoint f
 read.
 
 Loaf then registers the GGUF as the chat model `NAME` through the offline import container, as `loaf model import`
-does. The serving profile that runs stops for the import and starts again afterwards, on CPU if it served on CPU; the
-research web UI keeps running. The GGUF is copied into the models volume, its SHA-256 is checked, `ollama create`
+does. The serving profile that runs stops for the import and starts again afterwards, on CPU if it served on CPU; Luntu
+keeps running. The GGUF is copied into the models volume, its SHA-256 is checked, `ollama create`
 registers it, and the saved Modelfile that offline startup replays is written. Without a running serving profile, the
 command prints `loaf run offline` as the next step.
 `chat-import.json` next to the manifest records the chat name and the GGUF's SHA-256.
@@ -97,28 +100,32 @@ Without `keep`, the replaced version is gone. Open WebUI lists every kept versio
 administrator grants access. Remove models with `loaf model rm`, not in Open WebUI: the next offline start registers a
 model again whose saved definition still exists.
 
-## The MS-SWIFT web UI
+## Luntu, the research web UI
 
-`[research.ui] enabled = true` starts the MS-SWIFT web UI (`swift web-ui`) from the worker image with the same mounts and an offline
-environment; `manual` starts it with `loaf run research`, and `loaf stop research` stops it. The upstream UI has no
-accounts and can start training and run arbitrary commands inside its container, so loaf never publishes it. A
-sign-in gate, the `research-ui-gate` service from the same image, is the only way in, apart from a [temporary tunnel](#tensorboard) to another port of the container:
+`[research.ui] enabled = true` starts Luntu with the serving profile; `manual` starts it with `loaf run research`, and
+`loaf stop research` stops it. Luntu is the researchers' UI: they sign in, keep projects, upload datasets, start training
+steps, follow the runs and release a checkpoint. It runs no commands. It has no route out and no Docker socket. Its
+runner, `luntu-runner`, is the only research service with the Docker socket, and it starts only typed jobs from fixed
+templates: a `train-pt` or `train-sft` job for the training workers and a `download` job for a download worker (see
+[Downloads](#downloads)).
 
 | Part | Network | Sees |
 | --- | --- | --- |
-| `research-ui-gate` | Published on `127.0.0.1` at `[research.ui] port` (default 3002), and the internal network to the UI | The accounts file, read-only. No volumes. |
-| `research-ui` | The internal network alone, without a route out unless [`online = true`](#download-in-the-web-ui) | The research models read-only, at `/datasets` a read-only copy of every settings layer's `research/datasets/` that loaf refreshes before each start, the `ui/` folder of the training volume and the GPUs. Never the accounts file. |
+| `research-ui-gate` | Published on `127.0.0.1` at `[research.ui] port` (default 3002), and the internal network to Luntu | The accounts file, read-only. No volumes. |
+| `research-ui` (Luntu) | The internal network to the gate and the network to the runner, without a route out | The research models and datasets read-only, the `/data` folder, and the `ui/` folder of the training volume, where runs and uploads go. Never the accounts file. |
+| `luntu-runner` | Its own network to Luntu, with the Docker socket | Its key, the GPUs. It starts the training and download workers. |
 
-`loaf research list` shows the models for the model field. At its start the UI adds each `/models/NAME` to its model
-lists: type `/models` in the field and choose one. After `loaf download models`, `loaf restart research` adds the new
-ones. A model whose type MS-SWIFT cannot detect is not in the lists; type its path and choose its model type.
+The models of `loaf research list` are the research models of the store. Luntu lists them in the model choice of each
+training step, under "Research models". After `loaf download models`, `loaf restart research` adds the new ones.
+
+### Accounts
 
 The loaf administrator creates the accounts; nobody can register:
 
 ```bash
 loaf research ui-account alice            # creates alice, or gives alice a new password, and prints it once
 loaf research ui-account alice --remove   # deletes alice
-loaf run research                         # refuses to start the UI without an account
+loaf run research                         # refuses to start Luntu without an account
 ```
 
 The accounts live in `[research.ui] accounts_file`, `config/research-ui.accounts` by default, as one
@@ -126,113 +133,126 @@ The accounts live in `[research.ui] accounts_file`, `config/research-ui.accounts
 and keeps it in plain text in `research-ui.accounts.passwords` beside it, readable by the owner only, which
 `loaf secrets -v` shows. No container sees that file. The gate reads the file when
 it starts, so `ui-account` restarts a running gate, which signs every account out, and refuses to remove the last
-account while the UI runs. A session lasts 12 hours, or until `/loaf/logout`. Exports carry neither file;
+account while Luntu runs. A session lasts 12 hours, or until `/loaf/logout`. Exports carry neither file;
 create the accounts again after an import.
 
 Other services of the host, such as Open WebUI on another port, count as the same site for browser cookies. The
-gate therefore forwards no cookies to the UI, answers no request that scripts of another origin send, and forbids
-framing the UI. It takes four sign-ins at a time, answers more with 429, waits a second after each failed one and logs
+gate therefore forwards no cookies to Luntu, answers no request that scripts of another origin send, and forbids
+framing Luntu. It takes four sign-ins at a time, answers more with 429, waits a second after each failed one and logs
 every sign-in with its account name. The session cookie, `loaf_research_ui_` and the namespace, is `HttpOnly` and
 `SameSite=Strict`.
 
-Every account has the same full access to one shared UI process, with no separate researcher workspaces: an
-account is for operators who may run anything in the worker container, and removing it is how access ends. Reach
-the UI from another machine through your own SSH tunnel to the port; do not publish it to a network.
+Each account sees only its own projects, datasets, runs and checkpoints. Reach Luntu from another machine through your own
+SSH tunnel to the port; do not publish it to a network.
 
-### Train on your own data
+### Projects and the workflow
 
-Set a host folder in `config/config.ini`, then start the web UI again:
+The sidebar lists the projects of the account, with "+ New project" (name, description). A project has four stages,
+shown in its stepper: Data, Train, Evaluate and Release. The theme is System, Light or Dark.
+
+### Datasets
+
+Luntu reads four kinds of dataset:
+
+- uploads of the account, which the Data stage takes as JSON Lines (`.jsonl`) and validates before the upload is used;
+- the sample files of the settings layers' `research/datasets/`, read-only at `/datasets`;
+- the folder of `[research.ui] data_dir`, if set, read-only at `/data`, without a copy, so its size does not matter;
+- the datasets that a download brought in (see [Downloads](#downloads)).
+
+Set `data_dir` in `config/config.ini` and start Luntu again with `loaf run research`:
 
 ```ini
 [research.ui]
 data_dir = /path/to/my-data
 ```
 
-```bash
-loaf run research
-```
+New files in the folder appear at once. Changing `data_dir` recreates Luntu, which stops a running training. User
+1000 of the container must be able to read the files. Symbolic links that leave the folder do not work.
 
-The folder appears read-only at `/data`, without a copy, so its size does not matter. In the training tab, type the path
-of a file, such as `/data/train.jsonl`, as the dataset and press Enter; several files can be added. JSON Lines, JSON, CSV
-and Parquet work. One JSON line holds one example:
+One JSON line holds one example. A supervised (SFT) dataset holds `messages` (the chat) or `query` and `response`
+pairs; a continued pre-training (PT) dataset holds `text` or `messages` rows:
 
 ```json
 {"messages": [{"role": "user", "content": "Question"}, {"role": "assistant", "content": "Answer"}]}
 ```
 
-New files in the folder appear at once. Changing `data_dir` recreates the web UI, which stops a running training. User
-1000 of the container must be able to read the files. Symbolic links that leave the folder do not work.
+The Data stage previews the rows and lists up to 20 errors: a file with mixed formats, an unreadable or non-UTF-8 file,
+or a file without rows. The project ships the sample `config/research/datasets/ferry-facts.jsonl`, 30 chat examples to
+train on, and `ferry-qa.jsonl`, the same facts as question and answer rows for [measuring](#measure-an-exported-model-through-ollama).
 
-MS-SWIFT prepares each dataset on disk, in `ui/.cache/` of the training volume, which took about twice the size of the
-data in a test. While no training runs, delete it with
-`docker exec loaf-research-ui-1 rm -rf /runs/.cache`; `loaf export models-training` would otherwise save it too.
+### Training steps and recipes
 
-### Download in the web UI
+A training step starts from a base model, a research model or one of the account's checkpoints ("Checkpoints (continue
+training)"), and a dataset of the project or another source. The step's recipe sets the method and a few essential
+settings; everything else has a default that is one click away in the Advanced drawer.
 
-With `[research.ui] online = true`, the web UI can download models and datasets from Hugging Face by their
-`OWNER/NAME`. Changing the setting recreates the web UI.
+| Recipe | Method | Essential settings | Defaults |
+| --- | --- | --- | --- |
+| Fine-tuning (SFT, LoRA) | LoRA adapters | Epochs, learning rate, max length, global batch, LoRA rank | 3 epochs, learning rate 1e-4, max length 2048, global batch 16, LoRA rank 8, alpha 32 |
+| Fine-tuning (SFT, full) | All weights | Epochs, learning rate, max length, global batch, save every N steps | 2 epochs, learning rate 1e-5, global batch 16 |
+| Continued pre-training (LoRA) | LoRA adapters | Epochs, learning rate, max length, global batch, LoRA rank | 1 epoch, learning rate 1e-4, global batch 32, LoRA rank 16 |
+| Continued pre-training (full) | All weights | Epochs, learning rate, max length, global batch, save every N steps | 1 epoch, learning rate 1e-5, global batch 32 |
+
+Full training needs several times the memory of LoRA. Runs log every 5 steps, save a checkpoint every `save_steps` steps
+(100 by default) and keep the last two checkpoints.
+
+**Batch.** Luntu plans the per-device batch and gradient accumulation from the GPUs' free memory, so that the global
+batch is kept. The plan shows its reason, for example "N GPUs with at least X MiB free", "the model does not fit even with
+batch 1; training will probably run out of memory", "CPU mode: batch 1" or "batch set by you". The "Batch per GPU" and
+"Accumulation" fields override the plan. After an out-of-memory error, Luntu retries the run up to three times: it halves
+the per-device batch and raises the accumulation, for example "out of memory: per-device batch 8 -> 4, accumulation 2 -> 4",
+and the global batch stays the same.
+
+**Advanced.** The Advanced drawer shows every field of the MS-SWIFT command (`swift sft` or `swift pt`) with its own
+label. "Reset all" restores the recipe's defaults. The YAML tab shows the arguments exactly as they go to `swift`; it
+applies an edit only with "Apply" and "Revert" returns to the form. Some fields are never accepted, for safety: the external
+plugin, custom registration and remote-code settings, the Hugging Face push and token settings, the Ray and device group
+settings, and every `hub_` and `swanlab_` field. The list appears in the drawer.
+
+**Runs.** "Start" queues the run. A run is queued, running, retrying or finished, and it lists its attempts. The live view
+shows the loss chart, the step, the progress and the log; Luntu keeps the last 2000 log lines. "Cancel" stops a queued or
+running run. Each run keeps its folder `ui/luntu/ACCOUNT/PROJECT/RUN/`, with its checkpoints.
+
+### GPUs
+
+`[research.ui] gpus` decides which GPUs the runner gives to training jobs: `all` (default), `none` (training on the CPU) or
+the indices of the GPUs to use, such as `0,1`. Luntu runs one job per GPU at a time.
+
+### Evaluation
+
+The sft and pt recipes hold out a share of the dataset (`split_dataset_ratio`: 5 % for the SFT recipes, 2 % for the pt recipes),
+which MS-SWIFT evaluates every 100 steps. The Evaluate stage lists each checkpoint with its step, train loss and evaluation
+scores. The evaluation is a training-time check. Evaluate real work on examples kept out of training, and measure the
+exported model as below, before the administrator grants access to it.
+
+### Release
+
+The Release stage shows the export command of the best run: "Run this command on the host to turn the newest checkpoint
+into a chat model". It is the same command as `loaf research export luntu/ACCOUNT/PROJECT/RUN/checkpoint-N --as NAME`,
+[described above](#export-a-checkpoint).
+
+### Downloads
+
+With `[research.ui] online = true` (shipped), Luntu's Downloads box starts a download of a Hugging Face repository by its
+`OWNER/NAME`, optionally at a revision (`main` by default). With `online = false`, the box says "Downloads are off" and
+Luntu refuses the request with 403. Changing the setting recreates Luntu.
 
 | Download | Location |
 | --- | --- |
 | Models, and the raw files of datasets | `hub/` of the `loaf-models-research` volume |
 | Datasets, prepared for training | `datasets/` of the `loaf-models-training` volume |
 
-Web UI operators can run any command, so with this setting they can send data out and reach the host's network.
-Downloads are not pinned or checked as those of `loaf download` are. The models that loaf imported stay read-only.
+A download runs in its own worker on a network with a route out, only for the download. Luntu itself stays offline. Downloads are not pinned or
+checked as those of `loaf download` are. The models that loaf imported stay read-only.
 
 `loaf research export` refuses checkpoints of a downloaded model: add the model to
 [models.ini](models.md), run `loaf download models` and train on `/models/NAME`.
 
-### TensorBoard
+## Measure an exported model through Ollama
 
-"Start TensorBoard" in the UI starts it on `localhost` inside the container, on port 6006 or the next free one. Open a
-tunnel to the port that the UI shows, then browse to `http://localhost:6006` on the host:
-
-```bash
-loaf publish swift 6006:6006     # HOST_PORT:CONTAINER_PORT, until Ctrl+C
-```
-
-The tunnel listens on the host's loopback only and restarts nothing, so a running training continues. It has no
-sign-in: every user of the host can use it while it is open, and web UI operators decide what answers on the port.
-Close it when you are done.
-
-### Evaluate checkpoints while training
-
-MS-SWIFT's own `swift eval` and the UI's evaluation tab cannot run offline: they import `opencompass`, which the worker
-does not ship. Evaluate during training instead. In the training tab open "Extra settings" and enter the arguments in
-"Other params" (the `--name value` form, without spaces inside the JSON). With `swift_mode = cpu`, set the training
-precision to `float32`: the default `bfloat16` needs a GPU, and the UI then only shows "Error", the reason being in
-`docker logs` of the `research-ui` container:
-
-```text
---eval_use_evalscope true --eval_steps 50 --eval_limit 20 --eval_generation_config {"max_tokens":512,"temperature":0} --eval_dataset general_qa --eval_dataset_args {"general_qa":{"local_path":"/datasets/ferry-qa.jsonl"}}
-```
-
-The project ships two samples in `config/research/datasets/`: `ferry-facts.jsonl`, 30 chat examples to train on, and
-`ferry-qa.jsonl`, the same facts as `general_qa` questions and answers to evaluate and measure with. They show whether
-training took, not how well a model generalizes; evaluate real work on examples kept out of training.
-`--eval_generation_config` above matches the settings of `loaf research measure` (greedy, at most 512 tokens), so both
-scores of the same dataset can be compared.
-
-Each evaluation writes EvalScope's reports below the run's `eval/` folder and logs `test_general_qa`, the first metric's
-score, next to the loss; `loaf research list` shows it with the checkpoint. The UI's log view stops updating early:
-press "Show running status" again to refresh it. `/datasets` holds the settings layers' `research/datasets/` files. Two EvalScope formats work
-offline, with the default metrics (BLEU, Rouge and accuracy; the worker image carries NLTK's `punkt_tab`, so nothing is
-downloaded):
-
-| Dataset | One JSON line | Metrics |
-| --- | --- | --- |
-| `general_qa` | `{"question": "Which tool serves chat models?", "answer": "Ollama."}` (or `query`, or `messages`, with the target in `answer` or `response`) | BLEU, Rouge |
-| `general_mcq` | `{"id": "1", "question": "Which tool serves chat models?", "A": "Ollama", "B": "MS-SWIFT", "answer": "A"}` (choices A to J) | accuracy |
-
-For `general_mcq` use `--eval_dataset general_mcq`. Set `--check_model false` to stop MS-SWIFT from asking modelscope.cn for a
-newer model version, which fails without a network.
-
-### Measure an exported model through Ollama
-
-With the web UI turned on, the internal `research-llm` network, without a route out, connects the UI and a worker to the
-stock Ollama (`http://ollama-offline:11434/v1` in both serving profiles). Ollama's API has no sign-in, so web UI
-operators can also manage chat models through it. After the export, measure the model that Ollama serves with the same
+With `[research.ui]` enabled, the internal `research-llm` network, without a route out, connects Luntu and a worker to the
+stock Ollama (`http://ollama-offline:11434/v1` in both serving profiles). Ollama has no sign-in of its own, so only the research services on
+that network reach it. After the export, measure the model that Ollama serves with the same
 dataset and metrics:
 
 ```bash
@@ -246,10 +266,20 @@ SHA-256, EvalScope and MS-SWIFT versions, limit, scores) and EvalScope's report.
 latest score below the export, and the checkpoint's evaluation score in the checkpoint's line. Compare both on the
 same dataset before the administrator grants access to the chat model.
 
+`--type` selects the format of the dataset; without it, records with the fields `A`, `B` and `answer` are measured as
+multiple choice, all others as questions and answers. Two formats are measured, with the default metrics (BLEU and Rouge for
+questions and answers, accuracy for multiple choice; the worker image carries NLTK's `punkt_tab`, so nothing is downloaded):
+
+| Dataset | One JSON line | Metrics |
+| --- | --- | --- |
+| `general_qa` | `{"question": "Which tool serves chat models?", "answer": "Ollama."}` (or `query`, or `messages`, with the target in `answer` or `response`) | BLEU, Rouge |
+| `general_mcq` | `{"id": "1", "question": "Which tool serves chat models?", "A": "Ollama", "B": "MS-SWIFT", "answer": "A"}` (choices A to J) | accuracy |
+
 ## Export and import
 
 Transfer settings and images with the research data for disconnected use. The `models-research` and
-`models-training` types carry the safetensors models and the MS-SWIFT outputs. The worker image is in the `swift`
+`models-training` types carry the safetensors models, Luntu's runs and datasets (the `luntu` ledger and its `ui/`
+folder) and the exports. The worker image is in the `swift`
 group of `images`, which the default selection leaves out. Insight types are described in [Insight](insight.md#export-and-import). [Archive types](transfer.md#select-archive-types)
 
 Archives of the removed live research controller, with its `research` and `research-runs` types, are imported with the
@@ -257,7 +287,7 @@ release that created them. [Upgrade](upgrade.md#remove-the-research-controller)
 
 ## Acceptance check
 
-The worker gate trains a tiny model with MS-SWIFT as the web UI does, exports its LoRA and full-parameter checkpoints with
+The worker gate trains a tiny model with the MS-SWIFT commands that Luntu's runner starts, exports its LoRA and full-parameter checkpoints with
 the worker image, then answers a chat request from the exported GGUF in a disposable Ollama container. It downloads its
 model once at its pinned revision, so it needs Hugging Face access once:
 
@@ -271,4 +301,4 @@ Set `[tests] run_docker_tests` and `run_cpu_tests` to `true` to include the gate
 
 ## Limits
 
-- Check each exported model against held-out prompts before use. [Research proposal](proposals/llm-research.md)
+- Check each exported model against held-out prompts before use. [Research proposal](proposals/llm-research/platform.md)

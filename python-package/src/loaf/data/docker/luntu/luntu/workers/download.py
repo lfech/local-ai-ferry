@@ -1,0 +1,89 @@
+"""Download one Hugging Face model or dataset snapshot pinned to a commit, with a manifest of file hashes.
+
+Input: the JSON in LOAF_LUNTU_DOWNLOAD (`kind`, `repository`, `revision`) and the writable folder /target. Runs in the
+only worker that has a route out. It uses huggingface_hub of the worker image. Only safetensors, json, text, tokenizer
+and licence files of a model are taken, never Python or pickle files; a model without config.json and safetensors
+is refused before anything is downloaded.
+"""
+
+import fnmatch
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import time
+
+TARGET = "/target"
+MODEL_PATTERNS = ("*.safetensors", "*.json", "*.txt", "*.model", "*.tiktoken", "*.jinja", "LICENSE*")
+DATASET_PATTERNS = ("*.jsonl", "*.json", "*.parquet", "*.csv", "*.txt", "*.md", "LICENSE*")
+SAFE_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def fail(message):
+    print(f"error: {message}", flush=True)
+    sys.exit(1)
+
+
+def wanted(name, kind):
+    parts = name.split("/")
+    if not all(SAFE_PART.fullmatch(part) for part in parts):
+        return False
+    patterns = MODEL_PATTERNS if kind == "model" else DATASET_PATTERNS
+    return (kind != "model" or len(parts) == 1) and any(fnmatch.fnmatchcase(parts[-1], p) for p in patterns)
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def main():
+    from huggingface_hub import HfApi, hf_hub_download
+
+    request = json.loads(os.environ["LOAF_LUNTU_DOWNLOAD"])
+    kind, repository, revision = request["kind"], request["repository"], request.get("revision") or "main"
+    api = HfApi()
+    info = (api.model_info if kind == "model" else api.dataset_info)(repository, revision=revision)
+    commit = info.sha
+    if not re.fullmatch(r"[0-9a-f]{40}", commit or ""):
+        fail(f"{repository}@{revision} did not resolve to a commit")
+    names = sorted(sibling.rfilename for sibling in info.siblings or [] if wanted(sibling.rfilename, kind))
+    if kind == "model" and ("config.json" not in names or not any(n.endswith(".safetensors") for n in names)):
+        fail(f"{repository}@{commit} has no config.json and safetensors weights")
+    if not names:
+        fail(f"{repository}@{commit} has no dataset files of an accepted type")
+    print(f"{repository}@{commit}: {len(names)} files", flush=True)
+    folder = repository.replace("/", "--")
+    if os.path.exists(f"{TARGET}/{folder}"):
+        folder = f"{folder}--{commit[:12]}"
+    if os.path.exists(f"{TARGET}/{folder}"):
+        print(f"{folder} is already downloaded", flush=True)
+        return
+    staging = f"{TARGET}/.incoming-{os.getpid()}"
+    shutil.rmtree(staging, ignore_errors=True)
+    files = {}
+    try:
+        for number, name in enumerate(names, 1):
+            print(f"[{number}/{len(names)}] {name}", flush=True)
+            path = hf_hub_download(repository, name, revision=commit, repo_type=kind, local_dir=staging)
+            files[name] = {"size": os.path.getsize(path), "sha256": sha256(path)}
+        shutil.rmtree(f"{staging}/.cache", ignore_errors=True)
+        with open(f"{staging}/loaf-download.json", "w", encoding="utf-8") as stream:
+            json.dump({"format": 1, "kind": kind, "repository": repository, "revision": revision, "commit": commit,
+                       "downloaded": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "files": files},
+                      stream, indent=2, sort_keys=True)
+            stream.write("\n")
+        os.rename(staging, f"{TARGET}/{folder}")
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    print(f"done: {folder}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

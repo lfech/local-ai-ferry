@@ -887,6 +887,42 @@ class TransferTests(StockDefaultsTestCase):
             self.assertFalse(settings.web_search_enabled)
             self.assertIn("enabled = false", (recovered / "config.ini").read_text(encoding="utf-8"))
 
+    # The config type archives config.local.ini and models.local.ini beside their lists; a restore brings them back.
+    def test_config_type_carries_the_local_settings_and_model_lists(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            config_dir = root / "config"
+            config_dir.mkdir()
+            files = {"config.ini": "[webui]\nport = 3100\n", "config.local.ini": "[mcpo]\nenabled = true\n",
+                     "models.ini": "[models.chat.a]\n", "models.local.ini": "[models.chat.b]\n"}
+            for name, text in files.items():
+                (config_dir / name).write_text(text, encoding="utf-8")
+            archive = root / "config.tar"
+            transfer.archive_config(config_dir, archive, exclude_file=None)
+            with tarfile.open(archive) as saved:
+                self.assertEqual(saved.getnames(), [f"config/{name}" for name in sorted(files)])
+            transfer.stage_files(archive, root / "restore", "config")
+            for name, text in files.items():
+                self.assertEqual((root / "restore/config" / name).read_text(encoding="utf-8"), text)
+
+    # A restore pins the namespace, and the terminal and MCPO switches, in the file that wins for the key.
+    def test_restore_pins_values_in_the_local_file_that_sets_them(self):
+        with TemporaryDirectory() as folder:
+            recovered = Path(folder)
+            (recovered / "config.ini").write_text("[mcpo]\nenabled = true\n[web_search]\nenabled = true\n",
+                                                  encoding="utf-8")
+            (recovered / "config.local.ini").write_text("[mcpo]\nenabled = true\n[launcher]\nnamespace = old\n",
+                                                        encoding="utf-8")
+            settings = transfer.stage_configuration(recovered, (), self.destination / "config", "new",
+                                                    disable_mcpo=True, disable_web_search=True)
+            self.assertEqual((settings.namespace_name, settings.mcpo_enabled, settings.web_search_enabled),
+                             ("new", False, False))
+            # The key that only config.ini sets is pinned there; the keys of the local file stay there.
+            self.assertEqual((recovered / "config.ini").read_text(encoding="utf-8"),
+                             "[mcpo]\nenabled = true\n[web_search]\nenabled = false\n")
+            self.assertEqual((recovered / "config.local.ini").read_text(encoding="utf-8"),
+                             "[mcpo]\nenabled = false\n[launcher]\nnamespace = new\n")
+
     # The installers type carries the test wheel cache for both checkout and release layouts.
     def test_installers_type_carries_the_test_wheel_cache(self):
         names = ("aiohttp-3.11.16-py3-none-any.whl", "httpx-0.28.1-py3-none-any.whl",
@@ -1680,8 +1716,8 @@ class TransferTests(StockDefaultsTestCase):
 
     def test_shipped_defaults_leave_out_the_swift_image_and_the_training_volume(self):
         shipped = config.Settings()
-        self.assertEqual(shipped.default_volumes_included, ("models", "models-research", "chats", "terminals", "tools",
-                                                            "telemetry"))
+        self.assertEqual(shipped.default_volumes_included, ("models", "models-research", "research-datasets", "chats",
+                                                            "terminals", "tools", "luntu", "telemetry"))
         self.assertEqual(shipped.default_images_included, ("ollama", "open-webui", "open-terminal", "mcpo",
                                                            "web-search", "insight"))
         self.assertEqual(shipped.default_optional_parts, ("source", "config", "installers"))

@@ -17,6 +17,8 @@ from . import acceleration, assets
 
 
 CONFIG_NAME = "config.ini"
+# Beside config.ini in every layer: this installation's own values, overriding the file key by key and kept out of Git.
+LOCAL_CONFIG_NAME = "config.local.ini"
 # The default deployment's namespace. [launcher] namespace = NAME selects the namespace loaf-NAME.
 DEPLOYMENT = "loaf"
 # The system layer between the packaged defaults and a project's config/.
@@ -30,7 +32,8 @@ ARCHIVE_VERSION = 4
 ARCHIVE_VERSION_MIN = 3
 # What an export without types takes: [transfer] default_volumes_included, default_images_included and
 # default_optional_parts. Each value is explained in config/config.ini.
-TRANSFER_VOLUMES = ("models", "models-research", "chats", "terminals", "tools", "models-training", "telemetry")
+TRANSFER_VOLUMES = ("models", "models-research", "research-datasets", "chats", "terminals", "tools", "models-training",
+                    "luntu", "telemetry")
 TRANSFER_IMAGES = ("ollama", "open-webui", "open-terminal", "mcpo", "web-search", "swift", "insight")
 TRANSFER_PARTS = ("source", "config", "installers")
 # The upstream base images that the recipes patch, with the digests loaf is tested with (docs/configuration.md).
@@ -387,6 +390,18 @@ def service_mode_value(value: str) -> str:
     return value.lower()
 
 
+# The GPUs that research may use: all, none or a comma-separated list of GPU indices such as 0,1.
+def gpus_value(value: str) -> str:
+    text = value.strip().lower()
+    if text in ("all", "none"):
+        return text
+    parts = [part.strip() for part in text.split(",")]
+    if not all(part.isascii() and part.isdecimal() for part in parts) or len(set(map(int, parts))) != len(parts):
+        raise ValueError("expected all, none or a list of different GPU indices such as 0,1")
+
+    return ",".join(str(int(part)) for part in parts)
+
+
 # Keep retries fast enough to recover and slow enough not to hammer a destination.
 def retry_seconds_value(value: str) -> int:
     seconds = positive_int(value)
@@ -591,14 +606,16 @@ class Settings:
                                            env="LOAF_WEB_SEARCH_RESULT_COUNT")
 
 
-    # [research.training] enabled builds the MS-SWIFT worker image and turns on loaf research list, export and measure. [research.ui] starts the worker's MS-SWIFT web interface behind a sign-in gate on this host.
+    # [research.training] enabled builds the MS-SWIFT worker image and turns on loaf research list, export and measure. [research.ui] starts Luntu, the research web UI, and its runner behind a sign-in gate on this host.
     research_training_enabled: bool = setting("research.training", boolean_value, False)
     research_ui_enabled: str = setting("research.ui", service_mode_value, "false")
     research_ui_port: int = setting("research.ui", port_value, 3002, env="LOAF_RESEARCH_UI_PORT")
     research_ui_accounts_file: Path = setting("research.ui", path_value, Path("config/research-ui.accounts"))
-    # A host folder that the web UI mounts read-only at /data, and whether it may download from Hugging Face.
+    # A host folder that Luntu mounts read-only at /data, whether the runner may start Hugging Face download jobs
+    # (Luntu itself never has a route out), and the GPUs that the runner gives to training jobs.
     research_ui_data_dir: Path | None = setting("research.ui", optional_path_value, None)
     research_ui_online: bool = setting("research.ui", boolean_value, False)
+    research_ui_gpus: str = setting("research.ui", gpus_value, "all", env="LOAF_RESEARCH_UI_GPUS")
 
     # Each [insight.<service>] section decides its own service alone: false, true (it starts with the serving
     # profile) or manual (loaf run insight).
@@ -803,7 +820,7 @@ def load(*directories: Path, system: bool = False) -> Settings:
         if (system and directory == directories[-1]
                 and values.get("terminal_server_secret_file", TERMINAL_SECRET) == TERMINAL_SECRET):
             values["terminal_server_secret_file"] = directory / TERMINAL_SECRET.name
-        values.update(_read_values(directory / CONFIG_NAME))
+        values.update(_layer_values(directory))
 
     # system_config selects a layer and is not a deployment setting.
     values.pop("system_config", None)
@@ -833,12 +850,13 @@ def layers(defaults: Path, local: Path) -> tuple[Path, ...]:
     Later directories override earlier ones. Only the project's file can move or skip the system layer.
     """
     system = system_directory()
-    values = _read_values(local / CONFIG_NAME)
+    values = _layer_values(local)
 
     if "system_config" in values:
         system = values["system_config"]
-    if system is not None and "system_config" in _read_values(system / CONFIG_NAME):
-        raise ConfigError(f"{system / CONFIG_NAME}: set [launcher] system_config only in a project's config.ini.")
+    for name in (CONFIG_NAME, LOCAL_CONFIG_NAME):
+        if system is not None and "system_config" in _read_values(system / name):
+            raise ConfigError(f"{system / name}: set [launcher] system_config only in a project's {CONFIG_NAME}.")
 
     return tuple(dict.fromkeys(directory for directory in (defaults, system, local) if directory is not None))
 
@@ -861,6 +879,12 @@ def read_terminal_secret(path: Path) -> bytes:
 # Resolve a configured secret path inside the deployment directory.
 def terminal_secret_path(project: Path, configured: Path) -> Path:
     return assets.deployment_path(project, configured)
+
+
+# One layer's values: config.ini, then the keys of config.local.ini beside it. Each file is read and checked alone, so an
+# error names the file that holds it.
+def _layer_values(directory: Path) -> dict:
+    return {**_read_values(directory / CONFIG_NAME), **_read_values(directory / LOCAL_CONFIG_NAME)}
 
 
 # Read one layer's INI values and convert each key with its declared parser.
