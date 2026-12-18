@@ -208,11 +208,11 @@ def application(accounts: dict[str, str], key: bytes):
             password = form.get("password", [""])[0]
             stored = accounts.get(account)
             valid = await asyncio.to_thread(verify_password, password, stored or dummy) and stored is not None
-        if not valid:
-            print(f"research-ui-gate: failed sign-in for {account[:64]!r}", flush=True)
-            # A pause after each failure slows guessing without holding up other sign-ins.
-            await asyncio.sleep(FAILURE_DELAY)
-            return page(login_page("The account or the password is wrong."), status=401)
+            if not valid:
+                print(f"research-ui-gate: failed sign-in for {account[:64]!r}", flush=True)
+                # The slot stays taken through the pause, so parallel guesses are limited to the slots per second.
+                await asyncio.sleep(FAILURE_DELAY)
+                return page(login_page("The account or the password is wrong."), status=401)
         print(f"research-ui-gate: {account} signed in", flush=True)
         response = web.Response(status=303, headers={"Location": "/", "Cache-Control": "no-store"})
         response.set_cookie(COOKIE, sessions.create(account), max_age=SESSION_SECONDS, path="/", httponly=True,

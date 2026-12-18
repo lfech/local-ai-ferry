@@ -159,6 +159,12 @@ def web_url(address: str, port: int) -> str:
     return f"http://{host}:{port}"
 
 
+# Luntu's gate is named by its literal loopback address: a cookie is shared by every port of one host name, so the
+# session cookie of the gate must not reach Open WebUI or OpenLIT, which are printed as localhost.
+def research_url(port: int) -> str:
+    return f"http://127.0.0.1:{port}"
+
+
 # The address that browsers use for a dashboard: its https url behind a reverse proxy, else its published port.
 def dashboard_url(settings: config.Settings, name: str) -> str:
     """OpenLIT's browser address, used for its native sign-in redirects."""
@@ -232,7 +238,7 @@ def ready_entries(settings: config.Settings, *modes: str, profile: str | None = 
     def address(name: str) -> str:
         if name in DASHBOARDS:
             return dashboard_url(settings, name)
-        return web_url("127.0.0.1", settings.research_ui_port) if name == "ui" else "running"
+        return research_url(settings.research_ui_port) if name == "ui" else "running"
 
     return [(component.label, address(component.name)) for component in COMPONENTS
             if mode(settings, component.name) in modes and profile in (None, component.profile)]

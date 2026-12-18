@@ -9,6 +9,32 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-18 15:35 CET — Luntu M0 on CPU in the rx namespace, independent audit
+
+- Scope: working tree on `llm-research` after commit ef0c34e; experiment host (4 CPUs, 7 GB, no GPU); images
+  `loaf/luntu:rx` (rebuilt), `loaf/swift:rx` (MS-SWIFT 4.6.2 with EvalScope and `schema.py`), `local/pw:rx`.
+- Fast suite `../.venv/bin/python -m unittest discover -s tests -t .`: 859 OK, 78 skipped (186 failures at the
+  start). Luntu tests in `loaf/luntu:rx`: 212 OK, 2 skipped (they need Docker on the host).
+- `LuntuCpuEndToEndTests` (`RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1`): passed in 72 s, also after the audit fixes.
+- Live deployment through the CLI, tiny model `trl-internal-testing/tiny-Qwen3ForCausalLM`: sign-in through the gate,
+  upload, import from `data_dir` with the host file's SHA-256, SFT LoRA with a validation dataset (checkpoints 3 and 6
+  with `eval_loss` and `test_general_qa`), manifest (RUI-14), SSE events, export command, `loaf research export` and
+  `measure`, an online download job, cancel, refused arguments. Observed: worker `NetworkMode none`, read-only root,
+  `CapDrop ALL`, `no-new-privileges`, 1000:1000, only the job's datasets read-only and its run folder; Luntu on
+  internal networks only, no socket, uid 1000 with no capabilities; forged account headers and bad signatures 401;
+  one account cannot read another's run, project or dataset.
+- Browser: the training step of `workflow_browser.py` against the live deployment passed; `luntu_browser.py` against
+  the mock passed before the last frontend edit (`eval {}`, eval loss in the chart), after which only `svelte-check`
+  (0 errors) and the build ran. The full `test_browser_workflow` needs the GPU host.
+- Backup: `research-datasets` imported into another namespace with an identical tree digest; `luntu` refused there and
+  restored in its own namespace.
+- Found and fixed during verification: runs over 60 s failed (docker wait timeout); `loaf run research` failed on a
+  fresh namespace (missing `FOWNER` for the samples copy).
+- Independent audit (AI review, not a qualified security review): flag injection through list values (shown to load
+  a plugin in a sandboxed worker), lost cancel, symlink reads, submit/sync race, CPU fallback on a GPU host, samples
+  replaced under running jobs, denylist gaps, docs errors. All fixed with tests; open items are issues 19 to 25.
+- Not tested: GPU runs and autobatch on real GPUs, multi-account browser use, the release-executable import path.
+
 ## 2026-12-16 22:36 CET — Every suite with the new order and badges
 
 - Scope: staged tree on `llm-research` after commit 151f2fa, exported to a separate folder with the shipped

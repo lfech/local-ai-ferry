@@ -681,6 +681,40 @@ class TransferTests(StockDefaultsTestCase):
                          0, self.progress.getvalue())
         self.assertIn("loaf-models-training", self.volumes)
 
+    # Luntu's volumes travel under their own types: the datasets import into another namespace, its state does not.
+    def test_research_datasets_are_portable_and_the_luntu_state_belongs_to_its_deployment(self):
+        self.settings.write_text("[research.ui]\nenabled = true\n", encoding="utf-8")
+        for name in ("loaf-research-datasets", "loaf-luntu"):
+            self.volumes[name] = {"Name": name, "Labels": {}, "Driver": "local", "Options": None}
+        self.assertEqual(self.invoke("export", "research-datasets", "luntu"), 0, self.progress.getvalue())
+        self.assertEqual([item["type"] for item in self.manifest()["items"]], ["research-datasets", "luntu"])
+        self.assertEqual(self.invoke("export", "--dry-run", "volumes"), 0, self.progress.getvalue())
+        self.assertIn("research-datasets", self.output.getvalue())
+        self.assertIn("luntu", self.output.getvalue())
+
+        self.volumes.clear()
+        self.assertEqual(self.invoke("import", "luntu", "--archive", str(self.bundle), "--namespace", "v3", custom=False,
+                                     project=self.destination), 1, self.progress.getvalue())
+        self.assertIn("another namespace", self.progress.getvalue())
+        self.assertEqual(self.volumes, {})
+        self.assertEqual(self.invoke("import", "research-datasets", "--archive", str(self.bundle), "--namespace", "v3",
+                                     custom=False, project=self.destination), 0, self.progress.getvalue())
+        self.assertEqual(list(self.volumes), ["loaf-v3-research-datasets"])
+
+    # Without Luntu or the research worker, an alias leaves out the research volumes and a running Luntu blocks them.
+    def test_research_datasets_and_luntu_follow_the_research_services(self):
+        self.assertEqual(self.invoke("export", "--dry-run", "volumes"), 0, self.progress.getvalue())
+        self.assertNotIn("research-datasets", self.output.getvalue())
+        self.assertNotIn("luntu", self.output.getvalue())
+        self.settings.write_text("[research.ui]\nenabled = true\n", encoding="utf-8")
+        with patch("loaf.transfer.subprocess.check_output", return_value=b"abc123\n"):
+            for kind in ("research-datasets", "luntu"):
+                with self.subTest(kind=kind):
+                    self.assertEqual(self.invoke("export", kind, yes=False), 1)
+                    self.assertIn(f"The loaf-{kind} volume is in use", self.progress.getvalue())
+                    self.assertIn("loaf stop research", self.progress.getvalue())
+        self.assertEqual(list(self.export_dir.iterdir()) if self.export_dir.exists() else [], [])
+
     # The telemetry credentials travel in the export under the member name that import reads.
     def test_telemetry_export_carries_its_credentials(self):
         self.settings.write_text("[insight.openlit]\nenabled = true\n", encoding="utf-8")

@@ -3,14 +3,14 @@
   "online": true,
   "projects": [
     {
-      "id": 1,
+      "id": "p1",
       "name": "pcb-assistant",
       "description": "Questions about PCB layout rules",
       "stage": "train",
       "next": "Fine-tuning is running. When it finishes, check its evaluation scores."
     },
     {
-      "id": 2,
+      "id": "p2",
       "name": "vhdl-helper",
       "description": "",
       "stage": "data",
@@ -19,45 +19,88 @@
   ],
   "datasets": [
     {
+      "readonly": false,
+      "importable": false,
+      "valid": true,
+      "errors": [],
+      "missing": false,
+      "status": "ok",
       "id": "d1",
       "name": "pcb-corpus",
-      "project": 1,
+      "project": "p1",
       "rows": 18240,
-      "format": "pt"
+      "format": "pt",
+      "source": "upload"
     },
     {
+      "readonly": false,
+      "importable": false,
+      "valid": true,
+      "errors": [],
+      "missing": false,
+      "status": "ok",
       "id": "d2",
       "name": "pcb-qa v2",
-      "project": 1,
+      "project": "p1",
       "rows": 4120,
-      "format": "messages"
+      "format": "messages",
+      "source": "import"
     },
     {
-      "id": "d3",
-      "name": "alpaca-de (shared)",
+      "readonly": true,
+      "importable": false,
+      "valid": true,
+      "errors": [],
+      "missing": false,
+      "status": "ok",
+      "id": "samples:alpaca-de.jsonl",
+      "name": "alpaca-de.jsonl",
       "project": null,
       "rows": 52002,
       "format": "alpaca",
-      "readonly": true,
-      "source": "/datasets"
+      "source": "samples"
     },
     {
-      "id": "ro-first",
+      "readonly": true,
+      "importable": false,
+      "valid": true,
+      "errors": [],
+      "missing": false,
+      "status": "ok",
+      "id": "samples:pcb-val.jsonl",
+      "name": "pcb-val.jsonl",
+      "project": null,
+      "rows": 300,
+      "format": "messages",
+      "source": "samples"
+    },
+    {
+      "readonly": true,
+      "importable": true,
+      "valid": true,
+      "errors": [],
+      "missing": false,
+      "status": "ok",
+      "id": "data:first.jsonl",
       "name": "first.jsonl",
       "project": null,
-      "rows": 12,
-      "format": "messages",
-      "readonly": true,
-      "source": "/data"
+      "rows": null,
+      "format": null,
+      "source": "data"
     },
     {
-      "id": "ro-second",
-      "name": "second.jsonl",
-      "project": null,
-      "rows": 12,
-      "format": "messages",
       "readonly": true,
-      "source": "/data"
+      "importable": true,
+      "valid": true,
+      "errors": [],
+      "missing": false,
+      "status": "ok",
+      "id": "data:notes:second.jsonl",
+      "name": "notes/second.jsonl",
+      "project": null,
+      "rows": null,
+      "format": null,
+      "source": "data"
     }
   ],
   "models": [
@@ -96,12 +139,13 @@
   ],
   "checkpoints": [
     {
-      "path": "ui/luntu/anna/pcb-assistant/r1/checkpoint-300",
+      "path": "/runs/luntu/anna/pcb-assistant/r1/checkpoint-300",
       "run_id": "r1",
       "step": 300,
       "train_loss": 1.82,
       "eval": {
-        "eval_loss": 1.91
+        "loss": 1.91,
+        "general_qa": 0.31
       }
     }
   ],
@@ -110,74 +154,167 @@
       "id": "sft-lora",
       "command": "sft",
       "title": "Fine-tuning (SFT, LoRA)",
-      "description": "Teach the model your question and answer style.",
+      "description": "Teach a chat model your answers by training small adapter layers. Fast and light on memory.",
       "essentials": [
-        "num_train_epochs",
-        "learning_rate",
-        "max_length",
-        "per_device_train_batch_size"
+        {
+          "name": "num_train_epochs",
+          "label": "Epochs"
+        },
+        {
+          "name": "learning_rate",
+          "label": "Learning rate"
+        },
+        {
+          "name": "max_length",
+          "label": "Max length"
+        },
+        {
+          "name": "global_batch_size",
+          "label": "Global batch"
+        },
+        {
+          "name": "lora_rank",
+          "label": "LoRA rank"
+        }
       ],
       "defaults": {
+        "tuner_type": "lora",
         "num_train_epochs": 3,
         "learning_rate": 0.0001,
         "max_length": 2048,
-        "lora_rank": 8
+        "global_batch_size": 16,
+        "lora_rank": 8,
+        "lora_alpha": 32,
+        "target_modules": [
+          "all-linear"
+        ],
+        "warmup_ratio": 0.05,
+        "split_dataset_ratio": 0.05
       }
     },
     {
       "id": "sft-full",
       "command": "sft",
       "title": "Fine-tuning (SFT, full)",
-      "description": "Update all weights; needs much more memory.",
+      "description": "Train every weight of a chat model. Needs several times the memory of LoRA.",
       "essentials": [
-        "num_train_epochs",
-        "learning_rate",
-        "max_length"
+        {
+          "name": "num_train_epochs",
+          "label": "Epochs"
+        },
+        {
+          "name": "learning_rate",
+          "label": "Learning rate"
+        },
+        {
+          "name": "max_length",
+          "label": "Max length"
+        },
+        {
+          "name": "global_batch_size",
+          "label": "Global batch"
+        },
+        {
+          "name": "save_steps",
+          "label": "Save every N steps"
+        }
       ],
       "defaults": {
-        "num_train_epochs": 1,
-        "learning_rate": 2e-05,
-        "max_length": 2048
+        "tuner_type": "full",
+        "num_train_epochs": 2,
+        "learning_rate": 1e-05,
+        "max_length": 2048,
+        "global_batch_size": 16,
+        "save_steps": 100,
+        "warmup_ratio": 0.05,
+        "split_dataset_ratio": 0.05
       }
     },
     {
       "id": "pt-lora",
       "command": "pt",
       "title": "Continued pre-training (LoRA)",
-      "description": "Teach the model your domain text.",
+      "description": "Let a model read your documents (plain text rows) with small adapter layers.",
       "essentials": [
-        "num_train_epochs",
-        "learning_rate",
-        "max_length"
+        {
+          "name": "num_train_epochs",
+          "label": "Epochs"
+        },
+        {
+          "name": "learning_rate",
+          "label": "Learning rate"
+        },
+        {
+          "name": "max_length",
+          "label": "Max length"
+        },
+        {
+          "name": "global_batch_size",
+          "label": "Global batch"
+        },
+        {
+          "name": "lora_rank",
+          "label": "LoRA rank"
+        }
       ],
       "defaults": {
+        "tuner_type": "lora",
         "num_train_epochs": 1,
         "learning_rate": 0.0001,
-        "max_length": 4096,
-        "lora_rank": 16
+        "max_length": 2048,
+        "global_batch_size": 32,
+        "lora_rank": 16,
+        "lora_alpha": 32,
+        "target_modules": [
+          "all-linear"
+        ],
+        "warmup_ratio": 0.03,
+        "split_dataset_ratio": 0.02
       }
     },
     {
       "id": "pt-full",
       "command": "pt",
       "title": "Continued pre-training (full)",
-      "description": "Update all weights on domain text.",
+      "description": "Continue training every weight on your documents. Needs the most memory.",
       "essentials": [
-        "num_train_epochs",
-        "learning_rate",
-        "max_length"
+        {
+          "name": "num_train_epochs",
+          "label": "Epochs"
+        },
+        {
+          "name": "learning_rate",
+          "label": "Learning rate"
+        },
+        {
+          "name": "max_length",
+          "label": "Max length"
+        },
+        {
+          "name": "global_batch_size",
+          "label": "Global batch"
+        },
+        {
+          "name": "save_steps",
+          "label": "Save every N steps"
+        }
       ],
       "defaults": {
+        "tuner_type": "full",
         "num_train_epochs": 1,
         "learning_rate": 1e-05,
-        "max_length": 4096
+        "max_length": 2048,
+        "global_batch_size": 32,
+        "save_steps": 100,
+        "warmup_ratio": 0.03,
+        "split_dataset_ratio": 0.02
       }
     }
   ],
   "runs": [
     {
       "id": "r1",
-      "project": 1,
+      "project": "p1",
       "type": "pt",
       "recipe": "pt-lora",
       "title": "Continued pre-training (LoRA)",
@@ -196,19 +333,27 @@
       },
       "checkpoints": [
         {
-          "path": "ui/luntu/anna/pcb-assistant/r1/checkpoint-300",
+          "path": "/runs/luntu/anna/pcb-assistant/r1/checkpoint-300",
           "run_id": "r1",
-          "step": 300
+          "step": 300,
+          "train_loss": 1.82,
+          "eval": {
+            "loss": 1.91,
+            "general_qa": 0.31
+          }
         }
-      ]
+      ],
+      "error": null,
+      "finished": null,
+      "progress": null
     },
     {
       "id": "r2",
-      "project": 1,
+      "project": "p1",
       "type": "sft",
       "recipe": "sft-lora",
       "title": "Fine-tuning (SFT, LoRA)",
-      "model": "ui/luntu/anna/pcb-assistant/r1/checkpoint-300",
+      "model": "/runs/luntu/anna/pcb-assistant/r1/checkpoint-300",
       "dataset": "d2",
       "status": "running",
       "progress": 0.41,
@@ -223,7 +368,9 @@
         "estimate_mib": 17400,
         "reason": "Out of memory at batch 4: halved to 2, accumulation doubled to 16 (attempt 2)."
       },
-      "checkpoints": []
+      "checkpoints": [],
+      "error": null,
+      "finished": null
     },
     {
       "id": "r3",
@@ -232,7 +379,10 @@
       "kind": "model",
       "repository": "meta-llama/Llama-3.2-1B",
       "status": "succeeded",
-      "created": "2026-12-16T15:00:00Z"
+      "created": "2026-12-16T15:00:00Z",
+      "error": null,
+      "finished": null,
+      "progress": null
     }
   ]
 }

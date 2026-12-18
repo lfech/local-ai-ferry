@@ -423,6 +423,8 @@ services:
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     cap_add: [DAC_READ_SEARCH, SETUID, SETGID]
+    pids_limit: 256
+    mem_limit: 2g
     working_dir: /opt/luntu
     command: [python3, -m, luntu.app]
     secrets: [research-ui-signing, luntu-runner-key]

@@ -151,7 +151,9 @@ flowchart LR
 | `terminals` | Account folders | Chat containers |
 | `tools` | Tools, state, bearer key | MCPO |
 | `models-research` | Safetensors models with `loaf-model.json` | Luntu and export, read-only |
-| `models-training` | `ui/` runs and checkpoints, Luntu's `luntu/` ledger, exports with manifests | Luntu (`ui/` only), export |
+| `research-datasets` | `samples/`, `accounts/`, `hub/`: Luntu's processed datasets | Luntu, training workers read-only |
+| `models-training` | `ui/` runs and checkpoints, exports with manifests | Luntu (`ui/` only), export |
+| `luntu` | Luntu's ledger of projects, datasets and runs | Luntu |
 | `telemetry`, `telemetry-dashboard` | Traces, dashboards | OpenLIT |
 
 ## Export and import
@@ -159,8 +161,8 @@ flowchart LR
 - `loaf export` writes `YYYYMMDD-HHMM_local-ai-ferry/` with one gzip tar and the standalone launcher. The first member,
   `loaf.json`, lists every member with size and SHA-256; export prints the archive's SHA-256 for comparison over
   another channel. Before it changes anything, export and import show a table of each part and ask for confirmation.
-- Types: `source`, `config`, `installers`, `images`, `models`, `models-research`, `chats`, `terminals`, `tools`,
-  `models-training`, `telemetry`; aliases `project` and `volumes`.
+- Types: `source`, `config`, `installers`, `images`, `models`, `models-research`, `research-datasets`, `chats`, `terminals`, `tools`,
+  `models-training`, `luntu`, `telemetry`; aliases `project` and `volumes`.
 - Import checks every member before any change, refuses volumes in use or holding data, and applies types in a
   fixed order. It reads from a pipe, so an export can come over `ssh`.
 - All Docker work runs in disposable, network-disabled containers; a prepared host imports and starts offline.

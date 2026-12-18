@@ -511,7 +511,7 @@ def _insight_report(compose: Compose, reporter: _Reporter, containers) -> None:
                     # Dropped data is lost for that destination only.
                     print_result("WARN" if dropped else "OK", component.label, f"running; {line}")
             elif component.name == "ui":
-                address = insight.web_url("127.0.0.1", compose.settings.research_ui_port)
+                address = insight.research_url(compose.settings.research_ui_port)
                 print_result("OK", component.label, f"running at {address}")
             else:
                 address = insight.dashboard_url(compose.settings, component.name)

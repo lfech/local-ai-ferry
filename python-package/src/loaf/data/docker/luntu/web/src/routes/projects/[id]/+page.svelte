@@ -4,11 +4,12 @@
 	import { page } from '$app/state';
 	import { api, ACTIVE, STAGES, type Dataset, type DatasetDetail, type Models, type Project, type Recipe, type Run, type Stage, type Upload } from '../../../lib/api';
 	import { fail, refreshProjects } from '../../../lib/app.svelte';
-	import { num } from '../../../lib/util';
+	import { evalLabel, num } from '../../../lib/util';
 	import Stepper from '../../../lib/Stepper.svelte';
 	import TrainStep from '../../../lib/TrainStep.svelte';
 	import RunCard from '../../../lib/RunCard.svelte';
 	import Icon from '../../../lib/Icon.svelte';
+	import HostDatasets from '../../../lib/HostDatasets.svelte';
 
 	const id = $derived(page.params.id as string);
 
@@ -69,12 +70,18 @@
 	const datasets = $derived.by(() => {
 		const mine = project?.datasets ?? [];
 		const ids = new Set(mine.map((d) => String(d.id)));
-		return { mine, other: allDatasets.filter((d) => !ids.has(String(d.id))) };
+		// Raw host files are imported first (Data step), so only datasets that a worker can read are offered.
+		return { mine, other: allDatasets.filter((d) => !ids.has(String(d.id)) && !d.importable) };
 	});
+	const hostFiles = $derived(allDatasets.filter((d) => d.importable));
+	const refreshDatasets = () => Promise.all([load(), api.datasets().then((d) => (allDatasets = d))]).catch(fail);
+
+	// The project's runs come without checkpoints; the model list holds them, oldest first.
+	const checkpointsOf = (r: Run) => models.checkpoints.filter((c) => String(c.run_id) === String(r.id));
 
 	// A new step continues from the newest checkpoint of the step before it.
 	const lastRun = $derived(trainRuns[trainRuns.length - 1]);
-	const defaultModel = $derived(lastRun?.status === 'succeeded' ? (lastRun.checkpoints?.at(-1)?.path ?? '') : (models.models.find((m) => m.readable)?.path ?? ''));
+	const defaultModel = $derived(lastRun?.status === 'succeeded' ? (checkpointsOf(lastRun).at(-1)?.path ?? '') : (models.models.find((m) => m.readable)?.path ?? ''));
 	const defaultDataset = $derived(lastRun?.dataset ?? String(project?.datasets[0]?.id ?? ''));
 
 	// ---- data ----
@@ -108,7 +115,7 @@
 	// ---- evaluate / release ----
 	const runIds = $derived(new Set((project?.runs ?? []).map((r) => String(r.id))));
 	const checkpoints = $derived(models.checkpoints.filter((c) => runIds.has(String(c.run_id))));
-	const releasable = $derived(trainRuns.filter((r) => r.status === 'succeeded' && r.checkpoints?.length));
+	const releasable = $derived(trainRuns.filter((r) => r.status === 'succeeded' && checkpointsOf(r).length));
 	let releaseId = $state('');
 	let command = $state('');
 	let copied = $state(false);
@@ -163,7 +170,7 @@
 							<thead><tr><th>Dataset</th><th>Rows</th><th>Format</th><th></th></tr></thead>
 							<tbody>
 								{#each project.datasets as d (d.id)}
-									<tr><td>{d.name}</td><td>{d.rows ?? ''}</td><td>{d.format ?? ''}</td><td><button class="btn ghost" onclick={() => show(d)}>Preview</button></td></tr>
+									<tr><td>{d.name}{#if d.status && d.status !== 'ok'} <span class="pill {d.status}" title={d.errors?.[0] ?? ''}>{d.status}</span>{/if}</td><td>{d.rows ?? ''}</td><td>{d.format ?? ''}</td><td><button class="btn ghost" onclick={() => show(d)}>Preview</button></td></tr>
 								{/each}
 							</tbody>
 						</table>
@@ -189,6 +196,8 @@
 						{#if upload.sample.length}<pre class="sample">{upload.sample.slice(0, 3).map((s) => JSON.stringify(s, null, 1)).join('\n')}</pre>{/if}
 					{/if}
 				</form>
+
+				<HostDatasets files={hostFiles} projectId={project.id} onimported={refreshDatasets} />
 
 				{#if preview}
 					<div class="card">
@@ -232,8 +241,8 @@
 							<tbody>
 								{#each checkpoints as c}
 									<tr>
-										<td class="mono">{c.path}</td><td>{c.step ?? ''}</td><td>{num(c.train_loss)}</td>
-										<td>{#if c.eval}{#each Object.entries(c.eval) as [k, v]}<span class="pill">{k} {num(v)}</span> {/each}{:else}<span class="muted">not evaluated</span>{/if}</td>
+										<td class="mono">{c.path}</td><td>{c.step ?? ''}</td><td>{num(c.train_loss ?? undefined)}</td>
+										<td>{#if c.eval && Object.keys(c.eval).length}{#each Object.entries(c.eval) as [k, v]}<span class="pill">{evalLabel(k)} {num(v)}</span> {/each}{:else}<span class="muted">not evaluated</span>{/if}</td>
 										<td><a href="#/runs/{c.run_id}">Run</a></td>
 									</tr>
 								{/each}

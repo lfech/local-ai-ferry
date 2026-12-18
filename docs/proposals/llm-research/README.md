@@ -22,7 +22,7 @@ documents link to it. The life-cycle records are the [development record](../../
 | [platform.md](platform.md) | Design | In force. Researchers train in Luntu; MS-SWIFT is a command-line tool |
 | [luntu.md](luntu.md) | Evaluation, decisions and design | Decided in part on 2026-12-18; M0 in implementation |
 | [todo.md](todo.md) | Implementation to-do | Items with check marks; open items as marked |
-| [devstate.md](devstate.md) | Development state of Luntu M0 | Work stopped 2026-12-18; next steps listed |
+| [devstate.md](devstate.md) | Development state of Luntu M0 | CPU-verified and audited 2026-12-18; waits for commit and the author test |
 | [author-test.md](author-test.md) | Test procedure | Not yet run on the GPU host |
 | [knowledge.md](knowledge.md) | Evaluation | For the author's decision; nothing implemented |
 | [pilot.md](pilot.md) | To-do for the evaluation | Waits for the author's decisions (below) |

@@ -14,6 +14,7 @@ import time
 from importlib.metadata import PackageNotFoundError, version
 
 OUT = "/out"
+EVAL_FOLDER = "/tmp/loaf-eval"
 SAMPLE_SUFFIX = re.compile(r"#\d+$")
 METRIC_DICT = re.compile(r"\{[^{}]*'global_step/max_steps'[^{}]*\}")
 
@@ -43,6 +44,37 @@ def digest_of(path):
         return None
 
 
+def eval_row(row):
+    """`{query, response}` of a validation row (messages or query and response), or None when it has no answer."""
+    messages = row.get("messages") or row.get("conversations")
+    if messages:
+        pairs = [(m.get("role") or m.get("from"), m.get("content") or m.get("value")) for m in messages]
+        answers = [text for role, text in pairs if role in ("assistant", "gpt", "bot") and isinstance(text, str)]
+        questions = [text for role, text in pairs if role in ("user", "human") and isinstance(text, str)]
+        return {"query": questions[-1], "response": answers[-1]} if answers and questions else None
+    query = next((row[key] for key in ("query", "prompt", "input", "instruction", "question", "problem") if key in row), None)
+    response = next((row[key] for key in ("response", "answer", "output", "solution", "completion") if key in row), None)
+    return {"query": query, "response": response} if isinstance(query, str) and isinstance(response, str) else None
+
+
+def prepare_evaluation(job):
+    """Write the job's validation files as the query and response rows that EvalScope's custom QA dataset reads."""
+    if not job["evaluation"]:
+        return
+    os.makedirs(EVAL_FOLDER, exist_ok=True)
+    count = 0
+    with open(f"{EVAL_FOLDER}/val.jsonl", "w", encoding="utf-8") as target:
+        for path in job["evaluation"]:
+            with open(SAMPLE_SUFFIX.sub("", path), encoding="utf-8") as source:
+                for line in source:
+                    row = eval_row(json.loads(line)) if line.strip() else None
+                    if row:
+                        target.write(json.dumps(row, ensure_ascii=False) + "\n")
+                        count += 1
+    if not count:
+        sys.exit("error: the validation file has no rows with a question and an answer for the evaluation")
+
+
 def manifest(job, exit_code, started):
     datasets = []
     for path in job["inputs"]:
@@ -50,6 +82,8 @@ def manifest(job, exit_code, started):
         record = os.path.join(os.path.dirname(path), "dataset.json")
         datasets.append({"path": path, "sha256": digest_of(path),
                          "record_sha256": digest_of(record) if os.path.isfile(record) else None})
+    # The model digest is the SHA-256 of the model's record file (loaf-model.json from `loaf model`, or loaf-download.json
+    # of a download), which lists the SHA-256 of every weight file; hashing the weights again would cost minutes per run.
     folder = job["model"]
     model_record = next((digest_of(f"{folder}/{name}") for name in ("loaf-model.json", "loaf-download.json")
                          if os.path.isfile(f"{folder}/{name}")), None)
@@ -73,6 +107,7 @@ def main():
     log = open(f"{OUT}/train.log", "a", encoding="utf-8", buffering=1)
     print(f"--- attempt {job['attempt']}: per-device batch {job['batch']['per_device_batch']}, accumulation "
           f"{job['batch']['grad_accum']}, {job['batch']['nproc']} process(es)", file=log)
+    prepare_evaluation(job)
     child = subprocess.Popen(["swift", job["command"], *job["argv"]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     for number in (signal.SIGTERM, signal.SIGINT):
         signal.signal(number, lambda *_: child.terminate())

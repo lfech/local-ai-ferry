@@ -148,6 +148,16 @@ class DocumentationTests(unittest.TestCase):
                 value = shipped.get(name, key, fallback=None)
                 self.assertEqual(documented, "not set" if value is None else f"`{value}`" if value else "blank")
 
+    # Every archive type of BAK-4 is named in the guides that list the types.
+    def test_guides_list_every_archive_type(self):
+        from loaf import transfer
+
+        for name in ("cli-help.md", "architecture.md", "transfer.md"):
+            guide = (ROOT / "docs" / name).read_text(encoding="utf-8")
+            for kind in transfer.TYPES:
+                with self.subTest(guide=name, type=kind):
+                    self.assertIn(f"`{kind}`", guide)
+
     # The root README must link every guide under docs/.
     def test_root_readme_links_every_guide(self):
         targets = {unquote(link.path).lstrip("/") for link in markdown_links(ROOT / "README.md")

@@ -18,6 +18,12 @@ earlier ones, so the project has the final say:
 2. the system settings, by default in `/etc/loaf/config.ini`,
 3. the project's `config/config.ini`.
 
+`config.ini` holds the built-in defaults. Every layer may add a `config.local.ini` beside it: its keys override the
+same layer's `config.ini` key by key, and the file stays out of Git. It holds what is particular to this
+installation, such as which services run. The model list has the same companion: `models.local.ini` beside
+`models.ini` appends this installation's own entries, which `loaf model import` writes. The checkout's
+[example](examples/config/config.local.ini) turns every optional service on.
+
 Only a project's `config.ini` can move the system layer with `[launcher]
 system_config = PATH`. Set it blank to skip the system settings. The model
 list comes from the highest layer that has `models.ini`: the project, then
@@ -287,7 +293,7 @@ describe what a setting does. Change a value in the system or project
 | `[launcher] docker_env_enable` | `false` | No file beside the settings changes the deployment unnoticed. |
 | `[images] ollama_image` | `ollama/ollama:0.40.18` | The upstream base that the Ollama recipe patches. |
 | `[images] ollama_image_hash` | `1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec` | Pins the base by digest; empty leaves the tag unpinned. |
-| `[images] ollama_mode` | `cuda12` | Runs with NVIDIA drivers from 550, Debian 13's own driver package included. CUDA 13 (the code default `cuda13`) needs driver 580. [Ollama build recipes](#select-an-ollama-build-recipe) |
+| `[images] ollama_mode` | `cuda13` | Needs NVIDIA driver 580 or newer. Set `cuda12` in `config.local.ini` for drivers from 550, Debian 13's own driver package included. [Ollama build recipes](#select-an-ollama-build-recipe) |
 | `[images] webui_image` | `ghcr.io/open-webui/open-webui:v0.13.4-slim` | The `-slim` tag carries chat and SQLite: about 610 MB instead of 4.6 GB for the tag without `-slim`. |
 | `[images] webui_image_hash` | `0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676` | Pins the Open WebUI base by digest. |
 | `[images] vllm_image` | `vllm/vllm-openai:v0.34.0` | vLLM, the inference backend of MS-SWIFT and the base of the `cuda` research worker, built only with `[research.training]` or `[research.ui]`. vLLM has no switch of its own: `swift_mode` decides whether the worker has it. |
@@ -328,16 +334,16 @@ describe what a setting does. Change a value in the system or project
 | `[online] ollama_cloud` | `true` | The online profile exists for connected use. |
 | `[online] webui_downloads` | `true` | The online profile exists for connected use. |
 | `[transfer] export_dir` | `exports` | Export folders stay in the project. |
-| `[transfer] default_volumes_included` | `models, models-research, chats, terminals, tools, telemetry` | The volumes that an export without type names saves. `models-training` is large, so it is off by default. [Default selection](transfer.md#default-selection) |
+| `[transfer] default_volumes_included` | `models, models-research, research-datasets, chats, terminals, tools, luntu, telemetry` | The volumes that an export without type names saves. `models-training` is large, so it is off by default. [Default selection](transfer.md#default-selection) |
 | `[transfer] default_images_included` | `ollama, open-webui, open-terminal, mcpo, web-search, insight` | The image groups of an export without type names. `swift`, the MS-SWIFT worker image, is large, so it is off by default. |
 | `[transfer] default_optional_parts` | `source, config, installers` | `source` applies only in a checkout. `config` and `installers` let a disconnected host run without downloads. |
 | `[transfer] compression_level` | `4` | Balances archive size and compression time. |
 | `[transfer] archive_version_min` | `3` | Format 4 is the one this release writes; format 3 imports only its source, config, installers, images and models. |
-| `[terminal_server] enabled` | `true` | Models get a shell, compilers and package installation. |
+| `[terminal_server] enabled` | `false` | Off in the shipped defaults. `true` gives models a shell, compilers and package installation. |
 | `[terminal_server] secret_file` | `config/terminal-server.key` | The key stays with the project's settings, readable by its owner only. |
 | `[terminal_server] apt_source_file` | blank | Chat containers use the image's own APT sources. |
 | `[terminal_server] apt_repository_dir` | blank | No local repository is mounted. |
-| `[terminal_server] apt_keep_default_sources` | `true` | Chat containers install packages from Debian's mirrors wherever the host has a route. |
+| `[terminal_server] apt_keep_default_sources` | `false` | Chat containers install packages from Debian's mirrors wherever the host has a route. |
 | `[terminal_server] network` | `local` | Commands reach what the host reaches, such as package mirrors and LAN services. `isolated` suits untrusted input; `run` prints a note. |
 | `[terminal_server] webui_access` | `admins` | Administrators decide whether the other accounts get a terminal. |
 | `[terminal_server] tool_palette` | `standard` | Models get Open Terminal's file tools besides the command tool. |
@@ -352,23 +358,23 @@ describe what a setting does. Change a value in the system or project
 | `[terminal_server] command_wait_seconds` | `120` | Most commands return their output in the same tool call. |
 | `[terminal_server] volume_driver` | `local` | Docker's own driver. A quota-capable driver can limit the user volume. |
 | `[terminal_server] volume_options` | `{}` | Docker's own driver needs no options. |
-| `[mcpo] enabled` | `true` | Models get the prepared tools, by default the Time and Date tool. |
+| `[mcpo] enabled` | `false` | Off in the shipped defaults. `true` gives models the prepared tools, by default the Time and Date tool. |
 | `[mcpo] config_file` | `mcpo.json` | The definition stays beside `config.ini`. |
 | `[mcpo] npm_registry` | `https://registry.npmjs.org/` | The public registry serves the preparation; a LAN mirror can replace it. |
-| `[web_search] enabled` | `true` | Models can search the web. SearXNG sends queries to third-party search engines whenever the host has a route, also with the offline profile; `run` prints a note. |
+| `[web_search] enabled` | `false` | Off in the shipped defaults. `true` lets models search the web. SearXNG sends queries to third-party search engines whenever the host has a route, also with the offline profile; `run` prints a note. |
 | `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
-| `[research.training] enabled` | `true` | Builds the MS-SWIFT worker image of `[images] swift_mode` with `loaf build` and turns on `loaf research list`, `loaf research export` and `loaf research measure`. Exports then save the research training volume with `models-training` and the worker image with the `swift` group. Serving-only deployments stay light. [Research](research.md#export-a-checkpoint) |
-| `[research.ui] enabled` | `true` | Luntu, the research web UI: `true` starts it with the serving profile, `manual` with `loaf run research`. It builds the worker image too. [Luntu](research.md#luntu-the-research-web-ui) |
+| `[research.training] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_mode` with `loaf build` and turns on `loaf research list`, `loaf research export` and `loaf research measure`. Exports then save the research training volume with `models-training` and the worker image with the `swift` group. Serving-only deployments stay light. [Research](research.md#export-a-checkpoint) |
+| `[research.ui] enabled` | `false` | Luntu, the research web UI: `true` starts it with the serving profile, `manual` with `loaf run research`. It builds the worker image too. [Luntu](research.md#luntu-the-research-web-ui) |
 | `[research.ui] port` | `3002` | Host port of Luntu's sign-in gate, which listens on `127.0.0.1` only. |
 | `[research.ui] accounts_file` | `config/research-ui.accounts` | The sign-in accounts of Luntu, relative to the project, which `loaf research ui-account` manages. [Accounts](research.md#accounts) |
 | `[research.ui] data_dir` | blank | No extra folder is mounted. A host folder appears read-only at `/data` in Luntu, without a copy. [Datasets](research.md#datasets) |
-| `[research.ui] gpus` | `all` | The GPUs that Luntu's runner gives to training jobs, one job per GPU: `all`, `none` (training on the CPU) or indices such as `0,1`. [GPUs](research.md#gpus) |
+| `[research.ui] gpus` | `all` | The GPUs that Luntu's runner gives to training jobs, one training job at a time on them: `all`, `none` (training on the CPU) or indices such as `0,1`. [GPUs](research.md#gpus) |
 | `[research.ui] online` | `false` | Luntu itself has no route out. `true` lets its runner start download jobs from Hugging Face, each with its own network for the download only. `false` disables downloads. [Downloads](research.md#downloads) |
-| `[insight.telemetry] enabled` | `true` | Forwards Open WebUI's chat traces to OpenLIT. [Insight](insight.md) |
+| `[insight.telemetry] enabled` | `false` | Forwards Open WebUI's chat traces to OpenLIT. [Insight](insight.md) |
 | `[insight.telemetry] retry_seconds` | `120` | How long the OTLP exporter retries a failed request, from 5 to 3600 seconds. |
-| `[insight.openlit] enabled` | `true` | Starts OpenLIT and its ClickHouse database with the serving profile; `manual` starts them with `loaf run insight`. |
+| `[insight.openlit] enabled` | `false` | Starts OpenLIT and its ClickHouse database with the serving profile; `manual` starts them with `loaf run insight`. |
 | `[insight.openlit] port` | `3001` | Host port for the OpenLIT UI. |
 | `[insight.openlit] bind_address` | `127.0.0.1` | The UI answers only on this host. |
 | `[insight.openlit] url` | blank | OpenLIT at `bind_address:port`. `https://NAME` puts it behind a TLS reverse proxy: its sign-in redirects there, and `loaf integration nginx` or `apache2` prints its site. [Insight](insight.md#dashboards-behind-a-reverse-proxy) |

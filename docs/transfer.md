@@ -165,16 +165,18 @@ archive.
 | `images` | The core Ollama and Open WebUI images, plus the Open Terminal, MCPO, SearXNG, MS-SWIFT worker and OpenLIT images when available locally | The Docker image store |
 | `models` | Ollama blobs, manifests and saved Modelfiles | The `models` volume, merged |
 | `models-research` | The safetensors research models with their `loaf-model.json` manifests | A new or empty `models-research` volume, also in another namespace |
+| `research-datasets` | Luntu's processed datasets: the samples, the uploads and the imports from its data folder | A new or empty `research-datasets` volume, also in another namespace |
 | `chats` | The Open WebUI volume with accounts, chats, settings, [saved functions](open-webui.md#move-installed-functions) and terminal connections | A new or empty `chats` volume |
 | `terminals` | The user volume with each account's `/home/user` folder, and the terminal bearer key | A new or empty `terminals` volume and the configured key file |
 | `tools` | The selected definition, prepared npm and Python tools, tool state and bearer key | A new or empty `tools` volume and `mcpo.json` in the selected configuration directory |
-| `models-training` | Luntu's runs and datasets (`ui/`, with the `luntu` ledger) and the exports of the worker | A new or empty `models-training` volume, also in another namespace |
+| `models-training` | Luntu's runs (`ui/`) and the exports of the worker | A new or empty `models-training` volume, also in another namespace |
+| `luntu` | Luntu's ledger of projects, datasets and runs | A new or empty `luntu` volume of the same deployment only |
 | `telemetry` | OpenLIT's ClickHouse data, accounts, dashboard layouts and credentials | New or empty `telemetry` and `telemetry-dashboard` volumes and the configured credentials file |
 
 | Alias | Types |
 | --- | --- |
 | `project` | `config`, `installers` |
-| `volumes` | `models`, `models-research`, `chats`, `terminals`, `tools` and `models-training`. Import selects the types the archive contains. |
+| `volumes` | `models`, `models-research`, `research-datasets`, `chats`, `terminals`, `tools`, `models-training` and `luntu`. Import selects the types the archive contains. |
 
 `source` exists only in a source checkout. `terminals` always brings `chats`,
 which owns the accounts that the folders belong to. Open WebUI saves its
@@ -188,7 +190,7 @@ selects the system settings layer used for preflight as well as for subsequent
 commands. A system deployment keeps its configured terminal key path.
 
 The `chats`, `terminals`, `tools` and `telemetry` types stop the deployment's services before
-saving their volumes. The `models-research` and `models-training` types stop nothing: the export
+saving their volumes. The `models-research`, `research-datasets`, `models-training` and `luntu` types stop nothing: the export
 refuses, before it asks, while Luntu uses them; run `loaf stop research` first. Telemetry archives carry credentials in plaintext, like the
 terminal key. Import keeps matching credentials or installs the archived file.
 When a volume of these types fails to import, import removes the volumes of
@@ -209,7 +211,8 @@ Without type names, `loaf export` takes what `[transfer]` lists select in
 `config.ini`:
 
 - `default_volumes_included` names the volumes. The shipped value leaves out
-  `models-training`, which is large.
+  `models-training`, which is large. A `config.local.ini` beside `config.ini` can change it
+  ([layers](configuration.md#project-configuration)).
 - `default_images_included` names the image groups. The shipped value takes
   every group except `swift`, the MS-SWIFT worker image.
 - `default_optional_parts` names `source`, `config` and `installers`.
@@ -326,8 +329,8 @@ The folder name is `YYYYMMDD-HHMM_v1-2-3_local-ai-ferry`.
 Import selects the newest export for the requested namespace when searching
 an export directory. Inside a specific folder, it uses the saved namespace. It
 checks the saved image tags before loading images or extracting volumes. Only
-`source`, `installers`, `models`, `models-research` and `models-training`
-import into another namespace.
+`source`, `installers`, `models`, `models-research`, `research-datasets` and `models-training`
+import into another namespace; the others belong to their deployment.
 
 [Separate namespaces](launcher.md#run-a-separate-namespace)
 
@@ -356,8 +359,8 @@ user volume's ownership labels and storage settings against the settings in
 effect after the import. It warns when neither the archive nor this host has
 the Ollama or Open WebUI image. Nothing changes before all checks pass. Import
 applies the selected types in this order: `source`, `config`, `installers`,
-`images`, `models`, `models-research`, `chats`, `terminals`, `tools`,
-`models-training`, `telemetry`. Importing `config` keeps the export's
+`images`, `models`, `models-research`, `research-datasets`, `chats`, `terminals`,
+`tools`, `models-training`, `luntu`, `telemetry`. Importing `config` keeps the export's
 namespace and changes only the lines it needs in `config.ini`, so comments
 and other settings stay. Importing `models` or `chats` creates a missing volume with the
 labels that Compose gives its own volumes, so Compose later uses it without a

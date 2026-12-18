@@ -9,6 +9,7 @@ folder to a GGUF file in one disposable worker container without a network, and 
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import importlib.util
 import json
 import os
@@ -16,6 +17,7 @@ import secrets
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import sys
 from typing import Sequence
 
 from . import assets, config, models
@@ -46,12 +48,17 @@ STATE_VOLUME = "luntu"
 # copies in before each start; hub/ holds the dataset downloads of online mode.
 DATASETS_VOLUME = "research-datasets"
 SAMPLES_FOLDER = "samples"
+# Beside samples/: the digest of the files that it was copied from.
+SAMPLES_DIGEST = ".samples.sha256"
 # The network with a route out that only a download worker joins, while [research.ui] online is true.
 ONLINE_NETWORK = "research-online"
 VOLUME = "models-training"
 WORKER_USER = "1000:1000"
 SCRIPTS = "/opt/loaf-swift"
 LABEL = "loaf.research.worker"
+# The runner's label for the deployment of a worker; the export and measurement workers carry it too, so that
+# loaf docker lists them.
+NAMESPACE_LABEL = "loaf.luntu.namespace"
 DATASETS_DIR = Path("research/datasets")
 # An export is written here first and takes its name once Ollama has its model.
 PENDING = ".pending-"
@@ -122,7 +129,7 @@ def base_command(*, user: str = WORKER_USER, network: str = "none") -> list[str]
 # writable mount is the volume's exports/ folder, through a volume subpath, so a worker cannot touch ui/ or the root.
 def worker_command(namespace: str, checkpoint: str, export: str, quantization: str, template: str | None) -> list[str]:
     volume = volume_name(namespace)
-    command = [*base_command(), "-e", "HOME=/tmp", "--workdir", "/tmp",
+    command = [*base_command(), "--label", f"{NAMESPACE_LABEL}={namespace}", "-e", "HOME=/tmp", "--workdir", "/tmp",
                "--mount", f"type=volume,src={namespace}-models-research,dst=/models,readonly",
                "--mount", f"type=volume,src={volume},dst=/ui,volume-subpath={UI_FOLDER},readonly",
                "--mount", f"type=volume,src={volume},dst=/exports,volume-subpath={EXPORTS_FOLDER}"]
@@ -343,24 +350,56 @@ def samples_archive(layer_dirs: Sequence[Path]) -> bytes:
     return buffer.getvalue()
 
 
-# Replace samples/ of the research datasets volume with the settings layers' datasets, owned by Luntu's user and
-# read-only. The new folder is complete before it takes the old one's place, and online mode adds hub/ for the
-# dataset download workers. The files travel as a tar stream into a disposable container, which has no network.
+# A digest of the settings layers' dataset files, by name and content; it decides whether samples/ is up to date.
+def samples_digest(layer_dirs: Sequence[Path]) -> str:
+    digest = hashlib.sha256()
+    for name, source in sorted(datasets(layer_dirs).items()):
+        digest.update(f"{name}\0{hashlib.sha256(source.read_bytes()).hexdigest()}\n".encode())
+    return digest.hexdigest()
+
+
+# The Luntu workers of this deployment that run now, by container name: they may have samples/ mounted.
+def running_workers(project: Path, namespace: str) -> list[str]:
+    result = subprocess.run(["docker", "ps", "--format", "{{.Names}}", "--filter", f"label={LABEL}=1",
+                             "--filter", f"label={NAMESPACE_LABEL}={namespace}"], cwd=project, check=False,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return result.stdout.split() if result.returncode == 0 else []
+
+
+# Bring samples/ of the research datasets volume to the settings layers' datasets, owned by Luntu's user and
+# read-only. A running worker mounts samples/, and replacing the folder would leave it an empty one, so the copy is
+# skipped when the files are unchanged (a digest in the volume says so), and with a warning when workers run. The new
+# folder is complete before it takes the old one's place, and online mode adds hub/ for the dataset download
+# workers. The files travel as a tar stream into a disposable container, which has no network.
 def copy_samples(project: Path, namespace: str, layer_dirs: Sequence[Path], *, online: bool, verbose: int = 0) -> None:
     from .transfer import ensure_compose_volume
 
     archive = samples_archive(layer_dirs)
+    digest = samples_digest(layer_dirs)
     ensure_compose_volume(project, namespace, DATASETS_VOLUME)
-    script = ("set -eu; cd /datasets; rm -rf .samples-new .samples-old; mkdir .samples-new; "
-              "tar -xf - -C .samples-new --numeric-owner; "
-              f"chown -R {UI_USER}:{UI_USER} .samples-new; chown {UI_USER}:{UI_USER} /datasets; chmod 0555 .samples-new; "
-              f"if [ -e {SAMPLES_FOLDER} ]; then mv {SAMPLES_FOLDER} .samples-old; fi; "
-              f"mv .samples-new {SAMPLES_FOLDER}; rm -rf .samples-old"
+    mount = ["-v", f"{namespace}-{DATASETS_VOLUME}:/datasets"]
+    current = subprocess.run([*base_command(user="0:0"), *mount, "--entrypoint", "cat", models.image_name(namespace),
+                              f"/datasets/{SAMPLES_DIGEST}"], cwd=project, check=False, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True)
+    changed = current.returncode != 0 or current.stdout.strip() != digest
+    if changed and (workers := running_workers(project, namespace)):
+        print(f"Warning: the sample datasets changed, but {len(workers)} training worker(s) run and use them. "
+              "Luntu keeps the earlier samples until they end; run loaf restart research afterwards.", file=sys.stderr,
+              flush=True)
+        changed = False
+    script = ("set -eu; cd /datasets; "
+              + ("rm -rf .samples-new .samples-old; mkdir .samples-new; tar -xf - -C .samples-new --numeric-owner; "
+                 f"chown -R {UI_USER}:{UI_USER} .samples-new; chmod 0555 .samples-new; "
+                 f"if [ -e {SAMPLES_FOLDER} ]; then mv {SAMPLES_FOLDER} .samples-old; fi; "
+                 f"mv .samples-new {SAMPLES_FOLDER}; rm -rf .samples-old; "
+                 f"echo {digest} > {SAMPLES_DIGEST}; " if changed else "cat > /dev/null; ")
+              + f"chown {UI_USER}:{UI_USER} /datasets"
               + (f"; mkdir -p hub; chown {UI_USER}:{UI_USER} hub" if online else ""))
-    command = [*base_command(user="0:0"), "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "-i",
-               "-v", f"{namespace}-{DATASETS_VOLUME}:/datasets", "--entrypoint", "sh", models.image_name(namespace),
-               "-c", script]
-    run(command, project, verbose=verbose, what="Copying the sample datasets", input=archive,
+    # FOWNER: chmod and tar act on files that Luntu's user owns.
+    command = [*base_command(user="0:0"), "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER",
+               "-i", *mount,
+               "--entrypoint", "sh", models.image_name(namespace), "-c", script]
+    run(command, project, verbose=verbose, what="Copying the sample datasets", input=archive if changed else b"",
         stderr=subprocess.PIPE)
 
 
@@ -621,7 +660,8 @@ def record_import(project: Path, namespace: str, export: str, ollama_name: str, 
 # folder as the only writable mount, so the worker sees no model, no ui/ folder and no other export.
 def measure_command(namespace: str, export: str, dataset: Path, kind: str | None, limit: int | None) -> list[str]:
     volume = volume_name(namespace)
-    command = [*base_command(network=f"{namespace}_{LLM_NETWORK}"), "-e", "HOME=/tmp", "--workdir", "/tmp",
+    command = [*base_command(network=f"{namespace}_{LLM_NETWORK}"), "--label", f"{NAMESPACE_LABEL}={namespace}",
+               "-e", "HOME=/tmp", "--workdir", "/tmp",
                "--mount", f"type=bind,src={dataset.resolve()},dst=/dataset/{dataset.name},readonly",
                "--mount", f"type=volume,src={volume},dst=/exports,volume-subpath={EXPORTS_FOLDER}/{export}"]
     arguments = [f"/dataset/{dataset.name}", *(["--type", kind] if kind else []),

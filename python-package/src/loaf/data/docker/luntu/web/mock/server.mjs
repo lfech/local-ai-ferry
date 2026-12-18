@@ -1,5 +1,5 @@
 // Development only: serves build/ and a fake /api from mock/fixtures.json on http://127.0.0.1:8787.
-// Not part of the build and never shipped. Usage: npm run build && npm run mock  (MOCK_ONLINE=0 turns downloads off, MOCK_LOGIN=1 adds the gate sign-in stub)
+// Mirrors the routes and shapes of docker/luntu/luntu/app.py (ids are strings, errors are {error}). Not part of the build and never shipped. Usage: npm run build && npm run mock  (MOCK_ONLINE=0 turns downloads off, MOCK_LOGIN=1 adds the gate sign-in stub)
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -36,17 +36,30 @@ const schema = {
 	}))
 };
 
+// The worker's path of a dataset, as app.py hands it to the job (below /datasets).
+const workerPath = (d) => (d.source === 'samples' ? `/datasets/samples/${d.name}` : d.source === 'downloads' ? `/datasets/hub/${d.name}` : `/datasets/accounts/${d.id}/data.jsonl`);
+
 function plan(b) {
 	const r = fx.recipes.find((x) => x.id === b.recipe);
 	const o = b.overrides ?? {};
 	const errors = [];
 	if (!r) errors.push('Unknown recipe.');
-	for (const k of Object.keys(o)) if (schema.refused.includes(k)) errors.push(`Argument "${k}" is refused.`);
+	const d = fx.datasets.find((x) => x.id === String(b.dataset));
+	if (!d) errors.push('no such dataset');
+	else if (d.status !== 'ok') errors.push(`dataset ${d.name} has errors: ${d.errors[0]}`);
+	if (!fx.models.some((m) => m.path === b.model && m.readable) && !fx.checkpoints.some((c) => c.path === b.model)) errors.push(`model ${b.model} is not available: not listed`);
+	for (const k of Object.keys(o)) if (schema.refused.includes(k)) errors.push(`${k} is refused`);
+	const v = fx.datasets.find((x) => x.id === String(b.val_dataset));
+	if (b.val_dataset && !v) errors.push('no such dataset');
+	else if (v?.importable) errors.push(`import ${v.name} first`);
+	else if (v && v.status !== 'ok') errors.push(`dataset ${v.name} has errors: ${v.errors[0]}`);
 	const nproc = o.NPROC_PER_NODE ?? 1;
 	const pd = o.per_device_train_batch_size ?? 4;
 	const ga = o.gradient_accumulation_steps ?? 8;
-	const args = { model: b.model, dataset: [String(b.dataset)], ...(r?.defaults ?? {}), per_device_train_batch_size: pd, gradient_accumulation_steps: ga, output_dir: '/out', ...o };
+	const { global_batch_size, ...defaults } = r?.defaults ?? {};
+	const args = { model: b.model, dataset: [d ? (d.importable ? '/datasets/accounts/dimportedcopy/data.jsonl' : workerPath(d)) : String(b.dataset)], ...defaults, ...(v && !v.importable ? { val_dataset: [workerPath(v)], split_dataset_ratio: 0, eval_use_evalscope: true } : {}), per_device_train_batch_size: pd, gradient_accumulation_steps: ga, output_dir: '/out', ...o };
 	delete args.NPROC_PER_NODE;
+	delete args.global_batch_size;
 	const yaml = Object.entries(args).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join('\n') + '\n';
 	return { arguments: args, yaml, errors, autobatch: { nproc, per_device_batch: pd, grad_accum: ga, global_batch: nproc * pd * ga, estimate_mib: 15800, reason: 'GPU 0 has 23.1 GiB free; a 4B model with LoRA at length 2048 needs about 15.4 GiB at batch 4, keeping the recipe global batch of 32.' } };
 }
@@ -56,15 +69,15 @@ function events(req, res, id) {
 	res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
 	const run = fx.runs.find((r) => String(r.id) === id);
 	const send = (ev, data) => res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
-	const metric = (s) => ({ step: s * 5, epoch: +(s / 100).toFixed(2), loss: +(2.6 * Math.exp(-s / 38) + 1.2 + Math.sin(s) * 0.03).toFixed(4), lr: 1e-4 * (1 - s / 150), ...(s % 20 === 0 && s ? { eval: { eval_loss: +(2.7 * Math.exp(-s / 40) + 1.3).toFixed(4) } } : {}) });
+	const metric = (s) => ({ step: s * 5, epoch: +(s / 100).toFixed(2), loss: +(2.6 * Math.exp(-s / 38) + 1.2 + Math.sin(s) * 0.03).toFixed(4), lr: 1e-4 * (1 - s / 150), ...(s % 20 === 0 && s ? { eval: { loss: +(2.7 * Math.exp(-s / 40) + 1.3).toFixed(4) } } : {}) });
 	const logLine = (s) => `{'loss': ${metric(s).loss}, 'grad_norm': 0.9, 'learning_rate': ${metric(s).lr.toExponential(3)}, 'epoch': ${metric(s).epoch}, 'global_step/max_steps': '${s * 5}/${150 * 5}'}`;
 	if (!run) return res.end();
 	const done = run.status !== 'running';
 	const n = done ? 150 : 40;
-	send('status', { status: done ? 'running' : 'running', progress: 0 });
-	send('log', ['[INFO:swift] swift version: 4.0.2', '[INFO:swift] Loading the model ...']);
+	send('status', { status: 'running', progress: 0 });
+	send('log', { lines: ['[INFO:swift] swift version: 4.0.2', '[INFO:swift] Loading the model ...'] });
 	for (let s = 1; s <= n; s++) {
-		send('log', [logLine(s)]);
+		send('log', { lines: [logLine(s)] });
 		send('metric', metric(s));
 	}
 	if (done) {
@@ -74,7 +87,7 @@ function events(req, res, id) {
 	let s = n;
 	const t = setInterval(() => {
 		s++;
-		send('log', [logLine(s)]);
+		send('log', { lines: [logLine(s)] });
 		send('metric', { ...metric(s), progress: Math.min(s / 150, 1) });
 		if (s >= 150) { send('status', { status: 'succeeded', progress: 1 }); clearInterval(t); res.end(); }
 	}, 600);
@@ -116,39 +129,62 @@ http.createServer(async (req, res) => {
 	if (a === 'gpus') return json(res, { mode: 'gpu', gpus: [{ index: 0, name: 'NVIDIA RTX 4090', total_mib: 24564, free_mib: 7100 }], running: 1, queued: 0 });
 	if (a === 'projects') {
 		if (m === 'POST') {
-			const pr = { id: fx.projects.length + 1, name: body.name, description: body.description, stage: 'data', next: 'Upload a dataset.' };
+			if (fx.projects.some((x) => x.name === body.name)) return json(res, { error: 'you already have a project with this name' }, 400);
+			const pr = { id: 'p' + (fx.projects.length + 1), name: body.name, description: body.description ?? '', stage: 'data', next: 'Upload a dataset (JSONL with messages, query and response, or text) to start.' };
 			fx.projects.push(pr);
-			return json(res, pr, 201);
+			return json(res, { ...pr, datasets: [], runs: [] }, 201);
 		}
-		const withDetail = (pr) => ({ ...pr, datasets: fx.datasets.filter((d) => d.project === pr.id), runs: fx.runs.filter((r) => r.project === pr.id) });
-		if (!b) return json(res, fx.projects.map(withDetail));
+		const withDetail = (pr) => ({ ...pr, datasets: fx.datasets.filter((d) => d.project === pr.id), runs: fx.runs.filter((r) => r.project === pr.id).map((r) => ({ ...r, checkpoints: [] })) }); // runs of a project carry no checkpoints
+		if (!b) return json(res, fx.projects.map((pr) => ({ ...pr, datasets: [], runs: [] }))); // the list carries no details
 		const pr = fx.projects.find((x) => String(x.id) === b);
-		return pr ? json(res, withDetail(pr)) : json(res, { error: 'No such project.' }, 404);
+		return pr ? json(res, withDetail(pr)) : json(res, { error: 'no such project' }, 404);
 	}
 	if (a === 'models') return json(res, { models: fx.models, checkpoints: fx.checkpoints });
 	if (a === 'datasets') {
-		if (m === 'POST') return json(res, { id: 'd9', rows: 1200, format: 'messages', errors: ['row 17: "messages" must be a list'], sample: [{ messages: [{ role: 'user', content: 'Hello' }, { role: 'assistant', content: 'Hi' }] }] });
+		if (m === 'POST' && b === 'import') {
+			// Copies a raw file of /data into the project: the copy is an account dataset (source "import").
+			const src = fx.datasets.find((x) => x.id === body.id && x.importable);
+			if (!src) return json(res, { error: 'only files of the raw sources can be imported' }, 400);
+			const n = { ...src, id: 'dimp' + (fx.datasets.length + 1), project: body.project ?? null, rows: 12, format: 'messages', readonly: false, importable: false, source: 'import' };
+			fx.datasets.push(n);
+			return json(res, { id: n.id, rows: 12, format: 'messages', errors: [], sample: [] }, 201);
+		}
+		if (m === 'POST') {
+			const n = { id: 'd' + (fx.datasets.length + 1), name: 'qa', project: null, rows: 1200, format: 'messages', readonly: false, importable: false, source: 'upload', valid: false, errors: ['row 17: "messages" must be a list'], missing: false, status: 'invalid' };
+			fx.datasets.push(n);
+			return json(res, { id: n.id, rows: 1200, format: 'messages', errors: n.errors, sample: [{ messages: [{ role: 'user', content: 'Hello' }, { role: 'assistant', content: 'Hi' }] }] }, 201);
+		}
 		if (!b) return json(res, fx.datasets);
 		const d = fx.datasets.find((x) => x.id === b);
-		return json(res, { ...d, sample: [{ messages: [{ role: 'user', content: 'What is the minimum trace width?' }, { role: 'assistant', content: 'It depends on the current and the copper weight.' }] }] });
+		if (!d) return json(res, { error: 'no such dataset' }, 404);
+		return json(res, { ...d, ...(d.importable ? { rows: 12, format: 'messages' } : {}), sample: [{ messages: [{ role: 'user', content: 'What is the minimum trace width?' }, { role: 'assistant', content: 'It depends on the current and the copper weight.' }] }] });
 	}
 	if (a === 'recipes') return json(res, fx.recipes);
 	if (a === 'schema') return json(res, schema);
-	if (a === 'downloads') return fx.online ? json(res, { id: 'r4' }, 202) : json(res, { error: 'Downloads are off.' }, 403);
+	if (a === 'downloads') return fx.online ? json(res, { id: 'r4' }, 201) : json(res, { error: 'Downloads are off.' }, 403);
 	if (a === 'runs') {
 		if (b === 'plan') return json(res, plan(body));
 		if (m === 'POST' && !b) {
 			// A started run is added and shows as running.
-			const r = { id: 'r' + (fx.runs.length + 1), project: body.project, type: 'sft', recipe: body.recipe, title: fx.recipes.find((x) => x.id === body.recipe)?.title, model: body.model, dataset: body.dataset, status: 'running', progress: 0.05, attempts: 1, overrides: body.overrides, created: new Date().toISOString(), autobatch: plan(body).autobatch, checkpoints: [] };
+			const pl = plan(body);
+			if (pl.errors.length) return json(res, { error: pl.errors.join('; '), errors: pl.errors }, 400);
+			const rec = fx.recipes.find((x) => x.id === body.recipe);
+			const r = { id: 'r' + (fx.runs.length + 1), project: body.project, type: rec.command, recipe: body.recipe, title: rec.title, model: body.model, dataset: String(body.dataset), status: 'running', progress: 0.05, last_loss: null, attempts: 1, created: new Date().toISOString(), finished: null, error: null, autobatch: pl.autobatch, checkpoints: [] };
 			fx.runs.push(r);
 			return json(res, r, 201);
 		}
 		if (!b) return json(res, url.searchParams.has('project') ? fx.runs.filter((r) => String(r.project) === url.searchParams.get('project')) : fx.runs);
 		if (c === 'events') return events(req, res, b);
-		if (c === 'export') return json(res, { command: 'loaf research export ui/luntu/anna/pcb-assistant/r1/checkpoint-300 --as pcb-assistant' });
-		if (c === 'cancel') return json(res, {});
+		if (c === 'export') return json(res, { command: 'loaf research export luntu/anna/p1/r1/checkpoint-300 --as pcb-assistant-pt-lora', checkpoint: '/runs/luntu/anna/p1/r1/checkpoint-300' });
+		if (c === 'cancel') {
+			const r = fx.runs.find((x) => x.id === b);
+			if (!r) return json(res, { error: 'no such run' }, 404);
+			if (!['queued', 'running', 'retrying'].includes(r.status)) return json(res, { error: `the run is ${r.status}` }, 409);
+			r.status = 'cancelled';
+			return json(res, r);
+		}
 		const r = fx.runs.find((x) => String(x.id) === b);
-		return r ? json(res, r) : json(res, { error: 'No such run.' }, 404);
+		return r ? json(res, r) : json(res, { error: 'no such run' }, 404);
 	}
 	json(res, { error: 'Not found.' }, 404);
 }).listen(port, '127.0.0.1', () => console.log(`Luntu mock on http://127.0.0.1:${port}`));

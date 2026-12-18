@@ -136,6 +136,20 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get("/api/me", cookies=cookies)).status, 401)
 
     # Luntu answers 401 without the headers, which still shows that it is up.
+    # A failed sign-in keeps its slot through the pause, so parallel guesses beyond the slots get 429.
+    async def test_a_failed_sign_in_holds_its_slot_through_the_delay(self):
+        wrong = {"account": "alice", "password": "wrong"}
+        with mock.patch.object(self.gate, "FAILURE_DELAY", 0.5):
+            replies = await asyncio.gather(*(self.client.post("/loaf/login", data=wrong)
+                                             for _ in range(self.gate.MAX_SIGN_INS)))
+            self.assertEqual({reply.status for reply in replies}, {401})
+            held = [asyncio.ensure_future(self.client.post("/loaf/login", data=wrong))
+                    for _ in range(self.gate.MAX_SIGN_INS)]
+            await asyncio.sleep(0.2)
+            extra = await self.client.post("/loaf/login", data=wrong)
+            self.assertEqual(extra.status, 429)
+            self.assertEqual({reply.status for reply in await asyncio.gather(*held)}, {401})
+
     async def test_health_needs_no_account(self):
         self.assertEqual((await self.client.get("/loaf/health")).status, 200)
         await self.backend.close()

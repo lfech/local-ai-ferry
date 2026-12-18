@@ -3,7 +3,7 @@
 	import { page } from '$app/state';
 	import { api, ACTIVE, type Metric, type Run, type RunStatus } from '../../../lib/api';
 	import { app, fail, projectName } from '../../../lib/app.svelte';
-	import { num, payload } from '../../../lib/util';
+	import { evalLabel, num, payload } from '../../../lib/util';
 	import LossChart from '../../../lib/LossChart.svelte';
 
 	const MAX_LINES = 2000; // kept in memory
@@ -39,7 +39,7 @@
 			if (closed) return;
 			run = r;
 			status = r.status;
-			progress = r.progress;
+			progress = r.progress ?? undefined;
 			es = new EventSource(api.eventsUrl(id));
 			let opened = false;
 			es.onopen = () => {
@@ -98,7 +98,8 @@
 	async function cancel() {
 		cancelling = true;
 		try {
-			await api.cancel(page.params.id as string);
+			const r = await api.cancel(page.params.id as string);
+			if (r?.status) status = r.status;
 		} catch (e) {
 			fail(e);
 		} finally {
@@ -142,7 +143,7 @@
 					{#if last}<span class="muted small">step {last.step}{#if last.epoch !== undefined}, epoch {num(last.epoch, 3)}{/if}{#if last.loss !== undefined}, loss {num(last.loss)}{/if}{#if last.lr !== undefined}, lr {last.lr.toExponential(1)}{/if}</span>{/if}
 				</div>
 				<LossChart {metrics} />
-				{#if lastEval}<div class="row wrap small" style="margin-top:8px">Evaluation {#each Object.entries(lastEval) as [k, v]}<span class="pill">{k} {num(v)}</span>{/each}</div>{/if}
+				{#if lastEval}<div class="row wrap small" style="margin-top:8px">Evaluation {#each Object.entries(lastEval) as [k, v]}<span class="pill">{evalLabel(k)} {num(v)}</span>{/each}</div>{/if}
 			</div>
 		{/if}
 
@@ -151,10 +152,21 @@
 			<pre class="log mono" bind:this={logEl} {onscroll} aria-live="off" >{lines.length ? lines.slice(-SHOWN).join('\n') : 'Waiting for output...'}</pre>
 		</div>
 
+		{#if run.error}<div class="card error" role="alert">{run.error}</div>{/if}
+
 		{#if run.checkpoints?.length}
-			<div class="card">
-				<h2>Checkpoints</h2>
-				<ul class="cps">{#each run.checkpoints as c}<li><span class="mono">{c.path}</span> <span class="muted small">{c.step ? `step ${c.step}` : ''}</span></li>{/each}</ul>
+			<div class="card" style="padding:0;overflow-x:auto" data-testid="run-checkpoints">
+				<table>
+					<thead><tr><th>Checkpoint</th><th>Step</th><th>Train loss</th><th>Evaluation</th></tr></thead>
+					<tbody>
+						{#each run.checkpoints as c (c.path)}
+							<tr>
+								<td class="mono">{c.path}</td><td>{c.step ?? ''}</td><td>{num(c.train_loss ?? undefined)}</td>
+								<td>{#if c.eval && Object.keys(c.eval).length}{#each Object.entries(c.eval) as [k, v]}<span class="pill">{evalLabel(k)} {num(v)}</span> {/each}{:else}<span class="muted">not evaluated</span>{/if}</td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
 			</div>
 		{/if}
 	{/if}
@@ -166,5 +178,4 @@
 	.facts { display: flex; gap: 6px 18px; flex-wrap: wrap; }
 	.warn { color: var(--warn); }
 	.log { background: var(--bg-sunk); border-radius: 8px; padding: 10px; margin: 8px 0 0; height: 280px; overflow: auto; white-space: pre-wrap; word-break: break-all; }
-	.cps { margin: 8px 0 0; padding-left: 18px; }
 </style>

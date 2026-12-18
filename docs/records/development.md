@@ -9,6 +9,32 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-18 15:35 CET — Luntu M0 completed for the CPU check; audit findings fixed
+
+- Continued from [devstate](../proposals/llm-research/devstate.md) after commit ef0c34e; the main branch was not merged
+  (author's earlier choice).
+- Backend and runner: training workers see datasets only below `/datasets` (`accounts/ID`, `samples`, `hub`), each
+  subpath read-only. Checkpoint evaluation (RUI-7): a validation dataset id in `POST runs/plan` and `POST runs` adds
+  EvalScope's `general_qa` on that file, offline; MS-SWIFT logs its score as `test_general_qa` (Rouge-L-R) beside
+  `eval_loss`, and Luntu shows both per checkpoint (`eval`, `{}` when none). The docker wait no longer stops at the
+  60 s request limit.
+- Frontend: aligned with `app.py`; import from `data_dir`, the evaluation choice in the train step, evaluation per
+  checkpoint.
+- Integration: Luntu tests registered in `testgroups.py`; settings table after the config reset; archive types
+  `research-datasets` (portable) and `luntu`; the samples copy runs under the project lock, only when its content
+  changed and never under running workers; Luntu's URL is printed as `127.0.0.1`; the gate keeps its sign-in slot
+  through the failure delay; research workers carry the namespace label for `loaf docker`; Luntu gets memory and
+  process limits.
+- Audit fixes: list or text values starting with `-` are refused (they reached `swift` as flags); `local_repo_path`,
+  `extra_eval_args` and `model_kwargs` refused, the evaluation fields restricted, and every field of the 336-field
+  schema classified in `tests/fixtures/luntu_schema_fields.json`; a cancel during container creation or between
+  out-of-memory retries now holds; worker-written files are opened without following links; runs being submitted are
+  not reported lost; a GPU host whose probe fails no longer trains on the CPU; finished runner jobs are pruned; the
+  out-of-memory check reads only the final exception lines; Luntu writes a failure manifest when the worker left none.
+- Author request: requirements updated. SYS-7, CFG-1, RES-2, RUI-2, RUI-5, RUI-6, RUI-8 to RUI-10, RUI-12 to RUI-14,
+  BAK-4 and RST-5 marked verified; RUI-12 names the classified schema fixture and the wider refused list (issue 24).
+- Issues 1, 7 and 24 closed; 19 to 23 and 25 open. Guides: research, configuration, transfer, CLI help, architecture.
+
 ## 2026-12-16 21:52 CET — Browser suite in loaf test, suites by runtime, project lookup, model paths for MS-SWIFT
 
 - Author requests. CFG-4 and EXP-6 amended, RUI-9 added; `testing.md` describes the suites and their order.

@@ -30,6 +30,8 @@ COMPOSE_NETWORK_LABEL = "com.docker.compose.network"
 TERMINAL_CHAT_LABEL = "loaf.terminal.chat-id"
 TERMINAL_HELPER_LABEL = "loaf.terminal.helper"
 TERMINAL_CONNECTED_LABEL = "loaf.terminal.connected"
+# The runner puts the deployment's namespace on every training and download worker it starts.
+LUNTU_WORKER_LABEL = "loaf.luntu.namespace"
 
 
 # A removable Docker object with its pre-rendered table row.
@@ -91,7 +93,8 @@ def container_state(state: dict) -> str:
 def containers(namespace: str) -> list[Resource]:
     """Compose service containers first, then the terminal provisioner's chat, draft and helper containers."""
     prefix = transfer.workspace_prefix(namespace)
-    ids = labeled_ids("container", (*owner_labels(namespace), f"{TERMINAL_HELPER_LABEL}={namespace}"))
+    ids = labeled_ids("container", (*owner_labels(namespace), f"{TERMINAL_HELPER_LABEL}={namespace}",
+                                       f"{LUNTU_WORKER_LABEL}={namespace}"))
     found = []
 
     for record in inspect("container", ids):
@@ -102,6 +105,9 @@ def containers(namespace: str) -> list[Resource]:
                    if not terminal and labels.get(transfer.COMPOSE_PROJECT_LABEL) == namespace else None)
         compose = service is not None
         if not compose:
+            if labels.get(LUNTU_WORKER_LABEL) == namespace:
+                found.append((True, name, Resource(name, ("luntu worker", container_state(state), name), state["Running"])))
+                continue
             if not name.startswith(prefix):
                 continue
             service = ("terminal helper" if TERMINAL_HELPER_LABEL in labels

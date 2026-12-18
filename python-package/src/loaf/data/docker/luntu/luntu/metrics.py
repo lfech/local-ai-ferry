@@ -9,11 +9,24 @@ import re
 METRIC_DICT = re.compile(r"\{[^{}]*'global_step/max_steps'[^{}]*\}")
 
 
+# `eval_*` come from the validation loss, `test_*` from EvalScope on custom datasets (--eval_use_evalscope).
+EVAL_PREFIXES = ("eval_", "test_")
+# Timing counters that the trainer logs with the same prefixes; they are no scores.
+NOT_SCORES = ("runtime", "samples_per_second", "steps_per_second")
+
+
 def number(value):
     try:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def evaluation_of(entry: dict) -> dict:
+    """The evaluation numbers of a log entry by name: `eval_loss` is `loss`; EvalScope's `test_NAME` score is `NAME`."""
+    return {key.split("_", 1)[1]: value for key, raw_value in entry.items()
+            if key.startswith(EVAL_PREFIXES) and key.split("_", 1)[1] not in NOT_SCORES
+            and (value := number(raw_value)) is not None}
 
 
 def parse_metric(line: str) -> dict | None:
@@ -35,19 +48,23 @@ def parse_metric(line: str) -> dict | None:
     for key, name in (("epoch", "epoch"), ("loss", "loss"), ("learning_rate", "lr")):
         if (value := number(raw.get(key))) is not None:
             metric[name] = value
-    evaluation = {key[5:]: value for key, raw_value in raw.items()
-                  if key.startswith("eval_") and (value := number(raw_value)) is not None}
+    evaluation = evaluation_of(raw)
     if evaluation:
         metric["eval"] = evaluation
     return metric
 
 
 def checkpoint_summary(trainer_state: str) -> dict:
-    """`{step, train_loss, eval}` from the text of a checkpoint's trainer_state.json."""
+    """`{step, train_loss, eval}` from the text of a checkpoint's trainer_state.json; `eval` is the newest evaluation."""
     state = json.loads(trainer_state)
     history = state.get("log_history", [])
     train = [entry["loss"] for entry in history if isinstance(entry.get("loss"), (int, float))]
-    evaluations = [{key[5:]: value for key, value in entry.items() if key.startswith("eval_")
-                    and isinstance(value, (int, float))} for entry in history if "eval_loss" in entry]
+    evaluated = [entry for entry in history if evaluation_of(entry)]
+    last = evaluated[-1].get("step") if evaluated else None
+    # The validation loss and EvalScope's scores of one evaluation are logged as separate entries of the same step.
+    evaluation = {}
+    for entry in evaluated:
+        if entry.get("step") == last:
+            evaluation.update(evaluation_of(entry))
     return {"step": int(state.get("global_step", 0)), "train_loss": train[-1] if train else None,
-            "eval": evaluations[-1] if evaluations else None}
+            "eval": evaluation}

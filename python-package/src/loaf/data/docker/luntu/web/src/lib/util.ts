@@ -11,7 +11,7 @@ export function bytes(n: number | undefined): string {
 	return `${n < 10 && i ? n.toFixed(1) : Math.round(n)} ${u[i]}`;
 }
 
-export const num = (v: number | undefined, digits = 3) =>
+export const num = (v: number | null | undefined, digits = 3) =>
 	v === undefined || v === null ? '' : Number(v.toPrecision(digits)).toString();
 
 export function when(iso: string | undefined): string {
@@ -120,3 +120,15 @@ export function parseYaml(text: string): { value: Record<string, unknown>; error
 }
 
 export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
+const SOURCES: Record<string, string> = {
+	upload: 'upload',
+	import: 'imported',
+	samples: 'samples',
+	downloads: 'downloaded',
+	data: 'host folder'
+};
+export const sourceLabel = (source: string | undefined) => (source ? (SOURCES[source] ?? source) : '');
+
+/** Name of an evaluation value: `loss` is the validation loss; every other key is an EvalScope score (main score, higher is better). */
+export const evalLabel = (key: string) => (key === 'loss' ? 'eval loss' : `${key} score`);

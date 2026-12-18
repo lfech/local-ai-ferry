@@ -490,8 +490,8 @@ values to record apart from the transfer media.
 
 Name the types to save, or omit them to save the [default selection](transfer.md#default-selection).
 The types are `source`, `config`, `installers`, `images`, `models`,
-`models-research`, `chats`, `terminals`, `tools`, `models-training` and
-`telemetry`. The aliases `project` (`config` and `installers`) and `volumes`
+`models-research`, `research-datasets`, `chats`, `terminals`, `tools`, `models-training`,
+`luntu` and `telemetry`. The aliases `project` (`config` and `installers`) and `volumes`
 group the others. `source` needs a source checkout, and `terminals` adds `chats`.
 [Archive types](transfer.md#select-archive-types)
 
@@ -566,8 +566,8 @@ progress into archive checks and the stages that apply the selected data.
 enabled and its key is missing. Otherwise it shows `run offline`, with `--cpu`
 after a CPU replay. A note follows when the settings let models run chat
 container commands as root. A selected export supplies its saved namespace.
-Only `source`, `installers`, `models`, `models-research` and `models-training`
-import into another `--namespace`.
+Only `source`, `installers`, `models`, `models-research`, `research-datasets` and
+`models-training` import into another `--namespace`.
 
 Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, `--yes`, and `-a` or
 `--attach`. `--archive PATH` selects an export folder or archive file.

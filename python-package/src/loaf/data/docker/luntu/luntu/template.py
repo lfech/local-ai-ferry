@@ -105,13 +105,15 @@ def volume_mount(volume: str, target: str, *, subpath: str | None = None, readon
 
 
 def train_body(config: Config, job: dict, batch: dict, attempt: int, attempts: list, image_id: str) -> dict:
+    if not config.cpu_mode and not batch["gpus"]:
+        raise ValueError("no GPU is assigned to the job: a worker never falls back to the CPU on a GPU host")
     arguments = jobs.swift_arguments(job, batch)
     inputs = [job["dataset"]] + [value for name in ("val_dataset",) for value in
                                   (arguments.get(name) if isinstance(arguments.get(name), list) else [arguments.get(name)])
                                   if isinstance(value, str)]
     spec = {"id": job["id"], "account": job["account"], "project": job["project"], "type": job["type"],
             "command": jobs.TRAIN_TYPES[job["type"]], "argv": jobs.argument_vector(arguments), "arguments": arguments,
-            "inputs": inputs, "model": job["model"], "attempt": attempt, "attempts": attempts, "batch": batch,
+            "inputs": inputs, "evaluation": jobs.evaluation_files(arguments), "model": job["model"], "attempt": attempt, "attempts": attempts, "batch": batch,
             "image_id": image_id}
     mounts = [volume_mount(config.models_volume, "/models", readonly=True),
               volume_mount(config.training_volume, "/out", subpath=f"ui/{jobs.run_folder(job)}")]
@@ -119,7 +121,7 @@ def train_body(config: Config, job: dict, batch: dict, attempt: int, attempts: l
         mounts.append(volume_mount(config.datasets_volume, target, subpath=subpath, readonly=True))
     if jobs.uses_checkpoint(job):
         mounts.append(volume_mount(config.training_volume, "/ckpt", subpath=f"ui/{jobs.source_folder(job)}", readonly=True))
-    env = {"LOAF_LUNTU_JOB": json.dumps(spec)}
+    env = {"LOAF_LUNTU_JOB": json.dumps(spec), "HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
     if batch["nproc"] > 1:
         env["NPROC_PER_NODE"] = str(batch["nproc"])
     devices = () if config.cpu_mode else sorted(batch["gpus"])

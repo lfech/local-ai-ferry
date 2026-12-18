@@ -5,7 +5,7 @@
 	import AdvancedDrawer from './AdvancedDrawer.svelte';
 	import Icon from './Icon.svelte';
 
-	// A not-yet-started training step: at most five settings (model, dataset, batch and two essentials).
+	// A not-yet-started training step: at most five settings (model, dataset, evaluation, one essential and the batch).
 	let {
 		index,
 		projectId,
@@ -39,6 +39,7 @@
 	// svelte-ignore state_referenced_locally
 	let dataset = $state(String(initialDataset));
 	let overrides = $state<Record<string, unknown>>({});
+	let valDataset = $state(''); // id of the validation dataset; the backend resolves it
 	let plan = $state<Plan | null>(null);
 	let planError = $state('');
 	let busy = $state(false);
@@ -50,7 +51,7 @@
 		recipe.essentials
 			.map((e) => (typeof e === 'string' ? { name: e, label: label(e) } : { name: e.name, label: e.label ?? label(e.name) }))
 			.filter((e) => ![PER_DEVICE, ACCUM, NPROC].includes(e.name))
-			.slice(0, 2)
+			.slice(0, 1)
 	);
 	const value = (name: string) => (name in overrides ? overrides[name] : plan?.arguments?.[name] ?? recipe.defaults[name]);
 	function setEssential(name: string, raw: string) {
@@ -60,10 +61,30 @@
 		} else overrides = { ...overrides, [name]: typeof recipe.defaults[name] === 'number' ? Number(raw) : raw };
 	}
 
+	// Evaluation (RUI-7): a share of the dataset split off, no evaluation, or a validation dataset of its own.
+	// Every other split ratio is one click away in Advanced.
+	const SPLIT = 'split_dataset_ratio';
+	const ratios = $derived([...new Set([Number(recipe.defaults[SPLIT] ?? 0.05), 0.05, 0.1, 0.2])].filter((r) => r > 0).sort((a, b) => a - b));
+	const validation = $derived([...datasets.mine, ...datasets.other].filter((d) => !d.importable && String(d.id) !== dataset && d.status !== 'invalid' && d.status !== 'missing'));
+	const evalChoice = $derived.by(() => {
+		if (valDataset) return 'val:' + valDataset;
+		const r = Number(value(SPLIT) ?? 0);
+		return r > 0 ? `split:${r}` : 'none';
+	});
+	function setEvaluation(choice: string) {
+		const { [SPLIT]: _, ...rest } = overrides;
+		valDataset = choice.startsWith('val:') ? choice.slice(4) : '';
+		if (choice === 'none') overrides = { ...rest, [SPLIT]: 0 };
+		else if (choice.startsWith('split:')) {
+			const r = Number(choice.slice(6));
+			overrides = r === Number(recipe.defaults[SPLIT]) ? rest : { ...rest, [SPLIT]: r };
+		} else overrides = rest;
+	}
+
 	// Ask the backend for the resolved arguments and the automatic batch whenever an input changes.
 	let seq = 0;
 	$effect(() => {
-		const body = { project: projectId, recipe: recipe.id, model, dataset, overrides: $state.snapshot(overrides) };
+		const body = { project: projectId, recipe: recipe.id, model, dataset, overrides: $state.snapshot(overrides), ...(valDataset ? { val_dataset: valDataset } : {}) };
 		if (!model || !dataset) {
 			plan = null;
 			return;
@@ -96,7 +117,7 @@
 		busy = true;
 		startError = '';
 		try {
-			onstarted(await api.start({ project: projectId, recipe: recipe.id, model, dataset, overrides: $state.snapshot(overrides) }));
+			onstarted(await api.start({ project: projectId, recipe: recipe.id, model, dataset, overrides: $state.snapshot(overrides), ...(valDataset ? { val_dataset: valDataset } : {}) }));
 		} catch (e) {
 			startError = e instanceof Error ? e.message : String(e);
 		} finally {
@@ -137,8 +158,16 @@
 		<label class="field"><span>Dataset</span>
 			<select data-testid="step-dataset" bind:value={dataset}>
 				<option value="" disabled>Choose a dataset</option>
-				{#if datasets.mine.length}<optgroup label="This project">{#each datasets.mine as d}<option value={String(d.id)}>{d.name}</option>{/each}</optgroup>{/if}
-				{#if datasets.other.length}<optgroup label="Other sources">{#each datasets.other as d}<option value={String(d.id)}>{d.name}</option>{/each}</optgroup>{/if}
+				{#if datasets.mine.length}<optgroup label="This project">{#each datasets.mine as d}<option value={String(d.id)} disabled={d.status === 'invalid' || d.status === 'missing'}>{d.name}{d.status && d.status !== 'ok' ? ` (${d.status})` : ''}</option>{/each}</optgroup>{/if}
+				{#if datasets.other.length}<optgroup label="Other datasets">{#each datasets.other as d}<option value={String(d.id)} disabled={d.status === 'invalid' || d.status === 'missing'}>{d.name}{d.status && d.status !== 'ok' ? ` (${d.status})` : ''}</option>{/each}</optgroup>{/if}
+			</select>
+		</label>
+		<label class="field"><span>Evaluation</span>
+			<select data-testid="step-eval" value={evalChoice} onchange={(ev) => setEvaluation(ev.currentTarget.value)}>
+				{#each ratios as r}<option value="split:{r}">Hold out {Math.round(r * 100)} % of the dataset</option>{/each}
+				<option value="none">No evaluation</option>
+				{#if validation.length}<optgroup label="Validation dataset">{#each validation as d}<option value="val:{d.id}">{d.name}</option>{/each}</optgroup>{/if}
+				{#if !valDataset && !ratios.some((r) => `split:${r}` === evalChoice) && evalChoice !== 'none'}<option value={evalChoice}>Custom ({evalChoice.slice(6)})</option>{/if}
 			</select>
 		</label>
 		{#each essentials as e (e.name)}

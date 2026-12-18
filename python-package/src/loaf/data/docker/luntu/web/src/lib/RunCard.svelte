@@ -3,7 +3,7 @@
 	import { num } from './util';
 
 	let { run, index, title }: { run: Run; index?: number; title?: string } = $props();
-	const pct = $derived(run.progress === undefined ? null : Math.round(run.progress * 100));
+	const pct = $derived(run.progress == null ? null : Math.round(run.progress * 100));
 </script>
 
 <a class="card runcard" data-testid="run-card" data-status={run.status} href="#/runs/{run.id}">
@@ -13,7 +13,7 @@
 		<span class="muted small">{run.model?.split('/').pop() ?? run.repository ?? ''}</span>
 	</div>
 	<span class="pill {run.status}">{run.status}{#if run.status === 'running' && pct !== null}{' '}{pct} %{/if}</span>
-	{#if run.last_loss !== undefined}<span class="muted small">loss {num(run.last_loss)}</span>{/if}
+	{#if run.last_loss != null}<span class="muted small">loss {num(run.last_loss)}</span>{/if}
 	{#if run.status === 'running' && pct !== null}<span class="bar" aria-hidden="true"><i style="width:{pct}%"></i></span>{/if}
 </a>
 

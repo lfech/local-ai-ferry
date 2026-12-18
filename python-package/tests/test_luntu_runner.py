@@ -43,7 +43,8 @@ FAKE_FIELDS = [
     field("logging_steps", "int"), field("save_total_limit", "int"), field("add_version", "bool"),
     field("gradient_checkpointing", "bool"), field("val_dataset", "list"), field("adapters", "list"),
     field("deepspeed", "json"), field("model_type"), field("template"), field("resume_from_checkpoint"),
-    field("lr_scheduler_kwargs", "json"),
+    field("lr_scheduler_kwargs", "json"), field("eval_use_evalscope", "bool"), field("eval_dataset", "list"),
+    field("eval_dataset_args", "json"), field("eval_limit", "int"),
     # Present in MS-SWIFT's dataclasses, so they exist in the schema, and refused or managed by Luntu.
     field("model"), field("dataset", "list"), field("output_dir"), field("external_plugins", "list"),
     field("custom_register_path", "list"), field("trust_remote_plugins", "bool"), field("push_to_hub", "bool"),
@@ -57,7 +58,7 @@ MODEL_INFO = {"params": 1_200_000, "hidden_size": 64, "layers": 2, "vocab_size":
 
 def train_job(**changes):
     job = {"id": "r0123456789ab", "account": "alice", "project": "p0123456789ab", "type": "train-sft",
-           "model": "/models/tiny", "dataset": "/in/d0123456789ab/data.jsonl", "gpus": None,
+           "model": "/models/tiny", "dataset": "/datasets/accounts/d0123456789ab/data.jsonl", "gpus": None,
            "arguments": {"tuner_type": "lora", "num_train_epochs": 1, "max_length": 128},
            "autobatch": {"auto": True, "global_batch": 4, "model": MODEL_INFO}}
     job.update(changes)
@@ -103,32 +104,32 @@ class JobValidationTests(unittest.TestCase):
         self.assertEqual(problems(train_job(arguments={"add_version": "false", "learning_rate": 1})), [])
 
     def test_path_rules(self):
-        bad_datasets = ["/etc/passwd", "relative.jsonl", "/in/../etc/passwd", "/in//x.jsonl", "/in/", "/data/x.jsonl",
-                        "/datasets/a.jsonl", "/samples/../x", "/samples//x", "/inx/file.jsonl", "/in/d0123456789ab/sub/f",
-                        "/in/d0123456789ab.jsonl", "/in/D1/data.jsonl", "/in/a/data.jsonl", "/in/d0123456789ab/we ird.jsonl",
-                        "/in/d0123456789ab/../d9999999999ab/data.jsonl", None, 5]
+        bad_datasets = ["/etc/passwd", "relative.jsonl", "/datasets/accounts/../etc/passwd", "/datasets/accounts//x.jsonl", "/datasets/accounts/", "/data/x.jsonl",
+                        "/datasets/a.jsonl", "/datasets/samples/../x", "/datasets/samples//x", "/datasets/accountsx/file.jsonl", "/datasets/accounts/d0123456789ab/sub/f",
+                        "/datasets/accounts/d0123456789ab.jsonl", "/datasets/accounts/D1/data.jsonl", "/datasets/accounts/a/data.jsonl", "/datasets/accounts/d0123456789ab/we ird.jsonl",
+                        "/datasets/accounts/d0123456789ab/../d9999999999ab/data.jsonl", None, 5]
         for dataset in bad_datasets:
             self.assertTrue(problems(train_job(dataset=dataset)), dataset)
-        for dataset in ("/in/d0123456789ab/data.jsonl", "/in/d0123456789ab/data.jsonl#100", "/samples/ferry-qa.jsonl",
-                        "/hub-datasets/o--n/train.jsonl", "/hub-datasets/o--n/data/train.jsonl"):
+        for dataset in ("/datasets/accounts/d0123456789ab/data.jsonl", "/datasets/accounts/d0123456789ab/data.jsonl#100", "/datasets/samples/ferry-qa.jsonl",
+                        "/datasets/hub/o--n/train.jsonl", "/datasets/hub/o--n/data/train.jsonl"):
             self.assertEqual(problems(train_job(dataset=dataset)), [], dataset)
         self.assertTrue(problems(train_job(arguments={"val_dataset": ["/etc/passwd"]})))
         self.assertTrue(problems(train_job(arguments={"val_dataset": ["/data/v.jsonl"]})))
-        self.assertTrue(problems(train_job(arguments={"val_dataset": ["/in/d1/x"]})))
-        self.assertEqual(problems(train_job(arguments={"val_dataset": ["/samples/v.jsonl"]})), [])
+        self.assertTrue(problems(train_job(arguments={"val_dataset": ["/datasets/accounts/d1/x"]})))
+        self.assertEqual(problems(train_job(arguments={"val_dataset": ["/datasets/samples/v.jsonl"]})), [])
         self.assertTrue(problems(train_job(arguments={"resume_from_checkpoint": "/out/../etc"})))
         self.assertTrue(problems(train_job(arguments={"deepspeed": "/etc/ds.json"})))
         self.assertEqual(problems(train_job(arguments={"deepspeed": "zero2"})), [])
 
     def test_the_datasets_a_job_mounts(self):
-        job = train_job(arguments={"val_dataset": ["/in/d0000000000ab/data.jsonl", "/samples/v.jsonl"]})
-        self.assertEqual(jobs.dataset_mounts(job), [("/in/d0123456789ab", "accounts/alice/d0123456789ab"),
-                                                    ("/in/d0000000000ab", "accounts/alice/d0000000000ab"),
-                                                    ("/samples", "samples")])
-        self.assertEqual(jobs.dataset_mounts(train_job(dataset="/hub-datasets/o--n/t.jsonl")),
-                         [("/hub-datasets", "hub")])
+        job = train_job(arguments={"val_dataset": ["/datasets/accounts/d0000000000ab/data.jsonl", "/datasets/samples/v.jsonl"]})
+        self.assertEqual(jobs.dataset_mounts(job), [("/datasets/accounts/d0123456789ab", "accounts/alice/d0123456789ab"),
+                                                    ("/datasets/accounts/d0000000000ab", "accounts/alice/d0000000000ab"),
+                                                    ("/datasets/samples", "samples")])
+        self.assertEqual(jobs.dataset_mounts(train_job(dataset="/datasets/hub/o--n/t.jsonl")),
+                         [("/datasets/hub", "hub")])
         # The account comes from the job, never from the path: a path cannot name another account's folder.
-        self.assertEqual(jobs.dataset_mounts(train_job(account="bob")), [("/in/d0123456789ab", "accounts/bob/d0123456789ab")])
+        self.assertEqual(jobs.dataset_mounts(train_job(account="bob")), [("/datasets/accounts/d0123456789ab", "accounts/bob/d0123456789ab")])
 
     def test_model_paths(self):
         for model in ("/models/tiny", "/models/hub/o--n", "/models/qwen2.5-0.5b-instruct"):
@@ -167,6 +168,119 @@ class JobValidationTests(unittest.TestCase):
         self.assertGreaterEqual(len(errors), 4)
 
 
+class EvaluationValidationTests(unittest.TestCase):
+    """RUI-7: EvalScope scores checkpoints on the job's own validation file, never on a named benchmark."""
+    SAMPLE = "/datasets/samples/ferry-qa.jsonl"
+
+    def test_the_evaluation_arguments_validate_and_mount_the_validation_file(self):
+        arguments = {**train_job()["arguments"], **jobs.eval_arguments(self.SAMPLE)}
+        job = train_job(arguments=arguments)
+        self.assertEqual(problems(job), [])
+        self.assertEqual(jobs.evaluation_files(arguments), [self.SAMPLE])
+        self.assertIn(("/datasets/samples", "samples"), jobs.dataset_mounts(job))
+
+    def test_named_benchmarks_are_refused_because_they_would_download(self):
+        for name in ("gsm8k", "mmlu", "general_mcq"):
+            reasons = problems(train_job(arguments={"eval_use_evalscope": True, "eval_dataset": [name]}))
+            self.assertTrue(any("eval_dataset must be general_qa" in reason for reason in reasons), (name, reasons))
+
+    def test_a_validation_file_outside_the_datasets_is_refused(self):
+        arguments = {**jobs.eval_arguments("/models/tiny/x.jsonl")}
+        self.assertTrue(problems(train_job(arguments=arguments)))
+
+    def test_no_evaluation_without_evalscope(self):
+        self.assertEqual(jobs.evaluation_files({"val_dataset": [self.SAMPLE]}), [])
+
+
+SCHEMA_FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "luntu_schema_fields.json").read_text(encoding="utf-8"))
+TYPED = {"bool": True, "int": 1, "float": 1.5, "str": "x", "list": ["x"], "json": {"a": 1}}
+
+
+class SchemaClassificationTests(unittest.TestCase):
+    """Every argument of the pinned MS-SWIFT `pt` and `sft` is classified; a new one must be classified here first.
+
+    The fixture lists the 336 fields of ms-swift 4.6.2 with their type and class: `refused` (never accepted), `managed`
+    (set by Luntu), `path` (a path below the job's mounts), `restricted` (a fixed form) or `safe` (a value that cannot
+    reach outside the worker or load code: sizes, rates, switches, names of built-in choices)."""
+    CLASSES = {"refused", "managed", "path", "restricted", "safe"}
+
+    def test_every_field_has_a_class_that_matches_the_code(self):
+        self.assertEqual(len(SCHEMA_FIXTURE["fields"]), 336)
+        for name, kind, cls in SCHEMA_FIXTURE["fields"]:
+            self.assertIn(cls, self.CLASSES, name)
+            self.assertEqual(jobs.is_refused(name), cls == "refused", name)
+            self.assertEqual(name in jobs.MANAGED, cls == "managed", name)
+            self.assertEqual(name in jobs.PATH_ARGUMENTS, cls == "path", name)
+        names = {name for name, _, _ in SCHEMA_FIXTURE["fields"]}
+        self.assertTrue({"local_repo_path", "extra_eval_args", "external_plugins", "hub_token"} <= names)
+        self.assertTrue(all(jobs.is_refused(name) for name in ("local_repo_path", "extra_eval_args")))
+
+    def test_the_fixture_matches_the_schema_of_the_worker_image(self):
+        import subprocess
+        docker = shutil.which("docker")
+        image = os.environ.get("LOAF_TEST_SWIFT_SCHEMA_IMAGE", "loaf/swift:rx")
+        if not docker or subprocess.run([docker, "image", "inspect", image], capture_output=True).returncode:
+            self.skipTest(f"The worker image {image} is not available; set LOAF_TEST_SWIFT_SCHEMA_IMAGE.")
+        result = subprocess.run([docker, "run", "--rm", "--network", "none", "--entrypoint", "python3", image, "-I",
+                                 "/opt/loaf-swift/schema.py"], capture_output=True, encoding="utf-8", timeout=300)
+        if result.returncode:
+            self.skipTest(f"The worker image has no schema.py: {result.stderr[-200:]}")
+        dump = json.loads(result.stdout.strip().splitlines()[-1])
+        live = {f["name"]: f["type"] for part in dump["commands"].values() for g in part["groups"] for f in g["fields"]}
+        known = {name: kind for name, kind, _ in SCHEMA_FIXTURE["fields"]}
+        self.assertEqual(sorted(set(live) - set(known)), [], "classify the new fields in tests/fixtures/luntu_schema_fields.json")
+        self.assertEqual(sorted(set(known) - set(live)), [])
+        self.assertEqual(dump["swift_version"], SCHEMA_FIXTURE["swift_version"])
+
+    def test_no_text_value_can_become_an_option(self):
+        """F1: a list item or text that starts with - and is no number would be read as an option by `swift`."""
+        fields = {name: field(name, kind) for name, kind, cls in SCHEMA_FIXTURE["fields"]}
+        for name, kind, cls in SCHEMA_FIXTURE["fields"]:
+            if cls in ("refused", "managed"):
+                continue
+            hostile = {"list": ["all-linear", "--external_plugins", "/tmp/p.py"], "str": "--external_plugins",
+                       "json": "--external_plugins"}.get(kind)
+            if hostile is None:
+                continue
+            _, errors = jobs.validate_arguments({name: hostile}, fields)
+            self.assertTrue(errors, f"{name} ({kind}) accepted {hostile!r}")
+            with self.assertRaises(ValueError, msg=name):
+                jobs.argument_vector({name: hostile})
+
+    def test_negative_numbers_are_no_options(self):
+        fields = {"seed": field("seed", "int"), "target_modules": field("target_modules", "list"),
+                  "learning_rate": field("learning_rate", "float")}
+        typed, errors = jobs.validate_arguments({"seed": -1, "target_modules": ["-1", "-2.5e-3", "q_proj"],
+                                                 "learning_rate": -1e-4}, fields)
+        self.assertEqual(errors, [])
+        self.assertEqual(jobs.argument_vector(typed)[:3], ["--seed", "-1", "--target_modules"])
+
+    def test_refused_and_restricted_fields_are_never_accepted(self):
+        schema = {"swift_version": "x", "groups": [{"name": "All", "fields": [
+            field(name, kind) for name, kind, cls in SCHEMA_FIXTURE["fields"]]}]}
+        index = jobs.schema_index(schema)
+        for name, kind, cls in SCHEMA_FIXTURE["fields"]:
+            if cls in ("refused", "managed"):
+                _, errors = jobs.validate_arguments({name: TYPED[kind]}, index)
+                self.assertTrue(errors, name)
+        for value in ("/tmp/args.json", {"gsm8k": {"local_path": "/models"}},
+                      {"general_qa": {"local_path": "/models", "subset_list": ["val"]}}):
+            self.assertTrue(jobs.validate_arguments({"eval_dataset_args": value}, index)[1])
+        self.assertEqual(jobs.validate_arguments({"eval_dataset_args": jobs.EVAL_DATASET_ARGS}, index)[1], [])
+        for value in ("/tmp/c.json", {"api_url": "http://x"}, {"max_tokens": "512"}, {"max_tokens": True}):
+            self.assertTrue(jobs.validate_arguments({"eval_generation_config": value}, index)[1], value)
+        self.assertEqual(jobs.validate_arguments({"eval_generation_config": {"max_tokens": 256, "temperature": 0}}, index)[1], [])
+        self.assertTrue(problems(train_job(arguments={"local_repo_path": "/tmp/repo"})))
+
+    def test_out_of_memory_is_read_from_the_end_of_the_log_only(self):
+        from luntu import autobatch
+        self.assertFalse(autobatch.is_oom('{"text": "torch.OutOfMemoryError: CUDA out of memory"}\nplain end\n'))
+        self.assertFalse(autobatch.is_oom("early OutOfMemoryError: CUDA out of memory\n" + "line\n" * 100))
+        self.assertTrue(autobatch.is_oom("Traceback (most recent call last):\n  File x\ntorch.OutOfMemoryError: CUDA out of memory. Tried\n"))
+        self.assertTrue(autobatch.is_oom("RuntimeError: CUDA out of memory. Tried to allocate\n"))
+        self.assertTrue(autobatch.is_oom("x\ntorch.cuda.OutOfMemoryError: CUDA out of memory.\n\n"))
+
+
 class DownloadValidationTests(unittest.TestCase):
     def download(self, **changes):
         return {"id": "r0123456789ab", "account": "alice", "type": "download", "kind": "model",
@@ -199,27 +313,27 @@ class ArgumentTests(unittest.TestCase):
     def test_the_vector_never_goes_through_a_shell(self):
         vector = jobs.argument_vector({"learning_rate": 1e-4, "add_version": False, "target_modules": ["all-linear"],
                                        "lr_scheduler_kwargs": {"min_lr": 1e-6}, "unset": None, "model_type": "a; rm -rf /",
-                                       "dataset": ["/in/a.jsonl#5", "/in/b.jsonl"]})
+                                       "dataset": ["/datasets/accounts/a.jsonl#5", "/datasets/accounts/b.jsonl"]})
         self.assertEqual(vector, ["--learning_rate", "0.0001", "--add_version", "false", "--target_modules", "all-linear",
                                   "--lr_scheduler_kwargs", '{"min_lr": 1e-06}', "--model_type", "a; rm -rf /",
-                                  "--dataset", "/in/a.jsonl#5", "/in/b.jsonl"])
+                                  "--dataset", "/datasets/accounts/a.jsonl#5", "/datasets/accounts/b.jsonl"])
 
     def test_the_job_fixes_model_dataset_and_output(self):
         arguments = jobs.swift_arguments(train_job(), {"per_device_batch": 2, "grad_accum": 3})
         self.assertEqual((arguments["model"], arguments["dataset"], arguments["output_dir"]),
-                         ("/models/tiny", ["/in/d0123456789ab/data.jsonl"], "/out"))
+                         ("/models/tiny", ["/datasets/accounts/d0123456789ab/data.jsonl"], "/out"))
         self.assertEqual((arguments["per_device_train_batch_size"], arguments["gradient_accumulation_steps"]), (2, 3))
 
     def test_the_yaml_is_what_swift_reads(self):
-        text = jobs.to_yaml({"model": "/models/tiny", "dataset": ["/in/a/data.jsonl"], "add_version": False,
+        text = jobs.to_yaml({"model": "/models/tiny", "dataset": ["/datasets/accounts/a/data.jsonl"], "add_version": False,
                              "lr_scheduler_kwargs": {"min_lr": 1e-6}, "note": "a: b # c", "empty": None})
         self.assertNotIn("empty", text)
         if importlib.util.find_spec("yaml"):
             import yaml
-            self.assertEqual(yaml.safe_load(text), {"model": "/models/tiny", "dataset": ["/in/a/data.jsonl"],
+            self.assertEqual(yaml.safe_load(text), {"model": "/models/tiny", "dataset": ["/datasets/accounts/a/data.jsonl"],
                                                     "add_version": False, "lr_scheduler_kwargs": {"min_lr": 1e-6},
                                                     "note": "a: b # c"})
-        self.assertIn('dataset: ["/in/a/data.jsonl"]', text)
+        self.assertIn('dataset: ["/datasets/accounts/a/data.jsonl"]', text)
 
 
 class TemplateTests(unittest.TestCase):
@@ -263,16 +377,16 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(spec["argv"][:2], ["--tuner_type", "lora"])
         self.assertIn("--output_dir", spec["argv"])
         self.assertEqual(spec["argv"][spec["argv"].index("--output_dir") + 1], "/out")
-        self.assertEqual(spec["inputs"], ["/in/d0123456789ab/data.jsonl"])
+        self.assertEqual(spec["inputs"], ["/datasets/accounts/d0123456789ab/data.jsonl"])
 
     def test_only_the_jobs_inputs_are_mounted(self):
         mounts = {m["Target"]: m for m in self.body()["HostConfig"]["Mounts"]}
-        self.assertEqual(set(mounts), {"/models", "/out", "/in/d0123456789ab"})
-        self.assertTrue(mounts["/models"]["ReadOnly"] and mounts["/in/d0123456789ab"]["ReadOnly"])
+        self.assertEqual(set(mounts), {"/models", "/out", "/datasets/accounts/d0123456789ab"})
+        self.assertTrue(mounts["/models"]["ReadOnly"] and mounts["/datasets/accounts/d0123456789ab"]["ReadOnly"])
         self.assertFalse(mounts["/out"]["ReadOnly"])
         self.assertEqual(mounts["/models"]["Source"], "loaf-rx-models-research")
         self.assertEqual(mounts["/out"]["VolumeOptions"], {"Subpath": "ui/luntu/alice/p0123456789ab/r0123456789ab"})
-        dataset = mounts["/in/d0123456789ab"]
+        dataset = mounts["/datasets/accounts/d0123456789ab"]
         self.assertEqual((dataset["Type"], dataset["Source"], dataset["VolumeOptions"]),
                          ("volume", "loaf-rx-research-datasets", {"Subpath": "accounts/alice/d0123456789ab"}))
         # Never the host's raw sources, Luntu's state or the Docker socket.
@@ -282,12 +396,22 @@ class TemplateTests(unittest.TestCase):
             self.assertNotIn("docker.sock", mount["Source"])
 
     def test_shared_datasets_are_mounted_only_when_used(self):
-        job = train_job(dataset="/samples/ferry-qa.jsonl", arguments={"val_dataset": ["/hub-datasets/o--n/v.jsonl"]})
+        job = train_job(dataset="/datasets/samples/ferry-qa.jsonl", arguments={"val_dataset": ["/datasets/hub/o--n/v.jsonl"]})
         mounts = {m["Target"]: m for m in self.body(job)["HostConfig"]["Mounts"]}
-        self.assertEqual(set(mounts), {"/models", "/out", "/samples", "/hub-datasets"})
-        self.assertEqual((mounts["/samples"]["Source"], mounts["/samples"]["VolumeOptions"], mounts["/samples"]["ReadOnly"]),
+        self.assertEqual(set(mounts), {"/models", "/out", "/datasets/samples", "/datasets/hub"})
+        self.assertEqual((mounts["/datasets/samples"]["Source"], mounts["/datasets/samples"]["VolumeOptions"], mounts["/datasets/samples"]["ReadOnly"]),
                          ("loaf-rx-research-datasets", {"Subpath": "samples"}, True))
-        self.assertEqual(mounts["/hub-datasets"]["VolumeOptions"], {"Subpath": "hub"})
+        self.assertEqual(mounts["/datasets/hub"]["VolumeOptions"], {"Subpath": "hub"})
+
+    def test_the_worker_is_offline_and_gets_the_evaluation_files(self):
+        arguments = {**train_job()["arguments"], **jobs.eval_arguments("/datasets/samples/ferry-qa.jsonl")}
+        body = self.body(train_job(arguments=arguments))
+        self.assertEqual(body["NetworkDisabled"], True)
+        self.assertEqual(body["HostConfig"]["NetworkMode"], "none")
+        env = dict(item.split("=", 1) for item in body["Env"])
+        self.assertEqual((env["HF_HUB_OFFLINE"], env["HF_DATASETS_OFFLINE"]), ("1", "1"))
+        self.assertEqual(json.loads(env["LOAF_LUNTU_JOB"])["evaluation"], ["/datasets/samples/ferry-qa.jsonl"])
+        self.assertEqual(json.loads(dict(item.split("=", 1) for item in self.body()["Env"])["LOAF_LUNTU_JOB"])["evaluation"], [])
 
     def test_a_chained_checkpoint_mounts_the_source_run_read_only(self):
         job = train_job(model="/ckpt/checkpoint-8", source={"project": "p0123456789ab", "run": "r0000000000aa"})
@@ -359,7 +483,7 @@ class TrainWorkerTests(unittest.TestCase):
         (self.folder / "model" / "loaf-model.json").write_text("{}", encoding="utf-8")
         self.spec = {"id": "r0123456789ab", "account": "alice", "project": "p1", "type": "train-sft", "command": "sft",
                      "argv": ["--max_length", "8"], "arguments": {"seed": 7, "max_length": 8},
-                     "inputs": [str(self.folder / "in" / "d.jsonl") + "#5"], "model": str(self.folder / "model"),
+                     "inputs": [str(self.folder / "in" / "d.jsonl") + "#5"], "evaluation": [], "model": str(self.folder / "model"),
                      "attempt": 2, "attempts": [{"attempt": 1, "exit_code": 1}], "image_id": "sha256:abc",
                      "batch": {"nproc": 1, "per_device_batch": 2, "grad_accum": 2}}
 
@@ -431,6 +555,36 @@ class TrainWorkerTests(unittest.TestCase):
         manifest = json.loads((self.folder / "out" / "manifest.json").read_text(encoding="utf-8"))
         self.assertIsNone(manifest["datasets"][0]["sha256"])
         self.assertIsNone(manifest["datasets"][0]["record_sha256"])
+
+    def test_the_validation_file_becomes_query_and_response_rows_for_evalscope(self):
+        rows = [{"messages": [{"role": "system", "content": "s"}, {"role": "user", "content": "Q1"},
+                              {"role": "assistant", "content": "A1"}]},
+                {"query": "Q2", "response": "A2"}, {"question": "Q3", "answer": "A3"}, {"text": "no answer"}, {"messages": []}]
+        validation = self.folder / "in" / "v.jsonl"
+        validation.write_text("".join(json.dumps(row) + "\n" for row in rows) + "\n", encoding="utf-8")
+        self.spec["evaluation"] = [str(validation)]
+        module = self.load()
+        module.EVAL_FOLDER = str(self.folder / "eval")
+        module.prepare_evaluation(self.spec)
+        written = [json.loads(line) for line in (self.folder / "eval" / "val.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(written, [{"query": "Q1", "response": "A1"}, {"query": "Q2", "response": "A2"},
+                                   {"query": "Q3", "response": "A3"}])
+
+    def test_a_validation_file_without_answers_stops_before_training(self):
+        validation = self.folder / "in" / "v.jsonl"
+        validation.write_text('{"text": "x"}\n', encoding="utf-8")
+        self.spec["evaluation"] = [str(validation)]
+        module = self.load()
+        module.EVAL_FOLDER = str(self.folder / "eval")
+        with self.assertRaises(SystemExit):
+            module.prepare_evaluation(self.spec)
+
+    def test_no_evaluation_writes_nothing(self):
+        self.spec["evaluation"] = []
+        module = self.load()
+        module.EVAL_FOLDER = str(self.folder / "eval")
+        module.prepare_evaluation(self.spec)
+        self.assertFalse((self.folder / "eval").exists())
 
     def test_the_child_is_a_vector_not_a_shell(self):
         self.spec["argv"] = ["--model_type", "$(touch pwned)", ";", "touch", "pwned"]
@@ -675,14 +829,35 @@ def make_runner(docker, **config):
     return runner_module.Runner(template.Config(**settings), docker, KEY)
 
 
+class SlowCreateDocker(FakeDocker):
+    """A Docker whose creation of the training container waits until the test opens the gate."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.gate = asyncio.Event()
+
+    async def create(self, name, body):
+        if self.kind(body) == "train":
+            await self.gate.wait()
+        return await super().create(name, body)
+
+
+class BrokenProbeDocker(FakeDocker):
+    """A GPU host whose probe worker prints no JSON."""
+
+    async def logs(self, identifier, tail=400):
+        if self.kind(self.body(identifier)) == "gpu":
+            return "no JSON here\n", "nvidia-smi: driver busy"
+        return await super().logs(identifier, tail)
+
+
 @unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to run the runner tests.")
 class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
-    async def asyncSetUp(self):
-        self.addCleanup(lambda: [shutil.rmtree(self.runner.config.state, ignore_errors=True)])
-
     async def start(self, docker, **config):
         self.docker = docker
         self.runner = make_runner(docker, **config)
+        # A test that starts a second runner (a restart) must remove both state folders.
+        self.addCleanup(shutil.rmtree, self.runner.config.state, ignore_errors=True)
         self.lanes = [asyncio.ensure_future(self.runner.lane(name)) for name in self.runner.queues]
         self.addAsyncCleanup(self.stop_lanes)
         return self.runner
@@ -725,6 +900,61 @@ class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([a["oom"] for a in job.attempts], [True, True, False])
         self.assertEqual([a["attempt"] for a in job.attempts], [1, 2, 3])
         self.assertIn("out of memory", job.autobatch["reason"])
+
+    # F2: a cancel that finds no container id yet must still stop the job.
+    async def test_a_cancel_during_the_container_creation_starts_no_worker(self):
+        docker = SlowCreateDocker([(0, "done\n")])
+        await self.start(docker)
+        job = await self.submit()
+        await asyncio.sleep(0.1)
+        self.assertEqual((job.status, job.container), ("running", None))
+        await self.runner.cancel(job)
+        docker.gate.set()
+        await self.settled(job)
+        self.assertEqual(job.status, "cancelled")
+        self.assertEqual([i for i in docker.started if docker.kind(docker.body(i)) == "train"], [])
+        self.assertEqual(sorted(docker.removed), sorted(i for i, *_ in docker.created))
+
+    async def test_a_cancel_between_oom_retries_starts_no_second_attempt(self):
+        gpus = [{"index": 0, "name": "t", "total_mib": 80 * 1024, "free_mib": 80 * 1024}]
+        docker = FakeDocker([OOM, (0, "done\n")], hold=True, gpus=gpus)
+        await self.start(docker, gpus="all")
+        job = await self.submit(autobatch={"auto": True, "global_batch": 8, "model": MODEL_INFO})
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if job.container:
+                break
+        job.cancelled = True  # the cancel arrives while the first worker still runs ...
+        docker.release[job.container].set()  # ... which then ends out of memory
+        await self.settled(job)
+        self.assertEqual(job.status, "cancelled")
+        self.assertEqual(len(docker.trainings()), 1)
+
+    # F5: on a GPU host a failed probe never means a CPU run.
+    async def test_a_failed_gpu_probe_fails_the_job_without_a_worker(self):
+        docker = BrokenProbeDocker([(0, "ok\n")])
+        await self.start(docker, gpus="all")
+        job = await self.settled(await self.submit(autobatch={"auto": True, "global_batch": 16, "model": MODEL_INFO}))
+        self.assertEqual(job.status, "failed")
+        self.assertIn("no GPU available", job.error)
+        self.assertEqual(docker.trainings(), [])
+        self.assertEqual(len([1 for _, _, body in docker.created if docker.kind(body) == "gpu"]), 2)
+
+    def test_the_template_refuses_a_worker_without_devices_on_a_gpu_host(self):
+        config = template.Config(namespace="loaf-rx", gpus="all", memory=1, cpus=1.0)
+        batch = {"nproc": 1, "per_device_batch": 1, "grad_accum": 1, "gpus": []}
+        with self.assertRaises(ValueError):
+            template.train_body(config, train_job(), batch, 1, [], "sha256:x")
+
+    # F8: finished jobs are forgotten after a while.
+    async def test_finished_jobs_are_pruned_after_an_hour(self):
+        await self.start(FakeDocker([(0, "a\n"), (0, "b\n")]))
+        old = await self.settled(await self.submit(id="r0000000000aa"))
+        young = await self.settled(await self.submit(id="r0000000000bb"))
+        old.done_at -= runner_module.KEEP_FINISHED_SECONDS + 1
+        await self.submit(id="r0000000000cc")
+        self.assertNotIn(old.id, self.runner.jobs)
+        self.assertIn(young.id, self.runner.jobs)
 
     async def test_at_most_three_retries(self):
         gpus = [{"index": 0, "name": "t", "total_mib": 80 * 1024, "free_mib": 80 * 1024}]
@@ -938,6 +1168,40 @@ class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.get("/schema/sft", headers=self.AUTH)
         self.assertEqual(response.status, 502)
         self.assertIn("boom", (await response.json())["error"])
+
+
+@unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to run the runner tests.")
+class DockerClientTests(unittest.IsolatedAsyncioTestCase):
+    """The Docker API client's limits: a request has the session's limit, but waiting for a container has none."""
+
+    async def asyncSetUp(self):
+        from aiohttp import web
+        from luntu import dockerapi
+        self.folder = tempfile.mkdtemp(prefix="luntu-docker-")
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+
+        async def slow(request):
+            await asyncio.sleep(0.6)
+            return web.json_response({"StatusCode": 3})
+
+        app = web.Application()
+        app.router.add_post("/v1.45/containers/job/wait", slow)
+        app.router.add_get("/v1.45/containers/job/json", slow)
+        self.web = web.AppRunner(app)
+        await self.web.setup()
+        socket = os.path.join(self.folder, "docker.sock")
+        await web.UnixSite(self.web, socket).start()
+        self.addAsyncCleanup(self.web.cleanup)
+        self.docker = dockerapi.Docker(socket, timeout=0.2)
+        self.addAsyncCleanup(self.docker.close)
+
+    # A training job runs for minutes: `wait` must not stop at the session's limit, which failed every run longer than 60 s.
+    async def test_waiting_for_a_container_has_no_time_limit(self):
+        self.assertEqual(await self.docker.wait("job"), 3)
+
+    async def test_other_requests_keep_the_session_limit(self):
+        with self.assertRaises(asyncio.TimeoutError):
+            await self.docker.inspect("job")
 
 
 class ConfigTests(unittest.TestCase):
@@ -1181,7 +1445,7 @@ class LuntuCpuEndToEndTests(unittest.TestCase):
         self.assertRegex(manifest["image_id"], r"sha256:[0-9a-f]{64}")
         self.assertEqual(manifest["arguments"]["model"], "/models/tiny")
         digest = hashlib.sha256(("".join(json.dumps(row) + "\n" for row in rows)).encode()).hexdigest()
-        self.assertEqual(manifest["datasets"][0]["path"], f"/in/{upload['id']}/data.jsonl")
+        self.assertEqual(manifest["datasets"][0]["path"], f"/datasets/accounts/{upload['id']}/data.jsonl")
         self.assertEqual(manifest["datasets"][0]["sha256"], digest)
         self.assertRegex(manifest["datasets"][0]["record_sha256"], r"[0-9a-f]{64}")
         record = json.loads(self.docker("run", "--rm", "--entrypoint", "cat", "-v", f"{self.datasets_volume}:/d:ro",

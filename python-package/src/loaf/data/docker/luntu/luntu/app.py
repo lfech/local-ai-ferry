@@ -19,7 +19,7 @@ import time
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
-from . import autobatch, datasets, jobs, metrics, models, privileges, recipes, signing
+from . import autobatch, datasets, files, jobs, metrics, models, privileges, recipes, signing
 from .store import ACTIVE, Store, new_id
 
 LOG = logging.getLogger("luntu.app")
@@ -106,6 +106,8 @@ class Luntu:
     detection: dict = field(default_factory=dict)
     detecting: dict = field(default_factory=dict)
     source_cache: dict = field(default_factory=dict)
+    # Runs whose POST /jobs is in flight: the runner does not know them yet, and the monitor must not call that a loss.
+    submitting: set = field(default_factory=set)
 
     # --- Paths ---
     def run_folder(self, account: str, project: str, run: str) -> Path:
@@ -163,12 +165,13 @@ class Luntu:
             folder = self.run_folder(account, item["project"], item["id"])
             for path in sorted(folder.glob("checkpoint-*")) + sorted(folder.glob("*/checkpoint-*")):
                 match = CHECKPOINT.fullmatch(path.name)
-                if not (match and path.is_dir() and not path.is_symlink()):
+                # A worker writes this folder: follow no link out of it.
+                if not (match and path.is_dir() and not path.is_symlink() and path.resolve().is_relative_to(folder.resolve())):
                     continue
                 entry = {"path": f"/runs/{path.relative_to(self.settings.runs).as_posix()}", "run_id": item["id"],
-                         "step": int(match.group(1)), "train_loss": None, "eval": None}
+                         "step": int(match.group(1)), "train_loss": None, "eval": {}}
                 try:
-                    entry.update(metrics.checkpoint_summary((path / "trainer_state.json").read_text(encoding="utf-8")))
+                    entry.update(metrics.checkpoint_summary(files.read_text(path / "trainer_state.json")))
                 except (OSError, ValueError):
                     pass
                 found.append(entry)
@@ -182,8 +185,8 @@ class Luntu:
         sources, which a run can only use after Luntu imported a copy into the account's own folder."""
         found = {}
         for label, base, worker_root, importable in (
-                ("samples", Path(self.settings.datasets) / "samples", "/samples", False),
-                ("downloads", Path(self.settings.datasets) / "hub", "/hub-datasets", False),
+                ("samples", Path(self.settings.datasets) / "samples", "/datasets/samples", False),
+                ("downloads", Path(self.settings.datasets) / "hub", "/datasets/hub", False),
                 ("data", Path(self.settings.data), None, True)):
             if not base.is_dir():
                 continue
@@ -238,8 +241,22 @@ class Luntu:
         dataset = self.store.dataset(account, identifier)
         if not dataset:
             raise ApiError("no such dataset", 404)
-        return {"item": self.dataset_item(account, dataset), "path": f"/in/{identifier}/{datasets.DATA_FILE}",
+        return {"item": self.dataset_item(account, dataset), "path": f"/datasets/accounts/{identifier}/{datasets.DATA_FILE}",
                 "local": self.dataset_folder(account, identifier) / datasets.DATA_FILE, "importable": False}
+
+    def evaluation_path(self, account: str, identifier: str) -> str:
+        """The worker path of the validation file that EvalScope scores every checkpoint on (RUI-7)."""
+        resolved = self.resolve_dataset(account, identifier)
+        item = resolved["item"]
+        if resolved["importable"]:
+            raise ApiError(f"import {item['name']} first: an evaluation file must be a dataset of the research datasets")
+        if item["missing"]:
+            raise ApiError(f"evaluation dataset {item['name']} is missing: its files are gone")
+        if not item["valid"]:
+            raise ApiError(f"evaluation dataset {item['name']} has errors: {item['errors'][0]}")
+        if item["format"] not in ("messages", "query-response"):
+            raise ApiError("an evaluation dataset needs messages or query and response rows")
+        return resolved["path"]
 
     def write_dataset(self, account: str, identifier: str, name: str, folder: Path, sha256: str, size: int,
                       origin: dict) -> dict:
@@ -283,7 +300,7 @@ class Luntu:
     def log_state(self, folder: Path) -> tuple[float | None, float | None]:
         """Progress (0..1) and the last training loss from the end of a run's train.log."""
         try:
-            with open(folder / "train.log", "rb") as stream:
+            with files.open_binary(folder / "train.log") as stream:
                 stream.seek(0, os.SEEK_END)
                 stream.seek(max(0, stream.tell() - TAIL_BYTES))
                 text = stream.read().decode("utf-8", "replace")
@@ -383,7 +400,7 @@ class Luntu:
         if not folder.is_dir() or not folder.resolve().is_relative_to(base):
             raise ApiError("no such checkpoint")
         try:
-            saved = json.loads((folder / "args.json").read_text(encoding="utf-8"))
+            saved = json.loads(files.read_text(folder / "args.json"))
         except (OSError, ValueError):
             raise ApiError("the checkpoint has no args.json from MS-SWIFT")
         extra = {key: saved[key] for key in ("model_type", "template") if saved.get(key)}
@@ -426,9 +443,15 @@ class Luntu:
                 errors.append(f"dataset {item['name']} has errors: {item['errors'][0]}")
             elif reason := datasets.command_accepts(recipe["command"], item["format"]):
                 errors.append(reason)
-            dataset = resolved["path"] or f"/in/{IMPORTED}/{datasets.DATA_FILE}"
+            dataset = resolved["path"] or f"/datasets/accounts/{IMPORTED}/{datasets.DATA_FILE}"
         except ApiError as exc:
             errors.append(str(exc))
+        evaluation = {}
+        if body.get("val_dataset"):
+            try:
+                evaluation = jobs.eval_arguments(self.evaluation_path(account, str(body["val_dataset"])))
+            except ApiError as exc:
+                errors.append(str(exc))
         schema = await self.schema(recipe["command"])
         fields = jobs.schema_index(schema)
         batch_keys = {"nproc": overrides.pop("NPROC_PER_NODE", None),
@@ -455,7 +478,7 @@ class Luntu:
             found["template"] = detected["template"]
         user, user_errors = jobs.validate_arguments(overrides, fields)
         errors += user_errors
-        arguments = {**recipes.FIXED, **defaults, **found, **(model["extra"] if model else {}), **user}
+        arguments = {**recipes.FIXED, **defaults, **found, **(model["extra"] if model else {}), **evaluation, **user}
         if model and model["adapters"]:
             arguments.setdefault("adapters", [model["adapters"]])
         gpus = {"mode": "cpu", "gpus": []}
@@ -489,6 +512,19 @@ class Luntu:
 
 
 # --- HTTP ---
+FORM_FIELD_LIMIT = 1024
+
+
+async def form_text(part, limit: int = FORM_FIELD_LIMIT) -> str:
+    """A text field of a multipart form, read in chunks and refused beyond `limit` bytes instead of held in memory."""
+    data = b""
+    while chunk := await part.read_chunk(4096):
+        data += chunk
+        if len(data) > limit:
+            fail(f"the form field {part.name} is longer than {limit} bytes", 413)
+    return data.decode("utf-8", "replace")
+
+
 def fail(message: str, status: int = 400, **extra):
     raise ApiError(message, status, **extra)
 
@@ -631,7 +667,7 @@ def make_app(luntu: Luntu) -> web.Application:
                             digest.update(chunk)
                             stream.write(chunk)
                 elif part.name in ("name", "project"):
-                    fields[part.name] = (await part.text())[:200]
+                    fields[part.name] = await form_text(part)
             if received is None:
                 fail("the form has no file")
             project = fields.get("project") or None
@@ -706,15 +742,19 @@ def make_app(luntu: Luntu) -> web.Application:
         run_id = new_id("r")
         folder = luntu.run_folder(account, job["project"], run_id)
         job = {**job, "id": run_id}
+        luntu.submitting.add(run_id)
         store.add_run(account, {"id": run_id, "project": job["project"], "type": recipe["command"], "recipe": recipe["id"],
                                 "title": recipe["title"], "model": result["model_path"], "dataset": result["dataset_id"],
                                 "arguments": result["arguments"], "autobatch": result["autobatch"]})
         try:
-            folder.mkdir(parents=True)
-        except OSError as exc:
-            store.delete_run(run_id)
-            fail(f"cannot create the run folder: {exc}", 500)
-        await submit(account, {"id": run_id}, job, folder)
+            try:
+                folder.mkdir(parents=True)
+            except OSError as exc:
+                store.delete_run(run_id)
+                fail(f"cannot create the run folder: {exc}", 500)
+            await submit(account, {"id": run_id}, job, folder)
+        finally:
+            luntu.submitting.discard(run_id)
         return web.json_response(luntu.run_item(store.run(account, run_id)), status=201)
 
     @routes.get("/api/runs")
@@ -781,7 +821,7 @@ def make_app(luntu: Luntu) -> web.Application:
                         lines, offset = answer["lines"], answer["next"]
                 else:
                     try:
-                        with open(folder / "train.log", "rb") as stream:
+                        with files.open_binary(folder / "train.log") as stream:
                             stream.seek(offset)
                             chunk = stream.read(LOG_CHUNK)
                     except OSError:
@@ -833,10 +873,14 @@ def make_app(luntu: Luntu) -> web.Application:
         if errors := jobs.validate_download(job):
             fail("; ".join(errors), 400, errors=errors)
         run_id = new_id("r")
+        luntu.submitting.add(run_id)
         store.add_run(request["account"], {"id": run_id, "project": None, "type": "download", "recipe": None,
                                            "title": f"Download {job['repository']}", "model": None, "dataset": None,
                                            "kind": job["kind"], "repository": job["repository"]})
-        await submit(request["account"], {"id": run_id}, {**job, "id": run_id, "account": request["account"]}, None)
+        try:
+            await submit(request["account"], {"id": run_id}, {**job, "id": run_id, "account": request["account"]}, None)
+        finally:
+            luntu.submitting.discard(run_id)
         return web.json_response({"id": run_id}, status=201)
 
     async def spa(request):
@@ -863,9 +907,27 @@ def signing_time() -> str:
 
 
 # --- Following the runner ---
+def write_failure_manifest(luntu: Luntu, run: dict, status: str, error: str | None, answer: dict | None):
+    """RUI-14 for a run whose worker never wrote manifest.json (killed, cancelled, never started): what Luntu knows.
+
+    The worker's own manifest is never replaced; the file is created only when absent."""
+    folder = luntu.run_folder(run["account"], run["project"], run["id"])
+    record = {"format": 1, "written_by": "luntu", "job": run["id"], "account": run["account"], "project": run["project"],
+              "type": f"train-{run['type']}", "status": status, "error": error, "arguments": run["arguments"],
+              "autobatch": (answer or {}).get("autobatch") or run["autobatch"],
+              "attempts": (answer or {}).get("attempts") or run["attempts"], "exit_code": (answer or {}).get("exit_code"),
+              "started": (answer or {}).get("started"), "finished": signing_time()}
+    try:
+        files.create_text(folder / "manifest.json", json.dumps(record, indent=2, sort_keys=True, default=str) + "\n")
+    except OSError as exc:
+        LOG.info("no failure manifest for %s: %s", run["id"], exc)
+
+
 async def sync_runs(luntu: Luntu):
     """Copy the runner's view of every active job into the ledger."""
     for run in luntu.store.active_runs():
+        if run["id"] in luntu.submitting:
+            continue
         try:
             status, answer = await luntu.runner.call("GET", f"/jobs/{run['id']}")
         except RunnerUnavailable:
@@ -874,11 +936,13 @@ async def sync_runs(luntu: Luntu):
         if status == 404:
             # The runner forgot the job (it restarted): the manifest of the worker says how it ended.
             try:
-                code = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))["exit_code"] if folder else None
-            except (OSError, ValueError, KeyError):
+                code = json.loads(files.read_text(folder / "manifest.json"))["exit_code"] if folder else None
+            except (OSError, ValueError, KeyError, TypeError):
                 code = None
             outcome = ("succeeded", None) if code == 0 else ("failed", "the runner lost the job")
             luntu.store.update_run(run["id"], status=outcome[0], error=outcome[1], finished=signing_time())
+            if folder and outcome[0] == "failed":
+                write_failure_manifest(luntu, run, "failed", outcome[1], None)
         elif status == 200:
             fields = {"status": answer["status"], "attempts": answer["attempts"], "error": answer["error"]}
             if answer["autobatch"]:
@@ -888,6 +952,8 @@ async def sync_runs(luntu: Luntu):
                 if folder:
                     progress, loss = luntu.log_state(folder)
                     fields.update(progress=1.0 if answer["status"] == "succeeded" else progress, last_loss=loss)
+                    if answer["status"] != "succeeded":
+                        write_failure_manifest(luntu, run, answer["status"], answer["error"], answer)
             luntu.store.update_run(run["id"], **fields)
 
 

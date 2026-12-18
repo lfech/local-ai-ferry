@@ -9,7 +9,8 @@ Found by the whole-program review, traceability audit and coverage analysis of 2
    into the package) and sets `enabled = true` for the terminal server (holds the Docker socket), MCPO, web search
    (queries third-party engines whenever a route exists) and insight. SYS-5 says optional services are off by
    default, and SYS-2 says nothing leaves the host by default. Proposed fix: ship `false` for all five and keep
-   them on only in the developer's own project settings.
+   them on only in the developer's own project settings. *Resolved 2026-12-18 (Luntu M0): `config.ini` ships them off;
+   the author's settings moved to `config/config.local.ini`.*
 2. **The research web UI has a route out through online Ollama.** `compose.research-llm.yml` joins `ollama-connected`
    to `research-llm`; that container is on the outbound `connected` network, so an operator of the web UI (who can
    run any command) can make Ollama pull from an attacker's registry with data in the URL. This violates RUI-5. Proposed fix:
@@ -31,7 +32,7 @@ Found by the whole-program review, traceability audit and coverage analysis of 2
    that subpath.
 7. **The `config` export type leaves out `research/datasets/`.** After an import the web UI has no `/datasets` and
    `research measure --dataset` fails without a warning. Proposed fix: archive `research/datasets/*.jsonl` with
-   `config`.
+   `config`. *Obsolete 2026-12-18: the datasets live in the `research-datasets` volume, which has its own archive type.*
 8. **Research commands read Ollama's on-disk layout and `ollama show` text** (`training.chat_exists`,
    `DIGEST_SCRIPT`, the `FROM ...sha256-` match; also `import-models.py`, `readiness.py`), against "no dependencies
    on version-changeable behavior in upstream images". Proposed fix: use Ollama's HTTP API (`/api/tags` digest,
@@ -73,6 +74,31 @@ Found by the whole-program review, traceability audit and coverage analysis of 2
     stages do; stream it with `-v`.
 18. **Telemetry volumes are created with insight disabled** (`loaf-rx-telemetry*` in the M1 walk). Proposed fix: create
     them only with the insight services.
+
+19. **Luntu lists only what its ledger knows** (Luntu M0 verification 2026-12-18). After a restore of
+    `research-datasets` and `models-training` without `luntu`, Luntu shows none of the account's datasets and runs;
+    `loaf research list` does. Contract 8.2 says each store can be restored alone. Proposed fix: Luntu re-indexes
+    `accounts/ACCOUNT/ID/dataset.json` and `ui/luntu/ACCOUNT/PROJECT/RUN/manifest.json` that the ledger lacks.
+20. **`loaf import luntu` without `--namespace`** restores into the archive's namespace, not the project's configured
+    one (`cli.py` around line 2985), like `chats`. Proposed fix: compare the archive's namespace with the project's and
+    refuse a mismatch for deployment-bound types.
+21. **The runner cannot cache the settings schema**: contract 8.2 mounts `/state` read-only in the runner, 8.5 says it
+    caches the schema there. It re-probes the worker image after each runner start. Proposed fix: let Luntu cache the
+    schema it receives (it owns `/state`), and correct 8.5.
+22. **EvalScope retries `www.modelscope.cn` for about 8 s** inside the `--network none` worker before it evaluates
+    offline. Proposed fix: set EvalScope's/ModelScope's offline environment variables in the training worker, after
+    checking them in the pinned image.
+23. **`loaf stop research` leaves the namespace's networks** (about 14 per namespace); several namespaces exhausted
+    Docker's address pool on the experiment host. Proposed fix: remove the research networks on stop when no other
+    service uses them.
+24. **The RUI-12 refused list is longer in code than in the requirement**: the audit of 2026-12-18 added
+    `local_repo_path`, `extra_eval_args`, `model_kwargs` (sets worker environment variables), `use_ray`,
+    `device_groups`, the `hub_*` and `swanlab_*` fields, and restricts `eval_dataset`, `eval_dataset_args` and
+    `eval_generation_config`. `tests/fixtures/luntu_schema_fields.json` classifies all 336 fields. Proposed fix: RUI-12
+    names the classified fixture instead of a list (needs the author's approval). *Resolved 2026-12-18: RUI-12 amended at the author's request.*
+25. **Research export and measure workers run outside the project lock** (the open part of 9). `export_chat` takes
+    the lock in nested steps, so a wrapper could deadlock. Proposed fix: restructure `export_chat` so that one outer
+    lock covers the worker and the import.
 
 ### Deferred items
 
