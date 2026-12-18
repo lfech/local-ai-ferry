@@ -169,6 +169,15 @@ Networks (3)
 """)
         self.assertEqual(self.docker.removals(), [])
 
+    # Luntu's workers carry the namespace label of the runner, so ps lists them and another deployment's stay out.
+    def test_ps_lists_the_luntu_workers_of_this_deployment_only(self):
+        self.docker.containers["w1"] = self.docker.container("charming_curie", {"loaf.luntu.namespace": "loaf"}, "running")
+        self.docker.containers["w2"] = self.docker.container("other_one", {"loaf.luntu.namespace": "loaf-v2"}, "running")
+        code, output, _ = self.invoke("ps")
+        self.assertEqual(code, 0)
+        self.assertIn("luntu worker    running           charming_curie", output)
+        self.assertNotIn("other_one", output)
+
     # Selecting another namespace switches every section's resources.
     def test_version_selects_another_deployment(self):
         code, output, _ = self.invoke("ps", "--namespace", "v2")

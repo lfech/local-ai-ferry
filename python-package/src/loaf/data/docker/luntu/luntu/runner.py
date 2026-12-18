@@ -31,6 +31,11 @@ ACTIVE = ("queued", "running", "retrying")
 MAX_LOG_LINES = 2000
 GPU_CACHE_SECONDS = 5
 FINGERPRINT = re.compile(r"[0-9a-f]{1,64}")
+KEEP_FINISHED_SECONDS = 3600
+
+
+class Cancelled(Exception):
+    """The job was cancelled before or while its worker started."""
 
 
 def now() -> str:
@@ -51,6 +56,7 @@ class Job:
     created: str = field(default_factory=now)
     started: str | None = None
     finished: str | None = None
+    done_at: float | None = None
 
     @property
     def id(self) -> str:
@@ -156,7 +162,14 @@ class Runner:
         return self.models_cache[1]
 
     # --- Jobs ---
+    def prune(self):
+        """Forget jobs that finished long ago; Luntu's ledger holds their outcome."""
+        for identifier in [i for i, j in self.jobs.items()
+                           if j.done_at is not None and time.monotonic() - j.done_at > KEEP_FINISHED_SECONDS]:
+            del self.jobs[identifier]
+
     async def submit(self, spec) -> tuple[Job | None, list[str]]:
+        self.prune()
         errors = jobs.validate_job(spec, await self.field_index() if spec.get("type") in jobs.TRAIN_TYPES else {},
                                    online=self.config.online and bool(self.config.online_network))
         if not errors and spec["id"] in self.jobs:
@@ -178,7 +191,7 @@ class Runner:
             await self.docker.stop(job.container)
 
     def finish(self, job: Job, status: str, error: str | None = None):
-        job.status, job.finished = status, now()
+        job.status, job.finished, job.done_at = status, now(), time.monotonic()
         job.error = error or job.error
 
     def batch_for(self, job: Job, gpus: dict) -> dict:
@@ -203,10 +216,17 @@ class Runner:
 
     async def run_container(self, job: Job, name: str, body: dict, *, follow_log: bool = False) -> tuple[int, str, bool]:
         """Create, start and wait for one worker; the exit code, its last log lines and whether Docker OOM-killed it."""
+        if job.cancelled:
+            raise Cancelled()
         container = await self.docker.create(name, body)
         job.container = container
         try:
+            # A cancel that came while the container was created found no container to stop: look again at each step.
+            if job.cancelled:
+                raise Cancelled()
             await self.docker.start(container)
+            if job.cancelled:
+                await self.docker.stop(container)
             waiting = asyncio.ensure_future(self.docker.wait(container))
             while not waiting.done():
                 await asyncio.wait({waiting}, timeout=2)
@@ -227,9 +247,16 @@ class Runner:
     async def run_train(self, job: Job):
         spec = job.spec
         image_id = await self.get_image_id()
-        batch = self.batch_for(job, await self.gpu_info())
+        gpus = await self.gpu_info()
+        if not self.config.cpu_mode and not gpus["gpus"]:
+            gpus = await self.gpu_info()  # one more probe: a busy driver often answers the second time
+        if not self.config.cpu_mode and not gpus["gpus"]:
+            return self.finish(job, "failed", f"no GPU available: {gpus.get('error') or 'the probe found none'}"[:300])
+        batch = self.batch_for(job, gpus)
         job.autobatch = batch
         for attempt in range(1, autobatch.MAX_OOM_RETRIES + 2):
+            if job.cancelled:
+                return self.finish(job, "cancelled")
             job.status = "running"
             body = train_body(self.config, spec, batch, attempt, job.attempts, image_id)
             code, text, killed = await self.run_container(job, f"{self.config.namespace}-luntu-{job.id}-{attempt}", body)
@@ -268,6 +295,8 @@ class Runner:
                 await (self.run_download if name == "download" else self.run_train)(job)
             except asyncio.CancelledError:
                 raise
+            except Cancelled:
+                self.finish(job, "cancelled")
             except Exception as exc:
                 LOG.exception("job %s failed", job.id)
                 self.finish(job, "cancelled" if job.cancelled else "failed", f"{type(exc).__name__}: {exc}"[:300])

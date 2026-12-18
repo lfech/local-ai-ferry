@@ -6,6 +6,7 @@ one sample times the per-device batch, plus a fixed overhead. It keeps the recip
 memory among the chosen ones. Values the user set win. After an out-of-memory error, `after_oom` halves the batch.
 """
 
+import re
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -15,7 +16,6 @@ DTYPE_BYTES = {"float32": 4, "float16": 2, "bfloat16": 2}
 BUDGET = 0.9
 OVERHEAD_MIB = 1024
 MAX_OOM_RETRIES = 3
-OOM_MARKERS = ("CUDA out of memory", "OutOfMemoryError")
 # Gated MLP with an intermediate size of four times the hidden size is assumed when config.json names none.
 DEFAULT_INTERMEDIATE_FACTOR = 4
 
@@ -149,8 +149,16 @@ def plan(info: ModelInfo, *, method: str, dtype: str, max_length: int, checkpoin
             "estimate_mib": estimate_mib(info, method, dtype, max_length, checkpointing, batch, lora_rank)}
 
 
+OOM_LINE = re.compile(r"\s*(?:[\w.]*OutOfMemoryError\b|RuntimeError: CUDA out of memory)")
+OOM_TAIL_LINES = 40
+
+
 def is_oom(log_text: str) -> bool:
-    return any(marker in log_text for marker in OOM_MARKERS)
+    """True when the worker ended with an out-of-memory exception: an exception line among the last lines of its log.
+
+    Training data that the log echoes, or an earlier message, never counts."""
+    tail = [line for line in log_text.splitlines() if line.strip()][-OOM_TAIL_LINES:]
+    return any(OOM_LINE.match(line) for line in tail)
 
 
 def after_oom(batch: dict) -> dict | None:

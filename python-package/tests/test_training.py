@@ -198,7 +198,7 @@ class SettingsTests(StockDefaultsTestCase):
                          (training.RUNNER_SERVICE, training.UI_SERVICE, training.GATE_SERVICE))
         self.assertEqual(insight.services(ui, "manual", profile="insight"), ())
         self.assertEqual(insight.ready_entries(ui, "manual", profile="research"),
-                         [("Luntu", "http://localhost:3002")])
+                         [("Luntu", "http://127.0.0.1:3002")])
 
     # Luntu, its runner and the gate form the research profile; OpenLIT and the collector the insight profile.
     def test_profiles_hold_their_services(self):
@@ -1011,20 +1011,28 @@ class SampleDatasetsTests(unittest.TestCase):
                        for member in archive}
         self.assertEqual(members, {"a.jsonl": ("low", 0o444, 1000, 1000), "b.jsonl": ("high", 0o444, 1000, 1000)})
 
+    # Answers the helper's digest probe, the worker listing and the copy; calls records the copies.
+    def fake_docker(self, stored="", workers="", copies=None):
+        def docker(command, **options):
+            if "cat" in command and "--entrypoint" in command:
+                return mock.Mock(returncode=0 if stored else 1, stdout=stored)
+            if command[:2] == ["docker", "ps"]:
+                return mock.Mock(returncode=0, stdout=workers)
+            copies.append((command, options.get("input")))
+            return mock.Mock(returncode=0, stdout=b"")
+        return docker
+
     # One disposable container without a network gets the stream; samples/ is replaced only after the new one is whole.
     def test_the_copy_runs_in_a_helper_container(self):
         calls = []
-
-        def docker(command, **options):
-            calls.append((command, options.get("input")))
-            return mock.Mock(returncode=0, stdout=b"")
-
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(training.subprocess, "run", docker), \
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(training.subprocess, "run", self.fake_docker(copies=calls)), \
                 mock.patch("loaf.transfer.ensure_compose_volume") as ensure:
             layers = self.layers(Path(folder))
             training.copy_samples(Path(folder), "loaf-v2", layers, online=False)
             training.copy_samples(Path(folder), "loaf-v2", layers, online=True)
             expected = training.samples_archive(layers)
+            digest = training.samples_digest(layers)
         offline, online = calls
         command, stream = offline
         self.assertEqual(ensure.call_args_list[0].args[1:], ("loaf-v2", "research-datasets"))
@@ -1034,8 +1042,53 @@ class SampleDatasetsTests(unittest.TestCase):
         script = command[command.index("-c") + 1]
         self.assertLess(script.index("tar -xf"), script.index("mv .samples-new samples"))
         self.assertIn("chmod 0555 .samples-new", script)
+        self.assertIn(f"echo {digest} > .samples.sha256", script)
+        # tar and chmod change the mode of files that Luntu's user owns, which needs FOWNER next to CHOWN.
+        self.assertIn("FOWNER", command)
         self.assertNotIn("hub", script)
         self.assertIn("mkdir -p hub", online[0][command.index("-c") + 1])
+
+    # Unchanged files leave samples/ alone, so a running worker keeps its mount; a changed file replaces it.
+    def test_unchanged_samples_are_not_replaced(self):
+        with tempfile.TemporaryDirectory() as folder, mock.patch("loaf.transfer.ensure_compose_volume"):
+            layers = self.layers(Path(folder))
+            digest = training.samples_digest(layers)
+            calls = []
+            with mock.patch.object(training.subprocess, "run", self.fake_docker(stored=digest + "\n", copies=calls)):
+                training.copy_samples(Path(folder), "loaf-v2", layers, online=True)
+            script = calls[0][0][calls[0][0].index("-c") + 1]
+            self.assertNotIn("samples", script.replace(".samples.sha256", ""))
+            self.assertNotIn("rm -rf", script)
+            self.assertEqual(calls[0][1], b"")
+            self.assertIn("mkdir -p hub", script)
+            (layers[1] / "research/datasets/b.jsonl").write_text("changed")
+            self.assertNotEqual(training.samples_digest(layers), digest)
+            calls.clear()
+            with mock.patch.object(training.subprocess, "run", self.fake_docker(stored=digest, copies=calls)):
+                training.copy_samples(Path(folder), "loaf-v2", layers, online=False)
+            self.assertIn("mv .samples-new samples", calls[0][0][calls[0][0].index("-c") + 1])
+
+    # While a worker of the deployment runs, changed samples wait with a warning and the folder is not touched.
+    def test_changed_samples_wait_for_running_workers(self):
+        import contextlib
+        import io
+
+        calls = []
+        errors = io.StringIO()
+        with tempfile.TemporaryDirectory() as folder, mock.patch("loaf.transfer.ensure_compose_volume"), \
+                contextlib.redirect_stderr(errors), mock.patch.object(
+                    training.subprocess, "run", self.fake_docker(stored="old", workers="charming_curie\n", copies=calls)):
+            training.copy_samples(Path(folder), "loaf-v2", self.layers(Path(folder)), online=False)
+        self.assertIn("1 training worker(s) run", errors.getvalue())
+        self.assertNotIn("rm -rf", calls[0][0][calls[0][0].index("-c") + 1])
+        self.assertEqual(calls[0][1], b"")
+
+    # The export and measurement workers carry the namespace label that loaf docker lists.
+    def test_research_workers_carry_the_namespace_label(self):
+        for command in (training.worker_command("loaf-v2", "luntu/a/p/r/checkpoint-5", ".pending-x", "Q8_0", None),
+                        training.measure_command("loaf-v2", "x", Path("qa.jsonl"), None, None)):
+            self.assertIn("loaf.luntu.namespace=loaf-v2", command)
+            self.assertEqual(command[command.index("loaf.luntu.namespace=loaf-v2") - 1], "--label")
 
     # A failing helper stops the start before anything else changes, with the container's message.
     def test_a_failed_copy_is_reported(self):

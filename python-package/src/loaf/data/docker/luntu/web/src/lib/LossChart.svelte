@@ -8,7 +8,7 @@
 	const padL = 42, padR = 10, padT = 10, padB = 22;
 	const pts = $derived(metrics.filter((m) => typeof m.loss === 'number' && isFinite(m.loss)));
 	const evals = $derived(
-		metrics.filter((m) => m.eval && typeof m.eval.eval_loss === 'number').map((m) => ({ step: m.step, loss: m.eval!.eval_loss }))
+		metrics.filter((m) => m.eval && typeof m.eval.loss === 'number').map((m) => ({ step: m.step, loss: m.eval!.loss }))
 	);
 	const all = $derived([...pts.map((p) => ({ step: p.step, loss: p.loss as number })), ...evals]);
 	const x0 = $derived(Math.min(...all.map((p) => p.step)));

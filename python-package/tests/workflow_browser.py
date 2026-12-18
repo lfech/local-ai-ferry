@@ -33,6 +33,11 @@ def train(page, ui, account, password, model, dataset, arguments, project="workf
         shell.click()
         page.get_by_test_id("project-name").fill(project)
         page.get_by_test_id("project-create").click()
+    # A raw file of the host folder is imported first; the step then trains on the project's frozen copy.
+    page.get_by_test_id("stage-data").click()
+    host = page.get_by_test_id("host-datasets")
+    host.get_by_role("row").filter(has_text=dataset).get_by_role("button", name="Import").click()
+    host.get_by_text("Imported").wait_for(timeout=30000)
     page.get_by_test_id("stage-train").click()
     page.get_by_test_id("add-step").wait_for(timeout=30000)
     # A new project offers its first step already; later ones are added.
@@ -42,9 +47,11 @@ def train(page, ui, account, password, model, dataset, arguments, project="workf
     card = page.get_by_test_id("train-step").last
 
     card.get_by_test_id("step-model").select_option(model)
-    # A read-only dataset is listed by its file name, below "Other sources".
+    # The imported copy is listed by its file name.
     options = card.get_by_test_id("step-dataset").locator("option")
     stem = dataset.rsplit(".", 1)[0]
+    # The lists load after the card appears.
+    options.filter(has_text=stem).first.wait_for(state="attached", timeout=30000)
     value = next(o.get_attribute("value") for o in options.all() if stem in o.inner_text() and o.get_attribute("value"))
     card.get_by_test_id("step-dataset").select_option(value)
 

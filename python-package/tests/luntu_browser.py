@@ -5,7 +5,7 @@
 URL is Luntu or the fixture server of `npm run mock` in docker/luntu/web (with MOCK_ONLINE=0 for --offline).
 It walks the project page, the advanced drawer and the run view in light and dark theme, saves screenshots, and fails
 on console errors, requests that leave the origin, more than five settings on a step card, a missing autobatch
-chip, or a theme that does not change the page.
+chip, a host-folder file that cannot be imported, a validation dataset that does not reach the plan, or a theme that does not change the page.
 """
 
 import argparse
@@ -40,7 +40,7 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
 
     # The other stages: evaluation scores, release command, dataset upload with validation
     page.get_by_role("button", name="Evaluate", exact=True).click()
-    page.wait_for_selector("text=eval_loss")
+    page.wait_for_selector("text=eval loss")
     page.get_by_role("button", name="Release", exact=True).click()
     page.wait_for_selector("code:has-text('loaf research export')")
     page.screenshot(path=str(out / f"{theme}-release.png"))
@@ -49,6 +49,11 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     page.get_by_role("button", name="Upload").click()
     page.wait_for_selector("text=Needs fixes")
     page.screenshot(path=str(out / f"{theme}-data.png"))
+    # Raw files of the host folder are listed read-only and imported into the project
+    host = page.get_by_test_id("host-datasets")
+    check(page, host.get_by_text("first.jsonl").count() == 1, "the host folder lists its files", failures)
+    host.get_by_role("button", name="Import").first.click()
+    page.wait_for_selector("text=Imported")
     page.get_by_role("button", name="Train", exact=True).click()
 
     # A draft step card: at most five settings
@@ -60,7 +65,13 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     chip = card.locator(".chip")
     page.wait_for_function("[...document.querySelectorAll('.step .chip')].some((c) => c.textContent.includes('auto:'))")
     check(page, "auto: " in chip.last.inner_text() and " × " in chip.last.inner_text(), "autobatch chip shows 'auto: a × b on ...'", failures)
-    check(page, card.locator("select, input").count() <= 5, "a step card shows at most five settings", failures)
+    check(page, card.locator("select, input").count() + card.locator(".chip").count() <= 5, "a step card shows at most five settings", failures)
+    plans: list[str] = []
+    page.on("request", lambda r: r.url.endswith("api/runs/plan") and plans.append(r.post_data or ""))
+    card.get_by_test_id("step-eval").select_option(label="pcb-val.jsonl")
+    page.wait_for_function("[...document.querySelectorAll('.step .chip')].some((c) => c.textContent.includes('auto:'))")
+    page.wait_for_timeout(600)
+    check(page, any('"val_dataset":"samples:pcb-val.jsonl"' in body for body in plans), "a validation dataset id reaches the plan as val_dataset", failures)
     chip.last.click()
     page.screenshot(path=str(out / f"{theme}-step.png"))
 
@@ -82,6 +93,12 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     page.wait_for_timeout(1500)
     check(page, "loss" in page.locator(".log").inner_text(), "run view shows streamed log lines", failures)
     page.screenshot(path=str(out / f"{theme}-run.png"))
+
+    # The datasets list offers the host folder for import
+    page.goto(url + "#/datasets")
+    page.wait_for_selector("text=Host folder")
+    check(page, page.get_by_test_id("host-datasets").get_by_role("button", name="Import").count() >= 1, "the datasets page can import host files", failures)
+    page.screenshot(path=str(out / f"{theme}-datasets.png"))
 
     # Downloads exist only when online
     page.goto(url + "#/models")

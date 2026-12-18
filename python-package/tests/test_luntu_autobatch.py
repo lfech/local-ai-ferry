@@ -176,6 +176,7 @@ class MetricTests(unittest.TestCase):
         metric = metrics.parse_metric(EVAL_LINE)
         self.assertEqual((metric["step"], metric["eval"]["loss"], metric["eval"]["token_acc"]), (2, 11.93, 0.0))
         self.assertNotIn("loss", metric)
+        self.assertNotIn("runtime", metric["eval"], "timing counters are no scores")
 
     def test_other_lines_are_no_metrics(self):
         for line in ("[INFO:swift] model_info: {'a': 1}", "Train:  50%|##| 4/8", "{'global_step/max_steps': 'x/8'}", ""):
@@ -188,7 +189,7 @@ class MetricTests(unittest.TestCase):
         self.assertEqual(metrics.checkpoint_summary(state),
                          {"step": 8, "train_loss": 2.0, "eval": {"loss": 1.5, "token_acc": 0.5}})
         self.assertEqual(metrics.checkpoint_summary('{"global_step": 2}'),
-                         {"step": 2, "train_loss": None, "eval": None})
+                         {"step": 2, "train_loss": None, "eval": {}})
 
 
 if __name__ == "__main__":

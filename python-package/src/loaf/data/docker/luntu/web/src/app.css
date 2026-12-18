@@ -64,7 +64,7 @@ label.field > :not(span) { color: var(--text); font-size: 14px; }
 }
 .pill.succeeded { color: var(--ok); }
 .pill.running, .pill.retrying { color: var(--accent); }
-.pill.failed { color: var(--bad); }
+.pill.failed, .pill.invalid, .pill.missing { color: var(--bad); }
 .pill.queued { color: var(--warn); }
 .error { color: var(--bad); }
 .page { padding: 28px 36px 60px; max-width: 1040px; margin: 0 auto; display: grid; gap: 18px; align-content: start; }

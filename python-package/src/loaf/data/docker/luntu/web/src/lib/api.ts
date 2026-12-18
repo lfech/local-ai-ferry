@@ -3,7 +3,8 @@
 
 export type Id = string | number;
 export type Stage = 'data' | 'train' | 'evaluate' | 'release';
-export type RunStatus = 'queued' | 'running' | 'retrying' | 'succeeded' | 'failed' | 'cancelled';
+// 'missing': the run's folder is gone (the backend never fails on it).
+export type RunStatus = 'queued' | 'running' | 'retrying' | 'succeeded' | 'failed' | 'cancelled' | 'missing';
 export const STAGES: Stage[] = ['data', 'train', 'evaluate', 'release'];
 export const ACTIVE: RunStatus[] = ['queued', 'running', 'retrying'];
 
@@ -26,8 +27,8 @@ export interface Checkpoint {
 	path: string;
 	run_id?: Id;
 	step?: number;
-	train_loss?: number;
-	eval?: Record<string, number> | null;
+	train_loss?: number | null;
+	eval?: Record<string, number> | null; // the last evaluation: eval_* and EvalScope test_* values without the prefix; {} when none
 }
 export interface Run {
 	id: Id;
@@ -38,23 +39,33 @@ export interface Run {
 	model?: string;
 	dataset?: string;
 	status: RunStatus;
-	progress?: number; // 0..1
-	last_loss?: number;
+	progress?: number | null; // 0..1
+	last_loss?: number | null;
 	attempts?: number;
-	autobatch?: Autobatch;
+	autobatch?: Autobatch | null;
 	checkpoints?: Checkpoint[];
+	error?: string | null;
 	created?: string;
+	finished?: string | null;
 	repository?: string; // download runs
 	kind?: string;
 }
+/** `upload` and `import` are the account's own datasets; `samples` and `downloads` are read-only in the datasets volume; `data` are
+ *  the raw files of the host folder (read-only, `importable`, rows and format only after a preview). */
+export type DatasetSource = 'upload' | 'import' | 'samples' | 'downloads' | 'data';
 export interface Dataset {
 	id: Id;
 	name: string;
 	project?: Id | null;
-	rows?: number;
-	format?: string;
+	rows?: number | null;
+	format?: string | null;
 	readonly?: boolean;
-	source?: string;
+	importable?: boolean;
+	source?: DatasetSource;
+	valid?: boolean;
+	errors?: string[];
+	missing?: boolean;
+	status?: 'ok' | 'invalid' | 'missing';
 }
 export interface DatasetDetail extends Dataset {
 	sample?: unknown[];
@@ -113,12 +124,13 @@ export interface PlanBody {
 	recipe: string;
 	model: string;
 	dataset: Id;
+	val_dataset?: Id; // evaluation: a dataset id (not a raw /data file); the backend sets split_dataset_ratio to 0
 	overrides: Record<string, unknown>;
 }
 export interface Plan {
 	arguments: Record<string, unknown>;
 	yaml: string;
-	autobatch?: Autobatch;
+	autobatch?: Autobatch | null;
 	errors: string[];
 }
 export interface Gpus {
@@ -182,14 +194,17 @@ export const api = {
 		f.append('file', file);
 		return post<Upload>('datasets', f);
 	},
+	/** Copies a raw file of the host folder (id `data:...`) into the account's datasets with its SHA-256. */
+	importDataset: (id: Id, project?: Id, name?: string) =>
+		post<Upload>('datasets/import', { id, ...(project === undefined ? {} : { project }), ...(name ? { name } : {}) }),
 	recipes: () => get<Recipe[]>('recipes'),
 	schema: (command: string) => get<Schema>(`schema/${q(command)}`),
 	plan: (b: PlanBody) => post<Plan>('runs/plan', b),
 	start: (b: PlanBody) => post<Run>('runs', b),
 	runs: (project?: Id) => get<Run[]>('runs' + (project === undefined ? '' : `?project=${q(project)}`)),
 	run: (id: Id) => get<Run>(`runs/${q(id)}`),
-	cancel: (id: Id) => post<unknown>(`runs/${q(id)}/cancel`),
-	exportCommand: (id: Id) => get<{ command: string }>(`runs/${q(id)}/export`),
+	cancel: (id: Id) => post<Run>(`runs/${q(id)}/cancel`),
+	exportCommand: (id: Id) => get<{ command: string; checkpoint: string }>(`runs/${q(id)}/export`),
 	download: (kind: 'model' | 'dataset', repository: string, revision?: string) =>
 		post<{ id?: Id }>('downloads', { kind, repository, ...(revision ? { revision } : {}) }),
 	eventsUrl: (id: Id) => `api/runs/${q(id)}/events`

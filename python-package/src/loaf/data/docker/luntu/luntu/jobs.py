@@ -13,29 +13,39 @@ import re
 TRAIN_TYPES = {"train-pt": "pt", "train-sft": "sft"}
 DOWNLOAD_TYPE = "download"
 # Arguments that load code, reach outside or publish: never accepted (RUI-12), whatever the form or the YAML says.
+# `local_repo_path` points MS-SWIFT at a source repository to load model code from; `extra_eval_args` passes arbitrary
+# EvalScope task settings (backends, judge endpoints) that Luntu's offline evaluation never needs.
+# `model_kwargs` sets each key as an environment variable of the worker; only an upstream blocklist guards that.
 REFUSED = ("external_plugins", "custom_register_path", "trust_remote_plugins", "push_to_hub", "hub_token", "use_hf",
-           "use_ray", "ray_exp_name", "device_groups")
+           "use_ray", "ray_exp_name", "device_groups", "local_repo_path", "extra_eval_args",
+           "model_kwargs")
 REFUSED_PREFIXES = ("hub_", "swanlab_")
 # Arguments that the job itself sets; the form must not contain them.
 MANAGED = ("model", "dataset", "output_dir")
-# What a training worker sees of the research datasets volume, each mount read-only: one account dataset folder at
-# /in/ID, the settings layers' samples at /samples and the downloaded datasets at /hub-datasets.
-DATA_ROOTS = ("/in", "/samples", "/hub-datasets")
+# What a training worker sees of the research datasets volume below /datasets, each mount read-only: the job's account
+# dataset folders at /datasets/accounts/ID, the settings layers' samples at /datasets/samples and the downloaded
+# datasets at /datasets/hub.
+DATA_ROOTS = ("/datasets",)
 DATASET_ARGUMENTS = ("val_dataset", "cached_dataset", "cached_val_dataset", "custom_dataset_info")
 PATH_ARGUMENTS = {
     "val_dataset": DATA_ROOTS, "cached_dataset": DATA_ROOTS, "cached_val_dataset": DATA_ROOTS,
-    "custom_dataset_info": DATA_ROOTS, "deepspeed": DATA_ROOTS, "adapters": ("/out", "/models", "/in", "/ckpt"),
+    "custom_dataset_info": DATA_ROOTS, "deepspeed": DATA_ROOTS, "adapters": ("/out", "/models", "/datasets", "/ckpt"),
     "resume_from_checkpoint": ("/out", "/models", "/ckpt"), "logging_dir": ("/out",),
 }
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 JOB_ID = re.compile(r"[a-z0-9]{4,40}")
 MODEL_PATH = re.compile(r"/models/(?:hub/)?[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 CHECKPOINT_PATH = re.compile(r"/ckpt/checkpoint-\d+")
-INPUT_FILE = re.compile(r"/in/([a-z0-9]{4,40})/[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+INPUT_FILE = re.compile(r"/datasets/accounts/([a-z0-9]{4,40})/[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 SAMPLE_SUFFIX = re.compile(r"#\d+$")
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 REVISION = re.compile(r"[0-9a-f]{40}|[A-Za-z0-9][A-Za-z0-9._/-]{0,127}")
 MAX_GLOBAL_BATCH = 4096
+# Checkpoint evaluation (RUI-7) runs EvalScope on the job's own validation file, offline. The worker turns the file into
+# this one folder; no named benchmark (which would be downloaded) is accepted.
+EVAL_DATASETS = ("general_qa",)
+EVAL_FOLDER = "/tmp/loaf-eval"
+EVAL_SUBSET = "val"
 
 
 def schema_index(document: dict) -> dict[str, dict]:
@@ -64,11 +74,11 @@ def dataset_mounts(job: dict) -> list[tuple[str, str]]:
             continue
         path = SAMPLE_SUFFIX.sub("", value)
         if match := INPUT_FILE.fullmatch(path):
-            mount = (f"/in/{match.group(1)}", f"accounts/{job['account']}/{match.group(1)}")
-        elif path.startswith("/samples/"):
-            mount = ("/samples", "samples")
-        elif path.startswith("/hub-datasets/"):
-            mount = ("/hub-datasets", "hub")
+            mount = (f"/datasets/accounts/{match.group(1)}", f"accounts/{job['account']}/{match.group(1)}")
+        elif path.startswith("/datasets/samples/"):
+            mount = ("/datasets/samples", "samples")
+        elif path.startswith("/datasets/hub/"):
+            mount = ("/datasets/hub", "hub")
         else:
             continue
         if mount not in mounts:
@@ -106,9 +116,22 @@ def check_dataset_path(value, label: str) -> str | None:
     if reason := check_path(value, DATA_ROOTS, label):
         return reason
     path = SAMPLE_SUFFIX.sub("", value)
-    if path.startswith("/in/") and not INPUT_FILE.fullmatch(path):
-        return f"{label} {value!r} must be /in/ID/FILE with a plain file name"
+    if path.startswith("/datasets/accounts/"):
+        if not INPUT_FILE.fullmatch(path):
+            return f"{label} {value!r} must be /datasets/accounts/ID/FILE with a plain file name"
+    elif not path.startswith(("/datasets/samples/", "/datasets/hub/")):
+        return f"{label} {value!r} must lie in /datasets/accounts, /datasets/samples or /datasets/hub"
     return None
+
+
+NUMBER = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?")
+GENERATION_KEYS = ("max_tokens", "temperature", "top_p", "top_k", "repetition_penalty")
+EVAL_DATASET_ARGS = {EVAL_DATASETS[0]: {"local_path": EVAL_FOLDER, "subset_list": [EVAL_SUBSET]}}
+
+
+def flag_like(value) -> bool:
+    """True for a text that MS-SWIFT's command line would read as an option: it starts with `-` and is no number."""
+    return isinstance(value, str) and value.startswith("-") and not NUMBER.fullmatch(value)
 
 
 def coerce(field: dict, value):
@@ -134,13 +157,19 @@ def coerce(field: dict, value):
         if not isinstance(value, list) or not all(isinstance(i, (str, int, float)) and not isinstance(i, bool)
                                                    for i in value):
             return None, f"{name} must be a list of strings or numbers"
+        if any(flag_like(i) for i in value):
+            return None, f"{name} must not hold an item that starts with -"
         return [str(i) if isinstance(i, str) else i for i in value], None
     if kind == "json":
+        if isinstance(value, str) and flag_like(value):
+            return None, f"{name} must not start with -"
         if isinstance(value, (dict, str)):
             return value, None
         return None, f"{name} must be an object or a string"
     if not isinstance(value, str) or "\0" in value:
         return None, f"{name} must be a string"
+    if flag_like(value):
+        return None, f"{name} must not start with -"
     choices = field.get("choices")
     if choices and value not in [str(choice) for choice in choices]:
         return None, f"{name} must be one of {', '.join(map(str, choices[:12]))}{', ...' if len(choices) > 12 else ''}"
@@ -165,6 +194,17 @@ def validate_arguments(arguments, fields: dict[str, dict]) -> tuple[dict, list[s
             checked, reason = coerce(fields[name], value)
             if reason:
                 errors.append(reason)
+                continue
+            if name == "eval_dataset_args" and checked != EVAL_DATASET_ARGS:
+                errors.append("eval_dataset_args is set by Luntu: EvalScope reads the validation file of the job")
+                continue
+            if name == "eval_generation_config" and not (isinstance(checked, dict) and set(checked) <= set(GENERATION_KEYS)
+                                                         and all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                                                                 for v in checked.values())):
+                errors.append(f"eval_generation_config must be an object of numbers: {', '.join(GENERATION_KEYS)}")
+                continue
+            if name == "eval_dataset" and not set(checked if isinstance(checked, list) else [checked]) <= set(EVAL_DATASETS):
+                errors.append(f"eval_dataset must be {' or '.join(EVAL_DATASETS)}: named benchmarks need a download")
                 continue
             typed[name] = checked
             if name in PATH_ARGUMENTS:
@@ -261,16 +301,34 @@ def argument_vector(arguments: dict) -> list[str]:
     for name, value in arguments.items():
         if value is None:
             continue
-        vector.append(f"--{name}")
         if isinstance(value, list):
-            vector.extend(str(item) for item in value)
+            items = [str(item) for item in value]
         elif isinstance(value, bool):
-            vector.append("true" if value else "false")
+            items = ["true" if value else "false"]
         elif isinstance(value, dict):
-            vector.append(json.dumps(value, ensure_ascii=False))
+            items = [json.dumps(value, ensure_ascii=False)]
         else:
-            vector.append(str(value))
+            items = [str(value)]
+        # Second guard behind the validation: a value must never turn into an option of the command line.
+        if bad := next((item for item in items if flag_like(item)), None):
+            raise ValueError(f"{name}: the value {bad!r} would read as an option")
+        vector.extend([f"--{name}", *items])
     return vector
+
+
+def eval_arguments(path: str, limit: int = 50) -> dict:
+    """The arguments that evaluate every saved checkpoint with EvalScope on the validation file `path`, offline."""
+    return {"val_dataset": [path], "split_dataset_ratio": 0, "eval_use_evalscope": True, "eval_dataset": list(EVAL_DATASETS),
+            "eval_dataset_args": EVAL_DATASET_ARGS,
+            "eval_limit": limit}
+
+
+def evaluation_files(arguments: dict) -> list[str]:
+    """The validation files that the worker converts for EvalScope; empty when the job has no EvalScope evaluation."""
+    if not arguments.get("eval_use_evalscope"):
+        return []
+    value = arguments.get("val_dataset")
+    return [item for item in (value if isinstance(value, list) else [value]) if isinstance(item, str)]
 
 
 def swift_arguments(job: dict, batch: dict | None = None) -> dict:

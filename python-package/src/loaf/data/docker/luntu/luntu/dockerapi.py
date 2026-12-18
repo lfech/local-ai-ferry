@@ -28,14 +28,15 @@ def demux(data: bytes) -> tuple[str, str]:
 
 
 class Docker:
-    def __init__(self, socket: str = SOCKET):
-        self.session = ClientSession(connector=UnixConnector(path=socket), timeout=ClientTimeout(total=60))
+    def __init__(self, socket: str = SOCKET, timeout: float = 60):
+        self.session = ClientSession(connector=UnixConnector(path=socket), timeout=ClientTimeout(total=timeout))
 
     async def close(self):
         await self.session.close()
 
+    # `timeout` is the whole request's limit in seconds; None keeps the session's, 0 waits without a limit.
     async def request(self, method: str, path: str, *, body=None, params=None, raw=False, timeout=None):
-        options = {"timeout": ClientTimeout(total=timeout)} if timeout is not None else {}
+        options = {"timeout": ClientTimeout(total=timeout or None)} if timeout is not None else {}
         async with self.session.request(method, API + path, json=body, params=params, **options) as response:
             data = await response.read()
             if response.status >= 400:
@@ -59,7 +60,7 @@ class Docker:
         await self.request("POST", f"/containers/{container}/start")
 
     async def wait(self, container: str) -> int:
-        return (await self.request("POST", f"/containers/{container}/wait", timeout=None))["StatusCode"]
+        return (await self.request("POST", f"/containers/{container}/wait", timeout=0))["StatusCode"]
 
     async def stop(self, container: str, seconds: int = 20):
         try:

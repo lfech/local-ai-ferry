@@ -27,7 +27,8 @@ FUNCTIONAL_GROUPS = (
     Group("WebUI, Open Terminal and MCPO", "cli", 0.03, (
         "test_open_webui_filter", "test_terminal_server.TerminalServerSettingsTests",
         "test_terminal_server.ProvisionerTests", "test_terminal_server.RunnerTests", "test_mcpo.McpoDefinitionTests")),
-    Group("Research and insight", "cli", 0.05, ("test_research", "test_training", "test_luntu_gate")),
+    Group("Research and insight", "cli", 0.05, ("test_research", "test_training", "test_luntu_gate", "test_luntu_autobatch",
+                                                          "test_luntu_backend", "test_luntu_runner")),
     Group("Archives and resources", "cli", 0.04, ("test_resources", "test_transfer")),
     Group("Packaging and documentation", "cli", 0.05, (
         "test_documentation", "test_release", "test_signing", "test_package")),
@@ -47,7 +48,7 @@ END_TO_END_GROUPS = (
     Group("Open Terminal workflows", "optional", 30.0, ("test_terminal_server.TerminalServerDockerTests",)),
     Group("Model serving and transfer on CPU", "inference", 25.0, ("test_docker_gpu.CpuModelWorkflowTests",)),
     Group("Model serving and transfer on GPU", "inference", 25.0, ("test_docker_gpu.GpuModelWorkflowTests",)),
-    Group("Research worker workflow", "research", 120.0, ("test_docker_swift",)),
+    Group("Research worker workflow", "research", 120.0, ("test_docker_swift", "test_luntu_runner.LuntuCpuEndToEndTests")),
     Group("Browser workflow", "browser", 80.0, ("test_browser_workflow",)),
 )
 SELECTORS = {selector: (group, priority) for group in (*FUNCTIONAL_GROUPS, *END_TO_END_GROUPS)

@@ -3337,7 +3337,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             else:
                 check_gpu_host(cpu)
             if not args.dry_run and args.mode == "run" and training.UI_SERVICE in insight.services(settings, "true"):
-                prepare_research_ui(compose, scope)
+                with project_lock(lock_path):
+                    prepare_research_ui(compose, scope)
             if "models" in download_parts:
                 models_command(compose, model_set, models_file, download=args.mode == "download",
                                lock_path=lock_path, dry_run=args.dry_run)
