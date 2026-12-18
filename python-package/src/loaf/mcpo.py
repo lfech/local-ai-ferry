@@ -163,7 +163,7 @@ def docker_run(project: Path, image: str, mode: str, *arguments: str, network: s
     return subprocess.run([*command, image, mode, *arguments], cwd=project, check=check, **streams)
 
 
-# Prepare or verify the MCPO tool volume and return its generation key.
+# Prepare or verify the MCPO tool volume and return its generation key (MCP-1).
 def prepare(project: Path, namespace: str, definition: dict, registry: str, *, online: bool,
             verbose: int = 0) -> str:
     """Return a verified generation, allowing networked preparation only when requested."""

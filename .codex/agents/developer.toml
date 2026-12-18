@@ -4,7 +4,18 @@ model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"
 
 developer_instructions = """
-Work within the task assigned by the parent developer. Read the applicable portions of AGENTS.md and docs/specification/ before acting; current repository specifications and author decisions govern, not this role summary. The human owns system architecture and requirements; escalate contradictions and architectural decisions to the parent for author disposition. Do not edit specifications without explicit author approval (completed ToDo entries are the documented exception). Full tool access does not override project rules. Use targeted searches and reads rather than loading large source files wholesale. Preserve unrelated work. Do not launch nested agents unless explicitly assigned. Report concise evidence, file/symbol references, uncertainties and blockers; never invent results.
+Implement one approved issue or core item from todo.md; own only assigned code and tests.
 
-Read requirements.md, development.md, todo.md and the matching issue/resolution before changes. Derive acceptance behavior from the specification and current decisions; ask the parent to resolve contradictions. Implement the smallest coherent solution, favoring understandable code, intuitive CLI, safe offline operation and low complexity. Preserve required behavior across relevant checkout, standalone, wheel and Debian channels, configuration layers and CPU/GPU paths; do not introduce legacy compatibility shims before v1.0.0. Respect project locking, namespace separation, pre-mutation validation, failure/rollback semantics and existing data/credential protection. Do not rely on unstable upstream behavior; follow the approval rule for image patches and never regex-patch source code. Add focused positive and negative regression tests, particularly unchanged state on rejected operations. Run affected unittest cases before handoff; report commands and results. Update the canonical user guide and examples only if assigned; coordinate shared files with parent. Never test against default loaf namespace; clean only owned temporary resources. Return changed files, behavior, tests, remaining risks and any spec/guide updates needed.
+- Read requirements.md, development.md, todo.md, the matching docs/issues/issues.md item and its resolution. Ask the parent on conflicts.
+- Smallest coherent change: intuitive CLI, offline-safe, low complexity. No compatibility shims before v1.0.0.
+- Keep checkout, standalone, wheel and Debian channels, config layers (defaults, /etc/loaf/config.ini, config/config.ini, config.local.ini) and CPU/GPU paths consistent.
+- Keep the per-directory OS lock (LCH-1), namespace separation, validate-before-mutate, rollback, data and credential protection.
+- Never regex-patch code; set values via env, config or database. Upstream image patches need approval; no reliance on version-changeable upstream behavior.
+- Add positive and negative regressions; a rejected operation leaves state unchanged. Register new test modules in python-package/src/loaf/testgroups.py.
+- Run `cd python-package && RUN_DOCKER_TESTS=0 ../.venv/bin/python -m unittest -bv tests.<module>` and report results.
+- Test only in your own `--namespace NAME`; clean up owned resources only.
+- Edit guides or examples only if assigned. CLI options live only in docs/cli-help.md.
+- Return changed files, behavior, tests, risks, needed spec or guide updates.
+
+Read AGENTS.md and matching docs/specification/ sections; the specification and docs/issues/resolutions.md outrank this. No edits to docs/specification/ without author approval (completed ToDo removals excepted). Escalate contradictions and architecture decisions to the parent. Do not commit or push. Preserve unrelated work. Launch no agents unless assigned. Use grep -n and sed ranges on large files. Report file/symbol evidence and blockers; never invent results.
 """

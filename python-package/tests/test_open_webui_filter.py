@@ -26,6 +26,7 @@ FOLLOW_UP = {"role": "user", "content": "What did you find?"}
 EMPTY_REPLY = {"role": "assistant", "content": ""}
 
 
+# INS-1
 class OllamaToolHistoryTests(unittest.TestCase):
     # Load a fresh filter instance so per-test state cannot leak.
     def setUp(self):

@@ -998,7 +998,7 @@ HTTP on `http://luntu-runner:8090` with `Authorization: Bearer <runner key>`:
 | `GET jobs/{id}` | Status, attempt, autobatch, exit code |
 | `POST jobs/{id}/cancel` | Stop the worker |
 | `GET gpus` | As in §8.4 |
-| `GET schema/{command}` | The schema dumped from the worker image, cached in `/state` by image ID |
+| `GET schema/{command}` | The schema dumped from the worker image, kept in the runner's memory by image ID (the runner mounts `/state` read-only). Luntu, which owns `/state`, caches the answer there and serves it while the runner is unreachable |
 
 The run folder is `ui/luntu/<account>/<project>/<run>/` of the training volume. Luntu creates it before it submits
 the job. The worker writes only there: `train.log`, `manifest.json` and MS-SWIFT's checkpoints. The runner refuses any

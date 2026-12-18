@@ -60,7 +60,7 @@ def openssl() -> str:
 
 
 def sign_installation(root: Path, metadata: Path, paths: list[Path], private_key: Path) -> None:
-    """Write an Ed25519 signature over the distributed files' names, hashes and link targets."""
+    """Write an Ed25519 signature over the distributed files' names, hashes and link targets (PKG-2)."""
     metadata.mkdir()
     files = {}
 
@@ -85,7 +85,7 @@ def sign_installation(root: Path, metadata: Path, paths: list[Path], private_key
                     "-out", str(metadata / SIGNATURE)], check=True)
 
 
-# Verify the manifest signature and every listed file's hash and link target.
+# Verify the manifest signature and every listed file's hash and link target (PKG-3).
 def verify_installation(root: Path, metadata: Path, key_sha256: str | None = None) -> None:
     manifest = metadata / MANIFEST
     if not all((metadata / name).is_file() for name in (MANIFEST, SIGNATURE, PUBLIC_KEY)):
@@ -175,7 +175,7 @@ def deployment_settings(*, project: Path, config_dir: Path | None, system: bool)
         return None
 
 
-# Run the integrity or authentication check, honoring the fail-open setting.
+# Run the integrity or authentication check, honoring the fail-open setting (PKG-3).
 def check(channel: str, *, project: Path, config_dir: Path | None, system: bool) -> bool:
     settings = deployment_settings(project=project, config_dir=config_dir, system=system)
     authentication = settings is not None and settings.package_code_signature == "authentication"

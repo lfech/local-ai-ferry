@@ -25,9 +25,6 @@ MODEL_DEFAULTS_KEY = "models.default_metadata"
 API_KEYS_KEY = "auth.enable_api_keys"
 TERMINAL_CONNECTIONS_KEY = "terminal_server.connections"
 BANNERS_KEY = "ui.banners"
-LOGIN_FORM_KEY = "ui.enable_login_form"
-SIGNUP_KEY = "ui.enable_signup"
-FORMER_LOGIN_MARKER = ".loaf-login"
 BANNER_ID = "loaf-web-search-notice"
 BANNER_CONTENT = "Your query will be sent to the configured web search provider."
 PREFIX = "loaf-mcpo-"
@@ -54,7 +51,7 @@ FEATURE_SETTINGS = {
 }
 
 
-# Convert only the feature variables Compose sets, using Open WebUI's parsing.
+# Convert only the feature variables Compose sets, using Open WebUI's parsing (WUI-6).
 def feature_values(environ):
     """Convert the feature variables that Compose set, as Open WebUI parses them; an empty limit is unlimited."""
     values = {}
@@ -76,7 +73,7 @@ def feature_values(environ):
     return values
 
 
-# Startup sync can be disabled, but connection and key upkeep always continue.
+# Startup sync can be disabled, but connection and key upkeep always continue (WUI-6).
 def config_sync_enabled(environ):
     return environ.get("LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC", "false").lower() != "true"
 
@@ -470,17 +467,8 @@ def sync_database(desired, database=DATABASE, *, environ=None):
     db = open_settings(database)
     if db is None:
         return apply_settings(environ, desired)
-    marker = database.parent / FORMER_LOGIN_MARKER
     with closing(db), db:
-        migrate = marker.is_file()
-        if migrate:
-            # Former shared-login deployments need their password form restored. The administrator adds users.
-            update_setting(db, LOGIN_FORM_KEY, True, lambda _: True)
-            update_setting(db, SIGNUP_KEY, False, lambda _: False)
-        updated = apply_settings(environ, desired, db)
-    if migrate:
-        marker.unlink(missing_ok=True)
-    return updated
+        return apply_settings(environ, desired, db)
 
 
 # Describe each prepared MCPO server as an Open WebUI OpenAPI connection.

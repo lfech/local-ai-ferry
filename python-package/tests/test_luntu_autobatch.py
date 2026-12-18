@@ -86,6 +86,19 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(forced["nproc"], 1)
         self.assertEqual(forced["gpus"], [0])
 
+    def test_the_estimate_covers_measured_peaks(self):
+        # Qwen2.5-0.5B-Instruct, bfloat16, 2048-token samples, gradient checkpointing, on an RTX 4070 Ti SUPER
+        # (2026-12-18): the peak GPU memory of swift sft over its idle use, in MiB, per method and per-device batch.
+        qwen = autobatch.ModelInfo(params=494_048_912, hidden_size=896, layers=24, vocab_size=151936,
+                                   intermediate_size=4864, dtype="bfloat16")
+        measured = {("lora", 1): 5160, ("lora", 2): 9064, ("full", 1): 7028, ("full", 2): 11902}
+        for (method, batch), peak in measured.items():
+            with self.subTest(method=method, batch=batch):
+                self.assertGreaterEqual(autobatch.estimate_mib(qwen, method, "bfloat16", 2048, True, batch), peak)
+        # 14270 MiB free on the card: LoRA plans batch 2, which ran; full plans batch 1.
+        self.assertEqual(plan(qwen, free=(14270 / 1024,))["per_device_batch"], 2)
+        self.assertEqual(plan(qwen, method="full", free=(14270 / 1024,))["per_device_batch"], 1)
+
     def test_unknown_method_is_refused(self):
         with self.assertRaises(ValueError):
             plan(method="qlora")
@@ -171,6 +184,11 @@ class MetricTests(unittest.TestCase):
     def test_a_training_step(self):
         self.assertEqual(metrics.parse_metric(TRAIN_LINE), {
             "step": 1, "max_steps": 8, "progress": 0.125, "epoch": 0.25, "loss": 11.93, "lr": 9.619e-05})
+
+    def test_the_reserved_memory_is_a_metric_where_the_log_has_it(self):
+        line = TRAIN_LINE.replace("'epoch'", "'memory(GiB)': '20.4', 'epoch'")
+        self.assertEqual(metrics.parse_metric(line)["memory_gib"], 20.4)
+        self.assertNotIn("memory_gib", metrics.parse_metric(TRAIN_LINE))
 
     def test_an_evaluation(self):
         metric = metrics.parse_metric(EVAL_LINE)

@@ -9,6 +9,94 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-18 21:45 CET — Author test rehearsed and rewritten
+
+- Author request: continue and finish the development of the author test after the handoff of 2026-12-18 20:15.
+- The [author test](../proposals/llm-research/author-test.md) was walked end to end by the agent (verification record
+  of the same time) and rewritten where the product had moved on: the step card's five settings (learning rate and
+  LoRA rank are in Advanced, the global batch comes from the Batch box), the theme in the account menu, the dataset
+  format `messages`, invalid uploads listed as `invalid`, Evaluation set to `ferry-qa.jsonl` so that step 12 has a
+  `test_general_qa` to compare, the kept checkpoints 200 and 240 instead of 100 and 200, the Release stage's step
+  choice and project-id paths, a long-row dataset for the forced out-of-memory retry (short rows never exhaust the
+  GPU), `adapters` in the YAML of a chained step, Open WebUI's model access under Admin Panel, Settings, Models with
+  immediate removal, and the `loaf/ollama-offline` helper tag for `research list --namespace m1b`.
+- Code: `run research` and `run insight` enable the insight or research profile only when one of its components is
+  enabled or the step is its own (`cli.insight_profiles`); before, `run research` with insight off created the
+  telemetry volumes again (issue 18 had fixed only the serving start). The volume probe reports Docker's cause instead
+  of its closing usage hint ("No such image …" instead of "See 'docker run --help'."). Luntu's run view labels the
+  batch "batch a × b" instead of "auto" for a batch set by hand. The export review says that the export does not stop
+  Luntu instead of "Luntu is not stopped".
+- Tests: `test_research` checks the profiles of `run research` with insight off and on (dry run, Docker patched out);
+  `test_training.VolumeCheckTests` checks the probe message.
+- Open findings 27–30 went to the [issues](../issues/issues.md).
+
+## 2026-12-18 20:15 CET — Independent audit fixes
+
+- Independent audit findings fixed: deleting a Luntu project removes its run folders and reindex no longer resurrects
+  it; restored datasets and runs accept the real dataset path and malformed records; failed research exports retry
+  after model creation with crash-safe finishing, template recording and pending GGUF/checkpoint/base verification;
+  config exports exclude every configured secret by resolved path regardless of suffix; Luntu accounts and keys create
+  their config directory through the shared setgid convention (`2770`, secrets `0640`).
+- Added regression tests for each finding, extended the MCPO Python 3.11.2 fallback checks for links and special files,
+  and passed the stale settings through the export and import review table callers.
+- Verified: fast suite 1042 OK, 83 skipped; Debian package 2 OK; Swift CPU export 3 OK; Luntu GPU 3 OK; targeted
+  developer suites (Luntu 218, export/secrets 106, transfer/restore 109, MCPO runtime 20) OK. See the
+  [verification record](verification.md) of 2026-12-18 20:15.
+
+## 2026-12-18 19:45 CET — Test output, Debian package and fixture fixes
+
+- `TestProgress.render` fits status rows inside the terminal width, so narrow terminals redraw the wrapped rows in
+  place instead of repeating the status lines every second. A package test pins the narrow-terminal behavior.
+- `ModelWorkflow.setUpClass` captures model download and import output; `models.import_models` accepts an optional
+  output stream. Fixture logs no longer spill into the live test progress.
+- Debian packages now include the Luntu worker modules and Debian packaging templates through `package-data`. The
+  package-data test uses glob semantics (setuptools `*` does not cross `/`) and checks the packaging files too.
+- The MCPO runtime checks archive members itself on Python 3.11.2, which lacks `tarfile` extraction filters. Tests
+  no longer depend on pip's metadata, `Path.resolve`'s extra stats, or a host Docker client in the Debian package
+  checks.
+- The browser workflow fixture drops the now-managed `--check_model` argument, and its browser waits reload once
+  after a stalled page load. The terminal cold-restart and browser workflow tests passed alone; their failures in
+  the author's full run coincided with concurrent agent browser runs holding Docker networks from the shared pool.
+
+## 2026-12-18 19:20 CET — Problem-fix round 1–26 and follow-up
+
+- Carried out the author's issue decisions with four developer subagents and integrated the results:
+  issue 2 accepted with no change; 3 the research gate runs as the accounts file's owner with `cap_drop: ALL`;
+  4 `gate.js` forwards only `next-auth.*` cookies; 5/6 exports write `exports/.pending-NAME`, mount only that subpath
+  and resume a failed import; 8 research reads Ollama through `/api/tags` and `/api/show`; 9/25 one project lock covers
+  the export worker, import and rename, and `research measure`; 10 the sign-in slot holds through the delay, the
+  accounts and keys are 0640 in a setgid directory, measure re-checks the served digest, datasets stay 0444;
+  11 the migration code is removed; 12 GEN-4 covers refused old names; 13 `/commit` and the old restore script are
+  removed and `test_restore_destinations` is registered; 14 requirement IDs cite the code and tests, untested
+  requirements have fast tests, and REL-1 is an operator procedure; 15 the largest untested code has fast tests and
+  coverage rose from 81 to 88 %; 16 the architecture diagram uses the current names; 17 export and measure output is
+  captured with a failure tail and streamed with `-v`; 18 telemetry volumes exist only with insight services;
+  19 Luntu re-indexes datasets and runs missing from its ledger; 20 import refuses a namespace mismatch for
+  deployment-bound types; 21 contract 8.5 names Luntu's schema cache; 22 MS-SWIFT's `check_model` is managed and false;
+  23 idle namespace networks are removed after starts and removing stops; 24 RUI-12 was amended by the author;
+  26 the research guide names the WSL system-memory setting and Luntu marks a memory spill in the run view.
+- Follow-up fixes: the Ollama volume digest script prefers `manifests-v2/` over the legacy downgrade anchors and
+  resolves an untagged name to `latest`; the Luntu CSS requirement comment is a CSS comment; the Luntu end-to-end
+  base is a mixin so the fast suite does not collect its Docker test; two tests select Compose calls rather than the
+  last subprocess call after idle-network cleanup; the restores' real wheel cache is an opt-in offline test
+  (`RUN_OFFLINE_WHEEL_CHECK=1`); the frontend mock and `luntu_browser.py` cover the memory-spill warning.
+- Guides and records: the research guide names `ollama_digest` and the manifest preference; the development record's
+  gate capability note is corrected; issues 1–26 and their decisions are removed from the issue files.
+- Verified: fast suite 1021 OK, 82 skipped; Swift CPU worker 3 OK; Luntu GPU 3 OK; OpenLIT native administrator test
+  OK; Luntu frontend check/build and `luntu_browser.py` against the mock OK including the spill warning; offline wheel
+  restore check 4 OK. See the [verification record](verification.md) of 2026-12-18 19:20.
+
+## 2026-12-18 17:45 CET — Luntu GPU check and batch estimate calibration
+
+- Continued Luntu M0 (core functionality) on the now GPU-equipped host while the author writes issue decisions;
+  no issue fixes were started.
+- Tests: the Luntu end-to-end test became a base class with a CPU and a GPU variant; the GPU variant adds the GPU
+  probe and a real out-of-memory retry. Registered in the "Research worker workflow" group.
+- `autobatch.activation_mib`: the logits count 16 bytes per entry in bfloat16 (20 in float32) instead of 10, after
+  measurements with Qwen2.5-0.5B showed the per-sample memory underestimated; a unit test pins the measured peaks.
+- New issue 26 (WSL system-memory fallback hides out-of-memory errors).
+- Local `config/config.local.ini` with every optional service and test suite on, at the author's request (not in Git).
+
 ## 2026-12-18 15:35 CET — Luntu M0 completed for the CPU check; audit findings fixed
 
 - Continued from [devstate](../proposals/llm-research/devstate.md) after commit ef0c34e; the main branch was not merged
@@ -259,7 +347,8 @@ Earlier entries use the current names for commands, paths and artifacts.
   host); requests from scripts of another origin, also GETs, get 403, Gradio's CORS headers are dropped and the UI
   never shows in a frame; the sign-in form is read whole; up to four concurrent sign-ins with 429 beyond, the
   failure delay outside any lock, and unknown accounts cost the same hashing; only origin-form paths are forwarded,
-  and client errors give 502. The cookie name carries the namespace. The gate needs only `DAC_READ_SEARCH`.
+  and client errors give 502. The cookie name carries the namespace. The gate then needed only `DAC_READ_SEARCH`;
+  issue 3 later runs it as the accounts file's owner without capabilities.
 - `research ui-account` prints the password before the restart, refuses removing the last account while the UI runs,
   also restarts a restarting gate and refuses `--dry-run` with its own message.
 - Packaging: `pyproject.toml` lacked the worker scripts, `gate.py`, Ollama's import and comparison scripts, the
@@ -862,58 +951,3 @@ Earlier entries use the current names for commands, paths and artifacts.
 - Because APT's output is now hidden, `apt-get install` runs with standard input closed and keeps locally changed
   configuration files instead of asking; sudo asks for its password on a line of its own.
 - The author kept the parts as they are: `loaf setup` already runs every part of an enabled service.
-
-## 2026-12-05 12:55 CET — One login service for Open WebUI, Langfuse and OpenLIT
-
-- The author chose a pinned Rauthy 0.38.0 as the source of accounts for all three applications, instead of the
-  ToDo's plan with Open WebUI. `[login] enabled = true` starts it with the serving profile; the default is off.
-  `loaf setup login-key` creates its secrets, a certificate authority limited to `[login] host` and the service
-  certificate. Roles `admin` and `user` decide the Open WebUI role; accounts without one stay pending.
-  [Open WebUI](../proposals/rejected/login-service.md)
-- OpenLIT has no login plugins. It accepts only an Okta provider whose issuer resolves to a public address, so
-  the service gets a Compose network alias on an internal network in 198.18.0.0/24, and two build-time patches
-  turn off OpenLIT's password provider and give the seeded administrator `[login] admin_email`. The build fails
-  when a new OpenLIT release no longer matches the patches.
-- Open WebUI's stored login form and sign-up are turned off on every start with the login service, also with
-  `disable_startup_config_sync`, and the form comes back once the service is turned off.
-- New archive type `login`, login rows in status, the login image in `build`, `docker rm` and backups.
-- Settings review: `[research.controller] api_port` and `api_bind_address` are now `port` and `bind_address`;
-  the old keys fail with a hint. Renames of released settings and the architecture changes went to the author
-  as a [proposal](../proposals/rejected/login-service.md).
-- A multi-LoRA research request was stopped by a safeguard; no proposal was written.
-
-## 2026-12-05 13:10 CET — Development workflow: partial research restore
-
-- Workflow step 1: the author chose not to merge `main` (02bffaa, a to-do edit that conflicts with this branch).
-- Issue fix 1 ([resolution](../issues/resolutions.md#problem-fix-decisions)): when a research volume fails to
-  restore, restore removes the research volumes it created in that run and names the pre-existing ones it kept,
-  so a retry starts clean. Volumes that existed before are never touched. [Transfer](../transfer.md)
-- Core functionality: plans for Open WebUI-based logins to Langfuse and OpenLIT and for multi-LoRA inference
-  went to the author; implementation waits for the decisions.
-
-## 2026-12-05 12:45 CET — Help and completion order
-
-- Command help shows the subcommands or arguments (profiles, types, parts) first, then the command's options,
-  then the global options. Before, the argument notes followed the global options.
-- Bash completion offers the same order: an empty word lists the subcommands or arguments, the command's options
-  and then the global options, unsorted, with each group's options in the order of the help.
-- `loaf research submit --help` and the other research subcommands that take an operand show their help
-  without the operand instead of an error.
-
-## 2026-12-05 12:15 CET — Fewer Compose calls, the downloader's name and the dashboard hint
-
-- Plans no longer issue a separate `docker compose config --quiet`. Their first Compose command loads every
-  selected profile, so Compose still rejects an invalid configuration before anything stops or builds.
-  `loaf run PROFILE` takes three Compose calls instead of four, `loaf stop` one instead of two.
-- The author approved renaming the downloader's Compose service from `ollama-online` to `ollama-download`, so it
-  is no longer mistaken for the online server `ollama-connected`. The image stays `loaf/ollama-online`.
-  [Upgrade note](../upgrade.md)
-- `loaf run research` names the turned-off Langfuse and OpenLIT and the settings that start them.
-
-## 2026-12-05 11:40 CET — Consolidated research proposal documents
-
-- Merged the six `llm-research` proposal documents into a specification, a to-do and a report under
-  `docs/proposals/done/llm-research/`. The [research summary](../proposals/done/llm-insight.md) now carries them.
-  The text is taken verbatim; superseded plan items, completed handoff tasks and cleaned-up environment notes
-  were left out. Links in the README, research guide and records point to the new files.
-

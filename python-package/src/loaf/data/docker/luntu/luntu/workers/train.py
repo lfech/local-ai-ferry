@@ -75,6 +75,7 @@ def prepare_evaluation(job):
         sys.exit("error: the validation file has no rows with a question and an answer for the evaluation")
 
 
+# RUI-14
 def manifest(job, exit_code, started):
     datasets = []
     for path in job["inputs"]:

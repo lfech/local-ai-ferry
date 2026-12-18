@@ -101,6 +101,7 @@ def release_version() -> str:
         return "unknown"
 
 
+# GEN-3
 def installation() -> str:
     # Name the channel that provides this launcher, most specific first.
     if debian_package():

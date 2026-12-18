@@ -1,5 +1,6 @@
 """The four recipes of Luntu M0: a few essential settings, sensible defaults, everything else one click away."""
 
+# RUI-12
 RECIPES = [
     {"id": "sft-lora", "command": "sft", "title": "Fine-tuning (SFT, LoRA)",
      "description": "Teach a chat model your answers by training small adapter layers. Fast and light on memory.",

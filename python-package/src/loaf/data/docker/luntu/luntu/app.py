@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import sqlite3
 import time
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
@@ -607,10 +608,16 @@ def make_app(luntu: Luntu) -> web.Application:
 
     @routes.delete("/api/projects/{id}")
     async def delete_project(request):
+        account = request["account"]
         project = own_project(request)
-        if any(r["status"] in ACTIVE for r in store.runs(request["account"], project["id"])):
+        if any(r["status"] in ACTIVE for r in store.runs(account, project["id"])):
             fail("the project has a running job; cancel it first", 409)
-        store.delete_project(request["account"], project["id"])
+        for run in store.delete_project(account, project["id"]):
+            shutil.rmtree(luntu.run_folder(account, project["id"], run), ignore_errors=True)
+        try:
+            (Path(luntu.settings.runs) / "luntu" / account / project["id"]).rmdir()
+        except OSError:
+            pass
         return web.json_response({"deleted": project["id"]})
 
     @routes.get("/api/models")
@@ -906,7 +913,7 @@ def signing_time() -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-# --- Following the runner ---
+# --- Following the runner --- (RUI-14)
 def write_failure_manifest(luntu: Luntu, run: dict, status: str, error: str | None, answer: dict | None):
     """RUI-14 for a run whose worker never wrote manifest.json (killed, cancelled, never started): what Luntu knows.
 
@@ -957,10 +964,165 @@ async def sync_runs(luntu: Luntu):
             luntu.store.update_run(run["id"], **fields)
 
 
+# --- Restored volumes ---
+FOLDER_NAME = re.compile(r"[a-z0-9]{4,40}")
+ACCOUNT_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+DATASET_PATH = re.compile(r"/datasets/accounts/([a-z0-9]{4,40})/")
+REINDEX_SECONDS = 30.0
+
+
+def read_record(path: Path) -> dict | None:
+    try:
+        record = json.loads(files.read_text(path))
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def real_dirs(folder: Path, pattern: re.Pattern | None = None) -> list[Path]:
+    """The visible subdirectories (never links) of `folder`, sorted; an unreadable or missing folder has none."""
+    try:
+        return sorted(path for path in folder.iterdir()
+                      if not path.is_symlink() and path.is_dir()
+                      and (pattern is None or pattern.fullmatch(path.name)))
+    except OSError:
+        return []
+
+
+def reindex_datasets(luntu: Luntu) -> int:
+    """Add the datasets of accounts/ACCOUNT/ID/dataset.json that the ledger lacks (a restored research-datasets volume)."""
+    added, root = 0, Path(luntu.settings.datasets) / "accounts"
+    for account in real_dirs(root, ACCOUNT_NAME):
+        for folder in real_dirs(account, FOLDER_NAME):
+            try:
+                record = read_record(folder / datasets.RECORD_FILE)
+                if not record or record.get("id") != folder.name or record.get("account") != account.name:
+                    continue
+                if luntu.store.dataset(account.name, folder.name):
+                    continue
+                files_record = record["files"]
+                if not isinstance(files_record, dict):
+                    raise TypeError("files")
+                data_record = files_record[datasets.DATA_FILE]
+                if not isinstance(data_record, dict):
+                    raise TypeError("data file")
+                sha256 = data_record["sha256"]
+                rows = int(record["rows"])
+                format_name = record.get("format")
+                errors = record.get("errors")
+                if errors is None:
+                    errors = []
+                source = record.get("source")
+                if source is None:
+                    source = {}
+                name = record["name"]
+                if not isinstance(sha256, str) or not isinstance(format_name, (str, type(None))) \
+                        or not isinstance(errors, list) or not all(isinstance(error, str) for error in errors) \
+                        or not isinstance(source, dict) or not isinstance(name, str):
+                    raise TypeError("dataset fields")
+                origin = source.get("type")
+                if origin is not None and not isinstance(origin, str):
+                    raise TypeError("source type")
+                check = {"rows": rows, "format": format_name, "errors": errors}
+                luntu.store.add_dataset(account.name, folder.name, None, name[:80], check, sha256, origin or "upload")
+                added += 1
+            except (KeyError, TypeError, ValueError, AttributeError, OverflowError, sqlite3.Error):
+                LOG.info("the dataset record %s is unusable", folder / datasets.RECORD_FILE)
+    return added
+
+
+def reindex_runs(luntu: Luntu) -> int:
+    """Add the runs of ui/luntu/ACCOUNT/PROJECT/RUN/manifest.json that the ledger lacks (a restored models-training volume).
+
+    A project that the ledger lacks is recreated under its folder name."""
+    added, root = 0, Path(luntu.settings.runs) / "luntu"
+    for account in real_dirs(root, ACCOUNT_NAME):
+        for project in real_dirs(account, FOLDER_NAME):
+            for folder in real_dirs(project, FOLDER_NAME):
+                try:
+                    if luntu.store.run(account.name, folder.name) \
+                            or luntu.store.one("SELECT id FROM runs WHERE id = ?", folder.name):
+                        continue
+                    manifest = read_record(folder / "manifest.json")
+                    if not manifest or manifest.get("job") != folder.name or manifest.get("account") != account.name \
+                            or manifest.get("project") != project.name:
+                        continue
+                    command = str(manifest.get("type", "")).removeprefix("train-")
+                    if command not in ("pt", "sft"):
+                        continue
+                    datasets_value = manifest.get("datasets")
+                    if datasets_value is None:
+                        datasets_value = []
+                    if not isinstance(datasets_value, list):
+                        raise TypeError("datasets")
+                    dataset = None
+                    for entry in datasets_value:
+                        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
+                            match = DATASET_PATH.match(entry["path"])
+                            if match:
+                                dataset = match.group(1)
+                                break
+                    model_record = manifest.get("model")
+                    if model_record is None:
+                        model_record = {}
+                    if not isinstance(model_record, dict):
+                        raise TypeError("model")
+                    model_path = model_record.get("path")
+                    status = manifest.get("status")
+                    if status is None:
+                        status = "succeeded" if manifest.get("exit_code") == 0 else "failed"
+                    arguments = manifest.get("arguments")
+                    if arguments is None:
+                        arguments = {}
+                    autobatch = manifest.get("autobatch")
+                    attempts = manifest.get("attempts")
+                    if attempts is None:
+                        attempts = []
+                    started = manifest.get("started")
+                    error = manifest.get("error")
+                    if error is None and status != "succeeded":
+                        error = f"exit code {manifest.get('exit_code')}"
+                    finished = manifest.get("finished")
+                    if not isinstance(model_path, (str, type(None))) or not isinstance(status, str) \
+                            or not isinstance(arguments, dict) or not isinstance(attempts, list) \
+                            or not isinstance(autobatch, (dict, type(None))) or not isinstance(started, (str, type(None))) \
+                            or not isinstance(error, (str, type(None))) or not isinstance(finished, (str, type(None))):
+                        raise TypeError("manifest fields")
+                    created = started or signing_time()
+                    progress, loss = luntu.log_state(folder)
+                    if not luntu.store.project(account.name, project.name):
+                        luntu.store.db.execute("INSERT INTO projects (id, account, name, description, created) VALUES "
+                                               "(?, ?, ?, ?, ?)", (project.name, account.name, f"restored-{project.name}",
+                                                                   "recreated from the training volume", signing_time()))
+                    luntu.store.add_run(account.name, {
+                        "id": folder.name, "project": project.name, "type": command, "title": f"Restored {command} run",
+                        "model": model_path, "dataset": dataset, "status": status,
+                        "arguments": arguments, "autobatch": autobatch,
+                        "attempts": attempts, "created": created, "error": error})
+                    luntu.store.update_run(folder.name, finished=finished,
+                                           progress=1.0 if status == "succeeded" else progress, last_loss=loss)
+                    added += 1
+                except (KeyError, TypeError, ValueError, AttributeError, OverflowError, sqlite3.Error):
+                    LOG.info("the run manifest %s is unusable", folder / "manifest.json")
+    return added
+
+
+def reindex(luntu: Luntu) -> int:
+    """Make the ledger list what the restored volumes hold; objects the ledger knows are never touched."""
+    count = reindex_datasets(luntu) + reindex_runs(luntu)
+    if count:
+        LOG.info("re-indexed %d dataset(s) and run(s) from the volumes", count)
+    return count
+
+
 async def monitor(luntu: Luntu):
+    last = None
     while True:
         try:
             await sync_runs(luntu)
+            if last is None or time.monotonic() - last >= REINDEX_SECONDS:
+                last = time.monotonic()
+                reindex(luntu)
         except Exception:
             LOG.exception("syncing runs failed")
         await asyncio.sleep(luntu.settings.poll_seconds)

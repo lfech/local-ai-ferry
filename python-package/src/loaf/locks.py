@@ -29,7 +29,7 @@ def shared_directory(path: Path) -> bool:
     return os.name != "nt" and path.is_dir() and bool(path.stat().st_mode & stat.S_ISGID)
 
 
-# Open and exclusively lock a regular file; refuse symlinks and special files.
+# Open and exclusively lock a regular file; refuse symlinks and special files (LCH-1).
 @contextmanager
 def lock_file(path: Path, message: str) -> Iterator[int]:
     # Do not follow symlinks or open special files when taking a lock.

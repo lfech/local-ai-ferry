@@ -48,6 +48,7 @@ def disposable_project(case, settings, images, tag, profile):
     return compose
 
 
+# WUI-1, WUI-5, WUI-6
 @unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 for native Open WebUI account integration.")
 class WebUINativeAccountsTests(unittest.TestCase):
     preconditions = (DOCKER_COMPOSE, WEBUI_IMAGE)
@@ -80,19 +81,6 @@ class WebUINativeAccountsTests(unittest.TestCase):
             people[name] = credentials, account_id, chat_id, messages
         self.assertNotEqual(people["first"][1], people["second"][1])
 
-        # Reproduce the settings left by the former shared login on this disposable WebUI volume.
-        emulate_previous_settings = (
-            "from pathlib import Path\n"
-            "import sqlite3\n"
-            "data = Path('/app/backend/data')\n"
-            "with sqlite3.connect(data / 'webui.db') as db:\n"
-            "    db.execute('INSERT INTO config (key, value) VALUES (?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value', ('ui.enable_login_form', 'false'))\n"
-            "(data / '.loaf-login').touch()\n"
-        )
-        compose_command(compose, cli.Step(up.profiles,
-                        ("exec", "-T", "open-webui", "python3", "-c", emulate_previous_settings)))
-        self.assertFalse(WebUIChat(address).request("/api/config")["features"]["enable_login_form"])
         recreate = cli.Step(up.profiles, (*up.arguments[:-1], "--force-recreate", "open-webui"))
         compose_command(compose, recreate, timeout=180)
         self.require_signup_disabled(address)

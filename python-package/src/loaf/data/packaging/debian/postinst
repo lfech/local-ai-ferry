@@ -16,13 +16,13 @@ if [ "$1" = configure ]; then
         @SYSTEM_DATA_DIR@/dist @SYSTEM_DATA_DIR@/dist/install-cache
     # Let every member refresh the installer caches, also those that an earlier setup created private.
     find @SYSTEM_DATA_DIR@/dist/install-cache -type d -exec chgrp "$group" {} + -exec chmod 2770 {} +
-    # Create the bearer key only when missing, so upgrades keep it.
+    # Create the bearer key only when missing, so upgrades keep it (CFG-6).
     if [ ! -e @SYSTEM_CONFIG_DIR@/terminal-server.key ]; then
         /usr/bin/loaf --system setup terminal-server-key >/dev/null
         chgrp "$group" @SYSTEM_CONFIG_DIR@/terminal-server.key
         chmod 0640 @SYSTEM_CONFIG_DIR@/terminal-server.key
     fi
-    # Only first installs create the enabled dashboards' secrets; upgrades keep them.
+    # Only first installs create the enabled dashboards' secrets; upgrades keep them (PKG-5).
     if [ -z "${2:-}" ]; then
         /usr/bin/loaf --system setup insight-key >/dev/null
     fi

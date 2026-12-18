@@ -155,7 +155,7 @@ def label(state: str, stream=None) -> str:
     return f"\x1b[{code}m{text}\x1b[0m" if code and color(sys.stdout if stream is None else stream) else text
 
 
-# Combine a description, state label and optional detail into one line.
+# Combine a description, state label and optional detail into one line (OUT-1).
 def line(description: str, state: str, detail: str = "", stream=None) -> str:
     return f"{description}: {label(state, stream)}" + (f" {detail}" if detail else "")
 
@@ -208,7 +208,7 @@ class _Results(io.TextIOBase):
         return 1
 
 
-# Forward stderr to the step log without keeping it for the summary.
+# Forward stderr to the step log without keeping it for the summary (OUT-2).
 class _Log(io.TextIOBase):
     """Standard error during a step."""
 
@@ -252,7 +252,7 @@ def open_log(path: Path, *, append: bool = False):
     return os.fdopen(descriptor, "ab" if append else "wb", buffering=0), path
 
 
-# Manage per-command logs and render each step as a single status line.
+# Manage per-command logs and render each step as a single status line (OUT-1, OUT-2, OUT-3).
 class Steps:
     """Run steps behind status lines. The first step of a command replaces the previous log at log_path."""
 
@@ -416,6 +416,7 @@ class Steps:
             for text in lines[-TAIL_LINES:]:
                 print(f"  | {text}", file=sys.stderr)
 
+        # OUT-3
         print(shorten(f"Full output: {self.path}"), file=sys.stderr, flush=True)
 
 

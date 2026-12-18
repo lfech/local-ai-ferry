@@ -48,6 +48,9 @@ def parse_metric(line: str) -> dict | None:
     for key, name in (("epoch", "epoch"), ("loss", "loss"), ("learning_rate", "lr")):
         if (value := number(raw.get(key))) is not None:
             metric[name] = value
+    # The highest memory that PyTorch has reserved so far in GiB; only logged on a GPU.
+    if (memory := number(raw.get("memory(GiB)"))) is not None:
+        metric["memory_gib"] = memory
     evaluation = evaluation_of(raw)
     if evaluation:
         metric["eval"] = evaluation

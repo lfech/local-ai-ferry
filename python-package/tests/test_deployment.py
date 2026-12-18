@@ -18,7 +18,7 @@ from tests import StockDefaultsTestCase
 
 
 class DeploymentFilesTests(StockDefaultsTestCase):
-    """Every installation uses its own deployment files; a project holds settings and data."""
+    """Every installation uses its own deployment files; a project holds settings and data (CFG-4, GEN-3)."""
 
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="loaf-files-")
@@ -77,6 +77,7 @@ class BuildContextTests(unittest.TestCase):
                             self.assertFalse(any(fnmatch(path, pattern) for pattern in hidden), ".dockerignore hides the file.")
 
 
+# CFG-1, CFG-4
 class SettingsLayerTests(unittest.TestCase):
     # Isolate system and project settings layers in a temporary root.
     def setUp(self):
@@ -190,6 +191,7 @@ class SettingsLayerTests(unittest.TestCase):
         self.assertNotIn("namespace", errors.getvalue())
 
 
+# CFG-4, CFG-5, GEN-3
 class SystemModeTests(StockDefaultsTestCase):
     # Simulate a system deployment with mocked host-changing setup parts.
     def setUp(self):
@@ -425,6 +427,7 @@ class SystemModeTests(StockDefaultsTestCase):
             self.assertEqual(lock.st_gid, docker)
 
 
+# DOC-1, GEN-3
 class GuideTests(unittest.TestCase):
     # Version output names the installation, data and config locations.
     def test_version_reports_the_release_installation_and_default_deployment(self):

@@ -1,7 +1,9 @@
 """Exercise model deployment and transfer with isolated Compose projects."""
 
+from contextlib import redirect_stdout
 from copy import deepcopy
 import dataclasses
+import io
 import json
 from math import ceil
 import os
@@ -99,7 +101,7 @@ MODEL_GPU = Precondition("AMD ROCm GPU in Docker" if ROCM else "NVIDIA GPU acces
 
 
 class ModelWorkflow:
-    """The model workflow cases. Each subclass serves them on its device with its own download and projects."""
+    """The model workflow cases. Each subclass serves them on its device with its own download and projects (MOD-5, MOD-6, BAK-1, RST-6, EXP-5)."""
 
     cpu: bool
     preconditions = (DOCKER_COMPOSE, *PROJECT_IMAGES, MODEL_SCRATCH)
@@ -128,11 +130,18 @@ class ModelWorkflow:
         cls.seed_volume = cls.model_volume(seed)
         # The importer also creates the research store, which no service of the fixture uses.
         cls.addClassCleanup(cls.remove_volume_if_present, f"{seed.project_name}-models-research")
-        with models.scratch_folder() as folder:
-            downloaded = models.download_chat(GRANITE, Path(folder))
-            models.import_models(ROOT, seed.project_name, Path(folder),
-                                 [dataclasses.replace(downloaded, name=model.ollama_name) for model in SELECTION], [],
-                                 image=DEFAULT_IMAGES[1])
+        with models.scratch_folder() as folder, tempfile.TemporaryFile() as output, redirect_stdout(io.StringIO()):
+            try:
+                downloaded = models.download_chat(GRANITE, Path(folder))
+                models.import_models(ROOT, seed.project_name, Path(folder),
+                                     [dataclasses.replace(downloaded, name=model.ollama_name) for model in SELECTION],
+                                     [], image=DEFAULT_IMAGES[1], output=output)
+            except BaseException:
+                output.seek(0)
+                details = output.read().decode("utf-8", "replace")[-4000:]
+                if details:
+                    raise AssertionError(details) from None
+                raise
         cls.workflow(seed, "download", SELECTION)
         compose_command(seed, cli.STOP_DOWNLOADER)
 

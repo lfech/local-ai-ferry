@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import nullcontext, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import sha256
 from ipaddress import ip_address
 import json
@@ -108,7 +108,7 @@ STOP_DEPLOYMENT = Step((*STOP_WITH_TERMINAL.profiles, mcpo.PROFILE, *insight.PRO
 STOP_DOWNLOADER = Step(("download",), ("stop", *SERVICES["download"]), "Stop the model downloader")
 
 
-# Build an ordered Compose plan without touching Docker or the filesystem.
+# Build an ordered Compose plan without touching Docker or the filesystem (LCH-3).
 def plan(
     mode: str, models: Sequence[models.ChatModel] = (), *, wait_timeout: int = config.DEFAULT_WAIT_TIMEOUT,
     terminal_server: bool | None = None, remove_containers: bool = True, cpu: bool = False,
@@ -141,8 +141,9 @@ def plan(
     if insight_server is not None:
         profiles += insight.PROFILES
 
-    # The first Compose command loads every selected profile, so an invalid configuration fails before any change.
+    # The first Compose command loads every selected profile, so an invalid configuration fails before any change (LCH-3).
     steps: list[Step] = []
+    # IMG-1, IMG-2
     if mode in ("build", "upgrade"):
         # Only the services that own build definitions produce images.
         options = ("--pull",) if mode == "upgrade" else ()
@@ -160,7 +161,7 @@ def plan(
 
     if mode == "stop" and serving is None:
         if remove_containers:
-            steps.append(Step(profiles, ("down",), "Stop and remove all deployment services"))
+            steps.append(Step(profiles, ("down",), "Stop and remove all deployment services", removes_containers=True))
         else:
             steps.append(Step(profiles, STOP_ALL.arguments, STOP_ALL.description))
         return steps
@@ -176,9 +177,11 @@ def plan(
         # The research services are no serving services: only loaf stop research stops them.
         if insight_server is False or (insight_server and stop_terminal):
             services += insight.PROFILE_SERVICES[deployment.INSIGHT_PROFILE]
-        # Compose rm --stop removes only these containers and keeps the networks that other, stopped services use.
+        # Compose rm --stop removes only these containers and keeps the networks that other services use: the step
+        # removes the idle ones afterwards.
         if remove_containers:
-            steps.append(Step(profiles, ("rm", "--stop", "--force", *services), f"Stop and remove the {serving} containers"))
+            steps.append(Step(profiles, ("rm", "--stop", "--force", *services), f"Stop and remove the {serving} containers",
+                              removes_containers=True))
         else:
             steps.append(Step(profiles, ("stop", *services), f"Stop {serving} serving"))
         return steps
@@ -212,10 +215,10 @@ def plan(
         others += insight.PROFILE_SERVICES[deployment.INSIGHT_PROFILE]
     elif insight_server:
         others += tuple(service for service in insight_off if service not in research)
-    # Stop other volume writers before handing the store to a different profile.
+    # Stop other volume writers before handing the store to a different profile (SRV-3).
     stop = Step(profiles, ("stop", *others), "Stop services from other profiles")
     # Without --wait-timeout, Compose waits for readiness without a limit. --remove-orphans removes the containers
-    # of services that an earlier loaf version named differently, which would otherwise keep using their volumes.
+    # of services that an earlier loaf version named differently, which would otherwise keep using their volumes (LCH-6, SRV-2).
     startup = ("up", "-d", "--no-build", "--pull", "never", "--remove-orphans",
                *(("--force-recreate",) if recreate else ()), "--wait",
                *(("--wait-timeout", str(wait_timeout)) if wait_timeout else ()))
@@ -228,7 +231,7 @@ def plan(
     }[profile]
 
     steps.append(stop)
-    # One Compose invocation starts the serving services and optional dependencies in order.
+    # One Compose invocation starts the serving services and optional dependencies in order (SRV-2).
     serving_profiles = (profile,)
     serving_targets = list(targets)
     if start_mcpo:
@@ -243,7 +246,10 @@ def plan(
     # A restart recreates the insight services with Ollama but starts Luntu only if it is not running.
     research_start: tuple[str, ...] = ()
     if insight_server and insight_start and profile in SERVING:
-        serving_profiles += insight.PROFILES
+        # A profile is enabled only with a service to start: Compose creates the volumes of every service in an
+        # enabled profile, so the telemetry volumes would exist with insight disabled.
+        serving_profiles += tuple(name for name in insight.PROFILES
+                                  if any(service in insight.PROFILE_SERVICES[name] for service in insight_start))
         serving_targets.extend(service for service in insight_start if not (recreate and service in research))
         research_start = tuple(service for service in insight_start if recreate and service in research)
     steps.append(Step(serving_profiles, startup + tuple(serving_targets), f"{description} and {wait}"))
@@ -310,6 +316,7 @@ class Compose:
             "docker", "compose", "--project-directory", str(self.project_dir),
             "--project-name", self.project_name,
         ]
+        # CFG-3
         if not self.settings.docker_env_enable:
             # An empty env file replaces the project's .env, whose variables would override the settings.
             command += ["--env-file", os.devnull]
@@ -361,6 +368,10 @@ class Compose:
             variables["LOAF_RESEARCH_UI_ACCOUNTS_FILE"] = str(training.accounts_file(self.project_dir, self.settings))
             variables["LOAF_RESEARCH_UI_SIGNING_KEY_FILE"] = str(assets.deployment_path(self.project_dir, training.SIGNING_KEY))
             variables["LOAF_RESEARCH_UI_RUNNER_KEY_FILE"] = str(assets.deployment_path(self.project_dir, training.RUNNER_KEY))
+            if assets.deployment_path(self.project_dir, training.SIGNING_KEY).is_file() and training.accounts_file(
+                    self.project_dir, self.settings).is_file():
+                variables["LOAF_RESEARCH_UI_GATE_USER"], variables["LOAF_RESEARCH_UI_GATE_GROUP"] = training.gate_user(
+                    self.project_dir, self.settings)
         variables.update(insight.compose_variables(self.settings, self.project_dir))
         if step is not None and deployment.TERMINAL_SERVICE in step.arguments:
             variables.update(self.terminal_apt_variables(step))
@@ -530,7 +541,7 @@ class Compose:
     def environment(self, variables: dict[str, str]) -> dict[str, str]:
         return {**os.environ, **variables}
 
-    # Print a reproducible trace while hiding APT source contents.
+    # Print a reproducible trace while hiding APT source contents (LCH-5).
     def trace(self, step: Step, variables: dict[str, str] | None = None) -> None:
         defaults = config.Settings().compose_variables()
         assignments = []
@@ -551,7 +562,7 @@ class Compose:
 
         print("+ " + " ".join([*assignments, display_command(self.command(step))]), flush=True)
 
-    # Show a traced command or just the step description at normal verbosity.
+    # Show a traced command or just the step description at normal verbosity (LCH-5).
     def preview(self, step: Step) -> None:
         if self.verbose >= 2:
             self.trace(step)
@@ -583,13 +594,40 @@ class Compose:
                 self.status.run(f"{indent}{step.description}", work, show_progress=progress)
             else:
                 work()
+            if step.removes_containers or action == "up":
+                # Compose creates every network of the loaded profiles, also those of services it does not start; after
+                # a start or a removal only the networks that a container uses stay. The online-download network
+                # belongs to Luntu's runner: it goes only when the runner is removed.
+                self.remove_idle_networks(env, online=step.removes_containers and (
+                    action == "down" or training.RUNNER_SERVICE in step.arguments))
         except subprocess.CalledProcessError:
             if action != "config":
                 note_docker_access(env, self.project_dir)
             raise
 
+    # Remove the Compose networks of this deployment that no container, running or stopped, uses any more.
+    def remove_idle_networks(self, env: dict[str, str], *, online: bool = False) -> None:
+        """Compose's rm and stop keep every network, and each deployment would keep about a dozen address ranges of
+        Docker's limited pool. Networks stay separate isolation boundaries: only unused ones go, and the next start
+        creates them again. The online-download network has no service; loaf creates it before each research start, so
+        it goes only with online=True, when the runner that uses it is stopped too.
+        Docker refusing a removal is no error: another command may have started a service meanwhile."""
+        label = f"com.docker.compose.project={self.project_name}"
+        listing = subprocess.run(["docker", "network", "ls", "--filter", f"label={label}", "--format",
+                                  '{{.Name}} {{.Label "com.docker.compose.network"}}'], cwd=self.project_dir, env=env,
+                                 capture_output=True, text=True, check=False)
+        for line in listing.stdout.splitlines() if listing.returncode == 0 else ():
+            name, _, purpose = line.partition(" ")
+            if not name or not purpose or (purpose == training.ONLINE_NETWORK and not online):
+                continue
+            users = subprocess.run(["docker", "ps", "--all", "--quiet", "--filter", f"network={name}"],
+                                   cwd=self.project_dir, env=env, capture_output=True, text=True, check=False)
+            if users.returncode == 0 and not users.stdout.strip():
+                subprocess.run(["docker", "network", "rm", name], cwd=self.project_dir, env=env,
+                               capture_output=True, check=False)
 
-# Preview or run the steps, holding the project lock for the whole sequence.
+
+# Preview or run the steps, holding the project lock for the whole sequence (SYS-4, LCH-4).
 def execute_plan(
     compose: Compose, steps: Sequence[Step], *, lock_path: Path | None, dry_run: bool = False
 ) -> None:
@@ -609,7 +647,7 @@ def execute_plan(
             compose.execute(step)
 
 
-# Compose files for GPU, CPU or ROCm serving, in overlay order.
+# Compose files for GPU, CPU or ROCm serving, in overlay order (OLL-3).
 def serving_files(settings: config.Settings, on_cpu: bool) -> tuple[Path, ...]:
     # CPU serving resets the GPU requests; ROCm replaces the NVIDIA request with the platform's devices.
     gpu = acceleration.overlay(settings, cpu=on_cpu)
@@ -845,7 +883,7 @@ PART_SELECTION_HELP = ("Use PART or +PART to add to an empty selection, or start
 
 # Parser that tolerates single-dash part names mixed with options.
 class ArgumentParser(argparse.ArgumentParser):
-    # Treat a leading-dash part name as an operand instead of an option.
+    # Treat a leading-dash part name as an operand instead of an option (LCH-7).
     def _parse_optional(self, arg_string):
         # Single-dash part names can be interspersed with ordinary options.
         if arg_string.startswith("-") and arg_string[1:] in PART_NAMES:
@@ -1075,7 +1113,7 @@ SUBCOMMAND_HELP = {"integration": INTEGRATION_HELP, "docker": DOCKER_HELP, "comp
 CLI_USAGE = "%(prog)s [GLOBAL OPTIONS] COMMAND [OPTIONS]"
 
 
-# argparse type for a non-negative readiness timeout in seconds.
+# argparse type for a non-negative readiness timeout in seconds (LCH-7).
 def wait_timeout_option(value: str) -> int:
     try:
         return config.wait_timeout_value(value)
@@ -1084,7 +1122,7 @@ def wait_timeout_option(value: str) -> int:
                                          f"of seconds up to {config.WAIT_TIMEOUT_MAX} (one week)") from exc
 
 
-# argparse type for a 64-digit hexadecimal SHA-256.
+# argparse type for a 64-digit hexadecimal SHA-256 (BAK-3).
 def sha256_option(value: str) -> str:
     if not re.fullmatch(r"[0-9a-fA-F]{64}", value):
         raise argparse.ArgumentTypeError(f"{value!r}: expected a SHA-256 of 64 hexadecimal digits")
@@ -1168,6 +1206,7 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     if selected is None:
         # Former options only point to their new form.
         for flag in (*RENAMED_OPTIONS, "--link-docker-project"):
+            # GEN-4
             parser.add_argument(flag, dest=f"renamed_{flag[2:].replace('-', '_')}",
                                 action="store_true", help=argparse.SUPPRESS)
 
@@ -1274,7 +1313,7 @@ def active_virtualenv() -> bool:
     return bool(environment) and Path(environment).resolve() == Path(sys.prefix).resolve()
 
 
-# The project of a command without --project-dir: the current folder, else the one that holds the activated virtualenv.
+# The project of a command without --project-dir: the current folder, else the one that holds the activated virtualenv (CFG-4).
 def default_project(mode: str | None = None) -> Path:
     folder = Path.cwd().resolve()
     # Setup makes the current folder a project, and import adopts the export folder that it runs in.
@@ -1443,7 +1482,7 @@ def run_debian_checkout_test_command(checkout: Path, arguments: Sequence[str]) -
         return 130
 
 
-# Describe this installation and the paths it uses.
+# Describe this installation and the paths it uses (DOC-1).
 def version_report(project: Path | None = None, *, system: bool = False) -> str:
     """Report the installation and the data and configuration paths it uses for this deployment type."""
     if assets.debian_package() or system:
@@ -1581,7 +1620,7 @@ class Scope:
     system_mode: bool
 
 
-# Run setup parts in order, skipping inapplicable default parts.
+# Run setup parts in order, skipping inapplicable default parts (SET-1).
 def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], archive: transfer.Archive | None,
                   adopted: Path | None, standalone: bool) -> int:
     """Run the selected setup parts in their order. What a part would replace stays unless --force is given.
@@ -1782,7 +1821,7 @@ def projectless_command(args, parser, *, completion_command: str | None, docs_na
     return 0
 
 
-# Dispatch package builds and clean operations from a checkout.
+# Dispatch package builds and clean operations from a checkout (PKG-1).
 def package_or_clean_command(args, parser, *, project_dir: Path, system_mode: bool, targets: Sequence[str],
                              unexpected: bool) -> int:
     """Build packages from a source checkout, or remove generated files from the project."""
@@ -1892,7 +1931,7 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
     previous = transfer.previous_export(export_dir, scope.namespace, scope.settings.archive_version_min)
     print(transfer.export_review(scope.project_dir, scope.namespace, selected, images, previous=previous,
                                  config_dir=scope.config_dir, terminal_key=compose.terminal_secret_file(),
-                                 mcpo_definition=mcpo_path), flush=True)
+                                 mcpo_definition=mcpo_path, settings=scope.settings), flush=True)
 
     if stops_services:
         steps.append(STOP_DEPLOYMENT)
@@ -1901,14 +1940,14 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
         # Without earlier steps, the stop loads every profile, so an invalid configuration fails first.
         steps.append(STOP_DOWNLOADER if steps else Step(PROFILES, STOP_DOWNLOADER.arguments,
                                                         STOP_DOWNLOADER.description))
-    # The services that stop are part of what the user confirms. The research services never stop here.
+    # The services that stop are part of what the user confirms. The research services never stop here (BAK-6).
     print("\nPlanned service stops", flush=True)
     for step in steps:
         compose.preview(step)
     if not steps:
         print("  None")
     if {"models-research", "research-datasets", "models-training", "luntu"} & set(selected):
-        print("  Luntu is not stopped; the export refuses while it runs ('loaf stop research').")
+        print("  Luntu: not stopped by the export, which refuses while Luntu runs ('loaf stop research').")
     # A checkout builds the executable that the folder carries; other installations need one.
     script = None if scope.system_mode else package_script(scope.project_dir)
     executable = None if script is not None else transfer.release_executable(scope.project_dir)
@@ -1985,13 +2024,14 @@ MODEL_VOLUME_SERVICES = tuple(service for name in PROFILES for service in SERVIC
 
 # Fetch or read the selected models, then copy them into their volumes with one disposable container.
 def models_command(compose: Compose, model_set: models.ModelSet, models_file: Path, *, download: bool,
-                   lock_path: Path, dry_run: bool, new_only: bool = False, resume: bool = False,
+                   lock_path: Path | None, dry_run: bool, new_only: bool = False, resume: bool = False,
                    settings: config.Settings | None = None) -> tuple[str, ...]:
     """Download the Hugging Face entries, or import the path entries that loaf model import prepared.
 
     Every file is fetched or read and checked before Docker changes anything. The import container then verifies
     each file again while it copies it. With resume, the serving profile that runs is stopped for the import and
     started again afterwards, on CPU when it served on CPU; the result names the profiles started again.
+    Without lock_path, the caller holds the project lock.
     """
     selected = model_set.hugging_face() if download else model_set.local()
     kind = "Hugging Face" if download else "path"
@@ -2015,7 +2055,7 @@ def models_command(compose: Compose, model_set: models.ModelSet, models_file: Pa
         compose.status.run(label, lambda: result.append(work()), show_progress=True)
         return result[0]
 
-    with project_lock(lock_path), models.scratch_folder() as folder:
+    with nullcontext() if lock_path is None else project_lock(lock_path), models.scratch_folder() as folder:
         scratch = Path(folder)
         prepared = models.prepare(selected, scratch, download=download, step=step)
         # Asked before anything stops: a failing query changes nothing.
@@ -2070,7 +2110,7 @@ def import_preview(args, scope: Scope, *, archive: transfer.Archive, selected: S
     return 0
 
 
-# Apply an import; it starts no service.
+# Apply an import; it starts no service (RST-1, RST-6).
 def import_command(args, scope: Scope, *, archive: transfer.Archive, components, adopted: Path | None) -> int:
     """Import the selected types. Saved model definitions are replayed by the next 'loaf run offline'."""
     with project_lock(scope.project_dir / PROJECT_LOCK):
@@ -2228,7 +2268,7 @@ def read_secret_value(path: Path, key: str | None) -> str | None:
     return None
 
 
-# Collect the credentials a person needs to sign in.
+# Collect the credentials a person needs to sign in (CFG-7).
 def service_credentials(settings: config.Settings, project: Path) -> list[ServiceCredential]:
     """The secrets a person needs to sign in, with the file and key that hold each one."""
     # Paths inside the project are shown relative to it.
@@ -2267,7 +2307,7 @@ def service_credentials(settings: config.Settings, project: Path) -> list[Servic
     return entries
 
 
-# Show secret locations, and values only after explicit consent.
+# Show secret locations, and values only after explicit consent (CFG-7).
 def secrets_command(args, scope: Scope) -> int:
     """Show where the service credentials are; with -v, print their values after confirmation."""
     settings = scope.settings
@@ -2299,8 +2339,13 @@ def secrets_command(args, scope: Scope) -> int:
 
 
 # Collect every profile that the insight and research lifecycles may load.
-def insight_profiles(settings: config.Settings) -> tuple[str, ...]:
-    profiles = (*PROFILES, *insight.PROFILES)
+def insight_profiles(settings: config.Settings, own: str) -> tuple[str, ...]:
+    # Compose creates the volumes of every service in an enabled profile, so a profile without an enabled component
+    # stays off (issue 18): `run research` with insight off must not create the telemetry volumes. The profile of
+    # the step itself is always on, so a stop still finds its services.
+    profiles = (*PROFILES, *(name for name in insight.PROFILES
+                             if name == own or any(insight.enabled(settings, component.name)
+                                                   for component in insight.COMPONENTS if component.profile == name)))
     if settings.terminal_server_enabled:
         profiles += (deployment.TERMINAL_PROFILE,)
     if settings.mcpo_enabled:
@@ -2335,7 +2380,7 @@ MANUAL_SETTINGS = {insight.PROFILE: "[insight.openlit] or [insight.telemetry]",
                    deployment.RESEARCH_PROFILE: "[research.ui]"}
 
 
-# Start, recreate or stop the insight or the research profile without touching serving.
+# Start, recreate or stop the insight or the research profile without touching serving (INS-2).
 def insight_lifecycle(args, scope: Scope, compose: Compose, action: str, *, profile: str, timeout: int,
                       remove_containers: bool) -> int:
     """Start, recreate or stop only the insight or the research profile; the serving containers stay as they are."""
@@ -2349,7 +2394,7 @@ def insight_lifecycle(args, scope: Scope, compose: Compose, action: str, *, prof
     steps = insight.lifecycle_steps(action, wait_timeout=timeout, remove_containers=remove_containers, start=start,
                                     profile=profile)
     # The first step loads every profile of the deployment, so an invalid configuration fails before any change.
-    steps[0] = Step(insight_profiles(scope.settings), steps[0].arguments, steps[0].description)
+    steps[0] = replace(steps[0], profiles=insight_profiles(scope.settings, profile))
 
     if action == "stop":
         execute_plan(compose, steps, lock_path=lock_path, dry_run=args.dry_run)
@@ -2406,7 +2451,7 @@ def check_training_options(parser, args, command: str | None) -> None:
         parser.error("research measure requires --dataset FILE from research/datasets/ of a settings layer.")
 
 
-# Whether the research worker or Luntu is on, which are the services that own the research training types.
+# Whether the research worker or Luntu is on, which are the services that own the research training types (RUI-1, RES-1).
 def research_enabled(settings: config.Settings) -> bool:
     return training.enabled(settings) or insight.enabled(settings, "ui")
 
@@ -2427,9 +2472,11 @@ def measure_export(args, scope: Scope, compose: Compose, export: str) -> int:
         training.measure_export(scope.project_dir, scope.namespace, scope.settings, scope.layer_dirs, export,
                                 args.dataset, options, None, dry_run=True)
         return 0
-    measurement = training.measure_export(
-        scope.project_dir, scope.namespace, scope.settings, scope.layer_dirs, export, args.dataset, options,
-        running_ollama(compose), dry_run=False, verbose=args.verbose)
+    # The lock keeps loaf export and loaf run from changing the model or the volume while the worker runs.
+    with project_lock(scope.project_dir / PROJECT_LOCK):
+        measurement = training.measure_export(
+            scope.project_dir, scope.namespace, scope.settings, scope.layer_dirs, export, args.dataset, options,
+            running_ollama(compose), dry_run=False, verbose=args.verbose)
     if measurement:
         print(f"Measured {export} on {args.dataset}: score {measurement['score']:.4f} "
               f"({measurement['samples']} samples, {measurement['folder']}). Compare it with the checkpoint's "
@@ -2508,26 +2555,28 @@ def export_chat(args, scope: Scope, compose: Compose, checkpoint: str | None, op
               "container, which stops the serving profile that runs and starts it again.")
         return
 
-    name, _ = training.export_gguf(project, namespace, scope.settings, checkpoint, ollama_name, options,
-                                   dry_run=False, verbose=args.verbose)
-    try:
-        with models.scratch_folder() as folder:
-            gguf = Path(folder) / "model.gguf"
-            compose.status.run(f"Copy the GGUF of {ollama_name}", lambda: training.download_output(
-                project, namespace, f"{training.EXPORTS_FOLDER}/{name}/model.gguf", gguf, verbose=args.verbose),
-                show_progress=True)
-            # The full Ollama name as the section: the importer lets only an earlier export of it be replaced.
-            chat = models.ChatModel(ollama_name, ollama_name, path=gguf)
-            resumed = models_command(compose, models.ModelSet(chat=(chat,)), gguf, download=False,
-                                     lock_path=project / PROJECT_LOCK, dry_run=False, resume=True,
-                                     settings=scope.settings)
-    except BaseException:
-        # The next export of the name removes the folder too, so a failing cleanup must not hide the cause.
-        with suppress(training.TrainingError):
-            training.discard_export(project, namespace, name, verbose=args.verbose)
-        raise
-    training.record_import(project, namespace, name, ollama_name, verbose=args.verbose)
-    name = training.finish_export(project, namespace, name, verbose=args.verbose)
+    # One lock covers the worker, the import and the rename; the import takes none of its own.
+    with project_lock(project / PROJECT_LOCK):
+        name, _ = training.export_gguf(project, namespace, scope.settings, checkpoint, ollama_name, options,
+                                       dry_run=False, container=running_ollama(compose), verbose=args.verbose)
+        try:
+            with models.scratch_folder() as folder:
+                gguf = Path(folder) / "model.gguf"
+                compose.status.run(f"Copy the GGUF of {ollama_name}", lambda: training.download_output(
+                    project, namespace, f"{training.EXPORTS_FOLDER}/{name}/model.gguf", gguf, verbose=args.verbose),
+                    show_progress=True)
+                # The full Ollama name as the section: the importer lets only an earlier export of it be replaced.
+                chat = models.ChatModel(ollama_name, ollama_name, path=gguf)
+                resumed = models_command(compose, models.ModelSet(chat=(chat,)), gguf, download=False,
+                                         lock_path=None, dry_run=False, resume=True, settings=scope.settings)
+            training.record_import(project, namespace, name, ollama_name, running_ollama(compose),
+                                   verbose=args.verbose)
+            name = training.finish_export(project, namespace, name, verbose=args.verbose)
+        except BaseException:
+            # A finished GGUF stays for the retry, which only imports it; the cleanup must not hide the cause.
+            with suppress(training.TrainingError):
+                training.discard_unfinished(project, namespace, name, verbose=args.verbose)
+            raise
     repository = ollama_name.partition(":")[0]
     print(f"{ollama_name} is ready in Open WebUI. {resume_note(scope, resumed)}\n"
           "Other users see it once the administrator grants access there; an update keeps that access.\n"
@@ -2546,11 +2595,11 @@ def keep_command(args, scope: Scope, compose: Compose, name: str, version: str) 
     return 0
 
 
-# loaf model rm NAME: remove a chat model for good, after a confirmation.
+# loaf model rm NAME: remove a chat model for good, after a confirmation (MOD-8).
 def model_remove_command(args, scope: Scope, compose: Compose, name: str) -> int:
     ollama_name = training.chat_name(name)
     container = running_ollama(compose)
-    if not training.chat_exists(scope.project_dir, scope.namespace, ollama_name):
+    if not training.chat_exists(scope.project_dir, scope.namespace, ollama_name, container):
         raise training.TrainingError(f"Ollama has no chat model {ollama_name}.")
     print(f"Remove the chat model {ollama_name} from Ollama, with its export if it has one. Chats stay in Open WebUI.")
     if args.dry_run:
@@ -2564,7 +2613,7 @@ def model_remove_command(args, scope: Scope, compose: Compose, name: str) -> int
     return 0
 
 
-# Parse arguments, validate the workflow and dispatch to a command.
+# Parse arguments, validate the workflow and dispatch to a command (GEN-2).
 def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -> int:
     # Only full option names: a prefix such as --all must not select --allow-root.
     parser = ArgumentParser(prog="loaf", usage=CLI_USAGE, add_help=False, allow_abbrev=False)
@@ -2873,6 +2922,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             print(f"loaf: error: {args.mode} needs a project.\n{backup_folder_hints(project_dir)}", file=sys.stderr)
             return 2
         owner = foreign_owner(project_dir)
+        # LCH-2
         if owner is not None and not args.allow_root and not args.dry_run and args.mode not in READ_ONLY_COMMANDS \
                 and docker_command != "ps":
             print(f"Error: {project_dir} belongs to UID {owner}. Run loaf as that user, a member of the docker group, "
@@ -2985,6 +3035,15 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 raise transfer.TransferError(
                     f"The export is of namespace {config.namespace(archive.namespace_name)}. Select the matching "
                     f"--namespace, or import only {', '.join(transfer.PORTABLE_TYPES)} into another namespace.")
+        if archive is not None and args.mode == "import" and args.namespace_name is None \
+                and archive.namespace_name != settings.namespace_name \
+                and "config" not in selected and not set(selected) <= set(transfer.PORTABLE_TYPES):
+            # Without --namespace, volumes of a deployment must not land in the archive's namespace by surprise. The
+            # config type brings the archive's namespace into the project's settings, so it adopts it on purpose.
+            raise transfer.TransferError(
+                f"The export is of namespace {config.namespace(archive.namespace_name)}, but this project's namespace is "
+                f"{config.namespace(settings.namespace_name)}. Select the matching --namespace or project, or import only "
+                f"{', '.join(transfer.PORTABLE_TYPES)}.")
     except (OSError, transfer.TransferError) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -3030,6 +3089,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             print(f"Error: {exc}", file=sys.stderr)
             return 1
         except KeyboardInterrupt:
+            # OUT-4
             print("Interrupted.", file=sys.stderr)
             return 130
 
@@ -3188,8 +3248,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 transfer.check_import(project_dir, archive, components, namespace=namespace)
             print(transfer.import_review(
                 project_dir, namespace, archive, selected, config_dir=config_dir,
-                terminal_key=config.terminal_secret_path(project_dir, settings.terminal_server_secret_file)),
-                flush=True)
+                terminal_key=config.terminal_secret_path(project_dir, settings.terminal_server_secret_file),
+                settings=settings), flush=True)
             if missing := transfer.missing_core_images(project_dir, namespace, archive, selected):
                 print(f"\nWarning: neither the archive nor this host has {', '.join(missing)}. The deployment cannot "
                       "serve before you build them with loaf build or import an export that holds them.", flush=True)

@@ -65,8 +65,11 @@ loaf = [
     # Luntu: the gate, the Python package, its requirements and the frontend sources (not node_modules or a build).
     "data/docker/luntu/*.py",
     "data/docker/luntu/luntu/*.py",
+    "data/docker/luntu/luntu/workers/*.py",
     "data/docker/luntu/requirements*.txt",
     "data/docker/luntu/web/**",
+    "data/docker/luntu/web/.gitignore",
+    "data/packaging/debian/*",
     "data/docker/insight-openlit/*.xml",
     "data/docker/insight-openlit/LICENSE-APACHE-2.0.txt",
     "data/docker/insight-openlit-app/*.js",

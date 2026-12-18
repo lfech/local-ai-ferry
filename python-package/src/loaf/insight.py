@@ -69,7 +69,7 @@ def mode(settings: config.Settings, name: str) -> str:
     return getattr(settings, f"{COMPONENT[name].prefix}_enabled")
 
 
-# Any effective mode other than false means the component may run.
+# Any effective mode other than false means the component may run (SYS-5, INS-2).
 def enabled(settings: config.Settings, name: str) -> bool:
     return mode(settings, name) != "false"
 
@@ -299,7 +299,7 @@ def compose_files(settings: config.Settings) -> tuple[Path, ...]:
     return files
 
 
-# Build the Compose steps that start, recreate or stop only the services of one profile.
+# Build the Compose steps that start, recreate or stop only the services of one profile (INS-2, RUI-1).
 def lifecycle_steps(action: str, *, wait_timeout: int, remove_containers: bool = True,
                     start: Sequence[str] = (), profile: str = PROFILE) -> list[Step]:
     """Start, restart or stop only the insight or the research profile; the serving containers stay as they are.
@@ -311,7 +311,7 @@ def lifecycle_steps(action: str, *, wait_timeout: int, remove_containers: bool =
     members = PROFILE_SERVICES[profile]
     if action == "stop":
         arguments = ("rm", "--stop", "--force", *members) if remove_containers else ("stop", *members)
-        return [Step((profile,), arguments, f"Stop the {profile} services")]
+        return [Step((profile,), arguments, f"Stop the {profile} services", removes_containers=remove_containers)]
 
     steps = [start_step(start, profile, wait_timeout=wait_timeout, recreate=action == "restart")]
 

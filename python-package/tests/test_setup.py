@@ -32,7 +32,7 @@ def host_actions(**effects):
         yield mocks
 
 
-# Host setup probes and setup-part selection with every host change mocked out.
+# Host setup probes and setup-part selection with every host change mocked out (SET-1, SET-2, SET-3, CFG-5, GEN-4).
 class SetupTests(StockDefaultsTestCase):
     def quick_setup_project(self, directory):
         """A source checkout: setup prepares its virtualenv instead of a standalone deployment."""
@@ -1247,7 +1247,7 @@ class SetupTests(StockDefaultsTestCase):
             self.assertFalse(setup.interpreter_works(python, environment))
 
 
-# One status line per setup part, with child output kept in a private log.
+# One status line per setup part, with child output kept in a private log (OUT-1, OUT-2, OUT-3, OUT-4).
 class StatusLineTests(StockDefaultsTestCase):
     """Setup parts behind one status line each, with the output of loaf and its child processes in a log."""
 

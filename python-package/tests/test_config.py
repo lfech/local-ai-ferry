@@ -20,6 +20,7 @@ from tests import ROOT, StockDefaultsTestCase
 PIN = "a" * 40
 
 
+# CFG-1, CFG-2, CFG-3, CFG-5, SYS-3, GEN-6, IMG-3, SRV-4, OLL-2, WUI-4, WUI-5
 class ConfigTests(StockDefaultsTestCase):
     # Start from an empty project config so each test controls the INI content.
     def setUp(self):

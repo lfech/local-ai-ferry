@@ -30,7 +30,7 @@ def read(text, name="models.ini"):
         return models.read(path)
 
 
-# --- The model INI: two section kinds, exactly one pinned or local source each ---
+# --- The model INI: two section kinds, exactly one pinned or local source each --- (MOD-2, MOD-3, MOD-4, MOD-7)
 class ModelFileTests(unittest.TestCase):
     # Both section kinds parse, with dots in names and defaults for the Ollama name.
     def test_chat_and_research_sections_parse(self):
@@ -115,7 +115,7 @@ class ModelFileTests(unittest.TestCase):
                     self.assertRegex(entry.revision, "[0-9a-f]{40}")
 
 
-# --- models.local.ini: this installation's entries, appended to the list beside it ---
+# --- models.local.ini: this installation's entries, appended to the list beside it --- (MOD-5, MOD-7)
 class LocalModelListTests(unittest.TestCase):
     # The entries of NAME.local.ini follow those of NAME.ini; both stores are read from both files.
     def test_the_local_list_appends_its_entries(self):
@@ -247,6 +247,7 @@ RESEARCH_FILES = {"config.json": b"{}", "model.safetensors": b"weights" * 20, "t
                   "LICENSE": b"MIT", "pytorch_model.bin": b"no"}
 
 
+# MOD-5
 class HubTests(unittest.TestCase):
     def setUp(self):
         self.hub = FakeHub({"owner/repo-GGUF": GGUF_FILES, "owner/tiny": RESEARCH_FILES})
@@ -335,7 +336,7 @@ class HubTests(unittest.TestCase):
             models.download_research(read(RESEARCH).research[0], Path(folder))
 
 
-# --- Local entries and the import plan ---
+# --- Local entries and the import plan --- (MOD-6)
 class ImportTests(unittest.TestCase):
     # A local GGUF file is hashed and checked for its magic bytes.
     def test_local_chat_files(self):
@@ -476,7 +477,7 @@ class ScriptTests(unittest.TestCase):
                 self.script.check_research({**self.item(), "name": name})
 
 
-# Chat imports against a fake Ollama: registrations, saved Modelfiles and the refusals of an existing name.
+# Chat imports against a fake Ollama: registrations, saved Modelfiles and the refusals of an existing name (MOD-6, OLL-1).
 class ChatScriptTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -487,6 +488,7 @@ class ChatScriptTests(unittest.TestCase):
         self.script.MODELS = self.root / "models"
         self.registered, self.removed = {}, []
         self.script.ollama = self.fake_ollama
+        self.script.api = self.fake_api
         self.files = {}
 
     # A fake `ollama` client: create reads FROM <file>, show prints the registered blob.
@@ -502,10 +504,17 @@ class ChatScriptTests(unittest.TestCase):
         if arguments[0] == "rm":
             self.removed.append(self.registered.pop(arguments[1]))
             return subprocess.CompletedProcess(arguments, 0, "", "")
-        digest = self.registered.get(arguments[2])
+        return subprocess.CompletedProcess(arguments, 1, "", "not found")
+
+    # A fake HTTP API: /api/tags lists a manifest digest per name, /api/show answers with the Modelfile.
+    def fake_api(self, path, body=None):
+        if path == "/api/tags":
+            return {"models": [{"name": name, "digest": sha256(f"{name}{gguf}".encode()).hexdigest()}
+                               for name, gguf in self.registered.items()]}
+        digest = self.registered.get(body["model"])
         if digest is None:
-            return subprocess.CompletedProcess(arguments, 1, "", "not found")
-        return subprocess.CompletedProcess(arguments, 0, f"FROM /ollama/models/blobs/sha256-{digest}\n", "")
+            return None
+        return {"modelfile": f"FROM /ollama/models/blobs/sha256-{digest}\n"}
 
     def item(self, data=b"abc", name="tuned:latest", section="tuned"):
         path = self.root / f"{section}-{len(data)}.gguf"
@@ -555,7 +564,8 @@ class ChatScriptTests(unittest.TestCase):
         self.run_import(item)
         self.assertEqual(saved.read_text(), f"FROM /ollama/models/blobs/sha256-{item['sha256']}\n")
         record = json.loads((self.script.CONFIG / "tuned:latest.loaf.json").read_text())
-        self.assertEqual(record, {"section": "tuned", "sha256": item["sha256"]})
+        self.assertEqual(record, {"section": "tuned", "sha256": item["sha256"],
+                                  "digest": self.fake_api("/api/tags")["models"][0]["digest"]})
 
     # The same file again is a no-op that still refreshes the saved Modelfile.
     def test_the_same_content_is_kept_and_its_saved_modelfile_refreshed(self):
@@ -585,13 +595,14 @@ class ChatScriptTests(unittest.TestCase):
         with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
             self.script.check_chat(self.item(b"x", name="pulled:latest", section="pulled"))
 
-    # A manifest in the volume holds the name even when Ollama is not asked.
-    def test_a_manifest_holds_the_name(self):
-        manifest = self.script.MODELS / "manifests-v2/ollama.com/library/tuned/latest"
-        manifest.parent.mkdir(parents=True)
-        manifest.write_text("{}")
-        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
-            self.script.check_chat(self.item())
+    # The record of an import answers for the GGUF only while Ollama's manifest digest is the one that it saw.
+    def test_a_registration_that_changed_since_the_import_is_no_longer_the_same(self):
+        item = self.item()
+        self.run_import(item)
+        self.assertEqual(self.script.check_chat(item), "same")
+        self.registered["tuned:latest"] = sha256(b"other").hexdigest()
+        self.assertIsNone(self.script.registered_digest("tuned:latest"))
+        self.assertEqual(self.script.check_chat(item), "replace")
 
     # loaf model import adds only: an existing Ollama model of the name is refused, also one of the same entry.
     def test_a_new_only_plan_refuses_an_existing_model_even_of_its_own_entry(self):
@@ -620,7 +631,7 @@ class ChatScriptTests(unittest.TestCase):
             self.script.main(str(plan))
 
 
-# --- The command: dry runs change nothing, and a failed preparation never reaches Docker ---
+# --- The command: dry runs change nothing, and a failed preparation never reaches Docker --- (MOD-5, MOD-6, MOD-8)
 class CommandTests(StockDefaultsTestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -1102,7 +1113,7 @@ class CommandTests(StockDefaultsTestCase):
         return path
 
 
-# --- The models-research export type replaces vllm ---
+# --- The models-research export type replaces vllm --- (MOD-1, BAK-4)
 class BackupTypeTests(unittest.TestCase):
     # The type is portable, backed up with the other volumes and named in the resource lists.
     def test_research_models_is_a_portable_volume_type(self):

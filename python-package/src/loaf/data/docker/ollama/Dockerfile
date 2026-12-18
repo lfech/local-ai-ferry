@@ -3,6 +3,7 @@
 # rocm (the base must be Ollama's -rocm tag, which carries its own runtime) or full (the base as it is).
 ARG OLLAMA_IMAGE=ollama/ollama:0.40.18@sha256:1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec
 ARG OLLAMA_MODE=cuda13
+# GEN-5
 FROM ${OLLAMA_IMAGE} AS upstream
 
 FROM debian:13-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 AS loaf-ollama-cpu
@@ -81,6 +82,7 @@ CMD ["serve"]
 
 # The offline variant imports exported Modelfiles and never downloads models.
 FROM runtime AS ollama-offline
+# NET-5, OLL-2
 ENV OLLAMA_CONTEXT_LENGTH=16384 \
     OLLAMA_NO_CLOUD=1
 COPY start-ollama-offline.sh /usr/local/bin/start-ollama-offline

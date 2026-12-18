@@ -69,7 +69,8 @@ function events(req, res, id) {
 	res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
 	const run = fx.runs.find((r) => String(r.id) === id);
 	const send = (ev, data) => res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
-	const metric = (s) => ({ step: s * 5, epoch: +(s / 100).toFixed(2), loss: +(2.6 * Math.exp(-s / 38) + 1.2 + Math.sin(s) * 0.03).toFixed(4), lr: 1e-4 * (1 - s / 150), ...(s % 20 === 0 && s ? { eval: { loss: +(2.7 * Math.exp(-s / 40) + 1.3).toFixed(4) } } : {}) });
+	// r2 exceeds its 24 GiB card after step 20, as WSL does when the driver falls back to system memory.
+	const metric = (s) => ({ step: s * 5, epoch: +(s / 100).toFixed(2), loss: +(2.6 * Math.exp(-s / 38) + 1.2 + Math.sin(s) * 0.03).toFixed(4), lr: 1e-4 * (1 - s / 150), ...(String(run?.id) === 'r2' ? { memory_gib: s >= 20 ? 25.5 : 12.0 } : {}), ...(s % 20 === 0 && s ? { eval: { loss: +(2.7 * Math.exp(-s / 40) + 1.3).toFixed(4) } } : {}) });
 	const logLine = (s) => `{'loss': ${metric(s).loss}, 'grad_norm': 0.9, 'learning_rate': ${metric(s).lr.toExponential(3)}, 'epoch': ${metric(s).epoch}, 'global_step/max_steps': '${s * 5}/${150 * 5}'}`;
 	if (!run) return res.end();
 	const done = run.status !== 'running';

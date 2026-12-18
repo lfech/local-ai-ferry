@@ -30,6 +30,7 @@ def rocm_settings(**values):
     return config.Settings(ollama_mode="rocm", ollama_image="ollama/ollama:0.40.18-rocm", **values)
 
 
+# OLL-3, OLL-4
 class AccelerationTests(StockDefaultsTestCase):
     # WSL2 is detected from the kernel release; an explicit setting wins.
     def test_platform_comes_from_the_kernel_release_unless_configured(self):

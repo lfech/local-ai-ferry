@@ -41,16 +41,20 @@ x-webui: &webui
   image: loaf/open-webui:${LOAF_NAMESPACE:-latest}
   pull_policy: never
   volumes:
+    # WUI-1
     - chats:/app/backend/data
   environment: &webui-settings
+    # NET-2
     OLLAMA_BASE_URL: http://ollama-offline:11434
+    # WUI-5
     WEBUI_AUTH: "${LOAF_WEBUI_AUTH:-true}"
     # Use Open WebUI native password sign-in.
     ENABLE_LOGIN_FORM: "true"
     ENABLE_SIGNUP: "false"
+    # WUI-4
     ENABLE_API_KEYS: "${LOAF_WEBUI_API_KEYS_ENABLE:-true}"
     # Accounts own their chats in every sign-in mode: WebUI administrators can neither open other accounts'
-    # chats nor download the chat database or every account's chats.
+    # chats nor download the chat database or every account's chats (WUI-2).
     ENABLE_ADMIN_CHAT_ACCESS: "false"
     ENABLE_ADMIN_EXPORT: "false"
     LOAF_MCPO_TOOLS: "${LOAF_WEBUI_MCPO_TOOLS:-all}"
@@ -88,6 +92,7 @@ x-webui: &webui
   ports:
     - target: 8080
       published: "${LOAF_WEBUI_PORT:-3000}"
+      # NET-1, ACC-1
       host_ip: "${LOAF_WEBUI_BIND_ADDRESS:-127.0.0.1}"
   healthcheck:
     test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).close()"]
@@ -98,6 +103,7 @@ x-webui: &webui
     start_interval: 1s
   restart: unless-stopped
 
+# SRV-1, SRV-4, LCH-6
 services:
   mcpo:
     scale: 1
@@ -160,6 +166,7 @@ services:
     # A prepared downloader must not restart automatically on the offline host.
     restart: "no"
 
+  # SYS-1, SYS-2, NET-2, NET-3
   ollama-offline:
     <<: *ollama-gpu
     profiles: [offline]
@@ -169,6 +176,7 @@ services:
       args: *ollama-build-args
     networks: [inference]
 
+  # WUI-3
   open-webui:
     <<: *webui
     profiles: [offline]
@@ -264,6 +272,7 @@ services:
     # Like Ollama and Open WebUI, come back when Docker restarts unless loaf stopped the service.
     restart: unless-stopped
 
+  # NET-4, WEB-1
   searxng:
     scale: 1
     profiles: [web-search]
@@ -407,7 +416,7 @@ services:
   # [research.ui]: Luntu, the research web UI. It has no route out, no Docker socket and no accounts, so it is not
   # published: only research-ui-gate reaches it, over an internal network, with account headers that the gate
   # signs. It hands typed jobs to luntu-runner over a second internal network. [research.training] and
-  # [research.ui] also build the worker image through research-worker.
+  # [research.ui] also build the worker image through research-worker (RUI-5, RUI-8, REL-3).
   research-ui:
     scale: 1
     profiles: [research]
@@ -463,7 +472,7 @@ services:
       start_interval: 2s
     restart: unless-stopped
   # The only research service with the Docker socket: it validates Luntu's typed jobs and starts the MS-SWIFT workers
-  # from a fixed template (no network, no capabilities, read-only root). It has no published port.
+  # from a fixed template (no network, no capabilities, read-only root). It has no published port (SYS-6, RUI-10, RES-3).
   luntu-runner:
     scale: 1
     profiles: [research]
@@ -514,19 +523,21 @@ services:
     restart: unless-stopped
   # The sign-in gate of Luntu, published on this host's loopback: the accounts of [research.ui] accounts_file,
   # which loaf research ui-account manages, reach Luntu through it. Luntu never sees the accounts file; it trusts
-  # the account headers that only the gate can sign.
+  # the account headers that only the gate can sign (SYS-6, RUI-2, NET-1).
   research-ui-gate:
     scale: 1
     profiles: [research]
     image: loaf/luntu:${LOAF_NAMESPACE:-latest}
     pull_policy: never
     init: true
-    # Root without capabilities except reading the owner-only accounts file and signing key.
-    user: "0:0"
+    # No root and no capability: loaf runs the gate as the owner of the accounts file, which owns the signing key too,
+    # or the group of the key (loaf's gate_user); the secrets are bind mounts that keep their host owner and mode.
+    # DAC_READ_SEARCH would allow open_by_handle_at, a host file read escape.
+    user: "${LOAF_RESEARCH_UI_GATE_USER:-1000:1000}"
+    group_add: ["${LOAF_RESEARCH_UI_GATE_GROUP:-1000}"]
     read_only: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    cap_add: [DAC_READ_SEARCH]
     pids_limit: 64
     mem_limit: 256m
     tmpfs:
@@ -593,6 +604,7 @@ secrets:
 
 # --- Durable data: these literal names are also used by export/import commands ---
 volumes:
+  # MOD-1
   models:
     # The deployment namespace, loaf or loaf-NAME, starts each literal name; the key is the archive type.
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-models"
@@ -619,6 +631,7 @@ networks:
   download: {}
   connected: {}
   web: {}
+  # NET-4
   terminal-control:
     internal: true
   mcpo-control:
@@ -649,6 +662,7 @@ networks:
   # Between the measurement worker and the serving Ollama, with no route out; compose.research-llm.yml joins them.
   research-llm:
     internal: true
+  # NET-3, SYS-6
   inference:
     # Local container communication, with no external network route.
     internal: true

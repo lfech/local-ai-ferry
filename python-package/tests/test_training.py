@@ -1,7 +1,7 @@
 # tests/test_training.py - MS-SWIFT worker commands: settings, container commands, records and the backup type.
 """Exercise research training without Docker: every container call goes through a recording fake."""
 
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import nullcontext, redirect_stderr, redirect_stdout
 import dataclasses
 import hashlib
 import io
@@ -24,6 +24,7 @@ class FakeDocker:
     def __init__(self, existing=(), failing=()):
         self.calls, self.existing, self.failing, self.files = [], set(existing), set(failing), {}
         self.replies = {}
+        self.pending_ok = True
 
     def __call__(self, command, **options):
         self.calls.append(list(command))
@@ -41,6 +42,8 @@ class FakeDocker:
         elif "--entrypoint" in command and command[command.index("--entrypoint") + 1] == "cat" \
                 and options.get("stdout") is subprocess.PIPE:
             stdout = self.files.get(command[-1], b"")
+        elif training.PENDING_SCRIPT in command:
+            code = 0 if self.pending_ok else 1
         elif any(name in text for name in self.failing):
             code = 3
         for key, reply in self.replies.items():
@@ -48,6 +51,7 @@ class FakeDocker:
                 stdout = reply
         if "input" in options:
             self.files[command[-1]] = options["input"]
+            self.existing.add(command[-1])
         return subprocess.CompletedProcess(command, code, stdout=stdout)
 
     # The commands that ran a worker script.
@@ -55,6 +59,7 @@ class FakeDocker:
         return [call for call in self.calls if any(str(part).startswith(training.SCRIPTS) for part in call)]
 
 
+# RES-1, RUI-1, RUI-2, RUI-5, RUI-6
 class SettingsTests(StockDefaultsTestCase):
     def load(self, text):
         with tempfile.TemporaryDirectory() as folder:
@@ -108,7 +113,7 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertEqual(names(on), ["compose.research-llm.yml", "compose.research-data.yml", "compose.research-online.yml"])
         self.assertEqual(names(dataclasses.replace(on, research_ui_enabled="false")), [])
         self.assertEqual(training.ui_data_dir(Path("/project"), on), Path("/project/missing"))
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(training, "require_accounts"), \
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(training, "require_accounts"), mock.patch.object(training, "gate_user"), \
                 mock.patch.object(training, "copy_samples") as samples, mock.patch.object(training, "prepare_volume"), \
                 mock.patch.object(training, "prepare_state_volume") as state, \
                 mock.patch.object(training, "ensure_online_network") as network, \
@@ -234,10 +239,12 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertNotIn("research-ui-backend", runner)
         self.assertNotIn("docker.sock", gate + ui + worker)
         for expected in ("profiles: [research]", "host_ip: 127.0.0.1", "secrets: [research-ui-accounts, research-ui-signing]",
-                         "cap_drop: [ALL]", "cap_add: [DAC_READ_SEARCH]", "networks: [research-ui, research-ui-backend]",
+                         "cap_drop: [ALL]", "LOAF_RESEARCH_UI_GATE_USER", "networks: [research-ui, research-ui-backend]",
                          "/opt/luntu/gate.py", "image: loaf/luntu:"):
             self.assertIn(expected, gate)
         self.assertNotIn("volumes:", gate)
+        self.assertNotIn("cap_add", gate)
+        self.assertNotIn('user: "0:0"', gate)
         # The worker image has its own build service, which no profile of the services enables.
         for expected in ("profiles: [research-build]", "image: loaf/swift:", "target: loaf-swift-${LOAF_INI_SWIFT_MODE:-cuda}"):
             self.assertIn(expected, worker)
@@ -245,6 +252,53 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertIn("  luntu-runner:\n    internal: true", compose)
         self.assertNotIn("research-online", compose)
         self.assertIn("  luntu:\n    name: \"loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-luntu\"", compose)
+
+
+# CFG-5, RUI-3
+class SecretDirectoryTests(unittest.TestCase):
+    """Accounts and keys create their config folder with the shared setgid convention or the user's private umask."""
+
+    def test_a_setgid_parent_creates_a_shared_directory_and_group_readable_secrets(self):
+        old = os.umask(0o022)
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                for kind in ("accounts", "keys"):
+                    with self.subTest(kind=kind):
+                        project = root / kind
+                        project.mkdir()
+                        project.chmod(0o2770)
+                        if kind == "accounts":
+                            path = project / "config/research-ui.accounts"
+                            training.write_accounts(path, {"alice": "scrypt$1$2$3$4$5"})
+                            secret = path
+                        else:
+                            secret = project / "config/research-ui.signing.key"
+                            training.ensure_ui_keys(project)
+                        self.assertEqual(stat.S_IMODE((project / "config").stat().st_mode), 0o2770)
+                        self.assertEqual(stat.S_IMODE(secret.stat().st_mode), 0o640)
+                        if kind == "keys":
+                            runner = project / "config/luntu-runner.key"
+                            self.assertEqual(stat.S_IMODE(runner.stat().st_mode), 0o640)
+        finally:
+            os.umask(old)
+
+    def test_a_non_setgid_parent_uses_the_umask_and_owner_only_secrets(self):
+        old = os.umask(0o022)
+        try:
+            with tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                accounts_project, keys_project = root / "accounts", root / "keys"
+                for project in (accounts_project, keys_project):
+                    project.mkdir()
+                accounts = accounts_project / "config/research-ui.accounts"
+                training.write_accounts(accounts, {"alice": "scrypt$1$2$3$4$5"})
+                signing, runner = training.ensure_ui_keys(keys_project)
+                for path in (accounts, signing, runner):
+                    self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o755)
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        finally:
+            os.umask(old)
 
 
 class NameTests(unittest.TestCase):
@@ -277,6 +331,7 @@ CHECKPOINT = "output/v0-20261212-101010/checkpoint-50"
 MANIFEST = {"checkpoint": {"path": CHECKPOINT}, "gguf": {"file": "model.gguf", "size": 7, "sha256": "a" * 64}}
 
 
+# EXP-1, EXP-3, EXP-5, EXP-9
 class WorkerTests(StockDefaultsTestCase):
     def setUp(self):
         self.root = Path(".")
@@ -303,8 +358,8 @@ class WorkerTests(StockDefaultsTestCase):
         for expected in ("--network none", "--user 1000:1000", "--read-only", "--cap-drop ALL", "--pull never",
                          "type=volume,src=loaf-v2-models-research,dst=/models,readonly",
                          "type=volume,src=loaf-v2-models-training,dst=/ui,volume-subpath=ui,readonly",
-                         "type=volume,src=loaf-v2-models-training,dst=/exports,volume-subpath=exports ",
-                         f"loaf/swift:v2 /opt/loaf-swift/export.py {CHECKPOINT} tuned --quantization Q4_K_M "
+                         "type=volume,src=loaf-v2-models-training,dst=/exports,volume-subpath=exports/tuned ",
+                         f"loaf/swift:v2 /opt/loaf-swift/export.py {CHECKPOINT} --quantization Q4_K_M "
                          "--template qwen3"):
             self.assertIn(expected, text)
         for absent in ("--gpus", "-v ", "/runs"):
@@ -317,7 +372,7 @@ class WorkerTests(StockDefaultsTestCase):
         self.assertEqual(name, ".pending-tuned")
         script, = self.docker.scripts()
         self.assertEqual(script[script.index("loaf/swift:v2") + 1:],
-                         ["/opt/loaf-swift/export.py", CHECKPOINT, ".pending-tuned", "--quantization", "Q4_K_M"])
+                         ["/opt/loaf-swift/export.py", CHECKPOINT, "--quantization", "Q4_K_M"])
         self.assertEqual(self.export(chat="tuned:v2")[0], ".pending-tuned@v2")
         # The volume's folders are prepared for the worker's user before it mounts them.
         prepare = next(call for call in self.docker.calls if any("mkdir -p /runs/ui /runs/exports" in p for p in call))
@@ -352,8 +407,9 @@ class WorkerTests(StockDefaultsTestCase):
     # The replies of a volume that holds one export, whose chat model Ollama has with the GGUF live.
     def listing(self, chat, live="a" * 64, **record):
         entry = {"name": training.export_folder(chat), "export-manifest.json": MANIFEST,
-                 "chat-import.json": {"chat": chat, "gguf_sha256": "a" * 64, **record}}
-        return {"iterdir": json.dumps([entry]).encode(), "application/vnd.ollama.image.model": json.dumps({chat: live}).encode()}
+                 "chat-import.json": {"chat": chat, "gguf_sha256": "a" * 64, "ollama_digest": "a" * 64, **record}}
+        return {"iterdir": json.dumps([entry]).encode(), "import glob, hashlib": json.dumps({chat: live}).encode(),
+                "api/tags": json.dumps({chat: live}).encode()}
 
     # The same name again replaces the model of the earlier export: a new folder first, then it takes the name.
     def test_an_export_replaces_the_one_of_the_same_name(self):
@@ -376,7 +432,7 @@ class WorkerTests(StockDefaultsTestCase):
             keep("latest")
         with self.assertRaisesRegex(training.TrainingError, "No serving Ollama runs"):
             keep("v2", None)
-        self.docker.existing.add("tuned:v1")
+        self.docker.replies["api/tags"] = json.dumps({"tuned:latest": "a" * 64, "tuned:v1": "a" * 64}).encode()
         with self.assertRaisesRegex(training.TrainingError, "tuned:v1 exists already"):
             keep("v1")
         self.docker.calls.clear()
@@ -402,18 +458,245 @@ class WorkerTests(StockDefaultsTestCase):
         with self.assertRaisesRegex(training.TrainingError, "Export failed with exit status 3"):
             self.export()
 
+    # The worker's output is kept for the failure message (its tail) and streamed only with -v.
+    def test_the_worker_output_is_captured_and_its_tail_shown_on_failure(self):
+        seen = []
+        def noisy(command, **options):
+            result = self.docker(command, **options)
+            if any(str(part).endswith("export.py") for part in command):
+                seen.append(options)
+                lines = "\n".join(f"progress {number}" for number in range(100))
+                return subprocess.CompletedProcess(command, 3 if self.docker.failing else 0, stdout=lines.encode())
+            return result
+
+        with patch("loaf.training.subprocess.run", noisy):
+            self.export()
+            training.export_gguf(self.root, "loaf-v2", self.cpu, CHECKPOINT, "tuned:latest", {}, dry_run=False, verbose=1)
+            self.docker.failing = {"export.py"}
+            with self.assertRaises(training.TrainingError) as raised:
+                self.export()
+        self.assertEqual(seen[0].get("stderr"), subprocess.STDOUT)
+        self.assertNotIn("stdout", seen[1])
+        message = str(raised.exception)
+        self.assertIn("progress 99", message)
+        self.assertNotIn("progress 50", message)
+
+    # The worker mounts only its pending folder, which loaf creates empty, after it removed stale pending folders.
+    def test_the_pending_folder_is_prepared_and_stale_ones_are_removed(self):
+        self.export()
+        prepare = next(call for call in self.docker.calls if any("mkdir -- " in str(part) for part in call))
+        self.assertIn(".pending-*", prepare[-3])
+        self.assertIn('rm -rf -- "$1"; mkdir -- "$1"', prepare[-3])
+        self.assertEqual(prepare[-1], ".pending-tuned")
+        self.assertLess(self.docker.calls.index(prepare), self.docker.calls.index(self.docker.scripts()[0]))
+
+    # A matching manifest records the effective template; the worker does not run again unless it still fits.
+    def pending_manifest(self, checkpoint=CHECKPOINT, quantization="Q8_0", template="qwen3", args_template="qwen3"):
+        return {"checkpoint": {"path": checkpoint, "args": {"template": args_template}},
+                "gguf": {"file": "model.gguf", "size": 7, "sha256": "a" * 64},
+                "quantization": quantization, "template": template}
+
+    def test_an_export_with_a_manifest_but_no_import_resumes_with_the_import(self):
+        path = "/runs/exports/.pending-tuned/export-manifest.json"
+        self.docker.existing.add(path)
+        self.docker.files[path] = json.dumps(self.pending_manifest()).encode()
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.export()[0], ".pending-tuned")
+        self.assertEqual(self.docker.scripts(), [])
+        self.assertIn("only lacks its import", output.getvalue())
+        # Naming the effective template explicitly matches the manifest too.
+        self.docker.calls.clear()
+        self.export(options={"template": "qwen3"})
+        self.assertEqual(self.docker.scripts(), [])
+        # Another quantization or template, another checkpoint or an unreadable manifest exports again.
+        for manifest, options in ((self.pending_manifest(), {"quantization": "Q4_K_M"}),
+                                  (self.pending_manifest(), {"template": "qwen4"}),
+                                  (self.pending_manifest(checkpoint="output/other"), {}),
+                                  (self.pending_manifest(template="qwen3", args_template="qwen2"), {})):
+            self.docker.files[path] = json.dumps(manifest).encode()
+            self.docker.calls.clear()
+            self.export(options=options)
+            self.assertEqual(len(self.docker.scripts()), 1, (manifest, options))
+        # A template override from the earlier export does not resume without the same override.
+        self.docker.files[path] = json.dumps(self.pending_manifest(template="qwen3", args_template="qwen2")).encode()
+        self.docker.calls.clear()
+        self.export(options={"template": "qwen3"})
+        self.assertEqual(self.docker.scripts(), [])
+        # A failed check of the pending GGUF, checkpoint files or base model exports again.
+        self.docker.files[path] = json.dumps(self.pending_manifest()).encode()
+        self.docker.pending_ok = False
+        self.docker.calls.clear()
+        self.export()
+        self.docker.pending_ok = True
+        self.assertEqual(len(self.docker.scripts()), 1)
+        # A manifest that cannot be read is no reason to resume.
+        self.docker.files[path] = b"{"
+        self.docker.calls.clear()
+        self.export()
+        self.assertEqual(len(self.docker.scripts()), 1)
+
+    # A pending chat-import.json must still match the model that Ollama serves, or the existing model is refused.
+    def test_a_pending_import_record_must_match_the_live_ollama_digest(self):
+        path = "/runs/exports/.pending-tuned/export-manifest.json"
+        record_path = "/runs/exports/.pending-tuned/chat-import.json"
+        self.docker.existing.update({path, record_path, "tuned:latest"})
+        self.docker.files[path] = json.dumps(self.pending_manifest()).encode()
+        self.docker.replies = {"iterdir": b"[]",
+                               "import glob, hashlib": json.dumps({"tuned:latest": "d" * 64}).encode()}
+        record = {"chat": "tuned:latest", "gguf_sha256": "a" * 64, "ollama_digest": "b" * 64}
+        self.docker.files[record_path] = json.dumps(record).encode()
+        with self.assertRaisesRegex(training.TrainingError, "not the model of an earlier export"):
+            self.export()
+        self.assertEqual(self.docker.scripts(), [])
+        self.docker.files[record_path] = json.dumps({**record, "ollama_digest": "d" * 64}).encode()
+        self.docker.calls.clear()
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(self.export()[0], ".pending-tuned")
+        self.assertEqual(self.docker.scripts(), [])
+
+    # A kept worker folder is removed unless the worker finished: only a finished one can resume.
+    def test_an_unfinished_export_is_discarded_but_a_finished_one_kept(self):
+        training.discard_unfinished(self.root, "loaf-v2", ".pending-tuned")
+        script = self.docker.calls[-1]
+        self.assertIn('test -f "$1/export-manifest.json" || rm -rf -- "$1"', script[-3])
+
     def test_dry_runs_start_no_docker(self):
         with redirect_stdout(io.StringIO()) as output:
             name, command = self.export(dry_run=True, options={"template": "qwen3"})
         self.assertEqual(self.docker.calls, [])
-        self.assertIn("export.py output/v0-20261212-101010/checkpoint-50 .pending-tuned --quantization Q8_0 --template qwen3",
+        self.assertIn("export.py output/v0-20261212-101010/checkpoint-50 --quantization Q8_0 --template qwen3",
                       output.getvalue())
 
     def test_the_import_is_recorded_next_to_the_manifest(self):
         self.docker.files["/runs/exports/tuned/export-manifest.json"] = json.dumps(MANIFEST).encode()
-        record = training.record_import(self.root, "loaf-v2", "tuned", "tuned:latest")
-        self.assertEqual((record["chat"], record["gguf_sha256"]), ("tuned:latest", "a" * 64))
+        self.docker.replies["api/tags"] = json.dumps({"tuned:latest": "d" * 64}).encode()
+        record = training.record_import(self.root, "loaf-v2", "tuned", "tuned:latest", "ollama-id")
+        self.assertEqual((record["chat"], record["gguf_sha256"], record["ollama_digest"]),
+                         ("tuned:latest", "a" * 64, "d" * 64))
+        self.docker.replies["api/tags"] = b"{}"
+        with self.assertRaisesRegex(training.TrainingError, "does not list tuned:latest"):
+            training.record_import(self.root, "loaf-v2", "tuned", "tuned:latest", "ollama-id")
         self.assertEqual(json.loads(self.docker.files["/runs/exports/tuned/chat-import.json"])["chat"], "tuned:latest")
+
+
+# EXP-3, EXP-4
+class PendingExportTests(unittest.TestCase):
+    """The volume-side check of a pending export verifies its manifest against the GGUF, checkpoint and base model."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.runs, self.models = self.root / "runs", self.root / "models"
+        self.ui = self.runs / "ui"
+        self.pending = self.runs / "exports/.pending-tuned"
+        self.checkpoint = "output/checkpoint-5"
+        checkpoint = self.ui / self.checkpoint
+        checkpoint.mkdir(parents=True)
+        self.pending.mkdir(parents=True)
+        base = self.models / "qwen"
+        base.mkdir(parents=True)
+        (base / "w.bin").write_bytes(b"weights")
+        identity = {"source": "hf.co/x", "revision": "r", "origin": None,
+                    "files": {"w.bin": {"size": 7, "sha256": hashlib.sha256(b"weights").hexdigest()}}}
+        (base / "loaf-model.json").write_text(json.dumps(identity))
+        arguments = {"model": "/models/qwen", "model_type": "qwen3", "template": "qwen3"}
+        (checkpoint / "args.json").write_text(json.dumps(arguments))
+        (checkpoint / "adapter_model.safetensors").write_bytes(b"adapter")
+        files = {path.name: {"size": path.stat().st_size, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+                 for path in sorted(checkpoint.iterdir()) if path.is_file()}
+        (self.pending / "model.gguf").write_bytes(b"GGUF")
+        self.manifest = {
+            "checkpoint": {"path": self.checkpoint, "args": arguments, "files": files},
+            "base": {"name": "qwen", "source": identity["source"], "revision": identity["revision"],
+                     "origin": identity["origin"], "loaf_model_json_sha256": self.sha(base / "loaf-model.json")},
+            "gguf": {"file": "model.gguf", "size": 4, "sha256": self.sha(self.pending / "model.gguf")},
+            "quantization": "Q8_0", "template": "qwen3"}
+        self.write_manifest()
+
+    def sha(self, path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def write_manifest(self):
+        (self.pending / "export-manifest.json").write_text(json.dumps(self.manifest))
+
+    def check(self, options=None):
+        result = subprocess.run(
+            [sys.executable, "-I", "-c", training.PENDING_SCRIPT, str(self.runs), str(self.models), ".pending-tuned",
+             self.checkpoint, json.dumps(options or {"quantization": "Q8_0", "template": None})],
+            capture_output=True, text=True)
+        return result.returncode
+
+    def test_a_matching_pending_export_is_accepted(self):
+        self.assertEqual(self.check(), 0)
+        # The template override of the earlier export only resumes with the same effective template.
+        self.manifest["checkpoint"]["args"]["template"] = "qwen2"
+        self.write_manifest()
+        self.assertEqual(self.check(), 1)
+        self.assertEqual(self.check({"quantization": "Q8_0", "template": "qwen3"}), 0)
+
+    def test_a_missing_or_corrupt_gguf_is_refused(self):
+        (self.pending / "model.gguf").unlink()
+        self.assertEqual(self.check(), 1)
+        (self.pending / "model.gguf").write_bytes(b"BAD!")
+        self.assertEqual(self.check(), 1)
+
+    def test_changed_checkpoint_files_or_base_model_are_refused(self):
+        (self.ui / self.checkpoint / "adapter_model.safetensors").write_bytes(b"newer")
+        self.assertEqual(self.check(), 1)
+        (self.ui / self.checkpoint / "adapter_model.safetensors").write_bytes(b"adapter")
+        (self.ui / self.checkpoint / "extra.safetensors").write_bytes(b"extra")
+        self.assertEqual(self.check(), 1)
+        (self.ui / self.checkpoint / "extra.safetensors").unlink()
+        identity = json.loads((self.models / "qwen/loaf-model.json").read_text())
+        identity["revision"] = "changed"
+        (self.models / "qwen/loaf-model.json").write_text(json.dumps(identity))
+        self.assertEqual(self.check(), 1)
+
+
+# EXP-3, EXP-5
+class FinishExportTests(unittest.TestCase):
+    """finish_export replaces the old folder crash-safely and is idempotent after an interrupted run."""
+
+    def script(self):
+        captured = []
+        with patch("loaf.training.change_exports", side_effect=lambda *args, **kwargs: captured.append(args)):
+            self.assertEqual(training.finish_export(Path("."), "loaf-v2", ".pending-tuned"), "tuned")
+        _, _, script, pending, name = captured[0]
+        self.assertEqual((pending, name), (".pending-tuned", "tuned"))
+        return script
+
+    def run_script(self, exports, script):
+        return subprocess.run(["sh", "-ec", script, "sh", ".pending-tuned", "tuned"], cwd=exports,
+                              capture_output=True, text=True)
+
+    def test_old_and_pending_folders_are_replaced_crash_safely(self):
+        script = self.script()
+        states = {
+            "old and pending": ({"tuned": "old", ".pending-tuned": "new"}, "new"),
+            "pending only": ({".pending-tuned": "new"}, "new"),
+            "old moved aside": ({".old-tuned": "old", ".pending-tuned": "new"}, "new"),
+            "pending already moved": ({"tuned": "new", ".old-tuned": "old"}, "new"),
+            "stale old folder": ({"tuned": "old", ".old-tuned": "stale", ".pending-tuned": "new"}, "new"),
+            "orphaned old folder": ({".old-tuned": "old"}, "old"),
+        }
+        for label, (state, expected) in states.items():
+            with self.subTest(label), tempfile.TemporaryDirectory() as folder:
+                exports = Path(folder)
+                for name, marker in state.items():
+                    (exports / name).mkdir()
+                    (exports / name / "marker").write_text(marker)
+                result = self.run_script(exports, script)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((exports / "tuned/marker").read_text(), expected)
+                self.assertEqual(sorted(path.name for path in exports.iterdir()), ["tuned"])
+
+    def test_no_export_and_no_pending_is_an_error(self):
+        script = self.script()
+        with tempfile.TemporaryDirectory() as folder:
+            result = self.run_script(Path(folder), script)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("No export folder", result.stderr)
 
 
 class VolumeCheckTests(unittest.TestCase):
@@ -423,11 +706,18 @@ class VolumeCheckTests(unittest.TestCase):
         with mock.patch.object(training.subprocess, "run", return_value=failed):
             with self.assertRaisesRegex(training.TrainingError, "Unable to find image"):
                 training.volume_has(Path("."), "loaf", "loaf-models-research", "/models", "/models/tiny/loaf-model.json")
+        # Docker's closing usage hint does not hide the cause (seen in the author-test rehearsal, 2026-12-18).
+        missing = subprocess.CompletedProcess([], 125, stderr="docker: Error response from daemon: No such image: "
+                                                             "loaf/ollama-offline:x.\nSee 'docker run --help'.\n")
+        with mock.patch.object(training.subprocess, "run", return_value=missing):
+            with self.assertRaisesRegex(training.TrainingError, "No such image: loaf/ollama-offline:x"):
+                training.volume_has(Path("."), "loaf", "v", "/m", "/m/x")
         for code, expected in ((0, True), (1, False)):
             with mock.patch.object(training.subprocess, "run", return_value=subprocess.CompletedProcess([], code)):
                 self.assertIs(training.volume_has(Path("."), "loaf", "v", "/m", "/m/x"), expected)
 
 
+# EXP-7, EXP-8
 class MeasureTests(StockDefaultsTestCase):
     NETWORKS = json.dumps({"loaf-v2_research-llm": {}, "loaf-v2_inference": {}})
     MEASUREMENT = {"score": 0.25, "samples": 3, "folder": "measure-20261212T101010Z", "measured": "2026-12-12T10:10:10+00:00",
@@ -442,7 +732,7 @@ class MeasureTests(StockDefaultsTestCase):
         self.settings = config.Settings(research_training_enabled=True, swift_mode="cpu")
         self.docker = FakeDocker(existing={"/runs/exports"})
         self.entry = {"name": "tuned", "export-manifest.json": MANIFEST,
-                      "chat-import.json": {"chat": "tuned:latest", "gguf_sha256": "a" * 64}, "measurement": self.MEASUREMENT}
+                      "chat-import.json": {"chat": "tuned:latest", "gguf_sha256": "a" * 64, "ollama_digest": "a" * 64}, "measurement": self.MEASUREMENT}
         self.serve("a" * 64)
         self.docker.replies["NetworkSettings.Networks"] = self.NETWORKS.encode()
         patcher = patch("loaf.training.subprocess.run", self.docker)
@@ -451,8 +741,8 @@ class MeasureTests(StockDefaultsTestCase):
 
     def serve(self, digest, entry=None):
         self.docker.replies["import json, pathlib"] = json.dumps([entry or self.entry]).encode()
-        self.docker.replies["import glob, json, sys"] = json.dumps({"tuned:latest": digest}).encode()
-        self.docker.replies["show tuned:latest --modelfile"] = f"# Modelfile\nFROM /root/.ollama/models/blobs/sha256-{digest}\n".encode()
+        self.docker.replies["import glob, hashlib"] = json.dumps({"tuned:latest": digest}).encode()
+        self.docker.replies["api/tags"] = json.dumps({"tuned:latest": digest}).encode()
 
     def measure(self, dataset="qa.jsonl", options=None, container="ollama-id", dry_run=False, settings=None):
         return training.measure_export(Path("."), "loaf-v2", settings or self.settings, [self.layer], "tuned", dataset,
@@ -503,6 +793,41 @@ class MeasureTests(StockDefaultsTestCase):
                 else:
                     self.measure(**arguments)
             self.assertEqual(self.docker.scripts(), [])
+
+    # A model that Ollama replaced during the run may not be the one that was scored: the result is removed.
+    def test_a_model_replaced_during_the_run_discards_the_measurement(self):
+        def replace_during_measurement(command, **options):
+            result = self.docker(command, **options)
+            if any(str(part).endswith("measure.py") for part in command):
+                self.serve("b" * 64)
+            return result
+
+        with patch("loaf.training.subprocess.run", replace_during_measurement), \
+                self.assertRaisesRegex(training.TrainingError, "changed during the measurement, which is discarded"):
+            self.measure()
+        removal = self.docker.calls[-1]
+        self.assertIn("rm -rf", removal[-3])
+        self.assertIn("measure-*", removal[-3])
+        self.assertEqual(removal[-1], "tuned")
+        # The digest that did not change keeps the result.
+        self.docker.calls.clear()
+        self.serve("a" * 64)
+        self.assertEqual(self.measure()["score"], 0.25)
+        self.assertFalse([call for call in self.docker.calls if any("rm -rf" in str(part) for part in call)])
+
+    # The worker's output is captured for the failure message, and streamed with -v.
+    def test_the_measurement_output_is_captured_unless_verbose(self):
+        seen = []
+        def recording(command, **options):
+            seen.append(options)
+            return self.docker(command, **options)
+
+        with patch("loaf.training.subprocess.run", recording):
+            self.measure()
+            training.measure_export(Path("."), "loaf-v2", self.settings, [self.layer], "tuned", "qa.jsonl", {},
+                                    "ollama-id", dry_run=False, verbose=1)
+        worker = [options for options in seen if options.get("stderr") == subprocess.STDOUT]
+        self.assertEqual(len(worker), 1)
 
     def test_a_dry_run_prints_the_command_and_starts_no_docker(self):
         with redirect_stdout(io.StringIO()) as output:
@@ -564,25 +889,57 @@ class RunningOllamaTests(unittest.TestCase):
             self.assertFalse(training.chat_exists(Path("."), "loaf-v2", "tuned:v2"))
         self.assertTrue(all(call[:2] == ["docker", "run"] for call in docker.calls))
 
-    def test_the_served_check_reads_the_blob_that_ollama_shows(self):
+    # Ollama prefers its current manifest links; the legacy document is a downgrade anchor with another digest.
+    def test_the_volume_digest_reads_the_same_manifest_as_the_http_api(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            current = root / "manifests-v2/ollama.com/library/tuned/135m"
+            latest = root / "manifests-v2/ollama.com/library/tuned/latest"
+            anchor = root / "manifests/registry.ollama.ai/library/tuned/135m"
+            older = root / "manifests/registry.ollama.ai/library/other/v1"
+            for path, content in ((current, b"current manifest"), (latest, b"latest manifest"),
+                                  (anchor, b"downgrade anchor"), (older, b"legacy manifest")):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            script = training.DIGEST_SCRIPT.replace("/ollama/models/", str(root) + "/")
+            result = subprocess.run([sys.executable, "-I", "-c", script, "tuned:135m", "tuned", "other:v1"],
+                                    capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(result.stdout), {
+            "tuned:135m": hashlib.sha256(b"current manifest").hexdigest(),
+            "tuned": hashlib.sha256(b"latest manifest").hexdigest(),
+            "other:v1": hashlib.sha256(b"legacy manifest").hexdigest(),
+        })
+
+    def test_the_served_check_asks_the_http_api_of_a_running_ollama(self):
         entries = [{"name": name, "export-manifest.json": MANIFEST,
-                    "chat-import.json": {"chat": f"{name}:latest", "gguf_sha256": "a" * 64}} for name in ("a", "b", "c")]
+                    "chat-import.json": {"chat": f"{name}:latest", "gguf_sha256": "a" * 64, "ollama_digest": "a" * 64}}
+                   for name in ("a", "b", "c")]
         docker = FakeDocker(existing={"/runs/exports"})
         docker.replies = {"import json, pathlib": json.dumps(entries).encode(),
-                          "show a:latest": f"FROM /root/.ollama/models/blobs/sha256-{'a' * 64}\n".encode(),
-                          "show b:latest": f"FROM /root/.ollama/models/blobs/sha256-{'c' * 64}\n".encode()}
-        docker.failing = {"show c:latest"}
+                          "api/tags": json.dumps({"a:latest": "a" * 64, "b:latest": "c" * 64}).encode()}
         with patch("loaf.training.subprocess.run", docker):
             found = training.outputs(Path("."), "loaf", container="ollama-id")
         self.assertEqual([(entry["name"], entry["served"]) for entry in found], [("a", True), ("b", False), ("c", False)])
+        query, = [call for call in docker.calls if call[:2] == ["docker", "exec"]]
+        self.assertEqual(query[2:5], ["ollama-id", "python3", "-c"])
+        self.assertNotIn("ollama show", " ".join(map(str, query)))
         # The Ollama volume is not opened in this branch.
         self.assertFalse([call for call in docker.calls if "loaf-models:/ollama" in " ".join(call)])
 
+    def test_a_running_ollama_decides_whether_a_chat_exists(self):
+        docker = FakeDocker()
+        docker.replies = {"api/tags": json.dumps({"tuned:latest": "a" * 64}).encode()}
+        with patch("loaf.training.subprocess.run", docker):
+            self.assertTrue(training.chat_exists(Path("."), "loaf", "tuned:latest", "ollama-id"))
+            self.assertFalse(training.chat_exists(Path("."), "loaf", "tuned:v2", "ollama-id"))
+        self.assertTrue(all(call[:2] == ["docker", "exec"] for call in docker.calls))
 
+
+# EXP-6
 class ListTests(unittest.TestCase):
     def test_exports_show_checkpoint_chat_sha_and_whether_ollama_serves_them(self):
         served = {"name": "a", "export-manifest.json": MANIFEST, "served": True,
-                  "chat-import.json": {"chat": "a:latest", "gguf_sha256": "a" * 64}}
+                  "chat-import.json": {"chat": "a:latest", "gguf_sha256": "a" * 64, "ollama_digest": "a" * 64}}
         replaced = {**served, "name": "b", "served": False}
         bare = {"name": "c", "export-manifest.json": MANIFEST, "served": False}
         broken = {"name": "d"}
@@ -615,11 +972,11 @@ class ListTests(unittest.TestCase):
     def test_outputs_compare_the_live_digest_with_the_exported_one(self):
         docker = FakeDocker(existing={"/runs/exports"})
         entries = [{"name": "a", "export-manifest.json": MANIFEST,
-                    "chat-import.json": {"chat": "a:latest", "gguf_sha256": "a" * 64}},
+                    "chat-import.json": {"chat": "a:latest", "gguf_sha256": "a" * 64, "ollama_digest": "a" * 64}},
                    {"name": "b", "export-manifest.json": MANIFEST,
-                    "chat-import.json": {"chat": "b:latest", "gguf_sha256": "a" * 64}}]
+                    "chat-import.json": {"chat": "b:latest", "gguf_sha256": "a" * 64, "ollama_digest": "a" * 64}}]
         docker.replies = {"import json, pathlib": json.dumps(entries).encode(),
-                          "import glob, json, sys": json.dumps({"a:latest": "a" * 64, "b:latest": "c" * 64}).encode()}
+                          "import glob, hashlib": json.dumps({"a:latest": "a" * 64, "b:latest": "c" * 64}).encode()}
         with patch("loaf.training.subprocess.run", docker):
             found = training.outputs(Path("."), "loaf")
         self.assertEqual([(entry["name"], entry["served"]) for entry in found], [("a", True), ("b", False)])
@@ -627,7 +984,7 @@ class ListTests(unittest.TestCase):
 
 
 class CheckpointListTests(unittest.TestCase):
-    """loaf research list names the checkpoints below ui/ with the facts that choose one to export."""
+    """loaf research list names the checkpoints below ui/ with the facts that choose one to export (EXP-6)."""
 
     def run_script(self, root):
         result = subprocess.run([sys.executable, "-I", "-c", training.CHECKPOINT_SCRIPT, str(root)],
@@ -781,6 +1138,7 @@ class CheckpointListTests(unittest.TestCase):
         self.assertFalse([call for call in docker.calls if "python3" in call])
 
 
+# EXP-1, EXP-5, EXP-9, RUI-3
 class CommandLineTests(StockDefaultsTestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -847,7 +1205,7 @@ class CommandLineTests(StockDefaultsTestCase):
         with patch("loaf.training.subprocess.run") as run:
             code, output, _ = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned", "--dry-run")
             self.assertEqual(code, 0)
-            self.assertIn(f"export.py {CHECKPOINT} .pending-tuned --quantization Q8_0", output)
+            self.assertIn(f"export.py {CHECKPOINT} --quantization Q8_0", output)
             self.assertIn("volume-subpath=ui,readonly", output)
             self.assertIn("import exports/.pending-tuned/model.gguf as tuned:latest with the offline import container, which "
                           "stops the serving profile that runs and starts it again", output)
@@ -885,6 +1243,7 @@ class CommandLineTests(StockDefaultsTestCase):
         for resumed, message in ((("offline",), "The offline serving profile runs again."),
                                  ((), "No serving profile ran. Next: ")):
             with self.subTest(resumed=resumed), \
+                    patch("loaf.cli.running_ollama", return_value=None), \
                     patch("loaf.training.export_gguf", return_value=(".pending-tuned", [])) as export, \
                     patch("loaf.training.finish_export", return_value="tuned") as finish, \
                     patch("loaf.training.download_output"), patch("loaf.training.record_import") as record, \
@@ -898,10 +1257,51 @@ class CommandLineTests(StockDefaultsTestCase):
                 self.assertIn(message, output)
                 self.assertFalse(hasattr(training, "register_running"))
 
+    # One outer lock covers the worker, the import and the rename; the import takes no lock of its own.
+    def test_export_holds_one_lock_for_the_worker_and_the_import(self):
+        events = []
+
+        class Lock:
+            def __init__(self, path):
+                events.append(("lock", path.name))
+
+            def __enter__(self):
+                events.append("enter")
+
+            def __exit__(self, *exc):
+                events.append("exit")
+
+        def step(name, result=None):
+            return lambda *a, **k: (events.append(name), result)[1]
+
+        with patch("loaf.cli.project_lock", Lock), patch("loaf.cli.running_ollama", return_value=None), \
+                patch("loaf.training.export_gguf", side_effect=step("worker", (".pending-tuned", []))), \
+                patch("loaf.training.download_output"), patch("loaf.training.record_import", side_effect=step("record")), \
+                patch("loaf.training.finish_export", side_effect=step("finish", "tuned")), \
+                patch("loaf.cli.models_command", side_effect=step("import", ())) as imported:
+            code, _, _ = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned")
+        self.assertEqual(code, 0)
+        self.assertIsNone(imported.call_args.kwargs["lock_path"])
+        self.assertEqual(events[0][0], "lock")
+        self.assertEqual(events[1:], ["enter", "worker", "import", "record", "finish", "exit"])
+
+    # A dry run takes no lock; a measurement holds the lock for its worker.
+    def test_measure_runs_under_the_lock_and_a_dry_run_does_not(self):
+        locks = []
+        with patch("loaf.cli.project_lock", side_effect=lambda path: (locks.append(path), nullcontext())[1]), \
+                patch("loaf.cli.running_ollama", return_value="ollama-id"), \
+                patch("loaf.training.measure_export", return_value=None) as measured:
+            self.invoke("research", "measure", "tuned", "--dataset", "qa.jsonl", "--dry-run")
+            self.assertEqual(locks, [])
+            self.invoke("research", "measure", "tuned", "--dataset", "qa.jsonl")
+        self.assertEqual(len(locks), 1)
+        self.assertFalse(measured.call_args.kwargs["dry_run"])
+
     # A refused import records nothing and leaves no chat-import.json.
     def test_a_failed_import_records_nothing(self):
-        with patch("loaf.training.export_gguf", return_value=(".pending-tuned", [])), \
-                patch("loaf.training.download_output"), patch("loaf.training.discard_export") as discard, \
+        with patch("loaf.cli.running_ollama", return_value=None), \
+                patch("loaf.training.export_gguf", return_value=(".pending-tuned", [])), \
+                patch("loaf.training.download_output"), patch("loaf.training.discard_unfinished") as discard, \
                 patch("loaf.training.record_import") as record, \
                 patch("loaf.cli.models_command", side_effect=models.ModelError("import failed")):
             code, _, errors = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned")
@@ -909,6 +1309,74 @@ class CommandLineTests(StockDefaultsTestCase):
         self.assertIn("import failed", errors)
         record.assert_not_called()
         discard.assert_called_once()
+
+    # A failure after the model was created keeps the pending export usable, and a retry with the same name succeeds.
+    def test_export_retries_after_failures_once_the_model_exists(self):
+        real_record, real_finish = training.record_import, training.finish_export
+        for stage, message in (("models_command", "serving restart failed"),
+                               ("record_import", "recording failed"),
+                               ("finish_export", "saving failed")):
+            with self.subTest(stage=stage):
+                docker = FakeDocker(existing={f"/runs/ui/{CHECKPOINT}/args.json", "/runs/exports"})
+                docker.replies = {
+                    "iterdir": b"[]",
+                    "import glob, hashlib": json.dumps({"tuned:latest": "d" * 64}).encode(),
+                    "api/tags": json.dumps({"tuned:latest": "d" * 64}).encode(),
+                }
+                manifest = {"checkpoint": {"path": CHECKPOINT, "args": {"template": "qwen3"}},
+                            "gguf": {"file": "model.gguf", "size": 4, "sha256": "a" * 64},
+                            "quantization": "Q8_0", "template": "qwen3"}
+                pending = "/runs/exports/.pending-tuned"
+
+                def work(command, **options):
+                    result = docker(command, **options)
+                    if any(str(part).endswith("/opt/loaf-swift/export.py") for part in command):
+                        docker.existing.update({f"{pending}/export-manifest.json", f"{pending}/model.gguf"})
+                        docker.files[f"{pending}/export-manifest.json"] = json.dumps(manifest).encode()
+                    return result
+
+                counts = {"model": 0, "record": 0, "finish": 0}
+
+                def model_import(*args, **kwargs):
+                    counts["model"] += 1
+                    docker.existing.add("tuned:latest")
+                    if stage == "models_command" and counts["model"] == 1:
+                        raise models.ModelError(message)
+                    return ()
+
+                def record(*args, **kwargs):
+                    counts["record"] += 1
+                    if stage == "record_import" and counts["record"] == 1:
+                        raise training.TrainingError(message)
+                    return real_record(*args, **kwargs)
+
+                def finish(*args, **kwargs):
+                    counts["finish"] += 1
+                    if stage == "finish_export" and counts["finish"] == 1:
+                        raise training.TrainingError(message)
+                    return real_finish(*args, **kwargs)
+
+                with patch("loaf.cli.project_lock", lambda path: nullcontext()), \
+                        patch("loaf.cli.running_ollama", return_value=None), \
+                        patch("loaf.training.subprocess.run", work), \
+                        patch("loaf.training.download_output"), \
+                        patch("loaf.cli.models_command", side_effect=model_import), \
+                        patch("loaf.training.record_import", side_effect=record), \
+                        patch("loaf.training.finish_export", side_effect=finish):
+                    code, _, errors = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned")
+                    self.assertEqual(code, 1)
+                    self.assertIn(message, errors)
+                    self.assertIn(f"{pending}/export-manifest.json", docker.existing)
+                    self.assertTrue(any('test -f "$1/export-manifest.json" || rm -rf -- "$1"' in
+                                        " ".join(map(str, call)) for call in docker.calls))
+                    worker_calls = len(docker.scripts())
+                    code, output, errors = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned")
+                    self.assertEqual(code, 0, errors)
+                    self.assertIn("tuned:latest is ready in Open WebUI", output)
+                    self.assertEqual(len(docker.scripts()), worker_calls)
+                    self.assertEqual(counts["model"], 2)
+                    self.assertEqual(counts["record"], 1 if stage == "models_command" else 2)
+                    self.assertEqual(counts["finish"], 2 if stage == "finish_export" else 1)
 
     # loaf run research needs a research service set to manual or true, and the UI is one.
     def test_run_research_starts_the_manual_ui_only(self):
@@ -988,7 +1456,7 @@ class CommandLineTests(StockDefaultsTestCase):
 
 
 class SampleDatasetsTests(unittest.TestCase):
-    """The settings layers' datasets reach samples/ of the research datasets volume, owned by Luntu's user, read-only."""
+    """The settings layers' datasets reach samples/ of the research datasets volume, owned by Luntu's user, read-only (RUI-5, RUI-7)."""
 
     def layers(self, root):
         low, high = root / "low", root / "high"
@@ -1100,7 +1568,7 @@ class SampleDatasetsTests(unittest.TestCase):
 
 
 class GateTests(unittest.TestCase):
-    """The sign-in gate's own logic; the forwarding itself runs in the live web UI check."""
+    """The sign-in gate's own logic; the forwarding itself runs in the live web UI check (RUI-2, RUI-3)."""
 
     def setUp(self):
         self.gate = training.gate_module()
@@ -1166,6 +1634,7 @@ class GateTests(unittest.TestCase):
         self.assertIn("&lt;b&gt;", self.gate.login_page("<b>"))
 
 
+# BAK-4
 class BackupTypeTests(unittest.TestCase):
     # The training volume is a portable archive type that default backups save only with training on.
     def test_the_type_exists_and_follows_the_setting(self):

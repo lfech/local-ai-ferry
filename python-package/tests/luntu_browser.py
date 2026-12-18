@@ -92,6 +92,9 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     page.wait_for_selector("svg[aria-label='Training loss over steps']")
     page.wait_for_timeout(1500)
     check(page, "loss" in page.locator(".log").inner_text(), "run view shows streamed log lines", failures)
+    spill = page.get_by_test_id("run-memory-spill")
+    check(page, spill.count() == 1 and "spills into system memory" in spill.inner_text(),
+          "run view warns when reserved memory exceeds the GPU", failures)
     page.screenshot(path=str(out / f"{theme}-run.png"))
 
     # The datasets list offers the host folder for import

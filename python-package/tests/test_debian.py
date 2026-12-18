@@ -36,6 +36,7 @@ def uncommitted_default_config():
     return changed.stdout.split()
 
 
+# PKG-1, PKG-3, CFG-6
 @unittest.skipUnless(DOCKER_TESTS and shutil.which("dpkg-deb"), "Set RUN_DOCKER_TESTS=1 on a host with dpkg-deb.")
 class DebianPackageTests(unittest.TestCase):
     preconditions = (DOCKER_ENGINE, Precondition("Debian package build host", check_debian_build_host))

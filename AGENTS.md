@@ -12,7 +12,7 @@ The subagents are knowledgeable developers.
 
 Adhere to the [Agent rules](#agent-delegation). If it helps efficiency, ask the user to use a different reasoning effort.
 
-Assume the markdown files under [Specification](#specification) to be the design and workflow specification. 
+Assume the markdown files under [Specification](#specification) to be the design and workflow specification.
 If a request from the author violates a statement in the specification, ask how to proceed.
 Analog to that the files under [Life-cycle records](#life-cycle-records) are the documented records of progress and history.
 Issues and author resolution decisions are in [Issues & Resolution](#issues--resolutions)

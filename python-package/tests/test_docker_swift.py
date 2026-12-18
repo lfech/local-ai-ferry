@@ -97,11 +97,12 @@ class SwiftWorkspace:
         (folder / "loaf-model.json").write_text(json.dumps(
             {"source": f"hf.co/{MODEL}", "revision": REVISION, "files": files}, indent=2), encoding="utf-8")
 
-    def run(self, image, entrypoint, *args, ui_writable=False, timeout=1800):
-        """Run one offline container as the invoking user with the worker's mounts; training writes ui/."""
+    def run(self, image, entrypoint, *args, ui_writable=False, export=None, timeout=1800):
+        """Run one offline container as the invoking user with the worker's mounts; training writes ui/. The export
+        worker mounts only the folder of its own export, as loaf does."""
         docker("run", "--rm", "--network", "none", "--read-only", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp",
                "--tmpfs", "/tmp:rw,exec,size=2g", "-v", f"{self.models}:/models:ro", "-v", f"{self.datasets}:/datasets:ro",
-               "-v", f"{self.ui}:/ui{'' if ui_writable else ':ro'}", "-v", f"{self.exports}:/exports",
+               "-v", f"{self.ui}:/ui{'' if ui_writable else ':ro'}", "-v", f"{self.exports / export if export else self.exports}:/exports",
                "--workdir", "/tmp", "--entrypoint", entrypoint, image, *args, timeout=timeout)
 
     def train(self, image, tuner, *extra):
@@ -114,7 +115,15 @@ class SwiftWorkspace:
         return next(self.ui.glob(f"output-{tuner}/*/checkpoint-2")).relative_to(self.ui).as_posix()
 
     def export(self, image, checkpoint, name, *args):
-        self.run(image, "python3", "/opt/loaf-swift/export.py", checkpoint, name, *args)
+        folder = self.exports / name
+        folder.mkdir(exist_ok=True)
+        try:
+            self.run(image, "python3", "/opt/loaf-swift/export.py", checkpoint, *args, export=name)
+        except AssertionError:
+            # Loaf removes an export folder that the worker left empty before the next try.
+            if not any(folder.iterdir()):
+                folder.rmdir()
+            raise
 
     def read(self, *parts):
         return json.loads(self.exports.joinpath(*parts).read_text(encoding="utf-8"))
@@ -134,6 +143,7 @@ class SwiftWorkerCase(unittest.TestCase):
             cls.addClassCleanup(subprocess.run, ["docker", "image", "rm", cls.image], capture_output=True)
 
 
+# RES-4
 @unittest.skipUnless(CPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_CPU_TESTS=1 for the CPU research worker gate.")
 class SwiftCpuEndToEndTests(SwiftWorkerCase):
     __test__ = True
@@ -261,8 +271,7 @@ class SwiftCpuEndToEndTests(SwiftWorkerCase):
                         if "models" not in path.relative_to(workspace.root).parts[:1])
         (workspace.ui / "output-lora/args-outside.json").write_text("{}", encoding="utf-8")
         (workspace.ui / "link").symlink_to("/etc")
-        bad = (("../models/tiny", "e1"), ("/etc", "e1"), ("link", "e1"), ("output-lora", "e1"), (lora, "kept"),
-               (lora, "../escape"))
+        bad = (("../models/tiny", "e1"), ("/etc", "e1"), ("link", "e1"), ("output-lora", "e1"), (lora, "kept"))
         for checkpoint, name in bad:
             with self.subTest(checkpoint=checkpoint, name=name), self.assertRaises(AssertionError):
                 workspace.export(self.image, checkpoint, name)

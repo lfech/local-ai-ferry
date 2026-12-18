@@ -201,7 +201,7 @@ def contains_saved_data(path: Path, runtime: Path, downloads: Path | None = None
     return False
 
 
-# Remove regenerable state after confirming the target is a real project.
+# Remove regenerable state after confirming the target is a real project (CLN-1).
 def clean(project: Path, *, full: bool, dry_run: bool, confirm: Callable[[Path], bool] = lambda path: False,
           system_config: Path | None = None) -> None:
     """Remove regenerable state. confirm decides about paths an offline host cannot download again."""

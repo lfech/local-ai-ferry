@@ -23,6 +23,15 @@
 	const last = $derived(metrics.at(-1));
 	const lastEval = $derived([...metrics].reverse().find((m) => m.eval && Object.keys(m.eval).length)?.eval);
 	const isDownload = $derived(run?.type === 'download');
+	// MS-SWIFT logs the memory PyTorch reserved. More than the card holds means that the driver spills into system
+	// memory (the WSL "CUDA - Sysmem Fallback Policy"): the step runs several times slower instead of failing.
+	const cardMib = $derived.by(() => {
+		const all = app.gpus?.gpus ?? [];
+		const used = all.filter((g) => run?.autobatch?.gpus?.includes(g.index));
+		const totals = (used.length ? used : all).map((g) => g.total_mib);
+		return totals.length ? Math.min(...totals) : undefined;
+	});
+	const spilled = $derived(cardMib === undefined ? undefined : metrics.find((m) => m.memory_gib !== undefined && m.memory_gib * 1024 > cardMib));
 	const pct = $derived(progress === undefined ? null : Math.round(progress * 100));
 
 	// Connect to the event stream for the run in the URL; EventSource only (the gate refuses WebSockets).
@@ -134,8 +143,12 @@
 			{#if run.model}<span>Model <span class="mono">{run.model}</span></span>{/if}
 			{#if run.dataset !== undefined && !isDownload}<span>Dataset {run.dataset}</span>{/if}
 			{#if (run.attempts ?? 1) > 1}<span class="warn">Attempt {run.attempts}: batch halved after out-of-memory</span>{/if}
-			{#if ab}<span title={ab.reason ?? ''}>auto: {ab.per_device_batch} × {ab.grad_accum} on {unit}</span>{/if}
+			{#if ab}<span title={ab.reason ?? ''}>batch {ab.per_device_batch} × {ab.grad_accum} on {unit}</span>{/if}
 		</div>
+
+		{#if spilled && cardMib !== undefined}
+			<div class="card warn" role="alert" data-testid="run-memory-spill">From step {spilled.step} the reserved memory ({num(spilled.memory_gib)} GiB) exceeds the GPU's {num(cardMib / 1024, 1)} GiB: the driver spills into system memory and training slows down. Lower the batch size; on Windows with WSL set the NVIDIA setting "CUDA - Sysmem Fallback Policy" to "Prefer No Sysmem Fallback".</div>
+		{/if}
 
 		{#if !isDownload}
 			<div class="card">

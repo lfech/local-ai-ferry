@@ -29,6 +29,7 @@ HAS_AIOHTTP = importlib.util.find_spec("aiohttp") is not None
 KEY = b"0123456789abcdef" * 2
 
 
+# RUI-2
 class SigningTests(unittest.TestCase):
     def verify(self, **changes):
         headers = signing.headers(KEY, "alice", 1_800_000_000)
@@ -160,6 +161,7 @@ class DatasetValidationTests(unittest.TestCase):
         self.assertIn("no valid format", datasets.command_accepts("sft", None))
 
 
+# RUI-12
 class RecipeTests(unittest.TestCase):
     def test_the_four_recipes(self):
         self.assertEqual([r["id"] for r in recipes.RECIPES], ["sft-lora", "sft-full", "pt-lora", "pt-full"])
@@ -190,6 +192,7 @@ class RecipeTests(unittest.TestCase):
         self.assertIsNone(recipes.get("nope"))
 
 
+# RUI-9
 class ModelListingTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="luntu-models-"))
@@ -403,6 +406,13 @@ def job_status(status, **changes):
             "error": None, "created": "t", "started": "t", "finished": "t", **changes}
 
 
+def worker_manifest(project, run, dataset):
+    return {"format": 1, "job": run, "account": "alice", "project": project, "type": "train-sft",
+            "arguments": {"max_length": 128}, "attempts": [{"attempt": 1, "per_device_batch": 1}],
+            "datasets": [{"path": f"/datasets/accounts/{dataset}/data.jsonl"}], "model": {"path": "/models/tiny"},
+            "started": "2026-12-18T10:00:00Z", "finished": "2026-12-18T10:05:00Z", "exit_code": 0}
+
+
 TRAIN_LINE = ("{'loss': '11.93', 'learning_rate': '9.6e-05', 'epoch': '0.25', 'global_step/max_steps': '2/8'}")
 EVAL_LINE = "{'eval_loss': '11.5', 'epoch': '0.5', 'global_step/max_steps': '4/8'}"
 MESSAGES = [{"messages": [{"role": "user", "content": f"Q{i}"}, {"role": "assistant", "content": f"A{i}"}]}
@@ -562,6 +572,44 @@ class ProjectTests(ApiTestCase):
         self.assertIsNotNone(self.luntu.store.project("alice", project["id"]))
         self.assertIsNotNone(self.luntu.store.run("alice", "r1"))
 
+    async def test_deleting_a_project_removes_its_run_folders_and_reindex_does_not_restore_it(self):
+        project = await self.project()
+        _, upload = await self.upload(project)
+        run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+        folder = self.finish_run(run)
+        (folder / "manifest.json").write_text(json.dumps(worker_manifest(project["id"], run["id"], upload["id"])),
+                                              encoding="utf-8")
+        await self.api("DELETE", f"projects/{project['id']}", expect=200)
+        self.assertFalse(folder.exists())
+        self.assertFalse((self.folder / "runs" / "luntu" / "alice" / project["id"]).exists())
+        self.assertEqual(app_module.reindex(self.luntu), 0)
+        self.assertEqual(self.luntu.store.projects("alice"), [])
+        self.assertIsNone(self.luntu.store.run("alice", run["id"]))
+
+    async def test_deleting_a_project_keeps_a_run_another_project_continues_from(self):
+        project = await self.project()
+        _, upload = await self.upload(project)
+        run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+        folder = self.finish_run(run)
+        (folder / "manifest.json").write_text(json.dumps(worker_manifest(project["id"], run["id"], upload["id"])),
+                                              encoding="utf-8")
+        unused = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+        unused_folder = self.finish_run(unused)
+        other = await self.project(name="other")
+        self.luntu.store.add_run("alice", {"id": "rcontinued0123", "project": other["id"], "type": "sft", "title": "t",
+                                           "status": "succeeded",
+                                           "model": f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-4"})
+        await self.api("DELETE", f"projects/{project['id']}", expect=200)
+        self.assertIsNone(self.luntu.store.project("alice", project["id"]))
+        self.assertIsNotNone(self.luntu.store.run("alice", run["id"]))
+        self.assertIsNone(self.luntu.store.run("alice", unused["id"]))
+        self.assertTrue(folder.is_dir())
+        self.assertFalse(unused_folder.exists())
+        self.assertEqual(app_module.reindex(self.luntu), 0)
+        self.assertIsNone(self.luntu.store.project("alice", project["id"]))
+        self.assertIsNotNone(self.luntu.store.run("alice", run["id"]))
+        self.assertEqual([p["id"] for p in self.luntu.store.projects("alice")], [other["id"]])
+
     async def test_stages_follow_the_artifacts(self):
         project = await self.project()
         status, upload = await self.upload(project)
@@ -580,6 +628,7 @@ class ProjectTests(ApiTestCase):
         self.assertEqual((await self.get(f"projects/{project['id']}"))["stage"], "release")
 
 
+# RUI-8
 class PrivacyTests(ApiTestCase):
     # RUI-8: an account never sees another's projects, datasets, runs or checkpoints, and cannot use them.
     async def test_another_account_sees_and_touches_nothing(self):
@@ -1034,6 +1083,7 @@ class ChainTests(ApiTestCase):
         self.assertEqual(len(self.runner.jobs), 1)  # the first run alone
 
 
+# RUI-14
 class RunTests(ApiTestCase):
     async def start(self):
         project = await self.project()
@@ -1167,6 +1217,125 @@ class SyncTests(ApiTestCase):
         self.runner.down = True
         await app_module.sync_runs(self.luntu)
         self.assertEqual(self.luntu.store.run("alice", run["id"])["status"], "queued")
+
+
+class ReindexTests(ApiTestCase):
+    """RUI-8 with each store restored alone: the folders of the volumes bring back what the ledger lacks."""
+
+    async def lose_the_ledger(self):
+        project = await self.project()
+        _, upload = await self.upload(project)
+        run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+        folder = self.finish_run(run)
+        (folder / "manifest.json").write_text(json.dumps(worker_manifest(project["id"], run["id"], upload["id"])),
+                                              encoding="utf-8")
+        for table in ("runs", "datasets", "projects"):
+            self.luntu.store.db.execute(f"DELETE FROM {table}")
+        self.assertEqual((await self.get("runs"), self.luntu.store.datasets("alice")), ([], []))
+        return project, upload, run
+
+    async def test_the_datasets_and_runs_of_restored_volumes_are_listed(self):
+        project, upload, run = await self.lose_the_ledger()
+        self.assertEqual(app_module.reindex(self.luntu), 2)
+        self.assertEqual([(d["id"], d["rows"], d["format"], d["valid"], d["project"]) for d in self.luntu.store.datasets("alice")],
+                         [(upload["id"], upload["rows"], upload["format"], 1, None)])
+        self.assertIn(upload["id"], [d["id"] for d in await self.get("datasets")])
+        restored = await self.get(f"runs/{run['id']}")
+        self.assertEqual((restored["status"], restored["type"], restored["project"], restored["model"], restored["dataset"]),
+                         ("succeeded", "sft", project["id"], "/models/tiny", upload["id"]))
+        self.assertEqual(restored["progress"], 1.0)
+        self.assertTrue(restored["checkpoints"])
+        self.assertEqual([p["id"] for p in await self.get("projects")], [project["id"]])
+        # A second pass finds nothing to add, and other accounts see none of it.
+        self.assertEqual(app_module.reindex(self.luntu), 0)
+        self.assertEqual((await self.get("runs", account="bob"), self.luntu.store.datasets("bob")), ([], []))
+
+    async def test_known_objects_and_foreign_or_broken_records_are_left_alone(self):
+        project, upload, run = await self.lose_the_ledger()
+        folder = self.luntu.run_folder("alice", project["id"], run["id"])
+        mine = self.luntu.dataset_folder("alice", upload["id"])
+        # A record that names another account, a run folder whose manifest is for another job and unreadable JSON.
+        record = json.loads((mine / "dataset.json").read_text())
+        other = self.luntu.dataset_folder("bob", upload["id"])
+        shutil.copytree(mine, other)
+        (other / "dataset.json").write_text(json.dumps(record), encoding="utf-8")
+        broken = self.luntu.dataset_folder("alice", "dbroken0123456")
+        broken.mkdir()
+        (broken / "dataset.json").write_text("{not json", encoding="utf-8")
+        manifest = json.loads((folder / "manifest.json").read_text())
+        copy = folder.parent / "rcopy0123456"
+        shutil.copytree(folder, copy)
+        (copy / "manifest.json").write_text(json.dumps({**manifest, "job": "rother0123456"}), encoding="utf-8")
+        self.assertEqual(app_module.reindex(self.luntu), 2)
+        self.assertEqual([d["id"] for d in self.luntu.store.datasets("alice")], [upload["id"]])
+        self.assertEqual([r["id"] for r in await self.get("runs")], [run["id"]])
+        self.assertEqual(self.luntu.store.datasets("bob"), [])
+        # What the ledger knows keeps its own values.
+        self.luntu.store.update_run(run["id"], title="Mine", status="failed")
+        app_module.reindex(self.luntu)
+        self.assertEqual((await self.get(f"runs/{run['id']}"))["title"], "Mine")
+
+    async def test_malformed_dataset_records_do_not_abort_later_ones(self):
+        project, upload, run = await self.lose_the_ledger()
+        mine = self.luntu.dataset_folder("alice", upload["id"])
+        record = json.loads((mine / "dataset.json").read_text(encoding="utf-8"))
+        for identifier, change in (
+                ("d000000000001", {"source": "not-an-object"}),
+                ("d000000000002", {"format": ["text"], "files": {"data.jsonl": {"sha256": ["x"], "size": 1}}})):
+            folder = self.luntu.dataset_folder("alice", identifier)
+            shutil.copytree(mine, folder)
+            (folder / "dataset.json").write_text(json.dumps({**record, "id": identifier, **change}), encoding="utf-8")
+        later = self.luntu.dataset_folder("alice", "dzzzzzzzzzzz")
+        shutil.copytree(mine, later)
+        (later / "dataset.json").write_text(json.dumps({**record, "id": "dzzzzzzzzzzz"}), encoding="utf-8")
+        shutil.rmtree(mine)
+        self.assertEqual(app_module.reindex(self.luntu), 2)
+        self.assertEqual([d["id"] for d in self.luntu.store.datasets("alice")], ["dzzzzzzzzzzz"])
+        self.assertIsNotNone(self.luntu.store.run("alice", run["id"]))
+
+    async def test_malformed_run_manifests_do_not_abort_later_ones(self):
+        project, upload, run = await self.lose_the_ledger()
+        folder = self.luntu.run_folder("alice", project["id"], run["id"])
+        manifest = worker_manifest(project["id"], run["id"], upload["id"])
+        for identifier, change in (("r000000000001", {"model": "/models/tiny"}), ("r000000000002", {"datasets": 7})):
+            malformed = folder.parent / identifier
+            malformed.mkdir()
+            (malformed / "manifest.json").write_text(json.dumps({**manifest, "job": identifier, **change}),
+                                                     encoding="utf-8")
+        later = folder.parent / "rzzzzzzzzzzz"
+        later.mkdir()
+        (later / "manifest.json").write_text(json.dumps({**manifest, "job": "rzzzzzzzzzzz"}), encoding="utf-8")
+        self.assertEqual(app_module.reindex(self.luntu), 3)
+        self.assertEqual({r["id"] for r in self.luntu.store.runs("alice")}, {run["id"], "rzzzzzzzzzzz"})
+        self.assertEqual([p["id"] for p in self.luntu.store.projects("alice")], [project["id"]])
+
+    async def test_linked_account_project_and_run_folders_are_not_followed(self):
+        project, upload, run = await self.lose_the_ledger()
+        mine = self.luntu.dataset_folder("alice", upload["id"])
+        record = json.loads((mine / "dataset.json").read_text(encoding="utf-8"))
+        outside = self.folder / "outside"
+        linked_account = outside / "account"
+        linked_dataset = linked_account / "dlinked012345"
+        linked_dataset.mkdir(parents=True)
+        (linked_dataset / "dataset.json").write_text(
+            json.dumps({**record, "id": "dlinked012345", "account": "zaccount"}), encoding="utf-8")
+        (self.folder / "datasets" / "accounts" / "zaccount").symlink_to(linked_account, target_is_directory=True)
+        linked_project = outside / "project"
+        (linked_project / "rlinked012345").mkdir(parents=True)
+        (linked_project / "rlinked012345" / "manifest.json").write_text(
+            json.dumps(worker_manifest("zproject", "rlinked012345", upload["id"])), encoding="utf-8")
+        (self.folder / "runs" / "luntu" / "alice" / "zproject").symlink_to(linked_project, target_is_directory=True)
+        linked_run = outside / "run"
+        linked_run.mkdir()
+        (linked_run / "manifest.json").write_text(
+            json.dumps(worker_manifest(project["id"], "rsymlink01234", upload["id"])), encoding="utf-8")
+        (self.luntu.run_folder("alice", project["id"], run["id"]).parent / "rsymlink01234").symlink_to(
+            linked_run, target_is_directory=True)
+        self.assertEqual(app_module.reindex(self.luntu), 2)
+        self.assertEqual([d["id"] for d in self.luntu.store.datasets("alice")], [upload["id"]])
+        self.assertEqual(self.luntu.store.datasets("zaccount"), [])
+        self.assertEqual([p["id"] for p in self.luntu.store.projects("alice")], [project["id"]])
+        self.assertEqual([r["id"] for r in self.luntu.store.runs("alice")], [run["id"]])
 
 
 def parse_events(text):

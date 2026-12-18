@@ -62,7 +62,7 @@ class ProjectCase(unittest.TestCase):
         return root
 
 
-# Installed command behaviour, project path selection and unittest delegation.
+# Installed command behaviour, project path selection and unittest delegation (GEN-2, GEN-3, VER-1, OUT-4).
 class PackageTests(ProjectCase):
     # Write a tiny unittest package so discovery stays isolated.
     def fixture_suite(self, folder, *, fails=False):
@@ -375,6 +375,33 @@ class PackageTests(ProjectCase):
             progress.finish_group()
             self.assertRegex(output.getvalue(),
                              r"1 failed \| ETA \d+s\n  Total \[#{5}-{5}\] 1/2 \| 0 ok  0 skipped  1 failed \| ETA \d+s\n")
+
+    # Narrow terminals wrap the long status lines into in-place rows instead of printing them again every second.
+    def test_progress_fits_narrow_terminals_without_repeating_status_lines(self):
+        case = unittest.TestCase()
+        later = unittest.FunctionTestCase(lambda: None)
+        output = StringIO()
+        with redirect_stderr(output), patch.object(testing, "get_terminal_size") as size:
+            size.return_value = terminal_size((60, 24))
+            progress = testing.TestProgress([("first", [case]), ("next", [later])], {})
+            progress.terminal = True
+            progress.start_group("first")
+            first = output.getvalue()
+            rows = first.count("\n") + 1
+            self.assertGreater(rows, 2)
+            self.assertFalse(first.endswith("\n"))
+            self.assertEqual(progress.display, (rows, 60))
+            for row in first.splitlines():
+                self.assertLess(len(row), 60)
+
+            progress.render(force=True)
+            second = output.getvalue()[len(first):]
+            self.assertTrue(second.startswith("\r\x1b[2K" + "\x1b[1A\r\x1b[2K" * (rows - 1)))
+            self.assertFalse(second.endswith("\n"))
+            self.assertEqual(progress.display, (rows, 60))
+
+            progress.finish_group()
+            self.assertTrue(output.getvalue().endswith("\n"))
 
     # A test past its estimate or a fixture between tests shows its running time, since the ETA stands still.
     def test_progress_names_a_test_or_fixture_that_runs_past_its_estimate(self):
@@ -793,6 +820,7 @@ class WorkflowPreviewTests(ProjectCase):
             self.assertFalse((root/'.run.lock').exists())
 
 
+# GEN-3
 class PackageDataTests(unittest.TestCase):
     # Compose refuses the whole project when any file mounts an undeclared named volume, so a rename must reach every
     # overlay. Named mounts are the short form NAME:/path and the long form source: NAME of type volume.
@@ -812,13 +840,12 @@ class PackageDataTests(unittest.TestCase):
 
     # A wheel or Debian install has only what package-data names: every deployment file must be among it.
     def test_package_data_names_every_deployment_file(self):
-        import fnmatch
+        import glob
+        import os
         import tomllib
 
         patterns = tomllib.loads((ROOT / "python-package/pyproject.toml").read_text())["tool"]["setuptools"][
             "package-data"]["loaf"]
-        import os
-
         package = DATA.parent
 
         # The checkout links data/config to config/, so the walk follows links.
@@ -826,12 +853,20 @@ class PackageDataTests(unittest.TestCase):
             return [Path(root) / name for root, _, names in os.walk(folder, followlinks=True) for name in names
                     if "__pycache__" not in Path(root).parts]
 
-        files = [*DATA.glob("compose*.yml"), *walk(DATA / "config/research"), *walk(DATA / "docker")]
-        missing = [path.relative_to(package).as_posix() for path in files if path.is_file() and not any(
-            fnmatch.fnmatchcase(path.relative_to(package).as_posix(), pattern) for pattern in patterns)]
+        # Use glob semantics because setuptools' * does not cross a directory separator, unlike fnmatch.
+        matched, hits = set(), set()
+        for pattern in patterns:
+            found = glob.glob(str(package / pattern), recursive=True)
+            if found:
+                hits.add(pattern)
+            matched.update(Path(path).relative_to(package).as_posix() for path in found if Path(path).is_file())
+
+        files = [*DATA.glob("compose*.yml"), *walk(DATA / "config/research"), *walk(DATA / "docker"),
+                 *walk(DATA / "packaging")]
+        missing = [path.relative_to(package).as_posix() for path in files
+                   if path.is_file() and path.relative_to(package).as_posix() not in matched]
         self.assertEqual(missing, [])
         # Every pattern still names something, so stale entries do not hide a renamed file.
         stale = [pattern for pattern in patterns if not pattern.startswith(("data/standalone/", "data/docs/"))
-                 and not any(fnmatch.fnmatchcase(path.relative_to(package).as_posix(), pattern)
-                             for path in walk(DATA))]
+                 and pattern not in hits]
         self.assertEqual(stale, [])

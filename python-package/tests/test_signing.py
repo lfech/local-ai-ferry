@@ -14,6 +14,7 @@ from unittest.mock import patch
 from loaf import setup, signing
 
 
+# PKG-2, PKG-3
 @unittest.skipUnless(shutil.which("openssl", path=os.defpath), "OpenSSL is required for signature tests.")
 class SigningTests(unittest.TestCase):
     # Create a signed installation and an isolated config directory per test.
@@ -49,7 +50,7 @@ class SigningTests(unittest.TestCase):
             result = signing.check("debian", project=self.config_dir.parent, config_dir=None, system=False)
         return result, errors.getvalue()
 
-    # Integrity accepts any valid signature; authentication also requires the pinned key.
+    # PKG-3: integrity accepts any valid signature; authentication also requires the pinned key.
     def test_authentication_requires_the_pinned_key_and_integrity_any_valid_key(self):
         signing.verify_installation(self.installation, self.metadata)
         signing.verify_installation(self.installation, self.metadata, self.fingerprint)
@@ -71,6 +72,22 @@ class SigningTests(unittest.TestCase):
         result, errors = self.check(pinned + "code_signature_fail_allow = true\n")
         self.assertTrue(result)
         self.assertIn("authentication check failed", errors)
+
+    # PKG-3: a changed, removed or re-listed installed file fails the check on every run, offline.
+    def test_a_tampered_installation_fails_the_check(self):
+        program = self.installation / "lib/program.py"
+        self.assertEqual(self.check("[package]\ncode_signature = integrity\n"), (True, ""))
+        program.write_text("print('tampered')\n", encoding="utf-8")
+        result, errors = self.check("[package]\ncode_signature = integrity\n")
+        self.assertFalse(result)
+        self.assertIn("differs from its signed copy: lib/program.py", errors)
+        program.unlink()
+        self.assertFalse(self.check("[package]\ncode_signature = integrity\n")[0])
+        program.write_text("print('loaf')\n", encoding="utf-8")
+        (self.metadata / signing.MANIFEST).write_text("{}", encoding="utf-8")
+        result, errors = self.check("[package]\ncode_signature = integrity\n")
+        self.assertFalse(result)
+        self.assertIn("signature is invalid", errors)
 
     # Setup pins only the key that signed the installed tree and keeps comments.
     def test_setup_pins_only_the_key_that_signs_the_installation(self):

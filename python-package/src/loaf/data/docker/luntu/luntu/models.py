@@ -32,7 +32,7 @@ def model_folders(root: Path) -> list[Path]:
 
 
 def describe(folder: Path, root: Path) -> dict:
-    """`{name, path, model_type, size_bytes, readable, error}`; the type is config.json's until MS-SWIFT detects it."""
+    """`{name, path, model_type, size_bytes, readable, error}`; the type is config.json's until MS-SWIFT detects it (RUI-9)."""
     entry = {"name": folder.relative_to(root).as_posix(), "path": f"/models/{folder.relative_to(root).as_posix()}",
              "model_type": None, "size_bytes": folder_size(folder), "readable": True, "error": None}
     try:

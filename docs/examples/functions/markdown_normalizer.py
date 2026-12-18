@@ -517,7 +517,7 @@ class ContentNormalizer:
             # First handle literal escaped newlines
             text = text.replace("\\r\\n", "\n")
             text = text.replace("\\n", "\n")
-            
+
             # Then handle double backslashes that are not followed by n or r
             # (which would have been part of an escaped newline handled above)
             # Use regex to replace \\ with \ only if not followed by n or r
@@ -534,7 +534,7 @@ class ContentNormalizer:
             # Leave code blocks untouched unless the option allows it.
             if is_code_block and not self.config.enable_escape_fix_in_code_blocks:
                 continue
-                
+
             if not is_code_block:
                 # 2. Protect inline code
                 inline_parts = parts[i].split("`")
@@ -1020,8 +1020,8 @@ class Filter:
                     try {
                         return (
                             document.documentElement.lang ||
-                            localStorage.getItem('locale') || 
-                            navigator.language || 
+                            localStorage.getItem('locale') ||
+                            navigator.language ||
                             'en-US'
                         );
                     } catch (e) {

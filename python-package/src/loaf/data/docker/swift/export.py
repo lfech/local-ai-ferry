@@ -1,10 +1,11 @@
 """Convert an MS-SWIFT checkpoint of Luntu to a GGUF file.
 
-usage: export.py CHECKPOINT EXPORT [--quantization Q8_0|Q6_K|Q5_K_M|Q4_K_M|F16] [--template T]
+usage: export.py CHECKPOINT [--quantization Q8_0|Q6_K|Q5_K_M|Q4_K_M|F16] [--template T]
 
 CHECKPOINT is a checkpoint folder below /ui, given relative to it, whose args.json names a research model of /models as
-its base. A LoRA checkpoint is merged into that base; a full-parameter checkpoint is converted as it is. EXPORT is a new
-folder of /exports that receives model.gguf and export-manifest.json. No pickled file of the checkpoint is ever read.
+its base. A LoRA checkpoint is merged into that base; a full-parameter checkpoint is converted as it is. /exports is
+the empty folder that loaf mounted for this export; it receives model.gguf and export-manifest.json. No pickled file
+of the checkpoint is ever read.
 """
 
 import argparse
@@ -23,7 +24,7 @@ UNSUPPORTED_TUNERS = "Only LoRA and full-parameter checkpoints can be exported, 
 
 
 def checkpoint_folder(relative):
-    """Return the checkpoint folder below /ui; a path that leaves /ui (also through a link) is refused."""
+    """Return the checkpoint folder below /ui; a path that leaves /ui (also through a link) is refused (EXP-1)."""
     path = Path(relative)
     if path.is_absolute() or ".." in path.parts or not path.parts:
         common.fail(f"the checkpoint {relative!r} must be a path below ui/ without '..'")
@@ -39,7 +40,7 @@ def checkpoint_files(folder):
 
 
 def base_name(arguments):
-    """The research model that the checkpoint was trained on: /models/NAME in the worker container."""
+    """The research model that the checkpoint was trained on: /models/NAME in the worker container (EXP-2)."""
     model = Path(str(arguments.get("model") or ""))
     if model.parent != common.MODELS or model.name in ("", ".", ".."):
         common.fail(f"the base model {arguments.get('model')!r} of the checkpoint is not a research model of the "
@@ -47,10 +48,10 @@ def base_name(arguments):
     return model.name
 
 
+# EXP-2, EXP-3, EXP-4
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("checkpoint")
-    parser.add_argument("export")
     parser.add_argument("--quantization", choices=QUANTIZATIONS, default="Q8_0")
     parser.add_argument("--template", help="MS-SWIFT chat template in place of the one of the checkpoint's args.json")
     args = parser.parse_args()
@@ -63,6 +64,7 @@ def main():
     folder, identity = common.model_folder(name)
     common.verify_model(folder, identity)
     files = checkpoint_files(checkpoint)
+    template = args.template or arguments.get("template")
 
     # An adapter folder has adapter_config.json, a full-parameter checkpoint its own weights.
     tuner = arguments.get("tuner_type") or arguments.get("train_type")
@@ -75,13 +77,12 @@ def main():
     else:
         common.fail(UNSUPPORTED_TUNERS.format(tuner))
 
-    output = common.output_folder(args.export)
-    # A failed export leaves no half-written folder behind, which would otherwise block the same name.
+    output = common.output_folder()
+    # A failed export leaves nothing half-written behind; loaf also removes the folder before the next try.
     try:
         if tuner == "lora":
             merged = output / "merged"
-            common.run(["swift", "export", *common.model_arguments(folder, arguments.get("model_type"),
-                                                                    args.template or arguments.get("template")),
+            common.run(["swift", "export", *common.model_arguments(folder, arguments.get("model_type"), template),
                         "--adapters", checkpoint, "--merge_lora", "true", "--load_args", "false",
                         "--output_dir", merged, "--use_hf", "true"], cwd=output)
             if not list(merged.glob("*.safetensors")):
@@ -108,10 +109,11 @@ def main():
                      "loaf_model_json_sha256": common.sha256(folder / "loaf-model.json")},
             "gguf": {"file": gguf.name, "size": gguf.stat().st_size, "sha256": common.sha256(gguf)},
             "quantization": args.quantization,
+            "template": template,
             "converter": {"llama.cpp": (common.LLAMA_CPP / "COMMIT").read_text().strip()},
             "versions": common.versions()})
     except BaseException:
-        shutil.rmtree(output, ignore_errors=True)
+        common.clear_folder(output)
         raise
     print(f"gguf: {gguf}")
 

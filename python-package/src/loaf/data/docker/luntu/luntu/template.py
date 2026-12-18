@@ -80,7 +80,7 @@ def default_memory() -> int:
 
 def container_body(config: Config, *, entrypoint: str, command: list[str], mounts: list[dict], labels: dict,
                    env: dict, network: str = "none", device_ids: list[int] | None = (), tmpfs: str = "4g") -> dict:
-    """The fixed template of every worker; `device_ids` is None for all GPUs and empty for none."""
+    """The fixed template of every worker; `device_ids` is None for all GPUs and empty for none (SYS-6, RUI-10)."""
     host = {"ReadonlyRootfs": True, "CapDrop": ["ALL"], "SecurityOpt": ["no-new-privileges:true"],
             "NetworkMode": network, "Tmpfs": {"/tmp": f"rw,exec,size={tmpfs}"}, "ShmSize": 2 << 30, "PidsLimit": 4096,
             "Mounts": mounts, "AutoRemove": False}
@@ -104,6 +104,7 @@ def volume_mount(volume: str, target: str, *, subpath: str | None = None, readon
     return mount
 
 
+# SYS-7, RES-2
 def train_body(config: Config, job: dict, batch: dict, attempt: int, attempts: list, image_id: str) -> dict:
     if not config.cpu_mode and not batch["gpus"]:
         raise ValueError("no GPU is assigned to the job: a worker never falls back to the CPU on a GPU host")

@@ -9,6 +9,7 @@ from unittest.mock import patch
 from loaf import testdeps
 
 
+# VER-1
 class TestDepsTests(unittest.TestCase):
     # With every probe satisfied, all suites report ready in a stable order.
     @unittest.skipIf(sys.version_info < (3, 11), "The CLI baseline requires Python 3.11 or newer.")

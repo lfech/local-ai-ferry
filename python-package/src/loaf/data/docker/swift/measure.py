@@ -58,6 +58,7 @@ def dataset_type(path, requested):
     return kind
 
 
+# EXP-7, EXP-8
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("dataset", type=Path)

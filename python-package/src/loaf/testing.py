@@ -391,6 +391,20 @@ class TestProgress:
             return f" | fixture running {format_duration(now - self.between)}"
         return ""
 
+    # Split long lines into pieces narrower than the terminal, because a wrapped line cannot be redrawn in place.
+    def fit_lines(self, lines, columns):
+        width = columns - 1
+        if width < 1:
+            return lines
+
+        fitted = []
+        for line in lines:
+            while len(line) > width:
+                fitted.append(line[:width])
+                line = line[width:]
+            fitted.append(line)
+        return tuple(fitted)
+
     # Compose the section and overall lines, redrawing only when the interval or width allows.
     def render(self, *, force=False, final=False):
         with self.lock:
@@ -428,11 +442,14 @@ class TestProgress:
             else:
                 lines = (f"  {overall}",)
 
+            if self.terminal and columns:
+                lines = self.fit_lines(lines, columns)
+
             # Remember the displayed line count so the next redraw can overwrite it.
             self._clear_display(columns)
             if self.terminal:
                 self.stream.write("\n".join(lines))
-                if columns and not final and all(len(line) < columns for line in lines):
+                if columns and not final:
                     self.display = (len(lines), columns)
                 else:
                     self.stream.write("\n")
@@ -668,7 +685,7 @@ class GroupedResult(BadgeResult):
         pass
 
 
-# Run the suite with an optional detailed log and preserve unexpected exceptions in it.
+# Run the suite with an optional detailed log and preserve unexpected exceptions in it (VER-1).
 def run(tests_dir, *, verbose, write_badges, runtime_dir, badges_dir, log_file):
     path = Path(log_file)
 

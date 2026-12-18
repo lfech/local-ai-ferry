@@ -23,7 +23,7 @@ from time import sleep
 import unittest
 from unittest.mock import patch
 
-from loaf import assets, cli, config, docs, insight, setup, transfer
+from loaf import assets, cli, config, docs, insight, setup, training, transfer
 from loaf.progress import Progress, wait_status
 from tests import DATA, ROOT, StockDefaultsTestCase, git_fixture_environment
 
@@ -72,7 +72,7 @@ OWNER = "a" * 64
 ACCOUNT = transfer.workspace_prefix("") + OWNER
 
 
-# End-to-end backup and restore against a real Git checkout and fake Docker.
+# End-to-end backup and restore against a real Git checkout and fake Docker (BAK-1, BAK-2, BAK-3, BAK-4, BAK-5, BAK-6, BAK-7, RST-1, RST-3, RST-4, RST-5, RST-6, RST-7).
 @unittest.skipUnless(shutil.which("git"), "Git is required for checkout backup.")
 class TransferTests(StockDefaultsTestCase):
     # Build a source project and a backup destination in a temporary folder.
@@ -701,6 +701,27 @@ class TransferTests(StockDefaultsTestCase):
                                      custom=False, project=self.destination), 0, self.progress.getvalue())
         self.assertEqual(list(self.volumes), ["loaf-v3-research-datasets"])
 
+    # Without --namespace an import compares the archive's namespace with the project's and refuses a mismatch for volumes.
+    def test_import_without_namespace_refuses_a_mismatch_for_deployment_volumes(self):
+        self.settings.write_text("[research.ui]\nenabled = true\n", encoding="utf-8")
+        for name in ("loaf-v3-luntu", "loaf-v3-research-datasets"):
+            self.volumes[name] = {"Name": name, "Labels": {}, "Driver": "local", "Options": None}
+        self.assertEqual(self.invoke("export", "luntu", "research-datasets", "--namespace", "v3"), 0, self.progress.getvalue())
+        bundle, = self.export_dir.iterdir()
+        self.volumes.clear()
+        for types in (("luntu",), ("luntu", "research-datasets")):
+            self.assertEqual(self.invoke("import", *types, "--archive", str(bundle), custom=False,
+                                         project=self.destination), 1, self.progress.getvalue())
+            self.assertIn("this project's namespace is loaf", self.progress.getvalue())
+            self.assertEqual(self.volumes, {})
+        # The portable type needs no namespace match, and the matching namespace restores the rest.
+        self.assertEqual(self.invoke("import", "research-datasets", "--archive", str(bundle), custom=False,
+                                     project=self.destination), 0, self.progress.getvalue())
+        self.assertEqual(list(self.volumes), ["loaf-v3-research-datasets"])
+        self.assertEqual(self.invoke("import", "luntu", "--archive", str(bundle), "--namespace", "v3", custom=False,
+                                     project=self.destination), 0, self.progress.getvalue())
+        self.assertIn("loaf-v3-luntu", self.volumes)
+
     # Without Luntu or the research worker, an alias leaves out the research volumes and a running Luntu blocks them.
     def test_research_datasets_and_luntu_follow_the_research_services(self):
         self.assertEqual(self.invoke("export", "--dry-run", "volumes"), 0, self.progress.getvalue())
@@ -938,6 +959,24 @@ class TransferTests(StockDefaultsTestCase):
             transfer.stage_files(archive, root / "restore", "config")
             for name, text in files.items():
                 self.assertEqual((root / "restore/config" / name).read_text(encoding="utf-8"), text)
+
+    # A config export leaves out configured secrets, even when their names end like configuration files.
+    def test_config_export_excludes_configured_secrets_whatever_their_suffix(self):
+        secrets = {
+            "terminal.ini": KEY,
+            "accounts.model": b"alice:hash\n",
+            "accounts.model.passwords": b"alice:plain\n",
+            "openlit.list": insight.new_secrets("openlit").encode("ascii"),
+        }
+        for name, content in secrets.items():
+            (self.project / "config" / name).write_bytes(content)
+        self.settings.write_text(
+            "[terminal_server]\nsecret_file = config/terminal.ini\n"
+            "[research.ui]\naccounts_file = config/accounts.model\n"
+            "[insight.openlit]\nsecret_file = config/openlit.list\n", encoding="utf-8")
+        self.assertEqual(self.invoke("export", "config"), 0, self.progress.getvalue())
+        with tarfile.open(fileobj=io.BytesIO(read_members(self.archive)["config.tar"])) as settings:
+            self.assertEqual(sorted(settings.getnames()), ["config/config.ini", "config/models/blue.model"])
 
     # A restore pins the namespace, and the terminal and MCPO switches, in the file that wins for the key.
     def test_restore_pins_values_in_the_local_file_that_sets_them(self):
@@ -1931,7 +1970,7 @@ class TransferTests(StockDefaultsTestCase):
         self.assertTrue(self.archive.is_file())
 
 
-# Model transfer accepts the selected live backend and refuses other writers.
+# Model transfer accepts the selected live backend and refuses other writers (MOD-6, RST-2).
 class ModelTransferTests(unittest.TestCase):
     # The import script finds the images' version guard on its path; these tests accept every version.
     def setUp(self):
@@ -2163,7 +2202,7 @@ def write_members(path, *members):
             archive.addfile(member, data)
 
 
-# Restore refuses unsafe archive contents before Docker or the project changes.
+# Restore refuses unsafe archive contents before Docker or the project changes (BAK-2, RST-1, RST-2).
 class ArchiveValidationTests(unittest.TestCase):
     """Restore refuses unsafe archive contents before Docker or the project changes."""
 
@@ -2347,6 +2386,42 @@ class ArchiveValidationTests(unittest.TestCase):
             transfer.stage_checkout(self.path, self.root / "checkout")
 
 
+# Config exports omit every configured secret file, even when its name uses a configuration suffix (RUI-3, BAK-4).
+class ConfigExportSecretTests(unittest.TestCase):
+    # Archive a configuration directory whose accounts, keys and insight secrets all have configuration suffixes.
+    def test_config_archive_excludes_secret_files_by_resolved_path(self):
+        with TemporaryDirectory(prefix="loaf-config-secrets-") as folder:
+            root = Path(folder)
+            config_dir = root / "config"
+            (config_dir / "models").mkdir(parents=True)
+            settings_text = (
+                "[terminal_server]\nsecret_file = config/terminal.ini\n"
+                "[research.ui]\naccounts_file = config/accounts.model\n"
+                "[insight.openlit]\nsecret_file = config/openlit.list\n")
+            (config_dir / "config.ini").write_text(settings_text, encoding="utf-8")
+            normal = {
+                "config.ini": settings_text,
+                "models/blue.model": "FROM model\n",
+                "extra.sources": "seed = 1\n",
+            }
+            for name, content in normal.items():
+                if name != "config.ini":
+                    (config_dir / name).write_text(content, encoding="utf-8")
+            secrets = ("terminal.ini", "accounts.model", "accounts.model.passwords", "openlit.list",
+                       "research-ui.signing.ini", "luntu-runner.model", "passwords.ini")
+            for name in secrets:
+                (config_dir / name).write_text("secret\n", encoding="utf-8")
+            archive = root / "config.tar"
+            with (
+                patch.object(training, "SIGNING_KEY", Path("config/research-ui.signing.ini")),
+                patch.object(training, "RUNNER_KEY", Path("config/luntu-runner.model")),
+                patch.object(training, "passwords_file", return_value=config_dir / "passwords.ini"),
+            ):
+                transfer.archive_config(config_dir, archive, exclude_file=None)
+            with tarfile.open(archive) as saved:
+                self.assertEqual(saved.getnames(), [f"config/{name}" for name in sorted(normal)])
+
+
 # Restore requires an MCPO image that built the backup's tools for the target platform.
 class McpoImageCheckTests(unittest.TestCase):
     """Restore requires an MCPO image that built the backup's tools for the target Docker platform."""
@@ -2466,7 +2541,7 @@ wait_for("measured")
         self.assertTrue(output.endswith("\n"))
 
 
-# Volume restore refuses populated target volumes and cleans partial extractions.
+# Volume restore refuses populated target volumes and cleans partial extractions (RST-3).
 @unittest.skipUnless(os.name == "posix" and shutil.which("tar"), "Requires a POSIX shell and tar.")
 class VolumeRestoreTests(unittest.TestCase):
     # A populated volume stays untouched, and a truncated tar leaves no partial files.

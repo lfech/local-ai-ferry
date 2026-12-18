@@ -30,7 +30,7 @@ def load(name: str, path: Path):
 collector = load("loaf_telemetry_collector_test", DATA / "docker/telemetry/collector.py")
 
 
-# Configuration parsing, service selection and secret generation.
+# Configuration parsing, service selection and secret generation (RUI-1, RES-1, RUI-3).
 class SettingsTests(StockDefaultsTestCase):
     # Write a config.ini into a temporary project and load it.
     def load(self, text: str) -> config.Settings:
@@ -174,11 +174,23 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertNotIn("research", transfer.PORTABLE_TYPES)
 
 
-# CLI plan composition for the insight and research profiles.
+# CLI plan composition for the insight and research profiles (RUI-1, INS-2, SYS-5).
 class PlanTests(unittest.TestCase):
     # Flatten every planned step's arguments.
     def arguments(self, *args, **options):
         return [argument for step in cli.plan(*args, **options) for argument in step.arguments]
+
+    # Compose creates the volumes of every service in an enabled profile: Luntu alone must not bring the telemetry volumes.
+    def test_a_profile_without_a_service_to_start_stays_disabled(self):
+        def profiles(start):
+            return next(step for step in cli.plan("offline", insight_server=True, insight_start=start)
+                        if step.arguments[:1] == ("up",)).profiles
+
+        self.assertNotIn(insight.PROFILE, profiles(("luntu-runner",)))
+        self.assertIn("research", profiles(("luntu-runner",)))
+        self.assertNotIn("research", profiles((insight.COLLECTOR,)))
+        self.assertIn(insight.PROFILE, profiles((insight.COLLECTOR,)))
+        self.assertNotIn(insight.PROFILE, profiles(()))
 
     # Serving starts only the services set to true and stops every insight service, but not the research web UI.
     def test_serving_starts_only_the_services_set_to_true_and_stops_every_insight_service(self):
@@ -279,7 +291,7 @@ class PlanTests(unittest.TestCase):
                          ("stop", *insight.PROFILE_SERVICES["research"]))
 
 
-# CLI validation and dry-run output for the research commands.
+# CLI validation and dry-run output for the research commands (RUI-3, EXP-6).
 class CliTests(StockDefaultsTestCase):
     # Each test gets a disposable project with the MS-SWIFT training enabled.
     def setUp(self):
@@ -298,7 +310,7 @@ class CliTests(StockDefaultsTestCase):
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(self.invoke("research", "export", "output/v0-1/checkpoint-5", "--as", "tuned:v2",
                                          "--quantization", "Q4_K_M", "--dry-run"), 0)
-        for expected in ("export.py output/v0-1/checkpoint-5 .pending-tuned@v2 --quantization Q4_K_M",
+        for expected in ("export.py output/v0-1/checkpoint-5 --quantization Q4_K_M",
                          "dst=/models,readonly", "dst=/ui,volume-subpath=ui,readonly", "dst=/exports,volume-subpath=exports"):
             self.assertIn(expected, output.getvalue())
 
@@ -348,6 +360,29 @@ class CliTests(StockDefaultsTestCase):
         down = next(line for line in output.getvalue().splitlines() if " rm --stop --force " in line)
         self.assertTrue(down.endswith(" rm --stop --force " + " ".join(insight.PROFILE_SERVICES["research"])), down)
         self.assertNotIn("research-controller", output.getvalue())
+        # The stop that the command runs still removes the idle networks afterwards (issue 23).
+        with patch.object(cli, "execute_plan") as execute, redirect_stdout(io.StringIO()):
+            self.assertEqual(self.invoke("stop", "research"), 0)
+        self.assertTrue(all(step.removes_containers for step in execute.call_args.args[1]))
+
+    # Compose creates the volumes of every service in an enabled profile: with insight off, starting research must not
+    # enable the insight profile, or the telemetry volumes appear (issue 18, seen in the author-test rehearsal).
+    # A dry run only: the accounts check is bypassed, and nothing touches Docker.
+    @patch.object(training, "require_accounts")
+    @patch.object(cli.subprocess, "run", side_effect=AssertionError("a dry run must not run Docker"))
+    def test_run_research_leaves_the_insight_profile_off_while_insight_is_off(self, _run, _accounts):
+        (self.project / "config/config.ini").write_text("[research.ui]\nenabled = manual\n")
+        with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as errors:
+            self.invoke("run", "research", "--dry-run", "-vv")
+        up = next((line for line in output.getvalue().splitlines() if " up " in line), errors.getvalue())
+        self.assertIn("--profile research", up)
+        self.assertNotIn("--profile insight", up)
+        (self.project / "config/config.ini").write_text("[research.ui]\nenabled = manual\n[insight.openlit]\nenabled = manual\n")
+        (self.project / "config/insight-openlit.env").write_text(insight.new_secrets("openlit"))
+        with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as errors:
+            self.invoke("run", "research", "--dry-run", "-vv")
+        up = next((line for line in output.getvalue().splitlines() if " up " in line), errors.getvalue())
+        self.assertIn("--profile insight", up)
 
     # Run insight starts every true or manual service and demands its secrets.
     def test_run_insight_starts_every_service_set_to_true_or_manual_with_its_secrets(self):
@@ -377,7 +412,7 @@ class CliTests(StockDefaultsTestCase):
         self.assertNotIn("controller", errors.getvalue())
 
 
-# Telemetry status and collector configuration.
+# Telemetry status and collector configuration (INS-1).
 class TelemetryTests(unittest.TestCase):
     @unittest.skipUnless(importlib.util.find_spec("pydantic"), "The Open WebUI filter uses Pydantic.")
     def test_chat_trace_metadata_excludes_text_with_legacy_valves(self):
@@ -434,7 +469,7 @@ class TelemetryTests(unittest.TestCase):
             collector.configuration({})
 
 
-# Notes about disabled dashboards in the insight output.
+# Notes about disabled dashboards in the insight output (INS-2).
 class DashboardNoteTests(unittest.TestCase):
     # The note names the turned-off dashboards and how to start them.
     def test_run_insight_names_the_turned_off_dashboards_and_how_to_start_them(self):
