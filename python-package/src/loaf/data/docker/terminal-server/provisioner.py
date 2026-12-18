@@ -37,6 +37,7 @@ HELPER = "loaf.terminal.helper"
 # The Docker Engine API version this provisioner is written for: the oldest supported Engine, 26, implements it. Without
 # a version in the path, an Engine would answer with its newest API instead.
 DOCKER_API = "http://docker/v1.45"
+# TRM-4
 NETWORK_MODES = ("isolated", "host", "local")
 HOST_ALIAS = "host.docker.internal"
 APT_REPOSITORY = "/run/loaf-apt/repository"
@@ -61,6 +62,7 @@ REPOSITORY_SOURCE = APT_SOURCES + "/apt_repository_dir.list"
 
 # Workspace paths inside chat containers and the shared user volume.
 WORKSPACE_ROOT = "/home"
+# TRM-3
 WORKSPACE_HOME = "/home/user"
 CHAT_HOME = "/home/chat"
 
@@ -100,6 +102,7 @@ PASSIVE_TYPES = {
     "image/avif", "image/bmp", "image/gif", "image/jpeg", "image/png", "image/webp",
 }
 PASSIVE_PREFIXES = ("audio/", "video/")
+# TRM-8
 SANDBOX_POLICY = "sandbox; default-src 'none'"
 # The account's user in chat containers without root; the image's own account has this name and UID.
 DEFAULT_ACCOUNT_USER = "user"
@@ -257,11 +260,6 @@ def demultiplex(payload):
         payload = payload[8 + size:]
 
     return output.decode(errors="replace")
-
-
-# Older images used a different runner path and need explicit migration.
-def legacy_runner(container):
-    return "/run/loaf-terminal/runner.py" in (container["Config"].get("Entrypoint") or ())
 
 
 # Validated limits and container settings, built once from the environment.
@@ -490,7 +488,7 @@ class Workspaces:
     def account_slots(self, owner_key):
         return sum(workspace.owner_key == owner_key for workspace in self.active.values())
 
-    # A workspace fits if it exists or if both global and per-account slots remain.
+    # A workspace fits if it exists or if both global and per-account slots remain (TRM-6).
     def has_slot(self, key, owner_key):
         return key in self.active or (len(self.active) < self.policy.maximum
                                       and self.account_slots(owner_key) < self.policy.per_account)
@@ -521,12 +519,7 @@ class Workspaces:
         for key, session, container_id in await self.owned_containers():
             container = await self.docker.call("GET", f"/containers/{container_id}/json")
             temporary = bool(session) and not saved_chat(session)
-            if not temporary and legacy_runner(container):
-                # Keep the writable layer available to the administrator during the image transition.
-                await self.park(key, container_id)
-                LOG.warning("Preserved older terminal workspace %s. See 'loaf docs upgrade'.",
-                            self.policy.asset_name(key))
-            elif temporary or container["Config"]["Labels"].get(REVISION) != self.revision:
+            if temporary or container["Config"]["Labels"].get(REVISION) != self.revision:
                 # Temporary chats end with the provisioner. Changed mounts or network access need a new container.
                 await self.remove(container_id, key)
             elif container["State"]["Running"] and self.has_slot(key, container_owner(key, container)):
@@ -707,9 +700,6 @@ class Workspaces:
             identity = self.policy.container_identity(existing["Config"]["Labels"] or {}, [existing["Name"]])
             if identity != (key, session):
                 raise RuntimeError("Workspace container ownership mismatch")
-            if legacy_runner(existing):
-                raise web.HTTPServiceUnavailable(text="This workspace uses the previous terminal runtime. "
-                                                      "Ask the administrator to migrate it using 'loaf docs upgrade'.")
             if existing["Config"]["Labels"].get(REVISION) == self.revision:
                 return await self.resume(key, existing)
             await self.remove(existing["Id"], key)
@@ -757,7 +747,7 @@ class Workspaces:
             await self.remove(container, key)
             raise
 
-    # Describe the chat container: mounts, isolation, capabilities and environment.
+    # Describe the chat container: mounts, isolation, capabilities and environment (TRM-2, TRM-3, TRM-5).
     def container_spec(self, network, labels, credential, owner_key, session, account=None):
         # Only the account's own folder of the shared user volume is visible.
         mounts = [{"Type": "volume", "Source": self.policy.users_volume, "Target": WORKSPACE_HOME,
@@ -1079,7 +1069,7 @@ class Workspaces:
         finally:
             await self.docker.call("DELETE", path, params={"force": "true"}, missing=True)
 
-    # Background loop: reclaim idle workspaces and sweep deleted accounts and chats.
+    # Background loop: reclaim idle workspaces and sweep deleted accounts and chats (TRM-7).
     async def sweep(self):
 
         # Sweep deleted accounts less often than idle workspaces.
@@ -1139,7 +1129,7 @@ def terminal_session(request):
     return sessions[0] if sessions else ""
 
 
-# Require the terminal server's bearer key on HTTP requests.
+# Require the terminal server's bearer key on HTTP requests (TRM-1).
 def authenticate_http(request, secret):
     headers = request.headers.getall("Authorization", [])
 
@@ -1300,7 +1290,7 @@ async def proxy_http(request, workspace, user, client, path, command_wait=0):
         return outgoing
 
 
-# Forward a safe header set and sandbox active content types.
+# Forward a safe header set and sandbox active content types (TRM-8).
 def browser_headers(response):
     """The forwarded response headers: a sandbox for every active type, and no content sniffing."""
     headers = {name: response.headers[name] for name in RESPONSE_HEADERS if name in response.headers}
@@ -1503,7 +1493,7 @@ def workspace_apt_mounts(container, source_format, *, repository=False, hide_inh
     return mounts
 
 
-# Read the terminal bearer key and require a printable length.
+# Read the terminal bearer key and require a printable length (TRM-1).
 def read_terminal_key(path):
     with path.open("rb") as source:
         key = source.read(515)

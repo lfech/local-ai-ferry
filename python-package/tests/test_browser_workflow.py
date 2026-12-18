@@ -166,7 +166,7 @@ class BrowserWorkflowTests(unittest.TestCase):
         password = re.search(r"Password: (\S+)", output).group(1)
         before = self.loaf("research", "list").count("/checkpoint-")
         # MS-SWIFT arguments, set in the Advanced drawer; the datasets are listed there by file name.
-        other = "--check_model false --gradient_accumulation_steps 1"
+        other = "--gradient_accumulation_steps 1"
         arguments = {"num_train_epochs": "8", "learning_rate": "5e-4",
                      **dict(item.split(None, 1) for item in other.split("--")[1:])}
         result = self.browser("train", ui=self.ui, account="tester", password=password, model=f"/models/{RESEARCH}",

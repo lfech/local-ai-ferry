@@ -191,7 +191,7 @@ def config_template(header: str, displayed_defaults: dict[tuple[str, str], str] 
     return "\n".join(lines) + "\n"
 
 
-# Write a settings file atomically and keep the replaced copy recoverable.
+# Write a settings file atomically and keep the replaced copy recoverable (SET-2).
 def create_file(target: Path, content: str, *, force: bool = False, replacement: str | None = None,
                 group: int | None = None) -> str | None:
     """Write a new settings file. An existing one stays unless force replaces it; a replacement names what --force
@@ -355,7 +355,7 @@ def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group:
     return None if existed is not None else "kept"
 
 
-# Create an insight service's secret file once; its databases keep the first passwords.
+# Create an insight service's secret file once; its databases keep the first passwords (INS-3).
 def ensure_insight_secrets(path: Path, text: str, label: str, *, group: str | None = None,
                            added: Iterable[str] = ()) -> str | None:
     """Create the secret file of an insight service once. Its databases keep the first passwords, so existing
@@ -403,7 +403,7 @@ def ensure_insight_secrets(path: Path, text: str, label: str, *, group: str | No
     return None
 
 
-# Make a key readable only by its owner, or by the system deployment's group.
+# Make a key readable only by its owner, or by the system deployment's group (CFG-5).
 def protect_terminal_key(path: str | Path, group: str | None) -> None:
     """Keep a new key owner-only, or let the system deployment's group read it; never others.
 
@@ -478,7 +478,7 @@ def staged_toolkit(directories: Iterable[Path]) -> list[Path]:
     return list(versions[latest].values()) if latest else []
 
 
-# Create a directory and, below a shared setgid parent, keep it writable for the group.
+# Create a directory and, below a shared setgid parent, keep it writable for the group (CFG-5).
 def make_directory(directory: Path) -> Path:
     """Create a directory and its missing parents.
 
@@ -848,7 +848,7 @@ def cached_package_set(cache: Path, suite: str) -> tuple[str, ...]:
                 DOCKER_PACKAGES[suite])
 
 
-# Prepare the Docker installer cache, then install Docker only when a command is missing.
+# Prepare the Docker installer cache, then install Docker only when a command is missing (SET-3).
 def prepare_docker(project: Path, *, allow_downloads: bool = True) -> None:
     suite = docker_release()
     cache = docker_cache(project, suite)

@@ -20,7 +20,7 @@ from open_terminal import config
 ACCOUNT_UID = 1000
 ACCOUNT_NAME = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
 
-# Only APT needs root through sudo; everything else stays as the account user.
+# Only APT needs root through sudo; everything else stays as the account user (TRM-5).
 SUDO_COMMANDS = ("/usr/bin/apt", "/usr/bin/apt-get", "/usr/bin/apt-cache", "/usr/bin/dpkg")
 SUDOERS = Path("/etc/sudoers.d/loaf-terminal-user")
 HOMES = (Path("/home/user"), Path("/home/chat"))
@@ -78,7 +78,7 @@ def account_name(requested):
     return requested if existing.pw_uid == ACCOUNT_UID else pwd.getpwuid(ACCOUNT_UID).pw_name
 
 
-# Rename the image account, grant APT via sudo and fix workspace ownership; root only.
+# Rename the image account, grant APT via sudo and fix workspace ownership; root only (TRM-5).
 def prepare_account(requested):
     """Name the unprivileged account, give it the workspace folders and APT through sudo. Runs as root."""
     current = pwd.getpwuid(ACCOUNT_UID)

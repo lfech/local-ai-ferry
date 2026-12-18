@@ -88,7 +88,7 @@ def render(path: PurePosixPath, files: dict[PurePosixPath, Path], base_url: str 
     return LINK.sub(replace, files[path].read_text(encoding="utf-8"))
 
 
-# Print the guide index, a single guide, or the manual page to the terminal.
+# Print the guide index, a single guide, or the manual page to the terminal (DOC-1).
 def show(name: str | None) -> None:
     names = guides()
     if name == "verification":
@@ -177,7 +177,7 @@ def roff(text: str) -> str:
     return "\n".join("\\&" + line if line.startswith((".", "'")) else line for line in text.splitlines())
 
 
-# Render the whole manual page from the CLI command and option tables.
+# Render the whole manual page from the CLI command and option tables (DOC-1).
 def manual_page() -> str:
     """Render the manual page: each command with the names of its options, then every option once."""
     from . import cli

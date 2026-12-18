@@ -64,6 +64,7 @@ if settings.package_system_create_test_repository:
     displayed[("terminal_server", "apt_repository_dir")] = str(data_dir / setup.TEST_REPOSITORY_DIR)
 (package_config / "config.ini").write_text(setup.config_template(setup.SYSTEM_CONFIG_HEADER, displayed),
                                            encoding="utf-8")
+# CFG-6
 conffiles = [config_dir / "config.ini"]
 for name in ("models.ini", "mcpo.json"):
     if (defaults / name).is_file():

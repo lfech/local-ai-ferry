@@ -30,7 +30,7 @@ def docker_output(compose: Compose, command: list[str]) -> str:
     return result.stdout.strip()
 
 
-# Parse a Compose version and reject anything older than the supported minimum.
+# Parse a Compose version and reject anything older than the supported minimum (GEN-1).
 def parse_compose_release(version: str) -> tuple[int, int, int]:
     match = re.match(r"v?(\d+)\.(\d+)(?:\.(\d+))?(?=$|[-+])", version)
     if not match:
@@ -459,7 +459,7 @@ def _storage_report(reporter: _Reporter, late: dict) -> None:
     reporter.report("WebUI host ports", late["ports"].result)
 
 
-# Validate each enabled component of the insight and research profiles.
+# Validate each enabled component of the insight and research profiles (INS-4).
 def _insight_report(compose: Compose, reporter: _Reporter, containers) -> None:
     """Readiness of the insight and research profiles: the dashboards, the collector and Luntu.
 
@@ -518,7 +518,7 @@ def _insight_report(compose: Compose, reporter: _Reporter, containers) -> None:
                 print_result("OK", component.label, f"running at {address}")
 
 
-# Run readiness with detail verbosity scoped to this call.
+# Run readiness with detail verbosity scoped to this call (STS-1).
 def check(compose: Compose, *, cpu: bool = False) -> bool:
     DETAILS["verbose"] = compose.verbose
 

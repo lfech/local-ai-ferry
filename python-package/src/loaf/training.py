@@ -14,13 +14,14 @@ import importlib.util
 import json
 import os
 import secrets
+import stat
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
 from typing import Sequence
 
-from . import assets, config, models
+from . import assets, config, locks, models, setup
 
 # The worker image: Luntu's runner starts it for training jobs, and the export and measurement commands use it.
 IMAGE = "loaf/swift"
@@ -89,7 +90,7 @@ def volume_name(namespace: str) -> str:
     return f"{namespace}-{VOLUME}"
 
 
-# Whether the training commands and the worker image are turned on.
+# Whether the training commands and the worker image are turned on (SYS-5, RES-1).
 def enabled(settings: config.Settings) -> bool:
     return settings.research_training_enabled
 
@@ -126,14 +127,15 @@ def base_command(*, user: str = WORKER_USER, network: str = "none") -> list[str]
 
 
 # The command line of the export worker. The research models and the ui/ folder are read-only; the only
-# writable mount is the volume's exports/ folder, through a volume subpath, so a worker cannot touch ui/ or the root.
+# writable mount is the export's own folder of exports/, through a volume subpath, so a worker cannot touch ui/, the
+# root or another export. Loaf creates the folder first; the worker fills it.
 def worker_command(namespace: str, checkpoint: str, export: str, quantization: str, template: str | None) -> list[str]:
     volume = volume_name(namespace)
     command = [*base_command(), "--label", f"{NAMESPACE_LABEL}={namespace}", "-e", "HOME=/tmp", "--workdir", "/tmp",
                "--mount", f"type=volume,src={namespace}-models-research,dst=/models,readonly",
                "--mount", f"type=volume,src={volume},dst=/ui,volume-subpath={UI_FOLDER},readonly",
-               "--mount", f"type=volume,src={volume},dst=/exports,volume-subpath={EXPORTS_FOLDER}"]
-    arguments = [checkpoint, export, "--quantization", quantization, *(["--template", template] if template else [])]
+               "--mount", f"type=volume,src={volume},dst=/exports,volume-subpath={EXPORTS_FOLDER}/{export}"]
+    arguments = [checkpoint, "--quantization", quantization, *(["--template", template] if template else [])]
     return [*command, "--entrypoint", "python3", image_name(namespace), f"{SCRIPTS}/export.py", *arguments]
 
 
@@ -144,7 +146,8 @@ def run(command: Sequence[str], project: Path, *, verbose: int, what: str, **opt
     result = subprocess.run(command, cwd=project, check=False, **options)
     if result.returncode:
         # A captured error stream is shown only now, its server log is long, so only the last lines.
-        tail = "\n".join((result.stderr or b"").decode("utf-8", "replace").splitlines()[-15:])
+        text = result.stdout if options.get("stderr") == subprocess.STDOUT else result.stderr
+        tail = "\n".join((text or b"").decode("utf-8", "replace").splitlines()[-15:])
         raise TrainingError(f"{what} failed with exit status {result.returncode}." + (f"\n{tail}" if tail else ""))
     return result
 
@@ -161,7 +164,9 @@ def probe(command: Sequence[str], project: Path, what: str) -> bool:
     result = subprocess.run(command, cwd=project, check=False, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                             text=True)
     if result.returncode not in (0, 1):
-        detail = (result.stderr or "").strip().splitlines()[-1:] or ["no message"]
+        # Docker ends its error with a usage hint ("See 'docker run --help'."); the line before names the cause.
+        lines = [line for line in (result.stderr or "").splitlines() if line.strip() and not line.startswith("See '")]
+        detail = lines[-1:] or ["no message"]
         raise TrainingError(f"{what} failed with exit status {result.returncode}; Docker could not answer: "
                             f"{detail[0]}")
     return result.returncode == 0
@@ -178,9 +183,10 @@ def read_output(project: Path, namespace: str, path: str, *, verbose: int = 0) -
     return run(command, project, verbose=verbose, what=f"Reading {path}", stdout=subprocess.PIPE).stdout
 
 
-# Write one file below an output folder of the training volume.
+# Write one file below an output folder of the training volume, replacing it only after the new content is complete.
 def write_output(project: Path, namespace: str, path: str, data: bytes, *, verbose: int = 0) -> None:
-    command = volume_command(namespace, volume_name(namespace), "/runs", "sh", "-c", 'cat > "$1"', "sh",
+    command = volume_command(namespace, volume_name(namespace), "/runs", "sh", "-c",
+                             'tmp="$1.tmp"; rm -f -- "$tmp"; cat > "$tmp" && mv -- "$tmp" "$1"', "sh",
                              f"/runs/{path}", writable=True)
     run(command, project, verbose=verbose, what=f"Writing {path}", input=data)
 
@@ -244,12 +250,20 @@ def stored_password(path: Path, name: str) -> str | None:
     return password if password and stored and gate_module().verify_password(password, stored) else None
 
 
-# Write an accounts or passwords file atomically with owner-only permissions.
-def write_accounts(path: Path, accounts: dict[str, str], header: str = ACCOUNTS_HEADER) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+# The mode of a file that the gate reads: owner-only, and in the system deployment (a setgid directory, as CFG-5 has
+# it) also readable by the group of the administrators, because any of them may restart the gate.
+def shared_mode(path: Path) -> int:
+    return 0o640 if locks.shared_directory(path.parent) else 0o600
+
+
+# Write an accounts or passwords file atomically, owner-only; the accounts file follows shared_mode (RUI-3).
+def write_accounts(path: Path, accounts: dict[str, str], header: str = ACCOUNTS_HEADER, *, shared: bool = True) -> None:
+    setup.make_directory(path.parent)
     pending = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
         descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        if shared:
+            os.fchmod(descriptor, shared_mode(path))
         with os.fdopen(descriptor, "w", encoding="utf-8") as file:
             file.write(header + "".join(f"{name}:{stored}\n" for name, stored in sorted(accounts.items())))
         pending.replace(path)
@@ -274,7 +288,7 @@ def set_account(path: Path, name: str) -> tuple[str, bool]:
     existed = account_name(name) in accounts
     accounts[name] = gate_module().hash_password(password)
     write_accounts(path, accounts)
-    write_accounts(passwords_file(path), {**read_passwords(path), name: password}, PASSWORDS_HEADER)
+    write_accounts(passwords_file(path), {**read_passwords(path), name: password}, PASSWORDS_HEADER, shared=False)
     return password, existed
 
 
@@ -287,7 +301,7 @@ def remove_account(path: Path, name: str) -> None:
     write_accounts(path, accounts)
     passwords = read_passwords(path)
     if passwords.pop(name, None) is not None:
-        write_accounts(passwords_file(path), passwords, PASSWORDS_HEADER)
+        write_accounts(passwords_file(path), passwords, PASSWORDS_HEADER, shared=False)
 
 
 # Luntu starts only behind its gate, and the gate only with at least one account.
@@ -370,7 +384,7 @@ def running_workers(project: Path, namespace: str) -> list[str]:
 # read-only. A running worker mounts samples/, and replacing the folder would leave it an empty one, so the copy is
 # skipped when the files are unchanged (a digest in the volume says so), and with a warning when workers run. The new
 # folder is complete before it takes the old one's place, and online mode adds hub/ for the dataset download
-# workers. The files travel as a tar stream into a disposable container, which has no network.
+# workers. The files travel as a tar stream into a disposable container, which has no network (RUI-5, RUI-7).
 def copy_samples(project: Path, namespace: str, layer_dirs: Sequence[Path], *, online: bool, verbose: int = 0) -> None:
     from .transfer import ensure_compose_volume
 
@@ -404,7 +418,8 @@ def copy_samples(project: Path, namespace: str, layer_dirs: Sequence[Path], *, o
 
 
 # Create Luntu's two secrets when they are missing. They are bind-mounted Compose secrets that keep their host owner and
-# mode, so the gate, Luntu and the runner read them as root before Luntu drops to uid 1000. Existing files are never
+# mode, so Luntu and the runner read them as root before Luntu drops to uid 1000, and the gate reads the signing key as
+# the accounts file's owner (see gate_user). Existing files are never
 # replaced: a new signing key would only sign everybody out, and a
 # new runner key needs a restart of both services, which loaf run does.
 def ensure_ui_keys(project: Path) -> list[Path]:
@@ -413,10 +428,11 @@ def ensure_ui_keys(project: Path) -> list[Path]:
         if path.exists() and not path.is_file():
             raise TrainingError(f"{path} must be a regular file.")
         if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
+            setup.make_directory(path.parent)
             pending = path.with_name(f".{path.name}.{os.getpid()}.tmp")
             try:
                 descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                os.fchmod(descriptor, shared_mode(path))
                 with os.fdopen(descriptor, "w", encoding="ascii") as file:
                     # 32 random bytes as hexadecimal text, without a newline, so that it stays printable ASCII.
                     file.write(secrets.token_hex(32))
@@ -440,6 +456,22 @@ def ensure_online_network(project: Path, namespace: str) -> None:
                                  "--label", f"com.docker.compose.network={ONLINE_NETWORK}", name], cwd=project)
 
 
+# The user that the research gate runs as, with no capability: the owner of the accounts file, in that file's group.
+# The bind-mounted secrets keep their host owner and mode, so the signing key must be readable by this user: owned by
+# it, or readable by the group that the container adds. A key that the owner could not read is refused before any change.
+def gate_user(project: Path, settings: config.Settings) -> tuple[str, str]:
+    accounts, key = accounts_file(project, settings), assets.deployment_path(project, SIGNING_KEY)
+    try:
+        owner, mode = accounts.stat(), key.stat()
+    except OSError as exc:
+        raise TrainingError(f"Cannot read the owner of the Luntu accounts file and signing key: {exc}") from exc
+    if not (mode.st_mode & 0o004 or mode.st_mode & 0o040 or (mode.st_uid == owner.st_uid and mode.st_mode & 0o400)):
+        raise TrainingError(f"The research gate runs as the owner of {accounts} (uid {owner.st_uid}) and cannot read "
+                            f"{key}: owner uid {mode.st_uid}, mode {stat.S_IMODE(mode.st_mode):04o}. Make both files "
+                            "belong to one account, or let the group read the key.")
+    return f"{owner.st_uid}:{owner.st_gid}", str(mode.st_gid)
+
+
 # Create Luntu's own volume, which holds its ledger, owned by the user that Luntu runs as.
 def prepare_state_volume(project: Path, namespace: str, *, verbose: int = 0) -> None:
     from .transfer import ensure_compose_volume
@@ -460,6 +492,7 @@ def prepare_ui(project: Path, namespace: str, settings: config.Settings, layer_d
     if data_dir is not None and not data_dir.is_dir():
         raise TrainingError(f"[research.ui] data_dir {data_dir} is not a folder.")
     ensure_ui_keys(project)
+    gate_user(project, settings)
     prepare_volume(project, namespace, verbose=verbose)
     prepare_state_volume(project, namespace, verbose=verbose)
     copy_samples(project, namespace, layer_dirs, online=settings.research_ui_online, verbose=verbose)
@@ -473,7 +506,7 @@ def prepare_ui(project: Path, namespace: str, settings: config.Settings, layer_d
 CHECKPOINT_PART = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@+=-]{0,127}")
 
 
-# Check a checkpoint path relative to ui/ before it reaches a container: no '..', absolute path or odd character.
+# Check a checkpoint path relative to ui/ before it reaches a container: no '..', absolute path or odd character (EXP-1).
 def checked_checkpoint(value: str) -> str:
     parts = value.split("/")
     if not all(CHECKPOINT_PART.fullmatch(part) and part != ".." for part in parts):
@@ -502,14 +535,49 @@ def prepare_worker(project: Path, namespace: str, settings: config.Settings, *, 
     prepare_volume(project, namespace, verbose=verbose)
 
 
-# The stock Ollama CLI in a running serving container; it only reads.
-def ollama_exec(container: str, *arguments: str) -> list[str]:
-    return ["docker", "exec", "-e", "OLLAMA_HOST=127.0.0.1:11434", container, "ollama", *arguments]
+# Runs in the serving Ollama container: the manifest digest that Ollama's HTTP API lists for each model, by name.
+API_SCRIPT = """
+import json, urllib.request
+with urllib.request.urlopen("http://127.0.0.1:11434/api/tags", timeout=30) as reply:
+    print(json.dumps({model["name"]: model["digest"] for model in json.load(reply)["models"]}))
+"""
+# Runs inside the Ollama image on its volume, for the time that no Ollama serves: the same digest, which is the SHA-256
+# of the model's manifest file. Ollama keeps current manifests as links below manifests-v2/ and older ones below
+# manifests/, where the downgrade anchor can hold another document: prefer manifests-v2/ as Ollama does.
+DIGEST_SCRIPT = """
+import glob, hashlib, json, sys
+found = {}
+for name in sys.argv[1:]:
+    repository, _, tag = name.partition(":")
+    tag = tag or "latest"
+    for root in ("manifests-v2", "manifests"):
+        matches = glob.glob(f"/ollama/models/{root}/*/library/{repository}/{tag}")
+        if matches:
+            found[name] = hashlib.sha256(open(matches[0], "rb").read()).hexdigest()
+            break
+print(json.dumps(found))
+"""
 
 
-# Whether the Ollama volume has a model of this name: a manifest, or a saved Modelfile that offline startup would
-# replay. Ollama versions keep manifests below manifests/ or manifests-v2/ by registry host.
-def chat_exists(project: Path, namespace: str, ollama_name: str) -> bool:
+# The manifest digest of each named chat model that Ollama has. A running Ollama answers through its HTTP API; only
+# without one the model volume is read.
+def ollama_digests(project: Path, namespace: str, container: str | None, names: Sequence[str], *,
+                   verbose: int = 0) -> dict[str, str]:
+    if container:
+        command = ["docker", "exec", container, "python3", "-c", API_SCRIPT]
+        what = "Asking Ollama for its models"
+    else:
+        command = volume_command(namespace, f"{namespace}-models", "/ollama", "python3", "-c", DIGEST_SCRIPT, *names)
+        what = "Reading the Ollama manifests"
+    found = json.loads(run(command, project, verbose=verbose, what=what, stdout=subprocess.PIPE).stdout)
+    return {name: found[name] for name in names if name in found}
+
+
+# Whether Ollama has a model of this name. A running Ollama lists its models; without one the volume is searched for a
+# manifest, or a saved Modelfile that offline startup would replay.
+def chat_exists(project: Path, namespace: str, ollama_name: str, container: str | None = None) -> bool:
+    if container:
+        return ollama_name in ollama_digests(project, namespace, container, [ollama_name])
     repository, _, tag = ollama_name.partition(":")
     script = ('for file in /ollama/models/manifests*/*/library/"$1"/"$2" /ollama/config/"$1:$2".model; do '
               'test -f "$file" && exit 0; done; exit 1')
@@ -517,15 +585,20 @@ def chat_exists(project: Path, namespace: str, ollama_name: str) -> bool:
     return probe(command, project, f"Looking for {ollama_name} in Ollama")
 
 
-# An export replaces only the model that the last export of the same name created, never a kept version or another model.
-def check_replaceable(project: Path, namespace: str, ollama_name: str, *, verbose: int = 0) -> None:
-    entry = find_export(outputs(project, namespace, verbose=verbose), ollama_name)
+# An export replaces only the model that the last export of the same name created, never a kept version or another model
+# (EXP-5, REL-2). A matching pending export may resume an import that already created the model.
+def check_replaceable(project: Path, namespace: str, ollama_name: str, *, container: str | None = None,
+                      pending: dict | None = None, verbose: int = 0) -> None:
+    entry = find_export(outputs(project, namespace, container=container, verbose=verbose), ollama_name)
     if entry and entry.get(IMPORT_RECORD, {}).get("kept"):
         raise TrainingError(f"{ollama_name} is a kept version, which no export replaces. Choose another --as name, or "
                             f"remove it with loaf model rm {ollama_name}.")
-    if chat_exists(project, namespace, ollama_name) and not (entry and entry["served"]):
-        raise TrainingError(f"Ollama already has {ollama_name}, which is not the model of an earlier export. Choose "
-                            f"another --as name, or remove it with loaf model rm {ollama_name}.")
+    if chat_exists(project, namespace, ollama_name, container) and not (entry and entry["served"]):
+        if not (pending is not None and pending_import_matches(
+                project, namespace, PENDING + export_folder(ollama_name), ollama_name, pending, container,
+                verbose=verbose)):
+            raise TrainingError(f"Ollama already has {ollama_name}, which is not the model of an earlier export. Choose "
+                                f"another --as name, or remove it with loaf model rm {ollama_name}.")
 
 
 # The entry of outputs() for a chat model's export folder, or None.
@@ -544,11 +617,127 @@ def discard_export(project: Path, namespace: str, name: str, *, verbose: int = 0
     change_exports(project, namespace, 'rm -rf -- "$1"', name, what=f"Removing {name}", verbose=verbose)
 
 
-# Put an imported export in place of the previous one of its name; returns the folder's final name.
+# Remove an unfinished export, unless its worker ended: with a manifest it only lacks the import, which a retry resumes.
+def discard_unfinished(project: Path, namespace: str, name: str, *, verbose: int = 0) -> None:
+    change_exports(project, namespace, 'test -f "$1/export-manifest.json" || rm -rf -- "$1"', name,
+                   what=f"Removing {name}", verbose=verbose)
+
+
+# Remove the folders of exports that never finished, except the one that is about to run, and make this one empty.
+def reset_pending(project: Path, namespace: str, name: str, *, verbose: int = 0) -> None:
+    change_exports(project, namespace,
+                   f'for old in {PENDING}*; do [ "$old" = "$1" ] || rm -rf -- "$old"; done; rm -rf -- "$1"; mkdir -- "$1"',
+                   name, what=f"Preparing {name}", verbose=verbose)
+
+
+# Runs in the Ollama image with both research volumes read-only: whether the pending export's manifest still describes
+# its template, GGUF, checkpoint files and base model, and the requested conversion.
+PENDING_SCRIPT = """
+import hashlib, json, pathlib, sys
+runs, models = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+pending, checkpoint, options = sys.argv[3], sys.argv[4], json.loads(sys.argv[5])
+HASHED = (".safetensors", ".json", ".jinja", ".txt", ".model", ".tiktoken")
+def sha256(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+def matches(path, expected):
+    return path.is_file() and path.stat().st_size == expected["size"] and sha256(path) == expected["sha256"]
+def files(folder):
+    return {path.name: {"size": path.stat().st_size, "sha256": sha256(path)}
+            for path in sorted(folder.iterdir()) if path.is_file() and path.suffix in HASHED}
+try:
+    folder = runs / "exports" / pending
+    manifest = json.loads((folder / "export-manifest.json").read_text())
+    arguments = manifest["checkpoint"].get("args") or {}
+    if (manifest["checkpoint"]["path"] != checkpoint
+            or manifest["quantization"] != (options.get("quantization") or "Q8_0")
+            or manifest["template"] != (options.get("template") or arguments.get("template"))
+            or manifest["gguf"]["file"] != "model.gguf"
+            or not matches(folder / "model.gguf", manifest["gguf"])):
+        sys.exit(1)
+    if "files" in manifest["checkpoint"] and files(runs / "ui" / checkpoint) != manifest["checkpoint"]["files"]:
+        sys.exit(1)
+    if base := manifest.get("base"):
+        name = base["name"]
+        if not isinstance(name, str) or "/" in name or name in ("", ".", ".."):
+            sys.exit(1)
+        identity = json.loads((models / name / "loaf-model.json").read_text())
+        current = {"name": name, "source": identity.get("source"), "revision": identity.get("revision"),
+                   "origin": identity.get("origin"),
+                   "loaf_model_json_sha256": sha256(models / name / "loaf-model.json")}
+        if any(base.get(key) != value for key, value in current.items()):
+            sys.exit(1)
+except (AttributeError, OSError, ValueError, KeyError, TypeError):
+    sys.exit(1)
+"""
+
+
+# The command that checks a pending export in the Ollama image, with the training and research-model volumes read-only.
+def pending_command(namespace: str, name: str, checkpoint: str, options: dict) -> list[str]:
+    return [*base_command(), "-v", f"{volume_name(namespace)}:/runs:ro",
+            "-v", f"{namespace}-models-research:/models:ro", "--entrypoint", "python3",
+            models.image_name(namespace), "-c", PENDING_SCRIPT, "/runs", "/models", name, checkpoint,
+            json.dumps({"quantization": options.get("quantization") or "Q8_0", "template": options.get("template")})]
+
+
+# The manifest of a matching finished pending export of this checkpoint, or None.
+def pending_manifest(project: Path, namespace: str, name: str, checkpoint: str, options: dict, *,
+                     verbose: int = 0) -> dict | None:
+    path = f"{EXPORTS_FOLDER}/{name}/export-manifest.json"
+    if not volume_has(project, namespace, volume_name(namespace), "/runs", f"/runs/{path}"):
+        return None
+    try:
+        manifest = json.loads(read_output(project, namespace, path, verbose=verbose))
+        arguments = manifest["checkpoint"].get("args") or {}
+        if (manifest["checkpoint"]["path"] != checkpoint
+                or manifest["quantization"] != (options.get("quantization") or "Q8_0")
+                or manifest["template"] != (options.get("template") or arguments.get("template"))):
+            return None
+    except (AttributeError, OSError, ValueError, KeyError, TypeError):
+        return None
+    if not probe(pending_command(namespace, name, checkpoint, options), project,
+                 f"Checking the earlier export {name}"):
+        return None
+    return manifest
+
+
+# Whether an earlier run left the matching finished GGUF of this checkpoint in the pending folder.
+def resumable(project: Path, namespace: str, name: str, checkpoint: str, options: dict, *, verbose: int = 0) -> bool:
+    return pending_manifest(project, namespace, name, checkpoint, options, verbose=verbose) is not None
+
+
+# Whether the pending export's chat-import.json, when present, records the model that Ollama still serves.
+def pending_import_matches(project: Path, namespace: str, name: str, ollama_name: str, manifest: dict,
+                           container: str | None = None, *, verbose: int = 0) -> bool:
+    path = f"/runs/{EXPORTS_FOLDER}/{name}/{IMPORT_RECORD}"
+    if not volume_has(project, namespace, volume_name(namespace), "/runs", path):
+        return True
+    try:
+        record = json.loads(read_output(project, namespace, f"{EXPORTS_FOLDER}/{name}/{IMPORT_RECORD}",
+                                        verbose=verbose))
+        if not isinstance(record, dict):
+            return False
+    except (OSError, ValueError, TypeError):
+        return False
+    live = ollama_digests(project, namespace, container, [ollama_name], verbose=verbose).get(ollama_name)
+    return (record.get("chat") == ollama_name
+            and record.get("gguf_sha256") == manifest.get("gguf", {}).get("sha256")
+            and record.get("ollama_digest") is not None and record.get("ollama_digest") == live)
+
+
+# Put an imported export in place of the previous one of its name; returns the folder's final name. The previous folder
+# is moved aside first and removed only after the pending folder replaced it, so an interrupted finish can run again.
 def finish_export(project: Path, namespace: str, pending: str, *, verbose: int = 0) -> str:
     name = pending.removeprefix(PENDING)
-    change_exports(project, namespace, 'rm -rf -- "$2"; mv -- "$1" "$2"', pending, name,
-                   what=f"Saving the export {name}", verbose=verbose)
+    change_exports(project, namespace,
+                   'old=".old-$2"; if [ -e "$1" ]; then if [ -e "$2" ]; then rm -rf -- "$old"; mv -- "$2" "$old"; fi; '
+                   'mv -- "$1" "$2"; rm -rf -- "$old"; elif [ -e "$2" ]; then rm -rf -- "$old"; '
+                   'elif [ -e "$old" ]; then mv -- "$old" "$2"; '
+                   'else echo "No export folder $1 or $2." >&2; exit 1; fi',
+                   pending, name, what=f"Saving the export {name}", verbose=verbose)
     return name
 
 
@@ -589,7 +778,7 @@ def require_ollama(container: str | None) -> str:
     return container
 
 
-# Save the current model of an export under NAME:VERSION, which later exports of NAME leave alone.
+# Save the current model of an export under NAME:VERSION, which later exports of NAME leave alone (EXP-9).
 def keep_version(project: Path, namespace: str, name: str, version: str, container: str | None, *,
                  verbose: int = 0) -> str:
     source = chat_name(name)
@@ -601,7 +790,7 @@ def keep_version(project: Path, namespace: str, name: str, version: str, contain
     entry = find_export(entries, source)
     if not entry or not entry["served"]:
         raise TrainingError(f"Ollama serves no exported model {source}. See loaf research list.")
-    if find_export(entries, target) or chat_exists(project, namespace, target):
+    if find_export(entries, target) or chat_exists(project, namespace, target, container):
         raise TrainingError(f"{target} exists already. Choose another version, or remove it with loaf model rm {target}.")
     change_ollama(project, container, KEEP_SCRIPT, source, target, what=f"Keeping {target}", verbose=verbose)
     # Hard links: a later export replaces the folder of NAME, not its files, so the kept GGUF takes no extra space.
@@ -622,9 +811,10 @@ def remove_chat(project: Path, namespace: str, ollama_name: str, container: str 
             discard_export(project, namespace, entry["name"], verbose=verbose)
 
 
-# Convert a checkpoint below ui/ to a GGUF file in exports/ of the training volume.
+# Convert a checkpoint below ui/ to a GGUF file in exports/ of the training volume. The worker fills the folder
+# exports/.pending-NAME, which the caller renames after the import; a finished one of an earlier run is reused (EXP-3).
 def export_gguf(project: Path, namespace: str, settings: config.Settings, checkpoint: str, ollama_name: str,
-                options: dict, *, dry_run: bool, verbose: int = 0) -> tuple[str, list[str]]:
+                options: dict, *, dry_run: bool, container: str | None = None, verbose: int = 0) -> tuple[str, list[str]]:
     """Check everything that can be refused, run export.py and return the export folder name and its command."""
     require_enabled(settings)
     checkpoint = checked_checkpoint(checkpoint)
@@ -638,17 +828,34 @@ def export_gguf(project: Path, namespace: str, settings: config.Settings, checkp
     if not volume_has(project, namespace, volume_name(namespace), "/runs", f"/runs/{UI_FOLDER}/{checkpoint}/args.json"):
         raise TrainingError(f"{checkpoint} is no MS-SWIFT checkpoint below ui/ of {volume_name(namespace)}: it has no "
                             "args.json. Train in Luntu first and give the checkpoint folder relative to ui/.")
-    check_replaceable(project, namespace, ollama_name, verbose=verbose)
-    discard_export(project, namespace, name, verbose=verbose)
-    run(command, project, verbose=verbose, what="Export")
+    pending = pending_manifest(project, namespace, name, checkpoint, options, verbose=verbose)
+    check_replaceable(project, namespace, ollama_name, container=container, pending=pending, verbose=verbose)
+    if pending is not None:
+        print(f"The earlier export of {checkpoint} is complete and only lacks its import: importing it again.",
+              flush=True)
+        reset = f'for old in {PENDING}*; do [ "$old" = "$1" ] || rm -rf -- "$old"; done'
+        change_exports(project, namespace, reset, name, what="Removing stale exports", verbose=verbose)
+        return name, command
+    reset_pending(project, namespace, name, verbose=verbose)
+    run(command, project, verbose=verbose, what="Export", **captured(verbose))
     return name, command
 
 
-# Record the chat model that an export became, next to the export manifest.
-def record_import(project: Path, namespace: str, export: str, ollama_name: str, *, verbose: int = 0) -> dict:
+# Keep a worker's output for its failure message, as the other stages do; -v streams it.
+def captured(verbose: int) -> dict:
+    return {} if verbose else {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+
+
+# Record the chat model that an export became, next to the export manifest (EXP-5).
+def record_import(project: Path, namespace: str, export: str, ollama_name: str, container: str | None = None, *,
+                  verbose: int = 0) -> dict:
+    digest = ollama_digests(project, namespace, container, [ollama_name], verbose=verbose).get(ollama_name)
+    if digest is None:
+        raise TrainingError(f"Ollama does not list {ollama_name} after the import.")
     manifest = json.loads(read_output(project, namespace, f"{EXPORTS_FOLDER}/{export}/export-manifest.json",
                                       verbose=verbose))
     record = {"chat": ollama_name, "gguf_sha256": manifest["gguf"]["sha256"], "size": manifest["gguf"]["size"],
+              "ollama_digest": digest,
               "imported": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     write_output(project, namespace, f"{EXPORTS_FOLDER}/{export}/{IMPORT_RECORD}",
                  (json.dumps(record, indent=2) + "\n").encode(), verbose=verbose)
@@ -657,7 +864,7 @@ def record_import(project: Path, namespace: str, export: str, ollama_name: str, 
 
 # --- Measuring an export through Ollama ---
 # The command of the measurement worker: the research-llm network only, the dataset file read-only and the one export
-# folder as the only writable mount, so the worker sees no model, no ui/ folder and no other export.
+# folder as the only writable mount, so the worker sees no model, no ui/ folder and no other export (EXP-8).
 def measure_command(namespace: str, export: str, dataset: Path, kind: str | None, limit: int | None) -> list[str]:
     volume = volume_name(namespace)
     command = [*base_command(network=f"{namespace}_{LLM_NETWORK}"), "--label", f"{NAMESPACE_LABEL}={namespace}",
@@ -669,7 +876,7 @@ def measure_command(namespace: str, export: str, dataset: Path, kind: str | None
     return [*command, "--entrypoint", "python3", image_name(namespace), f"{SCRIPTS}/measure.py", *arguments]
 
 
-# Check that the Ollama container is on the research-llm network that the measurement worker joins.
+# Check that the Ollama container is on the research-llm network that the measurement worker joins (RUI-6).
 def require_llm_network(project: Path, namespace: str, container: str | None) -> None:
     hint = ("Enable [research.ui] (enabled = true or manual) and start the deployment with loaf run so that Ollama "
             f"joins the {LLM_NETWORK} network.")
@@ -682,7 +889,7 @@ def require_llm_network(project: Path, namespace: str, container: str | None) ->
         raise TrainingError(f"The running Ollama is not on the network {network}. {hint}")
 
 
-# Measure an exported chat model through the running Ollama with the worker's EvalScope.
+# Measure an exported chat model through the running Ollama with the worker's EvalScope (EXP-7, EXP-8).
 def measure_export(project: Path, namespace: str, settings: config.Settings, layer_dirs: Sequence[Path], export: str,
                    dataset: str, options: dict, container: str | None, *, dry_run: bool, verbose: int = 0) -> dict | None:
     """Check everything that can be refused, run measure.py and return the export's latest measurement."""
@@ -708,8 +915,15 @@ def measure_export(project: Path, namespace: str, settings: config.Settings, lay
                             + ("not imported." if not entry.get(IMPORT_RECORD) else
                                f"no longer the model {entry[IMPORT_RECORD]['chat']}.") + " Only a served export is measured.")
     require_llm_network(project, namespace, container)
-    run(command, project, verbose=verbose, what="Measurement")
+    run(command, project, verbose=verbose, what="Measurement", **captured(verbose))
     latest = next(entry for entry in outputs(project, namespace, container=container, verbose=verbose) if entry["name"] == export)
+    if not latest["served"]:
+        # Ollama replaced the model during the run, so the score may belong to another model: it is not kept.
+        change_exports(project, namespace, 'last=$(ls -d -- "$1"/measure-* | sort | tail -n 1); rm -rf -- "$last"', export,
+                       what="Discarding the measurement", verbose=verbose)
+        raise TrainingError(f"Ollama no longer serves the GGUF of export {export}: the model "
+                            f"{entry[IMPORT_RECORD]['chat']} changed during the measurement, which is discarded. "
+                            "Measure again.")
     return latest.get("measurement")
 
 
@@ -734,20 +948,6 @@ for folder in sorted(pathlib.Path("/runs/exports").iterdir()):
     found.append(entry)
 print(json.dumps(found))
 """
-# Runs inside the Ollama image: the GGUF blob that each named chat model's manifest has now, read from the volume.
-DIGEST_SCRIPT = """
-import glob, json, sys
-found = {}
-for name in sys.argv[1:]:
-    repository, _, tag = name.partition(":")
-    for path in glob.glob(f"/ollama/models/manifests*/*/library/{repository}/{tag}"):
-        for layer in json.load(open(path)).get("layers", []):
-            if layer.get("mediaType") == "application/vnd.ollama.image.model":
-                found[name] = layer["digest"].removeprefix("sha256:")
-print(json.dumps(found))
-"""
-
-
 # Describe the export folders with the live Ollama digests: the entries of loaf research list.
 def outputs(project: Path, namespace: str, *, container: str | None = None, verbose: int = 0) -> list[dict]:
     if subprocess.run(["docker", "volume", "inspect", volume_name(namespace)], cwd=project, stdout=subprocess.DEVNULL,
@@ -758,24 +958,11 @@ def outputs(project: Path, namespace: str, *, container: str | None = None, verb
     entries = json.loads(run(command, project, verbose=verbose, what="Listing the exports",
                              stdout=subprocess.PIPE).stdout)
     chats = sorted({entry[IMPORT_RECORD]["chat"] for entry in entries if IMPORT_RECORD in entry})
-    live = {}
-    if chats and container:
-        # A running Ollama names the blob of each model in `ollama show --modelfile`: FROM .../blobs/sha256-DIGEST.
-        for chat in chats:
-            shown = subprocess.run(ollama_exec(container, "show", chat, "--modelfile"), cwd=project, check=False,
-                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-            found = re.search(rb"^FROM\s+\S*sha256-([0-9a-f]{64})\s*$", shown.stdout, re.MULTILINE) \
-                if shown.returncode == 0 else None
-            if found:
-                live[chat] = found.group(1).decode()
-    elif chats:
-        command = volume_command(namespace, f"{namespace}-models", "/ollama", "python3", "-c", DIGEST_SCRIPT, *chats)
-        live = json.loads(run(command, project, verbose=verbose, what="Reading the Ollama manifests",
-                              stdout=subprocess.PIPE).stdout)
+    live = ollama_digests(project, namespace, container, chats, verbose=verbose) if chats else {}
     for entry in entries:
-        # Ollama still serves the export when the chat model's current GGUF is the exported one.
+        # Ollama still serves the export when the chat model's digest is the one that the import recorded.
         record = entry.get(IMPORT_RECORD)
-        entry["served"] = bool(record) and live.get(record["chat"]) == record["gguf_sha256"]
+        entry["served"] = bool(record) and live.get(record["chat"]) == record.get("ollama_digest")
     return entries
 
 
@@ -794,7 +981,7 @@ print(json.dumps(found))
 """
 
 
-# The research models in the volume: pinned ones by path, downloads of Luntu by their Hugging Face name.
+# The research models in the volume: pinned ones by path, downloads of Luntu by their Hugging Face name (EXP-6).
 def research_models(project: Path, namespace: str, *, verbose: int = 0) -> list[dict]:
     volume = f"{namespace}-models-research"
     if subprocess.run(["docker", "volume", "inspect", volume], cwd=project, stdout=subprocess.DEVNULL,
@@ -947,7 +1134,7 @@ def checkpoint_kind(entry: dict) -> str:
 
 
 # One line per checkpoint, with the export folders that were made from it. The step, loss and scores are those that
-# the training logged; an export whose checkpoint state changed afterwards is marked.
+# the training logged; an export whose checkpoint state changed afterwards is marked (EXP-6).
 def describe_checkpoints(found: Sequence[dict], exports: Sequence[dict]) -> list[str]:
     exported: dict[str, list[tuple[str, str | None]]] = {}
     for entry in exports:

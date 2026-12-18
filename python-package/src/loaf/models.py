@@ -123,7 +123,7 @@ def source_path(ini: Path, value: str) -> Path:
     return Path(os.path.normpath(path if path.is_absolute() else ini.parent / path))
 
 
-# Read a full 40-character commit.
+# Read a full 40-character commit (MOD-4).
 def revision_value(value: str) -> str:
     if not REVISION.fullmatch(value):
         raise ValueError(f"expected a full 40-character lowercase commit, not {value!r}. Loaf never downloads an "
@@ -164,7 +164,7 @@ def chat_name(value: str, what: str = "chat model name") -> str:
     return value if ":" in value else f"{value}:latest"
 
 
-# Read one [models.chat.<name>] section.
+# Read one [models.chat.<name>] section (MOD-2, MOD-4).
 def chat_entry(ini: Path, name: str, values) -> ChatModel:
     if not FOLDER.fullmatch(name):
         raise ValueError(f"the name {name!r} must start with a letter or digit and use only letters, digits, "
@@ -187,7 +187,7 @@ def chat_entry(ini: Path, name: str, values) -> ChatModel:
         raise ValueError(f"model_gguf or revision_gguf: {exc}") from exc
 
 
-# Read one [models.research.<name>] section.
+# Read one [models.research.<name>] section (MOD-3, MOD-4).
 def research_entry(ini: Path, name: str, values) -> ResearchModel:
     if not FOLDER.fullmatch(name):
         raise ValueError(f"the name {name!r} is the model's folder and must start with a letter or digit and use "
@@ -246,7 +246,7 @@ def listed_entries(path: Path) -> Iterator[tuple[Path, ChatModel | ResearchModel
             yield ini, entry
 
 
-# Read the model INI with its local list and reject duplicate names.
+# Read the model INI with its local list and reject duplicate names (MOD-7).
 def read(path: Path) -> ModelSet:
     """Read the selected model INI and the local list beside it: the chat models and research models, each in file
     order, the local entries last. A section in both files is an error that names both."""
@@ -364,7 +364,7 @@ class Report:
                   f"{progress.format_bytes(self.total)} {progress.format_bytes(rate)}/s {left:.0f}s", flush=True)
 
 
-# Download one file and refuse it unless its size and its published checksum match.
+# Download one file and refuse it unless its size and its published checksum match (MOD-5).
 def fetch(repository: str, revision: str, name: str, info: RepoFile, target: Path, report: Report | None = None) -> str:
     """Download one file of a pinned commit, verify it and return its SHA-256."""
     url = f"{HUGGING_FACE}/{repository}/resolve/{revision}/{urllib.parse.quote(name)}"
@@ -438,7 +438,7 @@ def manifest_of(model: ResearchModel, files: dict[str, tuple[int, str]]) -> dict
             "files": {name: {"size": size, "sha256": digest} for name, (size, digest) in sorted(files.items())}}
 
 
-# Refuse a snapshot that MS-SWIFT could not load at all.
+# Refuse a snapshot that MS-SWIFT could not load at all (MOD-6).
 def check_research_files(model: ResearchModel, names: Sequence[str]) -> None:
     if "config.json" not in names or not any(name.endswith(".safetensors") for name in names):
         raise ModelError(f"[models.research.{model.name}] has no config.json and *.safetensors weights; a research "
@@ -569,7 +569,7 @@ def import_plan(chat: Sequence[ChatImport], research: Sequence[ResearchImport], 
             "new_only": new_only}
 
 
-# The docker run arguments for the import container, without the network and with only the needed mounts.
+# The docker run arguments for the import container, without the network and with only the needed mounts (MOD-6).
 def import_command(namespace: str, scratch: Path, chat: Sequence[ChatImport], research: Sequence[ResearchImport],
                    image: str = "", new_only: bool = False) -> tuple[list[str], dict]:
     mounts: dict[Path, str] = {}
@@ -598,10 +598,11 @@ def import_command(namespace: str, scratch: Path, chat: Sequence[ChatImport], re
 # Copy the models into their volumes and register the chat models in Ollama.
 def import_models(project: Path, namespace: str, scratch: Path, chat: Sequence[ChatImport],
                   research: Sequence[ResearchImport], *, verbose: int = 0, image: str = "",
-                  new_only: bool = False) -> None:
+                  new_only: bool = False, output=None) -> None:
     """Run the import container once for all prepared models; it verifies every checksum again.
 
-    new_only refuses a model that the stores hold already, instead of registering or accepting it again."""
+    new_only refuses a model that the stores hold already, instead of registering or accepting it again. output, when
+    given, receives the container's stdout and stderr instead of the caller's terminal."""
     from .transfer import ensure_compose_volume
 
     image = image or image_name(namespace)
@@ -616,7 +617,10 @@ def import_models(project: Path, namespace: str, scratch: Path, chat: Sequence[C
         ensure_compose_volume(project, namespace, key)
     if verbose >= 2:
         print("+ " + " ".join(command), flush=True)
-    subprocess.run(command, cwd=project, check=True)
+    options = {"cwd": project, "check": True}
+    if output is not None:
+        options.update(stdout=output, stderr=output)
+    subprocess.run(command, **options)
 
 
 # Everything that one download or import needs: the prepared models, built before Docker changes anything.
@@ -658,7 +662,7 @@ def scratch_folder() -> TemporaryDirectory:
 
 
 # --- One model at a time: loaf model import and loaf model export ---
-# Describe a new path entry of the model INI for a local GGUF file or Hugging Face folder.
+# Describe a new path entry of the model INI for a local GGUF file or Hugging Face folder (MOD-5).
 def local_entry(ini: Path, name: str, path: Path) -> tuple[ModelSet, str]:
     """The model set holding the one new entry, and the INI text that adds it.
 

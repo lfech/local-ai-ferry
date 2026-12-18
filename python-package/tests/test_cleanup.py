@@ -16,6 +16,57 @@ from loaf import cli, locks, transfer
 from tests import ROOT, StockDefaultsTestCase, git_fixture_environment
 
 
+class IdleNetworkTests(unittest.TestCase):
+    """Starting and stopping remove the namespace's networks that no container uses (issue 23); each network stays its own boundary."""
+
+    LISTING = ("loaf-x_inference inference\nloaf-x_research-ui research-ui\nloaf-x_research-online research-online\n"
+               "loaf-x_web web\nloaf-x-terminal-1 \n")
+
+    def stop(self, users, online=False):
+        calls = []
+
+        def run(command, **options):
+            calls.append(command)
+            if command[:3] == ["docker", "network", "ls"]:
+                return subprocess.CompletedProcess(command, 0, self.LISTING, "")
+            if command[:2] == ["docker", "ps"]:
+                return subprocess.CompletedProcess(command, 0, users.get(command[-1].removeprefix("network="), ""), "")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        compose = cli.Compose(Path("/"), namespace="loaf-x")
+        with patch("loaf.cli.subprocess.run", run):
+            compose.remove_idle_networks({}, online=online)
+        return [command[-1] for command in calls if command[:3] == ["docker", "network", "rm"]], calls
+
+    def test_only_unused_compose_networks_go(self):
+        removed, calls = self.stop({"loaf-x_web": "abc123\n"})
+        self.assertEqual(removed, ["loaf-x_inference", "loaf-x_research-ui"])
+        # The labeled listing is the only source of names: nothing else is touched.
+        self.assertIn("label=com.docker.compose.project=loaf-x", calls[0][4])
+
+    def test_every_network_in_use_stays(self):
+        removed, _ = self.stop({name: "id\n" for name in ("loaf-x_inference", "loaf-x_research-ui", "loaf-x_web")})
+        self.assertEqual(removed, [])
+
+    def test_the_online_network_goes_only_with_the_runner(self):
+        names = lambda online: [command[-1] for command in self.stop({}, online=online)[1]
+                                if command[:3] == ["docker", "network", "rm"]]
+        self.assertNotIn("loaf-x_research-online", names(False))
+        self.assertIn("loaf-x_research-online", names(True))
+
+    def test_starts_and_container_removing_steps_clean_up(self):
+        from loaf.deployment import Step
+
+        compose = cli.Compose(Path("/"), namespace="loaf-x")
+        for step, expected in ((Step(("research",), ("rm", "--stop", "--force", "luntu-runner"), "", removes_containers=True), 1),
+                               (Step(("research",), ("stop", "luntu-runner"), ""), 0), (Step(("research",), ("up", "-d"), ""), 1)):
+            with self.subTest(arguments=step.arguments), patch("loaf.cli.subprocess.run"), \
+                    patch.object(cli.Compose, "remove_idle_networks") as idle:
+                compose.execute(step)
+                self.assertEqual(idle.call_count, expected)
+
+
+# CLN-1
 class CleanupTests(StockDefaultsTestCase):
     # Build a throwaway git checkout with an isolated XDG runtime cache.
     def setUp(self):

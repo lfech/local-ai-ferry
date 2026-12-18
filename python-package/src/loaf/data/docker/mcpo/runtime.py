@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 import traceback
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
+import warnings
 
 # Fixed container paths: prepared packages, writable state and the runtime account.
 VOL = Path("/srv/mcpo")
@@ -131,7 +132,7 @@ def report_failure(alias, stage, error, output):
     sys.stderr.flush()
 
 
-# Download every configured server into a staging tree, then stream it to stdout.
+# Download every configured server into a staging tree, then stream it to stdout (MCP-1).
 def prepare(request, target):
     failed = []
 
@@ -165,10 +166,42 @@ def prepare(request, target):
             tar.add(member, arcname=member.name)
 
 
+# Refuse an archive member whose path or link leaves target.
+def checked_member(member, root: Path):
+    destination = Path(member.name)
+    if destination.is_absolute() or ".." in destination.parts:
+        raise tarfile.TarError(f"Unsafe archive path: {member.name}")
+    resolved = (root / destination).resolve()
+    if resolved != root and root not in resolved.parents:
+        raise tarfile.TarError(f"Unsafe archive path: {member.name}")
+    if member.issym():
+        link = Path(member.linkname)
+        target_link = (resolved.parent / link).resolve() if not link.is_absolute() else link
+        if link.is_absolute() or (target_link != root and root not in target_link.parents):
+            raise tarfile.TarError(f"Unsafe archive link: {member.name}")
+    elif member.islnk():
+        link = Path(member.linkname)
+        target_link = (root / link).resolve() if not link.is_absolute() else link
+        if link.is_absolute() or ".." in link.parts or (target_link != root and root not in target_link.parents):
+            raise tarfile.TarError(f"Unsafe archive link: {member.name}")
+    if member.isdev() or member.ischr() or member.isblk() or member.isfifo():
+        raise tarfile.TarError(f"Unsafe archive member: {member.name}")
+    member.mode &= 0o777
+    return member
+
+
 # Read the streamed archive from stdin into target and verify the generation.
 def extract(target, generation):
+    root = Path(target).resolve()
     with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as tar:
-        tar.extractall(target, filter="data")
+        if getattr(tarfile, "data_filter", None):
+            tar.extractall(target, filter="data")
+        else:
+            # Python 3.11.2 and older lack the extraction filters; check members before extracting each one.
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", DeprecationWarning)
+                for member in tar:
+                    tar.extract(checked_member(member, root), target)
 
     if read(target / READY)["generation"] != generation:
         raise ValueError("prepared generation does not match")

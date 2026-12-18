@@ -56,14 +56,14 @@ RETIRED_TYPES = ("login", "vllm", "research", "research-runs")
 RENAMED_TYPES = {"webui": "chats", "terminal": "terminals", "mcpo": "tools", "research-models": "models-research",
                  "research-training": "models-training", "insight-openlit": "telemetry"}
 RETIRED_IMAGES = ("loaf/login", "loaf/vllm")
-# Archive types in backup and restore order. Each type has one destination.
+# Archive types in backup and restore order. Each type has one destination (BAK-4).
 TYPES = ("source", "config", "installers", "images", "models", "models-research", "research-datasets", "chats",
          "terminals", "tools", "models-training", "luntu", "telemetry")
 ALIASES = {"project": ("config", "installers"),
            "volumes": ("models", "models-research", "research-datasets", "chats", "terminals", "tools", "models-training",
                  "luntu")}
 REQUIRED_TYPES = {"terminals": ("chats",)}
-# Types without namespaced Docker resources or settings can restore into another namespace.
+# Types without namespaced Docker resources or settings can restore into another namespace (RST-5).
 PORTABLE_TYPES = ("source", "installers", "models", "models-research", "research-datasets", "models-training")
 # The types that hold the data of Docker volumes.
 VOLUME_TYPES = tuple(kind for kind in TYPES if kind not in ("source", "config", "installers", "images"))
@@ -101,7 +101,7 @@ TERMINAL_KEY_STAGING = ".loaf-terminal-key-"
 # The core image repositories; the namespace name or latest tags them.
 IMAGES = ("loaf/ollama-online", "loaf/ollama-offline", "loaf/open-webui")
 TERMINAL_IMAGE = "loaf/open-terminal"
-# Compose volume keys and their archive types. The namespace prefixes each volume name.
+# Compose volume keys and their archive types. The namespace prefixes each volume name (MOD-1, BAK-4).
 VOLUMES = {"models": "models", "chats": "chats"}
 COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
 COMPOSE_VOLUME_LABEL = "com.docker.compose.volume"
@@ -210,7 +210,7 @@ def type_selection(names) -> Selection:
         raise TransferError(str(exc)) from exc
 
 
-# Drop alias members for disabled services while keeping explicitly named types.
+# Drop alias members for disabled services while keeping explicitly named types (BAK-4).
 def expand_types(names, *, terminal_available: bool = True, mcpo_available: bool = False,
                  insight_available: bool = False,
                  training_available: bool = False, defaults=()) -> tuple[str, ...]:
@@ -226,7 +226,7 @@ def expand_types(names, *, terminal_available: bool = True, mcpo_available: bool
     return selection.resolve(defaults, aliases=ALIASES, available=set(TYPES) - unavailable, requires=REQUIRED_TYPES)
 
 
-# The types that the three [transfer] default_* settings select, as far as the deployment has them.
+# The types that the three [transfer] default_* settings select, as far as the deployment has them (BAK-5).
 def default_export_types(project: Path, settings: config.Settings, *, terminal: bool, mcpo_enabled: bool,
                          insight_enabled: bool, training_enabled: bool) -> tuple[str, ...]:
     """The archive types of an export without types: the listed volumes and optional parts, and images when any
@@ -283,7 +283,7 @@ def export_images(project: Path, settings: config.Settings, namespace: str, grou
     return tuple(dict.fromkeys(images))
 
 
-# Choose a unique timestamped backup folder name.
+# Choose a unique timestamped backup folder name (BAK-1).
 def backup_path(directory: Path, *, namespace: str = config.DEPLOYMENT) -> Path:
     """A new backup folder: YYYYMMDD-HHMM_local-ai-ferry, with the namespace name before the suffix."""
     name = "_".join(part for part in (f"{datetime.now():%Y%m%d-%H%M}", config.namespace_name(namespace),
@@ -497,7 +497,7 @@ class RestoredBackup:
     settings: config.Settings | None
 
 
-# Reject malformed or unknown manifests before anything touches Docker or disk.
+# Reject malformed or unknown manifests before anything touches Docker or disk (BAK-2, RST-1).
 def validate_manifest(data, minimum: int, name: str) -> dict:
     # Build a manifest error with a consistent prefix.
     def invalid(detail: str) -> TransferError:
@@ -643,7 +643,7 @@ def stream_source(selection: Path) -> bool:
     return not (stat.S_ISREG(mode) or stat.S_ISDIR(mode))
 
 
-# Open a pipe once, consume its manifest, and leave the rest for unpack.
+# Open a pipe once, consume its manifest, and leave the rest for unpack (RST-4).
 def open_stream(selection: Path, minimum: int) -> Archive:
     label = "standard input" if selection == STDIN else selection.name
     raw = HashingReader(sys.stdin.buffer if selection == STDIN else selection.open("rb"))
@@ -717,7 +717,7 @@ class HashingReader:
         return data
 
 
-# Dispatch content checks by member name; images report their platforms.
+# Dispatch content checks by member name; images report their platforms (RST-2).
 def check_member(name: str, stream):
     """Validate one archive member while it is read. Restore and backup --verify run the same checks.
 
@@ -879,7 +879,7 @@ class HashingWriter:
         self.output.flush()
 
 
-# Publish the manifest first, then compress members in manifest order.
+# Publish the manifest first, then compress members in manifest order (BAK-2).
 def write_archive(staging: Path, pending: Path, manifest: dict, compression_level: int) -> str:
     """Write the gzip-compressed archive, loaf.json first, and return the SHA-256 of the archive file."""
     data = (json.dumps(manifest, indent=2) + "\n").encode()
@@ -979,7 +979,7 @@ def check_file_members(members: Iterable[tarfile.TarInfo], prefix: str, label: s
                                 f"archived in {prefix}/.")
 
 
-# Stream-check a tar as a file archive.
+# Stream-check a tar as a file archive (RST-2).
 def check_files(source, prefix: str, label: str | None = None) -> None:
     with tar_stream(source) as archive:
         check_file_members(archive, prefix, member_label(source, label))
@@ -1062,15 +1062,36 @@ def tar_stats(path: Path) -> dict:
     return {"files": len(sizes), "bytes": sum(sizes)}
 
 
+# The configured secret files that a config export never includes, whatever their suffix.
+def config_secret_paths(project: Path, settings: config.Settings, *, exclude_file: Path | None = None) -> set[Path]:
+    """Resolved paths of the terminal key, Luntu accounts and keys, their passwords and the insight secrets."""
+    accounts = training.accounts_file(project, settings)
+    paths = {
+        config.terminal_secret_path(project, settings.terminal_server_secret_file),
+        accounts,
+        training.passwords_file(accounts),
+        assets.deployment_path(project, training.SIGNING_KEY),
+        assets.deployment_path(project, training.RUNNER_KEY),
+        *(insight.secret_file(settings, project, name) for name in insight.DASHBOARDS),
+    }
+    if exclude_file is not None:
+        paths.add(exclude_file)
+    return {path.resolve() for path in paths}
+
+
 # The configuration files that an export archives, with the links among them checked.
 def config_entries(config_dir: Path, *, exclude_file: Path | None,
-                   mcpo_definition: Path | None = None) -> list[tuple[Path, str]]:
-    """Settings and saved Modelfiles. Links stay links and must name one of the archived files."""
+                   mcpo_definition: Path | None = None,
+                   project: Path | None = None, settings: config.Settings | None = None) -> list[tuple[Path, str]]:
+    """Settings and saved Modelfiles, without configured secrets. Links stay links and must name an archived file."""
+    if settings is None:
+        settings = config.load(config_dir)
+    excluded = config_secret_paths(project or config_dir.parent, settings, exclude_file=exclude_file)
     selected = Path(os.path.abspath(mcpo_definition)) if mcpo_definition is not None else None
     files = sorted(path for path in config_dir.rglob("*")
                    if (path.suffix in CONFIG_SUFFIXES or path == selected or path.name == mcpo.DEFINITION)
                    and path.is_file()
-                   and path.resolve() != exclude_file) if config_dir.is_dir() else []
+                   and path.resolve() not in excluded) if config_dir.is_dir() else []
 
     # Links must resolve to a regular configuration file in this archive.
     regular = {path for path in files if not path.is_symlink()}
@@ -1089,9 +1110,11 @@ def config_entries(config_dir: Path, *, exclude_file: Path | None,
 
 # Archive only configuration files and reject links that leave the set.
 def archive_config(config_dir: Path, destination: Path, *, exclude_file: Path | None,
-                   mcpo_definition: Path | None = None) -> None:
+                   mcpo_definition: Path | None = None,
+                   project: Path | None = None, settings: config.Settings | None = None) -> None:
     write_tar(destination, "Archive config.tar",
-              config_entries(config_dir, exclude_file=exclude_file, mcpo_definition=mcpo_definition))
+              config_entries(config_dir, exclude_file=exclude_file, mcpo_definition=mcpo_definition,
+                             project=project, settings=settings))
 
 
 # Explain how to cache the toolkit packages that GPU inference needs.
@@ -1492,7 +1515,7 @@ def existing_volume(project: Path, name: str) -> dict | None:
     return volume
 
 
-# Preflight an existing volume so restore never overwrites data.
+# Preflight an existing volume so restore never overwrites data (RST-3).
 def require_empty_volume(project: Path, namespace: str, name: str) -> dict | None:
     """Refuse an existing restore target that is in use or holds data, before the restore changes anything.
 
@@ -1580,7 +1603,7 @@ def copy_payload(read: Callable[[int], bytes], destination, progress: Progress) 
         progress.advance(len(block))
 
 
-# Run a Docker helper while preserving its diagnostics for failures.
+# Run a Docker helper while preserving its diagnostics for failures (RST-7).
 def docker_archive(project: Path, command: list[str], path: Path, label: str, *, send: bool = False) -> None:
     # A send knows its size up front; a receive discovers bytes as they arrive.
     total = path.stat().st_size if send else None
@@ -2370,7 +2393,7 @@ def check_export(project: Path, destination: Path, types: tuple[str, ...], *, na
     return credentials
 
 
-# Build one validated archive from staged member tars.
+# Build one validated archive from staged member tars (BAK-1, BAK-5, BAK-6).
 def backup(
     project: Path,
     destination: Path,
@@ -2432,7 +2455,7 @@ def backup(
             add("source", "source.tar", **tar_stats(staging / "source.tar"))
         if "config" in types:
             archive_config(config_dir, staging / "config.tar", exclude_file=terminal_key,
-                           mcpo_definition=mcpo_definition)
+                           mcpo_definition=mcpo_definition, project=project, settings=secret_settings)
             add("config", "config.tar", **tar_stats(staging / "config.tar"))
         if "installers" in types:
             print("  Collecting cached installers…", file=sys.stderr, flush=True)
@@ -2731,10 +2754,10 @@ def previous_export(directory: Path, namespace: str, minimum: int) -> tuple[Path
         return folder, {}
 
 
-# Show what an export would save against the newest earlier export of the namespace.
+# Show what an export would save against the newest earlier export of the namespace (BAK-7).
 def export_review(project: Path, namespace: str, types: Sequence[str], images: Sequence[str], *,
                   previous: tuple[Path, dict] | None, config_dir: Path, terminal_key: Path,
-                  mcpo_definition: Path | None = None) -> str:
+                  mcpo_definition: Path | None = None, settings: config.Settings | None = None) -> str:
     """The review table of an export: each selected part as the previous export recorded it and as it is now.
 
     File counts of the project parts come from the file lists that the export archives. Volumes are counted in
@@ -2755,11 +2778,12 @@ def export_review(project: Path, namespace: str, types: Sequence[str], images: S
         try:
             entries = {"source": lambda: source_entries(project, exclude_file=terminal_key),
                        "config": lambda: config_entries(config_dir, exclude_file=terminal_key,
-                                                        mcpo_definition=mcpo_definition),
+                                                        mcpo_definition=mcpo_definition,
+                                                        project=project, settings=settings),
                        "installers": lambda: installer_entries(project, exclude_file=terminal_key,
                                                                prepare_wheels=False, warn=False)}[kind]()
             after = files_text(entry_stats(entries))
-        except (OSError, SetupError, subprocess.CalledProcessError):
+        except (OSError, config.ConfigError, SetupError, subprocess.CalledProcessError):
             after = "unknown"
         rows.append((kind, "files", before(kind), after))
 
@@ -2798,9 +2822,9 @@ def missing_core_images(project: Path, namespace: str, archive: "Archive", reque
         return []
 
 
-# Show what an import would change against what this host holds now.
+# Show what an import would change against what this host holds now (BAK-7).
 def import_review(project: Path, namespace: str, archive: "Archive", requested: Sequence[str], *,
-                  config_dir: Path, terminal_key: Path) -> str:
+                  config_dir: Path, terminal_key: Path, settings: config.Settings | None = None) -> str:
     """The review table of an import: each requested part as this host holds it now and as the archive records it.
 
     The archive side is read from loaf.json alone. Format 3 archives record no file counts, sizes or image
@@ -2815,11 +2839,12 @@ def import_review(project: Path, namespace: str, archive: "Archive", requested: 
             continue
         try:
             entries = {"source": lambda: source_entries(project, exclude_file=terminal_key) if (project / ".git").is_dir() else [],
-                       "config": lambda: config_entries(config_dir, exclude_file=terminal_key),
+                       "config": lambda: config_entries(config_dir, exclude_file=terminal_key,
+                                                        project=project, settings=settings),
                        "installers": lambda: installer_entries(project, exclude_file=terminal_key,
                                                                prepare_wheels=False, warn=False)}[kind]()
             current = files_text(entry_stats(entries))
-        except (OSError, SetupError, TransferError, subprocess.CalledProcessError):
+        except (OSError, config.ConfigError, SetupError, TransferError, subprocess.CalledProcessError):
             current = "unknown"
         rows.append((kind, "files", current, files_text(recorded[kind])))
 
@@ -2847,7 +2872,7 @@ def report(title: str, *fields: tuple[str, str | Path]) -> str:
     return "\n".join([title, *(f"  {label:<{width}}  {value}" for label, value in fields)])
 
 
-# Run restore's archive validation without touching Docker state.
+# Run restore's archive validation without touching Docker state (BAK-3, RST-4).
 def verify_backup(archive: Archive, namespace: str, *, sha256_hex: str | None = None) -> None:
     """Run restore's archive checks on the stream, without Docker or temporary copies."""
     print(report("Check export archive", ("Archive", archive.location)), file=sys.stderr, flush=True)
@@ -2921,7 +2946,7 @@ def setup_from_archive(archive: Archive, project: Path, *, installers: bool) -> 
     return None
 
 
-# Resolve requested restore types against what the archive actually holds.
+# Resolve requested restore types against what the archive actually holds (RST-5).
 def requested_types(archive: Archive, types) -> tuple[str, ...]:
     """The types a restore applies: all of the archive's types, or the selected ones.
 
@@ -3029,7 +3054,7 @@ def check_import(project: Path, archive: Archive, types, *, namespace: str) -> N
     import_targets(existing, archive, requested_types(archive, types), namespace)
 
 
-# Apply a verified archive in dependency order, rolling back new volumes.
+# Apply a verified archive in dependency order, rolling back new volumes (RST-3, RST-6).
 def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection | None = None, *,
             namespace: str = config.DEPLOYMENT,
             settings: config.Settings | None = None, configuration: tuple[tuple[Path, ...], Path, str] | None = None,

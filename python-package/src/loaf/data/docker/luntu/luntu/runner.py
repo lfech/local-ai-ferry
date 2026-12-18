@@ -75,6 +75,7 @@ def last_json_line(text: str):
     raise ValueError("the probe printed no JSON")
 
 
+# RUI-10
 class Runner:
     def __init__(self, config: Config, docker: Docker, key: str):
         self.config, self.docker, self.key = config, docker, key
@@ -194,6 +195,7 @@ class Runner:
         job.status, job.finished, job.done_at = status, now(), time.monotonic()
         job.error = error or job.error
 
+    # RUI-11
     def batch_for(self, job: Job, gpus: dict) -> dict:
         spec = job.spec
         arguments, request = spec.get("arguments") or {}, spec.get("autobatch") or {}
@@ -285,6 +287,7 @@ class Runner:
         last = [line for line in job.lines if line.strip()][-1:] or ["no output"]
         self.finish(job, "succeeded" if code == 0 else "failed", None if code == 0 else last[0][:300])
 
+    # RES-3, RUI-10
     async def lane(self, name: str):
         while True:
             job = await self.queues[name].get()

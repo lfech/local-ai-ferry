@@ -76,7 +76,7 @@ WEBUI_PLACEHOLDER = "webui.example.invalid"
 
 
 def reverse_proxy_config(server: str, sites: Sequence[tuple[str | None, str, int]], notes: Sequence[str] = ()) -> str:
-    """One TLS site per (public host name, published backend, listening port), and a comment line per note.
+    """One TLS site per (public host name, published backend, listening port), and a comment line per note (ACC-1, INT-1).
 
     A site without a host name, such as Open WebUI, keeps a placeholder to replace.
     """
@@ -91,7 +91,7 @@ def reverse_proxy_config(server: str, sites: Sequence[tuple[str | None, str, int
     return header.replace("{replace}", "\n# ".join((replace, *notes))) + "".join(blocks)
 
 
-# Render a systemd unit that keeps the offline deployment running attached.
+# Render a systemd unit that keeps the offline deployment running attached (INT-1).
 def systemd_unit(project: Path, launcher: Sequence[str], uid: int, *, cpu: bool = False) -> str:
     directory = str(project).replace("%", "%%")
 
@@ -143,7 +143,7 @@ def editor_models(models: Iterable[tuple[str, str]]) -> Iterable[tuple[str, str]
 
 
 def continue_config(webui_url: str, models: Iterable[tuple[str, str]]) -> str:
-    """Render Continue YAML from pairs of Ollama aliases and model references."""
+    """Render Continue YAML from pairs of Ollama aliases and model references (INT-1)."""
     lines = [
         "# VS Code Continue integration config.",
         "# Generate an Open WebUI API key and replace each apiKey placeholder.",
@@ -187,7 +187,7 @@ def continue_config(webui_url: str, models: Iterable[tuple[str, str]]) -> str:
 
 
 def kilo_config(webui_url: str, models: Iterable[tuple[str, str]], context_length: int) -> str:
-    """Render Kilo Code JSONC with a provider for Open WebUI chat completions."""
+    """Render Kilo Code JSONC with a provider for Open WebUI chat completions (INT-1)."""
     limit = {"context": context_length, "output": max(1, min(4096, context_length // 4))}
     entries = {model_id: {"name": name, "limit": limit} for model_id, name in editor_models(models)}
     default_model = "loaf/" + next(iter(entries))

@@ -37,7 +37,7 @@
   ["cached_dataset", "list", "path"],
   ["cached_val_dataset", "list", "path"],
   ["callbacks", "list", "safe"],
-  ["check_model", "bool", "safe"],
+  ["check_model", "bool", "managed"],
   ["columns", "json", "safe"],
   ["create_checkpoint_symlink", "bool", "safe"],
   ["custom_dataset_info", "list", "path"],

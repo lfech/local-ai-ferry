@@ -12,7 +12,7 @@
 [![Browser Workflow · 2026-12-16 22:35 — 6/6 passed](docs/badges/browser.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
 
 Local AI Ferry prepares and runs local AI deployments and transfers them to
-offline or air-gapped machines (web-connected usage is also supported). 
+offline or air-gapped machines (web-connected usage is also supported).
 Its `loaf` CLI runs Ollama and Open WebUI with Docker Compose on Debian or
 Debian in WSL2. It uses NVIDIA acceleration by default and also supports CPU
 inference and [AMD ROCm](docs/launcher.md#serve-on-amd-gpus).

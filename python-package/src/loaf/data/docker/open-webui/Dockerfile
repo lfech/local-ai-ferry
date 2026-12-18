@@ -6,7 +6,7 @@ ARG OPEN_WEBUI_IMAGE=ghcr.io/open-webui/open-webui:v0.13.4-slim@sha256:0c4439e78
 FROM ${OPEN_WEBUI_IMAGE}
 
 # Disable the unused API backend, automatic online fetches and telemetry.
-# These are application settings; network routing is defined in compose.yml.
+# These are application settings; network routing is defined in compose.yml (SYS-1, SYS-2, NET-5, GEN-5).
 ENV OLLAMA_BASE_URL=http://ollama-offline:11434 \
     ENABLE_OLLAMA_API=true \
     ENABLE_OPENAI_API=false \

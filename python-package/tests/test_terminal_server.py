@@ -79,7 +79,7 @@ KEY_FORMAT_CASES = (
 )
 
 
-# Settings map terminal-server options onto Compose profiles and variables.
+# Settings map terminal-server options onto Compose profiles and variables (TRM-1, TRM-4, TRM-6).
 class TerminalServerSettingsTests(StockDefaultsTestCase):
     # Selected profiles, a custom secret path and CPU and palette values reach Compose.
     def test_selected_profiles_and_secret_path(self):
@@ -311,7 +311,8 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             # Execute must reference the source overlay and leave the project untouched.
             with patch.object(compose, "variables", return_value=variables), patch("loaf.cli.subprocess.run") as run:
                 compose.execute(step)
-            self.assertIn(str(DATA / "compose.terminal-apt-source.yml"), run.call_args.args[0])
+            compose_call = next(call for call in run.call_args_list if call.args[0][:2] == ["docker", "compose"])
+            self.assertIn(str(DATA / "compose.terminal-apt-source.yml"), compose_call.args[0])
             self.assertEqual(list(project.iterdir()), [source])
 
     # Verbose preview and execution must not reveal credentials embedded in an APT source.
@@ -352,7 +353,7 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
                             config.read_terminal_secret(key)
 
 
-# Docker-free provisioner tests that need aiohttp for the app and WebSocket clients.
+# Docker-free provisioner tests that need aiohttp for the app and WebSocket clients (TRM-2, TRM-3, TRM-4, TRM-6, TRM-7, TRM-8).
 @unittest.skipUnless(ClientSession, "Install aiohttp to run the Docker-free provisioner tests.")
 class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
     # Load a fresh provisioner module and a random container credential per test.
@@ -990,17 +991,8 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn(("POST", "/containers/stopped/start", None), docker.calls)
         self.assertFalse([call for call in docker.calls if call[1] == "/containers/create"])
 
-        # An older runtime format is not resumed and is reported before any change.
+        # A container from another configuration is replaced.
         stopped["Config"]["Labels"][module.REVISION] = "earlier"
-        stopped["Config"]["Entrypoint"] = ["/usr/local/bin/python", "/run/loaf-terminal/runner.py"]
-        docker.calls.clear()
-        with self.assertRaises(web.HTTPServiceUnavailable) as unavailable:
-            await manager.open(key, owner_key, "chat-1")
-        self.assertIn("previous terminal runtime", unavailable.exception.text)
-        self.assertEqual(docker.calls, [("GET", f"/containers/{name}/json", None)])
-
-        # A current-format container from another configuration is replaced.
-        stopped["Config"].pop("Entrypoint")
         docker.calls.clear()
         docker.responses.update({
             ("GET", f"/networks/{name}"): [None, None, network], ("POST", "/containers/create"): [
@@ -1073,14 +1065,12 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
         for session, running, revision in (("chat-running", True, manager.revision),
                                            ("chat-extra", True, manager.revision),
                                            ("temporary:chat", False, manager.revision),
-                                           ("chat-changed", False, "earlier"), ("chat-legacy", True, "earlier"),
+                                           ("chat-changed", False, "earlier"),
                                            ("", False, manager.revision)):
             key = module.workspace_key(owner_key, session)
             labels = policy.container_labels(key, owner_key, session, revision)
             containers[key] = {"Id": session or "draft", "State": {"Running": running}, "Config": {"Labels": labels},
                                "Names": ["/" + policy.asset_name(key)], "Labels": labels}
-        legacy = containers[module.workspace_key(owner_key, "chat-legacy")]
-        legacy["Config"]["Entrypoint"] = ["/usr/local/bin/python", "/run/loaf-terminal/runner.py"]
         foreign = {**containers[module.workspace_key(owner_key, "chat-running")], "Id": "foreign",
                    "Names": ["/someone-else"]}
 
@@ -1098,13 +1088,11 @@ class ProvisionerTests(unittest.IsolatedAsyncioTestCase):
         manager.park = AsyncMock()
         manager.remove = AsyncMock()
 
-        # Initialize must log the legacy case, recover one container and park or remove the rest.
-        with self.assertLogs(module.LOG, level="WARNING") as messages:
-            await manager.initialize()
-        self.assertIn("Preserved older terminal workspace", messages.output[0])
+        # Initialize must recover one container and park or remove the rest.
+        await manager.initialize()
         self.assertEqual(manager.active, {module.workspace_key(owner_key, "chat-running"): "recovered"})
         self.assertEqual(sorted(call.args[1] for call in manager.park.await_args_list),
-                         ["chat-extra", "chat-legacy", "draft"])
+                         ["chat-extra", "draft"])
         self.assertEqual(sorted(call.args[0] for call in manager.remove.await_args_list),
                          ["chat-changed", "temporary:chat"])
 
@@ -1991,7 +1979,7 @@ def check_runner_api_dependencies():
         raise AssertionError("The runner API test requires httpx. Run `loaf setup test-packages` in the test environment.")
 
 
-# Real runner API tests that exercise the pinned Open Terminal package.
+# Real runner API tests that exercise the pinned Open Terminal package (TRM-5).
 @unittest.skipUnless(importlib.util.find_spec("open_terminal"), "Install the pinned Open Terminal for API tests.")
 class RunnerTests(unittest.IsolatedAsyncioTestCase):
     preconditions = (Precondition("Open Terminal runner API dependencies", check_runner_api_dependencies),)

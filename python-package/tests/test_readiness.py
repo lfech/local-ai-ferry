@@ -15,6 +15,7 @@ from loaf import cli, config, insight, readiness, transfer
 from tests import ROOT, StockDefaultsTestCase
 
 
+# STS-1, GEN-1, INS-4
 class ReadinessTests(StockDefaultsTestCase):
     # The insight profile's health is reported from containers, and a failing service is named.
     def test_insight_status_reports_the_health_of_each_service(self):

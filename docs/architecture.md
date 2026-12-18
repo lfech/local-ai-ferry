@@ -79,8 +79,8 @@ flowchart LR
 ```mermaid
 flowchart LR
   INI[models.ini] -->|loaf download: Hugging Face, pinned| HOST[Host files]
-  INI -->|loaf import: local paths| HOST
-  HOST -->|ollama create, no network| OLL[(ollama: GGUF chat models)]
+  INI -->|loaf model import: local paths| HOST
+  HOST -->|ollama create, no network| OLL[(models: GGUF chat models)]
   HOST -->|copy with loaf-model.json| RM[(models-research: safetensors)]
   OLL --> OLLAMA[Ollama] --> WEBUI[Open WebUI]
 ```

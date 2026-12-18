@@ -84,14 +84,14 @@ PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "research.training
                      "insight.telemetry", "insight.openlit", "package")
 
 
-# Attach the section, parser, key and Compose variable to a dataclass field.
+# Attach the section, parser, key and Compose variable to a dataclass field (CFG-2).
 def setting(section: str, parse, default, *, key: str | None = None, env: str | None = None):
     """Declare a config.ini setting: its section, the parser that validates its text, its built-in default, its key
     when the field name does not give it, and the Compose variable that passes it on unchanged, if any."""
     return dataclasses.field(default=default, metadata={"section": section, "key": key, "parse": parse, "env": env})
 
 
-# Turn a deployment name into its Compose project, validating it before it reaches Docker.
+# Turn a deployment name into its Compose project, validating it before it reaches Docker (SRV-4).
 def namespace(name: str) -> str:
     """The deployment's Compose project, loaf-NAME, which starts the names of its containers, networks and volumes."""
     if not name:
@@ -242,7 +242,7 @@ def system_config_value(value: str) -> Path | None:
     return Path(value) if value else None
 
 
-# Reject empty references, whitespace that would split the image name and a digest, which belongs in the hash setting.
+# Reject empty references, whitespace that would split the image name and a digest, which belongs in the hash setting (IMG-3).
 def image_value(value: str) -> str:
     if not value or any(character.isspace() for character in value):
         raise ValueError("expected a nonempty image reference without spaces")
@@ -253,7 +253,7 @@ def image_value(value: str) -> str:
     return value
 
 
-# Accept a SHA-256 image digest in hex, or empty for an unpinned tag.
+# Accept a SHA-256 image digest in hex, or empty for an unpinned tag (SYS-3, GEN-6).
 def image_hash_value(value: str) -> str:
     if value and not re.fullmatch(r"[0-9a-f]{64}", value):
         raise ValueError("expected 64 lowercase hexadecimal digits of the image's SHA-256 digest, or empty to leave "
@@ -262,7 +262,7 @@ def image_hash_value(value: str) -> str:
     return value
 
 
-# Build a parser for one image's recipe variant.
+# Build a parser for one image's recipe variant (IMG-3).
 def image_mode_value(modes: tuple[str, ...]):
     def parse(value: str) -> str:
         if value not in modes:
@@ -273,7 +273,7 @@ def image_mode_value(modes: tuple[str, ...]):
     return parse
 
 
-# The Compose reference of an upstream base: the tag, pinned by digest when one is set.
+# The Compose reference of an upstream base: the tag, pinned by digest when one is set (SYS-3, GEN-6).
 def image_reference(image: str, digest: str) -> str:
     return f"{image}@sha256:{digest}" if digest else image
 
@@ -517,6 +517,7 @@ class Settings:
     terminal_server_image: str = setting("images", image_value, OPEN_TERMINAL_IMAGE)
     terminal_server_image_hash: str = setting("images", image_hash_value, OPEN_TERMINAL_IMAGE_HASH)
 
+    # OLL-2
     context_length: int = setting("ollama", positive_int, 16384, env="LOAF_INI_CONTEXT_LENGTH")
     startup_timeout: int = setting("ollama", positive_int, 60, env="LOAF_INI_STARTUP_TIMEOUT")
     cuda_visible_devices: str = setting("ollama", str, "")
@@ -812,7 +813,7 @@ def select_file(directories: Sequence[Path], name: str | Path) -> Path:
     return directories[-1] / name
 
 
-# Merge layers in order and run the cross-setting checks that need the final values.
+# Merge layers in order and run the cross-setting checks that need the final values (CFG-1, CFG-3).
 def load(*directories: Path, system: bool = False) -> Settings:
     """Apply settings from each directory in order, starting with the built-ins."""
     values = {}
@@ -843,7 +844,7 @@ def system_directory() -> Path | None:
     return Path(configured) if configured else None
 
 
-# Assemble the layer order and let only the project layer move or skip the system layer.
+# Assemble the layer order and let only the project layer move or skip the system layer (CFG-1).
 def layers(defaults: Path, local: Path) -> tuple[Path, ...]:
     """Return the packaged defaults, the system configuration and the project's configuration.
 

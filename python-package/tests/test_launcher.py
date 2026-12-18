@@ -21,7 +21,7 @@ PINNED = '[models.chat.example]\nmodel_gguf = hf.co/owner/example:Q4_K_M\nrevisi
 
 
 # --- Ordering, failure boundaries and explicit Compose arguments ---
-# Plan construction for mode transitions, ordering and failure boundaries.
+# Plan construction for mode transitions, ordering and failure boundaries (SYS-4, LCH-3, LCH-4, LCH-6, SRV-1, SRV-2, SRV-3, IMG-1, IMG-2, OLL-3).
 class PlanTests(unittest.TestCase):
     models = [models.ChatModel('one', 'one:latest'), models.ChatModel('two', 'two:latest')]
 
@@ -233,7 +233,7 @@ class PlanTests(unittest.TestCase):
 
 
 # --- Copyable commands are shell-specific; execution still uses argument lists ---
-# Copyable commands are shell-specific; execution still uses argument lists.
+# Copyable commands are shell-specific; execution still uses argument lists (LCH-5).
 class CommandDisplayTests(unittest.TestCase):
     # PowerShell quotes apostrophes and literal special characters.
     def test_powershell_quotes_apostrophes_and_literal_special_characters(self):
@@ -320,7 +320,7 @@ class CommandDisplayTests(unittest.TestCase):
 
 
 # --- Real OS locking: contention, exceptions and a separate interpreter ---
-# Real OS locking: contention, exceptions and a separate interpreter.
+# Real OS locking: contention, exceptions and a separate interpreter (LCH-1).
 class LockTests(unittest.TestCase):
     # Overlapping launches are rejected and the lock is reusable afterwards.
     def test_overlapping_launches_are_rejected_and_release_allows_reuse(self):
@@ -360,7 +360,7 @@ class LockTests(unittest.TestCase):
 
 
 # --- Public help and CLI diagnostics ---
-# Public help and CLI diagnostics.
+# Public help and CLI diagnostics (LCH-7, DOC-1).
 class HelpTests(unittest.TestCase):
     # Read one help screen and prove it does not load config or run Docker.
     def read_help(self, *arguments):
@@ -463,7 +463,7 @@ class HelpTests(unittest.TestCase):
         self.assertNotIn("\nOptions:\n", self.read_help("integration", "tether", "--help"))
 
 
-# CLI behavior against a minimal project directory.
+# CLI behavior against a minimal project directory (LCH-2, LCH-4, LCH-5, LCH-7, OUT-4, SRV-2, SRV-3, CFG-4, GEN-4, OLL-3).
 class CliTests(StockDefaultsTestCase):
     # Give each test its own project directory with a settings file.
     def setUp(self):
@@ -665,7 +665,8 @@ class CliTests(StockDefaultsTestCase):
                 redirect_stderr(io.StringIO()) as status,
             ):
                 self.assertEqual(self.invoke(*verbose, 'run', 'offline'), 0)
-                self.assertEqual(run.call_count, 3)
+                compose_calls = [call for call in run.call_args_list if call.args[0][:2] == ['docker', 'compose']]
+                self.assertEqual(len(compose_calls), 3)
                 commands = [line for line in output.getvalue().splitlines() if line.startswith('+ ')]
                 self.assertEqual(len(commands), 3 if verbose else 0)
                 self.assertIn('Open WebUI are ready:\n  Open WebUI  http://localhost:3000\n', output.getvalue())

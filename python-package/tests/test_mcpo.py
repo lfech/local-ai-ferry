@@ -34,7 +34,7 @@ def webui_connections_module():
     return connections
 
 
-# Definition validation and CLI/plan integration for MCPO.
+# Definition validation and CLI/plan integration for MCPO (MCP-1).
 class McpoDefinitionTests(StockDefaultsTestCase):
     # Checked-in examples are valid and named as documented.
     def test_example_definitions_validate(self):

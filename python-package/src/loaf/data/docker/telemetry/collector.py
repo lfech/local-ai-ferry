@@ -33,7 +33,7 @@ def exporter(endpoint: str, retry_seconds: int):
     }
 
 
-# Build the collector config: traces to OpenLIT.
+# Build the collector config: traces to OpenLIT (INS-1).
 def configuration(environ: dict[str, str]) -> dict:
     """The collector configuration as JSON, which the collector reads as YAML."""
     retry = int(environ.get("LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS", "120"))

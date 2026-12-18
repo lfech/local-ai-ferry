@@ -16,6 +16,7 @@ from tests import ROOT, StockDefaultsTestCase
 PIN = "a" * 40
 
 
+# INT-1, ACC-1
 class IntegrationTests(StockDefaultsTestCase):
     # Isolate a project whose paths contain characters that need quoting.
     def setUp(self):

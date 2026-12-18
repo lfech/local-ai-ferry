@@ -88,7 +88,7 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
     return arguments, options, values
 
 
-# Render the Bash completion script from the derived tables.
+# Render the Bash completion script from the derived tables (DOC-1).
 def script(*, system: bool = False) -> str:
     from . import cli
 

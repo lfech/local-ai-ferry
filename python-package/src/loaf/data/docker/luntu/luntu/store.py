@@ -33,6 +33,7 @@ def new_id(prefix: str) -> str:
     return prefix + os.urandom(6).hex()
 
 
+# RUI-8
 class Store:
     def __init__(self, path: str):
         self.db = sqlite3.connect(path, isolation_level=None)
@@ -68,14 +69,20 @@ class Store:
     def projects(self, account: str) -> list[dict]:
         return self.many("SELECT * FROM projects WHERE account = ? ORDER BY created, id", account)
 
-    def delete_project(self, account: str, project: str):
-        """Remove the project and its runs, except runs that another project's run continues from. Datasets stay."""
+    def delete_project(self, account: str, project: str) -> list[str]:
+        """Remove the project and its runs, except runs that another project's run continues from. Datasets stay.
+
+        Returns the ids of the runs whose ledger rows were deleted."""
         others = [run for run in self.runs(account) if run["project"] != project]
+        deleted = []
         for run in self.runs(account, project):
-            if not any(f"/{project}/{run['id']}/" in (other["model"] or "") for other in others):
+            if not any(isinstance(other["model"], str) and f"/{project}/{run['id']}/" in other["model"]
+                       for other in others):
                 self.delete_run(run["id"])
+                deleted.append(run["id"])
         self.db.execute("UPDATE datasets SET project = NULL WHERE account = ? AND project = ?", (account, project))
         self.db.execute("DELETE FROM projects WHERE account = ? AND id = ?", (account, project))
+        return deleted
 
     # --- Datasets ---
     def add_dataset(self, account: str, dataset: str, project: str | None, name: str, check: dict, sha256: str,

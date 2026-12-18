@@ -12,6 +12,7 @@ export interface Autobatch {
 	nproc: number;
 	per_device_batch: number;
 	grad_accum: number;
+	gpus?: number[];
 	global_batch?: number;
 	reason?: string;
 	estimate_mib?: number;
@@ -21,6 +22,7 @@ export interface Metric {
 	epoch?: number;
 	loss?: number;
 	lr?: number;
+	memory_gib?: number; // memory that PyTorch reserved so far
 	eval?: Record<string, number>;
 }
 export interface Checkpoint {

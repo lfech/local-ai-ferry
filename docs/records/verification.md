@@ -1,5 +1,5 @@
 # Verification record
- 
+
 [Project overview](../../README.md) · [Verification guide](../specification/testing.md)
 
 Automated suite reports from `loaf test --badges` are in the
@@ -8,6 +8,99 @@ Automated suite reports from `loaf test --badges` are in the
 Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
+
+## 2026-12-18 21:45 CET — Author test rehearsal on the GPU host
+
+- Scope: the 20 steps of the [author test](../proposals/llm-research/author-test.md) on the RTX 4070 Ti SUPER (WSL2)
+  in namespaces `m1` and `m1b`, from a copy of the uncommitted working tree (not `HEAD`); Luntu and Open WebUI steps
+  driven by a Playwright script in `mcr.microsoft.com/playwright/python:v1.66.0-noble` with host networking, the
+  rest through the CLI and Open WebUI's API. Step 15 (online download) was skipped. The default deployment kept
+  running.
+- Observed per step: 1 build from cache in 3 s, download 47 s. 2 accounts, `run offline` 14 s, `run research` 10 s.
+  3 wrong password refused, Dark kept after reload. 4 `ferry-facts` valid (30 rows, messages); broken file listed with
+  the JSON and mixed-format errors and stored as `invalid`. 5 auto batch 2 × 8, reason "1 GPU with at least 15085 MiB
+  free" while `nvidia-smi` showed 14449 MiB free. 6 YAML `learning_rate: 0.0002`, Apply, Revert, Reset all and the
+  `push_to_hub` refusal as described. 7 manual 4 × 1, 240 steps in about 55 s, loss 5.71 to 1.25e-6, checkpoints 200
+  and 240 with `test_general_qa` 1.0. 8 with 16 rows of 3,000 tokens, `max_length` 4096, batch 16: OOM at 16, OOM at
+  8, success at 4 (accumulation 4). The first attempt with `ferry-facts` and batch 512 did not run out of memory
+  (only 28 rows). 9 cancelled after about 25 s, GPU memory back to idle. 10 YAML `adapters: ["/ckpt/checkpoint-200"]`.
+  11 export of checkpoint-240 as `ferry-m0` in 60 s, Luntu kept running. 12 measured 1.0 on 30 samples,
+  `measurement.json` with both SHA-256. 13 keep and `model rm --yes` as described. 14 user saw no model; sign-up
+  refused. 16 grant through the Access dialog: the user saw only `ferry-m0:latest`, answer "Ollama.". 17 removal
+  applied at once, user without models, administrator with both. 18 `bob`: no projects or runs, 404 "no such run".
+  19 export 953 MiB and 1.0 GiB, import into `m1b` with equal file counts (9 and 165); `research list --namespace m1b`
+  failed until `loaf/ollama-offline:m1b` was tagged, then listed the export "not served by Ollama". 20 both `docker rm
+  all` listed only their namespace and asked; 24 and 5 resources removed.
+- Deviations fixed in code: telemetry volumes created by `run research` with insight off; the probe's useless error
+  text; the run view's "auto" label for a manual batch. Fast checks: `tests.test_research` 23 OK, the new probe test
+  OK, Luntu frontend `npm run check` 0 errors and `npm run build` in `node:22-slim`.
+- Incident: a first version of the new research test called `research ui-account`, which restarted the gate of the
+  default namespace; the recreate failed on a missing mount and left the default containers unchanged. The volumes
+  `loaf-luntu`, `loaf-research-datasets` and the network `loaf_luntu-runner` it created were removed; the test now
+  patches the accounts check and Docker out.
+- Not tested: step 15, the author's own run from `HEAD`, a browser walk of steps 14, 16 and 17 by a person.
+- Cleanup: no `m1`/`m1b` containers, volumes, networks or images, no rehearsal browser image and no `~/loaf-m1` remain.
+
+## 2026-12-18 20:15 CET — Independent audit fixes
+
+- Fast suite: 1042 OK, 83 skipped (agent sandbox fchown shim only; no repository file changed by it).
+- Debian package workflow on Debian 12 and 13: 2 OK in 51.3 s.
+- Swift CPU end to end: 3 OK in 149.6 s, including the export through the offline container and the recorded template.
+- Luntu GPU end to end: 3 OK in 102.5 s after the app/store changes.
+- Targeted developer suites: Luntu backend/runner/gate 218 OK (5 skipped); training/swift-export/secrets/requirements
+  106 OK; transfer/restore/requirements 109 OK (1 skipped); MCPO runtime 20 OK. Fast suite also covers the new audit
+  regression tests. Remaining verification gaps: live `research export` retry with an existing Ollama model and a live
+  check that the OpenLIT gate strips unrelated cookies were not rerun separately; author decisions and the author test
+  remain.
+
+## 2026-12-18 19:45 CET — Test output, Debian package and fixture fixes
+
+- The author's full opt-in run showed repeated status lines in a narrow terminal, fixture logs in the live progress,
+  Debian package failures and two concurrency-era failures. The agent browser runs overlapped that run; the terminal
+  cold-restart and browser workflow passed when run alone.
+- Fast suite: 1025 OK, 83 skipped (the agent sandbox maps `fchown` EINVAL to PermissionError through a local
+  sitecustomize shim because its docker group is unmapped; no repository file was changed by it).
+- Debian package workflow: 2 OK in 51.6 s, building the package and passing the installed suite on Debian 12 and 13,
+  including the Python 3.11.2 MCPO extraction fallback, the packaging files and the Luntu worker modules.
+- Terminal workspace cold restart: 1 OK in 59.2 s with `RUN_TERMINAL_SERVER_TESTS=1 RUN_DOCKER_TESTS=1`.
+- CPU model workflow: 6 OK in 152.8 s; fixture model logs did not appear in the test output.
+- Browser workflow: 6 OK in 640.7 s after the removed `--check_model` fixture argument and the page-load retry.
+
+## 2026-12-18 19:20 CET — Problem-fix round and follow-up checks
+
+- Swift CPU worker end to end: 3 OK in 147.1 s. Luntu GPU end to end: 3 OK in 114.9 s on an RTX 4070 Ti SUPER.
+  OpenLIT native administrator test: OK in 27.5 s with the rebuilt gate image.
+- Luntu frontend in `node:22-slim`: `npm run check` and `npm run build` passed; `luntu_browser.py` against the mock
+  passed 30 checks in light and dark mode, including the new memory-spill warning.
+- Restore destinations with `RUN_OFFLINE_WHEEL_CHECK=1`: 4 OK in 8.6 s; restored real wheel caches resolved the test
+  requirements offline in the source, standalone and system layouts.
+- Digest check: a disposable Ollama 0.40.18 pull of `smollm:135m` listed digest `b0b2a461...` from `/api/tags`; its
+  `manifests-v2/` link hashed to `b0b2a461...` while the legacy `manifests/` downgrade anchor hashed to `1f641746...`.
+  The volume digest script now prefers `manifests-v2/` and defaults an untagged name to `latest` (unit test).
+
+## 2026-12-18 17:45 CET — Luntu on the GPU: training, out-of-memory retry, batch estimate
+
+- Scope: working tree on `llm-research` after commit 221e10c; NVIDIA GeForce RTX 4070 Ti SUPER (16 GB, driver
+  610.88) under WSL2; worker `loaf/swift:gpu-check` built from the `loaf-swift-cuda` target (MS-SWIFT 4.6.2, torch
+  2.14.0+cu130, EvalScope and `schema.py` present); `loaf/luntu` built by the test.
+- `LuntuGpuEndToEndTests` (new, `RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1`): 3 OK in 121 s, and 3 OK in 118 s after the
+  estimate change. Implementation: the CPU test's class with the CUDA worker, variant `cuda` and `gpus = all`.
+  Expected: the GPU probe reports the card; the full Luntu training (upload, plan, run, EvalScope evaluation, SSE,
+  manifest, privacy) succeeds on the GPU; with a forced per-device batch of 8 of 3,000-token rows the first attempt
+  ends in `torch.OutOfMemoryError` and each retry halves the batch and doubles the accumulation until a run succeeds.
+  Observed: as expected; the automatic plan for the same job chose batch 1 x 8 accumulation.
+- `LuntuCpuEndToEndTests` after the refactor into a shared base: 1 OK (CPU worker built by the test).
+- Batch estimate (RUI-11) against measured peaks, Qwen2.5-0.5B-Instruct, bfloat16, 2048-token rows, gradient
+  checkpointing, `swift sft` directly in the worker, peak `nvidia-smi` memory over the idle 1.6 GiB, MiB:
+  LoRA batch 1/2/4: estimated 5250/8361/14583, measured 5160/9064/about 16500 (spilled to host memory); full batch
+  1/2/4: estimated 10354/13465/19687, measured 7028/11902/about 20450. The per-sample cost was underestimated
+  (measured 3.9 GiB LoRA and 4.8 GiB full against 3.0 GiB). After the change (16 instead of 10 bytes per logit in
+  bfloat16) the estimates are 7030/11922/21705 (LoRA) and 12134/17026/26809 (full), all above the measured peaks;
+  with 14270 MiB free the plan picks LoRA batch 2 and full batch 1.
+- Finding: the WSL driver's system-memory fallback lets a too large batch run slowly instead of failing
+  ([issue 26](../issues/issues.md)).
+- Fast suite: 885 OK, 82 skipped.
+- Not tested: more than one GPU, the browser walk on the GPU host (author test), models larger than 0.5B.
 
 ## 2026-12-18 15:35 CET — Luntu M0 on CPU in the rx namespace, independent audit
 
@@ -836,133 +929,3 @@ Older entries use the current command and project names in examples.
   CLI showed the original run and exported matching results, provenance files and all 18 raw observations.
   Reproduction drift was 0 nats. The baseline passed 484 cases with 63 opt-in skips.
   [Badge run](testing.md#2026-12-06-113452-0100--test-badge-run)
-
-## 2026-12-06 11:24 +0100 — Chat telemetry and migration access
-
-- The updated CPU reference gate passed in 148.999 seconds on `cpu-zen4`, runner build `b1-f5e6915c2`,
-  generation `118-122169`, model SHA-256 `1240dfc1957df9f3550dd6c1d9e64b466fc2f452d8bc34bd4e45e1a1e2ca6055`.
-  Run `20261206-102233-b86b65` kept Ollama container `7d64278f5343` and WebUI container `ea0163b0647d` in place.
-  Maximum conformance deviation was 0.000782486 nats, within the pinned CPU reference bound of 0.001 nats.
-  Restored reproduction drifted by 0 nats against a 0.0001 tolerance.
-- The restored Langfuse instance accepted its original local administrator password. The provider list exposed
-  local credentials only, and the container had public registration disabled. The gate preserved the 18 matched
-  measurements and scores and verified delivery-loss reporting. A unit test confirmed that saved legacy settings
-  cannot put prompt text, answer text or raw user IDs back into Ferry's exported chat spans. Rendering both
-  login and migration profiles confirmed that the legacy UI binds to loopback by default and stays off the
-  shared login network.
-- Rauthy 0.38.0 completed device-code issuance, authenticated approval and polling for `user`, `researcher`,
-  and `user` plus `researcher` through the normal HTTP endpoints. Only the two `researcher` tokens passed the
-  controller's account authorization. This check covered the protocol and left browser rendering outside its scope.
-- The final baseline passed 484 cases with 63 opt-in skips. [Badge run](testing.md#2026-12-06-112450-0100--test-badge-run)
-
-## 2026-12-06 11:17 +0100 — Open WebUI live authorization and identity restore
-
-- The updated pinned WebUI image repeated the Rauthy role and private chat checks. Removing `user` denied
-  the next chat request from that account's existing session and blocked a new sign-in. WebUI validates
-  grants for the server-held OAuth session bound to the signed application credential.
-- A cold `webui` and `login` archive restored to a new disposable namespace at the same issuer URL.
-  The second account could read its own chat using its preserved session or a new sign-in. The other chat
-  and the removed account stayed inaccessible. Stopping Rauthy then denied the authorized chat request.
-- The baseline passed 483 cases with 63 opt-in skips after the live grant changes. The final focused policy
-  and documentation check passed nine cases. [Badge run](testing.md#2026-12-06-111718-0100--test-badge-run)
-
-## 2026-12-06 11:15 +0100 — NVIDIA research acceptance
-
-- The full gate passed in 153.337 seconds on an NVIDIA GeForce RTX 4070 Ti SUPER. The runner reported
-  `cpu-zen4+cuda`, build `b1-f5e6915c2`, generation `193-73154`, and model SHA-256
-  `1240dfc1957df9f3550dd6c1d9e64b466fc2f452d8bc34bd4e45e1a1e2ca6055`. Ollama container `12850b1b8427`
-  and WebUI container `1f377bd1e2bf` stayed active as insight started and the concurrent reference ran.
-- Run `20261206-101423-8c4031` deviated from the conformance reference by 0.0162071 nats at most against a
-  0.02 tolerance. Reproduction after restore drifted by 0 nats against a 0.0001 tolerance. The gate kept all six
-  ordinary streams identical, reconciled 18 measurements and scores with OpenLIT and Langfuse, observed
-  delivery loss while OpenLIT was stopped, and restored the stored runs and Langfuse measurements into a
-  separate namespace. WebUI used standalone sign-in. AMD and other GPU models were outside this check.
-
-## 2026-12-06 11:12 +0100 — Additive Open WebUI grants
-
-- The pinned Open WebUI 0.13.4 image completed authorization-code sign-in against Rauthy 0.38.0 in a
-  disposable deployment. Before any WebUI account existed, `researcher`-only and `admin`-only logins were
-  denied. The first `user` received native `user`. `user` plus `researcher` received native `user`, and `user`
-  plus `admin` received native `admin`. The first two permitted accounts could list and fetch only their own
-  chats. The native admin could neither fetch the other account's private chat nor export all chats. Removing
-  `user` blocked the account's next sign-in. The fixture drove the normal OAuth endpoints with an HTTP client.
-- The 90-case focused run passed. The baseline passed 483 cases with 63 opt-in skips. Unit coverage includes
-  missing, obsolete and overlapping grants, issuer binding, a changed local role, and the 30-minute session
-  bound. Existing WebUI sessions can retain a removed grant until expiry. Rauthy-backed cold restore and the
-  device authorization browser and polling sequence still require qualification.
-  [Badge run](testing.md#2026-12-06-111024-0100--test-badge-run)
-
-## 2026-12-06 00:49 +0100 — Account-scoped research verification
-
-- Against a disposable Rauthy 0.38.0 deployment, the dedicated client started device authorization. Live
-  tokens for two researchers listed only their own runs. Looking up the other account's run or a historical
-  operator run returned `404`, as did requests to export or cancel the other account's run. A Ferry `admin`
-  without `researcher` and the operator key both failed account authentication. The fixture used its password
-  grant to obtain tokens for these requests. Browser approval and device polling were outside this check.
-- The isolated CPU reference sweep and archive recovery passed with the ownership-enabled controller
-  (162.585 seconds). The fixture ran ordinary chat alongside an experiment, compared measurements and
-  telemetry, and restored the research records and Langfuse history to a second namespace.
-- The baseline passed 481 cases with 63 opt-in skips. Unit coverage includes historical SQLite migration,
-  owner-filtered routes, independent retry keys and role checks before queued execution.
-  [Badge run](testing.md#2026-12-06-004833-0100--test-badge-run)
-
-## 2026-12-06 00:30 +0100 — Research P0 verification
-
-- Reviewed the research loopback listener, the standalone and Rauthy OpenLIT sign-in paths, and recovery
-  behavior with the old Langfuse data and image. The isolated CPU gate passed, including concurrent chat,
-  18 matched measurements and Langfuse scores, private chat traces, OpenLIT delivery-loss reporting, and a
-  cold restore into a second namespace with continued access to the original observations and reproducible
-  margins. The gate now uses `loaf run insight`, creates insight keys and exercises the installed chat filter.
-- An isolated OpenLIT deployment with Rauthy disabled exposed only the `login` provider, authenticated the
-  seeded administrator and returned `401` on an anonymous API request. A network-disabled authorization
-  check with a simulated IdP verified rejection of revoked roles, an IdP-only administrator, old sessions,
-  and wrong issuer, audience, type, subject or expiry. Both cases used the patched OpenLIT 2.2.0 image.
-- A separate OpenLIT deployment exposed only the Okta provider under Rauthy. With live tokens issued to
-  OpenLIT by Rauthy 0.38.0, the sign-in check accepted the seeded administrator and a Ferry-only `admin` and
-  denied `researcher` and `rauthy_admin` alone. The fixture enabled the password grant only on its disposable
-  client to obtain the tokens without a browser. Rauthy's issuer claim ends with `/`. The updated login page
-  bundle passed `node --check`.
-- `loaf test --badges` passed 477 cases with 63 opt-in skips. The 84-case focused unit and documentation run
-  also passed. Updated the historical links to the consolidated proposals. The recorded Docker gate used
-  disposable namespaces and temporary tags. [Badge run](testing.md#2026-12-06-002457-0100--test-badge-run)
-- Pending qualification includes browser SSO and session revocation with existing login state, the
-  production Langfuse inventory and archival, account-scoped research, and the vLLM and MS-SWIFT phases.
-  The host reported an RTX 4070 Ti SUPER with 16,376 MiB. Qwen2.5-0.5B-Instruct is a candidate for the first
-  CUDA import and LoRA smoke test. [Model card](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct) · [Supported vLLM models](https://docs.vllm.ai/en/stable/models/supported_models/)
-
-## 2026-12-05 23:54 +0100 — Revised research proposal readiness
-
-- Reviewed `df639c0` and the revised working-tree checklist. P0 baseline and identity qualification can start
-  after approval and the branch decision. The local `main` and research branch are one and eight commits ahead
-  of their common ancestor, respectively. A read-only merge preview found a conflict in the specification to-do.
-  The source proposal still uses the prefixed roles, grants researchers chat by default and calls for API
-  compatibility. Confirm the revised additive permissions and resolve the compatibility instruction against
-  the pre-1.0 rule before changing authorization contracts. [Proposal](../proposals/llm-research/platform.md#3-roles-and-what-they-manage) · [Checklist](../proposals/llm-research/todo.md#before-implementation) · [Development workflow](../specification/development.md#workflow)
-- Rauthy 0.38.0 distinguishes `rauthy_admin` and supports opt-in bootstrap reconciliation. Open WebUI 0.13.4
-  can sign forwarded user identity with its local user ID and native role. Bind that ID to a verified Ferry
-  account, look up current grants independently, and reject unsigned fallback. Cover saved sessions,
-  email-based account linking, native administrator chat access and exports, and issuer changes on restore.
-  The controller currently has a shared bearer key, ownerless historical runs and a global idempotency key.
-  Keep unmapped runs under operator access and scope retries by owner before offering account access.
-  [Rauthy 0.38.0](https://github.com/sebadob/rauthy/releases/tag/v0.38.0) · [Open WebUI 0.13.4 identity forwarding](https://raw.githubusercontent.com/open-webui/open-webui/v0.13.4/backend/open_webui/utils/headers.py) · [Open WebUI 0.13.4 OAuth mapping](https://raw.githubusercontent.com/open-webui/open-webui/v0.13.4/backend/open_webui/utils/oauth.py)
-- vLLM documents static LoRA selection and limits for shared serving. Qualify sharing inside an explicit
-  trust boundary and separate processes where tenant isolation is required. MS-SWIFT documents that its Web UI
-  launches CLI processes. Use its CLI for the managed recipe path and qualify workspace isolation separately.
-  Pin the initial model, hardware, quantization and fixtures before promising either workflow.
-  [vLLM LoRA](https://docs.vllm.ai/en/stable/features/lora/) · [vLLM security](https://docs.vllm.ai/en/stable/usage/security/) · [MS-SWIFT UI](https://swift.readthedocs.io/en/latest/GetStarted/Web-UI.html)
-- Langfuse retirement remains gated on a disconnected restore with the archived legacy `loaf`, its images,
-  settings and credentials, plus a verified workflow inventory. Decide which comparisons need a P0/P1 local
-  fallback and which can wait for P2 reports. OpenLIT advertises fine-grained permissions as Enterprise features.
-  [Langfuse backup guidance](https://langfuse.com/self-hosting/configuration/backups) · [OpenLIT editions](https://openlit.io/enterprise)
-- All 46 selected login and research unit cases passed, as did local links in both proposal documents.
-  Documentation tests still report 12 historical broken links. Stopped the broader discovery run after
-  loopback TCP and project-lock `fchown` errors. This session could not access Docker or NVML. Live OIDC,
-  disconnected restore, GPU, and migration gates remain pending. Review scope was source and test evidence.
-
-## 2026-12-05 23:36 +0100 — Research implementation plan review
-
-- Checked the proposed tasks against the research proposal, the current login role mapping and the existing
-  research and insight entry points. The plan flags the experiment API compatibility decision for the author.
-- Ran the seven documentation tests before and after the draft. The local-link test reports the same 12
-  references in the development and verification records to moved or removed proposals. The new to-do’s
-  links and README entry pass. Runtime and Docker checks are pending implementation approval.

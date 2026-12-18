@@ -8,6 +8,7 @@ from loaf import cli, config, setup, training
 from tests import StockDefaultsTestCase
 
 
+# CFG-7
 class SecretsCommandTests(StockDefaultsTestCase):
     # Prepare a project config plus the secret file paths it references.
     def setUp(self):

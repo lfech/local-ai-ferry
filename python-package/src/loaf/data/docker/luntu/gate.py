@@ -53,7 +53,7 @@ autofocus></label><label>Password <input name="password" type="password" autocom
 """
 
 
-# --- Accounts and passwords: shared with loaf's training module, which writes the same format ---
+# --- Accounts and passwords: shared with loaf's training module, which writes the same format --- (RUI-3)
 def hash_password(password: str, *, n: int = 2 ** 14, r: int = 8, p: int = 1, salt: bytes | None = None) -> str:
     salt = salt or secrets.token_bytes(16)
     digest = hashlib.scrypt(password.encode(), salt=salt, n=n, r=r, p=p, dklen=32)
@@ -171,7 +171,7 @@ def login_page(message: str = "") -> str:
     return LOGIN_PAGE.format(message=f'<p class="error">{html.escape(message)}</p>' if message else "")
 
 
-# --- The server ---
+# --- The server --- (RUI-4)
 def application(accounts: dict[str, str], key: bytes):
     from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, web
 

@@ -7,13 +7,19 @@ has aiohttp installed (or inside the loaf/luntu image).
 """
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import importlib.util
+import io
+import os
+from pathlib import Path
+import stat
+import tempfile
 import unittest
 from unittest import mock
 
-from loaf import training
+from loaf import assets, config, training
 
 KEY = b"0123456789abcdef" * 4
 HAS_AIOHTTP = importlib.util.find_spec("aiohttp") is not None
@@ -73,6 +79,71 @@ class SigningTests(unittest.TestCase):
                 self.assertEqual(self.gate.main(), 1)
 
 
+class GateAccountTests(unittest.TestCase):
+    """The gate runs as the accounts file's owner without capabilities; the files give it the access it needs (RUI-2, RUI-3, CFG-5)."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="loaf-gate-")
+        self.addCleanup(folder.cleanup)
+        self.project = Path(folder.name).resolve()
+        (self.project / "config").mkdir()
+        self.settings = config.load(self.project)
+        self.accounts = training.accounts_file(self.project, self.settings)
+        self.key = self.project / training.SIGNING_KEY
+
+    def test_compose_runs_the_gate_unprivileged_and_publishes_it_on_the_loopback_address(self):
+        text = (assets.DATA_DIR / "compose.yml").read_text(encoding="utf-8")
+        gate = text.split("  research-ui-gate:\n")[1].split("\n  research-worker:")[0]
+        self.assertIn('user: "${LOAF_RESEARCH_UI_GATE_USER:-1000:1000}"', gate)
+        self.assertIn("cap_drop: [ALL]", gate)
+        self.assertNotIn("cap_add", gate)
+        self.assertNotIn('"0:0"', gate)
+        self.assertIn("host_ip: 127.0.0.1", gate)
+
+    def test_the_user_is_the_owner_of_the_accounts_file(self):
+        training.write_accounts(self.accounts, {"alice": "x"})
+        training.ensure_ui_keys(self.project)
+        stats = self.accounts.stat()
+        self.assertEqual(training.gate_user(self.project, self.settings), (f"{stats.st_uid}:{stats.st_gid}", str(self.key.stat().st_gid)))
+        self.assertEqual(stat.S_IMODE(self.accounts.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(self.key.stat().st_mode), 0o600)
+
+    def test_a_key_that_the_owner_cannot_read_is_refused(self):
+        training.write_accounts(self.accounts, {"alice": "x"})
+        training.ensure_ui_keys(self.project)
+        self.key.chmod(0o200)
+        with self.assertRaisesRegex(training.TrainingError, "cannot read"):
+            training.gate_user(self.project, self.settings)
+        # Owner-only with another owner is unreadable for the gate too; the group or others may read.
+        owner = mock.Mock(st_uid=5, st_gid=7, st_mode=stat.S_IFREG | 0o600)
+        other = mock.Mock(st_uid=6, st_gid=8, st_mode=stat.S_IFREG | 0o600)
+        paths = mock.patch.object(training, "accounts_file", return_value=self.accounts), \
+            mock.patch.object(training.assets, "deployment_path", return_value=self.key)
+        with paths[0], paths[1], mock.patch.object(Path, "stat", side_effect=[owner, other]), \
+                self.assertRaises(training.TrainingError):
+            training.gate_user(self.project, self.settings)
+        other.st_mode = stat.S_IFREG | 0o640
+        with paths[0], paths[1], mock.patch.object(Path, "stat", side_effect=[owner, other]):
+            self.assertEqual(training.gate_user(self.project, self.settings), ("5:7", "8"))
+
+    def test_the_system_deployment_shares_the_accounts_file_and_keys_with_its_group_only(self):
+        (self.project / "config").chmod(0o2750)
+        training.write_accounts(self.accounts, {"alice": "x"})
+        training.write_accounts(training.passwords_file(self.accounts), {"alice": "pw"}, shared=False)
+        training.ensure_ui_keys(self.project)
+        self.assertEqual(stat.S_IMODE(self.accounts.stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE(self.key.stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE(training.passwords_file(self.accounts).stat().st_mode), 0o600)
+
+    def test_the_openlit_gate_forwards_only_its_own_cookies(self):
+        source = (assets.DATA_DIR / "docker/insight-openlit-app/gate.js").read_text(encoding="utf-8")
+        self.assertIn("function ownCookies(header)", source)
+        self.assertIn("next-auth", source)
+        self.assertNotIn("request.headers.cookie;", source)
+        self.assertEqual(source.count("ownCookies(request.headers.cookie)"), 2)
+
+
+# RUI-2, RUI-4
 @unittest.skipUnless(HAS_AIOHTTP, "aiohttp is not installed; the gate's image has it.")
 class ForwardingTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -136,7 +207,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get("/api/me", cookies=cookies)).status, 401)
 
     # Luntu answers 401 without the headers, which still shows that it is up.
-    # A failed sign-in keeps its slot through the pause, so parallel guesses beyond the slots get 429.
+    # A failed sign-in keeps its slot through the pause, so parallel guesses beyond the slots get 429 (RUI-4).
     async def test_a_failed_sign_in_holds_its_slot_through_the_delay(self):
         wrong = {"account": "alice", "password": "wrong"}
         with mock.patch.object(self.gate, "FAILURE_DELAY", 0.5):
@@ -149,6 +220,53 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
             extra = await self.client.post("/loaf/login", data=wrong)
             self.assertEqual(extra.status, 429)
             self.assertEqual({reply.status for reply in await asyncio.gather(*held)}, {401})
+
+    # The request handling's refusals: nothing reaches Luntu.
+    async def test_refused_requests_never_reach_luntu(self):
+        cookies = await self.sign_in()
+        cross = await self.client.post("/api/job", cookies=cookies, headers={"Origin": "http://evil.example"})
+        self.assertEqual(cross.status, 403)
+        site = await self.client.get("/api/me", cookies=cookies, headers={"Sec-Fetch-Site": "cross-site"})
+        self.assertEqual(site.status, 403)
+        forged = await self.client.post("/loaf/login", data={"account": "alice", "password": "right"},
+                                        headers={"Origin": "http://evil.example"})
+        self.assertEqual(forged.status, 403)
+        large = await self.client.post("/loaf/login", data={"account": "a", "password": "x" * 5000})
+        self.assertEqual(large.status, 413)
+        upgrade = await self.client.get("/ws", cookies=cookies, headers={"Upgrade": "websocket", "Connection": "Upgrade"})
+        self.assertEqual(upgrade.status, 501)
+        self.assertEqual(self.seen, [])
+
+    async def test_an_unknown_account_and_a_wrong_password_look_alike(self):
+        replies = [await self.client.post("/loaf/login", data={"account": name, "password": "wrong"})
+                   for name in ("alice", "nobody")]
+        self.assertEqual([reply.status for reply in replies], [401, 401])
+        self.assertEqual(await replies[0].text(), await replies[1].text())
+        self.assertNotIn("loaf_research_ui_", "".join(reply.headers.get("Set-Cookie", "") for reply in replies))
+
+    async def test_a_browser_without_a_session_is_sent_to_the_sign_in_and_cookies_stay_behind(self):
+        page = await self.client.get("/", headers={"Accept": "text/html"}, allow_redirects=False)
+        self.assertEqual((page.status, page.headers["Location"]), (303, "/loaf/login"))
+        self.assertEqual((await self.client.get("/loaf/login")).headers["X-Frame-Options"], "DENY")
+        cookies = await self.sign_in()
+        cookie = next(iter(cookies.values()))
+        self.assertTrue(cookie["httponly"])
+        self.assertEqual(cookie["samesite"], "Strict")
+
+    # RUI-4: 12 h sessions, 4 sign-ins at a time, a 1 s pause after a failure, and every sign-in in the log.
+    async def test_the_gate_s_limits_and_its_sign_in_log(self):
+        self.assertEqual((self.gate.SESSION_SECONDS, self.gate.MAX_SIGN_INS, self.gate.FAILURE_DELAY), (12 * 3600, 4, 1.0))
+        out = io.StringIO()
+        with mock.patch.object(self.gate, "FAILURE_DELAY", 0), contextlib.redirect_stdout(out):
+            await self.client.post("/loaf/login", data={"account": "alice", "password": "wrong"})
+            await self.sign_in()
+        self.assertIn("failed sign-in for 'alice'", out.getvalue())
+        self.assertIn("alice signed in", out.getvalue())
+
+    async def test_an_unreachable_luntu_answers_502(self):
+        cookies = await self.sign_in()
+        await self.backend.close()
+        self.assertEqual((await self.client.get("/api/me", cookies=cookies)).status, 502)
 
     async def test_health_needs_no_account(self):
         self.assertEqual((await self.client.get("/loaf/health")).status, 200)

@@ -77,14 +77,21 @@ async function upstreamHealthy() {
 	return response.ok && typeof (await response.json()).csrfToken === "string";
 }
 
+// Browsers send a cookie to every port of the same host name, so the request carries the cookies of the host's other
+// services, such as the sessions of Open WebUI. OpenLIT gets only its own, which are NextAuth's.
+function ownCookies(header) {
+	return (header ?? "").split(";").map(pair => pair.trim())
+		.filter(pair => /^(?:__Secure-|__Host-)?next-auth\./.test(pair)).join("; ");
+}
+
 async function isAdministrator(request) {
-	const cookie = request.headers.cookie;
+	const cookie = ownCookies(request.headers.cookie);
 	if (!cookie) return false;
 	const reply = await upstream("/api/auth/session", { cookie });
 	return reply.ok && (await reply.json())?.user?.isInstanceAdmin === true;
 }
 
-// Filter transport and internal routing headers, and retain native cookies in both directions.
+// Filter transport and internal routing headers, and retain native cookies in the response.
 function proxyHeaders(headers) {
 	const excluded = new Set(["connection", "keep-alive", "proxy-connection", "proxy-authenticate",
 		"proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade", "authorization",
@@ -96,6 +103,9 @@ function proxyHeaders(headers) {
 
 function forward(request, response, target) {
 	const headers = { ...proxyHeaders(request.headers), ...originHeaders };
+	const cookie = ownCookies(request.headers.cookie);
+	if (cookie) headers.cookie = cookie;
+	else delete headers.cookie;
 	const call = http.request(backend + target.pathname + target.search, { method: request.method, headers }, reply => {
 		response.writeHead(reply.statusCode, proxyHeaders(reply.headers));
 		reply.pipe(response);

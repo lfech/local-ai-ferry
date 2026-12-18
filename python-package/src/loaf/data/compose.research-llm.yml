@@ -3,7 +3,7 @@
 # over the internal research-llm network that has no route out. Only the serving Ollama services join it (the worker
 # is a disposable container that loaf starts on it), so Open WebUI, Luntu and the other services never reach it, and
 # the network exists only while Ollama runs with Luntu configured.
-# Ollama stays the stock image: only its network membership changes. Both serving variants answer to ollama-offline.
+# Ollama stays the stock image: only its network membership changes. Both serving variants answer to ollama-offline (RUI-6).
 services:
   ollama-offline:
     networks: [research-llm]

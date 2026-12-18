@@ -83,7 +83,10 @@ def activation_mib(info: ModelInfo, max_length: int, dtype: str, checkpointing: 
     size = DTYPE_BYTES[dtype]
     per_layer = 34 * max_length * info.hidden_size * size / 2
     layers = info.layers * max_length * info.hidden_size * size + per_layer if checkpointing else info.layers * per_layer
-    logits = max_length * info.vocab_size * (size + 4 + 4)
+    # Logits and their gradient in the model's dtype, plus the float32 upcast, log-softmax and its gradient of the loss.
+    # Measured on 2026-12-18 with Qwen2.5-0.5B on an RTX 4070 Ti SUPER: 3.9 GiB (LoRA) and 4.8 GiB (full) per
+    # 2048-token sample, which the former 10 bytes per logit (2.9 GiB) underestimated.
+    logits = max_length * info.vocab_size * (2 * size + 12)
     return (layers + logits) / MIB
 
 
@@ -99,7 +102,7 @@ def divisors_descending(number: int) -> list[int]:
 
 def plan(info: ModelInfo, *, method: str, dtype: str, max_length: int, checkpointing: bool, global_batch: int,
          gpus: list[dict], lora_rank: int = 8, overrides: dict | None = None) -> dict:
-    """The batch plan: `{nproc, per_device_batch, grad_accum, global_batch, reason, estimate_mib, gpus, fits}`.
+    """The batch plan: `{nproc, per_device_batch, grad_accum, global_batch, reason, estimate_mib, gpus, fits}` (RUI-11).
 
     `gpus` are the assigned GPUs as `{index, free_mib, ...}`; an empty list is the CPU mode. `overrides` may set
     `nproc`, `per_device_batch` and `grad_accum`, which then win over the computed values.

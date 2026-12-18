@@ -79,6 +79,7 @@ fi
 # globstar makes ** recursive; nullglob gives an empty array when nothing matches
 # instead of trying to import a file literally named /ollama/config/**/*.model.
 shopt -s globstar nullglob
+# OLL-1
 modelfiles=(/ollama/config/**/*.model)
 for modelfile in "${modelfiles[@]}"; do
     [[ -f "$modelfile" ]] || continue

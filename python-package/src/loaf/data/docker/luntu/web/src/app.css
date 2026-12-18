@@ -1,5 +1,6 @@
 /* Luntu theme: one set of variables; light-dark() follows color-scheme, which follows the system
    unless data-theme (set by static/theme.js and the account menu) pins light or dark. */
+/* RUI-13 */
 :root {
 	color-scheme: light dark;
 	--bg: light-dark(#ffffff, #171717);

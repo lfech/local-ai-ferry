@@ -69,6 +69,7 @@ def problems(job, **options):
     return jobs.validate_job(job, {"sft": FIELDS, "pt": FIELDS}, **options)
 
 
+# RUI-8, RUI-10, RUI-12
 class JobValidationTests(unittest.TestCase):
     def test_a_typed_job_passes(self):
         self.assertEqual(problems(train_job()), [])
@@ -323,6 +324,9 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual((arguments["model"], arguments["dataset"], arguments["output_dir"]),
                          ("/models/tiny", ["/datasets/accounts/d0123456789ab/data.jsonl"], "/out"))
         self.assertEqual((arguments["per_device_train_batch_size"], arguments["gradient_accumulation_steps"]), (2, 3))
+        # MS-SWIFT's check of the local model against www.modelscope.cn is off: it only retries in a worker without network.
+        self.assertIs(arguments["check_model"], False)
+        self.assertEqual(jobs.argument_vector({"check_model": arguments["check_model"]}), ["--check_model", "false"])
 
     def test_the_yaml_is_what_swift_reads(self):
         text = jobs.to_yaml({"model": "/models/tiny", "dataset": ["/datasets/accounts/a/data.jsonl"], "add_version": False,
@@ -336,6 +340,7 @@ class ArgumentTests(unittest.TestCase):
         self.assertIn('dataset: ["/datasets/accounts/a/data.jsonl"]', text)
 
 
+# RUI-10, SYS-6, SYS-7, RES-2
 class TemplateTests(unittest.TestCase):
     def setUp(self):
         self.config = template.Config(namespace="loaf-rx", image="loaf/swift:rx", models_volume="loaf-rx-models-research",
@@ -469,7 +474,7 @@ def run_worker_script(name, environment, cwd):
 
 
 class TrainWorkerTests(unittest.TestCase):
-    """The wrapper that runs inside the worker: log file, cleaned progress bars, manifest, exit status."""
+    """The wrapper that runs inside the worker: log file, cleaned progress bars, manifest, exit status (RUI-14, RES-2)."""
 
     def setUp(self):
         self.folder = Path(tempfile.mkdtemp(prefix="luntu-worker-"))
@@ -851,6 +856,7 @@ class BrokenProbeDocker(FakeDocker):
         return await super().logs(identifier, tail)
 
 
+# RES-3, RUI-10, RUI-11
 @unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to run the runner tests.")
 class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
     async def start(self, docker, **config):
@@ -1102,6 +1108,7 @@ class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("DeviceRequests", self.docker.trainings()[0][1]["HostConfig"])
 
 
+# RUI-10
 @unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to run the runner tests.")
 class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -1221,17 +1228,20 @@ def parse_event_stream(text):
 
 DOCKER_TESTS = os.environ.get("RUN_DOCKER_TESTS") == "1"
 CPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_CPU_TESTS") == "1"
+GPU_TESTS = DOCKER_TESTS and os.environ.get("RUN_GPU_TESTS") == "1"
 
 
-@unittest.skipUnless(CPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_CPU_TESTS=1 to train through the Luntu containers.")
-class LuntuCpuEndToEndTests(unittest.TestCase):
-    """The real loaf/luntu app and runner containers train a tiny model with the CPU worker of loaf/swift.
+class LuntuEndToEndCase:
+    """The real loaf/luntu app and runner containers train a tiny model with a worker of loaf/swift.
 
     The runner starts the worker through the host's Docker socket from a fixed template, with volume subpath mounts, as
     Compose runs them; Luntu's API is driven with the signed headers of the gate. Everything lives in a disposable
-    namespace; LOAF_TEST_LUNTU_IMAGE and LOAF_TEST_SWIFT_CPU_IMAGE reuse prebuilt images.
+    namespace; LOAF_TEST_LUNTU_IMAGE, LOAF_TEST_SWIFT_CPU_IMAGE and LOAF_TEST_SWIFT_CUDA_IMAGE reuse prebuilt images.
+    This mixin holds no test; the CPU and GPU cases derive from it and unittest.TestCase.
     """
     DOCKER = shutil.which("docker")
+    # The worker's Dockerfile target, its variant and the runner's [research.ui] gpus setting.
+    TARGET, VARIANT, GPUS = "loaf-swift-cpu", "cpu", "none"
 
     @classmethod
     def docker(cls, *args, timeout=900, check=True, input=None):
@@ -1272,10 +1282,10 @@ class LuntuCpuEndToEndTests(unittest.TestCase):
             cls.luntu_image = f"loaf/luntu:test-{cls.token}"
             cls.docker("build", "--tag", cls.luntu_image, str(LUNTU), timeout=1800)
             cls.cleanups.append(lambda: cls.docker("image", "rm", cls.luntu_image, check=False))
-        worker = overrides["loaf-swift-cpu"]
+        worker = overrides[cls.TARGET]
         if not worker:
             worker = f"loaf/swift:test-{cls.token}"
-            cls.docker("build", "--target", "loaf-swift-cpu", "--tag", worker, str(DATA / "docker" / "swift"), timeout=3600)
+            cls.docker("build", "--target", cls.TARGET, "--tag", worker, str(DATA / "docker" / "swift"), timeout=3600)
             cls.cleanups.append(lambda: cls.docker("image", "rm", worker, check=False))
         # A prebuilt worker without schema.py gets it in a thin layer, as the Dockerfile's COPY line does.
         if cls.has_no_schema(worker):
@@ -1324,10 +1334,10 @@ class LuntuCpuEndToEndTests(unittest.TestCase):
         cls.docker("run", "-d", "--name", cls.runner_name, *common, "--cap-add", "DAC_OVERRIDE", "-v", "/var/run/docker.sock:/var/run/docker.sock",
                    "--mount", f"type=volume,src={cls.state_volume},dst=/state,readonly",
                    "-v", f"{cls.root / 'runner'}:/run/secrets/luntu-runner-key:ro", "-e", f"LOAF_NAMESPACE={ns}",
-                   "-e", f"LOAF_LUNTU_WORKER_IMAGE={cls.worker_image}", "-e", "LOAF_LUNTU_WORKER_VARIANT=cpu",
+                   "-e", f"LOAF_LUNTU_WORKER_IMAGE={cls.worker_image}", "-e", f"LOAF_LUNTU_WORKER_VARIANT={cls.VARIANT}",
                    "-e", f"LOAF_LUNTU_MODELS_VOLUME={cls.models_volume}", "-e", f"LOAF_LUNTU_TRAINING_VOLUME={cls.training_volume}",
                    "-e", f"LOAF_LUNTU_DATASETS_VOLUME={cls.datasets_volume}",
-                   "-e", "LOAF_RESEARCH_UI_GPUS=none", cls.luntu_image, "python3", "-m", "luntu.runner")
+                   "-e", f"LOAF_RESEARCH_UI_GPUS={cls.GPUS}", cls.luntu_image, "python3", "-m", "luntu.runner")
         cls.cleanups.append(lambda: cls.docker("rm", "-f", cls.runner_name, check=False))
         cls.docker("run", "-d", "--name", cls.app_name, *common, "--cap-add", "DAC_READ_SEARCH", "--cap-add", "SETUID",
                    "--cap-add", "SETGID", "-p", "127.0.0.1::7860",
@@ -1380,27 +1390,43 @@ class LuntuCpuEndToEndTests(unittest.TestCase):
         self.assertEqual(status, expect, data[:800])
         return json.loads(data)
 
+    def upload(self, project, name, rows):
+        """Upload rows as a JSONL dataset of the project, the way the browser's form sends them."""
+        boundary = "luntuboundary"
+        parts = [("name", None, name), ("project", None, project),
+                 ("file", f"{name}.jsonl", "".join(json.dumps(row) + "\n" for row in rows))]
+        raw = ("".join(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"' + (f'; filename="{file}"' if file else "") +
+            f"\r\n\r\n{value}\r\n" for name, file, value in parts) + f"--{boundary}--\r\n").encode()
+        return json.loads(self.request("POST", "/api/datasets", body=None, raw=raw,
+                                       content_type=f"multipart/form-data; boundary={boundary}")[1])
+
+    def wait_for_detection(self):
+        """MS-SWIFT's registry detects the model in the runner's detection worker; the plan then names type and template."""
+        for _ in range(120):
+            models_answer = self.api("GET", "models")
+            if models_answer["models"] and models_answer["models"][0]["model_type"] == "qwen3":
+                return
+            time.sleep(2)
+
+    def wait_for_run(self, run, seconds=900):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            current = self.api("GET", f"runs/{run['id']}")
+            if current["status"] not in ("queued", "running", "retrying"):
+                return current
+            time.sleep(3)
+        return current
+
     def test_a_researcher_trains_a_model_through_luntu(self):
         self.assertEqual(self.request("GET", "/api/me", account=None)[0], 401)
         self.assertEqual(self.api("GET", "me"), {"account": "alice"})
         project = self.api("POST", "projects", body={"name": "pcb", "description": "test"}, expect=201)
         rows = [{"messages": [{"role": "user", "content": f"Question {i}?"}, {"role": "assistant", "content": f"Answer {i}."}]}
                 for i in range(12)]
-        boundary = "luntuboundary"
-        parts = [("name", None, "qa"), ("project", None, project["id"]),
-                 ("file", "qa.jsonl", "".join(json.dumps(row) + "\n" for row in rows))]
-        raw = ("".join(
-            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"' + (f'; filename="{file}"' if file else "") +
-            f"\r\n\r\n{value}\r\n" for name, file, value in parts) + f"--{boundary}--\r\n").encode()
-        upload = json.loads(self.request("POST", "/api/datasets", body=None, raw=raw,
-                                         content_type=f"multipart/form-data; boundary={boundary}")[1])
+        upload = self.upload(project["id"], "qa", rows)
         self.assertEqual((upload["rows"], upload["format"], upload["errors"]), (12, "messages", []))
-        # MS-SWIFT's registry detects the model in the runner's detection worker; the plan then names type and template.
-        for _ in range(120):
-            models_answer = self.api("GET", "models")
-            if models_answer["models"] and models_answer["models"][0]["model_type"] == "qwen3":
-                break
-            time.sleep(2)
+        self.wait_for_detection()
         overrides = {"num_train_epochs": 2, "max_length": 128, "global_batch_size": 4, "torch_dtype": "float32",
                      "save_steps": 2, "eval_steps": 2, "logging_steps": 1, "split_dataset_ratio": 0.2, "learning_rate": 1e-4}
         body = {"project": project["id"], "recipe": "sft-lora", "model": "/models/tiny", "dataset": upload["id"],
@@ -1410,12 +1436,7 @@ class LuntuCpuEndToEndTests(unittest.TestCase):
         self.assertEqual((plan["autobatch"]["nproc"], plan["autobatch"]["grad_accum"] * plan["autobatch"]["per_device_batch"]), (1, 4))
         self.assertEqual((plan["arguments"]["model_type"], plan["arguments"]["template"]), ("qwen3", "qwen3"))
         run = self.api("POST", "runs", body=body, expect=201)
-        deadline = time.monotonic() + 900
-        while time.monotonic() < deadline:
-            current = self.api("GET", f"runs/{run['id']}")
-            if current["status"] not in ("queued", "running", "retrying"):
-                break
-            time.sleep(3)
+        current = self.wait_for_run(run)
         logs = self.docker("logs", self.runner_name, check=False)[-1500:]
         self.assertEqual(current["status"], "succeeded", f"{current.get('error')}\n{logs}")
         self.assertEqual(current["progress"], 1.0)
@@ -1468,6 +1489,67 @@ class LuntuCpuEndToEndTests(unittest.TestCase):
                 "if b'luntu.%s' in open(p,'rb').read()])")
         self.assertEqual(self.docker("exec", self.app_name, "python3", "-c", find % "app").strip().count("'1000'"), 1)
         self.assertIn("'0'", self.docker("exec", self.runner_name, "python3", "-c", find % "runner"))
+
+
+@unittest.skipUnless(CPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_CPU_TESTS=1 to train through the Luntu containers.")
+class LuntuCpuEndToEndTests(LuntuEndToEndCase, unittest.TestCase):
+    pass
+
+
+@unittest.skipUnless(GPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_GPU_TESTS=1 to train through the Luntu containers on a GPU.")
+class LuntuGpuEndToEndTests(LuntuEndToEndCase, unittest.TestCase):
+    """The same training with the CUDA worker on the host's GPUs, the GPU probe, and the out-of-memory retries (RUI-11)."""
+    TARGET, VARIANT, GPUS = "loaf-swift-cuda", "cuda", "all"
+
+    def test_the_runner_reports_the_gpus_and_plans_from_their_free_memory(self):
+        gpus = self.api("GET", "gpus")
+        self.assertEqual(gpus["mode"], "gpu", gpus)
+        self.assertTrue(gpus["gpus"], gpus)
+        for gpu in gpus["gpus"]:
+            self.assertGreater(gpu["total_mib"], 0)
+            self.assertLessEqual(gpu["free_mib"], gpu["total_mib"])
+
+    def test_out_of_memory_halves_the_batch_and_doubles_the_accumulation(self):
+        # Eight rows of about 3,000 tokens: the logits of 151,936 vocabulary entries per token take about 1.8 GB per row
+        # in float32, several times that with the loss, so a batch of eight runs out of memory on a 16 GB card.
+        project = self.api("POST", "projects", body={"name": "oom", "description": "out of memory"}, expect=201)
+        rows = [{"messages": [{"role": "user", "content": "Tell a long story."},
+                              {"role": "assistant", "content": " ferry" * 3000}]} for _ in range(8)]
+        upload = self.upload(project["id"], "long", rows)
+        self.assertEqual(upload["errors"], [])
+        self.wait_for_detection()
+        overrides = {"max_steps": 1, "max_length": 4096, "global_batch_size": 8, "torch_dtype": "float32",
+                     "split_dataset_ratio": 0, "save_strategy": "no", "logging_steps": 1}
+        body = {"project": project["id"], "recipe": "sft-lora", "model": "/models/tiny", "dataset": upload["id"],
+                "overrides": overrides}
+        # The automatic plan keeps a sample's logits within the free memory: batch 1, accumulation 8.
+        plan = self.api("POST", "runs/plan", body=body)
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual((plan["autobatch"]["per_device_batch"], plan["autobatch"]["grad_accum"]), (1, 8), plan["autobatch"])
+        self.assertIn("MiB free", plan["autobatch"]["reason"])
+        # The researcher sets batch 8: the first attempt runs out of memory, each retry halves the batch.
+        forced = {**body, "overrides": {**overrides, "per_device_train_batch_size": 8}}
+        self.assertEqual(self.api("POST", "runs/plan", body=forced)["autobatch"]["per_device_batch"], 8)
+        run = self.api("POST", "runs", body=forced, expect=201)
+        current = self.wait_for_run(run)
+        logs = self.docker("logs", self.runner_name, check=False)[-1500:]
+        self.assertEqual(current["status"], "succeeded", f"{current.get('error')}\n{logs}")
+        attempts = current["attempt_list"]
+        self.assertGreater(len(attempts), 1, attempts)
+        self.assertLessEqual(len(attempts), 4, attempts)
+        self.assertEqual((attempts[0]["per_device_batch"], attempts[0]["grad_accum"], attempts[0]["oom"]), (8, 1, True))
+        for before, after in zip(attempts, attempts[1:]):
+            self.assertTrue(before["oom"])
+            self.assertNotEqual(before["exit_code"], 0)
+            self.assertEqual((after["per_device_batch"], after["grad_accum"]),
+                             (before["per_device_batch"] // 2, before["grad_accum"] * 2))
+        self.assertEqual((attempts[-1]["exit_code"], attempts[-1]["oom"]), (0, False))
+        self.assertIn("out of memory", current["autobatch"]["reason"])
+        # The manifest records every attempt, as the run view shows them.
+        folder = f"/t/ui/luntu/alice/{project['id']}/{run['id']}"
+        manifest = json.loads(self.docker("run", "--rm", "--entrypoint", "cat", "-v", f"{self.training_volume}:/t:ro",
+                                          self.luntu_image, f"{folder}/manifest.json"))
+        self.assertEqual([a["per_device_batch"] for a in manifest["attempts"]], [a["per_device_batch"] for a in attempts])
 
 
 if __name__ == "__main__":

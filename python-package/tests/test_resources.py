@@ -118,6 +118,7 @@ class FakeDocker:
         return [call[1:3] for call in self.calls if call[2] in ("stop", "rm")]
 
 
+# DCK-1, SRV-4
 class ResourceTests(StockDefaultsTestCase):
     # Give each test a fresh fake daemon and temporary project.
     def setUp(self):

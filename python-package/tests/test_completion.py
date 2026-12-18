@@ -16,7 +16,7 @@ from loaf import cli, completion
 BASH = shutil.which("bash")
 
 
-# Generated completion lists must mirror the CLI's command and option help.
+# Generated completion lists must mirror the CLI's command and option help (DOC-1).
 @unittest.skipUnless(BASH, "Bash is required for completion tests.")
 class CompletionScriptTests(unittest.TestCase):
     # Write the completion script and a small project once for all tests.

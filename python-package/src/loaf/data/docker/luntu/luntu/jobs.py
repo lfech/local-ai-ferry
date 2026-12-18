@@ -10,18 +10,22 @@ import math
 import posixpath
 import re
 
+# RUI-8
 TRAIN_TYPES = {"train-pt": "pt", "train-sft": "sft"}
 DOWNLOAD_TYPE = "download"
 # Arguments that load code, reach outside or publish: never accepted (RUI-12), whatever the form or the YAML says.
 # `local_repo_path` points MS-SWIFT at a source repository to load model code from; `extra_eval_args` passes arbitrary
 # EvalScope task settings (backends, judge endpoints) that Luntu's offline evaluation never needs.
-# `model_kwargs` sets each key as an environment variable of the worker; only an upstream blocklist guards that.
+# `model_kwargs` sets each key as an environment variable of the worker; only an upstream blocklist guards that (RUI-12).
 REFUSED = ("external_plugins", "custom_register_path", "trust_remote_plugins", "push_to_hub", "hub_token", "use_hf",
            "use_ray", "ray_exp_name", "device_groups", "local_repo_path", "extra_eval_args",
            "model_kwargs")
 REFUSED_PREFIXES = ("hub_", "swanlab_")
 # Arguments that the job itself sets; the form must not contain them.
-MANAGED = ("model", "dataset", "output_dir")
+# `check_model` is off: with it MS-SWIFT asks www.modelscope.cn whether the local model is the latest (about 8 s of
+# retries in a worker without network, and a lookup that is no business of an offline worker). ModelScope 1.37.1 has
+# no offline environment variable that stops it.
+MANAGED = ("model", "dataset", "output_dir", "check_model")
 # What a training worker sees of the research datasets volume below /datasets, each mount read-only: the job's account
 # dataset folders at /datasets/accounts/ID, the settings layers' samples at /datasets/samples and the downloaded
 # datasets at /datasets/hub.
@@ -42,7 +46,7 @@ REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}/[A-Za-z0-9][A-Za-z0-9.
 REVISION = re.compile(r"[0-9a-f]{40}|[A-Za-z0-9][A-Za-z0-9._/-]{0,127}")
 MAX_GLOBAL_BATCH = 4096
 # Checkpoint evaluation (RUI-7) runs EvalScope on the job's own validation file, offline. The worker turns the file into
-# this one folder; no named benchmark (which would be downloaded) is accepted.
+# this one folder; no named benchmark (which would be downloaded) is accepted (RUI-7).
 EVAL_DATASETS = ("general_qa",)
 EVAL_FOLDER = "/tmp/loaf-eval"
 EVAL_SUBSET = "val"
@@ -242,7 +246,7 @@ def validate_download(job: dict) -> list[str]:
 
 
 def validate_job(job, schemas: dict[str, dict[str, dict]], *, online: bool = False) -> list[str]:
-    """Every reason to refuse a job; an empty list means it may be queued. `schemas` maps `pt` and `sft` to fields."""
+    """Every reason to refuse a job; an empty list means it may be queued. `schemas` maps `pt` and `sft` to fields (RUI-8, RUI-10)."""
     if not isinstance(job, dict):
         return ["the job must be an object"]
     errors = validate_ids(job)
@@ -334,7 +338,7 @@ def evaluation_files(arguments: dict) -> list[str]:
 def swift_arguments(job: dict, batch: dict | None = None) -> dict:
     """The complete arguments of a training job: the user's, the job's fixed ones and the batch values."""
     arguments = dict(job.get("arguments") or {})
-    arguments.update(model=job["model"], dataset=[job["dataset"]], output_dir="/out")
+    arguments.update(model=job["model"], dataset=[job["dataset"]], output_dir="/out", check_model=False)
     if batch:
         arguments.update(per_device_train_batch_size=batch["per_device_batch"],
                          gradient_accumulation_steps=batch["grad_accum"])

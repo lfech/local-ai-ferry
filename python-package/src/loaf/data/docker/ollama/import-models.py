@@ -16,6 +16,8 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 
 RESEARCH_VOLUME = Path("/research-models")
 CONFIG = Path("/ollama/config")
@@ -73,18 +75,39 @@ def loaf_record(name: str) -> Path:
     return CONFIG / f"{name}.loaf.json"
 
 
-# The SHA-256 of the GGUF blob that Ollama has registered under a name, or None without a registration.
+# One request to the private server's HTTP API; the answer is the parsed JSON, or None for an unknown model (404).
+def api(path: str, body: dict | None = None) -> dict | None:
+    request = urllib.request.Request(f"http://{OLLAMA['OLLAMA_HOST']}{path}", method="POST" if body else "GET",
+                                     data=json.dumps(body).encode() if body else None)
+    try:
+        with urllib.request.urlopen(request, timeout=60) as reply:
+            return json.load(reply)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return None
+        raise
+
+
+# The digest of a registered model's manifest as /api/tags lists it, or None without a registration.
+def manifest_digest(name: str) -> str | None:
+    models = (api("/api/tags") or {}).get("models", [])
+    return next((model["digest"] for model in models if model["name"] == name), None)
+
+
+# The SHA-256 of the GGUF that a model has, or None without a registration. Ollama's API does not name the blob, so
+# loaf's record of its own import answers, as long as the registration is the one that the import made.
 def registered_digest(name: str) -> str | None:
-    shown = ollama("show", "--modelfile", name, check=False)
-    found = re.search(r"^FROM .*sha256-([0-9a-f]{64})\s*$", shown.stdout or "", re.MULTILINE)
-    return found.group(1) if shown.returncode == 0 and found else None
+    digest = manifest_digest(name)
+    try:
+        record = json.loads(loaf_record(name).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return record.get("sha256") if digest is not None and record.get("digest") == digest else None
 
 
-# Whether anything holds the name: a registration, a manifest, or a saved Modelfile that startup would replay.
+# Whether anything holds the name: a registration, or a saved Modelfile that startup would replay.
 def name_exists(name: str) -> bool:
-    repository, _, tag = name.partition(":")
-    manifests = list(MODELS.glob(f"manifests*/*/library/{repository}/{tag}"))
-    return registered_digest(name) is not None or bool(manifests) or saved_modelfile(name).exists()
+    return manifest_digest(name) is not None or saved_modelfile(name).exists()
 
 
 # Decide what a chat import does, refusing before anything changes: same, new or replace.
@@ -99,8 +122,7 @@ def check_chat(item: dict) -> str:
     except (OSError, ValueError):
         previous = None
     if previous != item["section"]:
-        repository, _, tag = name.partition(":")
-        if registered_digest(name) is None and not list(MODELS.glob(f"manifests*/*/library/{repository}/{tag}")):
+        if manifest_digest(name) is None:
             fail(f"Ollama no longer has {name}, but its saved Modelfile config/{name}.model in the Ollama volume, "
                  f"which offline startup replays, does not come from models.ini entry {item['section']}. Choose "
                  "another name, or delete that file.")
@@ -136,17 +158,18 @@ def import_chat(item: dict, state: str) -> None:
         Path("/tmp/Modelfile").write_text(item.get("modelfile") or f"FROM {item['path']}\n", encoding="utf-8")
         print(f"Register chat model {item['name']}", flush=True)
         # OLLAMA_NOPRUNE keeps the GGUF of a replaced model, but removing its last name deletes it.
-        if state == "replace" and registered_digest(item["name"]):
+        if state == "replace" and manifest_digest(item["name"]):
             ollama("cp", item["name"], REPLACED)
         ollama("create", "--file", "/tmp/Modelfile", item["name"])
-        if registered_digest(REPLACED):
+        if manifest_digest(REPLACED):
             ollama("rm", REPLACED)
     # A stale saved Modelfile of an earlier registration would revert this one at the next offline start.
-    shown = ollama("show", "--modelfile", item["name"], check=False)
-    if shown.returncode:
+    shown, current = api("/api/show", {"model": item["name"]}), manifest_digest(item["name"])
+    if not shown or not shown.get("modelfile") or current is None:
         fail(f"cannot read the registration of {item['name']} back.")
-    write_atomic(saved_modelfile(item["name"]), shown.stdout)
-    write_atomic(loaf_record(item["name"]), json.dumps({"section": item["section"], "sha256": item["sha256"]}))
+    write_atomic(saved_modelfile(item["name"]), shown["modelfile"])
+    write_atomic(loaf_record(item["name"]), json.dumps({"section": item["section"], "sha256": item["sha256"],
+                                                        "digest": current}))
 
 
 # The files of an existing folder, for the comparison with a new import.

@@ -2,25 +2,27 @@
 
 [Hub](README.md) · [Luntu](luntu.md) · [To-do](todo.md) · [Author test](author-test.md)
 
-State on 2026-12-18 15:35 CET. Commit ef0c34e holds the work up to the first stop; everything since is in the working
-tree of branch `llm-research`, not committed (commits need the author's GPG key). The main branch was not merged
-(author's choice). Details: [development record](../../records/development.md) and
-[verification record](../../records/verification.md) of 2026-12-18 15:35.
+State on 2026-12-18 20:15 CET. Commit 221e10c holds Luntu M0 as checked on CPU; the issue round 1–26, the GPU check, the follow-up fixes and the
+independent audit fixes are in the working tree of branch `llm-research`, not committed (commits need the author's GPG key).
+The main branch was not merged (author's choice). Details: [development record](../../records/development.md) and
+[verification record](../../records/verification.md) of 2026-12-18 20:15.
 
 ## Where each part stands
 
 | Part | State | Left to do |
 | --- | --- | --- |
-| Specification | RES-2, RES-3, SYS-7, RUI-2 … RUI-14, CFG-1, CFG-7, SRV-1, BAK-4, RST-5, EXP-1, EXP-6, MOD-5 changed with the author's approval | Verified requirements marked `[x]` and RUI-12 amended on 2026-12-18; open: RES-3, RUI-11 (GPU), MOD-5 (model export live) |
-| Frontend (`docker/luntu/web/`) | Done: aligned with `app.py`, import from `data_dir`, evaluation choice, evaluation per checkpoint; `svelte-check` 0 errors | Re-run `luntu_browser.py` against the mock after the last small edit |
-| Backend and runner | Done and audited: storage layout, download jobs, EvalScope checkpoint evaluation, privilege drop, audit fixes | GPU behaviour (autobatch, out-of-memory retries) |
-| loaf integration | Done: volumes and archive types, samples copy, config layering, tests registered, guides | Issues 19 to 23 and 25 |
-| Tests | Fast suite 859 OK; Luntu image tests 212 OK; CPU end-to-end test and live rx deployment passed | GPU run |
+| Specification | RES-2, RES-3, SYS-7, RUI-2 … RUI-14, CFG-1, CFG-7, SRV-1, BAK-4, RST-5, EXP-1, EXP-6, MOD-5 changed with the author's approval | Verified requirements marked `[x]` and RUI-12 amended on 2026-12-18; author decisions: mark RUI-11 `[x]`, `cap_add` in luntu and the runner |
+| Frontend (`docker/luntu/web/`) | Done: aligned with `app.py`, import from `data_dir`, evaluation choice, evaluation per checkpoint, memory-spill warning; `svelte-check` and build pass; `luntu_browser.py` mock checks pass in light and dark mode (2026-12-18 19:45) | None |
+| Backend and runner | Done and audited: storage layout, download jobs, EvalScope checkpoint evaluation, privilege drop, audit fixes, WSL memory fallback; GPU training, out-of-memory retry and batch estimate checked on the RTX 4070 Ti SUPER | More than one GPU; author decision on `cap_add` |
+| loaf integration | Done: volumes and archive types, samples copy, config layering, tests registered, guides, issues 1–26 fixed and verified | Author review and commit |
+| Tests | Fast suite 1042 OK, 83 skipped; Debian package 2 OK; Swift CPU 3 OK, Model CPU 6 OK, Luntu GPU 3 OK, OpenLIT gate OK, browser workflow 6 OK, terminal cold restart 1 OK, research worker 7 OK; audit regression suites OK | Author test on the GPU host (including the full browser workflow); optional live retry/cookie checks noted in the verification record |
 
 ## Next steps, in order
 
-1. Author: review the working tree and commit it.
-2. Author decisions: issue 3 (gate and Luntu capabilities), issues 19 to 23 and 25.
+1. Author: review the working tree and commit it (the independent audit findings are fixed; the handover file
+   was removed after its items were taken over).
+2. Author decisions: mark RUI-11 `[x]`; decide whether `luntu` and the runner keep `cap_add: [DAC_READ_SEARCH, SETUID,
+   SETGID]` (outside issue 3).
 3. Reword the history in "Author decisions of 2026-12-18" and the file plan of the contract (8.1; add `files.py`,
    `metrics.py`, `workers/`, `POST datasets/import`, the `val_dataset` plan field, run status `missing`) once the code
    is final. The contract is specification: ask the author first.
@@ -28,6 +30,7 @@ tree of branch `llm-research`, not committed (commits need the author's GPG key)
 
 ## Environment notes
 
-- Images kept for the next session: `loaf/luntu:rx` (current working tree), `loaf/swift:rx` (the worker to use; it has
-  EvalScope and `schema.py`), `local/pw:rx`. `loaf/swift:rx-cpu` is stale (no EvalScope, no `schema.py`).
-- No rx containers, volumes or networks are left. The author's default deployment was not touched.
+- No test images, containers, volumes or networks are kept: the rx test assets and the old `loaf-wftest_download`
+  network were removed. Docker's build cache rebuilds the CUDA worker in about a minute.
+- The author's default deployment was not touched. Test runs should not overlap: concurrent namespaces can exhaust the
+  default Docker address pool.

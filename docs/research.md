@@ -68,9 +68,14 @@ checkpoint is converted as it is. Both become a GGUF file with the pinned llama.
 `Q8_0` (default), `Q6_K`, `Q5_K_M`, `Q4_K_M` or `F16`; `--template` replaces the chat template of `args.json`.
 
 The conversion runs in one disposable worker container without a network, as the image's unprivileged user, on the CPU. It
-reads the research models and `ui/` read-only and writes only `exports/NAME/` of the training volume (the
-tag of `NAME` follows an `@`, unless it is `latest`), which holds `model.gguf` and `export-manifest.json`. A failed
-export removes its folder. The manifest records the checkpoint path and its `args.json`, the SHA-256 of every
+reads the research models and `ui/` read-only and mounts only its own folder `exports/.pending-NAME` of the training
+volume (the tag of `NAME` follows an `@`, unless it is `latest`), which loaf creates empty and which holds `model.gguf` and
+`export-manifest.json`; the folder takes the name `NAME` once the import succeeded. The command holds the project lock
+from the worker to the rename, so that a concurrent `loaf export models-training` never saves a half-written GGUF.
+The worker's output is kept and its last lines are shown when it fails; `-v` streams it. A failed worker leaves nothing
+behind: loaf removes stale `.pending-` folders before the next export. When only the import failed, the finished GGUF stays,
+and the same `loaf research export` again (same checkpoint and quantization, no `--template`) imports it without converting
+again. The manifest records the checkpoint path and its `args.json`, the SHA-256 of every
 weight, configuration and tokenizer file of the checkpoint, the base model with the SHA-256 of its `loaf-model.json`,
 the quantization, the tool versions and the GGUF's SHA-256. Pickled checkpoint files (`optimizer.pt`, `*.bin`) are never
 read.
@@ -80,7 +85,9 @@ does. The serving profile that runs stops for the import and starts again afterw
 keeps running. The GGUF is copied into the models volume, its SHA-256 is checked, `ollama create`
 registers it, and the saved Modelfile that offline startup replays is written. Without a running serving profile, the
 command prints `loaf run offline` as the next step.
-`chat-import.json` next to the manifest records the chat name and the GGUF's SHA-256.
+`chat-import.json` next to the manifest records the chat name, the GGUF's SHA-256 and `ollama_digest`, the digest that
+Ollama's HTTP API (`/api/tags`) lists for the model. While Ollama does not run, loaf reads the same manifest digest from
+the model volume, preferring Ollama's current `manifests-v2/` links over the legacy `manifests/` downgrade anchors.
 
 An exported model stays hidden from Open WebUI users until the administrator grants access to it. Quantization changes the
 model's behavior, so [measure it through Ollama](#measure-an-exported-model-through-ollama) first. `loaf research list` shows
@@ -238,6 +245,11 @@ running run. Each run keeps its folder `ui/luntu/ACCOUNT/PROJECT/RUN/`, with its
 `[research.ui] gpus` decides which GPUs the runner gives to training jobs: `all` (default), `none` (training on the CPU) or
 the indices of the GPUs to use, such as `0,1`. The runner runs one training job at a time in total, on the GPUs it assigns to that job.
 
+On a Windows host with WSL, set the NVIDIA Control Panel's global setting "CUDA - Sysmem Fallback Policy" to "Prefer No
+Sysmem Fallback". With the default, the driver lets CUDA allocate system memory beyond the card, and a batch that is too
+large trains several times slower instead of running out of memory, so the automatic retry with a smaller batch never
+starts. The run view marks the step from which the memory that MS-SWIFT reserves exceeds the GPU's total memory.
+
 ### Evaluation
 
 The train step offers three evaluation choices. The default holds out a share of the dataset (`split_dataset_ratio`:
@@ -283,11 +295,12 @@ dataset and metrics:
 loaf research measure qwen-facts --dataset ferry-qa.jsonl --limit 20
 ```
 
-The command refuses unless Ollama runs, serves exactly the export's GGUF and joins `research-llm` (`[research.ui]
+The command holds the project lock, refuses unless Ollama runs, serves exactly the export's GGUF and joins `research-llm` (`[research.ui]
 enabled`, then `loaf run`). A disposable read-only worker without capabilities reads the dataset read-only and writes
 only `measure-<UTC time>/` into the export's folder: `measurement.json` (dataset and its SHA-256, chat model, GGUF
 SHA-256, EvalScope and MS-SWIFT versions, limit, scores) and EvalScope's report. `loaf research list` shows the
-latest score below the export, and the checkpoint's evaluation score in the checkpoint's line. Compare both on the
+latest score below the export; when Ollama replaced the model while the worker ran, loaf discards the measurement and
+says so. The checkpoint's line shows the checkpoint's evaluation score. Compare both on the
 same dataset before the administrator grants access to the chat model.
 
 `--type` selects the format of the dataset; without it, records with the fields `A`, `B` and `answer` are measured as

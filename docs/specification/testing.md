@@ -222,6 +222,16 @@ Set `[tests] run_mcpo_tests = true` to include the same workflow in
 `loaf test`. The definition, planner and database tests also run in the
 baseline. [MCPO setup](../mcpo.md)
 
+## Web search checks
+
+Two scripts check SearXNG web search against the network. No runner starts them.
+Run them while connected, from the checkout.
+
+```bash
+.venv/bin/python python-package/tests/web_search_live.py   # builds loaf/searxng and requests a JSON search
+.venv/bin/python python-package/tests/web_search_e2e.py    # Open WebUI web search through SearXNG
+```
+
 ## Terminal server checks
 
 The optional [terminal server Docker checks](../terminal-server.md#acceptance-checks) use

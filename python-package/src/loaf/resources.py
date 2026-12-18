@@ -202,7 +202,7 @@ def report(namespace: str, found: dict[str, list[Resource]]) -> str:
 
 
 def plan(namespace: str, kinds: Sequence[str]) -> list[str]:
-    """Describe a removal without Docker. Container and network names exist only at runtime."""
+    """Describe a removal without Docker. Container and network names exist only at runtime (DCK-1)."""
     steps = {
         "containers": f"Stop the running services of deployment {namespace}, then remove all of its containers",
         "networks": "Remove its Compose networks and terminal workspace networks",

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 from importlib.metadata import PackageNotFoundError, version
@@ -65,15 +66,20 @@ def verify_model(folder, identity):
             fail(f"{path} differs from loaf-model.json")
 
 
-def output_folder(name):
-    """Return a new empty folder below /exports; an existing one is refused so earlier results stay intact."""
-    if "/" in name or name in ("", ".", ".."):
-        fail(f"invalid output name {name!r}")
-    folder = EXPORTS / name
-    if folder.exists():
-        fail(f"{folder} already exists")
-    folder.mkdir(parents=True)
-    return folder
+def output_folder():
+    """Return /exports, the export's own folder that loaf mounted; it must be empty so earlier results stay intact."""
+    if not EXPORTS.is_dir() or any(EXPORTS.iterdir()):
+        fail(f"{EXPORTS} is not an empty folder")
+    return EXPORTS
+
+
+def clear_folder(folder):
+    """Remove the content of a folder but not the folder, which may be a mount point."""
+    for path in Path(folder).iterdir():
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            path.unlink(missing_ok=True)
 
 
 def vllm_version():

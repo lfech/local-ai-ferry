@@ -1,12 +1,12 @@
 {
   "$schema": "https://app.kilo.ai/config.json",
-  "model": "deepseek/deepseek-v4.1-flash-1017",
-  "subagent_model": "deepseek/deepseek-v4.1-flash-1017",
+  "model": "open-router/deepseek/deepseek-v4.1-flash-1214",
+  "subagent_model": "open-router/deepseek/deepseek-v4.1-flash-1214",
   "default_agent": "code",
 
   "agent": {
     "code": {
-      "model": "deepseek/deepseek-v4.1-flash-1017",
+      "model": "open-router/deepseek/deepseek-v4.1-flash-1214",
       "variant": "high",
       "permission": {
         "task": {
@@ -21,7 +21,7 @@
       }
     },
     "general": {
-      "model": "deepseek/deepseek-v4.1-flash-1017",
+      "model": "open-router/deepseek/deepseek-v4.1-flash-1017",
       "variant": "medium"
     }
   }

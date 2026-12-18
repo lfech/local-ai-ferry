@@ -396,6 +396,7 @@ def is_notice(name):
     return PurePosixPath(name).name.partition(".")[0] in {"LICENSE", "COPYING", "NOTICE"}
 
 
+# PKG-4
 with (bundle / "LICENSE.txt").open("wb") as output:
     seen = set()
     notices = {permissive: {} for permissive, _ in groups}

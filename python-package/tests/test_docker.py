@@ -96,6 +96,7 @@ class CommandRunnerTests(unittest.TestCase):
             command([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'log: \\xc4')"])
 
 
+# SRV-1, SRV-4, LCH-6, SYS-6, NET-1, NET-2, NET-3, NET-4
 @unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 to enable Docker tests.")
 class ComposeContractTests(unittest.TestCase):
     preconditions = (DOCKER_COMPOSE,)
@@ -334,7 +335,7 @@ class ComposeContractTests(unittest.TestCase):
 
 
 
-# The Compose configuration of the services that a deployment can switch on.
+# The Compose configuration of the services that a deployment can switch on (TRM-1, MCP-1, WEB-1, INS-2).
 @unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 to enable Docker tests.")
 class OptionalServiceContractTests(unittest.TestCase):
     preconditions = (DOCKER_COMPOSE,)
@@ -430,6 +431,7 @@ class BuiltImageTests(unittest.TestCase):
         }, entrypoint=["python3", "/usr/local/lib/loaf/start-webui.py"])
 
 
+# OLL-1
 @unittest.skipUnless(DOCKER_TESTS, "Set RUN_DOCKER_TESTS=1 to enable Docker tests.")
 class ShellHelperTests(unittest.TestCase):
     preconditions = PROJECT_IMAGES[:1]

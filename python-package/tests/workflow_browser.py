@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import sys
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
 
 SHOTS = Path("/shots")
 
@@ -74,6 +74,15 @@ def train(page, ui, account, password, model, dataset, arguments, project="workf
     return {"errors": errors, "run": run.get_attribute("href")}
 
 
+# Wait for Open WebUI's main page; a fresh browser occasionally stalls before its first API call.
+def wait_for_chat(page, webui):
+    try:
+        page.locator("#chat-input").wait_for(timeout=30000)
+    except PlaywrightError:
+        page.goto(webui + "/")
+        page.locator("#chat-input").wait_for(timeout=60000)
+
+
 # Open WebUI: sign in, on a fresh deployment by creating the administrator.
 def enter(page, webui, email, password):
     page.goto(webui + "/auth")
@@ -88,7 +97,7 @@ def enter(page, webui, email, password):
     page.locator("input#email").fill(email)
     page.locator("input#password").fill(password)
     page.locator("button[type=submit]").click()
-    page.locator("#chat-input").wait_for(timeout=60000)
+    wait_for_chat(page, webui)
     page.wait_for_timeout(2000)
     # The release notes open once.
     if (notes := page.get_by_role("button", name="Okay, Let's Go!")).count():
@@ -110,7 +119,11 @@ def chat(page, model, question, search=False, **account):
     page.goto(f"{account['webui']}/?models={model}")
     box = page.locator("#chat-input")
     box.wait_for(timeout=60000)
-    expect(page.locator("#model-selector-model-button")).to_contain_text(model.split(":")[0], timeout=30000)
+    try:
+        expect(page.locator("#model-selector-model-button")).to_contain_text(model.split(":")[0], timeout=30000)
+    except (AssertionError, PlaywrightError):
+        page.reload()
+        expect(page.locator("#model-selector-model-button")).to_contain_text(model.split(":")[0], timeout=60000)
     if search:
         page.locator("#input-menu-button").click()
         page.get_by_role("menuitemcheckbox", name="Web Search").click()

@@ -27,3 +27,5 @@ class Step:
     profiles: tuple[str, ...]
     arguments: tuple[str, ...]
     description: str = field(default="", compare=False)
+    # Set on the steps that remove containers for good: afterwards the networks that nothing uses any more go too.
+    removes_containers: bool = field(default=False, compare=False)

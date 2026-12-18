@@ -106,6 +106,7 @@ def local_link_problems(path, root=ROOT, *, anchors_for=None):
     return problems
 
 
+# DOC-1, PKG-5
 class DocumentationTests(unittest.TestCase):
     # Every guide must have balanced fences and only resolvable local links.
     def test_fences_and_local_links(self):

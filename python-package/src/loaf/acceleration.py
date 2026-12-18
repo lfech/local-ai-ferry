@@ -54,7 +54,7 @@ def check_image(mode: str, image: str) -> None:
 
 
 def overlay(settings, *, cpu: bool) -> Path | None:
-    """The Compose overlay of the GPU runtime, or None for CUDA, which the base file requests, and for CPU."""
+    """The Compose overlay of the GPU runtime, or None for CUDA, which the base file requests, and for CPU (OLL-4)."""
     if cpu or settings.gpu_backend != "rocm":
         return None
 
@@ -155,7 +155,7 @@ def no_rocm_gpu(log: str) -> str:
     return f"Ollama discovered no ROCm GPU (found {', '.join(dict.fromkeys(libraries)) or 'nothing'})."
 
 
-# Raise on missing ROCm support so a GPU request never silently falls back to CPU.
+# Raise on missing ROCm support so a GPU request never silently falls back to CPU (OLL-4).
 def require_rocm(log: str) -> None:
     """Fail unless Ollama discovered a ROCm GPU, so that a GPU request never ends up on the CPU unnoticed."""
     if problem := no_rocm_gpu(log):

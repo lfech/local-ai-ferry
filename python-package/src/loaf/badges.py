@@ -102,7 +102,7 @@ def badge_svg(label: str, timestamp: str, text: str, *, passed: bool) -> str:
 """
 
 
-# Publish the record of every suite that ran, and the badges that add them up.
+# Publish the record of every suite that ran, and the badges that add them up (VER-2).
 def update_badges(project: Path, result: BadgeResult) -> None:
     suites = result.suite_counts()
     if not suites:
