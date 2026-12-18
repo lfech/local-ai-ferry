@@ -1,10 +1,10 @@
 # LLM research implementation to-do
 
-Status: M0 done, M1 implemented and awaiting the author test (2026-12-15) · account changes revised 2026-12-10, pending author review
+Status: M0 done; Luntu's first version is in implementation (2026-12-18); the author test is open · account changes revised 2026-12-10, pending author review
 
 **Target:** Ollama serves GGUF chat models to Open WebUI. MS-SWIFT with vLLM trains and evaluates safetensors research models, whose results are exported as GGUF chat models and re-evaluated in Ollama before release (author decision, 2026-12-10). MS-SWIFT is the sole primary research platform. OpenLIT is the sole supported observability dashboard. Ferry owns offline deployment, experiment orchestration, artifact provenance, promotion and rollback; upstream tools own the learning algorithms. A working prototype (M0) comes first; all other milestones follow it.
 
-[Research proposal](llm-research.md) · [Development workflow](../specification/development.md#workflow) · [Current research workflow](../research.md)
+[Hub](README.md) · [Research proposal](platform.md) · [Development workflow](../../specification/development.md#workflow) · [Current research workflow](../../research.md)
 
 This revision incorporates the architecture review into the existing P0–P4 backlog. Unchecked items describe planned work or verification. The optional research stack must not make the default lightweight deployment heavier. Implement upstream capabilities through configuration and thin integrations before considering new UI or training-framework code.
 
@@ -13,14 +13,14 @@ This revision incorporates the architecture review into the existing P0–P4 bac
 - [x] Start from research baseline `df639c0`. The author directed that `main` stay unmerged.
 - [x] The author approved breaking changes. Existing experiment v1/v2 contracts, clients and deployment components may be changed or rebuilt without compatibility shims.
 - [ ] Update callers and documentation together when contracts change. Request separate approval for specification changes, including architecture, archive types and release gates.
-- [ ] Reconcile `llm-research.md` with this TODO: manual application-local account administration; optional resource sharing; researcher workflow and execution isolation; static vLLM adapters initially and qualified dynamic lifecycle later; repeated, approval-gated learning.
+- [ ] Reconcile `platform.md` with this TODO: manual application-local account administration; optional resource sharing; researcher workflow and execution isolation; static vLLM adapters initially and qualified dynamic lifecycle later; repeated, approval-gated learning.
 - [ ] Agree on the first supported model/device/quantization combination, an available training GPU budget, and acceptance fixtures. Treat unsupported combinations and unverified research techniques as experimental, not advertised capabilities. Progress: the author chose Qwen2.5-0.5B-Instruct on an NVIDIA RTX 4070 Ti SUPER as the first P1 vLLM reference; quantization, training budget and fixtures remain open.
 - [ ] Keep P0/P1 independently mergeable once their gates pass; P2 is the minimum usable research workbench, not a prerequisite for completing earlier qualified milestones. P3/P4 are incremental and optional.
 
 ## M0 — Working prototype
 
 Quick prototyping first: these items make both workflows usable end to end. Everything after this section
-extends the prototype. [Research requirements](../specification/requirements.md#9-research)
+extends the prototype. [Research requirements](../../specification/requirements.md#9-research)
 
 - [x] **M0.1 · Two model stores.** `[models.chat.<name>]` takes a revision-pinned GGUF or a local GGUF `path`;
   `[models.research.<name>]` takes a revision-pinned safetensors repository or a local folder `path`.
@@ -38,12 +38,12 @@ extends the prototype. [Research requirements](../specification/requirements.md#
   SHA-256 and the producing run.
 - [x] **M0.5 · Re-evaluate in Ollama.** Run the training evaluation prompts against the exported chat model in
   Ollama and record both results side by side. An export without that record is not releasable.
-- [x] **M0.6 · Tests.** The CPU worker test, the GPU vLLM case, the web UI sign-in gate test and the unit tests
-  pass; the full workflow ran live through the CLI on the GPU. [Verification record](../records/verification.md)
+- [x] **M0.6 · Tests.** The CPU worker test, the GPU vLLM case, the Luntu sign-in gate test and the unit tests
+  pass; the full workflow ran live through the CLI on the GPU. [Verification record](../../records/verification.md)
 - [x] **M0.7 · Guides and records.** Research, configuration and CLI guides with shipped sample datasets;
   development, testing and verification records.
-- [x] **M0.8 · Web UI sign-in.** A sign-in gate publishes the MS-SWIFT web UI only to accounts that
-  `loaf research ui-account` creates; the UI itself sits on an internal network. The author approved the
+- [x] **M0.8 · Luntu sign-in.** A sign-in gate admits to Luntu only accounts that
+  `loaf research ui-account` creates; Luntu itself sits on an internal network. The author approved the
   architecture text.
 
 **M0 gate:** On one host, a chat model answers in Open WebUI, and a research model is trained, exported,
@@ -51,20 +51,20 @@ re-evaluated in Ollama and used in Open WebUI, offline after preparation, and bo
 
 ## M1 — MS-SWIFT owns research
 
-[Proposal roadmap](llm-research.md#6-roadmap) · [Author test](llm-research-author-test.md)
+[Author test](author-test.md)
 
-- [x] **M1.1 · Export from UI checkpoints.** `loaf research export CHECKPOINT --as NAME` takes LoRA and full
+- [x] **M1.1 · Export from Luntu checkpoints.** `loaf research export CHECKPOINT --as NAME` takes LoRA and full
   checkpoints below `ui/`; `train`, `evaluate` and `compare` are removed.
 - [x] **M1.2 · Offline checkpoint evaluation.** EvalScope runs inside MS-SWIFT training on the dataset folder.
 - [x] **M1.3 · Measurement through Ollama.** `loaf research measure` scores the served export over `research-llm`.
 - [x] **M1.4 · Registration like `model import`.** The export stops chat serving only for the import (decision I12);
-  the UI and its jobs keep running.
-- [x] **M1.5 · Live check on CPU.** UI training, export, measurement, release to one Open WebUI user and withdrawal
-  (2026-12-15). [Verification record](../records/verification.md)
-- [ ] **M1.6 · [Author test](llm-research-author-test.md)** on the GPU host, including the CUDA worker and the browser steps.
+  Luntu and its jobs keep running.
+- [x] **M1.5 · Live check on CPU.** Luntu training, export, measurement, release to one Open WebUI user and withdrawal
+  (2026-12-15). [Verification record](../../records/verification.md)
+- [ ] **M1.6 · [Author test](author-test.md)** on the GPU host, including the CUDA worker and the Luntu steps.
 
-**M1 gate:** A checkpoint trained and evaluated in the UI is exported, measured through Ollama, released to one Open
-WebUI user and withdrawn again, while the UI keeps running.
+**M1 gate:** A checkpoint trained and evaluated in Luntu is exported, measured through Ollama, released to one Open
+WebUI user and withdrawn again, while Luntu keeps running.
 
 ## Later milestones
 
@@ -77,36 +77,36 @@ Items marked below depend on the removed live adapter path (decision 6, 2026-12-
 
 ### P0.1 · Protect existing research behavior
 
-- [x] ~~Record CLI, Docker, CPU and NVIDIA results for the reference sweep beside ordinary chats. The recorded gates include the runner build, device, model digest, runner generation, container IDs and observed deviations and tolerances. [Verification record](../records/verification.md)~~ Superseded by decision 6 (2026-12-10): the live adapter path was removed.
+- [x] ~~Record CLI, Docker, CPU and NVIDIA results for the reference sweep beside ordinary chats. The recorded gates include the runner build, device, model digest, runner generation, container IDs and observed deviations and tolerances. [Verification record](../../records/verification.md)~~ Superseded by decision 6 (2026-12-10): the live adapter path was removed.
 - [x] ~~Preserve the live experiment workflow through the llama.cpp hook, restricted dispatcher and controller. The CPU and NVIDIA gates checked explicit per-request scales, zero global scales, refusal of unknown adapters and global mutations, cache-free results and stale runner-generation rejection.~~ Superseded by decision 6 (2026-12-10): the live adapter path was removed.
-- [x] ~~Preserve experiment manifests, raw responses, per-arm measurements and missing-data reasons. The CPU gate checked `loaf research show`, raw `export` and `reproduce` on a restored run. Focused fixtures cover missing results. [Verification record](../records/verification.md)~~ Superseded by decision 6 (2026-12-10): the live adapter path was removed.
+- [x] ~~Preserve experiment manifests, raw responses, per-arm measurements and missing-data reasons. The CPU gate checked `loaf research show`, raw `export` and `reproduce` on a restored run. Focused fixtures cover missing results. [Verification record](../../records/verification.md)~~ Superseded by decision 6 (2026-12-10): the live adapter path was removed.
 - [x] ~~Keep the operator API and its research key internal. Removed the published controller port and bound the operator API to container loopback. `loaf research` uses Docker exec.~~ Superseded by decision 6 (2026-12-10): the live adapter path was removed.
-- [x] ~~Verified concurrent ordinary streams, state protection and restored reproduction on CPU and NVIDIA with the reference fixture. Added account-scoped retry tests. [Verification record](../records/verification.md)~~ Superseded by decision 6 (2026-12-10): the live adapter path was removed.
+- [x] ~~Verified concurrent ordinary streams, state protection and restored reproduction on CPU and NVIDIA with the reference fixture. Added account-scoped retry tests. [Verification record](../../records/verification.md)~~ Superseded by decision 6 (2026-12-10): the live adapter path was removed.
 
 <a id="p02--canonical-roles-and-trusted-identity"></a>
 
 ### P0.2 · Local accounts and ownership
 
-The loaf administrator manually sets up all accounts in Open WebUI, OpenLIT and MS-SWIFT. The earlier
-Rauthy sign-in, device grants and cold restore checks are historical evidence. [Verification record](../records/verification.md)
+The loaf administrator manually sets up all accounts in Open WebUI, OpenLIT and Luntu. The earlier
+Rauthy sign-in, device grants and cold restore checks are historical evidence. [Verification record](../../records/verification.md)
 
-- [x] Remove the login service, image, Compose configuration, automatic provisioning, shared sign-in and dedicated CLI, backup and proxy integration. Recover old archives with the previous release. [Deployment upgrade](../upgrade.md#switch-to-native-application-accounts)
-- [x] Document manual account administration and recovery in Open WebUI and keep the OpenLIT dashboard limited to its native instance administrator. [Open WebUI](../open-webui.md#accounts-and-private-chats) · [OpenLIT](../insight.md#openlit)
+- [x] Remove the login service, image, Compose configuration, automatic provisioning, shared sign-in and dedicated CLI, backup and proxy integration. Recover old archives with the previous release. [Deployment upgrade](../../upgrade.md#switch-to-native-application-accounts)
+- [x] Document manual account administration and recovery in Open WebUI and keep the OpenLIT dashboard limited to its native instance administrator. [Open WebUI](../../open-webui.md#accounts-and-private-chats) · [OpenLIT](../../insight.md#openlit)
 - [x] ~~Keep the operator research API internal and remove account-facing access. The signed inference handoff uses authenticated native Open WebUI accounts and current vLLM grants.~~ Superseded by decision 6 (2026-12-10): the controller API was removed.
-- [x] Verify two native WebUI users and an administrator, public registration denial, and private chat ownership through a simulated old-login configuration cutover. [Verification record](../records/verification.md)
+- [x] Verify two native WebUI users and an administrator, public registration denial, and private chat ownership through a simulated old-login configuration cutover. [Verification record](../../records/verification.md)
 - [ ] Rehearse a complete upgrade and cold restore with one fixture carrying legacy sign-in records, WebUI chats, OpenLIT telemetry and research runs. The WebUI configuration migration and OpenLIT account checks have separate verification evidence.
 - [x] ~~Qualify grant revocation and direct backend denial on the pinned live vLLM deployment.~~ Superseded: Open WebUI no longer reaches vLLM (2026-12-10). The unit checks exercise rejected signatures and grant changes. [P1.1](#p11--offline-selectable-backend)
-- [x] Verify manual MS-SWIFT account provisioning and recovery before publishing its UI. Live: creation, password
+- [x] Verify manual Luntu account provisioning and recovery before publishing it. Live: creation, password
   replacement and removal end existing sessions; recovery is a new password from `loaf research ui-account`.
   Researcher workspaces remain open in [P2.2](#p22--research-execution-and-webui-isolation).
 
 ### P0.3 · Prove the privacy boundary
 
-- [x] Restrict the OpenLIT dashboard and APIs to authorized administrators. Keep the telemetry stores on internal networks. [Insight setup](../insight.md#openlit)
+- [x] Restrict the OpenLIT dashboard and APIs to authorized administrators. Keep the telemetry stores on internal networks. [Insight setup](../../insight.md#openlit)
 - [ ] Deny direct untrusted access to MS-SWIFT and its job and artifact interfaces when the P2 execution boundary is added.
-- [x] Preserve own-chat access through Open WebUI. Provide a narrow owner-scoped metrics endpoint only if required. Do not expose OpenLIT directly to ordinary users until organization membership, ingestion routing, storage, queries and exports have been qualified on the exact deployed edition. Accounts open and list only their own chats in the previously qualified native sign-in mode. OpenLIT stays limited to `admin`, and no owner-scoped metrics endpoint is currently required. [Verification record](../records/verification.md)
+- [x] Preserve own-chat access through Open WebUI. Provide a narrow owner-scoped metrics endpoint only if required. Do not expose OpenLIT directly to ordinary users until organization membership, ingestion routing, storage, queries and exports have been qualified on the exact deployed edition. Accounts open and list only their own chats in the previously qualified native sign-in mode. OpenLIT stays limited to `admin`, and no owner-scoped metrics endpoint is currently required. [Verification record](../../records/verification.md)
 - [ ] Qualify the local account boundary across chats, traces, datasets, runs, downloads, aliases, cancellation and exports. Check guessed IDs, private listings, direct backend access and revoked sessions as each surface becomes available.
-- [x] Limit Ferry's WebUI chat traces to operational metadata and pseudonymous account IDs. Remove the global switches that exported prompts, answers or raw account IDs. [Chat traces](../insight.md#chat-traces)
+- [x] Limit Ferry's WebUI chat traces to operational metadata and pseudonymous account IDs. Remove the global switches that exported prompts, answers or raw account IDs. [Chat traces](../../insight.md#chat-traces)
 - [ ] Define separate consent for learning and redact secrets and personal data before training export. Define access, retention, deletion and backup handling for chats, feedback, traces, datasets and derived adapters. Explain that removing a training example requires revocation or retraining when policy requires removal of its influence from existing weights. Define a local consent record tied to the owning account and verify current consent at export. Deny export if consent is missing, ambiguous or withdrawn.
 
 ### P0.4 · Organizational groups and resource ACLs
@@ -121,35 +121,35 @@ Rauthy sign-in, device grants and cold restore checks are historical evidence. [
 
 ## P0–P1 — Retire Langfuse and qualify OpenLIT
 
-- [x] **OBS.1 · Inventory and preserve.** Closed by the author's decision to remove Langfuse without an archive; the inventory below records what was discarded. Account for historical experiments, items/datasets, margins and scores, prompt revisions, annotations, links, volumes, images, secrets and client configuration. Export through supported interfaces into a restricted portable archive with provenance, IDs, counts, checksums and missing measurements; also retain a cold backup. Restore using the pinned legacy stack in a disposable namespace and compare representative trace, score and run records. Keep restricted recovery instructions. Progress: the deployed default namespace holds four metadata-only chat events and no experiments, datasets, scores, prompts or annotations; the author waived archiving. [Verification record](../records/verification.md)
+- [x] **OBS.1 · Inventory and preserve.** Closed by the author's decision to remove Langfuse without an archive; the inventory below records what was discarded. Account for historical experiments, items/datasets, margins and scores, prompt revisions, annotations, links, volumes, images, secrets and client configuration. Export through supported interfaces into a restricted portable archive with provenance, IDs, counts, checksums and missing measurements; also retain a cold backup. Restore using the pinned legacy stack in a disposable namespace and compare representative trace, score and run records. Keep restricted recovery instructions. Progress: the deployed default namespace holds four metadata-only chat events and no experiments, datasets, scores, prompts or annotations; the author waived archiving. [Verification record](../../records/verification.md)
 - [ ] **OBS.2 · Qualify offline.** Pin the OpenLIT release and verify chat/research OTLP, runner/GPU metrics, dashboards and delivery counters without network access. Exercise feedback, prompt versions, evaluation and comparison using a local judge where supported. Document exact feature gaps and authoritative local-run fallback. Verify the admin-only boundary before importing sensitive data.
-- [x] **OBS.3 · Reconcile.** ~~The CPU research gate matches OpenLIT's 18 items and margins with the local records, checks the admin-only dashboard boundary and the delivery loss in `loaf status` while OpenLIT is stopped.~~ Superseded by decision 6 (2026-12-10): the research records left with the removed controller. [Verification record](../records/verification.md) Scope: Reconcile OpenLIT's IDs, session/run/item counts, errors, per-arm outcomes and margins with local records; dual delivery to Langfuse is no longer possible. Preserve raw score, baseline, tolerance, provenance and missing reason in research show/export; send only truthful supported aggregates to OpenLIT. Confirm authorization. With OpenLIT stopped, verify chat, research records and bounded telemetry retry behavior; expose delivery loss in `loaf status`.
+- [x] **OBS.3 · Reconcile.** ~~The CPU research gate matches OpenLIT's 18 items and margins with the local records, checks the admin-only dashboard boundary and the delivery loss in `loaf status` while OpenLIT is stopped.~~ Superseded by decision 6 (2026-12-10): the research records left with the removed controller. [Verification record](../../records/verification.md) Scope: Reconcile OpenLIT's IDs, session/run/item counts, errors, per-arm outcomes and margins with local records; dual delivery to Langfuse is no longer possible. Preserve raw score, baseline, tolerance, provenance and missing reason in research show/export; send only truthful supported aggregates to OpenLIT. Confirm authorization. With OpenLIT stopped, verify chat, research records and bounded telemetry retry behavior; expose delivery loss in `loaf status`.
 - [x] **OBS.4 · Ship OpenLIT by default.** Disable Langfuse in the shipped settings after the reference sweep, dual-delivery reconciliation and cold archive restore pass. Keep opt-in legacy recovery for migration.
-- [x] **OBS.4 · Complete cutover.** Done 2026-12-06 without the rollback rehearsal, at the author's direction; the default deployment's Langfuse volumes and credentials are removed. [Verification record](../records/verification.md) Original scope: Rehearse rollback on the migration deployment and qualify its required workflows before removing Langfuse-specific runtime services, Compose, login client, ports/proxy, initialization and credentials, image build/patch, unused networks/volumes, native archive selection, OTLP attributes and score relay. Retire deployed credentials and volumes only with operator approval and verified archival. [Migration runbook](../insight.md)
-- [x] **OBS.5 · Follow all entry points.** Update `insight.py`, `login.py`, `config.py`, `deployment.py`, `cli.py`, `transfer.py`, integration templates, Compose overlays, package/image manifests, `collector.py`, `otlp.py`, chat trace filter and both settings defaults. Test `loaf setup`, `build`, `download`, `run`, `stop`, `status`, `backup`, `restore` and reverse-proxy generation with telemetry enabled and disabled. Restore OpenLIT and research data into a fresh namespace. Every listed entry point now names only OpenLIT. The unit suite covers settings, plans, secrets, backup types and proxy generation with telemetry on and off; the research gate ran setup, download, run, stop, status and an OpenLIT and research restore into a fresh namespace, and the default deployment was rebuilt. [Verification record](../records/verification.md)
+- [x] **OBS.4 · Complete cutover.** Done 2026-12-06 without the rollback rehearsal, at the author's direction; the default deployment's Langfuse volumes and credentials are removed. [Verification record](../../records/verification.md) Original scope: Rehearse rollback on the migration deployment and qualify its required workflows before removing Langfuse-specific runtime services, Compose, login client, ports/proxy, initialization and credentials, image build/patch, unused networks/volumes, native archive selection, OTLP attributes and score relay. Retire deployed credentials and volumes only with operator approval and verified archival. [Migration runbook](../../insight.md)
+- [x] **OBS.5 · Follow all entry points.** Update `insight.py`, `login.py`, `config.py`, `deployment.py`, `cli.py`, `transfer.py`, integration templates, Compose overlays, package/image manifests, `collector.py`, `otlp.py`, chat trace filter and both settings defaults. Test `loaf setup`, `build`, `download`, `run`, `stop`, `status`, `backup`, `restore` and reverse-proxy generation with telemetry enabled and disabled. Restore OpenLIT and research data into a fresh namespace. Every listed entry point now names only OpenLIT. The unit suite covers settings, plans, secrets, backup types and proxy generation with telemetry on and off; the research gate ran setup, download, run, stop, status and an OpenLIT and research restore into a fresh namespace, and the default deployment was rebuilt. [Verification record](../../records/verification.md)
 - [ ] **OBS.6 · Correlate and measure.** Link trace/session, opaque tenant, base identity/digest, backend/runner generation, adapter version/digest, train/eval/experiment IDs, dataset digest, prompt version and release ID on appropriate spans/records. Keep metric labels bounded and free of prompts/secrets. Track latency, queue, throughput, tokens, errors, GPU resources and evaluation summaries. Compare idle RAM/CPU, storage growth, startup, backup size, delivery loss and operational effort before and after the migration on a fixed workload.
 - [ ] **OBS.7 · Preserve researcher visibility.** Identify features lost with Langfuse (including dataset-linked comparisons) and map them to MS-SWIFT/EvalScope or the P2 scoped comparison/report workflow. Keep run records authoritative; an unavailable dashboard must not disable verification or promotion. Do not add a second mandatory dashboard to close a minor UI gap.
 
 **OBS gate:** Verified legacy archive restoration, telemetry reconciliation, rollback rehearsal, privacy enforcement and preservation of required experiment/evaluation workflows. If a necessary workflow has no qualified replacement, defer final removal rather than silently lose it.
 
-[Proposal §5](llm-research.md#data-accounts-insight-and-export)
+[Proposal §5](platform.md#5-requirements)
 
 ## P1 — Shared-base inference and artifact ownership
 
 ### P1.1 · Offline-selectable backend
 
-- [x] Add optional vLLM deployment using current CLI/configuration/lifecycle patterns. Keep Ollama default, including CPU, NVIDIA and the existing AMD support status. Pin CUDA-first vLLM image and local HF/safetensors checkpoint; qualify ROCm/CPU separately. Fail early for unsupported device, representation or adapter combinations. Done: `[vllm]`, `loaf download vllm` and the `vllm` service serve the digest-pinned vLLM 0.34.0 image with a commit-pinned safetensors checkpoint; `--cpu` and ROCm are refused before any change, and a checkpoint without safetensors fails its download. Adapter checks follow with the static adapters. The `vllm` archive type backs up the checkpoints, with the vLLM image in `images`. vLLM · [Verification record](../records/verification.md)
+- [x] Add optional vLLM deployment using current CLI/configuration/lifecycle patterns. Keep Ollama default, including CPU, NVIDIA and the existing AMD support status. Pin CUDA-first vLLM image and local HF/safetensors checkpoint; qualify ROCm/CPU separately. Fail early for unsupported device, representation or adapter combinations. Done: `[vllm]`, `loaf download vllm` and the `vllm` service serve the digest-pinned vLLM 0.34.0 image with a commit-pinned safetensors checkpoint; `--cpu` and ROCm are refused before any change, and a checkpoint without safetensors fails its download. Adapter checks follow with the static adapters. The `vllm` archive type backs up the checkpoints, with the vLLM image in `images`. vLLM · [Verification record](../../records/verification.md)
 - [x] Serve only configured static adapter pins from read-only mounts and activate changes through a controlled restart. Expose the per-batch LoRA limit, CPU adapter cache size and rank. `loaf download vllm` validates the PEFT configuration and weights against the staged base and records their SHA-256 digests. The server verifies those digests at startup. Runtime adapter updates are disabled and the signed router exposes only model listing and completions. Static adapters
-- [x] Default to one backend per recognized base in the managed Ollama and vLLM catalogue. `run` and `restart` deny duplicate selections unless an administrator opts in. Allow operators to select the vLLM device and memory share explicitly. The default denial and simultaneous GPU residency of Qwen GGUF in Ollama and Qwen safetensors in vLLM passed on one GPU. Placement · [Verification record](../records/verification.md)
-- [x] Apply the configured Ollama catalogue to the direct WebUI connection when vLLM is enabled. Verified that the former Qwen Ollama model stayed installed while WebUI lists and generation exposed only the configured Ollama model and the separate vLLM checkpoint. [Verification record](../records/verification.md)
+- [x] Default to one backend per recognized base in the managed Ollama and vLLM catalogue. `run` and `restart` deny duplicate selections unless an administrator opts in. Allow operators to select the vLLM device and memory share explicitly. The default denial and simultaneous GPU residency of Qwen GGUF in Ollama and Qwen safetensors in vLLM passed on one GPU. Placement · [Verification record](../../records/verification.md)
+- [x] Apply the configured Ollama catalogue to the direct WebUI connection when vLLM is enabled. Verified that the former Qwen Ollama model stayed installed while WebUI lists and generation exposed only the configured Ollama model and the separate vLLM checkpoint. [Verification record](../../records/verification.md)
 - [x] ~~Qualify separate device placement on a multi-GPU host.~~ Superseded 2026-12-10. Compose renders separate CUDA assignments, and physical dual-device operation is still unverified. Mirrored GGUF lineage currently comes from the operator's model entry.
-- [x] ~~Requalify the signed gateway and exact vLLM alias grants with native Open WebUI accounts.~~ Superseded 2026-12-10. Verify denied requests, grant revocation and deployment pin checks. The previous qualification used the shared login service. [Verification record](../records/verification.md)
-- Gateway-controlled prefix-cache salting is reserved for [future functionality](../specification/todo.md#future-functionality).
-- [x] Demonstrate two accounts using distinct conventional LoRAs on one base, then qualify ten registered aliases. The signed gateway denied cross-account requests. Streaming, restart, pin rollback, mixed scheduler batches, bounded CPU eviction/reload, and adapter-specific prefix reuse passed. The three-mode CUDA benchmark and the ten-account workload recorded timing, errors and memory. The ten-account fixture used the two approved adapters and eight distinct weight variants, with four concurrent requests. Arbitrary simultaneous adapter composition remains a separate llama.cpp research workflow. [Verification record](../records/verification.md)
+- [x] ~~Requalify the signed gateway and exact vLLM alias grants with native Open WebUI accounts.~~ Superseded 2026-12-10. Verify denied requests, grant revocation and deployment pin checks. The previous qualification used the shared login service. [Verification record](../../records/verification.md)
+- Gateway-controlled prefix-cache salting is reserved for [future functionality](../../specification/todo.md#future-functionality).
+- [x] Demonstrate two accounts using distinct conventional LoRAs on one base, then qualify ten registered aliases. The signed gateway denied cross-account requests. Streaming, restart, pin rollback, mixed scheduler batches, bounded CPU eviction/reload, and adapter-specific prefix reuse passed. The three-mode CUDA benchmark and the ten-account workload recorded timing, errors and memory. The ten-account fixture used the two approved adapters and eight distinct weight variants, with four concurrent requests. Arbitrary simultaneous adapter composition remains a separate llama.cpp research workflow. [Verification record](../../records/verification.md)
 
 ### P1.2 · Validate and publish versioned artifacts
 
-- [x] Define canonical base manifests with HF revision, shard hashes, config, tokenizer, chat template and quantization lineage. Distinguish GGUF from safetensors digests; record conversion tool/version and qualification. Done for the MS-SWIFT path: `loaf-model.json` holds the source, revision and the size and SHA-256 of every file of a research model, which the worker verifies before use; `export-manifest.json` keeps the GGUF digest, quantization, base revision, adapter manifest digest, llama.cpp commit and tool versions; `research compare` records the qualification on Ollama. [Research](../research.md#export-a-checkpoint)
+- [x] Define canonical base manifests with HF revision, shard hashes, config, tokenizer, chat template and quantization lineage. Distinguish GGUF from safetensors digests; record conversion tool/version and qualification. Done for the MS-SWIFT path: `loaf-model.json` holds the source, revision and the size and SHA-256 of every file of a research model, which the worker verifies before use; `export-manifest.json` keeps the GGUF digest, quantization, base revision, adapter manifest digest, llama.cpp commit and tool versions; `research compare` records the qualification on Ollama. [Research](../../research.md#export-a-checkpoint)
 - [ ] Use content-addressed, versioned models, adapters, datasets and runs with owner, optional ACL and provenance. For conventional PEFT LoRA validate safetensors, base revision, target modules, tensor names/shapes/dtypes, finite values, rank/alpha, resource limits, licensing and digests before staging. Reject arbitrary paths, Python/pickle artifacts and unreviewed remote code. Reuse GGUF validation and record cross-runtime margin comparisons for converted compatible adapters.
 - [ ] Mount bases/approved artifacts read-only for serving; give candidate workers only scoped inputs and output storage. Journal promotion, atomically update tenant/base active-version pointers and retain last-known-good. Prevent deletion of referenced artifacts. Verify interrupted publication and rollback. Maintain a capability registry keyed by backend/model/device/version and consult it for jobs and publishing. Distinguish conventional LoRA, other adapters, full checkpoints, prompt artifacts and memory changes; not all can share a vLLM base.
 - [ ] Provide opt-in tenant-scoped personal memory/RAG for preferences and changing facts via existing paths where possible; exercise retrieval isolation and deletion. Use it as a cheaper baseline before weight adaptation.
@@ -157,13 +157,13 @@ Rauthy sign-in, device grants and cold restore checks are historical evidence. [
 
 **P1 gate:** Optional vLLM is operational on a qualified configuration; at least two users share one resident base with independently verified adapter routing; no ownership leakage; static activation/rollback and offline restore pass; Ollama remains unaffected.
 
-[Proposal §2](llm-research.md#2-services-and-how-they-work) · [Transfer guide](../transfer.md)
+[Proposal §2](platform.md#2-services-and-how-they-work) · [Transfer guide](../../transfer.md)
 
 ## P2 — MS-SWIFT research MVP and controlled promotion
 
 ### P2.1 · Jobs and offline training
 
-- [ ] Package optional, manually started MS-SWIFT with pinned dependencies, upstream Gradio UI/CLI and pinned EvalScope. Stage images, wheels, HF files, adapters, datasets, benchmark fixtures, tokenizers/templates, evaluation assets and license notices on connected preparation host. Disable downloads and external telemetry during offline operation. Verify a fresh disconnected restore and run. Keep serving-only deployments free of training dependencies.
+- [ ] Package optional, manually started MS-SWIFT with pinned dependencies (its command line, used by Luntu's runner) and pinned EvalScope. Stage images, wheels, HF files, adapters, datasets, benchmark fixtures, tokenizers/templates, evaluation assets and license notices on connected preparation host. Disable downloads and external telemetry during offline operation. Verify a fresh disconnected restore and run. Keep serving-only deployments free of training dependencies.
 - [ ] ~~Extend the current controller with versioned declarative jobs: owner, typed engine/method/parameters, content digests, consent, seed, resource budget, evaluation suite and publication target. Resolve via reviewed recipes to fixed argument vectors; do not evaluate arbitrary user-supplied shell/Python in the managed path. Use a persistent serialized queue and constrained worker or trusted external launcher. Enforce time/GPU/CPU/RAM/disk limits, read-only inputs, disabled network and cancellation. Do not mount Docker socket or give launcher privilege to UI/controller.~~ Superseded by decision 6 (2026-12-10): the controller was removed, so a job layer needs a new design.
 - [ ] Persist submissions, state changes, exit status, resolved arguments, software/image versions, hardware/device, seed, dataset splits, tokenizer/template, logs, metrics, raw evaluation outcomes and output hashes. Test idempotent retries, cancellation, limits and worker/controller restart. Distinguish live `new-request` observations, replay, chat traces and training observations. Store TensorBoard-compatible logs by run ID; emit summary OTLP by default.
 - [ ] Schedule training according to configured GPU availability and reserve serving resources. If simultaneous serving and training do not fit, fail admission or use an explicitly approved maintenance window; do not silently evict the resident production model. Record queue/admission and actual resource consumption.
@@ -177,6 +177,8 @@ Rauthy sign-in, device grants and cold restore checks are historical evidence. [
 - [ ] Test workspace A/B cross-access, forged workspace IDs, role revocation, filesystem traversal/symlinks, attempts to reach host credentials/serving paths or bypass budgets, concurrent sessions and cleanup. Deny shared direct access if isolation cannot be qualified. Ensure ordinary chat survives a research workspace failure.
 
 ### P2.3 · Research recipe catalog and no-code usability
+
+Note: on 2026-12-18 the author decided to build Luntu, loaf's research UI, and to use MS-SWIFT only as a command-line tool; see [Luntu](luntu.md). The items below are unchanged.
 
 - [ ] Establish a small version-controlled catalog of reusable, objective-oriented recipes. Use existing MS-SWIFT GUI, CLI configs and documentation where adequate. Add only a thin authenticated form or catalog launcher if the upstream UI cannot safely select/configure approved recipes. Do not fork the upstream GUI or build a general-purpose research workbench by default.
 - [ ] For every supported recipe provide plain-language purpose, appropriate/not-appropriate use, model/backend/device capability requirements, dataset schema and example, validated defaults, bounded adjustable fields, estimated GPU memory/runtime/GPU-hours (measured or explicitly estimated), required controls and evaluation suite, output artifact type and deployment compatibility. Record recipe ID/version in the run manifest.
@@ -217,7 +219,7 @@ Specialist tools remain isolated job integrations, not competing primary researc
 
 **P2 gate — mandatory usability acceptance:** An engineer with no Python/ML-framework experience, using the documented supported workflow, can select an objective and prepared dataset, start an approved recipe, follow progress, compare candidate against baseline and submit the artifact for approval without custom code. Record a representative usability walkthrough, actual time/steps and friction points. Also require isolated job/UI execution, budget enforcement, release rejection/rollback, fresh offline restore and researcher-scoped comparison. If the native UI is unsuitable, deliver the minimal safe recipe launcher/report workflow before marking P2 complete.
 
-[Proposal §5](llm-research.md#release)
+[Proposal §5](platform.md#5-requirements)
 
 ## P3 — Qualify additional methods independently
 
@@ -238,7 +240,7 @@ Specialist tools remain isolated job integrations, not competing primary researc
 
 **P3 gate:** Each method and adapter lifecycle capability is independently qualified and discoverable via the catalog; unsupported methods remain disabled. No regression in shared serving, privacy or P2 usability.
 
-[Proposal §6](llm-research.md#6-roadmap)
+[Proposal §6](platform.md#6-later-proposals)
 
 ## P4 — Optional isolated advanced research and repeated learning
 
@@ -265,7 +267,7 @@ Specialist tools remain isolated job integrations, not competing primary researc
 
 **P4 gate:** Optional capabilities are isolated and independently reproducible; repeated learning is demonstrably useful under declared budget, retention and privacy constraints. P4 must not block merging or releasing already qualified earlier phases.
 
-[Proposal roadmap](llm-research.md#6-roadmap)
+[Later proposals](platform.md#6-later-proposals)
 
 ## Handoff for each phase
 
@@ -273,10 +275,10 @@ Specialist tools remain isolated job integrations, not competing primary researc
 - [ ] Execute documentation checks and applicable `loaf test --badges` suites in disposable non-default namespaces; clean up afterwards. Verify exact installed artifacts/release bundles on a disconnected destination and test supported optional-service combinations. Record commit, image/model digests, requirements, outcomes, skips with reasons and follow-up checks with timestamps.
 - [ ] Perform independent audit under the development workflow; resolve or explicitly record findings before release. Do not mark a gate complete based on documentation or mocked success alone. Record measured resource impact and deviations from approved requirements.
 
-[Testing](../specification/testing.md) · [Development workflow](../specification/development.md) · [Verification record](../records/verification.md)
+[Testing](../../specification/testing.md) · [Development workflow](../../specification/development.md) · [Verification record](../../records/verification.md)
 
 ## Reference and scope
 
 - Upstream [MS-SWIFT WebUI documentation](https://swift.readthedocs.io/en/latest/GetStarted/Web-UI.html), [MS-SWIFT source](https://github.com/modelscope/ms-swift) and [vLLM LoRA documentation](https://docs.vllm.ai/en/latest/features/lora.html): recheck against pinned versions during qualification.
 - [Open WebUI](https://github.com/open-webui/open-webui), [OpenLIT](https://github.com/openlit/openlit) and [MS-SWIFT](https://github.com/modelscope/ms-swift): qualify manual account lifecycle and access enforcement in the pinned editions.
-- Revised from the [branch TODO](https://github.com/lfech/local-ai-ferry/blob/llm-research/docs/proposals/llm-research-todo.md) retrieved on 2026-12-05 and the subsequent architecture review. The [verification record](../records/verification.md) holds implementation evidence for completed checks.
+- Revised from the [branch TODO](https://github.com/lfech/local-ai-ferry/blob/llm-research/docs/proposals/llm-research-todo.md) retrieved on 2026-12-05 and the subsequent architecture review. The [verification record](../../records/verification.md) holds implementation evidence for completed checks.

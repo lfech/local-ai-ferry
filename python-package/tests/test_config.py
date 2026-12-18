@@ -1,11 +1,14 @@
 """Project INI validation and launcher precedence without Docker."""
 
+import configparser
 from contextlib import redirect_stderr, redirect_stdout
+import dataclasses
 from hashlib import sha256
 import io
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -651,3 +654,102 @@ class ConfigTests(StockDefaultsTestCase):
         child_env = run.call_args.kwargs["env"]
         self.assertEqual([child_env[flag] for flag in ("RUN_DOCKER_TESTS", "RUN_CPU_TESTS", "RUN_GPU_TESTS")],
                          ["1", "1", "0"])
+
+
+# --- CFG-1: config.local.ini beside config.ini in every layer ---
+class LocalSettingsTests(unittest.TestCase):
+    def folder(self):
+        folder = tempfile.TemporaryDirectory(prefix="loaf local ")
+        self.addCleanup(folder.cleanup)
+        return Path(folder.name).resolve()
+
+    # A layer holding only the checkout's config.ini, so that this installation's config.local.ini stays out.
+    def packaged(self):
+        directory = self.folder()
+        shutil.copy(ROOT / "config" / "config.ini", directory / "config.ini")
+        return directory
+
+    # The packaged config.ini holds exactly the built-in default of every setting, and no other key.
+    def test_the_packaged_config_ini_equals_the_built_in_defaults(self):
+        path = ROOT / "config" / "config.ini"
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read(path, encoding="utf-8")
+        listed = {(section, key) for section in parser.sections() for key in parser[section]}
+        known = {(section, key) for section, keys in config.SECTIONS.items() for key in keys} - {("launcher", "system_config")}
+        self.assertEqual(listed, known)
+        defaults = config.Settings()
+        self.assertEqual(config.load(self.packaged()), defaults)
+        for section, key in sorted(known):
+            name = config.FIELD_NAMES.get((section, key), key)
+            with self.subTest(setting=f"[{section}] {key}"):
+                self.assertEqual(config.SECTIONS[section][key](parser[section][key]), getattr(defaults, name))
+
+    # The example turns every optional service on, loads on top of the defaults and changes nothing else.
+    def test_the_example_local_settings_turn_every_optional_service_on(self):
+        local = self.folder()
+        shutil.copy(ROOT / "docs/examples/config/config.local.ini", local / "config.local.ini")
+        defaults = config.load(self.packaged())
+        settings = config.load(self.packaged(), local)
+        for name in ("terminal_server_enabled", "mcpo_enabled", "web_search_enabled", "research_training_enabled",
+                     "research_ui_enabled", "research_ui_online", "insight_telemetry_enabled", "insight_openlit_enabled"):
+            with self.subTest(setting=name):
+                # The research and insight services take true, manual or false.
+                self.assertIn(getattr(defaults, name), (False, "false"))
+                self.assertIn(getattr(settings, name), (True, "true"))
+        parser = configparser.ConfigParser(interpolation=None)
+        parser.read(ROOT / "docs/examples/config/config.local.ini", encoding="utf-8")
+        listed = {config.FIELD_NAMES.get((section, key), key) for section in parser.sections() for key in parser[section]}
+        changed = {field.name for field in dataclasses.fields(config.Settings)
+                   if getattr(settings, field.name) != getattr(defaults, field.name)}
+        self.assertEqual(changed, listed)
+
+    # config.local.ini overrides the same layer's config.ini key by key; the other keys keep their value.
+    def test_the_local_file_overrides_its_layers_file_per_key(self):
+        project = self.folder()
+        (project / "config.ini").write_text("[webui]\nport = 3100\nauth = false\n[mcpo]\nenabled = true\n",
+                                            encoding="utf-8")
+        (project / "config.local.ini").write_text("[webui]\nport = 3200\n", encoding="utf-8")
+        settings = config.load(project)
+        self.assertEqual((settings.port, settings.auth, settings.mcpo_enabled), (3200, False, True))
+        # A later layer still wins over an earlier layer's local file.
+        upper = self.folder()
+        (upper / "config.ini").write_text("[webui]\nport = 3300\n", encoding="utf-8")
+        self.assertEqual(config.load(project, upper).port, 3300)
+        (upper / "config.local.ini").write_text("[webui]\nauth = true\n", encoding="utf-8")
+        self.assertEqual((config.load(project, upper).port, config.load(project, upper).auth), (3300, True))
+
+    # A local file alone works, and an error names the local file, not config.ini.
+    def test_errors_in_the_local_file_name_it(self):
+        project = self.folder()
+        (project / "config.ini").write_text("[webui]\nport = 3100\n", encoding="utf-8")
+        local = project / "config.local.ini"
+        for text, message in (("[webui]\nport = many\n", "port"), ("[webui]\nnope = 1\n", "unknown setting"),
+                              ("[nope]\nport = 1\n", "unknown section"), ("[webui\n", "")):
+            with self.subTest(text=text):
+                local.write_text(text, encoding="utf-8")
+                with self.assertRaises(config.ConfigError) as caught:
+                    config.load(project)
+                self.assertIn(str(local), str(caught.exception))
+                self.assertIn(message, str(caught.exception))
+        local.write_text("[webui]\nport = 3400\n", encoding="utf-8")
+        (project / "config.ini").unlink()
+        self.assertEqual(config.load(project).port, 3400)
+
+    # Only a project can move or skip the system layer, in its config.ini or its config.local.ini.
+    def test_system_config_is_the_projects_decision_in_either_file(self):
+        defaults, system, project = self.folder(), self.folder(), self.folder()
+        other = self.folder()
+        (other / "config.ini").write_text("[webui]\nport = 3500\n", encoding="utf-8")
+        (project / "config.local.ini").write_text(f"[launcher]\nsystem_config = {other}\n", encoding="utf-8")
+        (system / "config.ini").write_text("[webui]\nport = 3600\n", encoding="utf-8")
+        with patch.dict(os.environ, {"LOAF_SYSTEM_CONFIG_DIR": str(system)}):
+            self.assertEqual(config.layers(defaults, project), (defaults, other, project))
+            (project / "config.local.ini").unlink()
+            self.assertEqual(config.layers(defaults, project), (defaults, system, project))
+            for name in ("config.ini", "config.local.ini"):
+                with self.subTest(file=name):
+                    (system / name).write_text("[launcher]\nsystem_config =\n", encoding="utf-8")
+                    with self.assertRaisesRegex(config.ConfigError, f"{re.escape(str(system / name))}: set .*system_config"):
+                        config.layers(defaults, project)
+                    (system / name).unlink(missing_ok=True)
+                    (system / "config.ini").write_text("[webui]\nport = 3600\n", encoding="utf-8")

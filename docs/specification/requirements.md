@@ -15,7 +15,7 @@ isolation, transfer, provenance and verification. Upstream tools own inference, 
 
 Roles: the **loaf administrator** (host account with Docker access) runs the CLI and manages every application's
 accounts; **Open WebUI users** chat with released models; **Open WebUI** and **OpenLIT administrators** manage their
-applications; **researchers** operate the MS-SWIFT web UI.
+applications; **researchers** work in Luntu, loaf's research UI.
 
 - [x] **SYS-1** Offline first: after preparation on a connected host, a disconnected host installs, imports, serves and exports without any network access.
 - [x] **SYS-2** Local and private: models, chats, traces and research data stay on the deployment's hosts; nothing is sent to external services by default.
@@ -23,7 +23,7 @@ applications; **researchers** operate the MS-SWIFT web UI.
 - [x] **SYS-4** One CLI: every deployment change goes through `loaf`, which plans, validates, locks and reports it; plain Docker commands remain usable for inspection.
 - [x] **SYS-5** Lightweight by default: serving needs only Ollama and Open WebUI; every other service is optional, off by default and adds nothing when off.
 - [x] **SYS-6** Least privilege: each service gets only the networks, mounts and capabilities it needs; only Open WebUI is published, on loopback.
-- [x] **SYS-7** Integration, not reimplementation: upstream features are used through configuration and thin glue, never by forking or patching upstream code.
+- [ ] **SYS-7** Integration, not reimplementation: upstream features are used through configuration and thin glue, never by forking or patching upstream code. Luntu, loaf's own research UI, drives pinned upstream tools only through their command lines and configuration files.
 
 ## 2. General
 
@@ -40,13 +40,13 @@ Where loaf runs, how it is delivered, and the rules that keep its supply chain r
 
 How settings are found and layered, and who may read them. A deployment is a project folder with settings and data; the code stays in the channel's own files.
 
-- [x] **CFG-1** Settings layers, later wins per key: packaged defaults → `/etc/loaf/config.ini` → project `config/config.ini`; only a project can move or skip the system layer.
+- [ ] **CFG-1** Settings layers, later wins per key: packaged defaults → `/etc/loaf/config.ini` → project `config/config.ini`; in each layer an optional `config.local.ini` beside `config.ini` overrides it key by key, and an optional `models.local.ini` appends its entries to `models.ini` (a section in both is an error); only a project can move or skip the system layer. The packaged `config.ini` holds exactly the built-in default of every setting; `docs/examples/config/config.local.ini` turns every optional service on.
 - [x] **CFG-2** Exported `OLLAMA_IMAGE` (tag with digest), `OLLAMA_MODE`, `OPEN_WEBUI_IMAGE`, `OLLAMA_CONTEXT_LENGTH`, `OLLAMA_STARTUP_TIMEOUT` and `CUDA_VISIBLE_DEVICES` override the settings for Compose, for one-off runs without editing files.
 - [x] **CFG-3** A project `.env` is ignored unless `[launcher] docker_env_enable = true`; then its variables override settings too and `loaf status` lists the file, so no hidden file changes a deployment.
 - [x] **CFG-4** A project holds only settings and data, never code; `--project-dir`, `--config-dir` and `--system` select it; `--project-dir` and `--system` always take precedence and exclude each other; the default is the current directory if it is a project, else the project that holds the activated virtualenv, for the Debian package the system deployment; `setup` prepares the current directory. Without a project, the error names `--project-dir` and `--system`.
 - [x] **CFG-5** Settings, keys and imported installers are owner-only in a project; in the system deployment readable by group `docker`, with new directories 0750; a key never inherits a directory's mode.
 - [x] **CFG-6** The Debian package upgrades with apt like any package: dpkg asks before replacing a changed `/etc/loaf/config.ini`, and the terminal key survives the upgrade.
-- [x] **CFG-7** `loaf secrets` lists the Open WebUI sign-up, the initial OpenLIT password, the terminal key and the research web UI accounts by name and location; values print only with `-v` after confirmation (`--allow-secrets-printing` for scripts).
+- [x] **CFG-7** `loaf secrets` lists the Open WebUI sign-up, the initial OpenLIT password, the terminal key, Luntu's accounts, the gate's signing key and the runner key by name and location; values print only with `-v` after confirmation (`--allow-secrets-printing` for scripts).
 
 ## 4. Launcher
 
@@ -101,7 +101,7 @@ Ollama serves chat models to Open WebUI in an online or offline profile; optiona
 
 Compose profiles group the services; the launcher starts, stops and switches them as a whole.
 
-- [x] **SRV-1** Compose profiles: `download`, `online`, `offline` for Ollama and Open WebUI, plus the optional `terminal`, `mcpo`, `web-search`, `insight` and `research`.
+- [x] **SRV-1** Compose profiles: `download`, `online`, `offline` for Ollama and Open WebUI, plus the optional `terminal`, `mcpo`, `web-search`, `insight` and `research`; the build-only `research-build` holds the MS-SWIFT worker image, whose service never starts.
 - [x] **SRV-2** `loaf run [offline|online]` (default `offline`) starts serving and every enabled optional service in one Compose `up` in dependency order; `stop` uses one `down`, `restart` one `up --force-recreate`.
 - [x] **SRV-3** Switching profiles stops the competing services before the shared volumes change hands; serving restarts with Docker unless loaf stopped it; the downloader never starts by itself.
 - [x] **SRV-4** Every Docker resource name starts with the namespace (`loaf` or `loaf-NAME`, also the Compose project); images are `loaf/<name>:latest|NAME`, so deployments on one host never collide.
@@ -151,7 +151,7 @@ Two model stores with one format and engine each: GGUF chat models for Ollama an
 - [x] **MOD-2** A `[models.chat.<name>]` section has exactly one source: `model_gguf = hf.co/OWNER/REPO:QUANT` with a 40-character `revision_gguf`, whose quantization selects exactly one `.gguf` of that commit, or `path` to one GGUF file.
 - [x] **MOD-3** A `[models.research.<name>]` section has exactly one source: `model_safetensors = hf.co/OWNER/REPO` with a 40-character `revision_safetensors`, or `path` to a Hugging Face layout folder with `config.json`, tokenizer and `*.safetensors`.
 - [x] **MOD-4** Unknown keys, unpinned or abbreviated revisions, both sources or none are configuration errors; a relative `path` resolves against the folder of the INI that names it.
-- [ ] **MOD-5** `loaf download models` fetches Hugging Face entries on a connected host and checks each file's size and SHA-256 against the repository metadata; `loaf model import PATH --as NAME` registers a local GGUF file, an exported chat model folder or a safetensors folder without network, stopping chat serving and starting it again as `research export` does, and writes its models.ini entry; `loaf model export NAME --to DIR` copies a chat model's Modelfile with every file it references, or a research model's folder, out with no more extra disk than the model's size, and refreshes the saved Modelfile.
+- [ ] **MOD-5** `loaf download models` fetches Hugging Face entries on a connected host and checks each file's size and SHA-256 against the repository metadata; `loaf model import PATH --as NAME` registers a local GGUF file, an exported chat model folder or a safetensors folder without network, stopping chat serving and starting it again as `research export` does, and writes its entry to the project's `models.local.ini`; `loaf model export NAME --to DIR` copies a chat model's Modelfile with every file it references, or a research model's folder, out with no more extra disk than the model's size, and refreshes the saved Modelfile.
 - [x] **MOD-6** Chat import runs `ollama create` in a network-disabled container, keeping Ollama's own layout; research import copies files with `loaf-model.json` (source, revision or origin, per-file size and SHA-256) and refuses a different existing folder of that name.
 - [x] **MOD-7** A local model INI replaces the whole selected list; named sections replace `[models.default]`; `name` sets the Ollama alias, by default `<name>:latest`.
 - [x] **MOD-8** `loaf model rm NAME` removes a chat model after a confirmation (`--yes` without a terminal): its Ollama registration, the saved Modelfile that offline startup would replay, and its export folder.
@@ -191,41 +191,46 @@ Optional observability of chats with OpenLIT; it never gates another workflow.
 
 ## 9. Research
 
-Optional fine-tuning: MS-SWIFT trains and evaluates research models in its web UI, and loaf exports a chosen checkpoint as an Ollama chat model. Chat and research can run side by side.
+Optional fine-tuning: MS-SWIFT trains and evaluates research models as a command-line tool, researchers start it from Luntu, and loaf exports a chosen checkpoint as an Ollama chat model. Chat and research can run side by side.
 
 ### 9.1 General
 
 Scope and footprint of the research stack.
 
 - [x] **RES-1** Research is optional: without `[research.training]` or `[research.ui]` enabled, no research image is built and no research service runs.
-- [x] **RES-2** MS-SWIFT owns training and checkpoint evaluation (EvalScope during training); loaf adds no training commands and only `loaf research measure` for the exported model, until MS-SWIFT's `swift eval` works offline without `opencompass` (then it is removed).
-- [x] **RES-3** Chat and research may run at the same time; loaf does not divide the GPU, and heavy training is scheduled apart from chat use by the operators.
+- [ ] **RES-2** MS-SWIFT owns training and checkpoint evaluation (EvalScope during training); Luntu launches MS-SWIFT's command line with generated configurations, and loaf adds no training code of its own; the CLI keeps only `loaf research measure` for the exported model, until MS-SWIFT's `swift eval` works offline without `opencompass` (then it is removed).
+- [ ] **RES-3** Chat and research may run at the same time; the Luntu runner gives each assigned GPU to one training job at a time and never unloads chat models; heavy training is scheduled apart from chat use by the operators.
 - [ ] **RES-4** The worker image `loaf/swift` has one variant per `[images] swift_mode`: `cuda` (default) on `vllm_image`, `cuda-slim` with pinned vLLM and CUDA PyTorch wheels on `swift_image`, both with MS-SWIFT, EvalScope and vLLM with its GGUF plugin, and `cpu` on `swift_image` without vLLM, for tests and hosts without a GPU; every variant carries one pinned llama.cpp converter and `llama-quantize`. vLLM has no switch of its own: the variant decides.
 
-### 9.2 Web UI
+### 9.2 Luntu
 
-The MS-SWIFT web UI is a powerful operator tool, so it stays behind a loopback sign-in gate and has no route out unless the administrator turns `online` on.
+Luntu, the Loaf Unified Training UI, is the research web UI of `[research.ui]`. It stays behind a loopback sign-in gate, has no route out and runs no commands: a separate runner starts MS-SWIFT workers from fixed templates.
 
 - [x] **RUI-1** `[research.ui] enabled = true|manual|false`: `true` starts with serving, `manual` with `loaf run research`; `loaf stop research` stops it; a serving stop or restart leaves a running UI and its jobs alone.
-- [x] **RUI-2** Only `research-ui-gate` permanently reaches the UI; `loaf publish swift HOST:CONTAINER` opens a temporary tunnel on the host's loopback to another port of the UI container, without sign-in, until it is interrupted, and refuses the UI's own port; the gate listens on the host's loopback (`[research.ui] port`, default 3002) and admits accounts created by `loaf research ui-account`; nobody self-registers; remote access is an SSH tunnel.
+- [ ] **RUI-2** Only `research-ui-gate` permanently reaches Luntu; the gate listens on the host's loopback (`[research.ui] port`, default 3002), admits accounts created by `loaf research ui-account` and passes the account name to Luntu in a header signed with a secret that only the gate and Luntu hold; nobody self-registers; remote access is an SSH tunnel.
 - [x] **RUI-3** Accounts are `NAME:scrypt` lines in `[research.ui] accounts_file` with owner-only permissions; loaf generates every password, prints it and keeps it in plain text in an owner-only file beside the accounts file, which `loaf secrets -v` shows, as for OpenLIT; neither the UI nor the gate sees the passwords file and the UI never sees the accounts file; exports exclude it.
 - [x] **RUI-4** The gate sets an `HttpOnly`, `SameSite=Strict` session cookie for 12 h, forwards no cookies, answers no cross-origin requests, forbids framing, takes 4 sign-ins at a time (429 beyond), waits 1 s after a failure and logs every sign-in.
-- [x] **RUI-5** The UI has no route out unless `[research.ui] online = true` (default `false`); it reads pinned research models, a copy of the datasets and the host folder `[research.ui] data_dir` read-only, and writes only `ui/` of the training volume. When online, it also writes Hugging Face downloads: models (and the raw files of datasets, which share the Hub cache) to `hub/` of the research model volume and datasets to `datasets/` of the training volume.
-- [x] **RUI-6** A second internal network without a route out (`research-llm`) connects the UI and the measurement worker of `loaf research measure` (EXP-7) to the stock Ollama's OpenAI-compatible API; Ollama is never wrapped or patched.
-- [x] **RUI-7** Checkpoint evaluation runs offline inside MS-SWIFT training (`--eval_use_evalscope`) on custom datasets from `config/research/datasets/`; no benchmark download is attempted; NLTK's `punkt_tab` is pinned in the image, so EvalScope's default metrics (BLEU, Rouge) work offline.
-- [x] **RUI-8** Every UI account is a trusted operator with full access to one shared UI process that can run arbitrary commands and, via Ollama's API, manage chat models; removing the account ends access.
-- [x] **RUI-9** At its start the UI adds every research model `/models/NAME` whose type MS-SWIFT detects to its model lists, through MS-SWIFT's model registry; a model that it cannot read never keeps the UI from starting.
+- [ ] **RUI-5** Luntu has no route out and no Docker socket; it reads the research models and the host folder of raw sources `[research.ui] data_dir` read-only, and writes only the research datasets volume, `ui/` of the training volume and its own state volume. Processed datasets live only in the research datasets volume; loaf copies the settings layers' `research/datasets/` into its `samples/` folder before each start, and a file chosen from `data_dir` is copied there with its SHA-256 before a job uses it. Models reach research through loaf's model commands (`[models.research.*]`). With `[research.ui] online = true` (default `false`), Luntu can also start a typed download job: the runner starts a disposable worker with a route out that fetches a Hugging Face model (safetensors weights only) or dataset, pinned to the resolved commit, into `hub/` of the research model volume or of the research datasets volume, and records repository, commit and file SHA-256s; Luntu itself never gets a route out, and no other worker does.
+- [ ] **RUI-6** A second internal network without a route out (`research-llm`) connects the measurement worker of `loaf research measure` (EXP-7) to the stock Ollama's OpenAI-compatible API; Ollama is never wrapped or patched.
+- [x] **RUI-7** Checkpoint evaluation runs offline inside MS-SWIFT training (`--eval_use_evalscope`) on custom datasets from `config/research/datasets/` (in `samples/` of the research datasets volume), in the workers Luntu starts; no benchmark download is attempted; NLTK's `punkt_tab` is pinned in the image, so EvalScope's default metrics (BLEU, Rouge) work offline.
+- [ ] **RUI-8** A Luntu account starts only typed jobs from a fixed list (train `pt`, train `sft`, and download while `online` is true); it runs no commands, and its projects, datasets and runs are private to it.
+- [ ] **RUI-9** Luntu lists every research model `/models/NAME` whose type MS-SWIFT's registry detects; an unreadable model is listed as such and blocks nothing.
+- [ ] **RUI-10** The runner is the only research service with the Docker socket. It accepts typed jobs from Luntu with a bearer key on an internal network, validates them against the pinned MS-SWIFT schema and a denylist, and starts each worker from a fixed template: pinned local image, `--pull never`, read-only root, no capabilities, `no-new-privileges`, non-root, `--network none`, CPU, memory and process limits; it mounts only the research models and the job's datasets and input checkpoint read-only and the job's output folder below `ui/`; workers never mount `data_dir` or Luntu's state volume.
+- [ ] **RUI-11** `[research.ui] gpus` assigns GPUs to research (default `all`). Before each training job the runner sets process count, per-device batch size and gradient accumulation from the assigned GPUs' free memory, model size, method and `max_length`, keeping the recipe's global batch size; after out-of-memory it halves the per-device batch and doubles accumulation, at most three times; Luntu shows each value and its reason and accepts overrides.
+- [ ] **RUI-12** Luntu shows at most five settings per step by default; every argument of the pinned MS-SWIFT `pt` and `sft` commands is reachable in one click through a form generated from their schema and as raw YAML; refused fields (`external_plugins`, `custom_register_path`, `trust_remote_plugins`, `push_to_hub`, `hub_token`, `use_hf`) are never accepted.
+- [ ] **RUI-13** Luntu follows the system theme by default and offers light and dark; its frontend uses only Luntu's JSON API, so it can be embedded in a desktop shell.
+- [ ] **RUI-14** Every run records a manifest: dataset and model digests, resolved arguments, image digest, MS-SWIFT version, seed, account, times and exit status.
 
 ### 9.3 Export
 
-The one research command of loaf: turning a web UI checkpoint into a chat model, reproducibly.
+The one research command of loaf: turning a Luntu checkpoint into a chat model, reproducibly.
 
 - [x] **EXP-1** `loaf research export CHECKPOINT --as NAME` accepts an MS-SWIFT LoRA or full-parameter checkpoint folder given relative to `ui/`, and refuses absolute paths, `..` and anything resolving outside `ui/`; without CHECKPOINT it takes the newest one that can be exported and names it.
 - [x] **EXP-2** The checkpoint's base model must resolve to a research model of the store; the GGUF is built from that model's own safetensors merged with the adapter, never from an independently downloaded GGUF.
 - [x] **EXP-3** The export runs in a disposable container without network, reads research models and `ui/` read-only, and writes only its own export folder; a failed export leaves no merged model behind.
 - [x] **EXP-4** The export manifest records checkpoint path and `args.json`, base model and its `loaf-model.json` digest, checkpoint file SHA-256s, quantization, tool versions and the GGUF SHA-256, which identifies the chat model.
 - [ ] **EXP-5** The GGUF is registered under `NAME` like `loaf model import`: chat serving stops, the offline import container registers it, and the serving profile that ran before starts again; an export replaces only the model that the last export of the same name created, after the new GGUF is converted; it never replaces a kept version or any other model.
-- [x] **EXP-6** `loaf research list` shows each research model with what the web UI's model field takes (`/models/NAME`, or the Hugging Face name of a download); each checkpoint below `ui/` with the path that `research export` takes, whether export accepts it as LoRA or full-parameter, base model, step, last train loss, last evaluation scores as the web UI logged them and the exports made from it, marked when its `trainer_state.json` changed after the export; and each export with checkpoint, chat model, GGUF SHA-256 and whether Ollama still serves that GGUF.
+- [x] **EXP-6** `loaf research list` shows each research model with what Luntu's model field takes (`/models/NAME`, or `/models/hub/...` for a download); each checkpoint below `ui/` with the path that `research export` takes, whether export accepts it as LoRA or full-parameter, base model, step, last train loss, last evaluation scores as MS-SWIFT logged them and the exports made from it, marked when its `trainer_state.json` changed after the export; and each export with checkpoint, chat model, GGUF SHA-256 and whether Ollama still serves that GGUF.
 - [x] **EXP-7** `loaf research measure EXPORT --dataset FILE` runs the pinned EvalScope from the worker image against the running Ollama (`http://ollama-offline:11434/v1`, network `research-llm` only), with the same dataset format and metrics as the checkpoint evaluation (EvalScope defaults: BLEU and Rouge for text, accuracy for multiple choice), after checking that Ollama serves the export's exact GGUF.
 - [x] **EXP-8** A measurement runs in a disposable, read-only container that reads the dataset read-only and writes only `measure-<time>/` with `measurement.json` (dataset SHA-256, chat model, GGUF SHA-256, EvalScope version, scores) into its export folder; `loaf research list` shows the latest scores.
 - [x] **EXP-9** `loaf research keep NAME VERSION` saves the current exported model `NAME:latest` as `NAME:VERSION`, with its export folder and without copying the GGUF; later exports and Open WebUI's access grants of `NAME:latest` are unaffected.
@@ -249,7 +254,7 @@ What an export contains and how its integrity is recorded.
 - [ ] **BAK-1** `loaf export` publishes one `YYYYMMDD-HHMM_local-ai-ferry/` folder per successful run, with a gzip tar and the standalone launcher that can import it.
 - [x] **BAK-2** The first archive member `loaf.json` records format, namespace, launcher size and SHA-256, and every member's path, size and SHA-256, so readers learn the types before any payload.
 - [ ] **BAK-3** `loaf export` and `export --verify` print the archive and launcher SHA-256 for comparison over another channel; `--sha256` refuses an archive with another hash before any change.
-- [ ] **BAK-4** Types: `source`, `config`, `installers`, `images`, `models`, `models-research`, `chats`, `terminals`, `tools`, `models-training`, `telemetry`; aliases `project` (`config`, `installers`) and `volumes` (`models`, `models-research`, `chats`, `terminals`, `tools`, `models-training`); `terminals` adds `chats`.
+- [ ] **BAK-4** Types: `source`, `config`, `installers`, `images`, `models`, `models-research`, `research-datasets`, `chats`, `terminals`, `tools`, `models-training`, `luntu`, `telemetry`; aliases `project` (`config`, `installers`) and `volumes` (`models`, `models-research`, `research-datasets`, `chats`, `terminals`, `tools`, `models-training`, `luntu`); `terminals` adds `chats`.
 - [ ] **BAK-5** An export without types takes the volumes, images and optional parts listed in `[transfer] default_volumes_included`, `default_images_included` and `default_optional_parts` that the deployment has (`source` only from a checkout, service parts only when the service is enabled); a selection that starts with `PART` or `+PART` starts from nothing and one that starts with `-PART` starts from these defaults; `--no-terminal-server`, `--no-mcpo`, `--no-web-search` leave theirs out and import disables them.
 - [ ] **BAK-6** Export stops all project services before capturing `chats` or `terminals`, and only the downloader for `models`, so chat continues during a model export.
 - [ ] **BAK-7** Export and import read the archive definition (`loaf.json`, format 4) first and print every part from version to version (export: against the newest export of the namespace in `export_dir`; images with ID, size and layers, volumes with size and files), then ask before they change anything; without a terminal they refuse unless `--yes`; `--dry-run` stops after the table. Checks that can refuse run before the question.
@@ -262,7 +267,7 @@ Import checks everything before it changes anything, and never overwrites data i
 - [x] **RST-2** Every member is checked against `loaf.json` before any change; links stay inside their type, and volume paths, image tags and model manifests are validated while reading each member once.
 - [x] **RST-3** Target volumes in use, holding data or carrying another deployment's labels, and a different existing terminal key, are refused; types apply in the fixed table order.
 - [ ] **RST-4** Import and `export --verify` read an archive once from a file, standard input or a pipe, so an export can come from `ssh`; `--verify` needs no Docker and no temporary copy.
-- [ ] **RST-5** Only `source`, `installers`, `models`, `models-research` and `models-training` import into another namespace; the rest belong to their deployment.
+- [ ] **RST-5** Only `source`, `installers`, `models`, `models-research`, `research-datasets` and `models-training` import into another namespace; the rest belong to their deployment.
 - [ ] **RST-6** Import never starts services; `loaf run offline` then replays the saved Modelfiles; a prepared compatible host imports and starts offline without network. An archive may lack any image; import warns only when the archive and the host both lack a mandatory one.
 - [x] **RST-7** All Docker work of export and import uses disposable, network-disabled containers from local images; neither direction copies the model store first.
 

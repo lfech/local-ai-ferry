@@ -36,3 +36,7 @@ local-ai-ferry.tar.gz
 
 # Temporary release notes
 /release*.md
+
+# This installation's own settings and model entries (config.local.ini, models.local.ini)
+/config/config.local.ini
+/config/models.local.ini

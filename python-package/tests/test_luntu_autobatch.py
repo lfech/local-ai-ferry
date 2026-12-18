@@ -1,0 +1,195 @@
+# tests/test_luntu_autobatch.py - Luntu's automatic batch size, accumulation and process count (RUI-11), and MS-SWIFT's log metrics.
+"""Pure tests of luntu.autobatch and luntu.metrics: simulated GPU readings, no Docker and no aiohttp."""
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+from tests import DATA
+
+sys.path.insert(0, str(DATA / "docker" / "luntu"))
+from luntu import autobatch, metrics  # noqa: E402
+
+# A 7B-class model: 32 layers of 4096 wide, 14336 intermediate, 128k vocabulary, bfloat16 weights.
+SEVEN_B = autobatch.ModelInfo(params=7_000_000_000, hidden_size=4096, layers=32, vocab_size=128256,
+                              intermediate_size=14336, dtype="bfloat16")
+TINY = autobatch.ModelInfo(params=1_200_000, hidden_size=64, layers=2, vocab_size=1000, intermediate_size=128,
+                           dtype="float32")
+
+
+def gpus(*free_gib):
+    return [{"index": index, "name": "test", "total_mib": gib * 1024, "free_mib": gib * 1024}
+            for index, gib in enumerate(free_gib)]
+
+
+def plan(info=SEVEN_B, *, method="lora", free=(80,), global_batch=16, max_length=2048, **options):
+    return autobatch.plan(info, method=method, dtype="bfloat16", max_length=max_length, checkpointing=True,
+                          global_batch=global_batch, gpus=gpus(*free), **options)
+
+
+class PlanTests(unittest.TestCase):
+    # The recipe's global batch size survives every split into processes, per-device batch and accumulation.
+    def test_the_global_batch_is_kept(self):
+        for free in ((80,), (24,), (40, 40), (80, 80, 80), (24, 24, 24, 24)):
+            for method in ("lora", "full"):
+                result = plan(method=method, free=free)
+                self.assertEqual(result["nproc"] * result["per_device_batch"] * result["grad_accum"], 16, (free, method))
+                self.assertEqual(result["global_batch"], 16)
+
+    def test_a_bigger_gpu_takes_a_bigger_batch(self):
+        small, large = plan(free=(24,)), plan(free=(80,))
+        self.assertLessEqual(small["per_device_batch"], large["per_device_batch"])
+        self.assertGreater(large["per_device_batch"], 1)
+        self.assertTrue(large["fits"])
+        self.assertLessEqual(large["estimate_mib"], 80 * 1024 * autobatch.BUDGET)
+
+    def test_full_training_needs_more_memory_than_lora(self):
+        self.assertGreater(plan(method="full")["estimate_mib"], plan(method="lora")["estimate_mib"])
+        impossible = plan(method="full", free=(24,))
+        self.assertFalse(impossible["fits"])
+        self.assertEqual(impossible["per_device_batch"], 1)
+        self.assertIn("does not fit", impossible["reason"])
+
+    def test_one_process_per_gpu_when_the_batch_divides(self):
+        self.assertEqual(plan(free=(80, 80))["nproc"], 2)
+        self.assertEqual(plan(free=(80, 80, 80, 80))["nproc"], 4)
+        # Three GPUs cannot split 16 evenly: two are used, with the largest free memory.
+        three = plan(free=(40, 80, 60))
+        self.assertEqual(three["nproc"], 2)
+        self.assertEqual(sorted(three["gpus"]), [1, 2])
+        self.assertEqual(plan(global_batch=2, free=(80, 80, 80, 80))["nproc"], 2)
+
+    # The GPU with the least free memory among the chosen ones limits the batch.
+    def test_the_fullest_chosen_gpu_decides(self):
+        result = plan(free=(80, 24))
+        self.assertEqual(result["nproc"], 2)
+        self.assertLessEqual(result["estimate_mib"], 24 * 1024 * autobatch.BUDGET)
+
+    def test_cpu_mode_without_gpus(self):
+        result = autobatch.plan(TINY, method="lora", dtype="float32", max_length=128, checkpointing=True,
+                                global_batch=8, gpus=[])
+        self.assertEqual((result["nproc"], result["per_device_batch"], result["grad_accum"]), (1, 1, 8))
+        self.assertIn("CPU", result["reason"])
+        self.assertEqual(result["gpus"], [])
+
+    def test_overrides_win(self):
+        both = plan(overrides={"per_device_batch": 2, "grad_accum": 3})
+        self.assertEqual((both["per_device_batch"], both["grad_accum"], both["global_batch"]), (2, 3, 6))
+        self.assertIn("set by you", both["reason"])
+        batch_only = plan(overrides={"per_device_batch": 4})
+        self.assertEqual((batch_only["per_device_batch"], batch_only["grad_accum"]), (4, 4))
+        accum_only = plan(overrides={"grad_accum": 8})
+        self.assertEqual((accum_only["grad_accum"], accum_only["per_device_batch"]), (8, 2))
+        forced = plan(free=(80, 80, 80, 80), overrides={"nproc": 1})
+        self.assertEqual(forced["nproc"], 1)
+        self.assertEqual(forced["gpus"], [0])
+
+    def test_unknown_method_is_refused(self):
+        with self.assertRaises(ValueError):
+            plan(method="qlora")
+
+    def test_every_value_comes_with_a_reason(self):
+        reason = plan()["reason"]
+        self.assertRegex(reason, r"\d+ x \d+ x \d+ = 16 samples per step")
+        self.assertIn("GPU", reason)
+
+
+class OutOfMemoryTests(unittest.TestCase):
+    def test_the_log_markers(self):
+        self.assertTrue(autobatch.is_oom("RuntimeError: CUDA out of memory. Tried to allocate 2.00 GiB"))
+        self.assertTrue(autobatch.is_oom("torch.OutOfMemoryError: CUDA error"))
+        self.assertFalse(autobatch.is_oom("ValueError: bad dataset"))
+
+    # Each retry halves the per-device batch and doubles the accumulation, three times at most; then the batch is 1.
+    def test_the_batch_halves_and_accumulation_doubles(self):
+        batch = plan(free=(80,))
+        batch.update(per_device_batch=8, grad_accum=2, nproc=1)
+        history = [(batch["per_device_batch"], batch["grad_accum"])]
+        while (batch := autobatch.after_oom(batch)):
+            history.append((batch["per_device_batch"], batch["grad_accum"]))
+            self.assertIn("out of memory", batch["reason"])
+        self.assertEqual(history, [(8, 2), (4, 4), (2, 8), (1, 16)])
+        self.assertEqual(len(history) - 1, autobatch.MAX_OOM_RETRIES)
+
+    def test_an_odd_batch_keeps_the_global_batch(self):
+        smaller = autobatch.after_oom({"per_device_batch": 3, "grad_accum": 2, "nproc": 2, "gpus": [0, 1]})
+        self.assertEqual((smaller["per_device_batch"], smaller["grad_accum"]), (1, 6))
+        self.assertEqual(smaller["global_batch"], 12)
+
+    def test_a_batch_of_one_cannot_shrink(self):
+        self.assertIsNone(autobatch.after_oom({"per_device_batch": 1, "grad_accum": 16, "nproc": 1}))
+
+
+class ModelInfoTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="luntu-model-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.folder, ignore_errors=True))
+
+    def config(self, **extra):
+        (self.folder / "config.json").write_text(json.dumps({
+            "hidden_size": 64, "num_hidden_layers": 2, "vocab_size": 1000, "intermediate_size": 128,
+            "torch_dtype": "bfloat16", **extra}), encoding="utf-8")
+
+    def test_parameters_from_the_safetensors_size(self):
+        self.config()
+        (self.folder / "model.safetensors").write_bytes(b"\0" * 4000)
+        info = autobatch.read_model_info(self.folder)
+        self.assertEqual((info.params, info.hidden_size, info.layers, info.dtype), (2000, 64, 2, "bfloat16"))
+
+    def test_parameters_from_the_shape_without_weights(self):
+        self.config()
+        self.assertEqual(autobatch.read_model_info(self.folder).params, 2 * (4 * 64 * 64 + 3 * 64 * 128) + 1000 * 64)
+
+    def test_the_text_part_of_a_multimodal_config(self):
+        (self.folder / "config.json").write_text(json.dumps({"text_config": {
+            "hidden_size": 32, "num_hidden_layers": 1, "vocab_size": 100}, "torch_dtype": "float16"}), encoding="utf-8")
+        info = autobatch.read_model_info(self.folder)
+        self.assertEqual((info.hidden_size, info.dtype, info.intermediate_size), (32, "float16", 128))
+
+    def test_unreadable_models_raise(self):
+        with self.assertRaises(ValueError):
+            autobatch.read_model_info(self.folder)
+        (self.folder / "config.json").write_text("{}", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            autobatch.read_model_info(self.folder)
+
+    def test_the_round_trip_through_a_job(self):
+        self.assertEqual(autobatch.ModelInfo.from_dict(SEVEN_B.to_dict()), SEVEN_B)
+
+
+# What MS-SWIFT 4.6.2 prints, with a progress bar in front of the dict (verified in loaf/swift:rx-cpu).
+TRAIN_LINE = ("Train:  12%|█▎        | 1/8 [00:00<00:01,  3.67it/s]{'loss': '11.93', 'grad_norm': '0.1831', "
+              "'learning_rate': '9.619e-05', 'token_acc': '0', 'epoch': '0.25', 'global_step/max_steps': '1/8', "
+              "'elapsed_time': '0s', 'remaining_time': '2s', 'train_speed(s/it)': '0.274'}")
+EVAL_LINE = ("Val:   0%|          | 0/2 [00:00<?, ?it/s]{'eval_loss': '11.93', 'eval_runtime': '0.0657', "
+             "'eval_token_acc': '0', 'epoch': '0.5', 'global_step/max_steps': '2/8', 'elapsed_time': '0s'}")
+
+
+class MetricTests(unittest.TestCase):
+    def test_a_training_step(self):
+        self.assertEqual(metrics.parse_metric(TRAIN_LINE), {
+            "step": 1, "max_steps": 8, "progress": 0.125, "epoch": 0.25, "loss": 11.93, "lr": 9.619e-05})
+
+    def test_an_evaluation(self):
+        metric = metrics.parse_metric(EVAL_LINE)
+        self.assertEqual((metric["step"], metric["eval"]["loss"], metric["eval"]["token_acc"]), (2, 11.93, 0.0))
+        self.assertNotIn("loss", metric)
+
+    def test_other_lines_are_no_metrics(self):
+        for line in ("[INFO:swift] model_info: {'a': 1}", "Train:  50%|##| 4/8", "{'global_step/max_steps': 'x/8'}", ""):
+            self.assertIsNone(metrics.parse_metric(line), line)
+
+    def test_the_summary_of_a_checkpoint(self):
+        state = json.dumps({"global_step": 8, "log_history": [
+            {"loss": 3.0, "step": 4}, {"eval_loss": 2.5, "eval_runtime": 0.1, "step": 4}, {"loss": 2.0, "step": 8},
+            {"eval_loss": 1.5, "eval_token_acc": 0.5, "step": 8}]})
+        self.assertEqual(metrics.checkpoint_summary(state),
+                         {"step": 8, "train_loss": 2.0, "eval": {"loss": 1.5, "token_acc": 0.5}})
+        self.assertEqual(metrics.checkpoint_summary('{"global_step": 2}'),
+                         {"step": 2, "train_loss": None, "eval": None})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,155 @@
+# tests/test_luntu_gate.py - The sign-in gate of Luntu: signed account headers, stripped client headers, streaming.
+"""The gate (docker/luntu/gate.py) in front of Luntu.
+
+The signing and header rules run everywhere. The forwarding test needs aiohttp, which the gate's image has: it runs the
+gate in-process against a stand-in backend that reports the headers it received, so it also runs in a checkout that
+has aiohttp installed (or inside the loaf/luntu image).
+"""
+
+import asyncio
+import hashlib
+import hmac
+import importlib.util
+import unittest
+from unittest import mock
+
+from loaf import training
+
+KEY = b"0123456789abcdef" * 4
+HAS_AIOHTTP = importlib.util.find_spec("aiohttp") is not None
+
+
+class SigningTests(unittest.TestCase):
+    def setUp(self):
+        self.gate = training.gate_module()
+
+    # The headers of the contract: account, Unix seconds and the lowercase hex HMAC-SHA256 of "ACCOUNT\nSECONDS".
+    def test_the_signature_covers_account_and_time(self):
+        headers = self.gate.sign_account("alice", KEY, now=1_800_000_000.9)
+        self.assertEqual(headers["X-Loaf-Account"], "alice")
+        self.assertEqual(headers["X-Loaf-Account-Time"], "1800000000")
+        expected = hmac.new(KEY, b"alice\n1800000000", hashlib.sha256).hexdigest()
+        self.assertEqual(headers["X-Loaf-Account-Signature"], expected)
+        self.assertRegex(expected, r"[0-9a-f]{64}")
+        # Another account, time or key gives another signature.
+        for other in (self.gate.sign_account("bob", KEY, now=1_800_000_000), self.gate.sign_account("alice", KEY, now=1_800_000_001),
+                      self.gate.sign_account("alice", KEY[::-1], now=1_800_000_000)):
+            self.assertNotEqual(other["X-Loaf-Account-Signature"], expected)
+
+    # The browser cannot choose its account: every X-Loaf-Account* header of any spelling is replaced.
+    def test_account_headers_from_the_browser_never_pass(self):
+        browser = {"Host": "127.0.0.1:3002", "Accept": "*/*", "Cookie": "loaf_research_ui=abc",
+                   "x-loaf-account": "root", "X-LOAF-ACCOUNT-SIGNATURE": "00", "X-Loaf-Account-Time": "1",
+                   "X-Loaf-Account-Extra": "1", "X-Forwarded-For": "1.2.3.4", "Authorization": "Basic x"}
+        forwarded = self.gate.forwarded_headers(browser, "alice", KEY)
+        self.assertEqual({name for name in forwarded if name.lower().startswith("x-loaf-account")},
+                         {"X-Loaf-Account", "X-Loaf-Account-Time", "X-Loaf-Account-Signature"})
+        self.assertEqual(forwarded["X-Loaf-Account"], "alice")
+        self.assertNotEqual(forwarded["X-Loaf-Account-Time"], "1")
+        self.assertEqual(forwarded["X-Loaf-Account-Signature"], hmac.new(
+            KEY, f"alice\n{forwarded['X-Loaf-Account-Time']}".encode(), hashlib.sha256).hexdigest())
+        self.assertEqual({name for name in forwarded if not name.lower().startswith("x-loaf-account")},
+                         {"Host", "Accept"})
+
+    def test_the_page_and_paths_are_luntu_s(self):
+        self.assertIn("Luntu sign-in", self.gate.login_page())
+        self.assertNotIn("MS-SWIFT", self.gate.login_page())
+        self.assertEqual(str(self.gate.SIGNING_KEY_FILE), "/run/secrets/research-ui-signing")
+        self.assertEqual(training.GATE_SCRIPT.parts[-3:], ("docker", "luntu", "gate.py"))
+
+    # The gate needs the signing key to start: a missing or short key stops it before it forwards anything.
+    @unittest.skipUnless(HAS_AIOHTTP, "aiohttp is not installed; the gate's image has it.")
+    def test_a_missing_or_short_signing_key_stops_the_gate(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder:
+            accounts, key = Path(folder, "accounts"), Path(folder, "key")
+            accounts.write_text(f"alice:{self.gate.hash_password('pw', n=2 ** 10)}\n")
+            with mock.patch.object(self.gate, "ACCOUNTS_FILE", accounts), \
+                    mock.patch.object(self.gate, "SIGNING_KEY_FILE", key), mock.patch("sys.stderr"):
+                self.assertEqual(self.gate.main(), 1)
+                key.write_text("short")
+                self.assertEqual(self.gate.main(), 1)
+
+
+@unittest.skipUnless(HAS_AIOHTTP, "aiohttp is not installed; the gate's image has it.")
+class ForwardingTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        from aiohttp import web
+        from aiohttp.test_utils import TestClient, TestServer
+
+        self.gate = training.gate_module()
+        self.seen = []
+
+        async def echo(request):
+            self.seen.append(dict(request.headers))
+            return web.json_response({"headers": dict(request.headers)}, status=200 if request.headers.get("X-Loaf-Account") else 401)
+
+        async def events(request):
+            response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await response.prepare(request)
+            for number in range(3):
+                await response.write(f"data: {number}\n\n".encode())
+                await asyncio.sleep(0.05)
+            return response
+
+        backend = web.Application()
+        backend.router.add_get("/api/events", events)
+        backend.router.add_route("*", "/{tail:.*}", echo)
+        self.backend = TestServer(backend)
+        await self.backend.start_server()
+        patcher = mock.patch.object(self.gate, "BACKEND", f"http://127.0.0.1:{self.backend.port}")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        accounts = {"alice": self.gate.hash_password("right", n=2 ** 10)}
+        self.client = TestClient(TestServer(self.gate.application(accounts, KEY)))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+        self.addAsyncCleanup(self.backend.close)
+
+    async def sign_in(self):
+        reply = await self.client.post("/loaf/login", data={"account": "alice", "password": "right"}, allow_redirects=False)
+        self.assertEqual(reply.status, 303)
+        return reply.cookies
+
+    async def test_only_signed_in_requests_reach_luntu_and_carry_the_signed_account(self):
+        reply = await self.client.get("/api/me")
+        self.assertEqual(reply.status, 401)
+        self.assertEqual(self.seen, [])
+        bad = await self.client.post("/loaf/login", data={"account": "alice", "password": "wrong"})
+        self.assertEqual(bad.status, 401)
+        self.assertIn("Luntu sign-in", await bad.text())
+        cookies = await self.sign_in()
+        # The browser's own account headers are replaced by the signed ones of the session's account.
+        reply = await self.client.get("/api/me", cookies=cookies, headers={
+            "X-Loaf-Account": "root", "X-Loaf-Account-Signature": "forged", "X-Loaf-Account-Time": "1"})
+        self.assertEqual(reply.status, 200)
+        received = {name.lower(): value for name, value in (await reply.json())["headers"].items()}
+        self.assertEqual(received["x-loaf-account"], "alice")
+        self.assertEqual(received["x-loaf-account-signature"], hmac.new(
+            KEY, f"alice\n{received['x-loaf-account-time']}".encode(), hashlib.sha256).hexdigest())
+        self.assertNotIn("cookie", received)
+        self.assertEqual(len(self.seen), 1)
+        # Signing out ends the session.
+        await self.client.get("/loaf/logout", cookies=cookies, allow_redirects=False)
+        self.assertEqual((await self.client.get("/api/me", cookies=cookies)).status, 401)
+
+    # Luntu answers 401 without the headers, which still shows that it is up.
+    async def test_health_needs_no_account(self):
+        self.assertEqual((await self.client.get("/loaf/health")).status, 200)
+        await self.backend.close()
+        self.assertEqual((await self.client.get("/loaf/health")).status, 503)
+
+    # Server-sent events arrive in pieces, not after the end of the stream.
+    async def test_server_sent_events_stream(self):
+        cookies = await self.sign_in()
+        reply = await self.client.get("/api/events", cookies=cookies)
+        self.assertEqual(reply.headers["Content-Type"], "text/event-stream")
+        first = await reply.content.readline()
+        self.assertEqual(first, b"data: 0\n")
+        self.assertEqual((await reply.content.read()).count(b"data: "), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

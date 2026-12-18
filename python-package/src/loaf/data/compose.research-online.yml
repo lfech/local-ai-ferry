@@ -1,28 +1,13 @@
 # compose.research-online.yml - loaf adds this file when [research.ui] online = true.
-# The MS-SWIFT web UI gets a route out and downloads from Hugging Face. loaf creates both folders before each start.
+# Luntu itself stays offline. The runner learns that it may start download jobs and the name of the network with a
+# route out, research-online, which only a disposable download worker joins: no service is attached to it. loaf
+# creates the network and the hub/ folders of the research model and research datasets volumes that the download
+# workers write into before each start.
 services:
   research-ui:
-    networks: [research-online]
-    dns: !reset []
     environment:
-      USE_HF: "1"
-      HF_HUB_OFFLINE: "0"
-      HF_DATASETS_OFFLINE: "0"
-      TRANSFORMERS_OFFLINE: "0"
-      HF_HUB_CACHE: /models/hub
-      HF_DATASETS_CACHE: /hub-datasets
-    volumes:
-      # The only writable folder of the research model volume; loaf's own models stay read-only.
-      - type: volume
-        source: models-research
-        target: /models/hub
-        volume:
-          subpath: hub
-      - type: volume
-        source: models-training
-        target: /hub-datasets
-        volume:
-          subpath: datasets
-
-networks:
-  research-online: {}
+      LOAF_RESEARCH_UI_ONLINE: "true"
+  luntu-runner:
+    environment:
+      LOAF_RESEARCH_UI_ONLINE: "true"
+      LOAF_RESEARCH_ONLINE_NETWORK: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}_research-online"

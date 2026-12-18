@@ -1,8 +1,8 @@
 # Evaluation to-do: training on the engineering knowledge base, step by step
 
-To-do · 2026-12-17 · branch `llm-research` · executes the [evaluation](llm-research-local.md) ·
-[Staged plan](llm-research-local.md#13-staged-plan) · [Gaps and decisions](llm-research-local.md#12-gaps-in-loaf-and-decisions-for-the-author) ·
-[Research guide](../research.md)
+To-do · 2026-12-17 · branch `llm-research` · [Hub](README.md) · executes the [evaluation](knowledge.md) ·
+[Staged plan](knowledge.md#13-staged-plan) · [Gaps and decisions](knowledge.md#12-gaps-in-loaf-and-decisions-for-the-author) ·
+[Research guide](../../research.md)
 
 This to-do turns the evaluation's staged plan into steps that an engineer executes. Each step states:
 
@@ -13,7 +13,7 @@ This to-do turns the evaluation's staged plan into steps that an engineer execut
 - when it is done.
 
 Steps marked **needs G*n*** depend on a loaf gap that the author has to decide first
-([gaps](llm-research-local.md#12-gaps-in-loaf-and-decisions-for-the-author)). Until then, the engineer runs
+([gaps](knowledge.md#12-gaps-in-loaf-and-decisions-for-the-author)). Until then, the engineer runs
 that part by hand outside loaf, in a disposable namespace, never in the default deployment.
 
 **Estimates.** Effort is in person-days (PD) and compute in hours on the author's RTX 4070 Ti SUPER (16 GB).
@@ -25,7 +25,6 @@ run and replace them. They scale roughly linearly with the data size.
 - [Roles](#roles)
 - [Reference pilot](#reference-pilot)
 - [Toolset: one converter, one pipeline, special cases apart](#toolset-one-converter-one-pipeline-special-cases-apart)
-- [Data flow](#data-flow)
 - [Stage 0 — Decide and prepare](#stage-0--decide-and-prepare)
 - [Stage 1 — Convert and clean, once for all uses](#stage-1--convert-and-clean-once-for-all-uses)
 - [Stage 2 — Retrieval baseline](#stage-2--retrieval-baseline)
@@ -65,38 +64,18 @@ A connected preparation host downloads images and models once.
 
 ## Toolset: one converter, one pipeline, special cases apart
 
-The evaluation compared about twenty tools. The pilot needs two new tools and one small set of glue scripts.
-Everything else is already part of loaf, or is needed only for one special kind of data.
+The tools, their roles and licences, and the special data paths are explained once, in
+[knowledge §6.2](knowledge.md#62-chosen-toolset-one-converter-one-pipeline) and [§6.3](knowledge.md#63-tools-compared).
+The steps below use them: images in S0.3, collection in S1.1, special paths in S1.2, S1.4 and S1.5, cleaning in
+S1.7, and generation and checks in S3.
 
-| Tool | Role | Covers | Licence |
-| --- | --- | --- | --- |
-| [Docling](https://github.com/docling-project/docling) 2.159 with LibreOffice in the same container | **The one converter** | DOCX/XLSX/PPTX, legacy DOC/XLS/PPT/RTF (through LibreOffice), ODF, PDF with OCR for scans, images, HTML, Markdown, CSV, AsciiDoc, LaTeX, EPUB, e-mail → Markdown and lossless JSON | MIT; models Apache-2.0, MIT, CDLA-Permissive-2.0 |
-| [Data-Juicer](https://github.com/datajuicer/data-juicer) 1.6.4, slim install | **The one pipeline** | Cleaning, regex redaction of e-mails, phones, IPs and keys, length and quality filters, MinHash near-dedup, chunking, Q&A generation and LLM judging through Ollama's OpenAI API, JSONL export | Apache-2.0 |
-| Glue scripts (Python standard library, a few hundred lines, versioned with the pilot) | What no tool does | Inventory and collection into one JSONL; marking flagger and quote check as Data-Juicer custom operators; split by document; RAFT assembly; repository ordering for CPT; JSONL for MS-SWIFT | Own |
-| Already in loaf | Serve, train, look up, release | Ollama (teacher and embedding model), MS-SWIFT (training, tokenizer counts), Open WebUI (knowledge bases), `loaf research export` and `measure` | — |
+Licences: Docling is MIT, and its models are Apache-2.0, MIT and CDLA-Permissive-2.0; Data-Juicer is Apache-2.0. Already in loaf and used as they are: Ollama (teacher and embedding model), MS-SWIFT (training and tokenizer counts), Open WebUI (knowledge bases), and `loaf research export` and `measure`.
 
-Special data gets a special path, used only if the pilot has that data:
-
-| Data | Special handling | Why not the general path |
-| --- | --- | --- |
-| KiCad schematics and boards | `kicad-cli` exports the netlist, BOM, ERC and DRC; a glue script writes a text summary per sheet | Raw boards are coordinates at three times the token cost of code; netlists give exact answers |
-| Altium designs | The PCB team exports netlist and BOM from Altium; else import into KiCad | Binary formats; no free reader |
-| Git repositories | `gitleaks` scans files and history for secrets | Data-Juicer's redaction is regex-only and in beta; a leaked key in a model cannot be taken back |
-| VHDL tasks in SFT | GHDL analyses, elaborates and runs generated VHDL and testbenches | Only a simulator can check generated HDL |
-| Visio | The document owner exports to PDF; Docling then reads the PDF | Docling reads no Visio |
-| Requirements database | Export the module as CSV or XLSX with ID, text, attributes and link columns; Docling and the glue read it | Avoids a ReqIF parser; ReqIF is not a Docling format |
-| Source code, VHDL, TCL, XDC | Read as plain text by the glue, with a path header | Docling does not convert code; Data-Juicer does not know the HDL extensions |
-
-The evaluation's other tools are not needed for the pilot:
-
-| Not needed | Replaced by |
-| --- | --- |
-| pandoc, Tika, MarkItDown, olmOCR, PaddleOCR | Docling with its own OCR |
-| Marker, MinerU | Docling; their licences were a blocker anyway |
-| DataTrove, NeMo Curator, datasketch | Data-Juicer |
-| sdg_hub, synthetic-data-kit, Augmentoolkit, distilabel | Data-Juicer's generation and judge operators plus the glue |
-| docling-serve | Open WebUI ingests the converted Markdown, which it reads without an extractor |
-| The `reqif` library | The CSV export |
+Tools that the pilot does not use, and what replaces them: pandoc, Tika, MarkItDown, olmOCR and PaddleOCR (Docling
+with its own OCR); Marker and MinerU (Docling; their licences were a blocker anyway); DataTrove, NeMo Curator and
+datasketch (Data-Juicer); sdg_hub, synthetic-data-kit, Augmentoolkit and distilabel (Data-Juicer's generation and
+judge operators plus the glue); docling-serve (Open WebUI ingests the converted Markdown, which it reads without an
+extractor); the `reqif` library (the CSV export).
 
 Two limits remain, each with a fallback:
 
@@ -105,45 +84,12 @@ Two limits remain, each with a fallback:
 2. **Unpatched Data-Juicer.** The VHDL extensions are not added to Data-Juicer: patching upstream needs the
    author's approval. The glue wraps the files instead.
 
-## Data flow
-
-```mermaid
-flowchart LR
-  SRC[Sources: documents, repositories, PCB, requirements export] --> COL[collect: inventory, routing]
-  COL -->|documents| DOC[Docling → Markdown, JSON]
-  COL -->|code, VHDL, scripts| TXT[plain text with path header]
-  COL -->|KiCad| KC[kicad-cli → netlist, BOM, ERC, DRC]
-  COL -->|repositories| GL[gitleaks]
-  DOC --> CORP[(corpus.jsonl: text + metadata)]
-  TXT --> CORP
-  KC --> CORP
-  CORP --> DJ[Data-Juicer: clean, redact, flag, filter, dedup]
-  DJ --> Q[Quarantine list → data owner]
-  DJ --> SPLIT[split by document]
-  SPLIT --> KB[Markdown → Open WebUI knowledge bases]
-  SPLIT --> GEN[Data-Juicer: chunk, generate QA via Ollama, judge] --> RAFT[glue: RAFT assembly, checks] --> SFT[(sft.jsonl)]
-  SPLIT --> CPT[glue: repository order, replay mix] --> CPTJ[(cpt.jsonl)]
-  SFT --> MS[MS-SWIFT]
-  CPTJ --> MS
-  MS --> EXP[loaf research export, measure]
-```
-
-One record per source file runs through every stage:
-
-```json
-{"text": "...", "doc_id": "SDD-0042", "rev": "C", "baseline": "BL-2026-10", "path": "docs/sdd/SDD-0042.docx",
- "type": "design", "access_group": "project-x", "sha256": "..."}
-```
-
-The flow writes this record into `corpus.jsonl`. The metadata decides the knowledge base, the split, the
-citation and the quarantine.
-
 ## Stage 0 — Decide and prepare
 
 ### S0.1 · Decisions
 
 - [ ] **Executed.** The author answers the evaluation's
-  [questions 1–7](llm-research-local.md#12-gaps-in-loaf-and-decisions-for-the-author):
+  [questions 1–7](knowledge.md#12-gaps-in-loaf-and-decisions-for-the-author):
   - the goal;
   - the GPU budget;
   - slim or full Open WebUI image;
@@ -154,7 +100,7 @@ citation and the quarantine.
   The author also decides which gaps G1–G10 become loaf work.
 - **Tools.** None.
 - **Effort.** Author 1 PD, with one meeting with the experts.
-- **Done when.** The decisions are written into the [resolutions](../issues/resolutions.md) or the
+- **Done when.** The decisions are written into the [resolutions](../../issues/resolutions.md) or the
   proposal.
 
 ### S0.2 · Pilot scope and access groups
@@ -251,6 +197,7 @@ One run of this stage serves the knowledge base, SFT generation and CPT. Repeat 
   | KiCad projects | `kicad-cli` list |
   | Visio, binaries, Gerbers, archives, media | Report of unsupported files |
   | `vendor/`, `third_party/`, generated and build output | Excluded by path rules |
+  Visio files are exported to PDF by their owner first; Docling then reads the PDF.
 - **Tools.** Glue, `git`.
 - **Compute.** Under 1 h on CPU.
 - **Effort.** Engineer 1–2 PD the first time.
@@ -312,7 +259,7 @@ One run of this stage serves the knowledge base, SFT generation and CPT. Repeat 
 
   `pcb2text.py` writes a short text per sheet (components, values, footprints, nets). It also writes two
   tables: net → pins, and part → value, footprint and manufacturer number. These feed the lookup tool and the
-  netlist Q&A. For Altium designs, the PCB team delivers netlist and BOM exports instead.
+  netlist Q&A. For Altium designs, the PCB team delivers netlist and BOM exports instead, or the designs are imported into KiCad.
 - **Tools.** `kicad-cli`, glue.
 - **Compute.** Seconds per board.
 - **Effort.** Engineer 1–2 PD for the first board family; PCB expert 0.5 PD to check one summary.
@@ -330,8 +277,8 @@ One run of this stage serves the knowledge base, SFT generation and CPT. Repeat 
 
 ### S1.6 · One corpus file
 
-- [ ] **Executed.** `collect.py --merge` writes `corpus.jsonl`: one record per source with the metadata of
-  the [data flow](#data-flow). It holds:
+- [ ] **Executed.** `collect.py --merge` writes `corpus.jsonl`: one record per source with the metadata shown
+  below. It holds:
   - Docling Markdown;
   - code and VHDL with a first line `// path: repo/dir/file.vhd @ commit`;
   - PCB summaries;
@@ -339,6 +286,15 @@ One run of this stage serves the knowledge base, SFT generation and CPT. Repeat 
 
   One JSON file avoids Data-Juicer's limits: it reads only one file type per folder and does not know the HDL
   extensions.
+
+  One record per source file carries its metadata through every stage:
+
+  ```json
+  {"text": "...", "doc_id": "SDD-0042", "rev": "C", "baseline": "BL-2026-10", "path": "docs/sdd/SDD-0042.docx",
+   "type": "design", "access_group": "project-x", "sha256": "..."}
+  ```
+
+  The metadata decides the knowledge base, the split, the citation and the quarantine.
 - **Compute.** Minutes.
 - **Effort.** Included in S1.1.
 - **Done when.** The record count matches the inventory minus the excluded and failed files.
@@ -389,7 +345,7 @@ One run of this stage serves the knowledge base, SFT generation and CPT. Repeat 
 
 - [ ] **Executed.**
   1. `split.py` writes the train, validation and held-out document lists from the flags, and freezes each list by
-     document and SHA-256 digest (P2.4 of the [research to-do](../proposals/llm-research-todo.md#p24--candidate-workflow-and-release-gate)).
+     document and SHA-256 digest (P2.4 of the [research to-do](todo.md#p24--candidate-workflow-and-release-gate)).
      Everything generated later inherits the split of its source document. Evaluation and multiple-choice files must lie
      in `config/research/datasets/` in the `general_qa` or `general_mcq` format (`measure.py:30-31`, `training.py:562-564`,
      RUI-7), not in `data_dir`.
@@ -450,7 +406,7 @@ One run of this stage serves the knowledge base, SFT generation and CPT. Repeat 
 ### S2.3 · Structured lookup (optional in the pilot; needs G6)
 
 - [ ] **Executed.** Put the requirement, trace, test and BOM/netlist tables into one SQLite file. Offer it
-  through a pinned read-only SQL MCP server in MCPO, chosen in S0.3, with the file mounted read-only. Group grants and MCPO tables rely on open items [P0.3](../proposals/llm-research-todo.md#p03--prove-the-privacy-boundary) and [P0.4](../proposals/llm-research-todo.md#p04--organizational-groups-and-resource-acls) of the research to-do: until they are qualified, MCPO tables hold only data every reader may see, and sharing stays disabled.
+  through a pinned read-only SQL MCP server in MCPO, chosen in S0.3, with the file mounted read-only. The rule for group grants and MCPO tables is in [knowledge §4](knowledge.md#4-which-part-of-the-knowledge-base-goes-where).
 - **Effort.** Engineer 1–2 PD.
 - **Done when.** A model answers "which tests verify REQ-1234?" from the table.
 
@@ -555,13 +511,13 @@ One run of this stage serves the knowledge base, SFT generation and CPT. Repeat 
 
 ### S3.8 · Train
 
-- [ ] **Executed.** Use the MS-SWIFT web UI with Train Stage `sft` (the default):
+- [ ] **Executed.** Train in Luntu with the recipe Fine-tuning (SFT, LoRA), on the project's uploaded `sft.jsonl`:
   - LoRA on the instruct model, 1–2 epochs;
-  - `max_length` at least 3,072. The slider defaults to 1024 and truncation to `delete`, which drops over-long rows without
-    notice (`swift/ui/llm_train/dataset.py:69`). A RAFT example is about 2,000–2,500 tokens. In the training log, check that
-    the encoded row count matches the input;
-  - evaluation during training with `--eval_use_evalscope` on the validation split (S1.9), as a `general_qa` file in
-    `config/research/datasets/`. The held-out set is used only in S2.4 and S3.9.
+  - `max_length` at least 3,072 (the recipe default is 2048). Set `truncation_strategy` in the Advanced YAML: the
+    MS-SWIFT 4.6.2 UI default is `delete`, which drops over-long rows without notice (`swift/ui/llm_train/dataset.py:69`).
+    A RAFT example is about 2,000–2,500 tokens. In the training log, check that the encoded row count matches the input;
+  - evaluation: Luntu holds out `split_dataset_ratio` of the dataset (S1.9) and evaluates it every 100 steps. The held-out
+    set is used only in S2.4 and S3.9.
 
   On 16 GB:
 
@@ -569,7 +525,7 @@ One run of this stage serves the knowledge base, SFT generation and CPT. Repeat 
   | --- | --- | --- |
   | 4B | LoRA on bf16 weights | Fits today |
   | 8B | QLoRA | **Needs G3**: bitsandbytes in the worker |
-- **Compute.** About 30,000 examples × 2,500 tokens = 75M tokens per epoch. The earlier 1,500-token estimate (45M) is
+- **Compute.** About 30,000 examples × 2,500 tokens = 75M tokens per epoch. A 1,500-token estimate (45M) is
   scaled by 2,500 / 1,500 = 5/3; 2,500 is the RAFT example of S3.4 [E]:
 
   | Model | Time per epoch [E] | 1–2 epochs [E] |
@@ -621,22 +577,23 @@ between two runs, without a general regression. Then the administrator grants ac
 
 ### S4.3 · Run CPT
 
-- [ ] **Executed.** Run CPT in the MS-SWIFT web UI of the research namespace, which keeps the checkpoints below `ui/`:
-  1. Training tab: Train Stage `pt`, base model `/models/BASE`, dataset `/data/cpt.jsonl`, `use_chat_template` unchecked.
-  2. Fields: tuner full, dtype bfloat16, `max_length` 4096, learning rate 1e-5, warm-up ratio 0.01, 1 epoch, batch size 1,
-     gradient accumulation 16, gradient checkpointing on.
-  3. Other params, for the options that have no field: `--loss_scale all --truncation_strategy split`, and
-     `--save_only_model true` if the pinned UI has no field for it. Check the field list against `swift pt --help` of
-     4.6.2 [L].
+- [ ] **Executed.** Run CPT in Luntu of the research namespace, which keeps the run and its checkpoints below `ui/`:
+  1. New project, dataset `cpt.jsonl` uploaded in the Data stage (format `pt`), training step "Continued pre-training (full)"
+     with base model `/models/BASE`.
+  2. Essentials: `max_length` 4096, learning rate 1e-5, 1 epoch, global batch 16. "Batch per GPU" 1 and "Accumulation" 16.
+     The recipe sets full tuning and gradient checkpointing; check the YAML tab for `torch_dtype: bfloat16` and
+     `warmup_ratio: 0.01`.
+  3. Advanced YAML, for the options that have no form field: `loss_scale: all`, `truncation_strategy: split`,
+     `use_chat_template: false`, and `save_only_model: true`. Check the names against `swift pt --help` of 4.6.2 [L].
 
-  The equivalent command that the UI runs (sketch):
+  The equivalent command that Luntu's runner starts (sketch; RUN_FOLDER is the run folder that Luntu sets):
 
   ```bash
   swift pt --model /models/BASE --dataset /data/cpt.jsonl \
     --tuner_type full --torch_dtype bfloat16 --max_length 4096 --truncation_strategy split \
     --use_chat_template false --loss_scale all --learning_rate 1e-5 --warmup_ratio 0.01 \
     --num_train_epochs 1 --per_device_train_batch_size 1 --gradient_accumulation_steps 16 \
-    --gradient_checkpointing true --save_only_model true --output_dir /runs/output/cpt-pilot
+    --gradient_checkpointing true --save_only_model true --output_dir RUN_FOLDER
   ```
 
   Without flash-attn there is no packing (G3).
@@ -700,5 +657,5 @@ training for 1–2 epochs (S3.8). The pilot total is the sum of the stage ranges
 Later baselines reuse the scripts, recipes and evaluation set. They cost about a third of the engineer
 effort, plus the expert review of new samples.
 
-[Evaluation](llm-research-local.md) · [Research to-do](../proposals/llm-research-todo.md) ·
-[Development workflow](../specification/development.md)
+[Evaluation](knowledge.md) · [Research to-do](todo.md) ·
+[Development workflow](../../specification/development.md)

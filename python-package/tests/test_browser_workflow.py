@@ -1,7 +1,7 @@
 """Walk the whole workflow in a real browser: chat with tools, train, export, update, keep and remove a model.
 
-The test starts a deployment of its own, trains in the MS-SWIFT web UI, chats in Open WebUI and changes models only with
-loaf commands. workflow_browser.py holds the browser steps, which run in Microsoft's Playwright image.
+The test starts a deployment of its own, trains in Luntu, loaf's research UI, chats in Open WebUI and changes models
+only with loaf commands. workflow_browser.py holds the browser steps, which run in Microsoft's Playwright image.
 """
 
 import atexit
@@ -160,14 +160,17 @@ class BrowserWorkflowTests(unittest.TestCase):
     def models(self):
         return self.browser("models", webui=self.webui, **self.account)["models"]
 
-    # Train in the web UI until its last checkpoint is there.
+    # Train in Luntu until the last checkpoint is there.
     def train(self, dataset):
         output = self.loaf("research", "ui-account", "tester")
         password = re.search(r"Password: (\S+)", output).group(1)
         before = self.loaf("research", "list").count("/checkpoint-")
+        # MS-SWIFT arguments, set in the Advanced drawer; the datasets are listed there by file name.
+        other = "--check_model false --gradient_accumulation_steps 1"
+        arguments = {"num_train_epochs": "8", "learning_rate": "5e-4",
+                     **dict(item.split(None, 1) for item in other.split("--")[1:])}
         result = self.browser("train", ui=self.ui, account="tester", password=password, model=f"/models/{RESEARCH}",
-                              dataset=f"/data/{dataset}", epochs="8",
-                              other="--check_model false --gradient_accumulation_steps 1")
+                              dataset=dataset, arguments=arguments, project="ferry")
         self.assertEqual(result["errors"], [])
         for _ in range(60):
             if self.loaf("research", "list").count("/checkpoint-") > before:
@@ -195,7 +198,7 @@ class BrowserWorkflowTests(unittest.TestCase):
         return int(command(["docker", "run", "--rm", "-v", f"loaf-{self.namespace}-models:/m:ro", "--entrypoint", "sh",
                             f"loaf/ollama-offline:{self.namespace}", "-c", "du -sb /m/models/blobs | cut -f1"]))
 
-    # One loaf run serves the chat and the training page.
+    # One loaf run serves the chat and Luntu.
     @step
     def test_1_deployment_starts(self):
         command(["docker", "build", "-q", "-t", self.browser_image, "-"], input=DOCKERFILE, timeout=1800)
@@ -214,7 +217,7 @@ class BrowserWorkflowTests(unittest.TestCase):
         self.assert_uses(["Ran uname -s", "Linux"], "Run the shell command `uname -s` in the terminal.")
         self.assert_uses(["search_web", "github.com"], "Call search_web with the query: open webui github", search=True)
 
-    # A model trained in the web UI answers in Open WebUI after one export command.
+    # A model trained in Luntu answers in Open WebUI after one export command.
     @step
     def test_3_trained_model_answers_in_open_webui(self):
         self.train("first.jsonl")

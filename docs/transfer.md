@@ -168,7 +168,7 @@ archive.
 | `chats` | The Open WebUI volume with accounts, chats, settings, [saved functions](open-webui.md#move-installed-functions) and terminal connections | A new or empty `chats` volume |
 | `terminals` | The user volume with each account's `/home/user` folder, and the terminal bearer key | A new or empty `terminals` volume and the configured key file |
 | `tools` | The selected definition, prepared npm and Python tools, tool state and bearer key | A new or empty `tools` volume and `mcpo.json` in the selected configuration directory |
-| `models-training` | The MS-SWIFT web UI's outputs and the exports of the worker | A new or empty `models-training` volume, also in another namespace |
+| `models-training` | Luntu's runs and datasets (`ui/`, with the `luntu` ledger) and the exports of the worker | A new or empty `models-training` volume, also in another namespace |
 | `telemetry` | OpenLIT's ClickHouse data, accounts, dashboard layouts and credentials | New or empty `telemetry` and `telemetry-dashboard` volumes and the configured credentials file |
 
 | Alias | Types |
@@ -189,7 +189,7 @@ commands. A system deployment keeps its configured terminal key path.
 
 The `chats`, `terminals`, `tools` and `telemetry` types stop the deployment's services before
 saving their volumes. The `models-research` and `models-training` types stop nothing: the export
-refuses, before it asks, while the research UI uses them; run `loaf stop research` first. Telemetry archives carry credentials in plaintext, like the
+refuses, before it asks, while Luntu uses them; run `loaf stop research` first. Telemetry archives carry credentials in plaintext, like the
 terminal key. Import keeps matching credentials or installs the archived file.
 When a volume of these types fails to import, import removes the volumes of
 those types it created in that run, so a retry finds them new again. A volume

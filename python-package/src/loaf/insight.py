@@ -1,8 +1,8 @@
-"""Insight and research services: OpenLIT, the telemetry collector and the MS-SWIFT web UI.
+"""Insight and research services: OpenLIT, the telemetry collector and Luntu, the research web UI.
 
 Each service has its own section, whose enabled value is false, true or manual: true starts the service with the
 serving profile, manual with loaf run insight for OpenLIT and the telemetry collector, or with loaf run research for
-the web UI. The collector forwards Open WebUI's chat traces to OpenLIT.
+Luntu. The collector forwards Open WebUI's chat traces to OpenLIT.
 """
 
 from __future__ import annotations
@@ -45,15 +45,17 @@ class Component:
         return self.section.replace(".", "_")
 
 
-# In start order: the destination first, then the collector that sends to it, then the web UI.
+# In start order: the destination first, then the collector that sends to it, then Luntu.
 COMPONENTS = (
     Component("openlit", "insight.openlit", "OpenLIT", ("insight-openlit-clickhouse", "insight-openlit"),
               ("insight-openlit-clickhouse", "insight-openlit"),
               ("loaf/insight-openlit-clickhouse", "loaf/insight-openlit"),
               ("telemetry", "telemetry-dashboard")),
     Component("telemetry", "insight.telemetry", "Telemetry collector", (COLLECTOR,), (COLLECTOR,), ("loaf/telemetry",)),
-    Component("ui", "research.ui", "MS-SWIFT web UI", (training.UI_SERVICE, training.GATE_SERVICE), (training.UI_SERVICE,),
-              (training.IMAGE,), profile=RESEARCH_PROFILE),
+    # Luntu's runner starts the MS-SWIFT workers, so the worker image is built with it, by a service of its own.
+    Component("ui", "research.ui", "Luntu", (training.RUNNER_SERVICE, training.UI_SERVICE, training.GATE_SERVICE),
+              (training.UI_SERVICE, training.WORKER_SERVICE), (training.UI_IMAGE, training.IMAGE),
+              volumes=(training.STATE_VOLUME,), profile=RESEARCH_PROFILE),
 )
 COMPONENT = {component.name: component for component in COMPONENTS}
 ALL_IMAGES = tuple(dict.fromkeys(image for component in COMPONENTS for image in component.images))
@@ -102,9 +104,9 @@ def builders(settings: config.Settings) -> tuple[str, ...]:
     """The services whose build produces the images of the enabled components."""
     builds = [service for component in COMPONENTS if enabled(settings, component.name)
               for service in component.builds]
-    # The worker image comes from the web UI's build, also when only the training commands need it.
-    if training.enabled(settings) and training.UI_SERVICE not in builds:
-        builds.append(training.UI_SERVICE)
+    # The worker image comes from its own build service, also when only the training commands need it.
+    if training.enabled(settings) and training.WORKER_SERVICE not in builds:
+        builds.append(training.WORKER_SERVICE)
 
     return tuple(builds)
 
@@ -224,7 +226,7 @@ def describe_modes(settings: config.Settings) -> str:
         f"{component.name} {mode(settings, component.name)}" for component in reversed(COMPONENTS))
 
 
-# Build ready-service entries with browser addresses for the dashboards and the web UI.
+# Build ready-service entries with browser addresses for the dashboards and Luntu.
 def ready_entries(settings: config.Settings, *modes: str, profile: str | None = None) -> list[tuple[str, str]]:
     """The started services of the insight or research profile, with the address of each browser interface."""
     def address(name: str) -> str:
@@ -282,7 +284,7 @@ def compose_files(settings: config.Settings) -> tuple[Path, ...]:
     if enabled(settings, "telemetry"):
         files += (assets.DATA_DIR / "compose.insight-telemetry.yml",)
     if enabled(settings, "ui"):
-        # The web UI reaches the serving Ollama over its own internal network.
+        # The measurement worker reaches the serving Ollama over an internal network.
         files += (assets.DATA_DIR / "compose.research-llm.yml",)
         if settings.research_ui_data_dir is not None:
             files += (assets.DATA_DIR / "compose.research-data.yml",)

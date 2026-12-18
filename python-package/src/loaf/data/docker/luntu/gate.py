@@ -1,12 +1,14 @@
-"""Sign-in gate of the MS-SWIFT web UI: only the accounts of loaf's accounts file reach the upstream UI.
+"""Sign-in gate of Luntu: only the accounts of loaf's accounts file reach Luntu, the research web UI.
 
 usage: gate.py
 
-The upstream web UI has no accounts and can run arbitrary commands, so it is not published itself. This gate is the
-published service: it shows a sign-in form, keeps signed-in sessions in memory and forwards their requests to the UI at
-LOAF_RESEARCH_UI_BACKEND unchanged, streams included. The accounts file holds one `NAME:scrypt$N$r$p$SALT$HASH` line
-per account, which `loaf research ui-account` writes; the gate reads it once at start, so a changed file applies with
-a restart, which also signs everybody out.
+Luntu has no accounts of its own and is not published itself. This gate is the published service: it shows a sign-in
+form, keeps signed-in sessions in memory and forwards their requests to Luntu at LOAF_RESEARCH_UI_BACKEND, streams
+included. Every forwarded request carries the signed account headers X-Loaf-Account, X-Loaf-Account-Time and
+X-Loaf-Account-Signature (HMAC-SHA256 of "ACCOUNT\nTIME" with the signing key that only the gate and Luntu hold);
+any such header that the browser sends is dropped. The accounts file holds one `NAME:scrypt$N$r$p$SALT$HASH` line per
+account, which `loaf research ui-account` writes; the gate reads it once at start, so a changed file applies with a
+restart, which also signs everybody out.
 """
 
 import asyncio
@@ -23,6 +25,8 @@ import time
 from urllib.parse import parse_qs
 
 ACCOUNTS_FILE = Path(os.environ.get("LOAF_RESEARCH_UI_ACCOUNTS", "/run/secrets/research-ui-accounts"))
+SIGNING_KEY_FILE = Path(os.environ.get("LOAF_RESEARCH_UI_SIGNING_KEY_FILE", "/run/secrets/research-ui-signing"))
+ACCOUNT_HEADER = "X-Loaf-Account"
 BACKEND = os.environ.get("LOAF_RESEARCH_UI_BACKEND", "http://research-ui-backend:7860")
 LISTEN_PORT = 7860
 # The namespace in the name keeps the gates of separate deployments on one host from signing each other out.
@@ -39,10 +43,10 @@ HOP_HEADERS = {"connection", "keep-alive", "proxy-connection", "proxy-authentica
                "trailer", "transfer-encoding", "upgrade"}
 LOGIN_PAGE = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>MS-SWIFT web UI sign-in</title>
+<title>Luntu sign-in</title>
 <style>body{{font-family:sans-serif;max-width:22rem;margin:4rem auto;padding:0 1rem}}label,input,button{{display:block;
 width:100%;box-sizing:border-box;margin:.3rem 0}}input,button{{padding:.5rem}}p.error{{color:#b00020}}</style></head>
-<body><h1>MS-SWIFT web UI</h1><p>Sign in with the account that the loaf administrator gave you.</p>{message}
+<body><h1>Luntu sign-in</h1><p>Sign in with the account that the loaf administrator gave you.</p>{message}
 <form method="post" action="/loaf/login"><label>Account <input name="account" autocomplete="username" required
 autofocus></label><label>Password <input name="password" type="password" autocomplete="current-password" required>
 </label><button type="submit">Sign in</button></form></body></html>
@@ -135,17 +139,28 @@ def same_origin(headers, scheme: str, host: str, method: str = "POST") -> bool:
     return headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none")
 
 
-def forwarded_headers(headers) -> dict[str, str]:
-    """The request headers for the upstream UI: without transport headers and without any cookie, since the UI needs
-    none and the browser also sends the cookies of the host's other services, such as Open WebUI's session."""
+def sign_account(account: str, key: bytes, now: float | None = None) -> dict[str, str]:
+    """The three headers that tell Luntu who signed in: the account, Unix seconds and the lowercase hex HMAC-SHA256 of
+    "ACCOUNT\nSECONDS" with the signing key."""
+    seconds = str(int(time.time() if now is None else now))
+    signature = hmac.new(key, f"{account}\n{seconds}".encode(), hashlib.sha256).hexdigest()
+    return {ACCOUNT_HEADER: account, f"{ACCOUNT_HEADER}-Time": seconds, f"{ACCOUNT_HEADER}-Signature": signature}
+
+
+def forwarded_headers(headers, account: str, key: bytes) -> dict[str, str]:
+    """The request headers for Luntu: without transport headers, without any cookie, since Luntu needs none and the
+    browser also sends the cookies of the host's other services, such as Open WebUI's session, and without any
+    account header from the browser; the signed headers of the signed-in account take their place."""
     connection = {name.strip().lower() for name in headers.get("Connection", "").split(",")}
-    return {name: value for name, value in headers.items()
+    kept = {name: value for name, value in headers.items()
             if name.lower() not in HOP_HEADERS and name.lower() not in connection
-            and not name.lower().startswith("x-forwarded-") and name.lower() not in ("authorization", "cookie")}
+            and not name.lower().startswith(("x-forwarded-", "x-loaf-account"))
+            and name.lower() not in ("authorization", "cookie")}
+    return {**kept, **sign_account(account, key)}
 
 
 def response_headers(headers) -> list[tuple[str, str]]:
-    """The UI's response headers for the browser: no transport or CORS headers, and the UI never in a frame."""
+    """Luntu's response headers for the browser: no transport or CORS headers, and Luntu never in a frame."""
     kept = [(name, value) for name, value in headers.items()
             if name.lower() not in HOP_HEADERS and name.lower() != "content-length"
             and not name.lower().startswith("access-control-") and name.lower() != "x-frame-options"]
@@ -157,7 +172,7 @@ def login_page(message: str = "") -> str:
 
 
 # --- The server ---
-def application(accounts: dict[str, str]):
+def application(accounts: dict[str, str], key: bytes):
     from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, web
 
     from aiohttp import ClientError
@@ -213,12 +228,14 @@ def application(accounts: dict[str, str]):
     async def health(request):
         try:
             async with client.get(BACKEND + "/", timeout=ClientTimeout(total=4)) as reply:
-                return web.Response(status=200 if reply.status == 200 else 503)
+                # Luntu answers 401 without the signed headers; any answer below 500 shows that it is up.
+                return web.Response(status=200 if reply.status < 500 else 503)
         except Exception:
             return web.Response(status=503)
 
     async def forward(request):
-        if sessions.account(request.cookies.get(COOKIE)) is None:
+        account = sessions.account(request.cookies.get(COOKIE))
+        if account is None:
             if request.method in ("GET", "HEAD") and "text/html" in request.headers.get("Accept", ""):
                 raise web.HTTPSeeOther("/loaf/login")
             return web.Response(status=401, headers={"Cache-Control": "no-store"})
@@ -226,7 +243,7 @@ def application(accounts: dict[str, str]):
             return web.Response(status=403)
         if request.headers.get("Upgrade"):
             return web.Response(status=501, text="WebSocket connections are not forwarded.")
-        # Only a path, never an absolute address, may follow the UI's address.
+        # Only a path, never an absolute address, may follow Luntu's address.
         if not request.raw_path.startswith("/") or request.raw_path.startswith("//"):
             return web.Response(status=400)
 
@@ -234,7 +251,7 @@ def application(accounts: dict[str, str]):
         response = None
         try:
             async with client.request(request.method, BACKEND + request.raw_path, headers=forwarded_headers(
-                    request.headers), data=body, allow_redirects=False) as reply:
+                    request.headers, account, key), data=body, allow_redirects=False) as reply:
                 response = web.StreamResponse(status=reply.status, reason=reply.reason)
                 for name, value in response_headers(reply.headers):
                     response.headers.add(name, value)
@@ -287,8 +304,16 @@ def main() -> int:
         print("research-ui-gate: the accounts file has no accounts. Create one with "
               "'loaf research ui-account NAME'.", file=sys.stderr)
         return 1
+    try:
+        key = SIGNING_KEY_FILE.read_bytes().rstrip(b"\r\n")
+    except OSError as error:
+        print(f"research-ui-gate: cannot read the signing key: {error}", file=sys.stderr)
+        return 1
+    if len(key) < 16:
+        print("research-ui-gate: the signing key is shorter than 16 bytes.", file=sys.stderr)
+        return 1
     print(f"research-ui-gate: {len(accounts)} account(s), forwarding to {BACKEND}", flush=True)
-    web.run_app(application(accounts), port=LISTEN_PORT, access_log=None, print=None)
+    web.run_app(application(accounts, key), port=LISTEN_PORT, access_log=None, print=None)
     return 0
 
 

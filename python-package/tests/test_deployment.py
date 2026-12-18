@@ -58,16 +58,23 @@ class BuildContextTests(unittest.TestCase):
     # A file that .dockerignore hides fails the build only in Docker.
     def test_every_copied_file_is_in_the_build_context(self):
         for dockerfile in sorted((assets.DATA_DIR / "docker").glob("*/Dockerfile")):
-            kept = [line[1:] for line in (dockerfile.parent / ".dockerignore").read_text(encoding="utf-8").splitlines()
-                    if line.startswith("!")]
+            # A context either keeps nothing but the "!" patterns after "*", or leaves out the listed patterns.
+            patterns = [line for line in (dockerfile.parent / ".dockerignore").read_text(encoding="utf-8").splitlines()
+                        if line and not line.startswith("#")]
+            kept = [line[1:] for line in patterns if line.startswith("!")]
+            hidden = [line for line in patterns if not line.startswith("!") and line != "*"]
             for line in dockerfile.read_text(encoding="utf-8").splitlines():
                 words = line.split()
                 if words[:1] != ["COPY"] or "--from=" in line:
                     continue
                 for name in [word for word in words[1:] if not word.startswith("--")][:-1]:
                     with self.subTest(context=dockerfile.parent.name, file=name):
-                        self.assertTrue((dockerfile.parent / name).is_file())
-                        self.assertTrue(any(fnmatch(name, pattern) for pattern in kept), ".dockerignore hides the file.")
+                        self.assertTrue((dockerfile.parent / name).exists())
+                        path = name.rstrip("/")
+                        if "*" in patterns:
+                            self.assertTrue(any(fnmatch(path, pattern) for pattern in kept), ".dockerignore hides the file.")
+                        else:
+                            self.assertFalse(any(fnmatch(path, pattern) for pattern in hidden), ".dockerignore hides the file.")
 
 
 class SettingsLayerTests(unittest.TestCase):
@@ -126,6 +133,41 @@ class SettingsLayerTests(unittest.TestCase):
         self.assertEqual(cli.select_models_file(layers, None, None), self.system / "models.ini")
         self.write(self.project / "config", "", "models.ini")
         self.assertEqual(cli.select_models_file(layers, None, None), self.project / "config/models.ini")
+
+    # Each layer's config.local.ini and models.local.ini belong to that layer: the local file wins within its layer only.
+    def test_local_files_belong_to_their_layer(self):
+        defaults = assets.DATA_DIR / "config"
+        self.write(self.system, "[webui]\nport = 3100\n")
+        self.write(self.system, "[webui]\nport = 3150\n", "config.local.ini")
+        layers = config.layers(defaults, self.project / "config")
+        self.assertEqual(config.load(*layers).port, 3150)
+        self.write(self.project / "config", "[webui]\nport = 3200\n")
+        self.assertEqual(config.load(*layers).port, 3200)
+        self.write(self.project / "config", "[webui]\nport = 3250\n", "config.local.ini")
+        self.assertEqual(config.load(*layers).port, 3250)
+        # The list of the highest layer is read with its own local list, not with a lower layer's.
+        self.write(self.system, "[models.chat.a]\nmodel_gguf = hf.co/o/r:Q4_K_M\nrevision_gguf = " + "a" * 40 + "\n", "models.ini")
+        self.write(self.system, "[models.chat.b]\nmodel_gguf = hf.co/o/r:Q8_0\nrevision_gguf = " + "b" * 40 + "\n",
+                   "models.local.ini")
+        selected = cli.select_models_file(layers, None, None)
+        self.assertEqual(selected, self.system / "models.ini")
+        self.assertEqual([model.section for model in cli.models.read(selected).chat], ["a", "b"])
+        # A local list with no list beside it would be ignored, so it is refused.
+        self.write(self.project / "config", "[models.chat.c]\n", "models.local.ini")
+        with self.assertRaisesRegex(cli.models.ModelFileError, "has no .*models.ini to append to"):
+            cli.select_models_file(layers, None, None)
+
+    # Status names every settings file in use, the local ones too.
+    def test_status_names_the_local_settings_files(self):
+        self.write(self.system, "[webui]\nport = 3100\n", "config.local.ini")
+        self.write(self.project / "config", "[webui]\nport = 3200\n", "config.local.ini")
+        with (
+            patch.object(cli.readiness, "check", return_value=True), patch.object(cli.Compose, "execute"),
+            redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()),
+        ):
+            self.assertEqual(cli.main(["--project-dir", str(self.project), "status"]), 0)
+        self.assertIn(f"packaged defaults, {self.system / 'config.local.ini'}, {self.project / 'config/config.ini'}, "
+                      f"{self.project / 'config/config.local.ini'}", output.getvalue())
 
     # Status and setup must not warn about a missing namespace.
     def test_status_names_the_settings_without_namespace_warnings(self):

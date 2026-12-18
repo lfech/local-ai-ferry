@@ -461,7 +461,7 @@ def _storage_report(reporter: _Reporter, late: dict) -> None:
 
 # Validate each enabled component of the insight and research profiles.
 def _insight_report(compose: Compose, reporter: _Reporter, containers) -> None:
-    """Readiness of the insight and research profiles: the dashboards, the collector and the web UI.
+    """Readiness of the insight and research profiles: the dashboards, the collector and Luntu.
 
     containers returns the running containers, which status fetched earlier.
     """

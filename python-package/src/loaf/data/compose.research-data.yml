@@ -1,5 +1,6 @@
 # compose.research-data.yml - loaf adds this file when [research.ui] data_dir is set.
-# The host folder appears read-only at /data in the MS-SWIFT web UI, without a copy.
+# The host folder of raw sources appears read-only at /data in Luntu, without a copy. Training workers never mount it:
+# Luntu copies a chosen file into the research datasets volume first.
 services:
   research-ui:
     volumes:

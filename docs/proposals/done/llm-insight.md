@@ -3,7 +3,7 @@
 Summary · 3–5 December 2026 · branch `llm-research` → `local-ai-ferry-research` ·
 [Research guide](../../research.md) · [Insight guide](../../insight.md) ·
 [Development record](../../records/development.md) · [Verification record](../../records/verification.md) ·
-Next proposal: [research and adaptation platform](../llm-research.md)
+Next proposal: [research and adaptation platform](../llm-research/platform.md)
 
 This page replaces the specification, to-do and report of the first research workbench. It keeps the
 decisions, the evidence that shaped them, what was built and what is still open. Measured values are from
@@ -113,7 +113,7 @@ research runs are observable in browser dashboards.
   shipping Langfuse's image in backups.
 - **Not built.** Training jobs with promotion and rollback in loaf, SEAL, activation probes (instrumented
   runner with fail-closed batch ownership and CUDA graph overhead), MCPO chat-bound leases, NNsight/vLLM
-  replays, circuit tracing and weight edits. The [next proposal](../llm-research.md) takes these up with
+  replays, circuit tracing and weight edits. The [next proposal](../llm-research/platform.md) takes these up with
   MS-SWIFT and vLLM.
 - **Limits.** One shared Ollama slot: research queues behind chats, and reloads wait for an idle model
   (timeout 120 s under continuous traffic). Memory growth during sweeps lies outside Ollama's estimate.

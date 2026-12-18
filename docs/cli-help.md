@@ -299,10 +299,10 @@ The command prints how to start offline serving after the downloads.
 saved model store, and the terminal server when enabled. Starting one profile
 stops the other, because both use the same volumes. One Compose `up` starts the
 serving services; MCPO, web search and the terminal server start as Compose
-dependencies in the same pass. Insight services and the MS-SWIFT web UI set to `true` start with serving.
+dependencies in the same pass. Insight services and Luntu, the research web UI, set to `true` start with serving.
 
 `loaf run insight` starts the insight services (OpenLIT and the telemetry collector) set to `true` or `manual`, and
-`loaf run research` starts the MS-SWIFT web UI and its sign-in gate when they are set to `true` or `manual`.
+`loaf run research` starts Luntu and its sign-in gate when they are set to `true` or `manual`.
 Both keep the serving containers running.
 [Insight](insight.md) · [Research](research.md)
 
@@ -409,7 +409,7 @@ Compose commands and the AMD details.
 Stop the selected deployment's services and remove their Compose containers.
 `loaf stop offline` or `loaf stop online` stops only that profile's Ollama and
 WebUI. The terminal server, insight and research services also stop if the other profile
-is idle. `loaf stop insight` stops the insight services; `loaf stop research` stops the MS-SWIFT web UI and its sign-in gate.
+is idle. `loaf stop insight` stops the insight services; `loaf stop research` stops Luntu and its sign-in gate.
 Without a profile, `stop` stops every service, the downloader and the
 terminal server included. Compose removes the containers and any project
 network that no kept service still uses; a network used by the other profile
@@ -425,8 +425,8 @@ how a real run decides.
 
 ### research
 
-List, export and measure MS-SWIFT checkpoints as chat models, and manage the web UI accounts.
-`loaf run research` and `loaf stop research` start and stop the MS-SWIFT web UI and its sign-in gate.
+List, export and measure the checkpoints of Luntu's runs as chat models, keep versions, and manage Luntu's accounts.
+`loaf run research` and `loaf stop research` start and stop Luntu and its sign-in gate.
 
 `research export` needs `[research.training] enabled = true` and the worker image from `loaf build`. It runs one
 disposable MS-SWIFT worker container without a network and takes `--dry-run`, `--config-dir PATH` and `--namespace NAME`.
@@ -434,22 +434,11 @@ disposable MS-SWIFT worker container without a network and takes `--dry-run`, `-
 
 | Command | Behavior |
 | --- | --- |
-| `research export [CHECKPOINT] --as CHAT` | Converts the LoRA or full-parameter MS-SWIFT checkpoint folder CHECKPOINT, given relative to `ui/` of the training volume, by default the newest that can be exported, to a GGUF file (`--quantization`, default `Q8_0`; `--template`) and imports it as the Ollama chat model CHAT through the offline import container. The serving profile that runs stops for the import and starts again afterwards, on CPU if it served on CPU; without one running, the command prints `loaf run offline`. The research web UI keeps running. The same CHAT again replaces the model of the earlier export; a kept version or any other model is never replaced. |
+| `research export [CHECKPOINT] --as CHAT` | Converts the LoRA or full-parameter MS-SWIFT checkpoint folder CHECKPOINT, given relative to `ui/` of the training volume, by default the newest that can be exported, to a GGUF file (`--quantization`, default `Q8_0`; `--template`) and imports it as the Ollama chat model CHAT through the offline import container. The serving profile that runs stops for the import and starts again afterwards, on CPU if it served on CPU; without one running, the command prints `loaf run offline`. Luntu keeps running. The same CHAT again replaces the model of the earlier export; a kept version or any other model is never replaced. |
 | `research keep NAME VERSION` | Saves the current exported model `NAME:latest` as `NAME:VERSION`, which later exports leave alone. Ollama must run. [Update and keep versions](research.md#update-and-keep-versions) |
 | `research measure EXPORT --dataset FILE` | Scores the served export through the running Ollama with EvalScope (`general_qa`: BLEU and Rouge; `general_mcq`: accuracy; `--type` overrides the format detected from the first record; `--limit N`). FILE is in a settings layer's `research/datasets/`. Needs `[research.ui] enabled` and `loaf run` for the `research-llm` network. Writes `measure-<time>/measurement.json` to the export folder. [Measure an exported model](research.md#measure-an-exported-model-through-ollama) |
-| `research list` | Lists the research models with what to enter in the web UI's model field, then the checkpoints that the web UI saved below `ui/`, each with the path that `research export` takes, LoRA, full or why export would refuse it, base model, step, last train loss, last evaluation scores (`test_general_qa`) as the web UI logged them, and the exports made from it, marked when the checkpoint's state changed after the export; then the exports with their checkpoint, chat model, GGUF SHA-256, whether Ollama still serves that GGUF and the latest measurement. |
-| `research ui-account NAME` | Creates the MS-SWIFT web UI account NAME, or gives it a new generated password, and prints the password. `loaf secrets -v` shows it again. `--remove` deletes the account. A running sign-in gate restarts, which signs every account out. Takes `--config-dir` and `--namespace`. [The MS-SWIFT web UI](research.md#the-ms-swift-web-ui) |
-
-### publish
-
-`loaf publish swift HOST_PORT:CONTAINER_PORT` opens a temporary tunnel from `127.0.0.1:HOST_PORT` to a port in the
-running MS-SWIFT web UI container, until Ctrl+C. It restarts nothing. The tunnel has no sign-in: every user of the host
-can use it while it is open. Port 7860, the web UI itself, is refused. Takes `--config-dir` and `--namespace`.
-[TensorBoard](research.md#tensorboard)
-
-```bash
-loaf publish swift 6006:6006
-```
+| `research list` | Lists the research models with what Luntu takes as the model, then the checkpoints of Luntu's runs below `ui/`, each with the path that `research export` takes, LoRA, full or why export would refuse it, base model, step, last train loss, last evaluation scores (`test_general_qa`) as the training logged them, and the exports made from it, marked when the checkpoint's state changed after the export; then the exports with their checkpoint, chat model, GGUF SHA-256, whether Ollama still serves that GGUF and the latest measurement. |
+| `research ui-account NAME` | Creates the Luntu account NAME, or gives it a new generated password, and prints the password. `loaf secrets -v` shows it again. `--remove` deletes the account. A running sign-in gate restarts, which signs every account out. Takes `--config-dir` and `--namespace`. [Accounts](research.md#accounts) |
 
 ### docker
 
@@ -694,9 +683,9 @@ that has an https `url`. Uses `--config-dir PATH`.
 ### secrets
 
 List the Open WebUI administrator sign-up, the initial OpenLIT account and
-password, the terminal server key and the research web UI accounts. By
+password, the terminal server key and the Luntu accounts. By
 default, the command prints the names and locations, relative to the project.
-An account of the research web UI without a stored password needs a new one:
+An account of Luntu without a stored password needs a new one:
 `loaf research ui-account NAME`. Use `-v` to print the values after confirmation.
 `--allow-secrets-printing` skips the question for non-interactive use.
 Uses `--config-dir PATH`.

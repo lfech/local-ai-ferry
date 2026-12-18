@@ -1,0 +1,1234 @@
+# tests/test_luntu_backend.py - Luntu's web backend: signed accounts, datasets, recipes, plans, runs and events.
+"""The pure parts (signing, dataset validation, recipes, models, the ledger, dropping root) run everywhere. The API tests
+need aiohttp, which the loaf/luntu image has, and run the app in-process against a scripted runner: they cover the
+contract of docs/proposals/llm-research/luntu.md section 8.4, the privacy of accounts (RUI-8) and refused operations
+that must leave the ledger and the folders unchanged."""
+
+import asyncio
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import shutil
+import sqlite3
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+from tests import DATA
+from tests.test_luntu_runner import FAKE_SCHEMA, MODEL_INFO  # noqa: F401
+
+LUNTU = DATA / "docker" / "luntu"
+sys.path.insert(0, str(LUNTU))
+from luntu import datasets, jobs, models, privileges, recipes, signing  # noqa: E402
+from luntu.store import Store  # noqa: E402
+
+HAS_AIOHTTP = importlib.util.find_spec("aiohttp") is not None
+KEY = b"0123456789abcdef" * 2
+
+
+class SigningTests(unittest.TestCase):
+    def verify(self, **changes):
+        headers = signing.headers(KEY, "alice", 1_800_000_000)
+        headers.update(changes)
+        return signing.verified_account(KEY, headers, now=1_800_000_010)
+
+    def test_a_signed_request_names_its_account(self):
+        self.assertEqual(self.verify(), "alice")
+        self.assertEqual(signing.sign(KEY, "alice", 1_800_000_000), signing.headers(KEY, "alice", 1_800_000_000)[
+            signing.SIGNATURE_HEADER])
+        self.assertRegex(signing.sign(KEY, "alice", 5), r"[0-9a-f]{64}")
+
+    def test_missing_or_wrong_headers_are_refused(self):
+        for name in (signing.ACCOUNT_HEADER, signing.TIME_HEADER, signing.SIGNATURE_HEADER):
+            headers = signing.headers(KEY, "alice", 1_800_000_000)
+            del headers[name]
+            self.assertIsNone(signing.verified_account(KEY, headers, now=1_800_000_000))
+        self.assertIsNone(self.verify(**{signing.ACCOUNT_HEADER: "bob"}))
+        self.assertIsNone(self.verify(**{signing.SIGNATURE_HEADER: "0" * 64}))
+        self.assertIsNone(self.verify(**{signing.SIGNATURE_HEADER: signing.sign(KEY[::-1], "alice", 1_800_000_000)}))
+        self.assertIsNone(self.verify(**{signing.TIME_HEADER: "1800000001"}))
+        self.assertIsNone(self.verify(**{signing.TIME_HEADER: "abc"}))
+        self.assertIsNone(self.verify(**{signing.TIME_HEADER: "١٨٠٠٠٠٠٠٠٠"}))
+
+    def test_account_names_are_checked_before_the_signature(self):
+        for account in ("Alice", "../x", "a b", "", "a" * 65):
+            headers = signing.headers(KEY, account, 1_800_000_000)
+            self.assertIsNone(signing.verified_account(KEY, headers, now=1_800_000_000), account)
+
+    def test_the_time_may_be_60_seconds_off(self):
+        headers = signing.headers(KEY, "alice", 1_800_000_000)
+        for now, expected in ((1_800_000_060, "alice"), (1_799_999_940, "alice"), (1_800_000_061, None),
+                              (1_799_999_939, None)):
+            self.assertEqual(signing.verified_account(KEY, headers, now=now), expected, now)
+
+    def test_the_key_file(self):
+        folder = Path(tempfile.mkdtemp(prefix="luntu-key-"))
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        (folder / "key").write_bytes(KEY + b"\r\n")
+        self.assertEqual(signing.read_key(folder / "key"), KEY)
+        (folder / "short").write_bytes(b"abc\n")
+        with self.assertRaises(ValueError):
+            signing.read_key(folder / "short")
+        with self.assertRaises(OSError):
+            signing.read_key(folder / "missing")
+
+    # The gate (docker/luntu/gate.py) and Luntu must agree on every byte of the contract.
+    def test_the_gate_and_luntu_agree(self):
+        spec = importlib.util.spec_from_file_location("luntu_gate_for_test", LUNTU / "gate.py")
+        if not importlib.util.find_spec("aiohttp"):
+            self.skipTest("the gate imports aiohttp")
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        headers = gate.sign_account("alice", KEY, now=1_800_000_000)
+        self.assertEqual(signing.verified_account(KEY, headers, now=1_800_000_000), "alice")
+
+
+def write_jsonl(folder, name, rows, raw=None):
+    path = Path(folder) / name
+    path.write_text(raw if raw is not None else "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    return path
+
+
+class DatasetValidationTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="luntu-datasets-"))
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+
+    def check(self, rows=(), raw=None):
+        return datasets.validate_file(write_jsonl(self.folder, "d.jsonl", rows, raw))
+
+    def test_the_three_formats(self):
+        messages = self.check([{"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A"}]}])
+        self.assertEqual((messages["format"], messages["rows"], messages["errors"]), ("messages", 1, []))
+        sharegpt = self.check([{"conversations": [{"from": "human", "value": "Q"}, {"from": "gpt", "value": "A"}]}])
+        self.assertEqual(sharegpt["format"], "messages")
+        pairs = self.check([{"query": "Q", "response": "A"}, {"question": "Q2", "answer": "A2", "system": "S"}])
+        self.assertEqual((pairs["format"], pairs["rows"], pairs["errors"]), ("query-response", 2, []))
+        text = self.check([{"text": "A document."}])
+        self.assertEqual((text["format"], text["errors"]), ("text", []))
+        self.assertEqual(text["sample"], [{"text": "A document."}])
+
+    def test_the_loaf_example_datasets_are_valid(self):
+        for name, kind in (("ferry-qa.jsonl", "query-response"), ("ferry-facts.jsonl", "messages")):
+            result = datasets.validate_file(DATA / "config" / "research" / "datasets" / name)
+            self.assertEqual((result["format"], result["errors"]), (kind, []), name)
+
+    def test_errors_name_their_line(self):
+        result = self.check(raw='{"text": "ok"}\nnot json\n{"messages": []}\n[1]\n{"other": 1}\n{"text": ""}\n')
+        self.assertIsNone(result["format"])
+        lines = [e.split(":")[0] for e in result["errors"]]
+        self.assertEqual(lines[:5], ["line 2", "line 3", "line 4", "line 5", "line 6"])
+        self.assertEqual(result["rows"], 6)
+
+    def test_bad_messages(self):
+        for row in ({"messages": [{"role": "user", "content": "Q"}]}, {"messages": "text"}, {"messages": [5]},
+                    {"messages": [{"role": "assistant"}]}, {"messages": [{"role": 1, "content": "x"}]}):
+            self.assertTrue(self.check([row])["errors"], row)
+
+    def test_mixed_formats_are_refused(self):
+        result = self.check([{"text": "a"}, {"query": "q", "response": "r"}])
+        self.assertIsNone(result["format"])
+        self.assertIn("mix formats", result["errors"][0])
+
+    def test_empty_and_binary_files(self):
+        self.assertIn("no rows", self.check(raw="\n\n")["errors"][0])
+        path = self.folder / "b.jsonl"
+        path.write_bytes(b"\xff\xfe\x00bad")
+        self.assertIn("not UTF-8", datasets.validate_file(path)["errors"][0])
+        self.assertTrue(datasets.validate_file(self.folder / "missing.jsonl")["errors"])
+
+    def test_errors_are_capped(self):
+        result = self.check(raw="x\n" * 100)
+        self.assertEqual(len(result["errors"]), datasets.MAX_ERRORS + 1)
+        self.assertIn("80 more", result["errors"][-1])
+
+    def test_the_first_rows(self):
+        path = write_jsonl(self.folder, "r.jsonl", [{"text": str(i)} for i in range(30)])
+        self.assertEqual(len(datasets.first_rows(path)), 20)
+        self.assertEqual(datasets.first_rows(self.folder / "none.jsonl"), [])
+
+    def test_commands_and_formats(self):
+        self.assertIsNone(datasets.command_accepts("sft", "messages"))
+        self.assertIsNone(datasets.command_accepts("sft", "query-response"))
+        self.assertIsNone(datasets.command_accepts("pt", "text"))
+        self.assertIsNone(datasets.command_accepts("pt", "messages"))
+        self.assertIn("pt training needs text or messages", datasets.command_accepts("pt", "query-response"))
+        self.assertIn("sft training needs", datasets.command_accepts("sft", "text"))
+        self.assertIn("no valid format", datasets.command_accepts("sft", None))
+
+
+class RecipeTests(unittest.TestCase):
+    def test_the_four_recipes(self):
+        self.assertEqual([r["id"] for r in recipes.RECIPES], ["sft-lora", "sft-full", "pt-lora", "pt-full"])
+        self.assertEqual([r["command"] for r in recipes.RECIPES], ["sft", "sft", "pt", "pt"])
+
+    # RUI-12: at most five settings by default.
+    def test_at_most_five_essentials_with_defaults(self):
+        for recipe in recipes.RECIPES:
+            public = recipes.public(recipe)
+            self.assertLessEqual(len(public["essentials"]), 5, recipe["id"])
+            for essential in public["essentials"]:
+                self.assertIn(essential["name"], recipe["defaults"])
+                self.assertTrue(essential["label"])
+
+    def test_defaults_and_fixed_settings_are_valid_arguments(self):
+        fields = jobs.schema_index(FAKE_SCHEMA)
+        for recipe in recipes.RECIPES:
+            arguments = {k: v for k, v in {**recipes.FIXED, **recipe["defaults"]}.items() if k not in recipes.LUNTU_SETTINGS}
+            typed, errors = jobs.validate_arguments(arguments, fields)
+            self.assertEqual(errors, [], recipe["id"])
+            self.assertEqual(typed, arguments)
+            self.assertEqual(recipe["defaults"]["tuner_type"], recipe["method"] if recipe["method"] == "full" else "lora")
+            self.assertEqual(recipe["defaults"]["global_batch_size"], recipe["global_batch"])
+
+    def test_results_land_in_the_run_folder_without_reports(self):
+        self.assertFalse(recipes.FIXED["add_version"])
+        self.assertEqual(recipes.FIXED["report_to"], ["none"])
+        self.assertIsNone(recipes.get("nope"))
+
+
+class ModelListingTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="luntu-models-"))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+
+    def model(self, *parts, weights=True, config='{"model_type": "qwen3"}'):
+        folder = self.root.joinpath(*parts)
+        folder.mkdir(parents=True)
+        if config is not None:
+            (folder / "config.json").write_text(config, encoding="utf-8")
+        if weights:
+            (folder / "model.safetensors").write_bytes(b"0" * 100)
+        return folder
+
+    def test_models_and_downloaded_snapshots_are_listed(self):
+        self.model("tiny")
+        self.model("hub", "o--n")
+        (self.root / ".hidden").mkdir()
+        (self.root / "file.txt").write_text("x")
+        entries = [models.describe(folder, self.root) for folder in models.model_folders(self.root)]
+        self.assertEqual([e["path"] for e in entries], ["/models/hub/o--n", "/models/tiny"])
+        self.assertEqual([e["name"] for e in entries], ["hub/o--n", "tiny"])
+        self.assertTrue(all(e["readable"] and e["model_type"] == "qwen3" and e["size_bytes"] > 100 for e in entries))
+
+    # RUI-9: an unreadable model is listed as such and blocks nothing.
+    def test_unreadable_models_are_listed_as_such(self):
+        self.model("noweights", weights=False)
+        self.model("noconfig", config=None)
+        self.model("badconfig", config="{")
+        entries = {e["name"]: e for e in (models.describe(f, self.root) for f in models.model_folders(self.root))}
+        self.assertEqual(set(entries), {"noweights", "noconfig", "badconfig"})
+        for entry in entries.values():
+            self.assertFalse(entry["readable"], entry)
+            self.assertTrue(entry["error"])
+
+    def test_a_missing_root_lists_nothing(self):
+        self.assertEqual(models.model_folders(self.root / "nowhere"), [])
+
+    def test_the_fingerprint_changes_with_the_configuration(self):
+        folder = self.model("tiny")
+        before = models.fingerprint(folder)
+        (folder / "config.json").write_text('{"model_type": "llama"}', encoding="utf-8")
+        import os
+        os.utime(folder / "config.json", ns=(1, 1))
+        self.assertNotEqual(models.fingerprint(folder), before)
+
+
+class LedgerTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="luntu-store-"))
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        self.store = Store(str(self.folder / "luntu.db"))
+
+    def test_accounts_never_see_each_others_objects(self):
+        alice = self.store.create_project("alice", "pcb", "")
+        bob = self.store.create_project("bob", "pcb", "")
+        self.assertNotEqual(alice["id"], bob["id"])
+        check = {"rows": 1, "format": "text", "errors": []}
+        self.store.add_dataset("alice", "d1", alice["id"], "mine", check, "ab")
+        self.store.add_run("alice", {"id": "r1", "project": alice["id"], "type": "sft", "title": "t"})
+        self.assertIsNone(self.store.project("bob", alice["id"]))
+        self.assertIsNone(self.store.dataset("bob", "d1"))
+        self.assertIsNone(self.store.run("bob", "r1"))
+        self.assertEqual((self.store.datasets("bob"), self.store.runs("bob"), self.store.runs("bob", alice["id"])), ([], [], []))
+        self.assertEqual([p["id"] for p in self.store.projects("bob")], [bob["id"]])
+        self.store.delete_project("bob", alice["id"])
+        self.assertIsNotNone(self.store.project("alice", alice["id"]))
+        self.assertIsNotNone(self.store.run("alice", "r1"))
+
+    def test_names_are_unique_per_account(self):
+        self.store.create_project("alice", "pcb", "")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.store.create_project("alice", "pcb", "")
+        self.store.create_project("bob", "pcb", "")
+
+    def test_runs_keep_json_columns_and_report_the_active_ones(self):
+        self.store.add_run("alice", {"id": "r1", "project": None, "type": "download", "title": "t", "kind": "model"})
+        self.store.add_run("alice", {"id": "r2", "project": None, "type": "sft", "title": "t", "arguments": {"a": [1]}})
+        self.store.update_run("r2", status="succeeded", attempts=[{"attempt": 1}], autobatch={"nproc": 1})
+        run = self.store.run("alice", "r2")
+        self.assertEqual((run["arguments"], run["attempts"], run["autobatch"]), ({"a": [1]}, [{"attempt": 1}], {"nproc": 1}))
+        self.assertEqual([r["id"] for r in self.store.active_runs()], ["r1"])
+
+    def test_deleting_a_project_keeps_the_datasets_unassigned(self):
+        project = self.store.create_project("alice", "pcb", "")
+        self.store.add_dataset("alice", "d1", project["id"], "n", {"rows": 1, "format": "text", "errors": []}, "x")
+        self.store.add_run("alice", {"id": "r1", "project": project["id"], "type": "pt", "title": "t"})
+        self.store.delete_project("alice", project["id"])
+        self.assertIsNone(self.store.run("alice", "r1"))
+        self.assertIsNone(self.store.dataset("alice", "d1")["project"])
+
+    def test_the_ledger_survives_a_restart(self):
+        self.store.create_project("alice", "pcb", "x")
+        reopened = Store(str(self.folder / "luntu.db"))
+        self.assertEqual(reopened.project_by_name("alice", "pcb")["description"], "x")
+
+
+class DropRootTests(unittest.TestCase):
+    def fake(self, euid=0, regain=PermissionError, after=(1000, 1000, 1000, 1000)):
+        module = mock.Mock()
+        module.geteuid.return_value = euid
+        module.getuid.return_value, module.geteuid.side_effect = after[0], [euid, after[1]]
+        module.getgid.return_value, module.getegid.return_value = after[2], after[3]
+
+        def setuid(uid):
+            if uid == 0 and regain is PermissionError:
+                raise PermissionError
+        module.setuid.side_effect = setuid
+        return module
+
+    def test_root_drops_groups_group_then_user_in_this_order(self):
+        module = self.fake()
+        self.assertTrue(privileges.drop(module))
+        names = [call[0] for call in module.mock_calls if call[0] in ("setgroups", "setgid", "setuid")]
+        self.assertEqual(names, ["setgroups", "setgid", "setuid", "setuid"])
+        module.setgroups.assert_called_once_with([])
+        module.setgid.assert_called_once_with(1000)
+        self.assertEqual([c.args for c in module.setuid.call_args_list], [(1000,), (0,)])
+
+    def test_a_process_that_is_not_root_is_left_alone(self):
+        module = mock.Mock()
+        module.geteuid.return_value = 1000
+        self.assertFalse(privileges.drop(module))
+        module.setuid.assert_not_called()
+        module.setgid.assert_not_called()
+
+    def test_a_drop_that_did_not_take_exits(self):
+        with self.assertRaises(SystemExit):
+            privileges.drop(self.fake(after=(0, 0, 1000, 1000)))
+        with self.assertRaises(SystemExit):
+            privileges.drop(self.fake(after=(1000, 1000, 0, 0)))
+
+    def test_regaining_root_exits(self):
+        with self.assertRaises(SystemExit):
+            privileges.drop(self.fake(regain=None))
+
+
+# --- The API ---
+if HAS_AIOHTTP:
+    from aiohttp import FormData
+    from aiohttp.test_utils import TestClient, TestServer
+    from luntu import app as app_module
+
+RUNNER_KEY = "r" * 40
+
+
+class FakeRunner:
+    """The runner's side of Luntu: records jobs and answers from a script."""
+
+    def __init__(self):
+        self.jobs, self.calls, self.down, self.down_for_jobs = [], [], False, False
+        self.refuse = None
+        self.statuses = {}
+        self.gpus = {"mode": "cpu", "gpus": [], "running": 0, "queued": 0}
+        self.schema = {"swift_version": "4.6.2", "groups": FAKE_SCHEMA["groups"], "refused": ["use_hf"]}
+        self.types = {"/models/tiny": {"model_type": "qwen3", "explicit_type": True, "template": "qwen3", "error": None}}
+
+    async def call(self, method, path, body=None, timeout=None):
+        self.calls.append((method, path))
+        if self.down or (self.down_for_jobs and path == "/jobs"):
+            raise app_module.RunnerUnavailable("the runner is not reachable: down")
+        if method == "POST" and path == "/jobs":
+            if self.refuse:
+                return 400, {"error": self.refuse, "errors": [self.refuse]}
+            self.jobs.append(body)
+            return 202, {"id": body["id"], "status": "queued"}
+        if method == "POST" and path.endswith("/cancel"):
+            return (200, {}) if path.split("/")[2] in self.statuses else (404, {"error": "no such job"})
+        if method == "GET" and path.startswith("/jobs/"):
+            name = path.split("/")[2].split("?")[0]
+            if "/log?offset=" in path:
+                offset = int(path.rsplit("=", 1)[1])
+                return 200, {"lines": ["downloading", "done"][offset:], "next": 2, "status": "running"}
+            return (200, self.statuses[name]) if name in self.statuses else (404, {"error": "no such job"})
+        if path == "/gpus":
+            return 200, self.gpus
+        if path.startswith("/schema/"):
+            return 200, self.schema
+        if path.startswith("/models"):
+            return 200, self.types
+        return 404, {}
+
+    async def close(self):
+        pass
+
+
+def job_status(status, **changes):
+    return {"id": "x", "type": "train-sft", "status": status, "attempt": 1, "attempts": [{"attempt": 1, "oom": False}],
+            "autobatch": {"nproc": 1, "per_device_batch": 1, "grad_accum": 4, "global_batch": 4}, "exit_code": 0,
+            "error": None, "created": "t", "started": "t", "finished": "t", **changes}
+
+
+TRAIN_LINE = ("{'loss': '11.93', 'learning_rate': '9.6e-05', 'epoch': '0.25', 'global_step/max_steps': '2/8'}")
+EVAL_LINE = "{'eval_loss': '11.5', 'epoch': '0.5', 'global_step/max_steps': '4/8'}"
+MESSAGES = [{"messages": [{"role": "user", "content": f"Q{i}"}, {"role": "assistant", "content": f"A{i}"}]}
+            for i in range(3)]
+
+
+@unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to run the Luntu API tests.")
+class ApiTestCase(unittest.IsolatedAsyncioTestCase):
+    online = False
+
+    async def asyncSetUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="luntu-api-"))
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        for name in ("state", "runs", "models", "datasets/samples", "datasets/hub", "datasets/accounts", "data", "web", "web/_app"):
+            (self.folder / name).mkdir(parents=True)
+        (self.folder / "web" / "index.html").write_text("<!doctype html><title>Luntu</title>", encoding="utf-8")
+        (self.folder / "web" / "_app" / "app.js").write_text("console.log(1)", encoding="utf-8")
+        (self.folder / "secret.txt").write_text("outside the web root", encoding="utf-8")
+        self.make_model("tiny")
+        write_jsonl(self.folder / "datasets" / "samples", "ferry-qa.jsonl", [{"query": "Q", "response": "A"}])
+        settings = app_module.Settings(**{name: str(self.folder / name) for name in
+                                          ("state", "runs", "models", "datasets", "data", "web")},
+                                       online=self.online, poll_seconds=0.05)
+        self.runner = FakeRunner()
+        self.luntu = app_module.Luntu(settings, Store(str(self.folder / "state" / "luntu.db")), self.runner, KEY)
+        self.client = TestClient(TestServer(app_module.make_app(self.luntu)))
+        await self.client.start_server()
+        self.addAsyncCleanup(self.client.close)
+
+    def make_model(self, name):
+        folder = self.folder / "models" / name
+        folder.mkdir(parents=True)
+        (folder / "config.json").write_text(json.dumps({
+            "model_type": "qwen3", "hidden_size": 64, "num_hidden_layers": 2, "vocab_size": 1000,
+            "intermediate_size": 128, "torch_dtype": "float32"}), encoding="utf-8")
+        (folder / "model.safetensors").write_bytes(b"0" * 4800)
+        return folder
+
+    def headers(self, account="alice", **changes):
+        headers = signing.headers(KEY, account)
+        headers.update(changes)
+        return headers
+
+    async def api(self, method, path, account="alice", json_body=None, expect=None, **options):
+        response = await self.client.request(method, "/api/" + path, headers=self.headers(account),
+                                             **({"json": json_body} if json_body is not None else {}), **options)
+        if expect is not None and response.status != expect:
+            self.fail(f"{method} {path} answered {response.status}, not {expect}: {await response.text()}")
+        return response
+
+    async def get(self, path, account="alice", expect=200):
+        return await (await self.api("GET", path, account, expect=expect)).json()
+
+    async def post(self, path, body=None, account="alice", expect=None):
+        response = await self.api("POST", path, account, json_body=body if body is not None else {}, expect=expect)
+        return await response.json()
+
+    async def project(self, account="alice", name="pcb"):
+        return await self.post("projects", {"name": name, "description": "d"}, account, 201)
+
+    async def upload(self, project, rows=MESSAGES, name="qa", account="alice", raw=None, filename="qa.jsonl"):
+        form = FormData()
+        form.add_field("name", name)
+        form.add_field("project", project["id"] if project else "")
+        text = raw if raw is not None else "".join(json.dumps(row) + "\n" for row in rows)
+        form.add_field("file", text.encode(), filename=filename, content_type="application/jsonl")
+        response = await self.client.post("/api/datasets", data=form, headers=self.headers(account))
+        return response.status, await response.json()
+
+    def plan_body(self, project, dataset, **changes):
+        return {"project": project["id"], "recipe": "sft-lora", "model": "/models/tiny", "dataset": dataset,
+                "overrides": {}, **changes}
+
+    def finish_run(self, run, steps=(2, 4), eval_loss=True):
+        """Make a run succeed the way the worker leaves it: train.log, checkpoints and trainer_state.json."""
+        folder = self.luntu.run_folder("alice", run["project"], run["id"])
+        (folder / "train.log").write_text("starting\n" + TRAIN_LINE + "\n" + EVAL_LINE + "\n", encoding="utf-8")
+        for step in steps:
+            checkpoint = folder / f"checkpoint-{step}"
+            checkpoint.mkdir()
+            history = [{"loss": 3.0, "step": step}] + ([{"eval_loss": 2.0, "eval_token_acc": 0.5, "step": step}]
+                                                      if eval_loss else [])
+            (checkpoint / "trainer_state.json").write_text(json.dumps({"global_step": step, "log_history": history}))
+            (checkpoint / "args.json").write_text(json.dumps({"model": "/models/tiny", "model_type": "qwen3",
+                                                              "template": "qwen3"}))
+        self.luntu.store.update_run(run["id"], status="succeeded")
+        return folder
+
+
+class ProtocolTests(ApiTestCase):
+    async def test_only_the_health_path_needs_no_signature(self):
+        self.assertEqual((await self.client.get("/loaf/health")).status, 200)
+        for path in ("/", "/api/me", "/api/projects", "/_app/app.js", "/anything"):
+            self.assertEqual((await self.client.get(path)).status, 401, path)
+        for change in ({signing.SIGNATURE_HEADER: "0" * 64}, {signing.ACCOUNT_HEADER: "bob"},
+                       {signing.TIME_HEADER: str(int(time.time()) - 3600)}):
+            response = await self.client.get("/api/me", headers=self.headers(**change))
+            self.assertEqual(response.status, 401, change)
+            self.assertIn("error", await response.json())
+        self.assertEqual((await self.client.post("/api/projects", json={"name": "x"})).status, 401)
+        self.assertEqual(self.luntu.store.projects("alice"), [])
+
+    async def test_me_and_settings(self):
+        self.assertEqual(await self.get("me"), {"account": "alice"})
+        self.assertEqual(await self.get("me", "bob"), {"account": "bob"})
+        self.assertEqual(await self.get("settings"), {"online": False})
+
+    async def test_static_files_and_the_spa_fallback(self):
+        index = await self.client.get("/", headers=self.headers())
+        self.assertEqual(index.status, 200)
+        self.assertIn("Luntu", await index.text())
+        self.assertEqual(await (await self.client.get("/_app/app.js", headers=self.headers())).text(), "console.log(1)")
+        self.assertIn("Luntu", await (await self.client.get("/projects/x", headers=self.headers())).text())
+        missing = await self.client.get("/api/nope", headers=self.headers())
+        self.assertEqual(missing.status, 404)
+        self.assertIn("error", await missing.json())
+        for path in ("/../secret.txt", "/%2e%2e/secret.txt", "/_app/../../secret.txt", "/..%2fsecret.txt"):
+            body = await (await self.client.get(path, headers=self.headers())).text()
+            self.assertNotIn("outside the web root", body, path)
+        self.assertEqual((await self.client.get("/", headers=self.headers())).headers["X-Content-Type-Options"], "nosniff")
+
+    async def test_api_answers_are_not_cached(self):
+        response = await self.api("GET", "me", expect=200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+    async def test_bad_bodies_are_400_with_an_error(self):
+        for body in ("not json", "[1]"):
+            response = await self.client.post("/api/projects", data=body, headers=self.headers())
+            self.assertEqual(response.status, 400)
+            self.assertIn("error", await response.json())
+
+
+class ProjectTests(ApiTestCase):
+    async def test_projects_are_created_listed_and_deleted(self):
+        project = await self.project()
+        self.assertEqual((project["name"], project["stage"]), ("pcb", "data"))
+        self.assertIn("Upload a dataset", project["next"])
+        self.assertEqual((project["datasets"], project["runs"]), ([], []))
+        self.assertEqual([p["id"] for p in await self.get("projects")], [project["id"]])
+        self.assertEqual((await self.get(f"projects/{project['id']}"))["description"], "d")
+        await self.api("DELETE", f"projects/{project['id']}", expect=200)
+        self.assertEqual(await self.get("projects"), [])
+        await self.api("GET", f"projects/{project['id']}", expect=404)
+
+    async def test_names_must_be_valid_and_unique(self):
+        await self.project()
+        for body in ({"name": "pcb"}, {"name": ""}, {"name": "x" * 81}, {"name": 5}, {"name": "a\nb"}, {}):
+            await self.post("projects", body, expect=400)
+        await self.post("projects", {"name": "pcb"}, "bob", 201)
+        self.assertEqual(len(self.luntu.store.projects("alice")), 1)
+
+    async def test_a_project_with_a_running_job_is_not_deleted(self):
+        project = await self.project()
+        self.luntu.store.add_run("alice", {"id": "r1", "project": project["id"], "type": "sft", "title": "t"})
+        response = await self.api("DELETE", f"projects/{project['id']}", expect=409)
+        self.assertIn("running", (await response.json())["error"])
+        self.assertIsNotNone(self.luntu.store.project("alice", project["id"]))
+        self.assertIsNotNone(self.luntu.store.run("alice", "r1"))
+
+    async def test_stages_follow_the_artifacts(self):
+        project = await self.project()
+        status, upload = await self.upload(project)
+        self.assertEqual(status, 201)
+        self.assertEqual((await self.get(f"projects/{project['id']}"))["stage"], "train")
+        run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+        self.assertEqual((await self.get(f"projects/{project['id']}"))["stage"], "train")
+        self.assertIn("running", (await self.get(f"projects/{project['id']}"))["next"])
+        self.finish_run(run, eval_loss=False)
+        evaluate = await self.get(f"projects/{project['id']}")
+        self.assertEqual(evaluate["stage"], "evaluate")
+        self.finish_run_again = None
+        shutil.rmtree(self.luntu.run_folder("alice", project["id"], run["id"]) / "checkpoint-4")
+        state = self.luntu.run_folder("alice", project["id"], run["id"]) / "checkpoint-2" / "trainer_state.json"
+        state.write_text(json.dumps({"global_step": 2, "log_history": [{"loss": 1.0}, {"eval_loss": 0.9}]}))
+        self.assertEqual((await self.get(f"projects/{project['id']}"))["stage"], "release")
+
+
+class PrivacyTests(ApiTestCase):
+    # RUI-8: an account never sees another's projects, datasets, runs or checkpoints, and cannot use them.
+    async def test_another_account_sees_and_touches_nothing(self):
+        project = await self.project()
+        status, upload = await self.upload(project)
+        run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+        self.finish_run(run)
+        self.assertEqual(await self.get("projects", "bob"), [])
+        self.assertEqual(await self.get("runs", "bob"), [])
+        self.assertEqual([d for d in await self.get("datasets", "bob") if not d["readonly"]], [])
+        self.assertEqual((await self.get("models", "bob"))["checkpoints"], [])
+        for path in (f"projects/{project['id']}", f"datasets/{upload['id']}", f"runs/{run['id']}",
+                     f"runs/{run['id']}/export", f"runs/{run['id']}/events", f"runs?project={project['id']}"):
+            await self.api("GET", path, "bob", expect=404)
+        await self.api("DELETE", f"projects/{project['id']}", "bob", expect=404)
+        await self.api("POST", f"runs/{run['id']}/cancel", "bob", expect=404)
+        bob = await self.project("bob", "mine")
+        self.assertEqual((await self.post("runs/plan", self.plan_body(project, upload["id"]), "bob", 404))["error"],
+                         "no such project")
+        plan = await self.post("runs/plan", self.plan_body(bob, upload["id"]), "bob", 200)
+        self.assertIn("no such dataset", plan["errors"])
+        status, _ = await self.upload({"id": project["id"]}, account="bob")
+        self.assertEqual(status, 404)
+        checkpoint = (await self.get("models"))["checkpoints"][0]["path"]
+        plan = await self.post("runs/plan", self.plan_body(bob, "samples:ferry-qa.jsonl", model=checkpoint), "bob", 200)
+        self.assertTrue(any("your own checkpoints" in e for e in plan["errors"]), plan["errors"])
+        self.assertIsNotNone(self.luntu.store.run("alice", run["id"]))
+        self.assertEqual(len(self.runner.jobs), 1)
+
+
+class DatasetApiTests(ApiTestCase):
+    async def test_an_upload_is_validated_and_stored_for_its_account(self):
+        project = await self.project()
+        status, answer = await self.upload(project)
+        self.assertEqual(status, 201)
+        self.assertEqual((answer["rows"], answer["format"], answer["errors"]), (3, "messages", []))
+        self.assertEqual(len(answer["sample"]), 3)
+        folder = self.luntu.dataset_folder("alice", answer["id"])
+        stored = folder / "data.jsonl"
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["data.jsonl", "dataset.json"])
+        record = self.luntu.store.dataset("alice", answer["id"])
+        digest = hashlib.sha256(stored.read_bytes()).hexdigest()
+        self.assertEqual(record["sha256"], digest)
+        described = json.loads((folder / "dataset.json").read_text())
+        self.assertEqual((described["format"], described["rows"], described["account"], described["files"]["data.jsonl"]["sha256"]),
+                         ("messages", 3, "alice", digest))
+        detail = await self.get(f"datasets/{answer['id']}")
+        self.assertEqual((detail["name"], detail["rows"], detail["format"], len(detail["sample"])), ("qa", 3, "messages", 3))
+        self.assertEqual([d["id"] for d in (await self.get(f"projects/{project['id']}"))["datasets"]], [answer["id"]])
+        self.assertEqual(list(folder.glob("*.part")), [])
+
+    async def test_an_invalid_file_is_kept_invalid_and_cannot_train(self):
+        project = await self.project()
+        status, answer = await self.upload(project, raw='{"text": "ok"}\nnot json\n')
+        self.assertEqual(status, 201)
+        self.assertIsNone(answer["format"])
+        self.assertTrue(answer["errors"])
+        item = next(d for d in await self.get("datasets") if d["id"] == answer["id"])
+        self.assertFalse(item["valid"])
+        plan = await self.post("runs/plan", self.plan_body(project, answer["id"]), expect=200)
+        self.assertTrue(any("has errors" in e for e in plan["errors"]), plan["errors"])
+        await self.post("runs", self.plan_body(project, answer["id"]), expect=400)
+        self.assertEqual(self.luntu.store.runs("alice"), [])
+        self.assertEqual((await self.get(f"projects/{project['id']}"))["stage"], "data")
+
+    async def test_uploads_without_a_file_or_with_an_unknown_project_change_nothing(self):
+        form = FormData()
+        form.add_field("name", "x")
+        response = await self.client.post("/api/datasets", data=form, headers=self.headers())
+        self.assertEqual(response.status, 400)
+        status, _ = await self.upload({"id": "pdoesnotexist"})
+        self.assertEqual(status, 404)
+        self.assertEqual(self.luntu.store.datasets("alice"), [])
+        folder = self.luntu.dataset_folder("alice", "x").parent
+        self.assertEqual(list(folder.iterdir()) if folder.exists() else [], [])
+
+    async def test_the_name_defaults_to_the_file_name(self):
+        status, answer = await self.upload(None, name="", filename="facts.jsonl")
+        self.assertEqual(status, 201)
+        self.assertEqual((await self.get(f"datasets/{answer['id']}"))["name"], "facts")
+
+    async def test_read_only_sources_are_listed_and_readable(self):
+        (self.folder / "data" / "sub").mkdir()
+        write_jsonl(self.folder / "data" / "sub", "d.jsonl", [{"text": "t"}])
+        write_jsonl(self.folder / "datasets" / "hub", "x.jsonl", [{"text": "h"}])
+        (self.folder / "data" / "skip.txt").write_text("x")
+        items = {d["id"]: d for d in await self.get("datasets")}
+        qa = items["samples:ferry-qa.jsonl"]
+        self.assertEqual((qa["readonly"], qa["source"], qa["rows"], qa["format"], qa["project"], qa["importable"]),
+                         (True, "samples", 1, "query-response", None, False))
+        raw = items["data:sub:d.jsonl"]
+        self.assertEqual((raw["readonly"], raw["importable"], raw["source"]), (True, True, "data"))
+        self.assertEqual((await self.get("datasets/data:sub:d.jsonl"))["format"], "text")
+        self.assertEqual(items["downloads:x.jsonl"]["source"], "downloads")
+        self.assertEqual(set(items), {"samples:ferry-qa.jsonl", "data:sub:d.jsonl", "downloads:x.jsonl"})
+        self.assertEqual((await self.get("datasets/samples:ferry-qa.jsonl"))["sample"], [{"query": "Q", "response": "A"}])
+        await self.api("GET", "datasets/samples:nothing.jsonl", expect=404)
+
+
+class ImportTests(ApiTestCase):
+    def raw(self, rows=({"text": "t"},), name="d.jsonl"):
+        (self.folder / "data" / "sub").mkdir(exist_ok=True)
+        return write_jsonl(self.folder / "data" / "sub", name, list(rows))
+
+    async def test_a_raw_source_is_copied_with_its_digest(self):
+        path = self.raw()
+        project = await self.project()
+        answer = (await (await self.api("POST", "datasets/import", json_body={"id": "data:sub:d.jsonl", "project": project["id"],
+                                                                              "name": "docs"}, expect=201)).json())
+        folder = self.luntu.dataset_folder("alice", answer["id"])
+        self.assertEqual((answer["rows"], answer["format"], answer["errors"]), (1, "text", []))
+        self.assertEqual((folder / "data.jsonl").read_bytes(), Path(path).read_bytes())
+        record = json.loads((folder / "dataset.json").read_text())
+        self.assertEqual((record["source"]["type"], record["source"]["path"], record["name"]),
+                         ("import", "/data/sub/d.jsonl", "docs"))
+        self.assertEqual(record["files"]["data.jsonl"]["sha256"], hashlib.sha256(Path(path).read_bytes()).hexdigest())
+        item = next(d for d in await self.get("datasets") if d["id"] == answer["id"])
+        self.assertEqual((item["source"], item["status"], item["project"]), ("import", "ok", project["id"]))
+
+    async def test_only_raw_sources_can_be_imported_and_nothing_is_left_behind(self):
+        self.raw()
+        for body in ({"id": "samples:ferry-qa.jsonl"}, {"id": "data:nothing.jsonl"}, {"id": 5}, {}, {"id": "../x"},
+                     {"id": "data:sub:d.jsonl", "project": "pnone"}, {"id": "data:sub:d.jsonl", "name": "a\nb"}):
+            response = await self.api("POST", "datasets/import", json_body=body)
+            self.assertIn(response.status, (400, 404), body)
+        self.assertEqual(self.luntu.store.datasets("alice"), [])
+        self.assertEqual(list((self.folder / "datasets" / "accounts").rglob("*")), [])
+
+    async def test_a_run_on_a_raw_source_imports_it_only_after_a_clean_plan(self):
+        self.raw([{"text": "doc"}])
+        project = await self.project()
+        # an invalid plan (sft needs messages or query-response) does not copy anything
+        await self.post("runs", self.plan_body(project, "data:sub:d.jsonl"), expect=400)
+        self.assertEqual((self.luntu.store.datasets("alice"), self.luntu.store.runs("alice"), self.runner.jobs), ([], [], []))
+        self.assertEqual(list((self.folder / "datasets" / "accounts").rglob("*")), [])
+        plan = await self.post("runs/plan", self.plan_body(project, "data:sub:d.jsonl", recipe="pt-lora"), expect=200)
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual(self.luntu.store.datasets("alice"), [])  # a plan never imports
+        run = await self.post("runs", self.plan_body(project, "data:sub:d.jsonl", recipe="pt-lora"), expect=201)
+        copy = self.luntu.store.datasets("alice")
+        self.assertEqual(len(copy), 1)
+        self.assertEqual((run["dataset"], self.runner.jobs[0]["dataset"]), (copy[0]["id"], f"/in/{copy[0]['id']}/data.jsonl"))
+        self.assertTrue((self.luntu.dataset_folder("alice", copy[0]["id"]) / "data.jsonl").is_file())
+
+
+class MissingFilesTests(ApiTestCase):
+    async def test_a_deleted_dataset_folder_is_reported_not_fatal(self):
+        project = await self.project()
+        _, upload = await self.upload(project)
+        shutil.rmtree(self.luntu.dataset_folder("alice", upload["id"]))
+        item = next(d for d in await self.get("datasets") if d["id"] == upload["id"])
+        self.assertEqual((item["status"], item["missing"]), ("missing", True))
+        self.assertEqual((await self.get(f"datasets/{upload['id']}"))["sample"], [])
+        plan = await self.post("runs/plan", self.plan_body(project, upload["id"]), expect=200)
+        self.assertTrue(plan["errors"])
+        await self.post("runs", self.plan_body(project, upload["id"]), expect=400)
+        self.assertEqual(self.runner.jobs, [])
+
+    async def test_a_finished_run_without_its_folder_is_missing(self):
+        project = await self.project()
+        _, upload = await self.upload(project)
+        run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+        self.finish_run(run)
+        self.assertEqual((await self.get(f"runs/{run['id']}"))["status"], "succeeded")
+        shutil.rmtree(self.luntu.run_folder("alice", project["id"], run["id"]))
+        detail = await self.get(f"runs/{run['id']}")
+        self.assertEqual((detail["status"], detail["checkpoints"]), ("missing", []))
+
+    async def test_deleting_a_project_keeps_its_datasets_and_files(self):
+        project = await self.project()
+        _, upload = await self.upload(project)
+        await self.api("DELETE", f"projects/{project['id']}", expect=200)
+        item = next(d for d in await self.get("datasets") if d["id"] == upload["id"])
+        self.assertEqual((item["project"], item["status"]), (None, "ok"))
+        self.assertTrue((self.luntu.dataset_folder("alice", upload["id"]) / "data.jsonl").is_file())
+
+
+class ModelApiTests(ApiTestCase):
+    async def test_models_and_checkpoints(self):
+        self.make_model("hub").rename(self.folder / "models" / "tmp")  # a folder called hub is the hub, not a model
+        (self.folder / "models" / "hub").mkdir()
+        (self.folder / "models" / "tmp").rename(self.folder / "models" / "hub" / "o--n")
+        broken = self.folder / "models" / "broken"
+        broken.mkdir()
+        project = await self.project()
+        _, upload = await self.upload(project)
+        run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+        self.finish_run(run)
+        answer = await self.get("models")
+        by_name = {m["name"]: m for m in answer["models"]}
+        self.assertEqual(set(by_name), {"tiny", "hub/o--n", "broken"})
+        self.assertEqual((by_name["tiny"]["path"], by_name["tiny"]["readable"], by_name["tiny"]["model_type"]),
+                         ("/models/tiny", True, "qwen3"))
+        self.assertFalse(by_name["broken"]["readable"])
+        self.assertTrue(by_name["broken"]["error"])
+        self.assertEqual(by_name["tiny"]["size_bytes"], 4800 + len((self.folder / "models" / "tiny" / "config.json").read_bytes()))
+        checkpoints = answer["checkpoints"]
+        self.assertEqual([c["step"] for c in checkpoints], [2, 4])
+        self.assertEqual(checkpoints[0]["path"], f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-2")
+        self.assertEqual((checkpoints[0]["run_id"], checkpoints[0]["train_loss"], checkpoints[0]["eval"]),
+                         (run["id"], 3.0, {"loss": 2.0, "token_acc": 0.5}))
+
+    async def test_the_registry_detection_replaces_the_configuration_type(self):
+        self.runner.types = {"/models/tiny": {"model_type": "qwen3_emb", "explicit_type": False, "template": None,
+                                              "error": None}}
+        await self.get("models")
+        await asyncio.sleep(0.1)
+        self.assertEqual({m["name"]: m["model_type"] for m in (await self.get("models"))["models"]}["tiny"], "qwen3_emb")
+        self.runner.types = {"/models/tiny": {"model_type": None, "explicit_type": False, "template": None,
+                                              "error": "ValueError: unsupported"}}
+        (self.folder / "models" / "tiny" / "config.json").write_text('{"model_type": "qwen3", "x": 1}')
+        await self.get("models")
+        await asyncio.sleep(0.1)
+        entry = {m["name"]: m for m in (await self.get("models"))["models"]}["tiny"]
+        self.assertFalse(entry["readable"])
+        self.assertIn("unsupported", entry["error"])
+
+    async def test_models_come_even_when_the_runner_is_down(self):
+        self.runner.down = True
+        answer = await self.get("models")
+        self.assertEqual([m["name"] for m in answer["models"]], ["tiny"])
+
+
+class SchemaApiTests(ApiTestCase):
+    async def test_recipes_and_schema(self):
+        listed = await self.get("recipes")
+        self.assertEqual([r["id"] for r in listed], ["sft-lora", "sft-full", "pt-lora", "pt-full"])
+        for recipe in listed:
+            self.assertLessEqual(len(recipe["essentials"]), 5)
+            self.assertEqual(set(recipe), {"id", "command", "title", "description", "essentials", "defaults"})
+        schema = await self.get("schema/sft")
+        self.assertEqual(set(schema), {"swift_version", "groups", "refused"})
+        self.assertEqual(schema["swift_version"], "4.6.2")
+        await self.api("GET", "schema/rlhf", expect=404)
+
+    async def test_the_schema_is_kept_for_a_runner_that_is_down(self):
+        self.runner.down = True
+        response = await self.api("GET", "schema/sft", expect=503)
+        self.assertIn("error", await response.json())
+        self.runner.down = False
+        await self.get("schema/sft")
+        self.runner.down = True
+        self.assertEqual((await self.get("schema/sft"))["swift_version"], "4.6.2")
+
+    async def test_gpus_pass_through_and_degrade(self):
+        self.assertEqual((await self.get("gpus"))["mode"], "cpu")
+        self.runner.gpus = {"mode": "gpu", "gpus": [{"index": 0, "name": "A", "total_mib": 8, "free_mib": 4}],
+                            "running": 1, "queued": 2}
+        self.assertEqual((await self.get("gpus"))["queued"], 2)
+        self.runner.down = True
+        answer = await self.get("gpus")
+        self.assertEqual((answer["gpus"], answer["running"]), ([], 0))
+        self.assertIn("error", answer)
+
+
+class PlanTests(ApiTestCase):
+    async def setup_project(self, rows=MESSAGES):
+        project = await self.project()
+        _, upload = await self.upload(project, rows)
+        return project, upload["id"]
+
+    async def test_a_plan_merges_defaults_overrides_and_batch(self):
+        project, dataset = await self.setup_project()
+        plan = await self.post("runs/plan", self.plan_body(project, dataset, overrides={"num_train_epochs": 5,
+                                                                                         "global_batch_size": 8}), expect=200)
+        self.assertEqual(plan["errors"], [])
+        arguments = plan["arguments"]
+        self.assertEqual((arguments["model"], arguments["dataset"], arguments["output_dir"]),
+                         ("/models/tiny", [f"/in/{dataset}/data.jsonl"], "/out"))
+        self.assertEqual((arguments["num_train_epochs"], arguments["learning_rate"], arguments["tuner_type"],
+                          arguments["lora_rank"]), (5, 1e-4, "lora", 8))
+        # The registry could not match the type by itself: the plan passes it, and the template.
+        self.assertEqual((arguments["model_type"], arguments["template"]), ("qwen3", "qwen3"))
+        self.assertNotIn("global_batch_size", arguments)
+        self.assertEqual(arguments["add_version"], False)
+        batch = plan["autobatch"]
+        self.assertEqual(batch["nproc"] * batch["per_device_batch"] * batch["grad_accum"], 8)
+        self.assertEqual((arguments["per_device_train_batch_size"], arguments["gradient_accumulation_steps"]),
+                         (batch["per_device_batch"], batch["grad_accum"]))
+        self.assertTrue(batch["reason"])
+        self.assertIn("estimate_mib", batch)
+        self.assertIn(f'dataset: ["/in/{dataset}/data.jsonl"]', plan["yaml"])
+        self.assertIn("model: \"/models/tiny\"", plan["yaml"])
+        self.assertEqual(self.runner.jobs, [])
+        self.assertEqual(self.luntu.store.runs("alice"), [])
+
+    async def test_batch_overrides_win_and_nproc_is_no_argument(self):
+        project, dataset = await self.setup_project()
+        plan = await self.post("runs/plan", self.plan_body(project, dataset, overrides={
+            "per_device_train_batch_size": 2, "gradient_accumulation_steps": 3, "NPROC_PER_NODE": 1}), expect=200)
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual((plan["autobatch"]["per_device_batch"], plan["autobatch"]["grad_accum"]), (2, 3))
+        self.assertEqual((plan["arguments"]["per_device_train_batch_size"], plan["arguments"]["gradient_accumulation_steps"]),
+                         (2, 3))
+        self.assertNotIn("NPROC_PER_NODE", plan["arguments"])
+        self.assertNotIn("NPROC_PER_NODE", plan["yaml"])
+        for override in ({"per_device_train_batch_size": 0}, {"NPROC_PER_NODE": "x"}, {"gradient_accumulation_steps": 1.5}):
+            self.assertTrue((await self.post("runs/plan", self.plan_body(project, dataset, overrides=override)))["errors"],
+                            override)
+
+    async def test_refused_and_unknown_overrides_are_errors(self):
+        project, dataset = await self.setup_project()
+        for name in ("use_hf", "external_plugins", "push_to_hub", "hub_token", "trust_remote_plugins", "custom_register_path",
+                     "model", "output_dir", "dataset", "made_up"):
+            plan = await self.post("runs/plan", self.plan_body(project, dataset, overrides={name: "x"}), expect=200)
+            self.assertTrue(any(name in e for e in plan["errors"]), (name, plan["errors"]))
+            response = await self.api("POST", "runs", json_body=self.plan_body(project, dataset, overrides={name: "x"}))
+            self.assertEqual(response.status, 400, name)
+            self.assertIn(name, (await response.json())["error"])
+        self.assertEqual((self.runner.jobs, self.luntu.store.runs("alice")), ([], []))
+
+    async def test_typed_overrides(self):
+        project, dataset = await self.setup_project()
+        for override in ({"learning_rate": "fast"}, {"max_length": 1.5}, {"tuner_type": "qlora"}, {"report_to": "none"},
+                         {"global_batch_size": 0}, {"global_batch_size": "x"}, {"val_dataset": ["/etc/passwd"]}):
+            plan = await self.post("runs/plan", self.plan_body(project, dataset, overrides=override), expect=200)
+            self.assertTrue(plan["errors"], override)
+
+    async def test_wrong_inputs(self):
+        project, dataset = await self.setup_project()
+        await self.post("runs/plan", self.plan_body(project, dataset, recipe="nope"), expect=404)
+        await self.post("runs/plan", {**self.plan_body(project, dataset), "project": "pnone"}, expect=404)
+        await self.post("runs/plan", {"project": project["id"], "recipe": "sft-lora", "overrides": []}, expect=400)
+        for model in ("/models/missing", "/models/../etc", "/etc/passwd", None, 5, "tiny"):
+            plan = await self.post("runs/plan", self.plan_body(project, dataset, model=model), expect=200)
+            self.assertTrue(plan["errors"], model)
+        plan = await self.post("runs/plan", self.plan_body(project, "dnone"), expect=200)
+        self.assertIn("no such dataset", plan["errors"])
+        plan = await self.post("runs/plan", self.plan_body(project, dataset, recipe="pt-lora"), expect=200)
+        self.assertTrue(any("pt training needs text" in e for e in plan["errors"]) or plan["errors"] == [], plan["errors"])
+
+    async def test_a_dataset_must_fit_the_command(self):
+        project, text = await self.setup_project([{"text": "document"}])
+        plan = await self.post("runs/plan", self.plan_body(project, text), expect=200)
+        self.assertTrue(any("sft training needs" in e for e in plan["errors"]))
+        plan = await self.post("runs/plan", self.plan_body(project, text, recipe="pt-lora"), expect=200)
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual(plan["arguments"]["learning_rate"], 1e-4)
+
+    async def test_samples_are_used_at_their_mount(self):
+        project = await self.project()
+        plan = await self.post("runs/plan", self.plan_body(project, "samples:ferry-qa.jsonl"), expect=200)
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual(plan["arguments"]["dataset"], ["/samples/ferry-qa.jsonl"])
+
+    async def test_an_unreadable_model_is_refused(self):
+        (self.folder / "models" / "tiny" / "model.safetensors").unlink()
+        project, dataset = await self.setup_project()
+        plan = await self.post("runs/plan", self.plan_body(project, dataset), expect=200)
+        self.assertTrue(any("not available" in e for e in plan["errors"]), plan["errors"])
+
+    async def test_gpu_readings_set_the_batch(self):
+        project, dataset = await self.setup_project()
+        self.runner.gpus = {"mode": "gpu", "gpus": [{"index": 0, "name": "A", "total_mib": 80000, "free_mib": 80000},
+                                                    {"index": 1, "name": "A", "total_mib": 80000, "free_mib": 80000}],
+                            "running": 0, "queued": 0}
+        plan = await self.post("runs/plan", self.plan_body(project, dataset), expect=200)
+        self.assertEqual(plan["autobatch"]["nproc"], 2)
+        self.assertEqual(plan["autobatch"]["gpus"], [0, 1])
+
+    async def test_a_runner_that_is_down_makes_the_plan_fail_but_not_the_api(self):
+        project, dataset = await self.setup_project()
+        self.runner.down = True
+        await self.api("POST", "runs/plan", json_body=self.plan_body(project, dataset), expect=503)
+        self.runner.down = False
+        await self.post("runs/plan", self.plan_body(project, dataset), expect=200)
+
+
+class ChainTests(ApiTestCase):
+    async def finished_run(self, adapter=False):
+        project = await self.project()
+        _, upload = await self.upload(project)
+        run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+        folder = self.finish_run(run)
+        if adapter:
+            (folder / "checkpoint-4" / "adapter_config.json").write_text("{}")
+        return project, upload["id"], run, folder
+
+    # Chaining CPT -> SFT: a full checkpoint becomes the model, a LoRA checkpoint its base model plus the adapter.
+    async def test_a_full_checkpoint_is_the_next_model(self):
+        project, dataset, run, folder = await self.finished_run()
+        (folder / "checkpoint-4" / "config.json").write_text((self.folder / "models" / "tiny" / "config.json").read_text())
+        (folder / "checkpoint-4" / "model.safetensors").write_bytes(b"0" * 4800)
+        path = f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-4"
+        plan = await self.post("runs/plan", self.plan_body(project, dataset, model=path), expect=200)
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual(plan["arguments"]["model"], "/ckpt/checkpoint-4")
+        self.assertEqual((plan["arguments"]["model_type"], plan["arguments"]["template"]), ("qwen3", "qwen3"))
+        await self.post("runs", self.plan_body(project, dataset, model=path), expect=201)
+        job = self.runner.jobs[-1]
+        self.assertEqual((job["model"], job["source"]), ("/ckpt/checkpoint-4", {"project": project["id"], "run": run["id"]}))
+        self.assertEqual(jobs.uses_checkpoint(job), True)
+
+    async def test_a_lora_checkpoint_continues_with_its_base_model(self):
+        project, dataset, run, _ = await self.finished_run(adapter=True)
+        path = f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-4"
+        plan = await self.post("runs/plan", self.plan_body(project, dataset, model=path), expect=200)
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual((plan["arguments"]["model"], plan["arguments"]["adapters"]), ("/models/tiny", ["/ckpt/checkpoint-4"]))
+
+    async def test_paths_outside_the_accounts_run_tree_are_refused(self):
+        project, dataset, run, folder = await self.finished_run()
+        base = f"/runs/luntu/alice/{project['id']}/{run['id']}"
+        outside = self.folder / "outside"
+        outside.mkdir()
+        (outside / "args.json").write_text("{}")
+        (folder / "checkpoint-9").symlink_to(outside)
+        bad = [f"{base}/checkpoint-4/../../x", f"{base}/checkpoint-9", f"{base}/checkpoint-x", f"{base}/other",
+               f"/runs/luntu/bob/{project['id']}/{run['id']}/checkpoint-4", "/runs/luntu/alice/../bob/p/r/checkpoint-1",
+               f"{base}/checkpoint-5", f"{base}/checkpoint-4/", "/runs/luntu/alice/checkpoint-4"]
+        for path in bad:
+            plan = await self.post("runs/plan", self.plan_body(project, dataset, model=path), expect=200)
+            self.assertTrue(plan["errors"], path)
+            self.assertEqual(plan["autobatch"], None, path)
+        self.assertEqual(len(self.runner.jobs), 1)  # the first run alone
+
+
+class RunTests(ApiTestCase):
+    async def start(self):
+        project = await self.project()
+        _, upload = await self.upload(project)
+        run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+        return project, upload["id"], run
+
+    async def test_starting_a_run_creates_its_folder_and_queues_the_job(self):
+        project, dataset, run = await self.start()
+        folder = self.folder / "runs" / "luntu" / "alice" / project["id"] / run["id"]
+        self.assertTrue(folder.is_dir())
+        self.assertEqual((run["status"], run["type"], run["recipe"], run["project"], run["dataset"], run["model"]),
+                         ("queued", "sft", "sft-lora", project["id"], dataset, "/models/tiny"))
+        self.assertEqual((run["attempts"], run["checkpoints"], run["title"]), (0, [], "Fine-tuning (SFT, LoRA)"))
+        self.assertTrue(run["autobatch"]["reason"])
+        job = self.runner.jobs[0]
+        self.assertEqual({k: job[k] for k in ("id", "account", "project", "type", "model", "dataset")},
+                         {"id": run["id"], "account": "alice", "project": project["id"], "type": "train-sft",
+                          "model": "/models/tiny", "dataset": f"/in/{dataset}/data.jsonl"})
+        # The runner validates the same job, so what Luntu sends must pass its rules.
+        self.assertEqual(jobs.validate_job(job, {"sft": jobs.schema_index(FAKE_SCHEMA), "pt": {}}), [])
+        self.assertTrue(job["autobatch"]["auto"])
+        self.assertEqual(job["autobatch"]["global_batch"], 16)
+        self.assertEqual(autobatch_info(job)["hidden_size"], 64)
+        for name in ("model", "dataset", "output_dir", "NPROC_PER_NODE"):
+            self.assertNotIn(name, job["arguments"])
+        self.assertEqual([r["id"] for r in await self.get("runs")], [run["id"]])
+        self.assertEqual([r["id"] for r in await self.get(f"runs?project={project['id']}")], [run["id"]])
+        self.assertEqual((await self.get(f"runs/{run['id']}"))["id"], run["id"])
+
+    async def test_a_pretraining_run_uses_the_pt_command(self):
+        project = await self.project()
+        _, upload = await self.upload(project, [{"text": "doc"}])
+        run = await self.post("runs", self.plan_body(project, upload["id"], recipe="pt-lora"), expect=201)
+        self.assertEqual((run["type"], self.runner.jobs[0]["type"]), ("pt", "train-pt"))
+
+    async def test_a_refusal_by_the_runner_leaves_nothing_behind(self):
+        project = await self.project()
+        _, upload = await self.upload(project)
+        self.runner.refuse = "dataset must lie below /in"
+        response = await self.api("POST", "runs", json_body=self.plan_body(project, upload["id"]), expect=400)
+        self.assertIn("dataset must lie below", (await response.json())["error"])
+        self.assertEqual(self.luntu.store.runs("alice"), [])
+        self.assertEqual(list((self.folder / "runs" / "luntu" / "alice" / project["id"]).iterdir()), [])
+        self.runner.refuse = None
+        self.runner.down = True
+        await self.api("POST", "runs", json_body=self.plan_body(project, upload["id"]), expect=502)
+        self.assertEqual(self.luntu.store.runs("alice"), [])
+        # The runner may also vanish between the plan and the submission.
+        self.runner.down, self.runner.down_for_jobs = False, True
+        await self.api("POST", "runs", json_body=self.plan_body(project, upload["id"]), expect=502)
+        self.assertEqual(self.luntu.store.runs("alice"), [])
+        self.assertEqual(list((self.folder / "runs" / "luntu" / "alice" / project["id"]).iterdir()), [])
+
+    async def test_cancel(self):
+        _, _, run = await self.start()
+        self.runner.statuses[run["id"]] = job_status("running")
+        cancelled = await self.post(f"runs/{run['id']}/cancel", expect=200)
+        self.assertIn(("POST", f"/jobs/{run['id']}/cancel"), self.runner.calls)
+        self.assertEqual(cancelled["id"], run["id"])
+        self.luntu.store.update_run(run["id"], status="succeeded")
+        await self.post(f"runs/{run['id']}/cancel", expect=409)
+        await self.post("runs/rnone/cancel", expect=404)
+
+    async def test_a_run_that_the_runner_forgot_is_cancelled_locally(self):
+        _, _, run = await self.start()
+        await self.post(f"runs/{run['id']}/cancel", expect=200)
+        self.assertEqual(self.luntu.store.run("alice", run["id"])["status"], "cancelled")
+
+    async def test_the_export_command(self):
+        project, _, run = await self.start()
+        await self.api("GET", f"runs/{run['id']}/export", expect=404)
+        self.finish_run(run)
+        answer = await self.get(f"runs/{run['id']}/export")
+        self.assertEqual(answer["command"], f"loaf research export luntu/alice/{project['id']}/{run['id']}/checkpoint-4 "
+                                            "--as pcb-sft-lora")
+        self.assertTrue(answer["checkpoint"].endswith("/checkpoint-4"))
+
+    async def test_run_details(self):
+        _, _, run = await self.start()
+        self.finish_run(run)
+        detail = await self.get(f"runs/{run['id']}")
+        self.assertEqual([c["step"] for c in detail["checkpoints"]], [2, 4])
+        self.assertEqual(detail["status"], "succeeded")
+
+
+def autobatch_info(job):
+    return job["autobatch"]["model"]
+
+
+class SyncTests(ApiTestCase):
+    async def start(self):
+        project = await self.project(name=f"pcb{len(self.luntu.store.projects('alice'))}")
+        _, upload = await self.upload(project)
+        return await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+
+    async def test_the_ledger_follows_the_runner(self):
+        run = await self.start()
+        self.runner.statuses[run["id"]] = job_status("running", attempts=[{"attempt": 1, "oom": True}], attempt=1)
+        await app_module.sync_runs(self.luntu)
+        current = await self.get(f"runs/{run['id']}")
+        self.assertEqual((current["status"], current["attempts"], current["attempt_list"][0]["oom"]), ("running", 1, True))
+        self.runner.statuses[run["id"]] = job_status("failed", error="ValueError: x", exit_code=1)
+        await app_module.sync_runs(self.luntu)
+        failed = await self.get(f"runs/{run['id']}")
+        self.assertEqual((failed["status"], failed["error"]), ("failed", "ValueError: x"))
+        self.assertEqual(self.luntu.store.active_runs(), [])
+
+    async def test_progress_and_loss_come_from_the_log(self):
+        run = await self.start()
+        folder = self.luntu.run_folder("alice", run["project"], run["id"])
+        (folder / "train.log").write_text("Train: x\n" + TRAIN_LINE + "\n", encoding="utf-8")
+        live = await self.get(f"runs/{run['id']}")
+        self.assertEqual((live["progress"], live["last_loss"]), (0.25, 11.93))
+        self.runner.statuses[run["id"]] = job_status("succeeded")
+        await app_module.sync_runs(self.luntu)
+        done = await self.get(f"runs/{run['id']}")
+        self.assertEqual((done["status"], done["progress"], done["last_loss"]), ("succeeded", 1.0, 11.93))
+
+    async def test_a_forgotten_job_is_judged_by_its_manifest(self):
+        ok, bad = await self.start(), await self.start()
+        folder = self.luntu.run_folder("alice", ok["project"], ok["id"])
+        (folder / "manifest.json").write_text(json.dumps({"exit_code": 0}))
+        await app_module.sync_runs(self.luntu)
+        self.assertEqual(self.luntu.store.run("alice", ok["id"])["status"], "succeeded")
+        lost = self.luntu.store.run("alice", bad["id"])
+        self.assertEqual((lost["status"], lost["error"]), ("failed", "the runner lost the job"))
+
+    async def test_an_unreachable_runner_changes_nothing(self):
+        run = await self.start()
+        self.runner.down = True
+        await app_module.sync_runs(self.luntu)
+        self.assertEqual(self.luntu.store.run("alice", run["id"])["status"], "queued")
+
+
+def parse_events(text):
+    events = []
+    for block in text.strip().split("\n\n"):
+        fields = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line and not line.startswith(":"))
+        if "event" in fields:
+            events.append((fields["event"], json.loads(fields["data"])))
+    return events
+
+
+class EventTests(ApiTestCase):
+    async def test_a_finished_run_replays_its_log_metrics_and_ends(self):
+        project = await self.project()
+        _, upload = await self.upload(project)
+        run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+        self.finish_run(run)
+        response = await self.api("GET", f"runs/{run['id']}/events", expect=200)
+        self.assertEqual(response.headers["Content-Type"], "text/event-stream")
+        events = parse_events(await asyncio.wait_for(response.text(), 10))
+        names = [name for name, _ in events]
+        # The browser closes the stream at a terminal status, so exactly one comes, and last.
+        self.assertEqual(names.count("status"), 1)
+        self.assertEqual(events[-1][0], "status")
+        self.assertEqual(events[-1][1], {"status": "succeeded", "progress": 1.0})
+        lines = [line for name, data in events if name == "log" for line in data["lines"]]
+        self.assertEqual(lines[0], "starting")
+        self.assertIn(TRAIN_LINE, lines)
+        metrics = [data for name, data in events if name == "metric"]
+        self.assertEqual([m["step"] for m in metrics], [2, 4])
+        self.assertEqual((metrics[0]["loss"], metrics[0]["lr"], metrics[0]["epoch"]), (11.93, 9.6e-05, 0.25))
+        self.assertEqual(metrics[1]["eval"], {"loss": 11.5})
+
+    async def test_a_failed_run_sends_its_terminal_status(self):
+        project = await self.project()
+        _, upload = await self.upload(project)
+        run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+        self.luntu.store.update_run(run["id"], status="failed")
+        events = parse_events(await asyncio.wait_for(await (await self.api("GET", f"runs/{run['id']}/events")).text(), 10)
+                              if False else await (await self.api("GET", f"runs/{run['id']}/events")).text())
+        self.assertEqual(events, [("status", {"status": "failed"})])
+
+    async def test_a_running_run_streams_new_lines_until_it_ends(self):
+        project = await self.project()
+        _, upload = await self.upload(project)
+        run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+        folder = self.luntu.run_folder("alice", project["id"], run["id"])
+        (folder / "train.log").write_text("first\n", encoding="utf-8")
+        self.luntu.store.update_run(run["id"], status="running")
+        response = await self.api("GET", f"runs/{run['id']}/events", expect=200)
+
+        async def later():
+            await asyncio.sleep(0.4)
+            with open(folder / "train.log", "a", encoding="utf-8") as stream:
+                stream.write("second\npartial")
+            await asyncio.sleep(0.4)
+            with open(folder / "train.log", "a", encoding="utf-8") as stream:
+                stream.write(" line\n")
+            await asyncio.sleep(0.4)
+            self.luntu.store.update_run(run["id"], status="succeeded")
+        task = asyncio.ensure_future(later())
+        events = parse_events(await asyncio.wait_for(response.text(), 15))
+        await task
+        lines = [line for name, data in events if name == "log" for line in data["lines"]]
+        self.assertEqual(lines, ["first", "second", "partial line"])
+        self.assertEqual(events[0][1]["status"], "running")
+        self.assertEqual(events[-1][1]["status"], "succeeded")
+
+
+class DownloadTests(ApiTestCase):
+    async def test_downloads_are_refused_when_offline(self):
+        response = await self.api("POST", "downloads", json_body={"kind": "model", "repository": "Qwen/Qwen3-0.6B"},
+                                  expect=403)
+        self.assertIn("not enabled", (await response.json())["error"])
+        self.assertEqual((self.runner.jobs, self.luntu.store.runs("alice")), ([], []))
+
+
+class OnlineDownloadTests(ApiTestCase):
+    online = True
+
+    async def test_settings_and_a_download_run(self):
+        self.assertEqual(await self.get("settings"), {"online": True})
+        answer = await self.post("downloads", {"kind": "model", "repository": "Qwen/Qwen3-0.6B", "revision": "v1"}, expect=201)
+        job = self.runner.jobs[0]
+        self.assertEqual(job, {"id": answer["id"], "account": "alice", "type": "download", "kind": "model",
+                               "repository": "Qwen/Qwen3-0.6B", "revision": "v1"})
+        self.assertEqual(jobs.validate_job(job, {}, online=True), [])
+        run = await self.get(f"runs/{answer['id']}")
+        self.assertEqual((run["type"], run["kind"], run["repository"], run["project"], run["status"]),
+                         ("download", "model", "Qwen/Qwen3-0.6B", None, "queued"))
+        self.assertIn(answer["id"], [r["id"] for r in await self.get("runs")])
+        await self.api("POST", f"runs/{answer['id']}/cancel", expect=502 if False else None)
+
+    async def test_names_and_revisions_are_checked_before_the_runner(self):
+        for body in ({"kind": "model", "repository": "../etc"}, {"kind": "model", "repository": "a"},
+                     {"kind": "code", "repository": "a/b"}, {"kind": "model", "repository": "a/b", "revision": "x;ls"},
+                     {"kind": "model"}):
+            await self.post("downloads", body, expect=400)
+        self.assertEqual((self.runner.jobs, self.luntu.store.runs("alice")), ([], []))
+
+    async def test_a_refusal_by_the_runner_removes_the_run(self):
+        self.runner.refuse = "downloads are not enabled"
+        await self.post("downloads", {"kind": "dataset", "repository": "a/b"}, expect=400)
+        self.assertEqual(self.luntu.store.runs("alice"), [])
+
+    async def test_a_download_streams_the_runners_log(self):
+        answer = await self.post("downloads", {"kind": "model", "repository": "a/b"}, expect=201)
+        self.runner.statuses[answer["id"]] = job_status("running")
+        response = await self.api("GET", f"runs/{answer['id']}/events", expect=200)
+
+        async def finish():
+            await asyncio.sleep(0.5)
+            self.luntu.store.update_run(answer["id"], status="succeeded")
+        task = asyncio.ensure_future(finish())
+        events = parse_events(await asyncio.wait_for(response.text(), 15))
+        await task
+        self.assertEqual([line for name, data in events if name == "log" for line in data["lines"]][:2],
+                         ["downloading", "done"])
+        self.assertEqual(events[-1][1]["status"], "succeeded")
+
+
+if __name__ == "__main__":
+    unittest.main()

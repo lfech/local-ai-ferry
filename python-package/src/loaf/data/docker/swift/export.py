@@ -1,4 +1,4 @@
-"""Convert an MS-SWIFT checkpoint of the web UI to a GGUF file.
+"""Convert an MS-SWIFT checkpoint of Luntu to a GGUF file.
 
 usage: export.py CHECKPOINT EXPORT [--quantization Q8_0|Q6_K|Q5_K_M|Q4_K_M|F16] [--template T]
 
@@ -39,11 +39,11 @@ def checkpoint_files(folder):
 
 
 def base_name(arguments):
-    """The research model that the checkpoint was trained on: /models/NAME in the web UI container."""
+    """The research model that the checkpoint was trained on: /models/NAME in the worker container."""
     model = Path(str(arguments.get("model") or ""))
     if model.parent != common.MODELS or model.name in ("", ".", ".."):
         common.fail(f"the base model {arguments.get('model')!r} of the checkpoint is not a research model of the "
-                    "store: select the folder /models/NAME in the web UI")
+                    "store: choose a base model below /models in Luntu")
     return model.name
 
 
@@ -100,7 +100,7 @@ def main():
         # The merged model is as large as the base model and is not needed once the GGUF exists.
         shutil.rmtree(output / "merged", ignore_errors=True)
         if checkpoint_files(checkpoint) != files:
-            common.fail("the checkpoint changed during the export; the web UI may still be writing it")
+            common.fail("the checkpoint changed during the export; a training run may still be writing it")
         common.write_json(output / "export-manifest.json", {
             "checkpoint": {"path": args.checkpoint, "tuner": tuner, "args": arguments, "files": files},
             "base": {"name": name, "source": identity.get("source"), "revision": identity.get("revision"),
