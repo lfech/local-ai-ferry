@@ -295,6 +295,7 @@ class LedgerTests(unittest.TestCase):
         self.folder = Path(tempfile.mkdtemp(prefix="luntu-store-"))
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
         self.store = Store(str(self.folder / "luntu.db"))
+        self.addCleanup(self.store.close)
 
     def test_accounts_never_see_each_others_objects(self):
         alice = self.store.create_project("alice", "pcb", "")
@@ -338,6 +339,7 @@ class LedgerTests(unittest.TestCase):
     def test_the_ledger_survives_a_restart(self):
         self.store.create_project("alice", "pcb", "x")
         reopened = Store(str(self.folder / "luntu.db"))
+        self.addCleanup(reopened.close)
         self.assertEqual(reopened.project_by_name("alice", "pcb")["description"], "x")
 
 
@@ -500,6 +502,7 @@ class ApiTestCase(unittest.IsolatedAsyncioTestCase):
                                        online=self.online, poll_seconds=0.05)
         self.runner = FakeRunner()
         self.luntu = app_module.Luntu(settings, Store(str(self.folder / "state" / "luntu.db")), self.runner, KEY)
+        self.addCleanup(self.luntu.store.close)
         self.client = TestClient(TestServer(app_module.make_app(self.luntu)))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)

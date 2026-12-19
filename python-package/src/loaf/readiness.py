@@ -487,7 +487,7 @@ def _insight_report(compose: Compose, reporter: _Reporter, containers) -> None:
         if insight.enabled(compose.settings, "telemetry") and ready(insight.COMPONENT["telemetry"]):
             probes["telemetry"] = pool.submit(collector)
 
-        for component in insight.COMPONENTS:
+        for component in insight.DISPLAY_COMPONENTS:
             selected = insight.mode(compose.settings, component.name)
             if selected == "false":
                 continue

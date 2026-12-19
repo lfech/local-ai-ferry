@@ -58,6 +58,8 @@ COMPONENTS = (
               volumes=(training.STATE_VOLUME,), profile=RESEARCH_PROFILE),
 )
 COMPONENT = {component.name: component for component in COMPONENTS}
+# Display order for ready/status summaries: Luntu before the telemetry collector.
+DISPLAY_COMPONENTS = tuple(COMPONENT[name] for name in ("openlit", "ui", "telemetry"))
 ALL_IMAGES = tuple(dict.fromkeys(image for component in COMPONENTS for image in component.images))
 PROFILE_SERVICES = {profile: tuple(service for component in COMPONENTS if component.profile == profile
                                    for service in component.services) for profile in PROFILES}
@@ -251,7 +253,7 @@ def ready_entries(settings: config.Settings, *modes: str, profile: str | None = 
             return dashboard_url(settings, name)
         return research_url(settings.research_ui_port) if name == "ui" else "running"
 
-    return [(component.label, address(component.name)) for component in COMPONENTS
+    return [(component.label, address(component.name)) for component in DISPLAY_COMPONENTS
             if mode(settings, component.name) in modes and profile in (None, component.profile)]
 
 
