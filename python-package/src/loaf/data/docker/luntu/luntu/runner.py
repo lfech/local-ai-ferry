@@ -22,8 +22,8 @@ from . import autobatch, jobs, metrics
 from .dockerapi import Docker, DockerError
 from .template import (LABEL_JOB, LABEL_NAMESPACE, LABEL_TYPE, Config, container_body, download_body,
                        evaluate_body, export_convert_body, export_discard_body, export_finish_body,
-                       export_prepare_body, export_register_body, prepare_body, promote_convert_body,
-                       promote_helper_body, train_body, volume_mount)
+                       export_prepare_body, export_register_body, generate_body, prepare_body,
+                       promote_convert_body, promote_helper_body, train_body, volume_mount)
 from .workers import source
 
 LOG = logging.getLogger("luntu.runner")
@@ -71,6 +71,7 @@ class Job:
     def public(self) -> dict:
         kind = self.spec.get("type")
         state = (metrics.prepare_state(self.lines) if kind == jobs.PREPARE_TYPE
+                 else metrics.generate_state(self.lines) if kind == jobs.GENERATE_TYPE
                  else metrics.download_state(self.lines) if kind == "download" else None)
         shown = {}
         if state:
@@ -389,6 +390,20 @@ class Runner:
         self.finish(job, "succeeded" if code == 0 else "failed",
                     None if code == 0 else "host memory ran out" if killed else last[0][:300])
 
+    async def run_generate(self, job: Job):
+        """A generate job runs in the training lane; it reaches Ollama or uses the GPU without a network."""
+        job.status, job.lines = "running", []
+        image_id = await self.get_image_id()
+        body = generate_body(self.config, job.spec, image_id=image_id)
+        code, _, killed = await self.run_container(job, f"{self.config.namespace}-luntu-{job.id}-1", body, follow_log=True)
+        job.exit_code = code
+        if job.cancelled:
+            return self.finish(job, "cancelled")
+        lines = [line for line in job.lines if line.strip() and not line.startswith('{"generate_progress"')]
+        last = lines[-1:] or ["no output"]
+        self.finish(job, "succeeded" if code == 0 else "failed",
+                    None if code == 0 else "host memory ran out" if killed else last[0][:300])
+
     async def run_download(self, job: Job):
         job.status = "running"
         code, _, _ = await self.run_container(job, f"{self.config.namespace}-luntu-{job.id}-1",
@@ -579,6 +594,8 @@ class Runner:
                     await self.run_download(job)
                 elif job.spec.get("type") == jobs.PREPARE_TYPE:
                     await self.run_prepare(job)
+                elif job.spec.get("type") == jobs.GENERATE_TYPE:
+                    await self.run_generate(job)
                 elif job.spec.get("type") == jobs.EXPORT_TYPE:
                     await self.run_export(job)
                 elif job.spec.get("type") == jobs.EVALUATE_TYPE:

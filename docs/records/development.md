@@ -9,6 +9,85 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-19 04:03 CET — Luntu sidebar logo
+
+- Added `LuntuLogo.svelte`, a polished 26 px night-sky/sun/waves mark echoing the favicon, before the `Luntu` title in
+  the sidebar brand row.
+
+## 2026-12-19 04:02 CET — Rename actions and sidebar sections
+
+- Kept the dataset rename input in the Name column while moving its save/cancel buttons back to the actions column where
+  the pencil and delete buttons live.
+- Promoted Evaluation to its own sidebar master section (separate from Resources), comparable to Training and Resources.
+- Replaced the full `+ New training` button with a plus icon aligned to the right of the `TRAINING` heading.
+
+## 2026-12-19 03:57 CET — Evaluation page and Checkpoints resource link
+
+- Moved Checkpoints into the sidebar Resources section alongside Datasets, Models, Evaluation and Jobs; removed the
+  separate Checkpoints sidebar section.
+- Added a dedicated Evaluation page with the research/generated-model comparison form, per-training evaluation forms
+  and evaluation result cards. The Checkpoints page now lists training runs, checkpoint statistics, repeat and delete
+  actions only, and the training workflow's Evaluate stage keeps its simple view.
+
+## 2026-12-19 03:53 CET — One close button for selected training jobs
+
+- Removed the outer `Selected job` header and its duplicate Close button on the training page; the embedded run detail
+  now owns the single Close action.
+- Clicking a training step title again no longer toggles the selected job closed; clicking another step switches the
+  selection and only Close minimizes it.
+
+## 2026-12-19 03:48 CET — Save advanced preset on its own button
+
+- Saving a preset now commits on the `Save preset` button itself and closes the advanced drawer, returning to the step
+  with the preset selector showing the saved name; `Done` only closes the drawer and saves nothing.
+
+## 2026-12-19 03:46 CET — Baked schema first, dataset preview and page polish
+
+- The advanced drawer now initializes from the baked `baked-schema.json` asset and then replaces it with the fetched
+  worker schema; if the live fetch fails it keeps the baked schema and shows a non-blocking notice.
+- Fixed previewing generated datasets: `PrepareSummary` understands both prepare and generate reports, so the missing
+  `files`/`characters` fields of a generate report no longer break the preview.
+- Moved the dataset rename field into the Name column (with save/cancel beside it) instead of the actions column, and
+  compacted the Datasets page `Generate messages JSONL` controls into one horizontal row.
+
+## 2026-12-19 03:42 CET — Fast advanced schema and saved presets
+
+- Baked the MS-SWIFT argument schema into `schema.json` in all three Swift image targets and made `schema.py` print the
+  baked dump without importing MS-SWIFT/torch. A cold probe now takes about 0.4 s instead of 5–10 s.
+- Added per-account, per-command advanced-setting presets in the SQLite ledger and `GET/POST/DELETE /api/presets`, with
+  schema validation of saved overrides. The Advanced drawer can save, update or delete a named preset, and a `Preset`
+  selector beside the `Advanced` button (`Advanced or Preset`) applies a saved preset and shows its name.
+- Updated RUI-12, the guide, frontend API/store and tests.
+
+## 2026-12-19 03:36 CET — Retype and reorder Luntu training steps
+
+- Draft training steps show the training type as a button beside the step number; clicking it reopens the recipe picker
+  and replaces the step's type in place, keeping fitting datasets and resetting overrides.
+- Added a six-dot grip drag anchor to each draft step and drag-and-drop reordering of the draft list with live step
+  renumbering.
+- Ordered recipes by their usual training life cycle (continued pre-training, then SFT, then preference tuning), with
+  illustrative relative example stats on the right of each picker button.
+
+## 2026-12-19 03:35 CET — Generate SFT datasets and compare evaluation models
+
+- Added a typed `generate` job and a `DatasetGeneration` form on the Datasets page and in the training Data stage. It
+  turns a PT `text` JSONL dataset into a `messages` dataset with an Ollama chat model over `research-llm` or a research
+  model through offline `swift infer`; the worker reports progress, skips unusable rows, and registers the completed
+  dataset with origin `generate`.
+- Extended evaluation so a checkpoint or a research/generated model can be compared with a selectable base research
+  model. SFT datasets (`messages`/`query-response`) are normalized to question/answer rows for EvalScope; PT `text`
+  datasets are scored by mean token loss and perplexity in the evaluation worker. The Checkpoints page gained the base
+  model selector and a top-level model-evaluation form, with separate result cards and `model` score labels.
+- Added requirement RUI-22, updated RUI-8/RUI-21, the guide and backend tests for generation validation, completion,
+  cleanup and both evaluation modes.
+
+## 2026-12-19 03:11 CET — Choose the Luntu training step explicitly
+
+- A training without training runs no longer gets a default SFT-LoRA draft step; opening its Train stage opens the
+  recipe picker so the user chooses the step kind first. Existing trainings keep the `+ Add training step` button.
+- Renamed the Luntu sidebar section heading from `Actions` to `Training` and updated the guide, RUI-20 and the
+  browser checks for the picker-first flow.
+
 ## 2026-12-19 02:59 CET — Remove unused Gradio pins from the Swift worker
 
 - Removed `gradio` and `gradio_client` from the hashed Swift requirement files and the corresponding Dockerfile import

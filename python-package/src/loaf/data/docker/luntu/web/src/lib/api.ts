@@ -75,7 +75,7 @@ export interface Run {
 }
 /** `upload` and `import` are the account's own datasets; `samples` and `downloads` are read-only in the datasets volume; `data` are
  *  the raw files of the host folder (read-only, `importable`, rows and format only after a preview). */
-export type DatasetSource = 'upload' | 'import' | 'prepare' | 'samples' | 'downloads' | 'sources';
+export type DatasetSource = 'upload' | 'import' | 'prepare' | 'generate' | 'samples' | 'downloads' | 'sources';
 export interface Dataset {
 	id: Id;
 	name: string;
@@ -92,7 +92,7 @@ export interface Dataset {
 }
 export interface DatasetDetail extends Dataset {
 	sample?: unknown[];
-	report?: PrepareReport; // datasets that a prepare job made
+	report?: PrepareReport | GenerateReport; // prepare jobs and generate jobs write different summaries
 	errors?: string[];
 }
 /** A subfolder of the dataset sources: `import` when it holds only JSONL files, otherwise `prepare`. */
@@ -114,6 +114,16 @@ export interface PrepareReport {
 	secrets: { dropped_files: number };
 	rows: number;
 	characters: number;
+}
+export interface GenerateReport {
+	format?: number;
+	mode?: string;
+	engine: string;
+	model: string;
+	source: string;
+	rows: number;
+	skipped: number;
+	errors?: { line: number; reason: string }[];
 }
 export interface Upload {
 	id: Id;
@@ -176,11 +186,18 @@ export interface Models {
 	ollama: OllamaModel[];
 	ollama_error?: string | null;
 }
+export interface Preset {
+	name: string;
+	command: 'pt' | 'sft' | 'rlhf';
+	overrides: Record<string, unknown>;
+	created?: string;
+}
 export interface Recipe {
 	id: string;
-	command: 'pt' | 'sft';
+	command: 'pt' | 'sft' | 'rlhf';
 	title: string;
 	description?: string;
+	stats?: string[];
 	essentials: (string | { name: string; label?: string })[];
 	defaults: Record<string, unknown>;
 }
@@ -294,6 +311,9 @@ export const api = {
 	importSource: (name: string, project?: Id) => post<Upload>(`sources/${q(name)}/import`, project === undefined ? {} : { project }),
 	/** Queues a prepare job that turns the folder into a pt corpus; follow it as a run. */
 	prepareSource: (name: string, project?: Id) => post<{ id: Id; dataset: Id }>(`sources/${q(name)}/prepare`, project === undefined ? {} : { project }),
+	presets: (command?: string) => get<Preset[]>('presets' + (command ? `?command=${q(command)}` : '')),
+	savePreset: (body: { command: string; name: string; overrides: Record<string, unknown> }) => post<Preset>('presets', body),
+	deletePreset: (command: string, name: string) => call<{ deleted: string }>('DELETE', `presets?command=${q(command)}&name=${q(name)}`),
 	recipes: () => get<Recipe[]>('recipes'),
 	schema: (command: string) => get<Schema>(`schema/${q(command)}`),
 	plan: (b: PlanBody) => post<Plan>('runs/plan', b),
@@ -318,9 +338,12 @@ export const api = {
 	renameProject: (id: Id, name: string, description?: string) =>
 		post<Project>(`projects/${q(id)}/rename`, description === undefined ? { name } : { name, description }),
 	evaluateCheckpoint: (body: {
-		run_id: Id; checkpoint: string; dataset_id?: string; prompts?: string;
-		models?: ('checkpoint' | 'base')[]; limit?: number;
+		run_id?: Id; checkpoint?: string; model?: string; base_model?: string; dataset_id?: string; prompts?: string;
+		models?: ('checkpoint' | 'model' | 'base')[]; limit?: number;
 	}) => post<Run>('checkpoints/evaluate', body),
+	/** Queues a job that creates a messages JSONL dataset from a text dataset with a teacher model. */
+	generateDataset: (id: Id, body: { engine: 'ollama' | 'swift'; model: string; project?: Id; name?: string }) =>
+		post<{ id: Id; dataset: Id }>(`datasets/${q(id)}/generate`, body),
 	evaluations: () => get<EvaluationRun[]>('evaluations'),
 	ollamaModels: () => get<{ models: OllamaModel[]; error: string | null }>('ollama/models'),
 	download: (kind: 'model' | 'dataset', repository: string, revision?: string) =>

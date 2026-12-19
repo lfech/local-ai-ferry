@@ -5,6 +5,7 @@
 	import { sourceLabel } from '../../lib/util';
 	import DownloadBox from '../../lib/DownloadBox.svelte';
 	import DatasetSources from '../../lib/DatasetSources.svelte';
+	import DatasetGeneration from '../../lib/DatasetGeneration.svelte';
 	import PrepareSummary from '../../lib/PrepareSummary.svelte';
 	import Icon from '../../lib/Icon.svelte';
 
@@ -50,10 +51,6 @@
 	{#if datasets === null}
 		<div class="muted">Loading...</div>
 
-<style>
-	.actions { white-space: nowrap; display: flex; gap: 4px; justify-content: flex-end; align-items: center; }
-	.icon-btn { padding: 4px 6px; }
-</style>
 	{:else if !listed.length}
 		<p class="muted">No datasets yet.</p>
 	{:else}
@@ -63,15 +60,20 @@
 				<tbody>
 					{#each listed as d (d.id)}
 						<tr>
-							<td>{d.name} {#if d.readonly}<span class="pill">read-only</span>{/if} <span class="pill">{sourceLabel(d.source)}</span>
-								{#if d.status && d.status !== 'ok'}<span class="pill {d.status}" title={d.errors?.[0] ?? ''}>{d.status}</span>{/if}</td>
-							<td>{d.project ? projectName(d.project) : ''}</td><td>{d.rows ?? ''}</td><td>{d.format ?? ''}</td>
-							<td class="actions">
+							<td>
 								{#if editing === String(d.id)}
 									<input bind:value={renameValue} aria-label="Dataset name" data-testid="dataset-rename-input" disabled={busy}
 										onkeydown={(e) => { if (e.key === 'Enter') saveRename(d); if (e.key === 'Escape') editing = null; }} />
+								{:else}
+									{d.name} {#if d.readonly}<span class="pill">read-only</span>{/if} <span class="pill">{sourceLabel(d.source)}</span>
+									{#if d.status && d.status !== 'ok'}<span class="pill {d.status}" title={d.errors?.[0] ?? ''}>{d.status}</span>{/if}
+								{/if}
+							</td>
+							<td>{d.project ? projectName(d.project) : ''}</td><td>{d.rows ?? ''}</td><td>{d.format ?? ''}</td>
+							<td class="actions">
+								{#if editing === String(d.id)}
 									<button class="btn ghost icon-btn" aria-label="Save name" data-testid="dataset-rename-save" disabled={busy} onclick={() => saveRename(d)}><Icon name="check" /></button>
-									<button class="btn ghost icon-btn" aria-label="Cancel" onclick={() => (editing = null)}><Icon name="close" /></button>
+									<button class="btn ghost icon-btn" aria-label="Cancel" data-testid="dataset-rename-cancel" onclick={() => (editing = null)}><Icon name="close" /></button>
 								{:else}
 									<button class="btn ghost" onclick={() => api.dataset(d.id).then((x) => (preview = x)).catch(fail)}>Preview</button>
 									{#if !d.readonly}
@@ -88,6 +90,7 @@
 	{/if}
 	{#if datasets !== null}
 		<DatasetSources files={host} projects={app.projects} onchanged={load} />
+		<DatasetGeneration datasets={listed} projects={app.projects} onchanged={load} />
 	{/if}
 	{#if preview}
 		<div class="card"><strong>{preview.name}</strong>
@@ -97,3 +100,8 @@
 	{/if}
 	<DownloadBox kind="dataset" />
 </div>
+
+<style>
+	.actions { white-space: nowrap; display: flex; gap: 4px; justify-content: flex-end; align-items: center; }
+	.icon-btn { padding: 4px 6px; }
+</style>

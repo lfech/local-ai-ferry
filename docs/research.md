@@ -183,9 +183,9 @@ SSH tunnel to the port; do not publish it to a network.
 
 ### Projects and the workflow
 
-The sidebar has an Actions section with "+ New training" and the quick workflows of the account (Luntu formerly called
-them projects; configuration keys keep `project`), a Resources section with Datasets, Models and Jobs, and a
-Checkpoints section. Training names can be renamed in the title or from each sidebar training's menu, which can also
+The sidebar has a Training section with a plus button next to its heading for a new training and the quick workflows
+of the account (Luntu formerly called them projects; configuration keys keep `project`), a Resources section with
+Datasets, Models, Checkpoints and Jobs, and an Evaluation section with its Evaluation page. Training names can be renamed in the title or from each sidebar training's menu, which can also
 delete it (the icon-only training menu closes on an outside click); the sidebar resizes with the mouse. A training has four stages, shown in its stepper: Data, Train, Evaluate and Release; every stage
 can be done individually and every finished, failed or cancelled step can be repeated. The previous output stays
 visible until the next try runs, and rerunning a stage clears the output shown by the following stages while keeping the
@@ -202,10 +202,14 @@ Evaluate stage and a run's checkpoint table. Creating a research model runs a ty
 checkpoint into its base model or copies a full-parameter checkpoint into a hidden staging folder and publishes it as
 `/models/NAME` with a verified `loaf-model.json`; existing models are never overwritten, and the promoted model can be
 used as a training base or exported. Checkpoints groups each training run with its date, model, datasets, every checkpoint's training and evaluation
-statistics, the evaluation data source, and its evaluation runs. Each run can evaluate a checkpoint and its base model
-against a chosen dataset or pasted `question | reference answer` prompts; the evaluation worker converts and registers
-temporary Ollama models on `research-llm`, measures both with EvalScope, records each score and the difference, and
-removes the temporary models. The Repeat button re-runs the source training step. Unknown pages and gate failures show
+statistics and the evaluation data source. Evaluation is its own page under Resources: it groups checkpoints by training
+run, offers the per-run evaluation form and result cards, and has a top-level form for evaluating a research/generated
+model against a selectable base research model. Each evaluation can use a PT (`text`) or SFT (`messages` or
+`query-response`) JSONL dataset or pasted `question | reference answer` prompts; SFT rows are normalized to
+question/answer and scored with EvalScope (BLEU/Rouge), while PT rows are scored by mean token loss and perplexity in
+the worker. The evaluation worker converts and registers temporary Ollama models on `research-llm` for EvalScope,
+records each score and the difference, and removes the temporary models. The training's own Evaluate stage keeps the
+simple training-time view with its checkpoint table. The Repeat button re-runs the source training step. Unknown pages and gate failures show
 a funny HTML error page in the Luntu style. The Models page shows skeleton placeholders while Ollama models load, and
 the footer shows GPU utilization and host CPU usage. The account menu closes on an outside click. The theme is
 System, Light or Dark.
@@ -275,7 +279,11 @@ When the job succeeds, the dataset appears with the other datasets (origin `prep
 report with a preview; a failed or cancelled job leaves nothing. The Docling models are in the image, so nothing is
 downloaded at run time. Review the corpus before training on it: filters and the secret scan reduce the risk of leaking
 what is in your files, and cannot remove all of it. Prepare produces text for pre-training only; question-and-answer
-data for supervised steps still needs its own file.
+data for supervised steps can come from the **Generate messages JSONL** form on the Datasets page and in the Data stage
+of a training. Choose a PT (`text`) dataset and a teacher model: an Ollama chat model over `research-llm` or a research
+model from the store, which runs offline with `swift infer` in the GPU worker. The teacher writes one `{question, answer}`
+JSON object per source row and the job stores `messages` rows; unusable rows are skipped and summarized in `report.json`.
+A failed or cancelled generation leaves no dataset.
 
 One JSON line holds one example. A supervised (SFT) dataset holds `messages` (the chat) or `query` and `response`
 pairs; a continued pre-training (PT) dataset holds `text` or `messages` rows:
@@ -296,14 +304,18 @@ settings; everything else has a default that is one click away in the Advanced d
 
 | Recipe | Method | Essential settings | Defaults |
 | --- | --- | --- | --- |
-| Fine-tuning (SFT, LoRA) | LoRA adapters | Epochs, learning rate, max length, global batch, LoRA rank | 3 epochs, learning rate 1e-4, max length 2048, global batch 16, LoRA rank 8, alpha 32 |
-| Fine-tuning (SFT, full) | All weights | Epochs, learning rate, max length, global batch, save every N steps | 2 epochs, learning rate 1e-5, global batch 16 |
 | Continued pre-training (LoRA) | LoRA adapters | Epochs, learning rate, max length, global batch, LoRA rank | 1 epoch, learning rate 1e-4, global batch 32, LoRA rank 16 |
-| Continued pre-training (full) | All weights | Epochs, learning rate, max length, global batch, save every N steps | 1 epoch, learning rate 1e-5, global batch 32 |
-| Fine-tuning (SFT, QLoRA) | LoRA on a 4-bit base | Epochs, learning rate, max length, global batch, LoRA rank | 3 epochs, learning rate 1e-4, max length 2048, global batch 16, LoRA rank 8, NF4 4-bit |
 | Continued pre-training (QLoRA) | LoRA on a 4-bit base | Epochs, learning rate, max length, global batch, LoRA rank | 1 epoch, learning rate 1e-4, max length 2048, global batch 32, LoRA rank 16, NF4 4-bit |
+| Continued pre-training (full) | All weights | Epochs, learning rate, max length, global batch, save every N steps | 1 epoch, learning rate 1e-5, global batch 32 |
+| Fine-tuning (SFT, LoRA) | LoRA adapters | Epochs, learning rate, max length, global batch, LoRA rank | 3 epochs, learning rate 1e-4, max length 2048, global batch 16, LoRA rank 8, alpha 32 |
+| Fine-tuning (SFT, QLoRA) | LoRA on a 4-bit base | Epochs, learning rate, max length, global batch, LoRA rank | 3 epochs, learning rate 1e-4, max length 2048, global batch 16, LoRA rank 8, NF4 4-bit |
+| Fine-tuning (SFT, full) | All weights | Epochs, learning rate, max length, global batch, save every N steps | 2 epochs, learning rate 1e-5, global batch 16 |
 | Preference tuning (DPO, LoRA) | DPO adapters | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 0.1 |
 | Preference tuning (DPO, full) | DPO all weights | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-6, max length 1024, global batch 8, beta 0.1 |
+
+The picker lists recipes in their usual training-cycle order (continued pre-training, then supervised fine-tuning, then
+preference tuning) and shows illustrative relative example stats, not measurements. A draft step can be reordered with
+its grip handle; click the training type name beside the step number to choose another type without deleting the step.
 
 Full training needs several times the memory of LoRA. Runs log every 5 steps, save a checkpoint every `save_steps` steps
 (100 by default) and keep the last two checkpoints.
@@ -316,10 +328,14 @@ the per-device batch and raises the accumulation, for example "out of memory: pe
 and the global batch stays the same.
 
 **Advanced.** The Advanced drawer shows every field of the MS-SWIFT command (`swift sft`, `swift pt` or `swift rlhf`)
-with its own label. "Reset all" restores the recipe's defaults. The YAML tab shows the arguments exactly as they go to `swift`; it
-applies an edit only with "Apply" and "Revert" returns to the form. Some fields are never accepted, for safety: the external
-plugin, custom registration and remote-code settings, the Hugging Face push and token settings, the Ray and device group
-settings, and every `hub_` and `swanlab_` field. The list appears in the drawer.
+with its own label. The worker image bakes the argument schema at build time; the drawer shows Luntu's baked schema immediately and
+then updates it with the fetched worker schema, so the form never blocks or loses its fallback when the fetch fails. "Reset all" restores the recipe's defaults. Advanced overrides can be saved as a named preset in the drawer;
+presets are stored per account and command and can be reselected with the `Preset` selector next to the Advanced button
+(`Advanced` or `Preset`), including updating or deleting a saved preset. The YAML tab shows the arguments exactly as
+they go to `swift`; it applies an edit only with "Apply" and "Revert" returns to the form. Some fields are never
+accepted, for safety: the external plugin, custom registration and remote-code settings, the Hugging Face push and
+token settings, the Ray and device group settings, and every `hub_` and `swanlab_` field. The list appears in the
+drawer.
 
 **Runs.** "Start" queues the run. A run is queued, running, retrying or finished, and it lists its attempts. The live view
 shows the plots of MS-SWIFT's training log (loss with the evaluation loss, token accuracy, learning rate, gradient norm, GPU

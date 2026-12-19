@@ -179,6 +179,28 @@ def prepare_body(config: Config, job: dict, *, gpu: bool) -> dict:
                           image=config.prepare_image)
 
 
+# RUI-15: a generate job turns one text dataset into a messages dataset with a teacher model. Ollama chat models use
+# the internal research-llm network; research models run swift infer in the GPU worker with no network.
+def generate_body(config: Config, job: dict, *, image_id: str) -> dict:
+    engine = job["engine"]
+    mounts = [volume_mount(config.datasets_volume, "/out", subpath=f"accounts/{job['account']}/{job['dataset']}")]
+    for target, subpath in jobs.dataset_mounts({"datasets": [job["source"]], "account": job["account"]}):
+        mounts.append(volume_mount(config.datasets_volume, target, subpath=subpath, readonly=True))
+    request = {"id": job["id"], "engine": engine, "source": job["source"], "model": job["model"], "out": "/out"}
+    env = {"HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
+    labels = {LABEL_JOB: job["id"], LABEL_TYPE: job["type"], LABEL_ATTEMPT: "1"}
+    if engine == "ollama":
+        env.update({"LOAF_GENERATE_JOB": json.dumps(request), "LOAF_OLLAMA_URL": config.llm_url})
+        return container_body(config, entrypoint="python3", command=["-I", "-c", source("generate")], mounts=mounts,
+                              labels=labels, env=env, network=config.llm_network, device_ids=(), image=image_id)
+    mounts.append(volume_mount(config.models_volume, "/models", readonly=True))
+    request["backend"] = "transformers" if config.cpu_mode else "vllm"
+    env["LOAF_GENERATE_JOB"] = json.dumps(request)
+    devices = () if config.cpu_mode else config.device_ids
+    return container_body(config, entrypoint="python3", command=["-I", "-c", source("generate")], mounts=mounts,
+                          labels=labels, env=env, device_ids=devices, tmpfs="8g", image=image_id)
+
+
 # RUI-17, EXP-5: the helper actions that prepare, discard or finish the pending export folder.
 def export_helper_body(config: Config, job: dict, action: str) -> dict:
     if action not in ("prepare", "discard", "finish"):
@@ -273,10 +295,12 @@ def evaluate_body(config: Config, job: dict, *, image_id: str) -> dict:
     mounts = [volume_mount(config.models_volume, "/models", readonly=True),
               volume_mount(config.training_volume, "/ui", subpath="ui", readonly=True),
               volume_mount(config.training_volume, "/eval", subpath=f"ui/luntu/evaluations/{job['id']}")]
-    request = {key: job.get(key) for key in ("id", "checkpoint", "base_model", "models", "limit", "dataset_name")}
+    request = {key: job.get(key) for key in ("id", "target_kind", "checkpoint", "model", "base_model", "models",
+                                             "mode", "limit", "dataset_name")}
     env = {"LOAF_EVALUATE_JOB": json.dumps(request), "LOAF_OLLAMA_URL": config.llm_url,
            "HF_HUB_OFFLINE": "1", "HF_DATASETS_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"}
     labels = {LABEL_JOB: job["id"], LABEL_TYPE: job["type"], LABEL_ATTEMPT: "evaluate"}
+    devices = () if job.get("mode") != "text" or config.cpu_mode else config.device_ids
     return container_body(config, entrypoint="python3", command=[f"{SWIFT_FOLDER}/evaluate.py"], mounts=mounts,
-                          labels=labels, env=env, network=config.llm_network, device_ids=(), tmpfs="8g",
+                          labels=labels, env=env, network=config.llm_network, device_ids=devices, tmpfs="8g",
                           image=image_id)

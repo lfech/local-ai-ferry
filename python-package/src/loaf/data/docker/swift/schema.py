@@ -10,14 +10,11 @@ the dataclass fields are read; no argument is parsed and nothing is written.
 import ast
 import dataclasses
 import json
+from pathlib import Path
 import re
 import sys
 import typing
 from importlib.metadata import version
-
-from swift.arguments import PretrainArguments, RLHFArguments, SftArguments
-
-COMMANDS = {"pt": PretrainArguments, "sft": SftArguments, "rlhf": RLHFArguments}
 CHOICES = re.compile(r"choices:\s*(\[[^\]]*\])")
 NONE_TYPE = type(None)
 
@@ -104,8 +101,15 @@ def describe(cls):
 
 
 def main():
+    # Images bake the dump beside this script at build time; printing it avoids importing MS-SWIFT (and torch) at runtime.
+    cached = Path(__file__).with_name("schema.json")
+    if cached.is_file() and cached.stat().st_size > 0:
+        sys.stdout.write(cached.read_text(encoding="utf-8"))
+        return
+    from swift.arguments import PretrainArguments, RLHFArguments, SftArguments
+    commands = {"pt": PretrainArguments, "sft": SftArguments, "rlhf": RLHFArguments}
     json.dump({"swift_version": version("ms-swift"),
-               "commands": {name: {"groups": describe(cls)} for name, cls in COMMANDS.items()}}, sys.stdout)
+               "commands": {name: {"groups": describe(cls)} for name, cls in commands.items()}}, sys.stdout)
     sys.stdout.write("\n")
 
 

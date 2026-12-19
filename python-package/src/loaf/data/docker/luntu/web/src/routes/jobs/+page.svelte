@@ -35,6 +35,7 @@
 		const raw = r.type ?? '';
 		if (raw === 'export') return { key: 'export', label: 'Export' };
 		if (raw === 'prepare') return { key: 'prepare', label: 'Prepare' };
+		if (raw === 'generate') return { key: 'generate', label: 'Generate' };
 		if (raw === 'download') return { key: 'download', label: 'Download' };
 		if (raw === 'promote') return { key: 'promote', label: 'Research model' };
 		if (raw === 'pt' || raw === 'sft' || raw.startsWith('train')) return { key: 'training', label: 'Training' };

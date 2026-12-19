@@ -179,8 +179,8 @@ class DatasetPreferenceTests(unittest.TestCase):
 class RecipeTests(unittest.TestCase):
     def test_the_recipes(self):
         self.assertEqual([r["id"] for r in recipes.RECIPES],
-                         ["sft-lora", "sft-full", "pt-lora", "pt-full", "sft-qlora", "pt-qlora", "dpo-lora", "dpo-full"])
-        self.assertEqual([r["command"] for r in recipes.RECIPES], ["sft", "sft", "pt", "pt", "sft", "pt", "rlhf", "rlhf"])
+                         ["pt-lora", "pt-qlora", "pt-full", "sft-lora", "sft-qlora", "sft-full", "dpo-lora", "dpo-full"])
+        self.assertEqual([r["command"] for r in recipes.RECIPES], ["pt", "pt", "pt", "sft", "sft", "sft", "rlhf", "rlhf"])
 
     # RUI-12: at most five settings by default.
     def test_at_most_five_essentials_with_defaults(self):
@@ -1030,6 +1030,88 @@ class SourceFolderTests(ApiTestCase):
         await self.api("GET", f"runs/{answer['id']}", account="bob", expect=404)
 
 
+class GenerateTests(ApiTestCase):
+    async def test_a_text_dataset_can_be_generated_into_a_messages_dataset(self):
+        project = await self.project()
+        _, source = await self.upload(project, rows=[{"text": "The sky is blue."}], name="corpus")
+        answer = await self.post(f"datasets/{source['id']}/generate",
+                                 {"engine": "ollama", "model": "granite-4.0-h-350m:latest",
+                                  "project": project["id"], "name": "generated-qa"}, expect=201)
+        job = self.runner.jobs[0]
+        self.assertEqual({k: job[k] for k in ("type", "engine", "model", "source")},
+                         {"type": "generate", "engine": "ollama", "model": "granite-4.0-h-350m:latest",
+                          "source": f"/datasets/accounts/{source['id']}/data.jsonl"})
+        self.assertEqual((job["id"], job["dataset"]), (answer["id"], answer["dataset"]))
+        folder = self.luntu.dataset_folder("alice", answer["dataset"])
+        self.assertTrue(folder.is_dir())
+        run = await self.get(f"runs/{answer['id']}")
+        self.assertEqual((run["type"], run["repository"], run["status"]), ("generate", "corpus", "queued"))
+        write_jsonl(folder, "data.jsonl", [{"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "A"}]}])
+        (folder / "report.json").write_text(json.dumps({"rows": 1}), encoding="utf-8")
+        self.runner.statuses[answer["id"]] = job_status("succeeded", type="generate")
+        await app_module.sync_runs(self.luntu)
+        rows = {d["id"]: (d["name"], d["rows"], d["format"], d["origin"]) for d in self.luntu.store.datasets("alice", project["id"])}
+        self.assertEqual(rows[answer["dataset"]], ("generated-qa", 1, "messages", "generate"))
+        self.assertEqual(rows[source["id"]], ("corpus", 1, "text", "upload"))
+        detail = await self.get(f"datasets/{answer['dataset']}")
+        self.assertEqual(detail["source"], "generate")
+        record = json.loads((folder / "dataset.json").read_text(encoding="utf-8"))
+        self.assertEqual(record["source"], {"type": "generate", "path": f"/datasets/accounts/{source['id']}/data.jsonl",
+                                           "model": "granite-4.0-h-350m:latest", "engine": "ollama",
+                                           "source": source["id"]})
+
+    async def test_generate_refuses_non_text_and_bad_models_and_failed_cleanup(self):
+        project = await self.project()
+        _, messages = await self.upload(project, rows=MESSAGES, name="qa")
+        for engine, model in (("ollama", "bad model"), ("swift", "/models/missing"), ("other", "tiny:latest")):
+            await self.api("POST", f"datasets/{messages['id']}/generate",
+                           json_body={"engine": engine, "model": model}, expect=400)
+        _, text = await self.upload(project, rows=[{"text": "one"}], name="pt")
+        answer = await self.post(f"datasets/{text['id']}/generate",
+                                 {"engine": "ollama", "model": "granite-4.0-h-350m:latest"}, expect=201)
+        await self.api("POST", f"datasets/{text['id']}/generate",
+                       json_body={"engine": "ollama", "model": "granite-4.0-h-350m:latest"}, expect=409)
+        folder = self.luntu.dataset_folder("alice", answer["dataset"])
+        write_jsonl(folder, "data.jsonl", [{"text": "partial"}])
+        self.runner.statuses[answer["id"]] = job_status("failed", type="generate", error="boom")
+        await app_module.sync_runs(self.luntu)
+        self.assertFalse(folder.exists())
+        self.assertEqual({d["id"] for d in self.luntu.store.datasets("alice", project["id"])},
+                         {messages["id"], text["id"]})
+
+
+class EvaluationComparisonTests(ApiTestCase):
+    async def test_sft_evaluation_is_normalized_and_base_model_is_selectable(self):
+        project, run = await self.finished_run()
+        _, dataset = await self.upload(project, rows=MESSAGES, name="qa-eval")
+        checkpoint = f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-2"
+        answer = await self.post("checkpoints/evaluate", {
+            "run_id": run["id"], "checkpoint": checkpoint, "base_model": "/models/tiny",
+            "models": ["checkpoint", "base"], "dataset_id": dataset["id"], "limit": 2}, expect=201)
+        job = self.runner.jobs[-1]
+        self.assertEqual((job["type"], job["target_kind"], job["mode"], job["base_model"], job["models"]),
+                         ("evaluate", "checkpoint", "qa", "/models/tiny", ["checkpoint", "base"]))
+        folder = self.luntu.evaluation_folder(answer["id"])
+        rows = [json.loads(line) for line in (folder / "dataset.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(rows[0], {"question": "Q0", "answer": "A0"})
+        self.assertEqual((job["checkpoint"], job["limit"]), (checkpoint.removeprefix("/runs/"), 2))
+
+    async def test_text_evaluation_with_a_research_model_and_selectable_base(self):
+        project = await self.project()
+        _, dataset = await self.upload(project, rows=[{"text": "The sky is blue."}], name="pt-eval")
+        answer = await self.post("checkpoints/evaluate", {
+            "model": "/models/tiny", "base_model": "/models/tiny", "models": ["model", "base"],
+            "dataset_id": dataset["id"]}, expect=201)
+        job = self.runner.jobs[-1]
+        self.assertEqual((job["target_kind"], job["mode"], job["model"], job["base_model"], job["models"]),
+                         ("model", "text", "/models/tiny", "/models/tiny", ["model", "base"]))
+        folder = self.luntu.evaluation_folder(answer["id"])
+        self.assertEqual(folder.joinpath("dataset.jsonl").read_text(encoding="utf-8"), '{"text": "The sky is blue."}\n')
+        await self.api("POST", "checkpoints/evaluate",
+                       json_body={"model": "/models/tiny", "models": ["model", "base"], "dataset_id": dataset["id"]},
+                       expect=400)
+
+
 class MissingFilesTests(ApiTestCase):
     async def test_a_deleted_dataset_folder_is_reported_not_fatal(self):
         project = await self.project()
@@ -1209,14 +1291,42 @@ class ModelApiTests(ApiTestCase):
         await self.api("POST", "ollama/rename", json_body={"name": "granite", "new": "bad name"}, expect=400)
 
 
+class PresetTests(ApiTestCase):
+    async def test_presets_are_saved_listed_and_deleted_per_account_and_command(self):
+        saved = await self.post("presets", {"command": "sft", "name": "long context",
+                                            "overrides": {"max_length": 4096, "gradient_checkpointing": True}},
+                                expect=201)
+        self.assertEqual((saved["name"], saved["command"], saved["overrides"]),
+                         ("long context", "sft", {"max_length": 4096, "gradient_checkpointing": True}))
+        self.assertEqual(await self.get("presets?command=sft"), [saved])
+        self.assertEqual(await self.get("presets?command=pt"), [])
+        self.assertEqual(await self.get("presets", account="bob"), [])
+        updated = await self.post("presets", {"command": "sft", "name": "long context", "overrides": {"max_length": 8192}},
+                                  expect=201)
+        self.assertEqual(updated["overrides"], {"max_length": 8192})
+        self.assertEqual(len(await self.get("presets?command=sft")), 1)
+        for body in ({"command": "nope", "name": "x", "overrides": {}},
+                     {"command": "sft", "name": "", "overrides": {}},
+                     {"command": "sft", "name": "x", "overrides": []},
+                     {"command": "sft", "name": "x", "overrides": {"unknown_field": 1}},
+                     {"command": "sft", "name": "x", "overrides": {"use_hf": True}}):
+            await self.api("POST", "presets", json_body=body, expect=400)
+        await self.api("DELETE", "presets?command=sft&name=long+context", expect=200)
+        self.assertEqual(await self.get("presets?command=sft"), [])
+        await self.api("DELETE", "presets?command=sft&name=missing", expect=404)
+        await self.api("GET", "presets?command=nope", expect=400)
+        await self.api("DELETE", "presets?command=sft&name=", expect=400)
+
+
 class SchemaApiTests(ApiTestCase):
     async def test_recipes_and_schema(self):
         listed = await self.get("recipes")
         self.assertEqual([r["id"] for r in listed],
-                         ["sft-lora", "sft-full", "pt-lora", "pt-full", "sft-qlora", "pt-qlora", "dpo-lora", "dpo-full"])
+                         ["pt-lora", "pt-qlora", "pt-full", "sft-lora", "sft-qlora", "sft-full", "dpo-lora", "dpo-full"])
         for recipe in listed:
             self.assertLessEqual(len(recipe["essentials"]), 5)
-            self.assertEqual(set(recipe), {"id", "command", "title", "description", "essentials", "defaults"})
+            self.assertEqual(set(recipe), {"id", "command", "title", "description", "stats", "essentials", "defaults"})
+            self.assertEqual(len(recipe["stats"]), 2, recipe["id"])
         schema = await self.get("schema/sft")
         self.assertEqual(set(schema), {"swift_version", "groups", "refused"})
         self.assertEqual(schema["swift_version"], "4.6.2")

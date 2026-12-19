@@ -11,6 +11,7 @@
 	import RunDetail from '../../../lib/RunDetail.svelte';
 	import Icon from '../../../lib/Icon.svelte';
 	import DatasetSources from '../../../lib/DatasetSources.svelte';
+	import DatasetGeneration from '../../../lib/DatasetGeneration.svelte';
 	import PrepareSummary from '../../../lib/PrepareSummary.svelte';
 
 	const id = $derived(page.params.id as string);
@@ -27,9 +28,11 @@
 	}
 	let drafts = $state<{ key: number; recipe: string }[]>([]);
 	let picking = $state(false);
+	let editingKey = $state<number | null>(null);
+	let dragKey = $state<number | null>(null);
 	let key = 0;
 	let loadedFor = '';
-	let ready = $state(false); // recipes, models and datasets are loaded and the first draft step is decided
+	let ready = $state(false); // recipes, models and datasets are loaded
 	let titleValue = $state('');
 	let savingTitle = $state(false);
 	let deletingCheckpoint = $state<string | null>(null);
@@ -70,13 +73,13 @@
 				view = saved && (STAGES as string[]).includes(saved) ? saved as Stage : p.stage;
 				selectedRun = null;
 				drafts = [];
-				picking = false;
+				editingKey = null;
 				upload = preview = null;
 				const [r, m, d] = await Promise.all([api.recipes(), api.models(), api.datasets()]);
 				recipes = r;
 				models = m;
 				allDatasets = d;
-				if (!trainRuns.length && r.length) drafts = [{ key: ++key, recipe: (r.find((x) => x.id === 'sft-lora') ?? r[0]).id }];
+				picking = !trainRuns.length && r.length > 0;
 				ready = true;
 			} else if (!p.runs.some((x) => ACTIVE.includes(x.status))) {
 				api.models().then((m) => (models = m)).catch(() => {});
@@ -107,6 +110,30 @@
 	});
 	const trainRuns = $derived((project?.runs ?? []).filter(
 		(r) => r.type !== 'download' && r.type !== 'export' && r.type !== 'evaluate' && r.type !== 'promote' && !hidden.train.has(String(r.id))));
+	function closePicker() {
+		picking = false;
+		editingKey = null;
+	}
+	function chooseRecipe(id: string) {
+		if (editingKey !== null) drafts = drafts.map((d) => d.key === editingKey ? { ...d, recipe: id } : d);
+		else drafts = [...drafts, { key: ++key, recipe: id }];
+		closePicker();
+	}
+	function dropDraft(targetKey: number) {
+		if (dragKey === null || dragKey === targetKey) {
+			dragKey = null;
+			return;
+		}
+		const from = drafts.findIndex((d) => d.key === dragKey);
+		const to = drafts.findIndex((d) => d.key === targetKey);
+		if (from >= 0 && to >= 0) {
+			const next = [...drafts];
+			const [moved] = next.splice(from, 1);
+			next.splice(to, 0, moved);
+			drafts = next;
+		}
+		dragKey = null;
+	}
 	const recipeOf = (rid: string) => recipes.find((r) => r.id === rid)!;
 	const recipeTitle = (r: Run) => recipes.find((x) => x.id === r.recipe)?.title;
 	const datasets = $derived.by(() => {
@@ -331,8 +358,6 @@
 
 		{#if selectedRun}
 			<div class="card selected-run" data-testid="selected-run">
-				<div class="row"><span class="small muted">Selected job</span><span class="spacer"></span>
-					<button class="btn ghost" onclick={() => (selectedRun = null)}>Close</button></div>
 				<RunDetail runId={selectedRun} embedded onchanged={load} onclose={() => (selectedRun = null)} />
 			</div>
 		{/if}
@@ -375,6 +400,8 @@
 
 				<DatasetSources files={hostFiles} projectId={project.id} onchanged={refreshDatasets} />
 
+				<DatasetGeneration datasets={allDatasets} projectId={project.id} onchanged={refreshDatasets} />
+
 				{#if preview}
 					<div class="card">
 						<div class="row"><strong>{preview.name}</strong><span class="spacer"></span><button class="btn ghost" aria-label="Close preview" onclick={() => (preview = null)}><Icon name="close" /></button></div>
@@ -387,27 +414,34 @@
 			<section class="stack">
 				<h2>Train</h2>
 				{#each trainRuns as r, i (r.id)}<RunCard run={r} index={i + 1} selected={selectedRun === String(r.id)}
-					onselect={(x) => (selectedRun = selectedRun === String(x.id) ? null : String(x.id))} onchanged={load} />{/each}
+					onselect={(x) => (selectedRun = String(x.id))} onchanged={load} />{/each}
 				{#each drafts as d, i (d.key)}
 					{#if recipeOf(d.recipe)}
 						<TrainStep index={trainRuns.length + i + 1} projectId={project.id} recipe={recipeOf(d.recipe)} {models} {datasets}
 							model={defaultModel} selected={defaultDatasets}
+							dragging={dragKey === d.key}
+							onretype={() => { editingKey = d.key; picking = true; }}
+							ondragstart={(e) => { dragKey = d.key; e.dataTransfer?.setData('text/plain', String(d.key)); if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'; }}
+							ondragover={(e) => { if (dragKey !== null) { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'; } }}
+							ondrop={(e) => { e.preventDefault(); dropDraft(d.key); }}
+							ondragend={() => (dragKey = null)}
 							onstarted={() => { drafts = drafts.filter((x) => x.key !== d.key); load(); }}
 							onremove={() => (drafts = drafts.filter((x) => x.key !== d.key))} />
 					{/if}
 				{/each}
 				{#if picking}
 					<div class="card pick" data-testid="recipe-picker">
-						<div class="row"><span class="muted small">Choose the kind of step</span><span class="spacer"></span>
-							<button class="btn ghost" data-testid="picker-close" aria-label="Close" onclick={() => (picking = false)}><Icon name="close" /></button></div>
+						<div class="row"><span class="muted small">{editingKey === null ? 'Choose the kind of step' : 'Change the kind of step'}</span><span class="spacer"></span>
+							<button class="btn ghost" data-testid="picker-close" aria-label="Close" onclick={closePicker}><Icon name="close" /></button></div>
 						{#each recipes as r (r.id)}
-							<button class="opt" data-testid="recipe-{r.id}" onclick={() => { drafts = [...drafts, { key: ++key, recipe: r.id }]; picking = false; }}>
-								<strong>{r.title}</strong><span class="muted small">{r.description ?? ''}</span>
+							<button class="opt" data-testid="recipe-{r.id}" onclick={() => chooseRecipe(r.id)}>
+								<span class="opt-text"><strong>{r.title}</strong><span class="muted small">{r.description ?? ''}</span></span>
+								{#if r.stats?.length}<span class="opt-stats" aria-label="Example relative stats">{#each r.stats as stat}<span class="pill stat">{stat}</span>{/each}</span>{/if}
 							</button>
 						{/each}
 					</div>
 				{:else}
-					<button class="btn add" data-testid="add-step" onclick={() => (picking = true)}><Icon name="plus" /> Add training step</button>
+					<button class="btn add" data-testid="add-step" onclick={() => { editingKey = null; picking = true; }}><Icon name="plus" /> Add training step</button>
 				{/if}
 			</section>
 		{:else if view === 'evaluate'}
@@ -492,7 +526,7 @@
 						{#each exportRuns as r, i (r.id)}
 							<div class="job">
 								<RunCard run={r} selected={selectedRun === String(r.id)}
-									onselect={(x) => (selectedRun = selectedRun === String(x.id) ? null : String(x.id))} onchanged={load} />
+									onselect={(x) => (selectedRun = String(x.id))} onchanged={load} />
 								{#if r.error}<div class="error small job-error" role="alert">{r.error}</div>{/if}
 							</div>
 						{/each}
@@ -503,7 +537,7 @@
 	{/if}
 </div>
 
-<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && picking) picking = false; }} />
+<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && picking) closePicker(); }} />
 
 <style>
 	.stack { display: grid; gap: 12px; }
@@ -514,7 +548,10 @@
 	.sample { background: var(--bg-sunk); border-radius: 8px; padding: 10px; overflow-x: auto; max-height: 260px; margin: 8px 0 0; white-space: pre-wrap; word-break: break-word; }
 	.add { justify-self: start; border-style: dashed; }
 	.pick { display: grid; gap: 6px; }
-	.opt { display: grid; text-align: left; background: none; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; cursor: pointer; }
+	.opt { display: flex; align-items: center; gap: 12px; text-align: left; background: none; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; cursor: pointer; }
+	.opt-text { display: grid; gap: 2px; flex: 1; min-width: 0; }
+	.opt-stats { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px; max-width: 42%; }
+	.opt-stats .stat { white-space: nowrap; }
 	.opt:hover { background: var(--bg-hover); }
 	.export { display: grid; gap: 10px; }
 	.check { min-height: 18px; }

@@ -17,6 +17,8 @@ TRAIN_TYPES = {"train-pt": "pt", "train-sft": "sft", "train-rlhf": "rlhf"}
 DOWNLOAD_TYPE = "download"
 # A prepare job turns one subfolder of the dataset sources into a pt corpus in a new dataset folder (RUI-15).
 PREPARE_TYPE = "prepare"
+# A generate job turns a text dataset into a messages dataset with a teacher model (Ollama chat model or research model).
+GENERATE_TYPE = "generate"
 # An export job converts one checkpoint below ui/ to GGUF and registers it with Ollama under a free chat model name
 # (RUI-17, EXP-5).
 EXPORT_TYPE = "export"
@@ -288,7 +290,7 @@ def validate_arguments(arguments, fields: dict[str, dict]) -> tuple[dict, list[s
 def validate_ids(job: dict) -> list[str]:
     errors = []
     workspace_export = job.get("type") == EXPORT_TYPE and job.get("model") is not None and job.get("checkpoint") is None
-    needs_project = job.get("type") not in (DOWNLOAD_TYPE, PREPARE_TYPE, EVALUATE_TYPE, PROMOTE_TYPE) and not workspace_export
+    needs_project = job.get("type") not in (DOWNLOAD_TYPE, PREPARE_TYPE, GENERATE_TYPE, EVALUATE_TYPE, PROMOTE_TYPE) and not workspace_export
     fields = (("id", JOB_ID), ("account", NAME)) + ((("project", JOB_ID),) if needs_project else ())
     for key, pattern in fields:
         if not isinstance(job.get(key), str) or not pattern.fullmatch(job[key]):
@@ -317,6 +319,27 @@ def validate_prepare(job: dict) -> list[str]:
         errors.append("source must be the name of a subfolder of the dataset sources")
     if not isinstance(job.get("dataset"), str) or not JOB_ID.fullmatch(job["dataset"]):
         errors.append("dataset must be the id of the new dataset")
+    return errors
+
+
+# RUI-15 / LUN-10: create a messages dataset from a text dataset with a teacher model.
+def validate_generate(job: dict) -> list[str]:
+    """A generate job names an existing dataset path, a new dataset id, an engine and its teacher model."""
+    errors = []
+    if reason := check_dataset_path(job.get("source"), "source"):
+        errors.append(reason)
+    if not isinstance(job.get("dataset"), str) or not JOB_ID.fullmatch(job["dataset"]):
+        errors.append("dataset must be the id of the new dataset")
+    engine = job.get("engine")
+    if engine not in ("ollama", "swift"):
+        errors.append("engine must be ollama or swift")
+    model = job.get("model")
+    if engine == "ollama":
+        if not isinstance(model, str) or not OLLAMA_NAME.fullmatch(model):
+            errors.append("model must be a valid Ollama chat model name")
+    elif engine == "swift":
+        if not isinstance(model, str) or not MODEL_PATH.fullmatch(model):
+            errors.append("model must be /models/NAME or /models/hub/NAME")
     return errors
 
 
@@ -393,6 +416,8 @@ def validate_job(job, schemas: dict[str, dict[str, dict]], *, online: bool = Fal
         return errors + ([] if online else ["downloads are not enabled"]) + validate_download(job)
     if kind == PREPARE_TYPE:
         return errors + ([] if prepare else ["data preparation is not enabled"]) + validate_prepare(job)
+    if kind == GENERATE_TYPE:
+        return errors + validate_generate(job)
     if kind == EXPORT_TYPE:
         return errors + validate_export(job)
     if kind == EVALUATE_TYPE:
@@ -401,7 +426,7 @@ def validate_job(job, schemas: dict[str, dict[str, dict]], *, online: bool = Fal
         return errors + validate_promote(job)
     command = TRAIN_TYPES.get(kind)
     if command is None:
-        return errors + [f"type must be one of {', '.join([*TRAIN_TYPES, DOWNLOAD_TYPE, PREPARE_TYPE, EXPORT_TYPE, EVALUATE_TYPE, PROMOTE_TYPE])}"]
+        return errors + [f"type must be one of {', '.join([*TRAIN_TYPES, DOWNLOAD_TYPE, PREPARE_TYPE, GENERATE_TYPE, EXPORT_TYPE, EVALUATE_TYPE, PROMOTE_TYPE])}"]
     model = job.get("model")
     if not isinstance(model, str) or not (MODEL_PATH.fullmatch(model) or CHECKPOINT_PATH.fullmatch(model)):
         errors.append("model must be /models/NAME, /models/hub/NAME or /ckpt/checkpoint-N")

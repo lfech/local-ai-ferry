@@ -39,10 +39,11 @@ def train(page, ui, account, password, model, dataset, arguments, project="workf
     host.get_by_role("row").filter(has_text=dataset).get_by_role("button", name="Import").click()
     host.get_by_text("Imported").wait_for(timeout=30000)
     page.get_by_test_id("stage-train").click()
-    page.get_by_test_id("add-step").wait_for(timeout=30000)
-    # A new project offers its first step already; later ones are added.
+    page.locator('[data-testid="recipe-sft-lora"], [data-testid="add-step"]').first.wait_for(timeout=30000)
+    # A new project opens the recipe picker directly; later steps are added after picking.
     if not page.get_by_test_id("train-step").count():
-        page.get_by_test_id("add-step").click()
+        if page.get_by_test_id("add-step").count():
+            page.get_by_test_id("add-step").click()
         page.get_by_test_id("recipe-sft-lora").click()
     card = page.get_by_test_id("train-step").last
 
