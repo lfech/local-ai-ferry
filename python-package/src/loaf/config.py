@@ -3,7 +3,7 @@
 from configparser import ConfigParser, Error as INIError
 import dataclasses
 from dataclasses import dataclass
-from ipaddress import ip_address
+from ipaddress import ip_address, ip_network
 import json
 from math import isfinite
 import os
@@ -17,19 +17,60 @@ from . import acceleration, assets
 
 
 CONFIG_NAME = "config.ini"
+# Beside config.ini in every layer: this installation's own values, overriding the file key by key and kept out of Git.
+LOCAL_CONFIG_NAME = "config.local.ini"
 # The default deployment's namespace. [launcher] namespace = NAME selects the namespace loaf-NAME.
 DEPLOYMENT = "loaf"
 # The system layer between the packaged defaults and a project's config/.
 SYSTEM_CONFIG_DIR = assets.SYSTEM_CONFIG_DIR
 DEFAULT_WAIT_TIMEOUT = 300
 DEFAULT_COMPRESSION_LEVEL = 4
-# The archive format this release writes; [transfer] backup_version_min can raise the oldest accepted one.
-# Format 3 stores the terminal type as one user volume. Releases before v1.0.0 read only their own format.
-ARCHIVE_VERSION = 3
+# The archive format this release writes; [transfer] archive_version_min can raise the oldest accepted one.
+# Format 3 stores the terminal type as one user volume; format 4 adds the file counts, sizes and image identities
+# that export and import show before they change anything. Format 3 stays readable, and shows those as unknown.
+ARCHIVE_VERSION = 4
+ARCHIVE_VERSION_MIN = 3
+# What an export without types takes: [transfer] default_volumes_included, default_images_included and
+# default_optional_parts. Each value is explained in config/config.ini.
+TRANSFER_VOLUMES = ("models", "models-research", "research-datasets", "chats", "terminals", "tools", "models-training",
+                    "luntu", "telemetry")
+TRANSFER_IMAGES = ("ollama", "open-webui", "open-terminal", "mcpo", "web-search", "swift", "insight")
+TRANSFER_PARTS = ("source", "config", "installers")
+# The upstream base images that the recipes patch, with the digests loaf is tested with (docs/configuration.md).
+OLLAMA_IMAGE = "ollama/ollama:0.40.18"
+OLLAMA_IMAGE_HASH = "1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec"
+OLLAMA_MODES = ("cpu", "cuda12", "cuda13", "full", "rocm")
+WEBUI_IMAGE = "ghcr.io/open-webui/open-webui:v0.13.4-slim"
+WEBUI_IMAGE_HASH = "0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676"
+VLLM_IMAGE = "vllm/vllm-openai:v0.34.0"
+VLLM_IMAGE_HASH = "20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1"
+SWIFT_IMAGE = "python:3.12-slim-trixie"
+SWIFT_IMAGE_HASH = "5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016"
+SWIFT_MODES = ("cuda", "cuda-slim", "cpu")
 OPEN_TERMINAL_IMAGE = "ghcr.io/open-webui/open-terminal:0.17.20-slim"
+OPEN_TERMINAL_IMAGE_HASH = "e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d"
 # SearXNG is the optional keyless web search backend for Open WebUI.
 WEB_SEARCH_IMAGE = "searxng/searxng:2026.12.1-6438ff578"
-TERMINAL_SECRET = Path("config/terminal-server.key")
+OPENLIT_IMAGE = "ghcr.io/openlit/openlit:2.2.0"
+OPENLIT_IMAGE_HASH = "ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e"
+OPENLIT_CLICKHOUSE_IMAGE = "clickhouse/clickhouse-server:26.3.62.3"
+OPENLIT_CLICKHOUSE_IMAGE_HASH = "de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a"
+WEB_SEARCH_IMAGE_HASH = "dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a"
+# Every secret file that loaf manages lives in one folder, named after the part it belongs to (CFG-5).
+SECRETS_DIR = Path("config/secrets")
+SECRET_SUFFIX = ".secret"
+TERMINAL_SECRET = SECRETS_DIR / "terminal-server.secret"
+ACCOUNTS_SECRET = SECRETS_DIR / "research-ui-accounts.secret"
+OPENLIT_SECRET = SECRETS_DIR / "insight-openlit.secret"
+# The secret keys whose default moves into the settings directory of the system deployment.
+SYSTEM_SECRET_KEYS = {"terminal_server_secret_file": TERMINAL_SECRET, "research_ui_accounts_file": ACCOUNTS_SECRET,
+                      "insight_openlit_secret_file": OPENLIT_SECRET}
+# Where the dataset sources are by default: below the project's data folder, and below the system data folder in the
+# system deployment (RUI-5).
+SOURCES_DIR = Path("data/datasets")
+SYSTEM_SOURCES_DIR = Path("datasets")
+# A service's enabled value: never, with the serving profile, or with loaf run insight or loaf run research.
+SERVICE_MODES = ("false", "true", "manual")
 # Open WebUI's terminal proxy gives a request 300 seconds; the command wait leaves time for the rest.
 COMMAND_WAIT_MAX = 240
 # The longest readiness wait, one week. Compose rejects values beyond its own duration range.
@@ -40,97 +81,130 @@ CODE_SIGNATURE_MODES = ("integrity", "authentication")
 TERMINAL_KEY_PATTERN = re.compile(rb"[!-~]{32,512}(?:\r?\n)?")
 TEST_FLAGS = (
     "run_docker_tests", "run_gpu_tests", "run_cpu_tests", "run_catalog_tests", "run_terminal_server_tests",
-    "run_mcpo_tests", "allow_legacy_terminal_bridge", "use_memory_tmp",
+    "run_mcpo_tests", "run_browser_tests", "allow_legacy_terminal_bridge", "use_memory_tmp",
 )
 NPM_REGISTRY = "https://registry.npmjs.org/"
 
 
+# Configuration failures are ValueErrors so the CLI can report them as user input errors.
 class ConfigError(ValueError):
     """The project configuration could not be read or validated."""
 
 
 # The Settings fields of these sections carry the section name: [mcpo] enabled is mcpo_enabled.
-PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "package")
+PREFIXED_SECTIONS = ("terminal_server", "mcpo", "web_search", "research.training", "research.ui",
+                     "insight.telemetry", "insight.openlit", "package")
 
 
+# Attach the section, parser, key and Compose variable to a dataclass field (CFG-2).
 def setting(section: str, parse, default, *, key: str | None = None, env: str | None = None):
     """Declare a config.ini setting: its section, the parser that validates its text, its built-in default, its key
     when the field name does not give it, and the Compose variable that passes it on unchanged, if any."""
     return dataclasses.field(default=default, metadata={"section": section, "key": key, "parse": parse, "env": env})
 
 
+# Turn a deployment name into its Compose project, validating it before it reaches Docker (SRV-4).
 def namespace(name: str) -> str:
     """The deployment's Compose project, loaf-NAME, which starts the names of its containers, networks and volumes."""
     if not name:
         return DEPLOYMENT
+
     full = f"{DEPLOYMENT}-{name}"
     # The name tags the images, so latest would share the default deployment's images.
     if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", name) or name == "latest" or len(full) > 128:
         raise ValueError("expected a lowercase Compose name other than latest within Docker's tag length limit "
                          "(e.g. v1-2-3)")
+
     return full
 
 
+# Recover the NAME from a namespace, or empty for the default deployment.
 def namespace_name(namespace: str) -> str:
     """The NAME in a namespace loaf-NAME; empty for the default deployment."""
     return "" if namespace == DEPLOYMENT else namespace.removeprefix(f"{DEPLOYMENT}-")
 
 
+# Validate a configured namespace while returning the text unchanged for config.ini editing.
 def namespace_value(value: str) -> str:
     namespace(value)
     return value
 
 
+# Reject zero and negatives where a count or size must be positive.
 def positive_int(value: str) -> int:
     number = int(value)
     if number < 1:
         raise ValueError("expected a positive integer")
+
     return number
 
 
+# Reject NaN and infinity so downstream arithmetic stays meaningful.
 def positive_float(value: str) -> float:
     number = float(value)
     if not isfinite(number) or number <= 0:
         raise ValueError("expected a finite positive number")
+
     return number
 
 
+# Allow 0 to mean no limit, but cap the wait at Compose's duration range.
 def wait_timeout_value(value: str) -> int:
     number = int(value)
     if not 0 <= number <= WAIT_TIMEOUT_MAX:
         raise ValueError(f"expected 0 to wait without a limit or at most {WAIT_TIMEOUT_MAX} seconds (one week)")
+
     return number
 
 
+# Cap a command wait below the terminal proxy's own request timeout.
 def command_wait_value(value: str) -> int:
     number = int(value)
     if not 0 <= number <= COMMAND_WAIT_MAX:
         raise ValueError(f"expected 0 to return at once or at most {COMMAND_WAIT_MAX} seconds")
+
     return number
 
 
+# Restrict ports to the range that Docker and browsers accept.
 def port_value(value: str) -> int:
     number = int(value)
     if not 1 <= number <= 65535:
         raise ValueError("expected a port from 1 to 65535")
+
     return number
 
 
+# Restrict compression to the levels that xz supports.
 def compression_value(value: str) -> int:
     number = int(value)
     if not 0 <= number <= 9:
         raise ValueError("expected a compression level from 0 to 9")
+
     return number
 
 
+# This release reads the archive format it writes and the one before.
 def archive_version_value(value: str) -> int:
     number = int(value)
-    # Format 3 changed the terminal type; this release reads nothing older or newer than it writes.
-    if number != ARCHIVE_VERSION:
-        raise ValueError(f"expected archive format {ARCHIVE_VERSION}")
+    if not ARCHIVE_VERSION_MIN <= number <= ARCHIVE_VERSION:
+        raise ValueError(f"expected archive format {ARCHIVE_VERSION_MIN} or {ARCHIVE_VERSION}")
+
     return number
 
 
+# A comma-separated list whose values come from a fixed set; the empty text is the empty list.
+def choice_list(allowed: tuple[str, ...]):
+    def parse(value: str) -> tuple[str, ...]:
+        names = tuple(dict.fromkeys(name.strip() for name in value.split(",") if name.strip()))
+        if unknown := [name for name in names if name not in allowed]:
+            raise ValueError(f"unknown value {', '.join(unknown)}. Use a comma-separated list of {', '.join(allowed)}")
+        return names
+
+    return parse
+
+
+# Use configparser's own boolean spellings so config.ini and Compose agree.
 def boolean_value(value: str) -> bool:
     try:
         return ConfigParser.BOOLEAN_STATES[value.lower()]
@@ -138,161 +212,296 @@ def boolean_value(value: str) -> bool:
         raise ValueError("expected true or false") from exc
 
 
+# Reject a blank path where the caller needs a real one.
 def path_value(value: str) -> Path:
     if not value:
         raise ValueError("expected a path")
+
     return Path(value)
 
 
+# Normalize the registry URL and reject credentials or queries that npm would misuse.
 def npm_registry_value(value: str) -> str:
     url = urlsplit(value)
     if (url.scheme not in ("http", "https") or not url.hostname or url.username is not None
             or url.query or url.fragment or any(character.isspace() for character in value)):
         raise ValueError("expected an HTTP(S) npm registry URL without credentials, a query or a fragment")
+
     url.port
+
     return value.rstrip("/") + "/"
 
 
+# Require a JSON definition, since MCPO cannot load anything else.
 def mcpo_path_value(value: str) -> Path:
     path = path_value(value)
     if path.suffix != ".json":
         raise ValueError("expected a path to a .json definition")
+
     return path
 
 
+# Treat a blank value as "not configured" rather than as the current directory.
 def optional_path_value(value: str) -> Path | None:
     return Path(value) if value else None
 
 
+# A relative system directory would silently resolve against the current directory.
 def system_config_value(value: str) -> Path | None:
     if value and not Path(value).is_absolute():
         raise ValueError("expected an absolute directory, or blank to skip the system configuration")
+
     return Path(value) if value else None
 
 
+# Reject empty references, whitespace that would split the image name and a digest, which belongs in the hash setting (IMG-3).
 def image_value(value: str) -> str:
     if not value or any(character.isspace() for character in value):
         raise ValueError("expected a nonempty image reference without spaces")
+
+    if "@" in value:
+        raise ValueError("expected repository:tag without a digest; set the digest in the matching *_image_hash")
+
     return value
 
 
+# Accept a SHA-256 image digest in hex, or empty for an unpinned tag (SYS-3, GEN-6).
+def image_hash_value(value: str) -> str:
+    if value and not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise ValueError("expected 64 lowercase hexadecimal digits of the image's SHA-256 digest, or empty to leave "
+                         "the tag unpinned")
+
+    return value
+
+
+# Build a parser for one image's recipe variant (IMG-3).
+def image_mode_value(modes: tuple[str, ...]):
+    def parse(value: str) -> str:
+        if value not in modes:
+            raise ValueError(f"expected one of {', '.join(modes)}")
+
+        return value
+
+    return parse
+
+
+# The Compose reference of an upstream base: the tag, pinned by digest when one is set (SYS-3, GEN-6).
+def image_reference(image: str, digest: str) -> str:
+    return f"{image}@sha256:{digest}" if digest else image
+
+
+# Accept only a literal address, not a host name, so Compose binds predictably.
 def address_value(value: str) -> str:
     try:
         address = ip_address(value)
     except ValueError as exc:
         raise ValueError("expected an IPv4 or IPv6 address") from exc
+
     if getattr(address, "scope_id", None):
         raise ValueError("expected an IP address without an interface scope")
+
     return str(address)
 
 
+# Keep volume options a JSON object of strings for Compose's driver_opts.
 def volume_options_value(value: str) -> str:
     options = json.loads(value)
     if not isinstance(options, dict) or any(not isinstance(item, str) for item in options.values()):
         raise ValueError("expected a JSON object with string values")
+
     return json.dumps(options)
 
 
+# Allow only the two signature checks the launcher implements.
 def code_signature_value(value: str) -> str:
     if value not in CODE_SIGNATURE_MODES:
         raise ValueError("expected integrity or authentication")
+
     return value
 
 
+# Allow blank to skip pinning, otherwise require a lowercase SHA-256.
 def key_sha256_value(value: str) -> str:
     if value and not re.fullmatch(r"[0-9a-f]{64}", value):
         raise ValueError("expected a lowercase hexadecimal SHA-256, or blank")
+
     return value
 
 
+# Allow only local files or HTTPS, since a key must not arrive over plain HTTP.
 def key_url_value(value: str) -> str:
     url = urlsplit(value)
     if url.scheme not in ("https", "file") or any(character.isspace() for character in value):
         raise ValueError("expected an https:// or file:// URL")
+
     return value
 
 
+# Restrict the terminal preset to the access levels Open WebUI supports.
 def terminal_webui_access_value(value: str) -> str:
     if value not in ("admins", "users"):
         raise ValueError("expected admins or users")
+
     return value
 
 
-def gpu_backend_value(value: str) -> str:
-    if value not in ("cuda", "rocm"):
-        raise ValueError("expected cuda or rocm")
-    return value
-
-
+# Restrict the platform to the detection modes the launcher understands.
 def gpu_platform_value(value: str) -> str:
     if value not in ("auto", "native", "wsl2"):
         raise ValueError("expected auto, native or wsl2")
+
     return value
 
 
+# A relative path would depend on the working directory at runtime.
 def absolute_path_value(value: str) -> Path:
     if not Path(value).is_absolute():
         raise ValueError("expected an absolute path")
+
     return Path(value)
 
 
+# Restrict MCPO tool exposure to the two supported modes.
 def mcpo_tools_value(value: str) -> str:
     if value not in ("all", "none"):
         raise ValueError("expected all or none")
+
     return value
 
 
+# Restrict the terminal tool palette to the two shipped sets.
 def terminal_tool_palette_value(value: str) -> str:
     if value not in ("standard", "reduced"):
         raise ValueError("expected standard or reduced")
+
     return value
 
 
+# Accept only language tags that SearXNG can pass through safely.
 def web_search_language_value(value: str) -> str:
     if not re.fullmatch(r"[A-Za-z0-9_,-]{1,32}", value):
         raise ValueError("expected a language code such as all, en or en-US")
+
     return value
 
 
+# Keep the result count within the provider's practical limit.
 def web_search_result_count_value(value: str) -> int:
     count = positive_int(value)
     if not 1 <= count <= 20:
         raise ValueError("expected from 1 to 20 results")
+
     return count
 
 
+# Normalize the tri-state service switch so comparisons stay case-insensitive.
+def service_mode_value(value: str) -> str:
+    if value.lower() not in SERVICE_MODES:
+        raise ValueError("expected false, true or manual")
+
+    return value.lower()
+
+
+# The GPUs that research may use: all, none or a comma-separated list of GPU indices such as 0,1.
+def gpus_value(value: str) -> str:
+    text = value.strip().lower()
+    if text in ("all", "none"):
+        return text
+    parts = [part.strip() for part in text.split(",")]
+    if not all(part.isascii() and part.isdecimal() for part in parts) or len(set(map(int, parts))) != len(parts):
+        raise ValueError("expected all, none or a list of different GPU indices such as 0,1")
+
+    return ",".join(str(int(part)) for part in parts)
+
+
+# Keep retries fast enough to recover and slow enough not to hammer a destination.
+def retry_seconds_value(value: str) -> int:
+    seconds = positive_int(value)
+    if not 5 <= seconds <= 3600:
+        raise ValueError("expected from 5 to 3600 seconds")
+
+    return seconds
+
+
+PUBLIC_HOST = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?")
+
+
+# Validate a dashboard's HTTPS address behind a TLS reverse proxy.
+def public_url_value(value: str) -> str | None:
+    if not value.strip():
+        return None
+
+    problem = ("expected https://NAME with a DNS name that has a dot and no path, "
+               "such as https://openlit.example.org")
+    try:
+        parts = urlsplit(value.strip())
+        port = parts.port
+    except ValueError as exc:
+        raise ValueError(problem) from exc
+
+    host = parts.hostname or ""
+    if (parts.scheme != "https" or not PUBLIC_HOST.fullmatch(host) or parts.username is not None
+            or parts.path not in ("", "/") or parts.query or parts.fragment or port == 0):
+        raise ValueError(problem)
+
+    return f"https://{host}" + (f":{port}" if port else "")
+
+
+# The range that chat containers' bridges share.
+def terminal_subnet_value(value: str) -> str:
+    try:
+        network = ip_network(value.strip())
+    except ValueError as exc:
+        raise ValueError("expected an IPv4 network in CIDR notation, such as 198.19.0.0/20") from exc
+
+    if network.version != 4 or not 12 <= network.prefixlen <= 24:
+        raise ValueError("expected an IPv4 network from /12 to /24, such as 198.19.0.0/20")
+
+    return str(network)
+
+
+# Restrict the terminal network to the modes the Compose file defines.
 def terminal_network_value(value: str) -> str:
     if value not in ("isolated", "host", "local"):
         raise ValueError("expected isolated, host or local")
+
     return value
 
 
+# Allow only the APT source suffixes that the private source parser reads.
 def apt_source_file_value(value: str) -> Path | None:
     path = optional_path_value(value)
     if path is not None and path.suffix not in (".list", ".sources"):
         raise ValueError("expected a Debian APT file ending in .list or .sources")
+
     return path
 
 
+# Require a dedicated absolute package directory without spaces or traversal segments.
 def package_directory(value: str) -> Path:
     path = Path(value)
     if (not re.fullmatch(r"/[A-Za-z0-9_+.-]+(?:/[A-Za-z0-9_+.-]+)+", value)
             or ".." in path.parts or str(path) != value):
         raise ValueError("expected a dedicated absolute directory with no spaces or dot segments")
+
     return path
 
 
+# Keep the package config and data directories from overlapping each other or system paths.
 def package_directories(settings: "Settings") -> tuple[Path, Path]:
     config_dir, data_dir = settings.package_system_config_dir, settings.package_system_data_dir
     reserved = tuple(map(Path, ("/bin", "/dev", "/proc", "/sys", "/run", "/usr/bin", "/usr/lib",
                                 "/usr/share/bash-completion", "/usr/share/doc", "/usr/share/loaf",
                                 "/usr/share/man", "/var/lib/dpkg", "/var/lib/docker")))
+
     for directory, other in ((config_dir, data_dir), (data_dir, config_dir)):
         if any(directory.is_relative_to(path) or path.is_relative_to(directory) for path in (*reserved, other)):
             raise ConfigError(f"[package] system directory {directory} overlaps a system or loaf package directory.")
+
     return config_dir, data_dir
 
 
+# Every deployment setting, declared once with its section, parser, default and Compose variable.
 @dataclass(frozen=True)
 class Settings:
     """Every deployment setting, with its config.ini section, parser, default and Compose variable."""
@@ -302,17 +511,32 @@ class Settings:
     wait_timeout: int = setting("launcher", wait_timeout_value, DEFAULT_WAIT_TIMEOUT)
     # Whether Compose reads a .env file in the project directory, whose variables override settings.
     docker_env_enable: bool = setting("launcher", boolean_value, False)
-    ollama_image: str = setting("images", image_value, "loaf-ollama-cuda13", env="LOAF_INI_OLLAMA_IMAGE")
-    webui_image: str = setting("images", image_value, "ghcr.io/open-webui/open-webui:v0.13.4-slim",
-                               env="LOAF_INI_WEBUI_IMAGE")
-    terminal_server_image: str = setting("images", image_value, OPEN_TERMINAL_IMAGE, env="LOAF_TERMINAL_BASE_IMAGE")
+
+    # Each image is the upstream base that loaf's recipe patches; compose_variables passes tag and digest on together.
+    ollama_image: str = setting("images", image_value, OLLAMA_IMAGE)
+    ollama_image_hash: str = setting("images", image_hash_value, OLLAMA_IMAGE_HASH)
+    # The recipe variant; rocm builds Ollama's -rocm image and serves on AMD GPUs, the others on NVIDIA or CPU.
+    ollama_mode: str = setting("images", image_mode_value(OLLAMA_MODES), "cuda13", env="LOAF_INI_OLLAMA_MODE")
+    webui_image: str = setting("images", image_value, WEBUI_IMAGE)
+    webui_image_hash: str = setting("images", image_hash_value, WEBUI_IMAGE_HASH)
+    # The upstream vLLM image: the base of the research worker of swift_mode = cuda, which is where vLLM comes from.
+    vllm_image: str = setting("images", image_value, VLLM_IMAGE)
+    vllm_image_hash: str = setting("images", image_hash_value, VLLM_IMAGE_HASH)
+    # The Python base of the cpu and cuda-slim research workers; the Compose target is loaf-swift-<mode>.
+    swift_image: str = setting("images", image_value, SWIFT_IMAGE)
+    swift_image_hash: str = setting("images", image_hash_value, SWIFT_IMAGE_HASH)
+    swift_mode: str = setting("images", image_mode_value(SWIFT_MODES), "cuda", env="LOAF_INI_SWIFT_MODE")
+    terminal_server_image: str = setting("images", image_value, OPEN_TERMINAL_IMAGE)
+    terminal_server_image_hash: str = setting("images", image_hash_value, OPEN_TERMINAL_IMAGE_HASH)
+
+    # OLL-2
     context_length: int = setting("ollama", positive_int, 16384, env="LOAF_INI_CONTEXT_LENGTH")
     startup_timeout: int = setting("ollama", positive_int, 60, env="LOAF_INI_STARTUP_TIMEOUT")
     cuda_visible_devices: str = setting("ollama", str, "")
-    gpu_backend: str = setting("ollama", gpu_backend_value, "cuda")
     gpu_platform: str = setting("ollama", gpu_platform_value, "auto")
     rocr_visible_devices: str = setting("ollama", str, "")
     rocdxg_dir: Path = setting("ollama", absolute_path_value, Path("/opt/rocm"), env="LOAF_ROCDXG_DIR")
+
     bind_address: str = setting("webui", address_value, "127.0.0.1", env="LOAF_WEBUI_BIND_ADDRESS")
     port: int = setting("webui", port_value, 3000, env="LOAF_WEBUI_PORT")
     auth: bool = setting("webui", boolean_value, True, env="LOAF_WEBUI_AUTH")
@@ -330,15 +554,21 @@ class Settings:
     video_poll_interval: float = setting("webui", positive_float, 5.0, env="LOAF_WEBUI_VIDEO_POLL_INTERVAL")
     disable_startup_config_sync: bool = setting("webui", boolean_value, False,
                                                 env="LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC")
+
     ollama_cloud: bool = setting("online", boolean_value, True)
     webui_downloads: bool = setting("online", boolean_value, True)
-    backup_dir: Path = setting("transfer", path_value, Path("backup"))
-    export_models: bool = setting("transfer", boolean_value, False)
-    import_models: bool = setting("transfer", boolean_value, False)
+
+    export_dir: Path = setting("transfer", path_value, Path("exports"))
+    # An export without types takes these volumes, image groups and parts, as far as the deployment has them.
+    default_volumes_included: tuple[str, ...] = setting(
+        "transfer", choice_list(TRANSFER_VOLUMES), tuple(name for name in TRANSFER_VOLUMES if name != "models-training"))
+    default_images_included: tuple[str, ...] = setting(
+        "transfer", choice_list(TRANSFER_IMAGES), tuple(name for name in TRANSFER_IMAGES if name != "swift"))
+    default_optional_parts: tuple[str, ...] = setting("transfer", choice_list(TRANSFER_PARTS), TRANSFER_PARTS)
     compression_level: int = setting("transfer", compression_value, DEFAULT_COMPRESSION_LEVEL)
-    backup_version_min: int = setting("transfer", archive_version_value, ARCHIVE_VERSION)
+    archive_version_min: int = setting("transfer", archive_version_value, ARCHIVE_VERSION_MIN)
+
     terminal_server_enabled: bool = setting("terminal_server", boolean_value, False)
-    terminal_server_include_in_backup: bool = setting("terminal_server", boolean_value, True)
     terminal_server_secret_file: Path = setting("terminal_server", path_value, TERMINAL_SECRET)
     terminal_server_apt_source_file: Path | None = setting("terminal_server", apt_source_file_value, None)
     terminal_server_apt_repository_dir: Path | None = setting("terminal_server", optional_path_value, None)
@@ -356,6 +586,9 @@ class Settings:
                                                   env="LOAF_TERMINAL_MAX_WORKSPACES")
     terminal_server_max_workspaces_per_account: int = setting("terminal_server", positive_int, 3,
                                                               env="LOAF_TERMINAL_MAX_WORKSPACES_PER_ACCOUNT")
+    # One range for all chat containers; each container's own bridge takes eight addresses of it.
+    terminal_server_subnet: str = setting("terminal_server", terminal_subnet_value, "198.19.0.0/20",
+                                          env="LOAF_TERMINAL_SUBNET")
     # Whether model commands run as root in chat containers; otherwise as the account's user with sudo for APT.
     terminal_server_root: bool = setting("terminal_server", boolean_value, False, env="LOAF_TERMINAL_ROOT")
     terminal_server_idle_seconds: int = setting("terminal_server", positive_int, 900, env="LOAF_TERMINAL_IDLE_SECONDS")
@@ -368,26 +601,62 @@ class Settings:
                                                  env="LOAF_TERMINAL_VOLUME_DRIVER")
     terminal_server_volume_options: str = setting("terminal_server", volume_options_value, "{}",
                                                   env="LOAF_TERMINAL_VOLUME_OPTIONS")
+
     mcpo_enabled: bool = setting("mcpo", boolean_value, False)
     mcpo_config_file: Path = setting("mcpo", mcpo_path_value, Path("mcpo.json"))
-    mcpo_include_in_backup: bool = setting("mcpo", boolean_value, True)
     mcpo_npm_registry: str = setting("mcpo", npm_registry_value, NPM_REGISTRY)
+
     web_search_enabled: bool = setting("web_search", boolean_value, False, env="LOAF_WEB_SEARCH_ENABLE")
-    web_search_include_in_backup: bool = setting("web_search", boolean_value, True)
     web_search_confirmation: bool = setting("web_search", boolean_value, True, env="LOAF_WEB_SEARCH_CONFIRMATION")
-    web_search_image: str = setting("images", image_value, WEB_SEARCH_IMAGE, env="LOAF_WEB_SEARCH_BASE_IMAGE")
+    web_search_image: str = setting("images", image_value, WEB_SEARCH_IMAGE)
+    web_search_image_hash: str = setting("images", image_hash_value, WEB_SEARCH_IMAGE_HASH)
+    openlit_image: str = setting("images", image_value, OPENLIT_IMAGE)
+    openlit_image_hash: str = setting("images", image_hash_value, OPENLIT_IMAGE_HASH)
+    openlit_clickhouse_image: str = setting("images", image_value, OPENLIT_CLICKHOUSE_IMAGE)
+    openlit_clickhouse_image_hash: str = setting("images", image_hash_value, OPENLIT_CLICKHOUSE_IMAGE_HASH)
     web_search_language: str = setting("web_search", web_search_language_value, "all", env="LOAF_WEB_SEARCH_LANGUAGE")
     web_search_result_count: int = setting("web_search", web_search_result_count_value, 5,
                                            env="LOAF_WEB_SEARCH_RESULT_COUNT")
+
+
+    # [research.training] enabled builds the MS-SWIFT worker image and turns on loaf research list, export and measure. [research.ui] starts Luntu, the research web UI, and its runner behind a sign-in gate on this host.
+    research_training_enabled: bool = setting("research.training", boolean_value, False)
+    research_ui_enabled: str = setting("research.ui", service_mode_value, "false")
+    research_ui_port: int = setting("research.ui", port_value, 3002, env="LOAF_RESEARCH_UI_PORT")
+    research_ui_accounts_file: Path = setting("research.ui", path_value, ACCOUNTS_SECRET)
+    # The folder of dataset sources: each subfolder is one source, which Luntu mounts read-only at /sources. Blank turns
+    # it off. Whether the runner may prepare a source with the dataprep image, whether it may start Hugging Face
+    # download jobs (Luntu itself never has a route out), and the GPUs that the runner gives to jobs.
+    research_ui_sources_dir: Path | None = setting("research.ui", optional_path_value, SOURCES_DIR)
+    research_ui_prepare: bool = setting("research.ui", boolean_value, False)
+    research_ui_online: bool = setting("research.ui", boolean_value, False)
+    research_ui_gpus: str = setting("research.ui", gpus_value, "all", env="LOAF_RESEARCH_UI_GPUS")
+
+    # Each [insight.<service>] section decides its own service alone: false, true (it starts with the serving
+    # profile) or manual (loaf run insight).
+    # The OpenTelemetry Collector that forwards Open WebUI's chat traces to OpenLIT, with a bounded queue and bounded retries.
+    insight_telemetry_enabled: str = setting("insight.telemetry", service_mode_value, "false")
+    insight_telemetry_retry_seconds: int = setting("insight.telemetry", retry_seconds_value, 120,
+                                                    env="LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS")
+
+    insight_openlit_enabled: str = setting("insight.openlit", service_mode_value, "false")
+    insight_openlit_port: int = setting("insight.openlit", port_value, 3001, env="LOAF_INSIGHT_OPENLIT_PORT")
+    insight_openlit_bind_address: str = setting("insight.openlit", address_value, "127.0.0.1",
+                                                 env="LOAF_INSIGHT_OPENLIT_BIND_ADDRESS")
+    insight_openlit_url: str | None = setting("insight.openlit", public_url_value, None)
+    insight_openlit_secret_file: Path = setting("insight.openlit", path_value, OPENLIT_SECRET)
+
     run_docker_tests: bool = setting("tests", boolean_value, False)
     run_gpu_tests: bool = setting("tests", boolean_value, False)
     run_cpu_tests: bool = setting("tests", boolean_value, False)
     run_catalog_tests: bool = setting("tests", boolean_value, False)
     run_terminal_server_tests: bool = setting("tests", boolean_value, False)
     run_mcpo_tests: bool = setting("tests", boolean_value, False)
+    run_browser_tests: bool = setting("tests", boolean_value, False)
     allow_legacy_terminal_bridge: bool = setting("tests", boolean_value, False)
     use_memory_tmp: bool = setting("tests", boolean_value, False)
     log_file: Path | None = setting("tests", optional_path_value, None)
+
     package_system_config_dir: Path = setting("package", package_directory, assets.SYSTEM_CONFIG_DIR)
     package_system_data_dir: Path = setting("package", package_directory, assets.SYSTEM_PROJECT_DIR)
     package_system_create_test_repository: bool = setting("package", boolean_value, False)
@@ -398,14 +667,31 @@ class Settings:
     package_code_signature_key_sha256: str = setting("package", key_sha256_value, "")
     package_code_signature_key_url: str = setting("package", key_url_value, SIGNING_KEY_URL)
 
+    # The GPU vendor of the serving runtime, which ollama_mode selects.
+    @property
+    def gpu_backend(self) -> str:
+        return "rocm" if self.ollama_mode == "rocm" else "cuda"
+
+    # Export the Compose variables, including derived online and banner values.
     def compose_variables(self) -> dict[str, str]:
         values = {}
         for field in dataclasses.fields(self):
             if variable := field.metadata.get("env"):
                 value = getattr(self, field.name)
                 values[variable] = str(value).lower() if isinstance(value, bool) else str(value)
+
+        # The banner timestamp makes Open WebUI refresh the notice on each start.
         return {
             **values,
+            "LOAF_INI_OLLAMA_IMAGE": image_reference(self.ollama_image, self.ollama_image_hash),
+            "LOAF_INI_WEBUI_IMAGE": image_reference(self.webui_image, self.webui_image_hash),
+            "LOAF_INI_VLLM_IMAGE": image_reference(self.vllm_image, self.vllm_image_hash),
+            "LOAF_INI_SWIFT_IMAGE": image_reference(self.swift_image, self.swift_image_hash),
+            "LOAF_TERMINAL_BASE_IMAGE": image_reference(self.terminal_server_image, self.terminal_server_image_hash),
+            "LOAF_WEB_SEARCH_BASE_IMAGE": image_reference(self.web_search_image, self.web_search_image_hash),
+            "LOAF_OPENLIT_BASE_IMAGE": image_reference(self.openlit_image, self.openlit_image_hash),
+            "LOAF_OPENLIT_CLICKHOUSE_BASE_IMAGE": image_reference(self.openlit_clickhouse_image,
+                                                                  self.openlit_clickhouse_image_hash),
             "LOAF_ONLINE_NO_CLOUD": str(not self.ollama_cloud).lower(),
             "LOAF_ONLINE_OFFLINE_MODE": str(not self.webui_downloads).lower(),
             "LOAF_ONLINE_HF_HUB_OFFLINE": "0" if self.webui_downloads else "1",
@@ -419,40 +705,68 @@ class Settings:
             }] if self.web_search_enabled and not self.web_search_confirmation else []),
         }
 
+    # The address a local client uses to reach Open WebUI.
     def webui_url(self, *, numeric_loopback: bool = False) -> str:
-        address = ip_address(self.bind_address)
-        if self.bind_address in ("127.0.0.1", "0.0.0.0"):
-            host = "127.0.0.1" if numeric_loopback else "localhost"
-        elif address.version == 6:
-            host = "[::1]" if address.is_unspecified else f"[{address}]"
-        else:
-            host = str(address)
-        return f"http://{host}:{self.port}"
+        return local_url(self.bind_address, self.port, numeric_loopback=numeric_loopback)
 
 
+# Turn a published address and port into a URL that works on this host.
+def local_url(bind_address: str, port: int, *, numeric_loopback: bool = False) -> str:
+    """The http address on this host of a port that loaf publishes on bind_address."""
+    address = ip_address(bind_address)
+
+    if bind_address in ("127.0.0.1", "0.0.0.0"):
+        host = "127.0.0.1" if numeric_loopback else "localhost"
+    elif address.version == 6:
+        host = "[::1]" if address.is_unspecified else f"[{address}]"
+    else:
+        host = str(address)
+
+    return f"http://{host}:{port}"
+
+
+# Build the parser table from the Settings fields and check the field names match their sections.
 def setting_tables() -> tuple[dict[str, dict], dict[tuple[str, str], str]]:
     """The parser of each config.ini key by section, and the Settings field of each (section, key)."""
     sections, fields = {}, {}
     for field in dataclasses.fields(Settings):
+        # Fields without a section have no config.ini key.
+        if "section" not in field.metadata:
+            continue
         section = field.metadata["section"]
-        prefix = f"{section}_" if section in PREFIXED_SECTIONS else ""
+        prefix = section.replace(".", "_") + "_" if section in PREFIXED_SECTIONS else ""
         if not field.name.startswith(prefix):
             raise AssertionError(f"Settings.{field.name} must start with {prefix}")
         key = field.metadata["key"] or field.name.removeprefix(prefix)
         sections.setdefault(section, {})[key] = field.metadata["parse"]
         fields[section, key] = field.name
+
     # system_config selects the system layer of files and is not a deployment setting.
     sections["launcher"]["system_config"] = system_config_value
+
     return sections, fields
 
 
 SECTIONS, FIELD_NAMES = setting_tables()
+
+# Settings that earlier releases read, with what replaces them.
+_INCLUDE_REPLACEMENT = ("An export without types takes what [transfer] default_volumes_included, "
+                        "default_images_included and default_optional_parts list.")
+RETIRED_SETTINGS = {
+    ("transfer", "export_models"): "Save a chat model's Modelfile with 'loaf model export NAME --to DIR'.",
+    ("transfer", "import_models"): "'loaf run offline' replays the saved Modelfiles; 'loaf import' starts nothing.",
+    ("transfer", "backup_dir"): "Use [transfer] export_dir; the default folder is now exports/.",
+    ("transfer", "backup_version_min"): "Use [transfer] archive_version_min.",
+    **{(section, "include_in_backup"): _INCLUDE_REPLACEMENT
+       for section in ("terminal_server", "mcpo", "web_search", "insight.openlit")},
+}
 
 
 SECTION_LINE = re.compile(r"\s*\[(?P<name>[^]]+)\]\s*")
 KEY_LINE = re.compile(r"(?P<comment>[#;]\s*)?(?P<key>[A-Za-z0-9_.-]+)\s*[=:]")
 
 
+# Edit settings in place so comments and unrelated lines survive.
 def edit_text(text: str, values: dict[tuple[str, str], str | None]) -> str:
     """Set settings in config.ini text by changing single lines; comments and all other lines stay.
 
@@ -463,6 +777,7 @@ def edit_text(text: str, values: dict[tuple[str, str], str | None]) -> str:
     if lines and not lines[-1].endswith("\n"):
         lines[-1] += "\n"
 
+    # Yield the section, key and comment state of every key line in order.
     def entries():
         section = None
         for index, line in enumerate(lines):
@@ -478,13 +793,18 @@ def edit_text(text: str, values: dict[tuple[str, str], str | None]) -> str:
                 if not commented:
                     del lines[index]
             continue
+
         if "\n" in value or "\r" in value:
             raise ValueError(f"[{section}] {key} must be a single line.")
+
+        # Prefer an active line, then a commented default, preserving its line ending.
         target = next((index for index, commented in sorted(matches, key=lambda match: match[1])), None)
         if target is not None:
             ending = lines[target][len(lines[target].rstrip("\r\n")):]
             lines[target] = f"{key} = {value}{ending}"
             continue
+
+        # No line yet: insert after the section header or append a new section.
         header = next((index for index, line in enumerate(lines)
                        if (match := SECTION_LINE.fullmatch(line.rstrip("\r\n"))) and match["name"].strip() == section),
                       None)
@@ -492,74 +812,101 @@ def edit_text(text: str, values: dict[tuple[str, str], str | None]) -> str:
             lines += [*(["\n"] if lines and lines[-1].strip() else []), f"[{section}]\n", f"{key} = {value}\n"]
         else:
             lines.insert(header + 1, f"{key} = {value}\n")
+
     return "".join(lines)
 
 
+# Pick the file from the highest layer, including a broken link so the error names it.
 def select_file(directories: Sequence[Path], name: str | Path) -> Path:
     """Find the file in the highest configuration layer, including a broken link for diagnostics."""
     for directory in reversed(directories):
         candidate = directory / name
         if candidate.exists() or candidate.is_symlink():
             return candidate
+
     return directories[-1] / name
 
 
+# Merge layers in order and run the cross-setting checks that need the final values (CFG-1, CFG-3).
 def load(*directories: Path, system: bool = False) -> Settings:
     """Apply settings from each directory in order, starting with the built-ins."""
     values = {}
     for directory in dict.fromkeys(directories):
-        if (system and directory == directories[-1]
-                and values.get("terminal_server_secret_file", TERMINAL_SECRET) == TERMINAL_SECRET):
-            values["terminal_server_secret_file"] = directory / TERMINAL_SECRET.name
-        values.update(_read_values(directory / CONFIG_NAME))
+        if system and directory == directories[-1]:
+            # The system deployment keeps its secrets in the secrets folder of its settings directory.
+            for key, default in SYSTEM_SECRET_KEYS.items():
+                if values.get(key, default) == default:
+                    values[key] = directory / Path(*default.parts[1:])
+            if values.get("research_ui_sources_dir", SOURCES_DIR) == SOURCES_DIR:
+                values["research_ui_sources_dir"] = SYSTEM_SOURCES_DIR
+        values.update(_layer_values(directory))
+
     # system_config selects a layer and is not a deployment setting.
     values.pop("system_config", None)
     settings = Settings(**values)
     try:
-        acceleration.check_image(settings.gpu_backend, settings.ollama_image)
+        acceleration.check_image(settings.ollama_mode, settings.ollama_image)
     except acceleration.AccelerationError as exc:
         raise ConfigError(str(exc)) from exc
+
     return settings
 
 
+# Resolve the default system configuration, with an environment override for tests.
 def system_directory() -> Path | None:
     """The default system configuration. Tests use LOAF_SYSTEM_CONFIG_DIR to replace it."""
     configured = os.environ.get("LOAF_SYSTEM_CONFIG_DIR")
     if configured is None:
         return assets.system_directories()[0]
+
     return Path(configured) if configured else None
 
 
+# Assemble the layer order and let only the project layer move or skip the system layer (CFG-1).
 def layers(defaults: Path, local: Path) -> tuple[Path, ...]:
     """Return the packaged defaults, the system configuration and the project's configuration.
 
     Later directories override earlier ones. Only the project's file can move or skip the system layer.
     """
     system = system_directory()
-    values = _read_values(local / CONFIG_NAME)
+    values = _layer_values(local)
+
     if "system_config" in values:
         system = values["system_config"]
-    if system is not None and "system_config" in _read_values(system / CONFIG_NAME):
-        raise ConfigError(f"{system / CONFIG_NAME}: set [launcher] system_config only in a project's config.ini.")
+    for name in (CONFIG_NAME, LOCAL_CONFIG_NAME):
+        if system is not None and "system_config" in _read_values(system / name):
+            raise ConfigError(f"{system / name}: set [launcher] system_config only in a project's {CONFIG_NAME}.")
+
     return tuple(dict.fromkeys(directory for directory in (defaults, system, local) if directory is not None))
 
 
+# Read and validate the terminal key without exposing its contents in errors.
 def read_terminal_secret(path: Path) -> bytes:
     if not path.is_file():
         raise FileNotFoundError(f"Terminal server key file is missing: {path}. Create it with 'loaf setup "
-                                "terminal-server-key'. Run in a backup folder, that takes the backup's key.")
+                                "terminal-server-key'. Run in an export folder, that takes the export's key.")
     # Read only enough to detect an overlong key file, without exposing its contents.
     with path.open("rb") as source:
         key = source.read(515)
+
     if not TERMINAL_KEY_PATTERN.fullmatch(key):
         raise ConfigError(f"Invalid terminal server key in {path}: expected 32–512 printable ASCII characters without spaces.")
+
     return key
 
 
+# Resolve a configured secret path inside the deployment directory.
 def terminal_secret_path(project: Path, configured: Path) -> Path:
     return assets.deployment_path(project, configured)
 
 
+# One layer's values: config.ini, then the keys of config.local.ini beside it. Each file is read and checked alone, so an
+# error names the file that holds it.
+def _layer_values(directory: Path) -> dict:
+    return {**_read_values(directory / CONFIG_NAME), **_read_values(directory / LOCAL_CONFIG_NAME)}
+
+
+# Read one layer's INI values and convert each key with its declared parser.
 def _read_values(path: Path) -> dict:
     parser = ConfigParser(interpolation=None)
     try:
@@ -569,21 +916,33 @@ def _read_values(path: Path) -> dict:
         return {}
     except (OSError, UnicodeError, INIError) as exc:
         raise ConfigError(f"{path}: {exc}") from exc
+
+    # [DEFAULT] would leak values into every section, so reject it.
     if parser.defaults():
         raise ConfigError(f"{path}: use the named sections instead of [DEFAULT].")
+
     values = {}
+
     for section in parser.sections():
+        if section == "login":
+            raise ConfigError(f"{path}: [login] has been removed. See the account migration in 'loaf docs upgrade'.")
         if section not in SECTIONS:
             raise ConfigError(f"{path}: unknown section [{section}].")
         for key, value in parser[section].items():
             try:
                 convert = SECTIONS[section][key]
             except KeyError as exc:
+                if (section, key) in RETIRED_SETTINGS:
+                    raise ConfigError(f"{path}: [{section}] {key} has been removed. "
+                                      f"{RETIRED_SETTINGS[section, key]}") from exc
                 raise ConfigError(f"{path}: unknown setting [{section}] {key}.") from exc
+
+            # Values must stay single-line because the Compose files and banners embed them.
             try:
                 if any(character in value for character in ("\n", "\x00")):
                     raise ValueError("expected a single line of text")
                 values[FIELD_NAMES.get((section, key), key)] = convert(value)
             except ValueError as exc:
                 raise ConfigError(f"{path}: [{section}] {key}: {exc}.") from exc
+
     return values

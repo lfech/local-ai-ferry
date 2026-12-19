@@ -1,0 +1,8 @@
+# The Dockerfile copies only the glue scripts, the recipe, the gitleaks rules and the pinned requirements.
+*
+!Dockerfile
+!*.py
+!recipe.yaml
+!gitleaks.toml
+!requirements*.txt
+**/__pycache__

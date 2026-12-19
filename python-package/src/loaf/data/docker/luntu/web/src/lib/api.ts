@@ -1,0 +1,329 @@
+// Typed client for Luntu's JSON API (docs/proposals/llm-research/luntu.md, "Implementation contract for M0", 8.4).
+// Only same-origin relative requests: "api/..." resolves against the page, which the hash router keeps at its root.
+
+export type Id = string | number;
+export type Stage = 'data' | 'train' | 'evaluate' | 'release';
+// 'missing': the run's folder is gone (the backend never fails on it).
+export type RunStatus = 'queued' | 'running' | 'retrying' | 'succeeded' | 'failed' | 'cancelled' | 'missing';
+export const STAGES: Stage[] = ['data', 'train', 'evaluate', 'release'];
+export const ACTIVE: RunStatus[] = ['queued', 'running', 'retrying'];
+
+export interface Autobatch {
+	nproc: number;
+	per_device_batch: number;
+	grad_accum: number;
+	gpus?: number[];
+	global_batch?: number;
+	reason?: string;
+	estimate_mib?: number;
+}
+export interface Metric {
+	step: number;
+	max_steps?: number;
+	progress?: number;
+	epoch?: number;
+	loss?: number;
+	lr?: number;
+	grad_norm?: number;
+	token_acc?: number; // 0..1
+	speed?: number; // iterations per second, averaged since the start
+	memory_gib?: number; // memory that PyTorch reserved so far
+	eval?: Record<string, number>;
+}
+export interface Checkpoint {
+	path: string;
+	run_id?: Id;
+	step?: number;
+	train_loss?: number | null;
+	epoch?: number | null;
+	lr?: number | null;
+	grad_norm?: number | null;
+	token_acc?: number | null; // training token accuracy at the checkpoint
+	eval?: Record<string, number> | null; // the last evaluation: eval_* and EvalScope test_* values without the prefix; {} when none
+	eval_step?: number | null;
+	eval_runtime?: number | null; // seconds of the newest evaluation
+	eval_samples_per_second?: number | null;
+	eval_steps_per_second?: number | null;
+	evaluation_source?: string | null; // holdout share or validation dataset used
+}
+export interface Run {
+	id: Id;
+	project?: Id;
+	type?: string; // 'pt' | 'sft' | 'download' | 'prepare' | 'export'
+	recipe?: string;
+	title?: string;
+	model?: string;
+	name?: string; // export runs: the chat model name
+	checkpoint?: string; // export runs: the checkpoint folder relative to ui/
+	datasets?: { id: Id; name: string }[] | null;
+	status: RunStatus;
+	progress?: number | null; // 0..1
+	eta?: number | null; // seconds left of a running training
+	failed?: number | null; // prepare jobs: skipped files so far
+	failed_percent?: number | null; // skipped share of processed files so far
+	failed_total_percent?: number | null; // skipped share of all files of the phase
+	phase?: string; // prepare runs: what the job does now
+	last_loss?: number | null;
+	attempts?: number;
+	autobatch?: Autobatch | null;
+	checkpoints?: Checkpoint[];
+	error?: string | null;
+	created?: string;
+	finished?: string | null;
+	repository?: string; // download runs: the Hugging Face repository; prepare runs: the dataset source
+	kind?: string;
+}
+/** `upload` and `import` are the account's own datasets; `samples` and `downloads` are read-only in the datasets volume; `data` are
+ *  the raw files of the host folder (read-only, `importable`, rows and format only after a preview). */
+export type DatasetSource = 'upload' | 'import' | 'prepare' | 'samples' | 'downloads' | 'sources';
+export interface Dataset {
+	id: Id;
+	name: string;
+	project?: Id | null;
+	rows?: number | null;
+	format?: string | null;
+	readonly?: boolean;
+	importable?: boolean;
+	source?: DatasetSource;
+	valid?: boolean;
+	errors?: string[];
+	missing?: boolean;
+	status?: 'ok' | 'invalid' | 'missing';
+}
+export interface DatasetDetail extends Dataset {
+	sample?: unknown[];
+	report?: PrepareReport; // datasets that a prepare job made
+	errors?: string[];
+}
+/** A subfolder of the dataset sources: `import` when it holds only JSONL files, otherwise `prepare`. */
+export interface Source {
+	name: string;
+	files: number;
+	size: number;
+	types: Record<string, number>;
+	mode: 'import' | 'prepare';
+	truncated: boolean;
+	prepared: {
+		run: Id; status: RunStatus; progress?: number; phase?: string;
+		failed?: number; failed_percent?: number; failed_total_percent?: number;
+	} | null; // the newest prepare run of this source
+}
+export interface PrepareReport {
+	files: { total: number; by_route: Record<string, number>; by_reason: Record<string, number> };
+	skipped?: { path: string; route: string; reason: string }[];
+	secrets: { dropped_files: number };
+	rows: number;
+	characters: number;
+}
+export interface Upload {
+	id: Id;
+	rows: number;
+	format: string;
+	errors: string[];
+	sample: unknown[];
+}
+export interface Project {
+	id: Id;
+	name: string;
+	description?: string;
+	stage: Stage;
+	next?: string;
+	datasets: Dataset[];
+	runs: Run[];
+	hidden?: { train: Id[]; evaluate: Id[]; release: Id[] }; // runs reset from each stage by a rerun
+}
+export interface ModelInfo {
+	name: string;
+	path: string;
+	model_type?: string;
+	size_bytes?: number;
+	readable: boolean;
+	error?: string | null;
+	export_name?: string;
+}
+export interface OllamaModel {
+	name: string;
+	digest?: string | null;
+	size?: number | null;
+	modified_at?: string | null;
+	family?: string | null;
+	parameter_size?: string | null;
+	quantization_level?: string | null;
+}
+export interface EvaluationResult {
+	ok: boolean;
+	score?: number;
+	scores?: Record<string, number>;
+	samples?: number;
+	error?: string;
+	ollama_digest?: string;
+	gguf_sha256?: string;
+}
+export interface EvaluationRun extends Run {
+	result?: {
+		evaluated?: string;
+		dataset?: { name?: string; sha256?: string; type?: string; limit?: number | null };
+		models: Record<string, EvaluationResult>;
+		difference?: number | null;
+		checkpoint?: string | null;
+		base_model?: string | null;
+	} | null;
+	arguments?: Record<string, unknown>;
+}
+export interface Models {
+	models: ModelInfo[];
+	checkpoints: Checkpoint[];
+	ollama: OllamaModel[];
+	ollama_error?: string | null;
+}
+export interface Recipe {
+	id: string;
+	command: 'pt' | 'sft';
+	title: string;
+	description?: string;
+	essentials: (string | { name: string; label?: string })[];
+	defaults: Record<string, unknown>;
+}
+export interface SchemaField {
+	name: string;
+	type?: string;
+	default?: unknown;
+	choices?: unknown[] | null;
+	help?: string;
+}
+export interface Schema {
+	swift_version?: string;
+	groups: { name: string; fields: SchemaField[] }[];
+	refused: string[];
+}
+export interface PlanBody {
+	project: Id;
+	recipe: string;
+	model: string;
+	datasets: Id[]; // the training datasets; every one must fit the recipe's command
+	val_dataset?: Id; // evaluation: a dataset id (not a raw /data file); the backend sets split_dataset_ratio to 0
+	overrides: Record<string, unknown>;
+}
+export interface Plan {
+	arguments: Record<string, unknown>;
+	yaml: string;
+	autobatch?: Autobatch | null;
+	errors: string[];
+}
+export interface Gpus {
+	mode: 'gpu' | 'cpu';
+	gpus: { index: number; name: string; total_mib: number; free_mib: number; utilization?: number | null }[];
+	running: number;
+	queued: number;
+	cpu?: number | null; // host CPU usage percentage
+}
+export interface ExportInfo {
+	checkpoint: string; // /runs/luntu/.../checkpoint-N
+	name: string; // suggested free model name
+}
+export type ExportCheckReason = 'new' | 'replace' | 'kept' | 'other';
+export interface ExportCheck {
+	name: string; // normalized lowercase name:tag
+	exists: boolean;
+	replaceable: boolean;
+	reason: ExportCheckReason;
+}
+
+export class ApiError extends Error {
+	status: number;
+	constructor(message: string, status: number) {
+		super(message);
+		this.status = status;
+	}
+}
+
+async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+	const init: RequestInit = { method, headers: { Accept: 'application/json' } };
+	if (body instanceof FormData) init.body = body;
+	else if (body !== undefined) {
+		init.body = JSON.stringify(body);
+		(init.headers as Record<string, string>)['Content-Type'] = 'application/json';
+	}
+	let res: Response;
+	try {
+		res = await fetch('api/' + path, init);
+	} catch {
+		throw new ApiError('Luntu is not reachable.', 0);
+	}
+	let data: any = null;
+	try {
+		data = await res.json();
+	} catch {
+		/* empty or non-JSON body */
+	}
+	if (!res.ok) throw new ApiError(data?.error ?? `Request failed (${res.status})`, res.status);
+	return data as T;
+}
+
+const get = <T>(p: string) => call<T>('GET', p);
+const post = <T>(p: string, b?: unknown) => call<T>('POST', p, b);
+const q = (id: Id) => encodeURIComponent(String(id));
+
+export const api = {
+	me: () => get<{ account: string }>('me'),
+	settings: () => get<{ online: boolean; prepare: boolean; sources: boolean }>('settings'),
+	gpus: () => get<Gpus>('gpus'),
+	projects: () => get<Project[]>('projects'),
+	project: (id: Id) => get<Project>(`projects/${q(id)}`),
+	createProject: (name: string, description: string) =>
+		post<Project>('projects', { name, description }),
+	deleteProject: (id: Id) => call<unknown>('DELETE', `projects/${q(id)}`),
+	models: () => get<Models>('models'),
+	datasets: () => get<Dataset[]>('datasets'),
+	dataset: (id: Id) => get<DatasetDetail>(`datasets/${q(id)}`),
+	renameDataset: (id: Id, name: string) => post<Dataset>(`datasets/${q(id)}/rename`, { name }),
+	renameResearchModel: (model: string, name: string) => post<ModelInfo>('models/rename', { model, name }),
+	deleteDataset: (id: Id) => call<{ deleted: Id }>('DELETE', `datasets/${q(id)}`),
+	upload: (name: string, project: Id, file: File) => {
+		const f = new FormData();
+		f.append('name', name);
+		f.append('project', String(project));
+		f.append('file', file);
+		return post<Upload>('datasets', f);
+	},
+	/** Copies a raw file directly in the dataset sources (id `sources:...`) into the account's datasets with its SHA-256. */
+	importDataset: (id: Id, project?: Id, name?: string) =>
+		post<Upload>('datasets/import', { id, ...(project === undefined ? {} : { project }), ...(name ? { name } : {}) }),
+	sources: () => get<Source[]>('sources'),
+	/** Validates and concatenates the JSONL files of a source folder into one dataset. */
+	importSource: (name: string, project?: Id) => post<Upload>(`sources/${q(name)}/import`, project === undefined ? {} : { project }),
+	/** Queues a prepare job that turns the folder into a pt corpus; follow it as a run. */
+	prepareSource: (name: string, project?: Id) => post<{ id: Id; dataset: Id }>(`sources/${q(name)}/prepare`, project === undefined ? {} : { project }),
+	recipes: () => get<Recipe[]>('recipes'),
+	schema: (command: string) => get<Schema>(`schema/${q(command)}`),
+	plan: (b: PlanBody) => post<Plan>('runs/plan', b),
+	start: (b: PlanBody) => post<Run>('runs', b),
+	runs: (project?: Id) => get<Run[]>('runs' + (project === undefined ? '' : `?project=${q(project)}`)),
+	run: (id: Id) => get<Run>(`runs/${q(id)}`),
+	cancel: (id: Id) => post<Run>(`runs/${q(id)}/cancel`),
+	deleteRun: (id: Id) => call<{ deleted: Id }>('DELETE', `runs/${q(id)}`),
+	repeat: (id: Id) => post<Run>(`runs/${q(id)}/repeat`, {}),
+	exportInfo: (id: Id) => get<ExportInfo>(`runs/${q(id)}/export`),
+	exportCheck: (id: Id, name: string) => post<ExportCheck>(`runs/${q(id)}/export/check`, { name }),
+	startExport: (id: Id, name?: string, checkpoint?: string) =>
+		post<Run>(`runs/${q(id)}/export`,
+			{ ...(name ? { name } : {}), ...(checkpoint ? { checkpoint } : {}) }),
+	modelExportCheck: (model: string, name: string) => post<ExportCheck>('models/export/check', { model, name }),
+	startModelExport: (model: string, name: string) => post<Run>('models/export', { model, name }),
+	promoteModel: (body: { run_id: Id; checkpoint: string; name: string }) => post<Run>('models/promote', body),
+	deleteCheckpoint: (path: string) => post<{ deleted: string }>('checkpoints/delete', { path }),
+	deleteOllamaModel: (name: string) => post<{ deleted: string }>('ollama/delete', { name }),
+	renameOllamaModel: (name: string, newName: string) =>
+		post<{ renamed: string; to: string }>('ollama/rename', { name, new: newName }),
+	renameProject: (id: Id, name: string, description?: string) =>
+		post<Project>(`projects/${q(id)}/rename`, description === undefined ? { name } : { name, description }),
+	evaluateCheckpoint: (body: {
+		run_id: Id; checkpoint: string; dataset_id?: string; prompts?: string;
+		models?: ('checkpoint' | 'base')[]; limit?: number;
+	}) => post<Run>('checkpoints/evaluate', body),
+	evaluations: () => get<EvaluationRun[]>('evaluations'),
+	ollamaModels: () => get<{ models: OllamaModel[]; error: string | null }>('ollama/models'),
+	download: (kind: 'model' | 'dataset', repository: string, revision?: string) =>
+		post<{ id?: Id }>('downloads', { kind, repository, ...(revision ? { revision } : {}) }),
+	eventsUrl: (id: Id) => `api/runs/${q(id)}/events`
+};

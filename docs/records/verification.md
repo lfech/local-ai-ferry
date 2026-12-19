@@ -1,5 +1,5 @@
 # Verification record
- 
+
 [Project overview](../../README.md) · [Verification guide](../specification/testing.md)
 
 Automated suite reports from `loaf test --badges` are in the
@@ -7,3700 +7,921 @@ Automated suite reports from `loaf test --badges` are in the
 
 Older entries use the current command and project names in examples.
 
-## 2026-12-02 23:54:56 +0100 — Verify the Debian package test with committed defaults
-
-Scope: `RUN_DOCKER_TESTS=1 python -m unittest tests.test_debian` on the WSL2 development host.
-
-- In the checkout, where `config/config.ini` is uncommitted, the installation test fails at once with
-  "Commit config/config.ini first". The control-field test still passes.
-- In a scratch copy of the checkout, with `config/config.ini` committed, the installed suite passed on Debian 12
-  and 13. The script then stopped at "missing code signature warning" because it expected the old warning text.
-  With the script corrected, both tests passed (2/2) on Debian 12 and 13.
-- Follow-up: commit `config/config.ini` and rerun `loaf test --badges` to refresh the CLI baseline badge.
-
-## 2026-12-02 23:43:09 +0100 — Verify the combined CPU and GPU model workflow run
-
-Scope: `RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 RUN_GPU_TESTS=1 loaf test --badges`. The terminal, catalog and MCPO
-options were off. The run used the WSL2 development host with NVIDIA GPU access, Docker Engine 26.1.5 and
-Compose 2.26.1; `loaf test --check-deps` reported every suite ready.
-
-- Model serving and transfer on CPU: 6/6 passed. On GPU: 6/6 passed in the same run, after the CPU group.
-  The [test run record](testing.md) shows Docker 43/43 (including the CPU workflow) and GPU inference 6/6.
-- Without Docker, collection gives 12 active model cases with both flags and 6 with one; only the GPU class
-  adds the NVIDIA precondition.
-- Failed: `test_debian` on Debian 12 and 13, counted in the CLI baseline (370/371). The package embeds the
-  committed `config/config.ini` by design. The installed suite failed on exactly the six settings that are
-  uncommitted in the working tree: `max_workspaces`, `max_workspaces_per_account`, `root` and the three
-  `code_signature` keys. Follow-up: rerun `test_debian` after committing `config/config.ini`.
-- Fast suite and documentation checks pass.
-
-## 2026-12-02 23:23:52 +0100 — Verify the restore cleanup fix and the refactoring
-
-Scope: the working tree after the changes in the development record entry of the same time, on the WSL2
-development host.
-
-- Fast suite: 444 tests, all passing, 56 opt-in skips; the CLI baseline is recorded with `loaf test --badges`.
-  Documentation checks pass.
-- Restore cleanup:
-  - The new test passes with the new script. Against the previous script it fails at `web.search.enable`,
-    which reproduces the reported bug.
-  - The final script ran with `python3 -c` in the local `loaf/open-webui:latest` image against a bind-mounted
-    test database. It removed only loaf's terminal and MCPO entries; `web.search.*`, the administrator's own
-    connection and the model's own tool stayed.
-- Equivalence of the refactoring:
-  - `cli.py`, `transfer.py` and `config.py` show no changed string constants besides docstrings and the moved
-    cleanup script. Each handler passed a free-name check.
-  - `SECTIONS`, the default settings, the shipped and packaged settings, and their Compose variables are
-    equal to the previous `config.py`. Only the key order inside each section differs, and only lookups use
-    `SECTIONS`.
-  - The new `--attach` test passes on the code before the refactoring and fails on the prototype slip that lost
-    `restore --dry-run --attach --import`'s log mode.
-- Not run: the Docker and network-bound MCPO suites. The terminal and MCPO cleanups in a real restore are
-  covered by the fake-Docker transfer tests and the image check above.
-
-## 2026-12-02 23:16:55 +0100 — Evaluate the high-risk complexity items with prototypes
-
-Scope: the four high-risk items of the complexity audit, each prototyped in a temporary copy of the working
-tree. The repository itself is unchanged. Each copy used the checkout's `.venv` with `PYTHONPATH` set to the
-copy's sources.
-
-- Baseline in a copy: 440 tests, 56 skipped, 3 `test_package` errors caused by the copy's package metadata.
-  Every prototype kept exactly that result.
-- Coverage: a `sys.monitoring` line tracer measured the fast suite's statement coverage: `cli.main` 87 %,
-  `setup_command` 95 %, `transfer.backup` 76 %, `transfer.restore` 78 %.
-- Checks beyond the suite:
-  - free-name analysis of each extracted handler;
-  - comparison of all string constants of `cli.py` before and after;
-  - equality of `SECTIONS`, the default Compose variables and the loaded shipped settings for the
-    declarative configuration prototype;
-  - the new WebUI cleanup script run with `python3 -c` in the local `loaf/open-webui:latest` image against
-    a bind-mounted test database.
-- Found: restoring `webui` from a backup that leaves out MCPO resets the stored web search settings,
-  reproduced against a temporary database. Recorded as [active issue 1](../issues/issues.md).
-- The verdicts per item are in the [complexity audit](../issues/issues.md#complexity-audit).
-- Not run: the Docker and network-bound MCPO suites for the transfer prototypes.
-
-## 2026-12-02 22:51:50 +0100 — Verify the fixes for audit issues 1–13
-
-Scope: the working tree after the fixes, on the WSL2 development host with Docker Engine 26.1.5 and
-Compose 2.26.1. The host's shared `loaf` deployment was not touched.
-
-Implementation checked by new or changed tests:
-
-- Settings: the [settings table](../configuration.md#settings-and-shipped-defaults) against
-  `config/config.ini`; the compose fallbacks for `max_workspaces`, `max_workspaces_per_account` and
-  `root`; run and restart notes; refusal of `auth = false` on a non-loopback address.
-- Signing (`test_signing`, with OpenSSL): integrity passes with any valid key, authentication only with the
-  pinned key; `code_signature_fail_allow`; `setup signature-key` pins only the key that signs the
-  installation, keeps a different pin without `--force` and rejects non-PEM downloads.
-- Transfer: links inside a volume and absolute links inside a `users` home pass; links of an account
-  folder, above or into another volume fail. `restore --archive -` and `backup --verify` read a piped
-  archive from standard input and from a FIFO; a wrong `--sha256` changes nothing; a second read of a pipe
-  is refused.
-- Root: another user's project needs `--allow-root`. Locks: `0660` in the `docker` group for a member.
-- Terminal provisioner: proxy CSP sandbox and `nosniff`, account user names and sudo, per-account slots
-  below the total, and the sweep of deleted accounts. The systemd unit's section order.
-
-Results:
-
-- Fast suite (`python -m unittest discover`): 441 tests, all passing, 56 opt-in skips. The CLI baseline ran
-  with `loaf test --badges` and is in the [test run record](testing.md). Documentation checks pass.
-- Docker terminal tests (`RUN_TERMINAL_SERVER_TESTS=1`) ran against a disposable image
-  `loaf-review/open-terminal:test`, the local `loaf/open-terminal` image with the changed
-  `provisioner.py` and `runner.py` copied in, so the shared image stayed as it was. All 7 passed. Observed:
-  commands run as UID 1000 named after the Open WebUI account (`alice-smith`), `sudo -n true` is refused,
-  `sudo apt` installs a package, and chat files survive a cold restart.
-- Audit of the diff: the restore and verification reports named a piped archive `-`; they now say
-  "standard input". The terminal guide now states that `sudo dpkg` still gives root inside the container,
-  so `root = false` is least privilege for everyday commands, not a boundary.
-- Before the suite, `.venv` held stale editable metadata (0.8.1); `loaf setup editable` refreshed it to
-  0.10.0, which fixed the `THIRD_PARTY_NOTICES` comparison.
-
-Not run, as follow-up checks:
-
-- Building and installing the Debian package, so the `postinst` permission changes are untested on a host.
-- The release workflow with a `LOAF_SIGNING_KEY` secret, a published `loaf-signing-key.pem` and
-  `loaf setup signature-key` against it.
-- A rebuilt `loaf/open-terminal` with `loaf build` and an end-to-end chat through Open WebUI in both root
-  modes; an XSS attempt through Open WebUI's file viewer.
-- AMD hardware, unchanged from earlier entries.
-
-## 2026-12-02 21:10:49 +0100 — Independent security and use-case audit
-
-Scope: an independent review at `f09bb9f` on the WSL2 development host with Docker Engine 26.1.5,
-Compose 2.26.1 and the installed `loaf` 0.10.0 Debian package. The review covered:
-
-- The launcher and its configuration layers, and the terminal provisioner and its Open WebUI and Open
-  Terminal counterparts, which were read from the local `loaf/open-webui` and `loaf/open-terminal`
-  images.
-- Backup member validation, setup's APT steps, the Debian maintainer scripts, signing and the
-  integrations.
-- Misuse runs, as dry runs only: unusual paths, namespaces and timeouts, and projects that share the
-  system deployment's namespace.
-
-Results:
-
-- 12 new [active issues](../issues/issues.md#problems-to-resolve-do-not-remove-header), numbered
-  2–13, with severities, evidence and proposed fixes.
-- Reproduced: issue 3 with dry runs from a scratch project; issue 7 by calling
-  `validate_volume_payload` on generated tars; issue 11 against Compose itself with an empty project.
-- Issues 2, 4, 5, 6, 8, 9, 10 and 12 come from code and configuration reading.
-- Fast suite with `python -m unittest discover`: 432 tests, 1 failure, 56 skipped. The failure is
-  `test_package`, which compares `THIRD_PARTY_NOTICES.txt` with the stale editable install in `.venv`
-  (issue 13). Documentation checks run after these record changes.
-
-Not run:
-
-- Live serving, backup or restore, to leave the host's shared `loaf` deployment untouched.
-- Anything that needs `sudo`.
-- An end-to-end XSS run through Open WebUI's file viewer for issue 5.
-
-## 2026-12-02 16:19:59 +0100 — Verify the Debian template and committed package defaults
-
-- `loaf package --dry-run` and `loaf package debian` reported "config/ at Git commit 911019e; uncommitted
-  changes in config/ are not packaged". At that point `config/config.ini` had a staged, uncommitted move
-  of `gpu_backend`.
-- The built `loaf_0.10.0+build.5_all.deb`:
-  - Its embedded defaults match `git show HEAD:config/config.ini` except the normalized `models_file` line.
-  - Its `/etc/loaf/config.ini` follows HEAD's order, not the staged one.
-  - It has no active setting and lists every new key commented with its default.
-  - It marks the defaults of `ollama_image`, `webui_image` and `apt_source_file` among their alternatives,
-    and shows `secret_file = /etc/loaf/terminal-server.key`.
-- New tests cover the template output, the setting coverage of the shipped defaults, and the committed,
-  explicit and untracked default sources. Fast suite: 433 tests, all passing, 56 opt-in skips.
-  Documentation checks pass.
-- Not run: installing the package, which needs sudo, and a release tag build.
-
-## 2026-12-02 16:03:48 +0100 — Verify the AMD status section, status runtime and AMD-capable GPU tests
-
-Scope: WSL2 development host without an AMD GPU; the default deployment (CUDA 12 images) for runtime;
-temporary projects with `gpu_backend = rocm` for the AMD section.
-
-- Status runtime on the default deployment, three runs: 1.89 s, 2.06 s and 2.11 s, against 2.91 s before.
-  Same sections, lines and order.
-- AMD section with the real CUDA image as the probe target:
-  - Without ROCDXG: FAIL for the host files, SKIP for the probe, and the test suite table listing the files.
-  - With an empty fake ROCDXG: OK for the four host files, FAIL "ROCm runtime … missing" and FAIL "discovered
-    no ROCm GPU (found cpu)" with the `-v` hint.
-  - With `-v`: each host file, the visible GPUs and the discovery log lines.
-  - The ROCm probe took 0.91 s.
-- `loaf test --check-deps`: "GPU inference (NVIDIA CUDA) — missing: nvidia-smi, NVIDIA GPU access" with the
-  default settings; "GPU inference (AMD ROCm) — missing: …/librocdxg.so, …/dids.conf" with ROCm settings.
-- `RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 GPU_BACKEND=rocm`: the precondition "AMD ROCm GPU in Docker" failed
-  in 0.4 s with the missing files, before any download.
-- Fast suite: 431 tests, all passing, 56 opt-in skips. Documentation checks pass.
-- Not verified: the GPU model workflow on an AMD GPU.
-
-## 2026-12-02 15:17:47 +0100 — Re-verify ROCm after the specification and warning updates; Docker cleanup
-
-- Fast suite: 430 tests, all passing, 56 opt-in skips. `test_acceleration` with `RUN_DOCKER_TESTS=1`: 9 pass,
-  1 skipped, because the recipe test needs the deleted upstream ROCm image (it passed at 15:09).
-  Documentation checks pass.
-- With the installed launcher on this WSL2 host, dry runs selected `compose.rocm-wsl.yml`, or
-  `compose.cpu.yml` with `--cpu`. A real `run offline` without ROCDXG was refused with the missing
-  `librocdxg.so` and `dids.conf`, and created no containers.
-- The CI failure from the GitHub Verify log is the test fixed at 15:09. `tests.test_debian` passed on
-  Debian 12 and 13 then; the code has not changed since.
-- Docker cleanup for the default deployment (`loaf`, CUDA 12 recipe):
-  - Removed the upstream images `ollama/ollama:0.40.18-rocm` and `ollama/ollama:0.40.18`,
-    `debian:12-slim` and `debian:13-slim`, all pulled during this session's builds and tests, plus the
-    superseded untagged Open WebUI image with its stopped `loaf-open-webui-online-1` container, and the
-    2.9 GB build cache. About 11.3 GB freed.
-  - Kept the six `loaf/*:latest` images, all four volumes with models, chats and terminal folders, the
-    project networks and the other stopped deployment containers.
-  - The next `loaf build` or `loaf upgrade` pulls the base images again, so build while connected.
-
-## 2026-12-02 15:09:00 +0100 — Verify ROCm serving without AMD hardware
-
-Scope: ToDo AMD item on the WSL2 Debian 13 host (Intel HD Graphics 630, `/dev/dxg` and DXCore present, no
-KFD, no ROCDXG, no AMD GPU). Development ran in a plain copy of the checkout with its own virtualenv; the
-verified files were then copied into the checkout. Live tests used the namespace `loaf-amdtest`, removed
-afterwards.
-
-- **Checkpoint A** (after iteration 6): the copy's fast suite passed, and dry runs selected
-  `compose.rocm-wsl.yml`, `compose.rocm.yml` or, with `--cpu`, `compose.cpu.yml`.
-- **Checkpoint B** (after iteration 9), live:
-  - Image: the `loaf-ollama-rocm` recipe built at 2.97 GB, against 3.3 GB upstream.
-  - `docker compose config` with each overlay: no NVIDIA reservation or `gpus`; AMD devices,
-    `OLLAMA_VULKAN=0` and, for WSL2, the three read-only binds.
-  - WSL2 without ROCDXG: `loaf status` reported FAIL naming `librocdxg.so` and `dids.conf`;
-    `loaf run offline` stopped with exit 1 before any Compose command.
-  - WSL2 with an empty fake ROCDXG: the container started with `/dev/dxg` and the three binds. Ollama's HIP
-    discovery crashed and Ollama reported `library=cpu`. `loaf run offline` then exited 1 with "discovered
-    no ROCm GPU (found cpu)" and the discovery lines; `loaf status` reported the same from its probe.
-  - Native platform without `/dev/kfd`: the run was refused before any change.
-  - `loaf run offline --cpu` with the ROCm image served; `Granite-4.0-H-350M` answered "OK" with
-    `ollama ps` showing `100% CPU`. `loaf restart` kept CPU serving.
-- **After the merge into the checkout:**
-  - Fast suite: 430 tests, all passing, 56 opt-in skips. It needed one `loaf setup wheels editable`,
-    because the installed package metadata held the old notices.
-  - `test_acceleration` with `RUN_DOCKER_TESTS=1`: 10 cases pass, including the recipe build, contents
-    and CPU-only discovery, and the overlay rendering.
-- **Opt-in Docker suite** (`RUN_DOCKER_TESTS=1`): 436 tests, 2 failures with one cause, which predates the
-  AMD work. `test_setup_writes_the_default_configuration_into_the_selected_directory` ran the real default
-  setup parts, and with them Docker and toolkit caching, because that test did not mock them. In the
-  network-less Debian package containers this failed. On the development host it had downloaded packages
-  into a temporary project unnoticed. The test now mocks the host parts. `tests.test_debian` then passed
-  (2 cases, Debian 12 and 13).
-- Not verified: discovery and GPU offload on AMD hardware, native or WSL2, and the opt-in GPU, CPU-model,
-  Open Terminal and MCPO suites.
-
-## 2026-12-02 14:37:19 +0100 — Verify the Open WebUI settings sync on run and restart
-
-Scope: a separate namespace `loaf-synctest` on the development host (CPU
-Ollama, terminal server, MCPO and web search disabled), with WebUI images
-built from the working tree. The default namespace's volumes were not
-touched. The deployment was removed afterwards with `loaf docker rm all --force`.
-
-- A probe inside the WebUI container changed `subagents.max_concurrent` and
-  `code_interpreter.enable` in `webui.db`, as the admin panel would. The
-  authenticated `/api/config` showed the change at once, which confirms that
-  Open WebUI reads the stored values on each request.
-- `loaf run offline --cpu` with an unchanged, running container (same start
-  time) restored `max_concurrent = 5` (the configured value) and
-  `code_interpreter.enable = true`; `/api/config` reported the restored value.
-- `loaf restart offline` restored them after the same change.
-- With `disable_startup_config_sync = true`, both `run` and `restart` kept
-  the changed values. Setting it back to `false` restored loaf's values on
-  the next run.
-- The sync command ran with exit 0 against the older `loaf/open-webui:latest`
-  image, which predates this change.
-- Unit test: stored settings are replaced unless disabled; the terminal key
-  follows the secret in both cases; missing rows are not created. Fast suite:
-  420 tests, all passing, 54 opt-in skips. Documentation checks pass.
-- Not run: MCPO and terminal connections in the live test (both disabled
-  there; covered by unit tests), and the opt-in Docker suite.
-
-## 2026-12-02 14:17:04 +0100 — Verify setup parts on all installation types
-
-Scope: ToDo item 1 on the WSL2 Debian 13 development host (Docker 26.1.5,
-Compose 2.26.1, Python 3.13.5, NVIDIA toolkit 1.20.2 installed, loaf 0.9.0
-Debian package installed, no password-less sudo).
-
-- Baseline before the change: 415 tests, 4 failures, all documentation link
-  checks caused by the moved web search proposal and the new AMD proposal.
-- Fast suite after the change: 419 tests, all passing, 54 opt-in skips.
-- Checkout, real default `loaf setup`:
-  - It cached 49 Docker packages for trixie-amd64 and found Docker installed.
-  - It cached the toolkit and the three venv packages (`python3.13-venv`,
-    `python3-pip-whl`, `python3-setuptools-whl`).
-  - It reused the editable launcher, cached and installed the test packages
-    and created the key.
-  - It built the APT test repository with 43 packages in
-    `data/install-cache/deb/test-repository/`.
-  - A second run kept or reused every result.
-- Debian system mode, through the checkout launcher with `--system setup venv
-  test-packages`: it created `/var/lib/loaf/.test-venv-1000`. The APT attempt
-  failed without a terminal for sudo, and setup continued with the wheel cache.
-- Standalone executable, freshly built: `loaf backup config installers` carried
-  `deb/docker`, `deb/nvidia`, `deb/python`, `deb/test-repository`, the
-  wheels, the Python runtimes and `tests/requirements.txt`.
-  - In a copy of the backup folder, with pip's index pointed at an
-    unreachable address, the default `./loaf --project-dir . setup` installed
-    or reused everything from the backup.
-  - It used the Docker and toolkit caches and installed the test packages
-    into `dist/tests/packages`.
-  - It created the settings, guides and key and kept the restored test
-    repository.
-- Not run: `/usr/bin/loaf` from a rebuilt Debian package (installing it needs
-  sudo), the release handoff and the opt-in Docker and GPU suites.
-- Finding: system-mode caches created by a `docker` group member are not
-  group-writable, so other members cannot update them. It is recorded in
-  [issues](../issues/issues.md).
-
-## 2026-12-02 14:17:04 +0100 — Check the agent settings proposal against the pinned image
-
-Scope: ToDo item 2. Every default and environment variable name in the
-[proposal](../proposals/done/open-webui-agent-settings.md) was read from
-`open_webui/config.py`, `env.py`, `utils/tools.py` and `utils/models.py`
-inside the local `loaf/open-webui:latest`, built from `v0.13.4-slim`.
-
-- `TOOL_OUTPUT_MAX_CHARS`, `ENABLE_AUTOMATION_WEBHOOKS` and
-  `AUTOMATION_MAX_CONCURRENT` are in the online documentation but absent from
-  the pinned image, so the proposal excludes them.
-- No chat was run with the proposed settings.
-
-## 2026-12-03 00:29:45 +0100 — Verify the Python 3.10 signing-test fix
-
-- `SigningTests` now uses `ExitStack` instead of `TestCase.enterContext`, which
-  does not exist on Python 3.10.
-- Python 3.13: both signing tests passed; full suite 450 checks with 62 skips;
-  all seven documentation checks passed. The release tests remain skipped below
-  Python 3.11 by design.
-
-## 2026-12-02 04:52:11 +0100 — Verify the default MCPO time tool
-
-- `mcpo.parse` accepts the new default `config/mcpo.json` with the single
-  `clock` server (`mcp-server-time==2026.11.27`) and rejects
-  `{"mcpServers": {}}` with `mcpServers must contain from 1 to 16 tool servers`.
-- Full suite: 416 pass, 54 skipped; documentation checks pass.
-
-## 2026-12-02 04:42:52 +0100 — Validate the Debian package tests without opt-ins
-
-- Built `loaf_0.10.0+build.16_all.deb` and installed it in a clean Debian 12
-  container.
-- Opt-in modules exist and are discoverable without execution: Docker 43, GPU 6,
-  Open Terminal 32, catalog 1, MCPO 18 test cases.
-- `loaf setup tests` prepared `/var/lib/loaf/.test-venv-0`; `loaf test
-  --check-deps` then found `aiohttp`, `httpx`, `open_terminal` and `yarl` and
-  reported only Docker and image prerequisites for Open Terminal.
-- The normal suite ran with opt-ins disabled: 416 cases, 54 skips, all passing.
-  No opt-in check was executed.
-- Fix found during validation: the test-environment module probe followed the
-  venv Python symlink and checked the launcher's interpreter; literal path
-  comparison fixes it.
-
-## 2026-12-02 04:33:48 +0100 — Verify the separated GPU opt-in run
-
-- The earlier all-opt-in run set CPU and GPU together; CPU takes precedence, so
-  the GPU tests did not run and the GPU badge stayed old.
-- A GPU-only badge run (`RUN_GPU_TESTS=1`, CPU unset) ran 425 cases with the GPU
-  inference group 6/6 and refreshed the badge. Its only error was the Debian
-  package setUp reading the shared version counter during concurrent build
-  activity; rerunning `test_debian` alone passed (2 tests, 45 s).
-- The testing guide now lists separate CPU and GPU commands.
-
-## 2026-12-02 04:13:28 +0100 — Verify the dependency test on Python 3.10
-
-- GitHub's Verify matrix runs Python 3.10, where the CLI baseline is not
-  complete because the setup and release tests require 3.11. The
-  all-suites-ready test now skips below 3.11 instead of asserting against an
-  incomplete baseline.
-- Python 3.13: 416 checks passed with 54 skips; documentation checks passed.
-  The 3.10 path is covered by the skip condition (no local 3.10 interpreter).
-
-## 2026-12-02 04:06:25 +0100 — Verify stop output and the CI workflows since v0.9.0
-
-- `loaf stop` now emits one `down` pass; the non-optional line
-  "Going to remove ..." is gone. Networks used by a kept profile stay.
-- Verify workflow: Docker-free suite passed (416 checks, 54 skips); Debian
-  package test passed (2 tests, 52 s); a wheel built from the working tree
-  installed and passed the package-data and license checks, `setup`,
-  `download --dry-run`, `setup terminal-server-key`,
-  `run offline --cpu --dry-run` and `integration tether`.
-- Release workflow: the workflow files are unchanged since v0.9.0. A full
-  release build from a temporary committed/tagged snapshot produced the
-  standalone, wheel, Debian package and checksums, and
-  `release_handoff.py` passed in 107 s. The direct build from the dirty checkout
-  uses `git archive HEAD`, so it intentionally excludes uncommitted files.
-- Opt-in reruns: the previously failing Debian, terminal cold-restart and
-  terminal APT restart cases now pass; the CPU model workflow passed 6 tests.
-
-## 2026-12-02 03:47:02 +0100 — Fix and spot-check the opt-in regressions
-
-- Scope: the three failures from the running opt-in suite.
-- `docker compose config` now succeeds for `offline + terminal`,
-  `download + online + offline`, and all optional profiles, so no dependency
-  points at an undefined inactive-profile service.
-- `bash -n scripts/build-release.sh` passes and no `migrate_install_cache`
-  reference remains. The terminal APT fixture disables web search.
-- Ran the Docker-free `test_config`, `test_readiness` and `test_testdeps`
-  modules: 32 passed. Did not start another Docker/opt-in run while the other
-  suite was active; the Debian build and terminal/GPU workflows should be
-  re-run once it is idle.
-
-## 2026-12-02 03:39:27 +0100 — Verify the test-suite dependency report
-
-- Scope: `loaf test --check-deps` and the `loaf status` Test suites section.
-- The report lists CLI baseline, Docker/Compose, CPU model workflow, GPU,
-  Open Terminal, model catalog and MCPO. Open Terminal checks `aiohttp`,
-  `httpx`, `open_terminal`, `yarl`, `ip`, `dpkg-deb`, Docker 26+ and the
-  terminal image; catalog and MCPO check their network hosts; model
-  suites check the local images.
-- `loaf test --check-deps` exited 0 with all suites ready on this host and
-  reports `SKIP ... missing: ...` when a probe is stubbed to fail. `loaf status`
-  prints the same table. The CLI option tests cover misuse and `--badges`
-  conflict.
-- Full baseline: 416 checks with 54 skips; all six documentation checks passed.
-
-## 2026-12-02 03:31:46 +0100 — Verify the pre-1.0 cleanup and status/service condensation
-
-- Scope: removing pre-1.0.0 compatibility and the low-risk complexity audit
-  items.
-- Checked that no productive code reads the removed shims: the install-cache
-  migration, `docker-project` cleanup, renamed settings and `internet` alias
-  are gone with their tests. `[tests] allow_legacy_terminal_bridge` is still
-  read through `ALLOW_LEGACY_TERMINAL_BRIDGE` by
-  `test_terminal_server.TestTerminalServer.bridge_options`, so it was kept.
-- `readiness.check` now delegates to Docker, configuration, image and storage
-  helpers; the status test that checks both profiles, optional services and
-  the WebUI port passes unchanged. Service/profile literals come from
-  `deployment.py`; readiness no longer imports `PROFILES` from `cli`.
-- The refactor was applied against a `/tmp` backup and only kept after the full
-  suite passed; no git merge or commit was made. Full baseline: 412 checks
-  with 54 skips; all six documentation checks passed.
-
-## 2026-12-02 03:17:30 +0100 — Verify the web search confirmation and banner
-
-- Scope: `[web_search] confirmation` and the persistent banner that replaces
-  the repeated Open WebUI Continue dialog.
-- Checked that `confirmation = false` sets `ENABLE_WEB_SEARCH_CONFIRMATION` to
-  false and seeds `WEBUI_BANNERS` with the disclosure; the startup sync adds the
-  loaf banner while confirmation is off, preserves administrator banners, and
-  removes only the loaf banner when confirmation is on. The default keeps the
-  per-request dialog and an empty banner list.
-- Full baseline: 414 checks with 54 skips; all six documentation checks passed.
-- Not run: a live Open WebUI chat acknowledgement; the banner and confirmation
-  paths are covered by the config and startup-sync tests.
-
-## 2026-12-02 03:09:35 +0100 — Verify the new model profiles and capacity figures
-
-- Scope: the 24/48/80 GB model examples and the new capacity-planning guide.
-- Checked the example INIs parse and download specifications resolve at the
-  Hugging Face registry: Qwen3-30B-A3B Q4_K_M, Qwen3-32B Q6_K,
-  Qwen2.5-Coder-32B Q4_K_M and Q8_0, and Llama-3.3-70B Q4_K_M. The opt-in
-  `test_catalog` run passed.
-- Recalculated the KV cache from published layer and head dimensions and used
-  90% usable VRAM, FP16 KV and a 3–4 GB reserve for the tables. The figures are
-  estimates; H100/B300 rows are calculations, not shipped model sets.
-- Full baseline: 414 checks with 54 skips; all six documentation checks passed.
-
-## 2026-12-02 03:04:19 +0100 — Verify the single dependent Compose pass
-
-- Scope: Compose dependency wiring and the collapsed run/restart/stop passes.
-- Checked the rendered Compose configuration: Open WebUI depends on Ollama and
-  optionally on MCPO and SearXNG (`required: false`), and the terminal server
-  depends optionally on either WebUI. Inactive profiles are skipped.
-- `loaf run` now emits one `up` for serving plus optional services; `restart`
-  emits one `up --force-recreate` after the other-profile stop; `stop` keeps its
-  single `rm --force --stop`. Settings injection is preserved because the
-  recreated container re-runs `start-webui.py`/`mcpo_connections.py`, and the
-  named volumes survive.
-- Updated the launcher, package, MCPO and terminal tests. Full baseline: 414
-  checks with 54 skips; the opt-in Compose contract suite passed 15 checks; all
-  six documentation checks passed.
-
-## 2026-12-02 02:57:58 +0100 — Verify the restart pass, MCP research and example rename
-
-- Scope: `loaf restart` output, MCP example research and the renamed code
-  example.
-- `loaf restart` now emits one `down [SERVICES]` step for the current profile,
-  so Compose stops and removes a container in one pass; the launcher tests
-  cover the restart plan and its dry run. `loaf stop` still uses
-  `rm --force --stop`, which keeps networks.
-- Tested `mcp-server-code-runner@0.1.8` with the real MCPO preparation. It
-  writes a non-JSON banner to stdout and broke the JSON-RPC probe, so it was
-  rejected. The already-verified `mcp-sqlite-tools@0.1.1` results tool stays in
-  the general example.
-- Renamed the general example to `docs/examples/mcpo/mcpo.code.json`; the
-  validation test covers all three examples. Full baseline: 414 checks with 54 skips; all six
-  documentation checks passed.
-
-## 2026-12-02 02:52:23 +0100 — Verify the single-pass stop
-
-- Scope: `loaf stop` no longer prints each container twice through separate
-  `stop` and `rm` steps.
-- Checked the plan for all services and for one serving profile: a single
-  `docker compose rm --force --stop` step carries the selected services. The
-  manual Compose check confirmed it stops and removes in one pass and leaves
-  networks in place. `--no-remove-containers` still emits `stop` alone, and
-  `loaf restart` uses the same step.
-- Updated the launcher plan tests and dry-run descriptions. Full baseline: 414
-  checks with 54 skips; all six documentation checks passed.
-
-## 2026-12-02 02:48:31 +0100 — Verify the terminal key sync on WebUI start
-
-- Scope: the Open WebUI startup sync now updates the saved loaf terminal
-  connection's bearer key from the current secret.
-- A database fixture with an old key, a display name and an extra connection
-  confirmed that only the loaf connection's `key` changes; its name, enabled
-  state and the other connection stay untouched. Without a preset key the
-  stored key is left as it is.
-- Updated the setup message and the terminal server guide to remove the manual
-  admin-settings step. Full baseline: 414 checks with 54 skips; all six
-  documentation checks passed.
-- Not run: a live WebUI start with a replaced key; the startup sync is covered
-  by the database test, and the earlier WebUI E2E start already exercises the
-  same entry point.
-
-## 2026-12-02 02:43:36 +0100 — Verify the consolidated image declarations
-
-- Scope: all pinned Docker image declarations in the working and packaged
-  `config.ini` now live under `[images]`.
-- Checked that `[images] web_search_image` loads into `Settings.web_search_image`
-  and `LOAF_WEB_SEARCH_BASE_IMAGE`; `[web_search]` no longer carries an image
-  key. The other image settings remain `ollama_image`, `webui_image` and
-  `terminal_server_image`.
-- Updated the config test, the web search and configuration guides and the
-  proposal example. Full baseline: 413 checks with 54 skips; all six
-  documentation checks passed.
-
-## 2026-12-02 02:33:56 +0100 — Verify version paths and the status warning format
-
-- Scope: `loaf version` data/config paths and the formatted shared-namespace
-  warning in `loaf status`.
-- Checked a source checkout: version reported `data/` and `config/` under the
-  checkout; the documented Debian paths are `/var/lib/loaf` and `/etc/loaf`.
-  The shared-namespace warning now prints a header and indented lines, and the
-  status report still passes.
-- The updated deployment test covers the checkout and Debian path lines. Full
-  baseline: 413 checks with 54 skips; all six documentation checks passed.
-- Also re-verified the MCPO example sets with the real pipeline: general
-  coding/reasoning, hardware and Python examples each prepared and probed every
-  server successfully. The default MCPO setting is now false.
-
-## 2026-12-02 02:07:51 +0100 — Verify parser hardening and warning annotations
-
-- Scope: the 11 Code Scanning alerts in `findings.json` and the manual review.
-- Hardened and checked: `setup.apt_source_hosts` parses APT `.list` and
-  deb822 `.sources` URI hosts; `readiness.probe_address` maps wildcard binds to
-  loopback; `archive_installers` warns on a stale test-wheel cache; the
-  standalone test target is cleared before installing.
-- Added tests for the APT host parser, the wildcard probe mapping, and target
-  cleanup. The readiness test still asserts a direct `127.0.0.1` bind, which
-  the loopback change does not affect.
-- Annotated the remaining sites: test-only secret fixtures, diagnostic logging
-  without key material, and the intentional plaintext backup of internal WebUI
-  and terminal data.
-- Outcome: the Docker-free baseline passed 412 checks with 54 skips; all six
-  documentation checks passed. The author dismisses the alerts with the
-  recorded reasons.
-- Not run: a fresh CodeQL scan after the changes.
-
-## 2026-12-02 01:53:55 +0100 — Verify restore destinations for all three deployment types
-
-- Scope: a live check that one backup restores settings and cached installers
-  into the destination each installation type expects.
-- Built a real backup from this checkout with `config` and `installers`, then
-  restored it into three fresh targets with
-  `python-package/tests/restore_destinations_check.py`:
-  - source checkout: settings to `<project>/config`, wheels and
-    `tests/requirements.txt` to `<project>/data/install-cache`;
-  - standalone: settings to `<project>/config`, installers to
-    `<project>/dist/install-cache`;
-  - system/Debian: settings to the system config directory, installers to
-    `<data>/dist/install-cache`.
-- In each target the restored test requirements resolved offline with
-  `pip install --dry-run --no-index --find-links <restored wheels>`, and the
-  wheel record and pinned wheels were present.
-- Outcome: all three destination checks passed. This confirms the archive
-  carries and places the test dependencies correctly per installation type.
-- Not run: Docker-backed types (images, models, webui, terminal, mcpo) and the
-  system group ownership of restored files, which need Docker and a
-  root-owned group; those remain covered by the opt-in Docker suites and the
-  existing transfer tests.
-
-## 2026-12-02 01:42:43 +0100 — Verify test dependencies travel to offline restores
-
-- Scope: ToDo item 1, whether `aiohttp`, `httpx`, `open_terminal`, `yarl` and
-  their requirements reach an offline restore in every packaging channel.
-- Checked a real `loaf backup installers` archive: the nested `installers.tar`
-  carries `aiohttp-3.11.16`, `httpx-0.28.1`, `open_terminal-0.17.20`,
-  `yarl-1.19.0`, the remaining transitive wheels and
-  `.loaf-test-wheel-cache.json`. Restore staging kept 61 wheels and the record,
-  and `pip install --dry-run --no-index --find-links <restored cache>
-  --requirement tests/requirements.txt` resolved offline with exit 0.
-- The checkout and non-checkout cache layouts are covered by
-  `test_installers_type_carries_the_test_wheel_cache`; the archive now also
-  carries `install-cache/tests/requirements.txt` for offline setup.
-- Standalone reuse-pip check: the extracted `python-build-standalone` runtime
-  (`/tmp` copy of the cached 3.13.18 runtime) installed `aiohttp 3.11.16`,
-  `httpx 0.28.1`, `yarl 1.19.0` and `open_terminal 0.17.20` from the wheel
-  cache with `--no-index --target` and imported all four. The runtime ships
-  pip, so no ensurepip restoration is needed.
-- Audit fixes made in the same tree: SearXNG stays running when only the other
-  serving profile is stopped, `--attach` follows its logs, the shared stop
-  decision includes web search, a `websearch.image_name` helper replaces list
-  ordering, and `python3-venv` is now a Debian dependency.
-- Outcome: the Docker-free baseline passed 410 checks with 54 skips; all six
-  documentation checks passed.
-- Not run: a build of the final standalone executable and a Debian virtualenv
-  creation on a fresh offline host. The reuse-pip path was verified with the
-  same runtime and wheel cache directly.
-
-## 2026-12-01 22:04:21 +0100 — Verify the SearXNG web search backend
-
-- Scope: the uncommitted web search implementation and the independent audit
-  of it.
-- Checked the Open WebUI v0.13.4 source for the `searxng` engine and the
-  stored keys `web.search.enable`, `web.search.engine`,
-  `web.search.searxng_query_url`, `web.search.searxng_language` and
-  `web.search.result_count`. The startup sync now rewrites them, so a change
-  to `[web_search]` reaches an existing database.
-- Audit findings resolved: the pinned image was corrected to the existing
-  multi-arch tag `searxng/searxng:2026.12.1-6438ff578` (verified with
-  `docker manifest inspect`); `settings.yml` was added to the wheel package
-  data; the internal control network expectation was updated and a SearXNG
-  Compose contract test added; the image's anonymous settings and cache
-  volumes are replaced by a read-only bind and a tmpfs; `--no-web-search` is
-  in the backup help; the third-party notice and commercial audit mention
-  SearXNG.
-- Outcome: the Docker-free baseline passed 406 checks with 69 skips; all six
-  documentation checks passed; the opt-in `test_docker.ComposeContractTests`
-  passed 15 checks with `RUN_DOCKER_TESTS=1`.
-- Live check: `python-package/tests/web_search_live.py` built `loaf/searxng`
-  from the pinned base, started it with the Compose settings bind and tmpfs
-  cache, got `/healthz` 200 and a `/search?format=json&q=wikipedia` response
-  with 25 results.
-- End-to-end check: `python-package/tests/web_search_e2e.py` started the
-  packaged Compose `open-webui` and `searxng` services without Ollama, signed
-  up the first WebUI admin, and called Open WebUI's authenticated
-  `/api/v1/retrieval/process/web/search` endpoint. It returned 5 results
-  through SearXNG. Containers, volumes and test images were removed.
-- Not run: a model-driven `web_search` tool call in a chat stays out of scope;
-  this checked the retrieval endpoint that the tool uses. The author-owned
-  architecture and testing specifications were not changed; their service,
-  network and image lists still need the author's update.
-
-## 2026-12-01 21:09:08 +0100 — Verify the Kilo test alignment and the default terminal machine
-
-- Scope: the uncommitted Kilo integration test alignment and the new Open WebUI
-  startup sync that makes loaf's Open Terminal the default machine.
-- Checked the field names against Open WebUI v0.13.4 source: the global value is
-  the `models.default_metadata` config row, the model default machine is
-  `meta.terminalId`, and the capability is `meta.capabilities.terminal`. The
-  connection id matches the preset in `start-webui.py`.
-- Independent audit findings resolved in the working tree: the startup sync now
-  treats the stored `terminal_server.connections` row as authoritative over the
-  environment preset and requires an enabled terminal connection; the restore
-  cleanup also removes loaf's `terminalId`; the unapproved specification edit
-  was reverted and the behaviour stays documented in `docs/terminal-server.md`;
-  the completed ToDo item was removed; the Kilo guide and generated comment now
-  describe the shell-only restriction instead of edit approvals.
-- Outcome: the Docker-free baseline passed 400 checks with 68 skips; all six
-  documentation checks passed. The failed timings write is the pre-existing
-  root-owned `data/tests/runtime_measurements.json`.
-- Not run: the opt-in Docker, GPU, model-workflow and live Open Terminal suites
-  stayed disabled, so the new defaults were not exercised against a running
-  Open WebUI. Follow-up: assert the defaults through the live terminal check.
-
-## 2026-11-30 21:28:51 +0100 — Check the Debian package with a staged standalone launcher
-
-- Built a Debian package from a staged source archive containing the generated
-  launcher and an existing release wheel. The package contained the executable
-  at its installed path and included the verification tests. The duplicate
-  launcher was absent from the verification sources.
-- Bash syntax and all six documentation tests passed. Lintian was unavailable
-  locally. The full release workflow was skipped.
-
-## 2026-11-30 21:07:54 +0100 — Verify subtest log output across Python versions
-
-- Reproduced the reported assertion failure on Python 3.10.22. The log contained
-  the expected traceback and captured stdout, with indentation on the stdout
-  line. The updated assertion passed with both log formats.
-- The Docker-free suite passed on Python 3.10.22 with 319 passes and 79 skips,
-  Python 3.11.18 with 329 passes and 69 skips, and Python 3.13.5 with 346 passes
-  and 53 skips. The Python 3.13 environment used the pinned test dependencies.
-
-## 2026-11-30 20:55:40 +0100 — Verify configurable test log paths
-
-- CLI fixtures wrote logs at a relative path with spaces and an absolute
-  path outside the project. The Debian launcher test checked resolution
-  of a relative path under the system data directory.
-- The checkout baseline passed 346 checks with 53 skips and wrote
-  `data/tests/test.log`. The separate root-owned timings file rejected updates.
-- The Debian 13 install and purge smoke test passed and verified the default
-  `/var/lib/loaf/tests/test.log`. The bundled suite passed 328 checks with
-  70 skips. Both baselines used the default test opt-ins.
-
-## 2026-11-30 20:47:35 +0100 — Verify detailed test logs
-
-- CLI fixtures checked passing and skipped results, captured stdout and stderr,
-  failure tracebacks, and output produced after a subtest failure. A failed
-  precondition kept its terminal diagnostic concise and recorded the traceback
-  in the file. The fixtures also checked replacement of the previous log.
-- The checkout baseline passed 345 checks with 53 skips and wrote
-  `data/tests/test.log`. The separate root-owned timings file rejected updates
-  from the test user.
-- A disposable Debian 13 install and purge smoke test passed and checked
-  `/var/lib/loaf/test.log` after the bundled suite ran. The bundled suite passed
-  327 checks with 70 skips. Both baselines used the default test opt-ins.
-
-## 2026-11-30 20:37:14 +0100 — Verify estimates for new and opt-in tests
-
-- CLI fixtures added a new case and enabled a previously skipped opt-in case.
-  The affected group and total showed `n/a`, the measured group kept its ETA,
-  and repeating the opt-in run restored the estimates.
-- The checkout baseline passed 345 checks with 53 skips. Its root-owned timing
-  file could not be updated by the test user. In a disposable checkout, the
-  first non-verbose run recorded the timings and the next showed a total ETA.
-  Both runs passed 345 checks with 53 skips.
-
-## 2026-11-30 20:27:32 +0100 — Verify Debian deployment selection
-
-- Reproduced the checkout selection with the installed launcher's download
-  preview. A rebuilt, signature-verified package selected `/var/lib/loaf`
-  for build, download, status and stop from that directory and used the
-  checkout when selected with `--project-dir`.
-- The Debian 13 install and purge smoke test passed. It checked the bundled
-  test suite from a directory with checkout tests, explicit local settings,
-  and that only the system configuration could override code-signature
-  failures for a bare system command. The bundled suite passed 326 checks
-  with 70 skips.
-- The checkout baseline with pinned dependencies passed 344 checks with
-  53 skips. Docker and network test opt-ins were disabled for both baselines.
-
-## 2026-11-30 20:09:48 +0100 — Verify progress during the package reset test
-
-- The focused reset test checked the command's success message in captured
-  output and confirmed the fixture counter was reset.
-- Ran non-verbose `loaf test --badges` in a 100-column pseudo-terminal.
-  The section and total progress bars appeared, and the reset message was
-  absent from the transcript. The baseline passed 343 checks with 53 skips.
-
-## 2026-11-30 20:05:27 +0100 — Verify test setup selects the launcher installation
-
-- The installed package reproduced the issue from the checkout by planning
-  to install test wheels into `/usr`. A rebuilt, signature-verified Debian
-  package previewed APT and the per-user system test virtualenv from the same
-  directory. The explicit `--project-dir` preview and the checkout launcher
-  selected the respective checkout virtualenvs.
-- The focused tests exercised dependency setup dispatch and dry-run output.
-  The checkout baseline passed 343 checks with 53 skips. Docker and network
-  workflows were disabled.
-
-## 2026-11-30 19:51:09 +0100 — Verify local build numbering and release versions
-
-- Built the standalone executable, wheel, and Debian package in a disposable
-  checkout. Each reported `0.8.1+build.1`, and the Debian package carried the
-  same standalone executable. A second build produced `0.8.1+build.2`.
-  The reset preview kept the stored count, the build lock blocked a concurrent
-  reset, and the next build after reset reported `0.8.1+build.1` again.
-- Built a temporary `v0.8.1` tag with an existing local counter. The artifacts
-  used version `0.8.1`, the counter stayed at `23`, and `SHA256SUMS` verified.
-  `dpkg` ranked build `10` above build `9` and `0.8.2` above both.
-- The checkout baseline passed 342 checks with 53 skips. Docker and network
-  workflows were disabled.
-
-## 2026-11-30 19:38:15 +0100 — Verify APT setup for system tests
-
-- The setup and deployment tests checked that the system preview lists
-  the APT packages and that wheel installation follows a successful APT
-  run, an APT error, and a missing `sudo` executable.
-- APT simulation on Debian 13 resolved the three packages with no removals.
-  The host package set was left unchanged.
-- The checkout baseline with the pinned wheels in a disposable virtualenv
-  passed 340 checks with 53 skips. Docker and network workflows were disabled.
-
-## 2026-11-30 19:31:56 +0100 — Verify test preconditions
-
-- The CLI fixture covered disabled checks, shared checks, an independent
-  check continuing after a prerequisite failure, and continuation after all
-  checks passed. It also checked the badge counts.
-- The local Docker run reported missing `loaf/ollama-online:latest`,
-  `loaf/ollama-offline:latest`, and `loaf/open-webui:latest` and stopped after
-  the precondition group. GPU access was skipped because its image was absent.
-  A CPU run checked scratch space and reported a deliberately missing Open
-  Terminal image override. The Docker workflows require the local images
-  before further verification.
-- With the checkout virtualenv's Open Terminal 0.18.9, the runner unit test
-  failed to end its subprocess. The new check reported the 0.17.20 requirement
-  before starting the suite. A disposable virtualenv with the cached pinned
-  test wheels ran `loaf test -v --badges` with 339 passes and 53 skips.
-
-## 2026-11-30 19:13:10 +0100 — Verify overall test progress
-
-- Ran the CLI with stderr attached to pseudo-terminals of 65 and 120
-  columns. The half-complete overall bar appeared on a second line at 65
-  columns and beside the section bar at 120 columns. The package tests
-  checked resizing and clearing the two progress rows before diagnostics.
-- The checkout suite passed 322 cases with 68 skips. All 31 packaging
-  and documentation checks passed in the focused run.
-
-## 2026-11-30 19:07:19 +0100 — Verify progress and failure output
-
-- Reproduced the failing CLI assertion for the missing separator. The
-  packaging and documentation suites passed all 30 cases after the fix.
-  A forced concurrent refresh stayed outside failure and fixture error
-  tracebacks in both terminal and redirected output.
-- The checkout suite passed 321 cases with 68 skips. File permissions
-  prevented this run from updating the checkout's timing cache. The
-  disposable CLI tests passed their timing persistence checks.
-
-## 2026-11-30 19:01:51 +0100 — Verify quiet GPG smoke output
-
-- All eight release tests passed with verbose unittest output and buffering
-  disabled. A successful verification printed no GPG messages. Replacing
-  the fixture tag with an unsigned tag reported the missing signature.
-
-## 2026-11-30 18:59:21 +0100 — Verify disposable smoke signing keys
-
-- Reproduced the cleanup and transfer fixture failures using a simulated
-  host Git signing configuration. With fixture isolation, the checkout
-  suite passed 321 of 389 cases and never called the simulated host signer.
-  The signed-tag smoke case generated a key in a temporary GPG keyring and
-  verified the tag. The 68 skips covered opt-in workloads and optional Open
-  Terminal dependencies.
-- The Debian package build and archive checks passed while
-  `LOAF_SIGNING_KEY_FILE` pointed to a missing release key. All six
-  documentation checks passed.
-
-## 2026-11-30 18:45:11 +0100 — Verify the Debian, CLI and release development cycle
-
-- The final checkout suite ran 388 cases with 335 passes and 53 opt-in
-  skips. The six documentation checks passed separately. A fresh quiet
-  run explained its unavailable ETA, and a later run showed section and
-  overall estimates from `data/tests/runtime_measurements.json`. Cases
-  covered missing and skipped measurements and preservation of unrelated
-  files during portable deployment cleanup.
-- All 14 Compose contract checks and both Debian package checks passed.
-  The latter installed the signed package, ran its bundled suite and
-  recorded timings and badges, rejected a missing installation marker and
-  modified program data, honored the explicit signature override with a
-  warning, and purged the package in disposable Debian 12 and 13 containers.
-- A build with custom system directories produced the configured conffiles
-  and systemd working directory. A disposable Debian-based terminal image
-  generated the optional APT repository. Its package index and source
-  files round-tripped through the installers archive.
-- A standalone executable passed normal startup and license output.
-  Missing runtime metadata, an altered launcher header and a changed
-  payload each failed verification. The explicit override retained the
-  warning and allowed startup. The GitHub attestation workflow passed
-  local YAML parsing. GitHub did not run a tagged release in this cycle.
-- Kilo Code 7.8.40 loaded the generated configuration. Independent
-  verification covered signed selectors, system and virtualenv key
-  rotation and failure handling, Debian 12 source extraction, and
-  checkout and portable layouts. The live model, WebUI, Open Terminal
-  workspace and MCPO deployment workflows were outside this run.
-
-## 2026-11-30 13:59:50 +0100 — Verify WebUI API keys and MCPO tool defaults
-
-- Checked the API key and model defaults against Open WebUI v0.13.4.
-  The backend uses `auth.enable_api_keys` and `models.default_metadata`.
-  The frontend uses each model's `toolIds` for new chats.
-  [Open WebUI config](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/config.py) ·
-  [Chat defaults](https://github.com/open-webui/open-webui/blob/v0.13.4/src/lib/components/chat/Chat.svelte)
-- Startup fixtures checked fresh defaults, saved API key settings, `all`
-  and `none` transitions, MCPO shutdown cleanup, and preservation of
-  connection access grants and unrelated tools. All 14 Compose rendering
-  checks passed, including both serving profiles. The baseline suite ran
-  383 cases with 314 passes and 69 skips. The sandbox could not access the
-  Docker daemon to run live WebUI or MCPO workflows.
-
-## 2026-11-30 13:52:09 +0100 — Verify the Kilo Code integration
-
-- Verified the generated JSONC using the VS Code extension's bundled Kilo
-  runtime 7.8.40 in a disposable global config. Kilo reported no config
-  warnings, listed the selected model and resolved a fixture API key from
-  the environment. Upstream Open WebUI v0.13.4 defines both generated API
-  routes.
-- The CLI regression test checked an IPv6 address, custom context length,
-  model aliases and overrides, and exclusion of the key from stdout. The
-  baseline suite ran 382 cases with 313 passes and 69 skips. A live editor
-  request to Open WebUI was outside this run because the sandbox denied
-  network sockets.
-
-## 2026-11-30 13:37:07 +0100 — Verify the systemd authorization guidance
-
-- The packaged and generated units invoke `loaf run offline --attach`.
-  Upstream systemd 257 source confirms that its polkit helper skips agent
-  startup for root clients. Debian 13 lists `pkttyagent` in `polkitd`.
-- All 11 documentation and integration tests passed. The workspace could
-  not access the systemd system bus, so live service startup remains unverified.
-
-## 2026-11-30 13:28:06 +0100 — Verify current-directory restores
-
-- Using simulated Debian deployment selection, restoring `config` with an
-  explicit archive wrote the settings in the current directory and left the
-  fixture's system state empty. A dry run reported the selected destination
-  and created no files. Running `loaf restore --with-project` in a copied
-  backup folder adopted it and preserved the moved backup contents.
-- The checkout suite ran 381 cases with 312 passes and 69 skips, including
-  opt-in workflows and tests needing optional Open Terminal dependencies.
-  All six documentation checks passed. Live Docker was outside this run.
-
-## 2026-11-30 13:18:26 +0100 — Verify checkout tests from the Debian launcher
-
-- Reproduced the repeated `/usr/local/bin/loaf` errors with the installed
-  `/usr/bin/loaf`. The Debian package started the suite with system Python,
-  whose default script directory was `/usr/local/bin`. The suite expects an
-  editable checkout and its console script.
-- Built the updated Debian package offline and ran its extracted launcher
-  with its Python package path redirected to the staging directory. Both
-  the checkout and staged Debian launchers ran 379 cases with 310 passes
-  and 69 skips. Skips included opt-in workflows and optional Open Terminal
-  dependencies.
-- A disposable checkout verified relative project and configuration paths,
-  `--cpu`, verbose output and badge recording. Missing checkout, missing
-  virtualenv and `--system` invocations each returned the expected diagnostic.
-  All six documentation checks passed. Live Docker workflows remain unverified
-  because the sandbox could not reach the Docker socket.
-
-## 2026-11-30 00:03:21 +0100 — Verify the Open Terminal tool palettes
-
-- The baseline `loaf test` completed 377 cases with 324 passes and 53 opt-in
-  skips. All six documentation checks passed.
-- A disposable image built from the cached Open Terminal image and the
-  checkout's provisioner passed the offline and online Open WebUI workspace
-  test. Both profiles discovered all 16 standard tools. The test wrote
-  quoted multiline text, found it with structured searches, rejected an
-  ambiguous replacement, applied an exact edit and verified its contents.
-  The file was private to its chat and writes from another account were
-  rejected. The offline profile switched to the five-tool reduced palette
-  at restart and reopened its saved workspace.
-- A CPU-only first-call probe used the default Granite 4.0 H 350M and the
-  actual tool definitions converted by Open WebUI. Granite chose direct
-  read, write and shell tools and answered a general question without a
-  tool. It omitted one requested line when writing, chose a full rewrite
-  for a targeted edit and supplied a glob as a directory argument in a
-  search. The reduced palette selected `run_command` for `pwd`. The probe
-  inspected the calls without executing them.
-
-## 2026-11-29 23:41:00 +0100 — Verify Debian deployment selection
-
-- Built the Debian package and installed and purged it in clean Debian 12 and
-  13 containers. Both package tests passed. The install checks supplied a
-  competing Python package and `/usr/local/bin/loaf` to exercise the Debian
-  launcher and maintainer script. Deployment previews checked system fallback,
-  local settings precedence and `--system` from a configured project.
-- Reproduced the missing `/prj/config` error using the checkout launcher from
-  `/prj`. The updated checkout launcher suggests the installed Debian launcher,
-  which produced the system status plan from the same directory.
-- All 175 focused checks passed. The baseline `loaf test` completed 377 cases
-  with 324 passes and 53 opt-in skips. The documentation checks passed after
-  updating the remaining Debian command examples.
-
-## 2026-11-29 23:16:51 +0100 — Verify the wheel smoke test with Open Terminal enabled
-
-Reproduced the missing terminal-key error by replaying the original Verify
-wheel step on Python 3.10. The updated step passed on Python 3.10, 3.11, and
-3.13 from clean source archives using cached build wheels. Each run created
-the key with mode `0600` and included Open Terminal in the offline CPU plan.
-
-## 2026-11-29 22:53:01 +0100 — Verify cross-filesystem virtualenv rollback
-
-- The previously failing rollback test passed with `TMPDIR` unset while
-  `/tmp` and `/var/tmp` were on different filesystems. A second fixture
-  confirmed that the project-local fallback restores the previous `.venv`
-  and removes its staging directory when both temporary paths are unsuitable.
-- `loaf test` completed 376 cases with 323 passes and 53 opt-in skips.
-  `git diff --check` passed.
-
-## 2026-11-29 22:50:12 +0100 — Full GPU-enabled checkout verification
-
-Ran `loaf test -v` with Docker, GPU, catalog, Open Terminal and MCPO checks
-enabled. The host was Debian 13 under WSL2 with Python 3.13.5, Docker Engine
-26.1.5, Compose 2.26.1 and an NVIDIA GeForce RTX 4070 Ti SUPER. The run
-completed 376 cases in 565.5 seconds with 375 passes, one failure and no skips.
-
-- Docker checks, Debian 12 and 13 package install and purge, Open Terminal,
-  MCPO, the public model catalog and all six GPU model workflows passed.
-- `test_unsuccessful_rebuild_restores_previous_environment` reproduced with
-  the fixture on `/tmp` and rollback staging on `/var/tmp`. The original
-  virtualenv was restored and an empty `dist/install-cache/` remained. The
-  isolated test passed with `TMPDIR=/tmp`, which puts both on the same filesystem.
-- All 28 focused package and documentation cases passed after changing the
-  automated report destination. The cases verified that `loaf test --badges`
-  writes the [test run record](testing.md), refreshes current and legacy badge
-  links and preserves the verification record.
-
-## 2026-11-29 22:38 +0100 — Verify quiet MCPO downloads and failure reporting
-
-- In Docker, successful npm and Python downloads printed only the aliases
-  and package pins before the CLI follow-up. Two missing packages produced
-  installer diagnostics and a failure summary, and the later tools still
-  downloaded. Two tools with missing console scripts produced separate
-  offline probe diagnostics. Neither failed definition was published, and
-  the previous generation still passed the offline check.
-- The opt-in Docker workflow passed download, offline serving, backup and
-  restore. The baseline completed 374 cases with 54 skips. Two Open Terminal
-  cases that previously stalled here were excluded.
-
-## 2026-11-29 22:30:48 +0100 — Verify grouped backup and restore output
-
-- Built the standalone executable and used it to back up, verify and restore
-  a disposable configuration. Captured the progress and summary streams
-  independently. Both backup and verify printed identical checksum rows that
-  passed `sha256sum -c`.
-- The backup and restore tests checked stage order and indentation, preview
-  fields and the next command. The baseline completed 373 cases with 54 skips.
-  Two Open Terminal cases that previously stalled here were excluded.
-- Two targeted Docker tests passed on disposable volumes. They covered
-  streaming model and WebUI data and restoring models with merge and mirror.
-
-## 2026-11-29 22:22:13 +0100 — Verify test repository setup and APT source selection
-
-- Built the Open Terminal image and used it to create a repository in
-  temporary storage and at a custom path containing spaces and a comma.
-  The generated index listed 43 Debian packages. The settings file was
-  unchanged until the test applied the printed path manually. An isolated
-  chat ran `apt-get update` and installed all six tools from the file
-  repository, including Debian's `bind9-dnsutils` provider for `dnsutils`.
-- The Docker test that toggles inherited sources in an Open Terminal chat
-  passed. A terminal image build with no custom sources and inheritance
-  disabled attempted no Debian mirror fetches and reported missing build
-  packages.
-- The baseline completed 373 cases with 54 skips. Two Open Terminal cases
-  that previously stalled here were excluded. All 31 focused setup,
-  completion, documentation and APT settings checks passed after the final edits.
-
-## 2026-11-29 22:13:01 +0100 — Verify the relocated Debian build files
-
-Built with `loaf package` and from an isolated v0.7.0 tag. Both Debian
-packages contained the expected service unit, Debian documentation,
-lintian overrides and executable maintainer scripts. The tagged archive
-contained all moved sources, and its release checksums passed. Both wheels
-excluded the build inputs. Of 42 documentation, integration and package
-checks, 40 passed and the two Docker-backed Debian checks were skipped
-because the session could not access the daemon.
-
-## 2026-11-29 22:10:43 +0100 — Verify installer cache isolation and backup launchers
-
-- Built a tagged v0.7.0 release in a disposable checkout with test files
-  tracked in both cache locations. Inspected the source archive, wheel,
-  Debian package, and standalone payload. All excluded the installer cache.
-- Ran `loaf setup venv` offline with a legacy cache. Setup moved the cache
-  and installed `.venv/bin/loaf`. The printed key-setup command worked in a
-  dry run, and the checkout root had no `loaf` file or link.
-- The baseline completed 373 cases with 54 skips. Coverage included old
-  installer archive compatibility, cache cleanup, and both backup launcher
-  paths. Two Open Terminal cases that previously stalled here were excluded.
-
-## 2026-11-29 21:54:29 +0100 — Verify temporary directory placement and ignore rules
-
-- The standalone build kept both prior INIs in private directories under
-  the selected `TMPDIR` and printed their paths. Git matched the intended
-  active ignores and left the five removed patterns visible. The checkout
-  had no adjacent INI backups or retired staging paths at the end of the checks.
-- Source restore and rollback passed with `/tmp` scratch and the destination
-  on different filesystems. The archive and cleanup tests covered retired
-  paths, including removal of an untracked managed link and protection of a
-  tracked one.
-- A fresh editable installation completed 373 baseline cases with 54 opt-in
-  skips. Two Open Terminal cases that previously stalled here were excluded.
-
-## 2026-11-29 21:43:55 +0100 — Verify the shared README and license notices
-
-Built the wheel, Debian package and standalone on Debian 13. The README
-and notice copies matched the checkout, including the wheel description.
-The default and full-text license builds matched their respective embedded
-copies and listed the review group first. The full-text build carried the
-GPL and LGPL texts. All 28 package and documentation tests passed in a
-disposable editable installation.
-
-## 2026-11-29 21:39 +0100 — Verify checkout defaults and snapshot builds
-
-- Built the Debian package, wheel and standalone from `config/`. The
-  Debian and wheel payloads contained the selected defaults as files.
-  Debian's override template was commented and the terminal-server key
-  and local APT source were excluded from the configuration payloads.
-- Built with a separate `default-config/` containing a different port and
-  model. The standalone used that profile's model, port and MCPO
-  definition. A standalone snapshot build also passed with `config/`
-  absent in the disposable checkout.
-- The baseline completed 372 cases with 54 opt-in skips after excluding
-  the two Open Terminal tests that previously stalled here. Those tests
-  cover deleting chats and enforcing the tool process timeout.
-
-## 2026-11-29 21:15:02 +0100 — Verify editable defaults in the Debian package
-
-Rebuilt the Debian package on Debian 13 and extracted it. Both files in
-`/etc/loaf` matched the corresponding embedded defaults and `conf/` files
-byte for byte. The manifest listed all three configuration files, the INI
-template was fully commented, and the payload held no terminal-server key.
-All 45 focused configuration, deployment and documentation tests passed.
-
-## 2026-11-29 21:08:41 +0100 — Verify embedded package defaults
-
-- Built all three artifacts using `conf/` and repeated the build in a
-  disposable checkout with `--default-config-dir` pointing at a path with
-  spaces. The extracted Debian launcher, installed wheel and standalone
-  executable used the selected WebUI port, model alias and MCPO definition.
-  Debian's template had no active options and its launcher generated a key
-  in the isolated system directory. The fixture key stayed out of the artifacts.
-- Rebuilt the checkout's artifacts in `dist/` and checked the installed
-  Debian template and embedded files against `conf/`. Docker socket access
-  was denied, so the container install and purge fixture was unavailable.
-- All 216 focused tests passed. The baseline completed 371 cases with 54
-  skips after excluding two Open Terminal tests that stalled here. They
-  cover deleting chats and enforcing the tool process timeout.
-
-## 2026-11-29 20:43:51 +0100 — Verify the Debian configuration flag
-
-- All 118 focused launcher, completion, configuration and documentation
-  tests passed on Debian 13 with Python 3.13.5. The CLI accepted the default
-  and an explicit directory, and rejected missing files and binary-only builds.
-- Built and extracted the customized and standard Debian packages. The
-  customized package preserved the template comments, selected values and
-  MCPO definition. The fixture key was absent from both packages.
-
-## 2026-11-29 20:38:45 +0100 — Verify custom Debian package settings
-
-- Built and extracted both custom and standard packages on Debian 13 with
-  Python 3.13.5. The custom package kept the project values with system
-  paths and listed both configuration files in the Debian conffile manifest.
-  The standard package listed only `config.ini`. Neither package held the
-  fixture key.
-- The first standalone build check picked up MCPO settings from the host
-  and failed. The isolated check passed for both packages. All 106 focused
-  documentation, launcher, guide and configuration tests passed.
-
-## 2026-11-29 19:55:50 +0100 — Verify the restored LAN guide
-
-All 11 documentation and guide export tests passed on Debian 13 with
-Python 3.13.5. The dedicated file preserves the former setup and removal
-steps. The LAN warning and instructions appear in `loaf docs local-network`
-and the exported guide. `git diff --check` passed.
-
-## 2026-11-29 19:54 +0100 — Verify LAN guide links and checkout ignores
-
-- All 72 documentation, guide export, cleanup and transfer tests passed
-  on Debian 13 with Python 3.13.5. The exported README and the former guide
-  path resolved to the consolidated LAN section.
-- Git matched 25 ignored paths and left eight expected paths visible.
-  The Debian and WSL2 setup and removal commands matched the former
-  guide. This verification covered documentation and Git behavior.
-
-## 2026-11-29 18:36:40 +0100 — Verify a fresh GitHub checkout
-
-- Replaced the checkout with GitHub `main` at `cf7b412` and verified
-  the clean source before setup. Recreated the virtualenv, cached the
-  Python, test, NVIDIA Toolkit, and Docker installers, and rebuilt the
-  local images and both packages. The host used Debian 13 under WSL2,
-  Python 3.13.5, Docker 26.1.5, Compose 2.26.1, and an RTX 4070 Ti SUPER
-  with driver 610.88.
-- The baseline completed 372 cases with 319 passes and 53 opt-in skips.
-  The full opt-in run passed all 372 cases in 584.7 seconds with the
-  legacy terminal bridge override. It covered Docker contracts and
-  lifecycle, Debian 12 and 13 package install and purge, the model
-  catalog, Open Terminal, MCPO, and all six GPU model workflows. The
-  separate CPU model run passed all six cases in 172.3 seconds.
-- The full-notice release build produced matching checksums and an
-  attached license identical to its embedded copy. The wheel installed
-  offline on Python 3.10, 3.11, and 3.13. The compact GPU chat and
-  disconnected release handoff passed, including Debian package
-  verification, restored conversation, CPU inference, and rejection
-  of a corrupt model blob. A separate installer backup and restore
-  installed the cached test packages with indexes disabled.
-- The first production Open Terminal isolation run on Docker 26 returned
-  HTTP 503 in both profiles. Two follow-up runs passed with the legacy
-  override disabled. The separate Docker 28.5.2 fixture rejected a
-  health-check interval without a start period. With a temporary
-  fixture adjustment it reached workspace startup, where Docker returned
-  HTTP 500 in both profiles. The Docker 28 isolation path remains
-  unverified. No disposable test containers, networks, or volumes
-  remained after the checks.
-
-## 2026-11-29 18:18:00 +0100 — Verify the restored setup tests command
-
-- On Debian 13 amd64, all 128 focused checks passed. The default backup
-  preview listed `installers`, and the archive regression checked the
-  installer and test wheel records. `setup tests` also ran from a
-  disposable wheel cache with package indexes disabled.
-- Both package targets rebuilt. The standalone accepted `setup tests`
-  and rejected the removed spelling. The extracted Debian completion
-  advertised `tests` and passed Bash syntax checking.
-  `git diff --check` passed.
-
-## 2026-11-29 18:15:31 +0100 — Verify the test dependency command
-
-- On Debian 13 amd64 with Python 3.13.5, all 127 setup, completion,
-  launcher, and documentation tests passed. The new spelling and legacy
-  alias previewed the same operation.
-- In a disposable virtualenv with package indexes disabled, the new
-  command reused the copied wheel cache and installed all four pinned
-  top-level packages. Both package targets rebuilt from cached inputs.
-  `git diff --check` passed.
-
-## 2026-11-29 18:05:39 +0100 — Verify grouped test reporting
-
-- On Debian 13 amd64 with Python 3.13.5, all 34 focused cases passed.
-  They checked group ordering around fixture setup and teardown,
-  single case reports, captured diagnostics, and badge counts.
-  A pseudo-terminal showed colored statuses and plain output with
-  `NO_COLOR`.
-- The checkout suite reported 372 cases with 303 passes, 68 skips,
-  and one failure. The resource-table test also failed under direct
-  unittest because it expects `terminal connected` and the command
-  prints `terminal-connected`. Docker and catalog workflows were
-  disabled for this run.
-- Rebuilt both packages. The standalone reported a disposable fixture
-  suite and preserved its failure exit status. The Debian archive
-  carried the same executable and the new runner. `git diff --check`
-  passed.
-
-## 2026-11-29 17:54:49 +0100 — Verify model test scratch selection
-
-- On Debian 13 amd64, 28 focused tests passed and the six opt-in Docker
-  model workflows were skipped. Tests covered both directory selections,
-  the low-space threshold, and the tmpfs size calculation.
-- A disposable project verified that `loaf test` passes the INI value
-  to the test process and honors an environment override. A model fixture
-  created and removed its Compose directory under `/tmp` with Docker
-  calls mocked.
-- Rebuilt both package targets. The standalone passed the same
-  configuration smoke test, and the Debian package carried the updated
-  defaults and executable. `git diff --check` passed.
-
-## 2026-11-29 17:39:20 +0100 — Verify commercial-use guidance
-
-- On Debian 13 amd64, examined the 0.6.0 standalone and Debian builds.
-  The printed license matched the generated file, the Debian package
-  contained the same embedded executable, and the bundled CPython
-  reported Berkeley DB as its `dbm.ndbm` library. Confirmed the Debian
-  copyright scope and the optional Tether instructions. Cross-checked
-  the findings against the original license terms and release recipes.
-- All 11 documentation and guide-export tests passed. The new guide
-  rendered through `loaf docs` and exported with the expected sections
-  and links. `git diff --check` passed. The Docker socket was unavailable
-  in the workspace, and published artifacts and customer payloads were
-  outside the review.
-
-## 2026-11-29 17:29:47 +0100 — Verify current Bash completion
-
-- On Debian 13 amd64 with Bash 5.2.37, all 109 completion, launcher,
-  deployment, and documentation tests passed. A fresh Bash session loaded
-  the regenerated per-user script after replacing a stale test copy.
-- Rebuilt both package targets. The Debian archive's completion matched
-  the generator, both generated scripts passed Bash syntax checks, and
-  only the standalone script offered `--license`. The deployed Debian
-  package and live shells were outside this check.
-- `git diff --check` passed.
-
-## 2026-11-29 17:25:31 +0100 — Verify commercial license groups
-
-- On Debian 13 amd64, `loaf package` refreshed both targets and
-  `LICENSE.txt` from cached inputs. A temporary full-text standalone
-  build also passed. Both formats preserve the BSD text at the start,
-  put the review group first, and match their embedded copies.
-- Checked all 47 indexed notice paths and found seven in the review
-  group and 40 in the permissive group. A modified license text in an
-  isolated runtime moved from permissive to review. The Debian archive
-  contained the rebuilt standalone executable.
-- All 98 documentation, launcher, and deployment tests passed.
-  Shell syntax and `git diff --check` passed. Package installation
-  was outside this check.
-
-## 2026-11-29 17:19:38 +0100 — Verify Debian package build recovery
-
-- On Debian 13 amd64, the restored packaging files matched Git and
-  `loaf package` built both targets from cached inputs as the workspace user.
-- Extracted the package and verified the systemd unit, maintainer scripts,
-  Open WebUI guide, and embedded standalone executable. The executable
-  printed the same license as `dist/LICENSE.txt`. Package installation
-  and service startup were outside this check.
-- All 85 documentation, integration, and launcher tests passed.
-  `git diff --check` passed.
-
-## 2026-11-29 17:08:49 +0100 — Verify package licensing and Open WebUI guides
-
-- On Debian 13 amd64, the documentation, deployment, launcher and WebUI
-  filter suites passed all 103 cases. All 108 focused cases, including
-  integrations, passed in a temporary copy with the Debian templates
-  from Git. Function setup labels and slim image capabilities were
-  checked against the publisher's documentation. Browser setup was
-  outside this run.
-- The cached standalone build refreshed `dist/loaf` and `dist/LICENSE.txt`.
-  The combined full-text build passed in the temporary copy. Both formats
-  begin with the repository's exact BSD license and match their embedded
-  copies. The index paths resolved inside the runtime and wheels. The
-  full-text output included the vendored LGPL/GPL and example MIT texts.
-  The extracted Debian package carried the same full-text license and
-  the new guide. The notice metadata test passed against the fresh bundle.
-- The broad suite stalled at the terminal deleted-chat test and was
-  interrupted. The verbose run also showed the missing
-  `packaging/debian/loaf.service` and stale notice metadata in the existing
-  editable install. Docker integration checks were disabled.
-
-## 2026-11-29 12:12:28 +0100 — Verify the rebuilt terminal image
-
-- The original unhealthy container was absent when inspected. Its local
-  image contained the older provisioner's host-staged runtime check.
-  After a targeted build, the image's provisioner hash matched the checkout.
-- The Docker terminal test reached healthy startup and opened a workspace
-  using local networking in a disposable namespace. The default offline
-  startup preview passed. The documentation suite reported five passes and
-  the existing missing `packaging/debian/` target. `git diff --check` passed.
-
-## 2026-11-29 12:09:25 +0100 — Verify MCP and Open WebUI examples
-
-- All 11 MCPO cases passed. A disposable deployment called Sequential
-  Thinking, inserted a measurement into SQLite and queried it after
-  disconnected restore. The first run used an outdated database argument
-  name. The rerun passed with the pinned server's `database_name` field.
-  The project's own MCPO download prepared the new generation, and the
-  next invocation reused it.
-- The downloaded filters and license match the pinned upstream files.
-  In a read-only WebUI container with networking disabled, Markdown
-  Normalizer repaired a synthetic heading and Metadata ID Debug emitted
-  the expected chat ID for the browser console. Browser installation was
-  outside this run.
-- All ten filter and guide-export cases passed. A wheel built from the
-  local cache included all three functions and the MIT license at the
-  new paths. Five of six documentation checks passed. The link check
-  still reports the existing missing `packaging/debian/` target.
-
-## 2026-11-29 11:55:44 +0100 — Verify the MCPO image fix
-
-- The prior `loaf/mcpo:latest` reported missing Python tool support before
-  downloading tools. Rebuilding the MCPO image and running
-  `loaf download mcpo` prepared the configured Design Traceability,
-  Review Tasks and Time Zones tools in `loaf-mcpo`. A second invocation
-  reused the generation. Docker reported zero containers at the end.
-- All ten local MCPO cases passed. Five of six documentation checks passed.
-  The link check reports that `packaging/debian/`, linked from
-  `AGENTS.md`, is missing in the working tree. `git diff --check` passed.
-
-## 2026-11-29 11:45:04 +0100 — Verify MCPO examples and display names
-
-- All ten MCPO cases passed, including the live Docker workflow in a
-  disposable namespace. It verified the configured labels and alias fallback
-  in the WebUI database, converted 08:00 UTC to 13:30 in Asia/Kolkata and
-  retrieved a pending review task after the disconnected restore. The task
-  server's OpenAPI schema excluded permanent deletion.
-- The local database test confirmed that renaming a connection kept its
-  disabled state and access grants. The baseline passed 317 of 370 cases
-  with 53 opt-in skips. All six documentation checks passed separately.
-
-[MCPO examples](../mcpo.md#example-definitions)
-
-## 2026-11-29 11:35:06 +0100 — Verify the development cycle
-
-The test host was Debian 13.8 in WSL2 with Python 3.13.5, Docker Engine
-26.1.5 and Compose 2.26.1. Docker tests used isolated namespaces and a
-separate terminal image tag.
-
-- The baseline passed 317 of 370 discovered cases with 53 opt-in skips.
-  The six documentation checks and shell syntax and diff checks passed.
-  The initial baseline exposed two broken workflow links and fixtures
-  that needed to check APT validation and the HTTP response body. The
-  corrected assertions passed.
-- All 41 Docker and Compose checks passed. The two stop cases took
-  10.3 s from the previous checkout and 8.2 s with the revised fixtures
-  when run back to back. The two terminal APT network cases took 41.8 s
-  from the previous checkout and 23.0 s in the revised run.
-- All seven Docker-backed terminal cases passed. The combined-source
-  refresh rerun kept the workspace ID and a file under `/home/chat`.
-  The local provisioner and runner checks passed after fixing the
-  migration assertion. The independent audit reproduced the startup
-  deletion of a legacy workspace, then verified that the migration
-  check parks it and returns recovery instructions without removing it.
-- All ten MCPO cases passed. The live check prepared two pinned npm
-  tools and a pinned Python package, then invoked its console script
-  and module over authenticated OpenAPI before and after a disconnected
-  restore. Earlier runs found an incompatible upstream Time package
-  version, the virtual environment's extra symbolic link and the
-  archive validator's npm-only entry point check. The final run covered
-  the corrected wheel and Python archive validation.
-- `loaf setup create-file-repository` downloaded 43 packages and wrote
-  `Packages.xz` under `install-cache/apt-test-repository/` in a temporary
-  project. Both Debian package cases passed, including install and purge
-  on Debian 12 and 13. The default package build produced the standalone
-  and Debian package in `dist/`, and the embedded executable matched
-  the standalone byte for byte.
-- Six GPU model workflows, six CPU model workflows and the model catalog
-  check passed. Interactive browser checks, native Debian GPU inference
-  and the tagged release handoff were outside this cycle's verification.
-
-[Test totals](testing.md#2026-11-29--development-cycle-tests) ·
-[Implementation](development.md#2026-11-29--explicit-downloads-local-packages-and-terminal-startup)
-
-## 2026-11-28 23:30:18 +0100 — Verify MCPO and relocated documentation
-
-- The Docker-free baseline passed 315 of 368 discovered tests with 53
-  skips. All 14 Compose contract cases and six documentation checks passed.
-  The final documentation check followed the author's latest paths under
-  `docs/specification`, `docs/issues` and `docs/records`.
-- The opt-in MCPO suite passed all nine cases in Debian under WSL2 with
-  Docker Compose 2.26.1. It prepared the pinned Memory and Sequential
-  Thinking npm servers, started MCPO on its private network, rejected an
-  unauthenticated schema request, and verified the saved admin-only tool
-  connection in Open WebUI. It then archived the images and MCPO volume,
-  removed the test volume, restored it, and read the original design
-  graph through the restored server without a reachable npm registry.
-  The earlier runs exposed a duplicate npm configuration argument and a
-  missing WebUI build-context entry. The final run passed after both fixes.
-- Both public serving dry runs used a temporary project's custom
-  `special-tools.json` and planned MCPO before WebUI. The offline preview
-  offered no downloads. A standalone build using cached dependencies
-  opened `loaf docs testing`, its `verification` alias and `loaf docs mcpo`.
-- Independent audit reproduced omission of a custom JSON definition,
-  acceptance of an empty MCPO volume and expansion of a Unicode definition
-  past the archive limit. The implemented checks now validate the prepared
-  definition, image identity and platform, key, state directory and entry
-  points. The suite checks custom and excluded backups and malformed
-  payloads.
-- GPU and model inference, a separate LAN npm mirror, and browser-driven
-  model tool calls were outside the verification scope.
-  [MCPO tests](../specification/testing.md#mcpo-checks)
-
-## 2026-11-28 22:17:18 +0100 — Verify CLI, license builds and WebUI defaults
-
-- Debian 13.8, Python 3.13.5, Bash 5.2.37 and Docker Compose 2.26.1.
-  The Docker-free `loaf test` run passed 307 of 359 discovered cases
-  with 52 skips. The skipped groups use Docker, model inference or the
-  network. The restricted run stalled in an Open Terminal HTTP fixture.
-  The run with local sockets first found the duplicate packaged notice
-  had stale wording. After syncing both notices and refreshing the
-  editable install from the wheel cache, the baseline passed. All six
-  documentation tests and `git diff --check` passed separately.
-- All 14 Compose contract cases passed, including typed WebUI settings
-  in both profiles. The Docker archive round trip preserved the WebUI
-  database fixture byte for byte. A disposable, network-isolated
-  Open WebUI v0.13.4 reached health with image generation on and off.
-  Both fresh databases had the 12 expected settings, the saved-function
-  table and an empty image connection list. WebUI served the local Pyodide
-  lock file. The first smoke-test assertion assumed SQLite returned
-  numbers as text. The rerun accepted native numeric values.
-- Both standalone license formats built from the cached runtime and
-  wheels. The 8,411-byte index and 251,807-byte full license each matched
-  their executable's `--license` output byte for byte. The Debian package
-  built with `--full-licenses`, and its extracted standalone printed the
-  full notice.
-- An independent review passed 117 targeted tests, nine interactive Bash
-  probes and 12 reverse proxy render checks across IPv4, IPv6 and wildcard
-  bindings. It also resolved 58 local file and wheel member references in
-  the license index. The review found a split-equals completion bug and
-  Open WebUI's implicit OpenAI image connection. The final check covered
-  both fixes.
-- Live nginx and Apache service checks were skipped because their binaries
-  were unavailable. Browser-side Pyodide execution, media generation,
-  model inference and the tagged release workflows were outside this run.
-  The Ministral deferral uses the earlier prompt results and a literature
-  review. [Development record](development.md#deferred-ministral-3b-tool-calls)
-
-## 2026-11-28 18:18:19 +0100 — Reconcile the audit backlog
-
-- Scope covered the ToDo list, problems register, and their links to the
-  implementation and verification records. The expected result was one open
-  follow-up, item 4, with the original audit numbering intact.
-- `../.venv/bin/python -m unittest tests.test_documentation` from
-  `python-package/` passed **6 tests**. `git diff HEAD --check` passed.
-  Verification was limited to the documentation and working-tree diff.
-
-## 2026-11-28 18:10:55 +0100 — Verify terminal network and audit fixes
-
-- Scope. Debian 13 in WSL2, Python 3.13.5, Docker Engine 26.1.5 and Compose
-  2.26.1-4. Tests used the checkout with repaired artifact ownership and
-  disposable Docker projects. The expected changes were host-only mirror
-  access, syntax checks before service changes, and a smaller model tool
-  list with the WebUI workspace operations available.
-- The final default suite passed **302 tests**, with 52 opt-in skips. The
-  Docker, Open Terminal and Debian package sweep passed **347 tests** in
-  387.1 s, with six GPU cases skipped and one catalog failure for an interim
-  sharded model tag. The final opt-in example uses the Ministral model from
-  the existing catalog. The catalog rerun and a download dry run verified
-  the selection and its new alias.
-- The targeted checkout GPU inference test passed in 360.1 s. The test
-  created its working directory under the repaired `.test-artifacts/` and
-  checked placement and context through WebUI.
-- APT validation passed on Debian 12 and 13 with networking disabled.
-  The real BuildKit check built with an empty source and a disposable
-  flat repository. The host fixture installed a package through
-  `host.docker.internal` and had no default route.
-- All **32 Open Terminal tests** passed after the APT and provisioner
-  changes. They covered the reduced tool schema through Open WebUI, the
-  workspace file browser and command streams, provisioner recreation with
-  the chat retained, and the host-only mirror. The default suite verified
-  the final prompt sentence separately.
-- `run`, `build`, `stop`, `stop offline` and `restart offline` pointed to
-  Docker access guidance with an intentionally unavailable socket. The
-  trace test verified that preview and execution kept a synthetic secret
-  out of their output and that BuildKit still received the source.
-- A first-call Ollama probe used simplified tool schemas, 8192 context
-  tokens, temperature zero, 24 ordinary questions and eight terminal
-  tasks. Ministral used a tool for **8/24** ordinary questions with both
-  the old and the reduced tool lists. The added direct-answer guidance
-  lowered that to **3/24**. Every variant called a tool for **8/8** terminal
-  tasks. The probe counted tool selections without executing commands.
-  Qwen3 used a tool for **0/24** ordinary questions and **1/8** terminal
-  requests with the same reduced schemas and a 250-token generation limit.
-  The terminal example selects Ministral based on this probe. Two earlier
-  attempts hit a sharded model tag and an HTTP 500 from Ollama.
-- Documentation checks passed **6 tests**. The offline wheel build included
-  the final Ministral model list and the APT parser. `git diff HEAD --check`
-  passed.
-
-## 2026-11-28 17:10:32 +0100 — Deep verification of the working tree
-
-- Scope from 17:02 CET. Audit of the working tree over `557d58a`, following
-  the development verification prompt. Tests used a fresh copy, an isolated
-  runtime cache, Debian 13 in WSL2, Python 3.13.5, Docker Engine 26.1.5,
-  Compose 2.26.1-4, Buildx 0.13.1 and an RTX 4070 Ti SUPER. The existing
-  deployments remained up during the tests.
-- Expected behavior. The published workflows should serve, transfer and
-  restore using disposable data. `local` should keep explicit APT inputs,
-  and the `connected` alias should preserve existing workspace data.
-- `loaf test -v` with Docker, Open Terminal and model-catalog checks enabled
-  passed **344 tests** in 373.6 s. That includes both Debian package tests,
-  the online and offline Open WebUI terminal workflows, and the public
-  manifest check. The six separately scheduled GPU tests were skipped in
-  this run. The terminal fixture used the current provisioner and runner
-  in a disposable image based on the loaded terminal image.
-- `tests.test_docker_gpu` passed **6 tests** in 431.8 s, including offline
-  GPU inference, Modelfile replay, failure recovery and archive mirroring.
-  The copy supplied a writable artifact directory. The checkout's original
-  `.test-artifacts/` still belongs to UID 65534 and has mode `0755`.
-- The actual terminal Dockerfile built with default sources, a custom
-  deb822 source, and a custom source plus a flat repository. All three
-  images kept the base APT defaults for serving. A tiny signed `dists/`
-  repository with a scoped `Signed-By` key installed a package in an
-  `isolated` chat. Repository testing drew on Aptly's signed snapshot
-  layout. Open WebUI's offline guide also confirmed the distinction between
-  application offline settings and network isolation.
-  [Aptly snapshot layout](https://www.aptly.info/doc/aptly/publish/snapshot/) ·
-  [Open WebUI offline mode](https://docs.openwebui.com/tutorials/maintenance/offline-mode/)
-- The **17,718,955-byte** standalone executable passed a cold handoff in
-  120.0 s. The disconnected destination used Docker 28.5.2 and Compose
-  2.40.3. It restored into a fresh daemon, ran an authenticated chat on CPU
-  and rejected corrupted model weights during inference.
-- Supplemental observations. An explicit legacy `connected` setting kept
-  the same workspace container and file. An old isolated draft using an INI
-  with no `network` setting was replaced on upgrade, and its fixture file
-  disappeared. A same-configuration terminal start left the running
-  provisioner bound to its earlier script. Source-only and `Enabled: false`
-  APT entries suppressed the generated binary source. Verbose build preview
-  printed a dummy mirror credential, and a non-UTF-8 source produced a
-  traceback. The unavailable-socket probe confirmed the difference in CLI
-  diagnostics. [Open problems and resolutions](../issues/issues.md)
-- Documentation tests passed **6 tests**. Release scripts passed `bash -n`
-  and `git diff HEAD --check` passed. This audit skipped a new large-model
-  tool-call comparison, a separate CPU run of the full model-workflow
-  matrix, and browser interaction with the Terminal pane.
-
-## 2026-11-28 17:01:30 +0100 — Terminal network modes and APT defaults
-
-- Scope: Python 3.13.5, Docker Engine 26.1.5, Compose 2.26.1-4 and existing
-  local images in disposable namespaces. The checks left the running
-  deployments alone.
-- Expected: `internet` and `local` have the same outbound reach. Only
-  `internet` keeps the image's default Debian sources when no custom source
-  is set. Configured APT sources and repositories still apply in `local`.
-- Observed: both modes attached to the same outbound bridge with a gateway.
-  APT printed the image's Debian URLs in `internet` and no URLs in `local`.
-  The first check used `indextargets`, which returned nothing with a fresh
-  image's empty package lists. The rerun used `apt-get --print-uris update`.
-  It and the two existing APT source and package-persistence cases passed
-  in 70.7 s. The separate CLI restart case passed after switching from
-  `isolated` to `local` and updating both APT paths. A fresh chat updated its
-  package lists from the new configured repository.
-- Default suite: **299 passed**, 51 opt-in checks skipped. Documentation:
-  **6 passed**. An offline wheel build included the runtime Compose override
-  and the packaged `internet` default.
-- Skipped: the rest of the opt-in Docker, GPU and model catalog suites.
-
-## 2026-11-28 16:52:15 +0100 — Chat APT settings after restart
-
-- Environment: Python 3.13.5, Docker Engine 26.1.5 and Compose 2.26.1-4.
-  Docker checks used local images and disposable projects. The author's
-  running deployments stayed up.
-- Implementation: runtime APT mounts use the configured paths, and only an
-  active local repository URI suppresses the generated source. Expected:
-  after restarting, a fresh chat mounts both current paths read-only and
-  can update package lists from the new repository.
-- Observed: **3 Docker APT tests passed** in 125.3 s. The CLI case changed
-  both paths, switched from `.list` to `.sources` and ran `loaf restart`
-  without a profile. The two other cases checked same-path source edits
-  and package installation and persistence. The CLI case passed again in
-  74.7 s with extra assertions for the source contents and the local URI in
-  `apt-get update` output. The checkout's restart dry run also rendered the
-  repository-only configuration.
-- Docker-free suite with loopback available: **298 passed**, 50 opt-in tests
-  skipped. The earlier sandboxed runs stalled and were canceled. Configuration
-  and documentation checks: **24 passed**. The full opt-in Docker, GPU and
-  model-catalog suites were outside this run.
-
-## 2026-11-28 16:13:11 +0100 — Smaller standalone executable
-
-- Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1-4,
-  Python 3.13.5, binutils `strip`; the pinned Python Build Standalone
-  20261110 runtime from `install-cache/python/`. The author's offline
-  deployment ran during the checks and stayed untouched. The fixture image
-  `loaf/cold-test:28.5.2` that the handoff built was removed afterwards.
-- Implementation: the build leaves bytecode out of the payload and strips
-  the interpreter's symbol table; the launcher lets Python write bytecode
-  into the runtime cache. Expected: a smaller executable with unchanged
-  behavior and, after the first start, unchanged start time.
-- Size: the executable built from the working tree before the change
-  measured **22,554,355 bytes**, after it **17,716,015 bytes**. On the new
-  payload, xz -9e gave 12,361,764 bytes and Zopfli with five iterations
-  17,084,555 bytes, against 17,714,058 with gzip -9.
-- Start time of `loaf version`, averaged over five runs: with the old payload
-  0.056 s; with bytecode removed and `-B` kept, 0.296 s; with the new
-  executable, 0.562 s for the first start including unpacking, then 0.058 s,
-  with 134 bytecode files written into the runtime cache.
-- The stripped interpreter imported `ssl`, `sqlite3`, `ctypes`, `lzma`,
-  `bz2`, `dbm.ndbm`, `readline`, `curses`, `_decimal`, `venv`, `unittest`,
-  `pydoc`, `urllib.request` and `loaf.cli`, loaded the `_dbm` extension,
-  resolved `Py_GetVersion` through `ctypes`, ran pip and created a virtualenv.
-- `scripts/build-release.sh --binary-only` passed its own checks.
-  `release_handoff.py` ran the cold handoff with the new executable, from a
-  connected source through backup to a disconnected Debian 13 host with
-  restore, chat and the corrupt-weight check: **passed** in 112.6 s.
-  `tests.test_debian` with `RUN_DOCKER_TESTS=1`, which builds the package
-  with the new script and runs its executable on Debian 12 and 13: **2
-  passed**. Docker-free suite: **343 passed**, 49 skipped.
-- Not run: a build on a host without `strip`, where the symbol table stays.
-
-## 2026-11-28 16:01:06 +0100 — Live command output in the Terminal pane
-
-- Environment: as in the entry below. The author's deployment ran its online
-  profile during this check and stayed untouched; the image
-  `loaf/open-terminal:live-check`, built from the working tree for the check,
-  was removed afterwards.
-- Implementation: no change to loaf's code; a new live check in
-  `terminal_server_checks.py`. Expected: the output of a command that a model
-  starts reaches Open WebUI's command stream for the Terminal pane while the
-  command runs, and the chat entry gets the output when the call returns.
-- Upstream claims checked in the Open WebUI v0.13.4 image: the chat entry of
-  `run_command` reads its output only from the tool result, the backend adds
-  that result after the call has returned, and Open WebUI proxies the
-  command list and output streams of Open Terminal 0.17.20 with the chat's
-  session. The Terminal pane's behavior follows Open WebUI's documentation.
-- `test_offline_and_connected_workspaces_survive_a_cold_restart` with
-  `RUN_TERMINAL_SERVER_TESTS=1`, 15:58:36 to 16:00:27: **passed**, 110 s, for
-  both profiles. Through Open WebUI and the terminal server, a four-second
-  command without a wait appeared in the command list, and its second stdout
-  and stderr lines arrived on its output stream while the call was still
-  open; the call then returned `done` with all output.
-- Docker-free suite at 16:01:06: **343 passed**, 49 skipped.
-- Not run: the Terminal pane in a browser.
-
-## 2026-11-28 15:28:56 +0100 — Audit of the fixes and core tasks
-
-- Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1-4,
-  RTX 4070 Ti SUPER, Python 3.13.5, the checkout's `.venv`. Docker held the
-  author's two stopped chat containers, the default namespace's volumes and
-  networks and the four `loaf/*:latest` images; all stayed untouched. Every
-  resource that the audit created was removed again, including the image
-  `loaf/open-terminal:audit-1428` built from the working tree.
-- Open Terminal, 14:56 to 14:59: `tests.test_terminal_server` with
-  `RUN_TERMINAL_SERVER_TESTS=1` against the image built from the working
-  tree: **27 ran, all passed**, 172 s. Through a disposable Open WebUI
-  v0.13.4, the extended checks saw `features.system`, the terminal server's
-  system prompt, the new `run_command` description, and a command without a
-  wait that returned `done` with its output after two seconds.
-- Restart on real Docker in a scratch namespace, 15:00 to 15:02: after
-  `run offline --cpu`, `restart` without `--cpu` replaced the Ollama container
-  with one that had `NVIDIA_VISIBLE_DEVICES=void` and no device request, and
-  reported "Offline Ollama on CPU". After `run offline`, `restart` kept the
-  GPU device request.
-- Full suite with `loaf test -v --badges` and `RUN_DOCKER_TESTS=1
-  RUN_GPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1`, 15:02:34
-  to 15:06:45 (the 15:06:45 entry): **336 ran, 1 error**. The error is the
-  setup of the GPU model workflows: `.test-artifacts/` in the checkout belongs
-  to root since 13:02, before this session, so the tests could not create
-  their project there. Everything else passed, including the Debian package
-  build, its installation on Debian 12 and 13 and the manual page's `groff`
-  check. The GPU badge keeps its 11:22 run.
-- GPU model workflows from a copy of the working tree, where the test
-  directory was writable, 15:07:36 to 15:14:56: **6 ran, all passed**, 440 s.
-- Python 3.10 and 3.11 in `python:3.10-slim-bookworm` and
-  `python:3.11-slim-bookworm` with an editable installation: without Git, the
-  12 cleanup tests stopped at the missing `git`; with Git and rsync installed,
-  **342 passed** on both (73 and 65 skipped).
-- The Verify workflow's wheel steps passed with a wheel of the working tree.
-  A standalone executable built into a scratch directory refused `setup
-  --force`, wrote the new settings and passed
-  `release_handoff.py --chat-only` on CPU in 42.3 s, the check whose CPU
-  placement test changed in commit 09176ed.
-- Tool calls of small models, 15:16 to 15:27: Ollama 0.40.18 on the GPU
-  received the 14 tools that Open WebUI offers, made from Open Terminal's
-  schema, with eight terminal requests and two plain questions, three samples
-  each (two for the last two models). Calls per variant: old description with
-  Open Terminal's container prompt, old description without a system prompt,
-  new description with the terminal server's prompt.
-
-  | Model | Old, prompt | Old, none | New | Plain questions with a call |
-  | --- | ---: | ---: | ---: | --- |
-  | Granite 4.0 H 350M | 14/24 | 14/24 | 17/24 | none |
-  | Ministral 3B Reasoning 2512 | 24/24 | 20/24 | 24/24 | 1 of 6 with the new prompt |
-  | Qwen2.5-Coder 7B Instruct | 0/24 | 0/24 | 0/24 | none |
-  | Qwen2.5 7B Instruct | 16/16 | 16/16 | 16/16 | none |
-  | Qwen3 4B | 16/16 | 16/16 | 16/16 | none |
-
-  Qwen2.5-Coder 7B chose the right tool almost every time but wrote the call
-  as JSON text, which Ollama did not return as a tool call. This measures the
-  first call of a single message, not a whole chat in Open WebUI.
-- After the audit's changes: Docker-free suite **343 passed**, 49 skipped;
-  `ComposeContractTests` with `RUN_DOCKER_TESTS=1` **15 passed**.
-- Not run: the cold release handoff and its Debian package variant, the GPU
-  badge from the checkout, and a whole chat with a live model through Open
-  WebUI and the terminal server.
-
-## 2026-11-28 14:54:54 +0100 — Fixes for the audit of commit efc1df5 and the core tasks
-
-- Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1-4,
-  Python 3.13.5, the checkout's `.venv`. Docker held the author's two stopped
-  chat containers of the default namespace and the four `loaf/*:latest`
-  images; neither was touched.
-- Implementation: the changes that the development record entry of 14:55
-  lists. Expected: the decided behavior for problems 1 to 5, the manual page
-  with one option section, one tool call per usual command and the terminal
-  server's own system prompt.
-- Docker-free suite: **342 tests, all passed**, 49 skipped. New or changed
-  tests cover `--force` without part names, with `all` and with named parts,
-  the `.old` copies and a link at their path, restart with CPU inference that
-  serves, with `--cpu` and on GPU, the questions to Docker under the project
-  lock for `restart`, `restart PROFILE` and `stop PROFILE`, the reply of an
-  unreachable daemon, the parsing of `docker compose ps` and `docker inspect`
-  output, `--env-file /dev/null` and the `.env` in `status`, the new settings
-  and their validation, the restore into a mistyped and into a new project
-  directory, the manual page sections, and the provisioner's `/system`, tool
-  descriptions and added wait through its HTTP proxy.
-- With `RUN_DOCKER_TESTS=1`: `ComposeContractTests` **15 passed**. Compose
-  2.26.1 resolved the `.env`'s `OLLAMA_CONTEXT_LENGTH` only with
-  `docker_env_enable`, and an exported `OLLAMA_IMAGE` won either way. A manual
-  check confirmed that `--env-file /dev/null` and `COMPOSE_DISABLE_ENV_FILE=1`
-  both disable `.env` on this Compose, and that the first also overrides
-  `COMPOSE_ENV_FILES`.
-- Observed manually in a scratch deployment: `setup --force` exited 2 with the
-  pointer to `setup config --force`, which kept the previous settings in
-  `config.ini.old`; `restart` with `DOCKER_HOST` at a missing socket exited 1
-  with Docker's message; `-v run offline --dry-run` showed `--env-file
-  /dev/null`; `restore --project-dir` with a missing directory exited 1
-  without creating it. The rendered manual page passed `groff -man -ww -z`
-  without warnings.
-- Upstream claims checked in the Open Terminal 0.17.20 image and the Open
-  WebUI v0.13.4 image: `OPEN_TERMINAL_EXECUTE_TIMEOUT` and its application to
-  `run_command` and `get_process_status`, the 3-second limit of Open WebUI's
-  `/system` request, its per-message `AGENTS.md` from the terminal home, its
-  rendering of the Open Terminal tools by name, and native tool calling as the
-  default. The research sources are linked in the terminal server guide.
-- Not run in this step: the GPU, CPU model, Open Terminal Docker and catalog
-  groups, release builds, `release_handoff.py`, and a chat with a live model.
-
-## 2026-11-28 12:22:07 +0100 — Independent audit of commit efc1df5
-
-- Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1-4,
-  RTX 4070 Ti SUPER (driver 610.88), Python 3.13.5. A fresh clone of commit
-  efc1df5 in a scratch directory on the 7.6 GB `/tmp` tmpfs, with its own
-  virtualenv, the checkout's `install-cache/` copied in and `loaf setup tests`.
-  Images built from the BuildKit cache with the checkout's settings and the
-  terminal server enabled in a scratch configuration directory. Docker held
-  nothing at the start and holds no containers, volumes or networks
-  afterwards; the four `loaf/*:latest` images, the `python:3.10-slim-bookworm`
-  and `python:3.11-slim-bookworm` images and the BuildKit cache stay.
-- Docker-free suite in the checkout's `.venv` at 12:00: **336 tests, all
-  passed**, 64 skipped. In the fresh clone the CI failure
-  `test_offline_with_a_connected_terminal_network_notes_the_access` (1 != 0)
-  reproduced: the checkout passed only because of its Git-ignored terminal
-  key. After the fix, the clone passed **336 tests** on Python 3.13 (64
-  skipped) and in `python:3.10-slim-bookworm` (73 skipped) and
-  `python:3.11-slim-bookworm` (65 skipped) containers with an editable install.
-  Python 3.12 was not available.
-- Verify workflow's wheel steps in the clone: the license file test, `loaf
-  setup` in an empty directory, the packaged provisioner check, `download
-  --dry-run`, `run offline --cpu --dry-run` and `integration tether` passed.
-  The failed CI run had skipped them and the Debian package job.
-- Full suite in the clone with `RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1
-  RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1`, 12:05:03 to 12:16:09:
-  **336 ran, all passed, none skipped**, 666 s, including the Debian package
-  build and installation on Debian 12 and 13. The GPU transfer test peaked at
-  about 5.8 GB of the tmpfs.
-- The author's failure of
-  `test_restore_inside_a_backup_folder_restores_into_it_or_changes_nothing`
-  reproduced with `VIRTUAL_ENV` set to the checkout's `.venv`. After the fix,
-  the suite passed **336 tests** with and without `VIRTUAL_ENV`, also through
-  `loaf test`.
-- After the documentation changes, `tests.test_documentation` passed. A
-  script check confirmed that moving link lines kept every link and left the
-  text otherwise unchanged.
-- Observed problems, reported to the author:
-  - `loaf restart` without a profile and with an unreachable Docker daemon
-    ended with "No serving profile of loaf runs", exit status 2.
-  - In a deployment from the wheel, `loaf setup --force` without part names
-    replaced `config.ini`, so `namespace = prod` and `backup_dir` were gone,
-    and deleted a `docs/notes.txt` that the user had created. A dry run in a
-    checkout announced the replacement of its tracked `config/config.ini`.
-  - A project `.env` with `OLLAMA_IMAGE` changed the resolved Compose
-    configuration; neither `status` nor `-v` showed it.
-  - `restore --project-dir` with a missing directory created it before it
-    reported that no backup exists.
-- Not run: `release_handoff.py`, the CPU model workflows, upgrades of the
-  Debian package, setup steps that use APT and a Docker daemon restart. A real
-  check of `restart` after `run offline --cpu` was stopped by the author after
-  it had started offline serving; its containers, volumes and networks were
-  removed.
-
-## 2026-11-28 11:55:19 +0100 — Own deployment files and loaf restart
-
-- Environment: as in the entry below; images built from the cache with the
-  checkout's settings and the terminal server enabled in a scratch
-  configuration directory, removed afterwards with everything else.
-- Docker-free suite: **336 tests, all passed**, 64 skipped. New tests cover
-  the restart plan, restart with and without a profile, the refusals without
-  a serving profile, with both and in a dry run, the running installation's
-  files for a project with its own `compose.yml` and an old link, the project
-  check with settings or `--config-dir`, and the pointer from
-  `link-docker-project`.
-- With `RUN_DOCKER_TESTS=1`: `tests.test_docker` **41 ran**; three tests
-  failed while they still relied on a project-root Compose file. After their
-  rewrite, `DockerTests` **5 passed**, including the stop tests with the
-  packaged downloader and the model merge through the CLI.
-- Manual run on CPU in a new directory prepared by `loaf setup`, without a
-  link: `restart` without a running profile refused and named
-  `restart offline`; `run offline --cpu`, then `restart --cpu` replaced the
-  offline containers and reported them ready; `restart online --cpu` switched
-  profiles, WebUI answered `/health`, and `stop` removed every container.
-- Not run: the GPU, Open Terminal Docker and catalog groups, release builds
-  and `release_handoff.py`, whose cleanup changed to `loaf docker rm all`.
-
-## 2026-11-28 11:35:00 +0100 — Fixes for the audit of commit c223ab7
-
-- Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1-4,
-  RTX 4070 Ti SUPER, Python 3.13.5. The checkout's `.venv` for the
-  Docker-free suite and a scratch virtualenv with the editable checkout and
-  the pinned test packages for the badge runs. Images were built from the
-  cache with the checkout's settings and the terminal server enabled in a
-  scratch configuration directory. Docker held nothing at the start and holds
-  nothing afterwards; the BuildKit cache stays.
-- Docker-free suite: **338 tests, all passed**, 64 skipped.
-- Full suite with `loaf test -v --badges` and the Docker, GPU, Open Terminal
-  and catalog opt-ins (11:22:28 entry): **338 ran, 337 passed, 1 failed**,
-  667 s. `test_docker_rm_removes_exactly_the_deployments_resources` still
-  passed the former `--yes`, which now only names `--force`; the failed run
-  left its volume and network behind, which were removed by hand. After the
-  fix, `loaf test --badges` with `RUN_DOCKER_TESTS=1` (11:33:05 entry):
-  **338 ran, all passed**, 11 skipped, among them the four Open Terminal
-  Docker tests, so the Open Terminal badge shows that run's 15 cases.
-- Manual checks: plain `setup` in an empty directory with the checkout's
-  loaf created settings and guides but no `docker-project` link, and
-  `run offline --cpu --dry-run` found the packaged Compose file. A second
-  `setup` kept both files and named `--force`; `setup docs config --force`
-  replaced them. `setup --terminal-server-key` and `docker rm all --yes` named
-  their new form. In a copy of the working tree, the source setup command
-  ended with `source .venv/bin/activate`. `run offline --dry-run` with a
-  missing key refused and named `./loaf --config-dir … setup terminal-server-key`.
-- Not run: the CPU model workflows, release builds and `release_handoff.py`,
-  the Debian package checks outside the suite, setup steps that use APT and a
-  Docker daemon restart for the new restart policy, which the Compose
-  contract test checks in the resolved configuration.
-
-## 2026-11-28 10:10:02 +0100 — Independent audit of commit c223ab7
-
-- Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1-4,
-  RTX 4070 Ti SUPER, Python 3.13.5. A fresh clone of commit c223ab7 in a
-  scratch directory, prepared with the README's source setup command and
-  `loaf setup tests`. Docker held no containers, images or volumes at the
-  start; everything the audit created was removed afterwards, the BuildKit
-  cache stays. Only this entry changed in the checkout.
-- Docker-free suite in the checkout's `.venv`: **334 tests, all passed**, 63
-  skipped.
-- Full suite in the clone with `RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1
-  RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1`: **334 ran, 333 passed, 1
-  error, none skipped**, 634 s. The error in
-  `test_model_archive_mirrors_the_store_without_restarting_connected_services`
-  was `No space left on device` in `/tmp`, a 7.6 GB tmpfs that the audit's
-  own backup copies half filled. Run alone after freeing them, it **passed**.
-- Real workflow on the GPU with the checkout's settings (CUDA 12 recipe,
-  terminal server enabled): `setup`, `setup --terminal-server-key`, `build`,
-  `download`, `run offline`; sign-up, a reply from Granite-4.0-H-350M and a
-  saved chat through the Open WebUI API. A full `backup` (seven types,
-  1.9 GB, 84 s) and `backup --verify` passed. After `docker rm all --yes`, the
-  backup folder was copied elsewhere and `./loaf setup`, `./loaf restore`
-  and `./loaf run offline` ran in it: the account signed in, the saved chat
-  was unchanged and a new reply arrived. `stop online` kept offline serving
-  and the terminal server; `run online` and then `stop offline` kept the
-  online services and the terminal server. Standalone setup in an empty
-  directory with the backup's launcher and `restore --dry-run` worked.
-- Observed problems, reported to the author:
-  - After `restore` brought `source` into a project that standalone setup had
-    prepared, setup by another release replaced `docs/` with its guides. The
-    checkout's tracked guides were deleted or changed and an uncommitted edit
-    in `docs/instructions/development.md` was lost. Reproduced by setting
-    `docs/.loaf-docs` to `0.4.0` before `./loaf setup`.
-  - `run offline --dry-run` succeeded with a missing terminal key; the real
-    run and `backup --dry-run` refused it.
-  - After the source setup command, the printed key command named the
-    bootstrap interpreter without `PYTHONPATH` and failed with
-    `No module named loaf`.
-- Not run: the CPU model workflows, release builds and `release_handoff.py`,
-  `upgrade`, setup steps that use APT, and a Docker daemon restart.
-
-## 2026-11-28 04:15:50 +0100 — loaf run and profile stops
-
-- Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1-4,
-  Python 3.13.5 in the checkout's `.venv` and in a scratch virtualenv with
-  the test packages.
-- Docker-free suite: **334 tests, all passed**, 63 skipped without and 48
-  with the test packages. New tests cover the stop plan for one profile, the
-  kept terminal server while the other profile serves, the dry-run note, the
-  run profiles, the pointer from the former commands and their completion.
-- Real Docker run in the namespace `audit4` with images built from the cache
-  (CPU recipe, terminal server enabled): `run offline --cpu` started Ollama,
-  WebUI and the terminal server; `stop online` left all three running;
-  `run online --cpu` replaced the offline services and kept the terminal
-  server; `stop offline` left the online services and the terminal server
-  running; `stop online` then stopped everything; `loaf offline` named
-  `loaf run offline`. All resources were removed afterwards.
-- Not run: the Docker, Open Terminal and GPU suites, which the change touches
-  only through the command name.
-
-## 2026-11-28 04:10:00 +0100 — Fixes for the audit of commit 7263cf5
-
-- Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1-4,
-  RTX 4070 Ti SUPER, Python 3.13.5. The checkout's `.venv` (repaired by the
-  author) and a scratch virtualenv with the pinned test packages. Docker work
-  used the namespaces `audit3` and the test suites' own names; all images,
-  containers and volumes were removed afterwards, the BuildKit cache stays.
-- Docker-free suite: **332 tests, all passed**, 48 skipped with the test
-  packages and 63 without them. All sources compile with Python 3.10.
-- With `RUN_DOCKER_TESTS=1`: the Docker classes **35 passed**; the Open
-  Terminal suites **32 passed**, including the APT source test that now keeps
-  the chat container; the GPU model workflows **6 passed**; the Debian package
-  tests **2 passed**, building with `build-release.sh --debian-only` and
-  installing on Debian 12 and 13.
-- Release builds: `--binary-only` produced a 22.5 MB executable, before
-  39.7 MB, and passed the build's own checks, including the new backup
-  preview. `--debian-only` produced a package with the executable; lintian
-  2.x in `debian:13-slim` reported no errors with the new override.
-- `release_handoff.py` with both artifacts: **Cold release handoff passed in
-  137.1 s**, with authenticated CPU inference, the disconnected destination's
-  `backup --verify` by the Debian package's launcher, restore, chat replay and
-  the corrupt-weight check.
-- Real workflows with the new executable, images built by `loaf build` (CPU
-  recipe, then CUDA 13): setup creating `config.ini` and `models.ini` but no
-  key, `offline` naming `setup --terminal-server-key`, sign-ins that survived
-  `stop`, restarts and both profile switches, the session key in the WebUI
-  volume, `setup --create-file-repository` and `apt-get install` from it in a
-  chat, the chat container, its file and package kept after switching to
-  another loaf installation, a full backup without `SHA256SUMS`, `--verify`
-  matching the recorded launcher hash, adopting and restoring the folder with
-  the pre-backup sign-in token still valid, `restore volumes` from a backup
-  without `terminal`, and `restore models` merge and `--delete` without
-  scratch leftovers.
-- Observed and documented: a restored `apt_repository_dir` setting needs its
-  directory, which no archive type carries.
-- Not run: the catalog check and the CPU variant of the model workflows.
-
-## 2026-11-27 23:25:39 +0100 — Independent audit of commit 7263cf5
-
-- Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1-4,
-  RTX 4070 Ti SUPER, Python 3.13.5 in a scratch virtualenv with the checkout
-  installed editable and the pinned packages from `tests/requirements.txt`.
-  The checkout's `.venv` and `install-cache/` still belong to root and were
-  not used. The Docker daemon started with no images, containers or volumes.
-  A standalone executable was built with `scripts/build-release.sh
-  --binary-only` in a scratch clone. All Docker work used the namespaces
-  `audit1`, `audit2` and `other` and port 3999, and was removed afterwards;
-  only the BuildKit cache (3.2 GB) remains.
-- Docker-free suite: **323 tests, 1 failed, 48 skipped** before the change in
-  the next point: `test_fences_and_local_links` for
-  `docs/issues/issues.md`. After the author's edit of that file and
-  the link-checker change, `tests.test_documentation` and
-  `tests.test_deployment` passed (25 tests).
-- With `RUN_DOCKER_TESTS=1`, `ComposeContractTests`, `BuiltImageTests`,
-  `ShellHelperTests` and `DockerTests` ran **35 tests: 34 passed, 1 failed**.
-  `test_stop_keeps_container_when_removal_is_disabled` still calls
-  `loaf stop -n`, which the 22:30 change removed.
-- With `RUN_TERMINAL_SERVER_TESTS=1`, `tests.test_terminal_server` and
-  `tests.test_open_webui_filter` passed **30 tests**.
-- With `RUN_GPU_TESTS=1`, `tests.test_docker_gpu` passed **6 tests** after
-  `/tmp` was enlarged to 20 GB; the first run failed with `No space left on
-  device` while writing an archive.
-- Real workflows with the standalone executable and images built by
-  `loaf build` (CPU recipe, then CUDA 13): standalone setup, `status`,
-  `download` of the default model, `offline --cpu` and `offline` with an
-  authenticated Open WebUI chat (100% GPU placement for the GPU run),
-  terminal draft and chat workspaces through the provisioner (isolation
-  probes, idle stop after closing a detached shell, removal after the chat
-  was deleted, refusal of another account's chat), `backup --export`,
-  `loaf docker rm`, and `restore --import --cpu` into a fresh folder followed
-  by sign-in, chat and the restored user folder. All passed.
-- Transfer workflows with stand-in images: full backup with a linked
-  `models.ini`, `backup --verify`, adopting the folder with `setup`, refusal
-  of a WebUI volume with data before any change, full restore,
-  `--no-terminal-server` backup and restore (terminal disabled, connection
-  row removed), `restore models --delete`, `restore models --namespace
-  other`, and corrupted and truncated archives. All behaved as documented.
-- Problems found: setup next to a downloaded release `SHA256SUMS` fails;
-  `loaf link-docker-project` in the guides and the Verify workflow no longer
-  exists; `restore volumes` fails for backups without `terminal`; Open WebUI
-  sessions end whenever its container is recreated; backups from the Debian
-  package or a wheel need a release executable that dry runs do not check;
-  `clean --full` keeps `install-cache/` once it holds the Python runtime
-  downloads; and smaller CLI and documentation issues.
-- Not run: the catalog check, the Debian package checks and the release
-  handoff.
-
-## 2026-11-27 22:29:54 +0100 — Fixes for the audit of commit 0c47cf0
-
-- Environment: Debian 13 in WSL2, Python 3.13.5 in a scratch virtualenv with
-  the checkout installed editable and the pinned test packages. The
-  checkout's `.venv` still belongs to root and was not used. Tests ran with
-  `PYTHONDONTWRITEBYTECODE=1` because `src/loaf/__pycache__` belongs to root.
-- Docker-free suite: **323 tests, 322 passed, 1 failed, 48 skipped**. The
-  failure is `test_fences_and_local_links` for
-  `docs/issues/issues.md`, whose links start at the repository root
-  instead of the file's directory. It failed the same way before these
-  changes and was left unchanged, since the file belongs to the author.
-- New or changed tests cover config links through backup, `--verify` without
-  temporary copies and restore, links refused outside their scope, target
-  volume checks before any change, `--no-terminal-server` backups and their
-  restore, single-line settings edits and the `[launcher] version` rename,
-  dry-run errors, the cached Python runtime in `installers`, the `setup` hint
-  for a missing key, `--namespace`, `--wait-timeout 0` and negative values,
-  `offline --models-file`, the stop options, refused abbreviations, the
-  connected-network note, `--allow-root`, standalone setup from a wheel,
-  `clean --full` questions, the systemd units, the Continue YAML, chat
-  containers with inherited Compose labels and closing disconnected shells.
-- `bash -n scripts/build-release.sh` passed. The script's cached-download
-  path did not run: it needs network access for the first download.
-- Skipped: the Docker suite, including the fixed
-  `test_archive_round_trip_preserves_model_names_and_webui_data`, because the
-  Docker daemon (Engine 26.1.5, Compose 2.26.1-4) had no local images or
-  containers. Also skipped: the GPU and CPU model tests, the Open Terminal
-  Docker tests, the Debian package checks and the release build.
-
-## 2026-11-27 18:21:36 +0100 — Independent audit of commit 0c47cf0
-
-- Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1-4,
-  RTX 4070 Ti SUPER, Python 3.13.5 in a scratch virtualenv with the checkout
-  installed editable and the pinned packages from `tests/requirements.txt`.
-  The checkout's `.venv` was unusable for the checkout owner: it is owned by
-  root and links to `/root/.pyenv/versions/3.13.2/bin/python3.13`.
-  `/tmp` is a 7.6 GB tmpfs. The default deployment was serving the online
-  profile with the terminal server and stayed running throughout.
-- The Docker-free suite passed **306 tests with 48 skips**.
-- With `RUN_DOCKER_TESTS=1`, `ComposeContractTests`, `BuiltImageTests`,
-  `ShellHelperTests` and `DockerTests` ran **35 tests in 60 s: 34 passed,
-  1 failed**. `test_archive_round_trip_preserves_model_names_and_webui_data`
-  failed because it patches `transfer.VOLUMES` with full volume names, and
-  `volume_names()` now adds the namespace prefix. Docker created four empty
-  `loaf-loaf-archive-test-…` volumes, which were removed by hand.
-- Read-only checks against the live deployment: `loaf status` passed, and
-  `loaf docker ps` listed the provisioner's chat containers as Compose service
-  `terminal-server`. The chat containers inherit the Compose labels of the
-  `loaf/open-terminal` image.
-- Workflows in scratch projects with a stand-in launcher:
-  - A backup with a symlinked `config/models.ini` passed `backup --verify`,
-    and restoring it failed with `Invalid file in config.tar`.
-  - In an `auditNNN` namespace, `loaf restore` of `config` and `webui` into
-    a deployment whose WebUI volume held data published `config.ini`, then
-    failed with `Restore requires empty volumes`.
-  - After restoring a backup made with `--namespace v2`, the restored
-    `config.ini` had lost all of its comments.
-  - `restore models --import --wait-timeout -5` ended with an uncaught
-    `ValueError` after the restore.
-  - `loaf setup` with a wheel-installed launcher in an empty directory
-    reported `No compose.yml … Run loaf setup`.
-  - The command in `docs/models.md`,
-    `loaf download --models-file config/model.6gb.ini`, failed because the
-    file does not exist.
-- Not run: GPU and CPU model workflows, the Open Terminal Docker tests, the
-  Debian package checks and the catalog check. Workflows that stop the
-  default deployment were not run.
-
-## 2026-11-27 17:41:03 +0100 — Open WebUI terminal connection preset
-
-- Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1-4, the
-  local `loaf/open-webui:latest` with Open WebUI v0.13.4, Python 3.13.5 in a
-  scratch virtualenv with the checkout installed editable.
-- Open WebUI's seeding, access and tool-server code was read in its v0.13.4
-  sources: `config.py`, `models/config.py`, `utils/access_control`,
-  `routers/configs.py`, `routers/terminals.py`, `utils/terminals.py` and
-  `env.py`.
-- A disposable image built from `loaf/open-webui:latest` added the start
-  script and entrypoint. It ran without a network on a temporary volume with
-  a mounted key and `LOAF_TERMINAL_WEBUI_ACCESS=users`. After signup, the admin
-  API returned the `loaf-terminal` connection with the bearer key, `server_type`
-  `terminal` and the read grant for every account. The admin terminal list
-  showed it, and `docker inspect` did not contain the key. A second start on
-  the same volume with `admins` kept the stored connection.
-- With `RUN_DOCKER_TESTS=1`, the **13 Compose contract tests** passed,
-  including both WebUI services with the key secret. The Docker-free suite
-  passed **306 tests with 49 skips**.
-- Not run: access for a non-admin account, a full `loaf build` of the WebUI
-  image and `BuiltImageTests` with its new entrypoint.
-
-## 2026-11-27 17:27:28 +0100 — Bash completion
-
-- Environment: Debian 13 in WSL2, Bash 5.2, bash-completion 2.16.0, Python
-  3.13.5 in a scratch virtualenv with the checkout installed editable.
-- `tests.test_completion` passed **9 tests**. They ran the generated script
-  in Bash and checked install and removal in a temporary data directory.
-  bash-completion 2.16 loaded the per-user script through
-  `__load_completion`. The Docker-free suite passed **303 tests with 48
-  skips**.
-- With `RUN_DOCKER_TESTS=1`, the Debian package contents case passed. The
-  built `loaf_0.4.0_all.deb` contained
-  `/usr/share/bash-completion/completions/loaf`, and the extracted script
-  completed `loaf docker rm` to the five resource types.
-  `loaf docs loaf.1 | groff -man -Tutf8 -ww -z` printed no warnings.
-- Not run: the install-and-purge case in Debian 12 and 13 containers, which
-  would pull the Debian images. Its new completion checks are therefore
-  untested.
-
-## 2026-11-27 17:17:47 +0100 — Readiness wait on a terminal
-
-- Observed by the author during `loaf online` on a terminal: Compose's
-  progress block repeated after the first elapsed-time line.
-- A new case in `ProgressTests` checks that the readiness wait prints the
-  elapsed time without a terminal and nothing on one. The Docker-free suite
-  in the checkout passed **294 tests with 48 skips**. A live `loaf online` on
-  a terminal has not been repeated since the change.
-
-## 2026-11-27 17:05:00 +0100 — Terminal review and apt in chat containers
-
-- Environment: as in the entry below. The terminal checks used the local
-  terminal image, built from commit 5c2b836 at 16:35. A disposable
-  `loaf/open-terminal:loaf-test` added the changed provisioner and runner and
-  the APT settings. `loaf/open-webui:latest` was tagged from the local
-  WebUI image for the run.
-- The provisioner unit tests passed **12 tests** inside the terminal image,
-  and the runner test **1 test**. Both ran offline with the copy mounted
-  read-only. After the change to the model instructions, the image was gone,
-  so the **13 provisioner tests** ran in the scratch virtualenv with the
-  pinned `aiohttp` 3.11.16 and `yarl` 1.19.0 and passed. With those
-  packages, the Docker-free suite passed **293 tests with 48 skips**; the
-  local proxy tests ran as well.
-- With `RUN_TERMINAL_SERVER_TESTS=1`, all **4 Open Terminal Docker tests**
-  passed in 171 seconds: local APT as root, the runtime source, the backup
-  round trip and the online and offline serving cases. The serving cases
-  covered the working-directory menu and the removal of a deleted chat's
-  container.
-- Probes in containers with the chat container's capabilities and mounts:
-  - Isolated, with a local repository and the image's `debian.sources`
-    still active: `apt update` exited 0 with three `Failed to fetch`
-    warnings for `deb.debian.org`. With `debian.sources` hidden, only the
-    repository was read.
-  - `apt install` before an update reported `Unable to locate package`.
-    Without `-y` and without a terminal, it aborted at `Continue? [Y/n]`.
-    With `APT::Get::Assume-Yes`, it installed.
-  - A dependency, a post-install script that creates a system user, `sudo`,
-    a local `.deb`, `dpkg -i`, purge, `apt-cache search` and `apt show`
-    worked.
-  - Outbound: `apt-get update`, `jq` and `tree`, `redis-server` with its
-    service user and a build against `libssl-dev` worked. `policy-rc.d`
-    prevented the service from starting.
-- At 17:01:57, about when the run finished, all containers of the running
-  `local-inference` deployment were stopped with signal 15 and removed.
-  Docker then pruned containers, networks, all unused images and the build
-  cache at 17:02:07–17:02:11, which left no images. The tests do not prune,
-  and they use only their own `loaf-test-*` projects and tags. The
-  `ollama`, `open-webui` and terminal user volumes remained.
-- After the patch was applied to the checkout and `network = outbound` became
-  `connected`, the Docker-free suite passed **293 tests with 48 skips** in the
-  checkout, from a scratch virtualenv with an editable install, because the
-  checkout's `.venv` points at root's interpreter. `loaf --dry-run online`
-  accepted the working configuration and planned for deployment `loaf`. A
-  configuration with `network = outbound` failed with `expected isolated or
-  connected`.
-- Not run: the full image build with `loaf build`, Docker Engine 28 or
-  newer, native Debian, and the documented direct volume copy for upgrades,
-  which needs the new images.
-
-## 2026-11-27 16:50:40 +0100 — loaf Docker names and loaf docker commands
-
-- Environment: Debian 13 in WSL2 (kernel 6.18.58.1), Docker Engine 26.1.5,
-  Compose 2.26.1-4, Python 3.13.5 in a scratch virtualenv with an editable
-  install. The checkout and its `.venv` were owned by root at the time, so
-  the runs used a copy of the checkout at commit 5c2b836 plus the changes.
-- Before the changes, the Docker-free suite passed 280 tests with 58 skips.
-  After them, it passed **291 tests with 59 skips**. The skips were the
-  opt-in Docker, GPU, Open Terminal Docker and catalog cases.
-  [Test commands](../specification/testing.md#verification-coverage)
-- With `RUN_DOCKER_TESTS=1`, `ComposeContractTests` and
-  `DockerTests.test_docker_rm_removes_exactly_the_deployments_resources`
-  passed **13 tests**. The case needed `loaf/ollama-online:latest`, which was
-  tagged from the existing `local/ollama-online:latest` for the run and
-  removed afterwards.
-- Manual run against a disposable deployment `loaf-claude-check` with a
-  running and a created Compose container, a chat container, both network
-  and volume kinds and an extra image tag: `loaf docker ps` listed exactly
-  these 8 resources. `rm volumes` refused while containers remained, and
-  `rm all` without a terminal refused without `--yes`. `rm all --yes -v`
-  stopped the running service, removed the 8 resources in order and kept the
-  image's other tag. A running deployment under the old names was untouched.
-- `loaf docs loaf.1 | groff -man -Tutf8 -ww -z` printed no warnings.
-- The Compose warning conditions were checked in the Compose source:
-  `ensureVolume` in v2.26.1 and `warnUnmanagedVolumes` on the main branch
-  test only `com.docker.compose.project`.
-- Not run: GPU and CPU model workflows, the other Docker transfer and stop
-  cases, Open Terminal Docker cases, Debian package checks and the model
-  catalog.
-
-## 2026-11-27 13:37:43 +0100 — Terminal container per chat with Docker acceptance runs
-
-- Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1,
-  Buildx 0.13.1, the checkout's `.venv` on Python 3.13.5, and the existing
-  `local/open-webui:latest`. The test image `local/open-terminal:loaf-test`
-  was built from the checkout; the base image came from ghcr.io and the
-  packages from Debian. `local/open-terminal:latest` was left unchanged.
-- Docker probes with disposable names checked three behaviors:
-  - a missing volume subpath is refused, and an existing one shows only that
-    folder;
-  - a stopped container keeps `/home/chat` across network disconnect,
-    removal, recreation and reconnect;
-  - `apt-get` and `sudo` work as root with the selected capabilities and
-    `no-new-privileges`.
-- Docker-free suite (`python -m unittest discover -s tests -t .` from
-  `python-package/`, every opt-in flag set to 0): 280 cases passed in 9.7
-  seconds with 58 skips.
-- Inside the test image: `ProvisionerTests` (11 cases) and `RunnerTests`
-  (1 case) passed.
-- `RUN_DOCKER_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1
-  LOAF_TEST_TERMINAL_IMAGE=local/open-terminal:loaf-test`, production
-  isolation with `inhibit_ipv4`:
-  - the APT case passed in 48.7 seconds;
-  - the runtime source and backup cases passed in 62.6 seconds;
-  - the Open WebUI serving case passed for both profiles in 142 seconds.
-- Earlier attempts found the log driver error and the `HOME` choice that the
-  development record describes. One run without the test image ran two Docker
-  cases against the stale `local/open-terminal:latest`, because the class's
-  skip decorator was lost. They failed as expected, and the decorator is
-  restored.
-- Not run: `network = outbound` with real Docker (unit tests only), Docker
-  Engine 28's isolated gateway mode, the model workflows, `test_debian` and
-  the release handoff.
-
-## 2026-11-27 12:48:51 +0100 — Group-readable system restores and the terminal key
-
-- Environment: Debian 13 in WSL2, the checkout's `.venv` on Python 3.13.5,
-  run as a non-root user.
-- Docker-free suite with every opt-in flag set to 0
-  (`python -m unittest discover -s tests -t .` from `python-package/`):
-  279 cases passed in 10.2 seconds with 58 skips for the opt-in groups.
-- A new transfer case restores `config`, `installers` and `chats` with
-  `--system` into simulated `/etc/loaf` and `/var/lib/loaf` directories,
-  with simulated Docker calls and the current user's group as the system
-  group. It checks:
-  - settings, Modelfiles and installers at 0640 with their directory's
-    group, and new directories at 0750;
-  - the system key path kept in the restored settings;
-  - the key at 0640;
-  - no key under `/var/lib/loaf/config/`;
-  - a `--system` follow-up.
-- Further checks:
-  - a portable restore leaves `config.ini` at 0600;
-  - a settings file aimed at the key's path is refused without `chats`,
-    and the key is unchanged.
-- Not run: a restore as root with a real `docker` group, a host with the
-  Debian package, `test_debian` and the other Docker suites.
-
-## 2026-11-27 12:00:34 +0100 — Backup folder hints and the `--system` hint
-
-- Environment: Debian 13 in WSL2, the checkout's `.venv` on Python 3.13.5.
-- Docker-free suite with every opt-in flag set to 0
-  (`python -m unittest discover -s tests -t .` from `python-package/`):
-  277 cases passed in 9.3 seconds with 58 skips for the opt-in groups.
-- Transfer cases with simulated Docker calls cover:
-  - the hint block for `./loaf` and `./loaf offline` in a backup folder,
-    with exit status 2;
-  - `Next: ./loaf restore` and the docs hint after setup, and
-    `Next: ./loaf offline` after restore;
-  - `--archive` in setup's hint for a versioned backup;
-  - the `--system` restore hint before and after the move, with the
-    installed system deployment simulated;
-  - the long follow-up form for a restore run from another directory;
-  - the "No backup found" hint naming a backup of another version.
-- Rendered the hints once from the test fixture and read them. Not run: a
-  real standalone executable, a host with the Debian package, and the Docker
-  suites.
-
-## 2026-11-27 11:12:19 +0100 — Backup folder as project and overwriting source restores
-
-- Environment: Debian 13 in WSL2, the checkout's `.venv` on Python 3.13.5.
-- Docker-free suite with every opt-in flag set to 0
-  (`python -m unittest discover -s tests -t .` from `python-package/`):
-  276 cases passed in 9.1 seconds with 58 skips for the opt-in groups.
-- New transfer cases with simulated Docker calls cover:
-  - setup and restore in a renamed copy of a backup folder, which becomes
-    the project with the unchanged backup in `backup/<archive name>/`;
-  - an existing target directory and a read-only folder, both of which
-    leave the backup in place;
-  - a source restore over existing files and links that keeps other files,
-    and a file-over-directory conflict that changes nothing;
-  - rollback of a failed source publish.
-- Not run: the Docker suites, and a restore on real read-only media or
-  with a real standalone executable. The release handoff runs the backup's
-  launcher from a separate project directory, which this change does not
-  alter.
-
-## 2026-11-27 10:35:35 +0100 — `loaf package` and the Docker-free suite
-
-- Environment: Debian 13 in WSL2, the checkout's `.venv` on Python 3.13.5,
-  `dpkg-deb` installed, `lintian` not installed.
-- Docker-free suite with every opt-in flag set to 0
-  (`python -m unittest discover -s tests -t .` from `python-package/`):
-  273 cases passed in 9.4 seconds with 58 skips for the opt-in groups.
-- `loaf package debian` ran against a scratch copy of the working tree.
-  A running `loaf download` held the checkout's project lock during the
-  first attempt, and the copy keeps the checkout's `dist/` and wheel cache
-  unchanged. The copy's wheel cache held only setuptools 84.2.1. The command
-  built the launcher wheel and `dist/loaf_0.4.0_all.deb` (133,832 bytes) in
-  3.2 seconds and exited 0. A second run reused the cached wheel. The
-  expected system files, the bundled guides and a manual page listing
-  `package` were present. An earlier run under the name `export` also
-  checked the control fields and the absence of `__pycache__` and record
-  files. `lintian` did not run.
-- `loaf package binary debian --dry-run` previewed both targets. `loaf export`
-  and `loaf package` without a target fail with a parser error. A real
-  `package binary` did not run; the existing `dist/loaf` was kept, and the
-  mocked launcher test covers the script call. The Debian container install
-  test (`test_debian`, Docker opt-in) did not run.
-
-
-
-## 2026-11-26 20:35:45 +0100 — Full suite with every opt-in and a code review
-
-- Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1-4,
-  the author's rebuilt `.venv` on pyenv Python 3.13.2, the rebuilt
-  `local/open-terminal:latest`, and an NVIDIA GPU visible to Docker.
-- `RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1 ./loaf test -v`
-  without `--badges`: all 268 cases passed in 660 seconds with no skips. The
-  author's own deployment ran in the online profile during the run.
-- A review of the uncommitted changes found seven important and three minor
-  issues. Three were reproduced with the CLI: `restore volumes` asks for
-  `chats` on an archive without them, a truncated archive and an unusable
-  `--project-dir` end in Python tracebacks. They are not fixed yet; see the
-  development record.
-- After the change of model names, the launcher, documentation and transfer
-  cases passed (88 cases).
-
-## 2026-11-26 19:55 CET — Author's full run and the rebuilt terminal image
-
-- The author rebuilt the project's `.venv` on pyenv Python 3.13.2 and ran
-  `RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 RUN_TERMINAL_SERVER_TESTS=1 RUN_CATALOG_TESTS=1 ./loaf test -v`
-  (author's output): 268 cases in 623 seconds, all passed except both
-  subtests of the Open WebUI serving case, including the GPU model workflows,
-  the catalog check and the Debian package tests. The serving case ran the
-  provisioner baked into the stale `local/open-terminal:latest`, whose tool
-  schema still listed the unprefixed paths.
-- The serving case now first compares the image's `provisioner.py`,
-  `runner.py` and `apt-guard.sh` with the checkout. Against the stale image it
-  failed at once with the rebuild hint.
-- After `./loaf build` (cached layers; the terminal image took the new
-  scripts and the `apt` guard), all four terminal Docker cases passed in 178
-  seconds against `local/open-terminal:latest` without an image override.
-
-## 2026-11-26 19:37:39 +0100 — Full suite through loaf test
-
-- Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1-4,
-  system Python 3.13.5 with pip 25.1.1. A disposable virtualenv outside the
-  checkout held the editable `loaf` and the pinned test packages from
-  `tests/requirements.txt` (aiohttp 3.11.16, yarl 1.19.0, httpx 0.28.1,
-  open-terminal 0.17.20). The project's own `.venv`, which links to
-  `/root/.pyenv`, stayed unchanged.
-- `loaf test -v` with `RUN_DOCKER_TESTS=1`, `RUN_TERMINAL_SERVER_TESTS=1` and
-  `LOAF_TEST_TERMINAL_IMAGE` set to a disposable image built offline from
-  `local/open-terminal:latest` plus the current provisioner, runner and `apt`
-  guard: all 268 cases ran in 231 seconds, 261 passed and 7 were skipped. The
-  skips were the six CPU and GPU model workflows and the catalog check, which
-  `config.ini` leaves disabled. The run included the package, Debian package,
-  provisioner, runner, Docker and terminal Docker cases. The disposable image
-  and all test resources were removed afterwards.
-
-## 2026-11-26 19:26:23 +0100 — Full test run without a usable virtualenv
-
-- Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1-4.
-  The project's `.venv` still links to `/root/.pyenv`, which this account
-  cannot run, and the system Python 3.13.5 has neither `pip` nor `ensurepip`.
-  No test packages were installed. Runs used `PYTHONPATH` set to the
-  checkout's `src`.
-- Docker-free suite: 268 cases, 34 errors and 58 skips. All errors are
-  `test_package` cases that need the installed `loaf` console script and
-  distribution metadata.
-- In `local/open-terminal:latest` with networking disabled, all 11
-  provisioner tests passed with the image's Debian Python and `aiohttp`, and
-  the runner test passed with its Python and Open Terminal.
-- With `RUN_DOCKER_TESTS=1` and `RUN_TERMINAL_SERVER_TESTS=1`, 59 cases ran in
-  206 seconds: 46 passed, 12 skipped because their API packages are missing on
-  the host (they passed in the image above), and the Debian package class
-  failed in setup because building the wheel needs `pip`. The terminal Docker
-  cases ran against a disposable image built offline from
-  `local/open-terminal:latest` plus the current provisioner, runner and `apt`
-  guard: local-mirror chat packages, both Open WebUI serving profiles with a
-  cold restart, the runtime APT source, and the chats backup round trip all
-  passed. The image and all test resources were removed afterwards.
-- Skipped: GPU, CPU model and catalog workflows (disabled in `config.ini`),
-  the Debian package tests and the `test_package` cases.
-
-## 2026-11-26 19:15:51 +0100 — Typed backup archives and the test APT repository
-
-- Environment as in the entry below: Debian 13 in WSL2, Docker Engine
-  26.1.5, Compose 2.26.1-4, system Python 3.13.5 because the project's
-  `.venv` points to an interpreter this account cannot run.
-- With `PYTHONPATH` set to the checkout's `src`, 160 focused cases passed:
-  launcher, cleanup, configuration, readiness, transfer, documentation,
-  deployment and setup. The 27 transfer cases cover the new archive format,
-  every type, the chats round trip, versions, the unchanged backup folder and
-  rejected archives with simulated Docker. The full Docker-free suite ran 267
-  cases: 34 errors, all in `test_package`, which needs the installed `loaf`
-  console script and distribution metadata, and 58 skips.
-- Real Docker: the volume round trip passed, models merged and mirrored into
-  another deployment version through the CLI, and the terminal backup test
-  restored images, the WebUI volume, an account folder with ownership, a saved
-  chat folder with labels and the key, also from `chats` alone. All 12
-  provisioner and runner unit tests passed in the terminal image (one skip
-  for missing `httpx`).
-- `loaf setup --test-local-repository` ran against
-  `local/open-terminal:latest` with network access and chose moreutils, pv
-  and ripgrep. Installing them from the repository with the chat installer's
-  APT options in a network-disabled container, with the repository mounted
-  read-only, succeeded.
-- Skipped: the serving and chat-package Docker tests were not rerun after the
-  archive changes, which do not touch them; `release_handoff.py`; GPU tests.
-
-## 2026-11-26 18:29:37 +0100 — Read-only user folder for models and chat package changes through APT
-
-- Environment: Debian 13 in WSL2, Docker Engine 26.1.5, Compose 2.26.1-4.
-  The project's `.venv` links to an interpreter this account cannot run, so
-  the host checks used the system Python 3.13.5 and the provisioner checks
-  used the terminal image's Python 3.13 with its pinned `aiohttp`.
-- All 12 provisioner and runner tests passed inside the image with
-  networking disabled; one runner case skipped for missing `httpx`. They
-  cover routing by the `/agent/` prefix, process views, directory sync, APT
-  command parsing, package list changes, the image rebuild and the shell
-  guard.
-- With `RUN_TERMINAL_SERVER_TESTS=1`, all four terminal Docker tests passed
-  in 166 seconds against a disposable image: `local/open-terminal:latest` plus
-  the changed scripts and guard, built with networking disabled. The
-  local-mirror case used an unsigned flat repository marked `Trusted: yes`.
-  It verified installation by a plain `apt-get` command, removal and the
-  refusal for a package of the shared image, the read-only user folder for
-  model commands, the shared temporary chat folder, restart persistence and
-  image cleanup. The serving case drove both Open WebUI profiles, including
-  a model command that reads but cannot write the account's folder. An
-  earlier run with the shipped image's start-directory setting failed on a
-  new chat's directory; the provisioner now selects it.
-- The documentation, configuration, readiness and terminal settings checks
-  passed all 27 cases. The Docker-free suite on the system Python had the same
-  36 environment failures, caused by the missing virtualenv, as the unchanged
-  commit in a separate worktree. The one difference came from a stale
-  `local_ai_ferry.egg-info` in the working tree.
-- Skipped: a `loaf build` of the terminal image, the regular Docker suite and
-  a real model through Open WebUI. The reported local-repository failure was
-  not reproduced, because the terminal server in the live deployment had not
-  run since the previous day.
-
-## 2026-11-26 12:11:52 +0100 — Installation channels, settings layers and the Debian package
-
-- On Debian 13.8 in WSL2 with Python 3.13.5, Docker Engine 26.1.5 and Compose
-  2.26.1-4, the Docker-free suite passed 242 of 288 cases with 46 skips. The
-  regular Docker suite and the Debian package tests passed all 40 cases in
-  53.8 seconds.
-- The full run with `RUN_DOCKER_TESTS=1` and `RUN_TERMINAL_SERVER_TESTS=1`
-  at 12:05 ran 288 cases in 291.1 seconds. It had one error and 7 skips:
-  the CPU/GPU model workflows (6) and the catalog check (1). The error came
-  from a backup check that refused a project without `config/`. After the
-  fix, the terminal backup round trip passed in 46.5 seconds and the
-  transfer suite passed.
-- `scripts/build-deb.sh` built `loaf_0.2.2_all.deb` from the wheel.
-  `lintian` 2.122.0 on Debian 13 reported no tags with `--pedantic
-  --display-info --fail-on error,warning`. The package installed, ran and
-  purged on Debian 12 with Python 3.11.2 and Debian 13 with Python 3.13.5.
-  The manual page passed `groff -ww`, and the purge kept a file in
-  `/var/lib/loaf/backup`. The Docker dependencies were forced, because the
-  containers have no Docker.
-- `loaf binary` built the standalone executable in 17 seconds, and its
-  self-check passed. In a deployment whose `docker-project` linked to a
-  removed earlier runtime, `offline --dry-run` used the current release's
-  Compose file and `setup` updated the link. A `project` backup from that
-  deployment verified with the installed Debian package's system launcher
-  in a Debian 13 container.
-- Not run: the release handoff with `--deb`, the GPU model workflow, and a
-  build with Compose 2.38.2 and Buildx 0.39.0.
-
-## 2026-11-26 10:47:35 +0100 — Test packages through setup
-
-- On Debian 13.8 in WSL2 with Python 3.13.5, `.venv/bin/loaf setup tests`
-  fetched and cached 56 test wheels in 26 seconds. The install step then
-  failed with a permission error. Between 10:37:06 and 10:37:09, root had
-  installed unpinned versions into `.venv`, including Open Terminal 0.18.6,
-  `aiohttp` 3.14.5 and `multidict` 7.2.1. pip could not replace these root-owned
-  files as the regular user and left the environment unchanged.
-- A new virtualenv on the same Python ran `loaf setup tests` offline from
-  the cache in 5 seconds. It installed `aiohttp` 3.11.16, `yarl` 1.19.0,
-  `httpx` 0.28.1 and Open Terminal 0.17.20. In that environment, the 6
-  provisioner and 1 runner cases passed, also with no display variables set.
-- The Docker-free suite passed 222 of 266 cases with 44 skips in that
-  virtualenv and in `.venv`. The skips covered the Docker, GPU, catalog and
-  terminal Docker opt-ins and the 2 host rsync fixtures. The documentation
-  checks passed and the Verify workflow parsed as YAML. The GitHub workflow
-  itself did not run.
-
-## 2026-11-26 10:28:28 +0100 — Test coverage and runtime review
-
-- On Debian 13.8 in WSL2 with Python 3.13.5, Docker Engine 26.1.5 and
-  Compose 2.26.1-4, `loaf test -v` with `RUN_DOCKER_TESTS=1` and
-  `RUN_TERMINAL_SERVER_TESTS=1` passed 246 of 262 cases in 318.7 seconds.
-  The 16 skips covered the CPU/GPU model workflows (6, not enabled), the
-  provisioner and runner API cases (7, no `aiohttp` or Open Terminal on the
-  host), the host rsync fixtures (2, no `rsync`), and the catalog check (1,
-  not enabled). Badges were not refreshed.
-- The 6 provisioner cases and the runner case passed inside
-  `local/open-terminal:latest` with the checkout mounted read-only and
-  networking disabled. The provisioner used Debian Python 3.13.5 with
-  `aiohttp` 3.11.16. The runner used the image's Python 3.12.16.
-- Before the changes, the Docker-free suite ran 257 cases in 11.8 seconds
-  with one failure: the editable install still carried v0.1.0 metadata and
-  an older `THIRD_PARTY_NOTICES.txt`. Reinstalling the editable package from
-  the wheel cache resolved it. The regular Docker suite ran 38 cases in 26.3
-  seconds. The terminal-server module ran 17 cases in 389.1 seconds,
-  including 153.1 seconds for the connected and 135.4 seconds for the
-  offline profile check. Run concurrently, both profile checks passed in
-  176.4 seconds.
-- From an empty data directory, the local full WebUI image reached
-  `/health` in 36.5 and 35.4 seconds. Open WebUI v0.13.4 slim took 26.3 and
-  25.8 seconds.
-- In-process line coverage of the Docker-free suite, measured with Python's
-  `trace` module: `config` 96.7%, `cli` 91.6%, `transfer` 88.5%,
-  `readiness` 86.5%, `setup` 70.0% and `locks` 68.3%. The provisioner did
-  not run. The new archive tests failed for each of 5 removed safety checks.
-- Not run: the GPU model workflow, the release handoff, and a build with
-  Compose 2.38.2 and Buildx 0.39.0.
-
-## 2026-11-26 10:05:32 +0100 — Build inputs and default images
-
-- All 20 documentation and configuration cases passed, including the
-  comparison of packaged, built-in, Compose and Dockerfile image defaults.
-  All 12 Compose contract cases passed, including the build input check.
-- With Compose 2.26.1-4, which uses the classic builder, `loaf build` ran
-  from a project directory outside the checkout through a `docker-project`
-  link. It built the downloader, serving and WebUI images through the
-  single Ollama context in 10 seconds, based on existing local images. Both
-  Ollama images contained their executable script. The temporary images
-  were removed. [Ollama build selection](../configuration.md#select-an-ollama-build-recipe)
-
-
-
-## 2026-11-25 22:17:33 +0100 — Bundled Ollama build recipes
-
-- On Debian 13.8 in WSL2 with Docker Engine 26.1.5 and Compose 2.26.1-4,
-  `loaf build` succeeded from an empty image store using the earlier CUDA
-  test tag in its INI. `loaf upgrade` built the compact stack with and
-  without Open Terminal. A direct Compose build using the registry Ollama
-  image skipped the unused compact source. The built CUDA Ollama, Open
-  WebUI slim and Open Terminal images measured approximately 1.34 GB,
-  610 MB and 767 MB, respectively.
-- The new standalone executable passed the 79.8-second GPU smoke on an
-  RTX 4070 Ti SUPER. It built its bundled CUDA 13 recipe and generated an
-  authenticated chat reply with 100% GPU placement. The CPU handoff built
-  the bundled recipe, created a 372,362,384-byte backup and restored from read-only
-  media into an empty, disconnected Docker store. It passed saved chat,
-  follow-up inference and corrupt-weight checks in 169.1 seconds. The
-  destination used Docker Engine 28.5.2 with overlay2 and Compose 2.40.3.
-- The Docker-free suite passed 204 of 255 cases with 51 skips. All 30
-  focused configuration, Compose and documentation checks passed. The
-  documentation checks used a temporary editable virtualenv because the
-  checkout interpreter was inaccessible.
-  [Ollama build selection](../configuration.md#select-an-ollama-build-recipe) ·
-  [Release acceptance](../specification/testing.md#check-a-release-candidate)
-
-## 2026-11-25 22:01:29 +0100 — Backup compression
-
-- On Debian 13.8 with Python 3.13.5, gzip compressed the same 924,610,560-byte
-  tar payload in 7.01 seconds at level 1 (395,365,883 bytes), 9.29 seconds at
-  level 3 (382,382,012 bytes), 9.66 seconds at level 4 (372,374,239 bytes),
-  and 19.30 seconds at level 6 (363,426,358 bytes). These times measure
-  compression from the unpacked tar file.
-- Recompressed the retained level-9 archive to level 4 in 12.00 seconds,
-  including decompression. It grew from 361,895,305 to 372,374,304 bytes.
-  The uncompressed tar SHA-256 matched the original. The bundled
-  executable verified the launcher and payload hashes and found all three
-  saved images for `linux/amd64`.
-- The Docker-free suite passed 203 of 254 cases with 51 skips. All five
-  documentation checks passed in a temporary editable virtualenv because
-  the checkout interpreter was inaccessible. The built-in, packaged and
-  working configuration defaults all resolved to level 4.
-  [Transfer guide](../transfer.md#archive-contents)
-
-## 2026-11-25 21:55:33 +0100 — Compact inference and release handoff
-
-- On Debian 13.8 in WSL2 with Python 3.13.5, the Docker-free suite passed
-  203 of 254 cases with 51 skips. The regular Docker suite passed 235 of
-  254 cases with 19 skips on Engine 26.1.5 and Compose 2.26.1-4. Those
-  skips covered the full CPU/GPU model suite, the Open Terminal opt-ins
-  and API dependencies, and the network catalog check. All six provisioner
-  checks passed separately in the terminal image, including the key format
-  comparison. All five documentation checks passed using a temporary
-  virtualenv because the checkout's interpreter was inaccessible.
-- The base images used locally were approximately 192 MB for CPU Ollama,
-  1.34 GB for CUDA 13 Ollama, and 610 MB for WebUI slim. The slim stack
-  generated authenticated chat replies on CPU and at 100% GPU placement
-  on an RTX 4070 Ti SUPER. The GPU smoke took 135.7 seconds, including
-  the first CUDA fixture build and model download. The first WebUI pull
-  took longer during a registry layer stall.
-- The retained gzip level-9 backup was 361,895,305 bytes. It held one
-  SmolLM2 chat model, the three core images, synthetic WebUI data,
-  configuration, and host installers from the preparation machine's APT
-  cache. A separate verification and cold restore of those exact files
-  took 54.8 seconds. The destination had no external network and no
-  initial Docker data. Docker Engine 28.5.2 used overlay2 and Compose 2.40.3.
-  Setup and restore ran from a read-only copy. Sign-in, the saved
-  conversation, and a generated follow-up passed.
-- The cached level-1 release gate passed in 106.7 seconds and generated a
-  395,358,118-byte archive. Both final cold runs found the corrupt model in
-  preflight and confirmed that Ollama rejected its modified GGUF header.
-  The first rehearsal exposed a test assertion that compared WebUI-added
-  authorship fields. The reruns compared message roles, content and model
-  selection. [Release acceptance](../specification/testing.md#check-a-release-candidate)
-
-## 2026-11-25 20:58:41 +0100 — Documentation and architecture audit
-
-- All five documentation checks passed with no skips on Debian 13.8 with
-  Python 3.13.5. The checkout virtualenv's interpreter was inaccessible.
-  The checks ran with system Python and a temporary virtualenv using the
-  checkout's editable package registration. The package README also passed
-  a separate Markdown and local link check.
-- The Docker-free `loaf test -v` run passed 200 of 250 cases. Its 50 skips
-  covered Docker (32), CPU/GPU model workflows (6), Open Terminal Docker
-  tests (5), missing Open Terminal API test dependencies (6), and the
-  network catalog check (1). The host rsync fixture passed.
-- The launcher dry runs confirmed that CPU serving and Modelfile replay
-  apply the CPU Compose override, that replay targets Ollama alone, and
-  that an images-and-project backup has no service stop step.
-  [Verification guide](../specification/testing.md)
-
-## 2026-11-25 16:55:23 +0100 — Chat-scoped APT packages
-
-- The regular Docker suite passed 231 of 250 cases. Its 19 skips covered
-  CPU/GPU model inference, catalog, Open Terminal opt-ins and API
-  dependencies, and the host rsync fixture. The Docker-free run passed
-  199 of 250 cases with 51 skips.
-- Two focused tests passed on Debian WSL2 with Docker Engine 26.1.5 and
-  Compose 2.26.1-4. They used the loaded terminal image and a local
-  repository with the installer network disabled. The package test
-  verified a real dependency and post-install script, use from both
-  working directories, a failed install, chat ownership, saved and
-  temporary chat isolation, restart persistence, and deletion cleanup.
-  The other test verified the read-only mount and source edits.
-- All five provisioner tests passed inside the loaded image with
-  networking disabled. All 24 focused configuration, readiness, terminal
-  settings, and documentation checks passed. The five standalone
-  documentation checks also passed.
-
-## 2026-11-25 15:52:12 +0100 — Runtime terminal APT source
-
-- On Debian 13.8 in WSL2 with Python 3.13.5, the installed CLI suite
-  passed 199 of 249 cases with Docker disabled. The 50 skips covered
-  Docker, CPU/GPU model inference, catalog, Open Terminal opt-ins and
-  API dependencies, and the host rsync fixture.
-- The focused Docker test passed on Engine 26.1.5 and Compose 2.26.1-4
-  with a previously loaded image and `--no-build --pull never`. It
-  verified read-only access in an unprivileged workspace, live in-place
-  edits, and pickup after replacing the file and restarting the service.
-- The focused configuration, terminal settings, readiness, and
-  documentation suite passed all 24 cases. All five standalone
-  documentation checks passed. An offline wheel build included the
-  Compose overlay and both Open Terminal scripts.
-
-## 2026-11-25 15:37:10 +0100 — Selectable transfers and terminal key
-
-- On Debian 13.8 in WSL2 with Python 3.13.5, 229 of 246 cases passed with
-  the regular Docker suite enabled. The 17 skips covered CPU/GPU model
-  inference, catalog, Open Terminal opt-ins and API dependencies, and
-  the host rsync fixture. The Docker model-only case verified both merge
-  and mirror through the installed CLI.
-- A focused real Docker round trip verified the terminal workspace and the
-  exact archived key with mode `0600` from both full and volumes-only backups.
-- The final transfer rerun passed 46 of 47 cases with the host rsync fixture
-  skipped. It exercised all seven component combinations and verified that
-  a project-only restore leaves the archived terminal key for the later
-  volumes restore. All five documentation checks passed.
-
-## 2026-11-25 15:19:44 +0100 — Compatibility audit and CPU verification
-
-- Compared the committed and pre-cleanup working trees on Debian 13.8 in
-  WSL2 with Python 3.13.5. The Docker-free suites passed 183 and 188 cases
-  respectively, each with 48 skips.
-- The final core run passed 230 of 239 cases on Docker Engine 26.1.5 and
-  Compose 2.26.1-4, with the catalog, rsync, and local Open Terminal API
-  checks enabled. The nine skips were covered separately by three passing
-  Open Terminal Docker cases and six passing CPU model cases.
-- The CPU cases passed with Ollama 0.40.18, including real inference at the
-  configured 16,384-token context, 100% CPU placement, and live archive
-  mirroring. GPU-specific placement and long-prompt assertions were outside
-  this run. The rebuilt Open Terminal image used a disposable tag.
-- The initial integration runs surfaced stale help assertions and a
-  Compose fixture that assumed an alias mapping. The corrected fixtures
-  passed in the final core run. The combined CPU run ended after CPU
-  fixture cleanup to avoid repeating the already-verified groups.
-- A cold restore with the built Linux amd64 standalone launcher recovered
-  a copied source checkout and both Docker fixture volumes. The relocated
-  launcher verified the retained archive. The standalone build used the
-  upstream setuptools wheel after Debian's wheel failed in bundled Python.
-  The wheel smoke check and all five documentation checks also passed.
-  [Verification commands](../specification/testing.md)
-
-## 2026-11-25 14:44:36 +0100 — Terminal key setup and in-place backup recovery
-
-- On Debian 13.8 in WSL2 with Python 3.13.5, the Docker-free suite passed
-  188 of 236 cases. Transfer fixtures used simulated Docker and covered
-  terminal key reuse, minimal and full recovery, archive link rejection,
-  and rollback when the launcher move failed.
-- The 48 skips covered 41 opt-in Docker, GPU, Open Terminal Docker and catalog
-  cases, six Open Terminal API cases with missing dependencies, and one
-  local model-transfer case requiring rsync.
-- All five standalone documentation checks passed using the offline editable
-  installation. [Verification commands](../specification/testing.md)
-
-## 2026-11-24 00:43 CET — Open Terminal workspace labels
-
-- Reproduced both workspace failures on Debian 13.8 in WSL2. The fixtures
-  filtered by `loaf.*` and could not find the chat volumes, which still
-  carried the labels of an earlier naming scheme.
-- All four Open Terminal Docker cases passed on Engine 26.1.5 and Compose
-  2.26.1-4 with a disposable image containing the updated provisioner. The
-  connected and offline cases checked both accounts' volumes before and after
-  cold restart, and the test projects' workspace resources were removed.
-- The baseline passed 190 cases with 41 skips on Python 3.13.5. The six local
-  Open Terminal API checks ran. The skips were Docker, GPU, Open Terminal
-  Docker, and catalog cases that require opt-in. [Test commands](../specification/testing.md#terminal-server-checks)
-
-## 2026-11-24 00:06 CET — Local network access guide
-
-- All five documentation checks passed. Both WebUI INI examples loaded using
-  the launcher configuration parser.
-- Windows PowerShell parsed all ten examples and confirmed the firewall
-  parameters against the installed cmdlets. In-memory fixtures checked the
-  NAT IPv4 lookup and the mirrored-to-NAT configuration edit. Verification
-  covered configuration, command syntax and string handling.
-
-## 2026-11-23 22:51 CET — Cleanup and GitHub Verify checks
-
-- Reproduced the CI cleanup failure locally. The fixture expected Git-visible
-  files in a retired installer directory to be removed.
-- Nine cleanup tests and five documentation tests passed on Debian 13 WSL2
-  with Python 3.13.5. The Verify workflow steps passed in a disposable checkout
-  using the staged copies of the local INI files that required owner access.
-  The Docker-free suite passed 184 cases with 47 skips, and the fresh wheel
-  passed the license, Compose data and command smoke checks.
-
-## 2026-11-23 22:33 CET — GitHub quick release guide
-
-- All five documentation checks passed. The tests checked the Markdown links
-  and Bash syntax for the new [Quick release](../releases.md#quick-release) section.
-
-## 2026-11-23 22:20 CET — Publication audit and ignore rules
-
-- Git verified 48 ignored paths and 11 visible paths. All 98 tracked files
-  were visible under the updated rules. A local detect-secrets scan of the
-  current checkout flagged only fixture values, key path settings and pinned
-  checksums. The local terminal bearer key was ignored and untracked.
-- On Debian 13 WSL2 with Python 3.13.5, a disposable checkout built the
-  Linux amd64 executable, wheel and source archive. All four artifact
-  checksums and the embedded license matched. The tagged source archive
-  contained no Git history, local keys, installers, images or model files.
-  The locally built executable carried the build account in its tar headers.
-- The Docker-free suite passed 188 cases and skipped 42. Docker, GPU,
-  Open Terminal Docker and model catalog opt-ins were disabled. All four
-  GitHub and Gitea workflow files parsed locally.
-
-## 2026-11-23 22:01 CET — Ollama tool history filter
-
-- On Debian 13 WSL2, an isolated CPU Ollama 0.40.17 reproduced the Jinja
-  role-order error when a user followed a tool result without an assistant
-  reply. The same history rendered with Qwen3-14B, and the cached Ministral
-  rendered it after an empty assistant turn was added. The rendered prompt
-  still included the tool call, its result and the follow-up.
-- In an isolated Open WebUI v0.13.4 instance, the native Ollama chat returned
-  HTTP 500 for the interrupted history with the filter off and HTTP 200 with it
-  on. Non-streaming worked through a workspace model, and streaming worked
-  on the base model after refreshing the model list. A model without the
-  filter assigned still rejected the history. A normal request also passed.
-  The probes used a temporary database and mounted the cached models read-only.
-- The Docker-free suite passed 188 cases and skipped 42 with Python 3.13.5.
-  The restricted sandbox stalled in an Open Terminal fixture. The completed
-  run allowed local sockets and used a temporary editable installation.
-  Docker, GPU, Open Terminal Docker and catalog opt-ins were off. All five
-  filter and five documentation cases passed separately.
-
-## 2026-11-23 17:43 CET — Standalone license and release checks
-
-- On Debian 13 WSL2, a local standalone build and a tagged build in a
-  disposable Git checkout produced matching `LICENSE.txt` files. Each
-  launcher printed its exact accompanying file. All four entries in the
-  tagged build's `SHA256SUMS` verified.
-- The published Berkeley DB 6.0.19 and CPython 3.13.18 source archives
-  downloaded successfully and matched the pinned build manifest's SHA-256
-  digests. Mocked GitHub and Gitea draft creation and refresh each attached
-  all five assets.
-- The Docker-free suite passed 177 cases and skipped 48 with Python 3.13.5.
-  Docker, GPU, Open Terminal Docker and model catalog opt-ins were disabled.
-  All five documentation tests passed separately.
-
-## 2026-11-23 17:29 CET — Repeated badge refresh checks
-
-- Before the change, `loaf test --badges` updated the README and verification
-  record while the CLI SVG stayed byte-identical on the same day.
-- After the change, two consecutive Docker-free runs on Debian 13 WSL2 with
-  Python 3.13.5 each passed 177 cases with 48 skips. Their CLI badges showed
-  different times. All four skipped groups kept their previous badge files.
-- Four focused package checks and five documentation checks passed. The
-  rebuilt standalone launcher generated a timestamped badge in a disposable
-  project.
-
-## 2026-11-23 17:24 CET — Publication review checks
-
-- The Docker-free suite passed 176 cases with 48 skips on Debian 13 WSL2
-  with Python 3.13.5. Docker, GPU, Open Terminal Docker and model catalog
-  opt-ins were disabled. All five documentation checks passed separately.
-- All ten Compose configuration checks passed on Compose 2.26.1. The checks
-  rendered service configuration without starting containers.
-- A tracked-file scan found no private-key headers, common token patterns or
-  URLs with embedded credentials. Git ignores the deployment bearer key,
-  working backups and build artifacts.
-
-## 2026-11-23 17:16 CET — Terminal image backup checks
-
-- The Docker-free suite passed 176 cases with 48 skips on Debian 13 WSL2
-  with Python 3.13.5. Docker, GPU, Open Terminal Docker and model catalog
-  opt-ins were disabled. The backup fixtures simulated Docker and checked
-  image selection, omission, verification and restore with and without
-  workspace data.
-- The focused transfer and help run passed 39 cases with one skip.
-- All five documentation checks passed. The rebuilt standalone launcher
-  completed setup and previewed both terminal image selections.
-
-## 2026-11-23 17:11 CET — Local AI Ferry verification
-
-- On Debian 13 WSL2 with Python 3.13.5, the Docker-free suite passed 173
-  cases with 48 skips, and all five documentation checks passed. Docker,
-  GPU, Open Terminal Docker and model catalog opt-ins were disabled.
-- All ten Compose configuration checks passed with Compose 2.26.1. An
-  additional render verified legacy and current namespace and terminal
-  settings. Neither check started containers.
-- A fresh wheel installation linked the Docker project and previewed CPU
-  serving. The standalone build produced `dist/loaf`, which also completed
-  setup and previewed CPU serving from a fresh directory. The first build
-  lacked network access, and the approved runtime fetch completed on retry.
-- A pre-rename backup passed its bundled executable checksum and was found
-  by the editable and standalone restore previews. The suite verified and
-  restored a legacy bundle with simulated Docker calls.
-
-## 2026-11-23 15:45 CET — Command and flag help checks
-
-- All eight focused help and integration checks and all five documentation
-  checks passed on Debian 13 WSL2 with Python 3.13.5. Help checks covered flag
-  scope, aliases, argument placement and help before project validation.
-  The installed `loaf` and `python -m loaf` entry points printed help, and all
-  21 command and integration entries were checked against the reference.
-- The Docker-free suite passed 170 cases with 48 skips. Docker, GPU,
-  Open Terminal Docker and catalog opt-ins were disabled. Optional `aiohttp`,
-  `open_terminal` and `rsync` checks lacked their dependencies.
-
-## 2026-11-23 15:32 CET — Release tagging checks
-
-- All seven release helper checks and five documentation checks passed on
-  Debian 13 WSL2 with Python 3.13.5 and Git 2.47.3. Temporary Git repositories
-  exercised Markdown notes, tag-only pushes, retry after a partial push,
-  version checks and existing tag protection. The checkout preview reported
-  the expected tag, commit and remote. Pushes used local test repositories.
-- The Docker-free suite passed 166 cases with 48 skips. Docker, GPU,
-  Open Terminal Docker and catalog opt-ins were disabled. Optional `aiohttp`,
-  `open_terminal` and `rsync` checks lacked their dependencies. The initial
-  invocation set a legacy bridge override that interfered with one config
-  test. The rerun cleared that override and passed.
-
-## 2026-11-23 15:21 CET — Cleanup and safety checks
-
-- The final Docker-free suite passed 160 tests, with 47 skips, on Debian
-  13 WSL2 and Python 3.13.5. The five documentation checks, Ruff
-  correctness checks, Python compilation and Bash syntax checks passed.
-- The extended suite passed 192 tests, with 12 skips, using Docker Engine
-  26.1.5 and Compose 2.26.1. It included the Docker, Open Terminal and
-  public model catalog groups. GPU inference was disabled. The local
-  proxy and runner cases that lacked Python dependencies in that run
-  passed in separate checks using a temporary aiohttp installation and
-  the existing Open Terminal image.
-- A rebuilt standalone executable verified both cleanup modes, dry-run,
-  runtime lock contention, and re-creation of the cache and Docker link
-  on startup. A disposable source virtualenv completed a full clean while
-  running the command. The tagged release artifacts passed their checksum
-  checks.
-
-## 2026-11-23 14:13 CET — Build wheel reuse and output
-
-- Rebuilt `dist/loaf` with pip indexes disabled and confirmed the bundled
-  setuptools wheel matched the cached file byte for byte.
-- A tagged release build fetched the requirements when the local cache
-  contained an incompatible wheel. Both successful runs showed only
-  workflow messages, and the tagged assets passed their checksum checks.
-- Invalid package metadata caused a wheel build failure. The build
-  printed the pip error, returned nonzero and preserved the previous
-  executable.
-- The Docker-free suite passed 150 tests with 47 opt-in skips on Debian 13
-  WSL2 and Python 3.13.5. All five documentation checks passed.
-
-## 2026-11-23 14:04 CET — Local binary and backup build
-
-- The Docker-free suite passed 150 cases, with 47 skips, on Debian 13 WSL2
-  with Python 3.13.5. Docker, GPU, Open Terminal and catalog opt-ins were
-  disabled. The five standalone documentation checks passed.
-- `loaf binary` created and then replaced the executable at `dist/loaf`.
-  The shared build ran setup and previewed CPU serving from the executable.
-- In a temporary checkout, a source backup built and bundled an executable
-  with an uncommitted default-setting change. Setup picked up that change
-  and restore recovered the saved setting. Docker commands were simulated.
-  A failed build in the test suite stopped backup before Docker calls.
-- The tagged-asset build used committed source files and produced an
-  executable, wheel and source archive that passed their checksum checks.
-
-## 2026-11-23 13:15 CET — Backup folder and standalone setup
-
-- The Docker-free suite passed 148 cases, with 47 skips. Docker, GPU,
-  Open Terminal and catalog opt-ins were disabled on Debian 13 WSL2.
-  The five standalone documentation checks passed.
-- A rebuilt Linux amd64 executable ran setup from a fresh directory with
-  Python and Git absent from `PATH`. It created the two default config
-  files and Docker link without a checkout or virtualenv.
-- The executable created a versioned backup, and the copied executable
-  verified and restored it from both the backup folder and a separate
-  writable project. The restored settings, Modelfile, and image and volume
-  streams matched the fixtures. Docker commands were simulated.
-- Focused tests rejected missing bundle files and a changed executable
-  before Docker. They also exercised local-only installer recovery and
-  verified that a failed volume restore preserved the destination config.
-
-## 2026-11-23 12:55 CET — Standalone release verification
-
-- The Docker-free suite passed 146 cases with 47 skips on Debian 13 WSL2 and
-  Python 3.13.5. Docker, GPU, Open Terminal and catalog opt-ins were disabled.
-  The five standalone documentation checks passed.
-- The release build produced an approximately 39 MiB executable with
-  CPython 3.13.18 and verified all three asset checksums. The separate
-  source archive matched every tracked file in the bundled project.
-- With Python and Git absent from `PATH`, the executable created a project
-  and installed an editable launcher in `.venv` without Python package
-  indexes. It then repaired a copied project's virtualenv using the
-  bundled interpreter and cached wheels. Host package commands were
-  simulated. Compose build and CPU serving were previewed.
-- Both workflows passed YAML and Bash syntax checks. A mock GitHub CLI and
-  a loopback Gitea API fixture exercised draft creation and four-asset
-  replacement. Hosted release runs were outside this check.
-
-## 2026-11-23 12:44 CET — Installer cache and release preparation
-
-- The Docker-free suite on Debian 13 WSL2 with Python 3.13.5 passed 144
-  cases with 47 skips. Docker, GPU, Open Terminal and catalog opt-ins were
-  disabled. The five standalone documentation checks passed.
-- APT downloaded 48 Debian 13 amd64 packages using an empty package-status
-  file. A second download-only run resolved and read all 48 from the local
-  cache in a checkout path containing spaces. APT made no host package
-  changes.
-- A copied checkout reused the relocated wheel cache to create a new
-  virtualenv and install the launcher with package indexes unavailable.
-  The installed launcher linked Compose and previewed CPU serving.
-- The release build produced and verified the version `0.1.0` wheel and
-  source distribution, and rejected a mismatched tag. Both workflows
-  passed YAML and Bash syntax checks. A mock GitHub CLI and a local Gitea
-  API fixture exercised draft creation, attachment replacement and an
-  already published release. Hosted release runs were outside this check.
-
-## 2026-11-23 11:20 CET — GPU readiness error
-
-- On the Debian WSL2 host without NVIDIA GPU access, `loaf status` returned
-  exit 1 with a one-line GPU failure and the `loaf status --cpu` command.
-  CPU preflight passed with exit 0.
-- Both readiness tests and all five documentation checks passed on Python
-  3.13.5. The Docker-free suite passed 142 cases with 47 opt-in or
-  dependency skips.
-
-## 2026-11-23 10:48 CET — Selective badge verification
-
-- All 37 focused package, configuration and documentation checks passed
-  under Python 3.13.5. The badge fixtures exercised partial groups,
-  all-skipped runs, and failed and skipped subtests.
-- The Docker-free `loaf test --badges` run passed 142 cases with 47 skips,
-  using rsync and all integration opt-ins disabled. It refreshed the CLI
-  badge and verified that the four skipped badges and their README links
-  had identical contents before and after the run.
-- The initial checkout run exposed editable metadata lookup errors.
-  Preserving the test discovery import path resolved them on rerun.
-
-## 2026-11-23 10:37 CET — Dated README badges
-
-- All five documentation checks passed. The five SVG dates matched their
-  linked run records, and each pass count appeared on the right.
-- On Python 3.13.5 with all four `RUN_*_TESTS` flags set to `0` and rsync
-  available, `loaf test -v` passed 139 of 186 discovered cases with 47
-  advanced or optional dependency skips. The README and badge files had
-  identical contents before and after the run.
-
-## 2026-11-23 10:12 CET — CPU serving
-
-- On Debian 13 in WSL2 with Docker Engine 26.1.5 and Compose 2.26.1-4,
-  both `loaf online --cpu` and `loaf offline --cpu` passed in a disposable
-  deployment. The NVIDIA runtime reported no WSL GPU adapters. Both
-  Ollama containers had empty GPU device requests. Ministral generated
-  tokens in each profile and reported zero VRAM usage. WebUI and Open
-  Terminal were healthy, and `loaf status --cpu` passed in both profiles.
-  The test copied the cached model store through a read-only mount.
-- With Python 3.13.5, all five documentation checks passed. The Docker-free
-  suite ran **186 cases with 138 passes and 48 skips**. With Docker checks
-  enabled, **168 passed and 18 skipped**, including successful CPU and GPU
-  Compose configuration checks. GPU inference, terminal acceptance and
-  catalog tests were opted out. The local terminal API and rsync checks
-  skipped for missing dependencies.
-- Built and installed a wheel with package indexes disabled. The linked
-  project resolved the packaged CPU override in the launcher preview.
-
-## 2026-11-22 21:33 CET — Architecture guide
-
-- Checked the guide against the launcher, Compose configuration, terminal
-  provisioner and transfer code. All five documentation checks passed.
-- The fast suite ran **183 cases with 137 passes and 46 opt-in or dependency
-  skips**. Both runs used a temporary editable Python 3.13.5 environment
-  because the checkout's interpreter was inaccessible.
-
-## 2026-11-22 21:28 CET — Default entries in the working directory menu
-
-- Verified the active Open WebUI v0.13.4 bundle reads per-path history
-  records and displays up to eight recent entries. The two terminal
-  integration cases passed in separate online and offline projects on
-  Debian 13.8 in WSL2 with Engine 26.1.5 and Compose 2.26.1-4. They
-  covered empty and populated histories, retention of existing records,
-  account scope, and setting the working directory in a saved chat.
-- The Python 3.13.5 fast suite ran **183 tests with 137 passes and 46
-  opt-in or dependency skips**. The five documentation checks and five
-  provisioner checks passed.
-- Built the production terminal image with Compose. Verified that
-  `local-inference` was healthy with the new image after its launcher
-  finished. Live API requests returned both default entries and
-  confirmed read-only draft and writable saved chat directories.
-
-## 2026-11-22 21:11 CET — Chat folders in the working directory picker
-
-- The Python 3.13.5 fast suite passed **137 of 183 cases** in a temporary
-  editable environment, with 46 integration or dependency skips. All five
-  documentation checks and five provisioner API and policy checks passed.
-- Both online and offline terminal integration cases passed on Debian 13.8
-  in WSL2, using Engine 26.1.5 and Compose 2.26.1-4. They verified both
-  draft directories, the read-only `chat` placeholder, applying the
-  selection to a saved chat and using both writable directories in model
-  commands. The checked paths also exercised restart and chat deletion.
-- Confirmed the running `local-inference` image matched the updated
-  provisioner. The live account and saved chat runners both reported
-  `/home` as the browser root and listed `user` and `chat`. Verification
-  used the APIs that back the picker and checked the picker implementation
-  in Open WebUI v0.13.4.
-  [Open WebUI working directory picker](https://github.com/open-webui/open-webui/blob/v0.13.4/src/lib/components/chat/MessageInput/WorkingDirectoryMenu.svelte)
-
-## 2026-11-22 21:03 CET — Live chat folder navigation
-
-- Checked the running `local-inference` deployment with WebUI v0.13.4. The
-  provisioner used the updated image and the read-only WebUI volume mount.
-  The saved chat runner had both volumes. Its Files API reported the
-  browser root as `/home` and listed `chat` and `user` there. The account
-  runner reported `/home/user` as its browser root.
-- Reviewed how WebUI retains the draft's file view when saving a new chat.
-  Used the runner APIs for live verification. Browser interaction was
-  outside this check. All five documentation checks passed.
-  [Open WebUI Files component](https://github.com/open-webui/open-webui/blob/v0.13.4/src/lib/components/chat/FileNav.svelte#L849-L879)
-
-## 2026-11-22 20:53 CET — Chat folders in Open Terminal
-
-- On Debian 13.8 in WSL2 with Python 3.13.5, ran **183 fast tests with 137
-  passes and 46 skips**. The checkout interpreter was inaccessible, so the
-  tests and five documentation checks used a temporary editable install
-  from cached dependencies. Built a wheel offline and matched its three
-  changed deployment assets against the source checkout.
-- All **34 Docker and command tests** and **four terminal integration
-  tests** passed on Engine 26.1.5 and Compose 2.26.1-4. The terminal
-  fixtures used a separately tagged image built from cached layers.
-  The serving cases exercised both profiles, model command and Files API
-  access to directories, account and chat isolation, archive and restart
-  retention, and volume removal after single and bulk chat deletion.
-  Earlier runs exposed the upstream starting-directory restriction and
-  the WebUI's 403 response for inaccessible chats. The tests passed after
-  retaining the home starting directory and updating the response assertions.
-- All **six provisioner and runner API checks** passed in network-disabled
-  containers. Additional Docker checks confirmed that the unprivileged
-  runner can write to the named and temporary chat mounts. Across these
-  runs, 176 distinct tests passed. The six GPU cases and the public model
-  catalog check were skipped.
-
-## 2026-11-22 12:52 CET — Separate third-party notices
-
-- Built and installed a fresh wheel offline using Python 3.13.5. The installed
-  license and notices matched the repository copies. All six focused checks
-  passed with no skips, including five documentation checks. `actionlint`
-  validated the updated GitHub workflow.
-
-## 2026-11-22 12:50 CET — Third-party license notices
-
-- The repository and package license files matched byte for byte. Built
-  and installed a fresh wheel offline using Python 3.13.5. All six selected
-  checks passed with no skips, including the installed-license comparison
-  and all five documentation checks.
-
-## 2026-11-22 12:40 CET — GitHub working-tree quality audit
-
-- On Debian 13.8 in WSL2, installed the current source snapshot offline on
-  Python 3.10.22 and 3.13.5. Each Docker-free run passed **137 of 182 cases**.
-  The 45 skips covered opt-in integration checks and optional terminal API
-  dependencies. Fresh wheels built and installed offline on both versions.
-  The installed license, linked Compose and terminal assets, download
-  preview and Tether CLI output passed their checks.
-- All **34 focused Docker and command cases** passed with Engine 26.1.5,
-  Compose 2.26.1-4 and cached images in disposable projects. The five
-  documentation checks passed.
-- `actionlint` 1.7.12 validated the GitHub workflow locally. Gitleaks
-  8.30.1 reported zero findings in 72 publishable working-tree files.
-  The scan excluded Git history and ignored machine-local data. Confirmed
-  ignore rules for terminal keys, `.env`, deployment archives, virtualenvs,
-  and wheel caches. Hosted GitHub execution and settings are unverified.
-
-## 2026-11-22 12:33 CET — Independent Docker checks and quieter test output
-
-- On Debian 13.8 in WSL2 with Python 3.13.5, the fast installed suite ran
-  **181 cases with 136 passes and 45 opt-in or dependency skips**. With
-  Docker Engine 26.1.5, Compose 2.26.1-4, and Docker, terminal and catalog
-  checks enabled, the full suite had **170 passes and 11 skips**.
-- All six GPU cases passed in 550 seconds on the RTX 4070 Ti SUPER. They
-  checked the exported Modelfiles, manifest recovery, explicit replay,
-  WebUI startup after removing an invalid Modelfile, a connected model
-  archive round trip, and full GPU placement at 16,384 context tokens.
-  The five optional terminal API cases passed separately in offline
-  containers with the cached terminal dependencies. All **181 distinct
-  cases** passed across the runs.
-- The 34 focused command and Docker cases passed on both Compose 2.26.1
-  and 2.40.3. Follow-up runs verified that stopping one version leaves a
-  second one running, and that the new terminal starts after scoped legacy
-  shutdown. The passing logs contained only unittest output. Failure and
-  timeout fixtures verified command diagnostics from both output streams.
-- The five documentation checks passed using the temporary editable
-  environment. Checked fixture cleanup and used cached images.
-
-## 2026-11-22 12:13 CET — Documentation audit and full verification
-
-- On Debian 13.8 in WSL2 with Python 3.13.5, an offline editable install
-  from cached build tools ran **150 tests with 135 passes and 15 skips**.
-  The original checkout virtualenv points to an inaccessible interpreter.
-  A temporary virtualenv used system Python and the checkout's cached pip.
-  The five documentation checks passed independently.
-- With Docker Engine 26.1.5 and Debian Compose 2.26.1-4, the Docker and
-  Open Terminal run passed **143 of 150 tests**. The seven skips were the
-  GPU and catalog tests and five optional terminal API tests. The Open
-  Terminal fixture passed with the production addressless bridge on both
-  serving profiles. Its separate backup fixture verified workspace ownership
-  and key recovery. Four provisioner API checks passed in the cached image
-  with system Python, and the timeout test passed with the image's
-  Python 3.12 and pinned Open Terminal package.
-- The isolated GPU workflow passed in 451 seconds on the RTX 4070 Ti
-  SUPER. It downloaded Ministral, verified offline inference at 16,384
-  context tokens with full GPU placement, and checked import recovery,
-  connected serving and a 2.8 GiB model export/import round trip.
-- The public catalog test passed for all five documented model specifiers.
-  An isolated stop fixture confirmed that `loaf stop -n` keeps the stopped
-  container and default `loaf stop` removes it. The same test marker was
-  readable from the named volume after recreating the service.
-- A checksum-verified, temporary Compose 2.40.3 plugin passed all six
-  Docker contract tests. Live preflight passed with both Compose versions,
-  with a Compose warning on 2.26.1-4 and `OK` on 2.40.3.
-- Built and installed a fresh wheel offline in a second virtualenv.
-  Checked the packaged project link, Continue and Tether commands, status
-  and both stop plans. The generated systemd unit passed `systemd-analyze verify`.
-  Docker coverage used prebuilt images. Systemd and Tether coverage ended
-  at generated-unit validation and CLI output, respectively.
-
-## 2026-11-22 11:58 CET — Grouped configuration and Open Terminal image checks
-
-- On system Python 3.13.5, the source-based suite ran 132 checks, with
-  117 passes and 15 opt-in skips. Installed-package tests were excluded.
-  All 7 focused readiness and documentation checks passed.
-- Live preflight exited 0 and displayed the bearer key and Open Terminal
-  image under their new headings. A simulated missing image returned exit 1.
-
-## 2026-11-22 11:52 CET — Short flag for keeping stopped containers
-
-- All 50 launcher and documentation tests passed with zero skips under
-  system Python 3.13.5. Dry-run coverage confirmed that `-n` keeps containers.
-
-## 2026-11-22 11:52 CET — Remove service containers by default
-
-- On system Python 3.13.5, the source-based suite excluding installed-package
-  tests ran 133 checks with 118 passes and 15 opt-in skips. All 5 documentation
-  checks passed separately. Dry-run coverage verified default removal and its
-  opt-out without stopping the live deployment.
-
-## 2026-11-22 11:51 CET — Compose compatibility warning
-
-- All 8 readiness and documentation checks passed with zero skips.
-- Live status on Debian with Compose 2.26.1-4 printed `WARN` for Compose,
-  passed preflight and returned exit code 0.
-
-## 2026-11-22 11:50 CET — Optional container removal
-
-- On system Python 3.13.5, all 50 launcher and documentation tests passed
-  with no skips. An initial run with a relative `PYTHONPATH` failed three
-  subprocess imports and passed after switching to an absolute path.
-- Verbose dry runs verified the stop and removal order and profile selection.
-  The live deployment was left running.
-
-## 2026-11-22 11:48 CET — Docker Engine and Open Terminal status
-
-- The source-based suite ran 132 checks with 117 passes and 15 opt-in
-  skips, excluding installed-package tests. All 8 readiness and documentation
-  checks passed in a focused run.
-- Live status reported `WARN` for Engine 26.1.5 and `OK` for healthy Open Terminal.
-  The command exited 1 because the host's Compose 2.26.1 is below the existing
-  minimum of 2.30.
-
-## 2026-11-22 11:44 CET — Ollama model catalog readiness
-
-- The read-only probe against the local `ollama` volume returned
-  `readable; local model data found`. Two readiness checks and five documentation
-  checks passed under system Python 3.13.5 with no skips.
-
-## 2026-11-22 11:39 CET — Status report layout
-
-- On Debian with system Python 3.13.5, the source-based suite ran 130 checks
-  with 115 passes and 15 opt-in skips. All 5 documentation checks passed
-  separately. The suite excluded installed-package tests and used mocked Docker
-  calls to verify status output and readiness exit codes.
-
-## 2026-11-22 11:32 CET — Tether installation command
-
-- On Debian with system Python 3.13.5, all 4 integration checks and all 5
-  documentation checks passed with zero skips. A CLI smoke check printed the
-  requested URL and installation steps. Desktop installation was outside the test scope.
-
-## 2026-11-22 11:18 CET — Host integration commands and Tether
-
-- On Debian with system Python 3.13.5, all 5 documentation checks passed.
-  The source-based suite excluding installed-package tests ran 129 checks
-  with 114 passes and 15 skips for opt-in Docker, terminal, GPU and catalog checks.
-- The first system-Python run reported missing installed entry points and
-  editable metadata, plus module import failures from other directories.
-  The checkout virtualenv interpreter was inaccessible, and the system
-  Python lacked ensurepip for making an alternate installation.
-- Checked Tether installer names and connection steps against the publisher's
-  documentation. Desktop installation and sign-in were untested.
-
-## 2026-11-22 01:27 CET — Terminal backup and APT source files
-
-- On Debian 13.8 in WSL2 with Docker Engine 26.1.5 and Compose 2.26.1-4,
-  the Docker and terminal test suite ran **146 checks with 144 passes**.
-  The GPU and public model catalog checks were opted out.
-- The disposable backup round trip restored the versioned Open Terminal
-  image, a Home file with its UID and GID, the volume's ownership labels,
-  and a bearer key with mode `0600`. Regression checks covered older
-  archives, a tampered terminal payload, and an existing different key.
-- Compose builds against a loopback mirror verified both `.list` and
-  `.sources` overrides and preservation of inherited sources when the
-  setting was blank. These builds started from the cached terminal image
-  with its packages already installed. GCC and Sphinx ran with networking
-  disabled.
-- All **5 documentation checks** passed using an alternate virtualenv
-  because the checkout interpreter could not execute. An offline wheel
-  build included the default APT source placeholder.
-  [Terminal server checks](../specification/testing.md#terminal-server-checks)
-
-## 2026-11-22 00:58 CET — Terminal server rename and extended checks
-
-- On Debian 13.8 in WSL2 with Docker Engine 26.1.5 and Compose 2.26.1-4,
-  `loaf test -v` ran **141 checks with 140 passes**. Docker, the public model
-  catalog and production terminal isolation were enabled. The GPU test was
-  skipped in this run and passed in a separate **12-test** Docker/GPU/catalog
-  run. That run covered Ministral inference and live import with
-  `--delete` using the Ollama v2 archive.
-- Both Open WebUI profiles verified the new terminal URL and used the saved
-  older URL before and after a cold restart on internal networks. The
-  GCC/G++, Python and Sphinx workflows, workspace isolation and persistent
-  homes passed. The test-only legacy bridge option passed separately in
-  both profiles. A disposable migration check stopped only the old service
-  in the selected Compose project.
-- All **5 documentation checks** passed with the alternate verification
-  virtualenv because the checkout interpreter could not execute. A wheel
-  built with package indexes disabled contained the renamed Docker context
-  and Compose service.
-- Disconnection was exercised by removing the fixture's network attachment.
-  Physical disconnection, native Debian and Docker Engine 28+ were outside
-  this run. [Terminal server checks](../specification/testing.md#terminal-server-checks)
-
-## 2026-11-22 00:42 CET — Default workspace Home
-
-- On Debian 13 in WSL2 with Docker Engine 26.1.5, the suite with Docker and
-  tool-server checks enabled passed **138 tests with 2 skips**. GPU and
-  catalog checks remained opted out. All **5 documentation checks passed**.
-- Both disposable Open WebUI profiles reported writable Home before and
-  after restart. Two chats under one account started in Home, saw the
-  same files, and could select working folders independently.
-- The live runner reported `/home/user` and the **Home** breadcrumb for a
-  fresh session. [Tool server setup](../terminal-server.md#use-the-terminal-from-a-model)
-
-## 2026-11-22 00:09 CET — Ministral with Open Terminal
-
-- On Debian 13 in WSL2, a disposable Open WebUI v0.13.4 deployment used
-  the installed `Ministral-3B-Reasoning:latest` through local Ollama and
-  the real workspace provisioner. The model called `run_command` and
-  received `Hello, World!` in the tool output. The archive contained
-  the generated C source and GCC executable.
-- A broader prompt produced valid tool calls but invalid C source in the
-  first run. The documented prompt supplied one command and verified
-  source creation, compilation, and execution. All **5 documentation
-  checks passed**.
-  [Tested prompt](../terminal-server.md#use-the-terminal-from-a-model)
-
-## 2026-11-21 23:59 CET — Ollama v2 model archives
-
-- On Debian 13 in WSL2, the focused GPU workflow passed in **486 seconds**
-  with Ollama 0.40.17. It verified 16,384-token GPU inference, restored
-  registrations, exported a 2.8 GiB model snapshot, and imported it with
-  `--delete` while keeping the serving containers running.
-- A small disposable Ollama store also preserved real `manifests-v2` links
-  across export and import and removed a destination-only tag. Regression
-  coverage rejects escaping links, missing targets and layers,
-  mismatched manifest hashes, and files nested beneath tag links.
-- The separate suite with ordinary Docker checks passed **137 tests with
-  3 skips**. The GPU test ran separately. The model catalog and tool-server
-  acceptance checks remained opted out for this run. All **5 documentation
-  checks passed**. [Model transfers](../transfer.md#transfer-models-between-existing-deployments)
-
-## 2026-11-21 23:48 CET — Modelfile checks during backup
-
-- On Debian 13 in WSL2, the suite with Docker checks enabled passed
-  **136 tests with 3 skips**. The GPU, model catalog, and full tool-server
-  acceptance checks remained opted out. All **5 documentation checks passed**.
-- Backup regression tests confirmed that a stale recipe, missing blob,
-  and failed inspection produce warnings with a successful backup. The
-  stored volume payload matched the captured bytes. The status test used
-  its own configuration directory.
-- A disposable Ollama 0.40.17 container with networking disabled and a
-  read-only model volume accepted a matching generated Modelfile and
-  reported the recipe whose temperature differed from the registered model.
-  [Modelfile checks](../transfer.md#check-saved-modelfiles-during-backup)
-
-## 2026-11-21 23:15 CET — Production tool server on Docker Engine 26+
-
-- On Debian 13 in WSL2 with Docker Engine 26.1.5 and Compose 2.26.1,
-  the rebuilt tool image passed both Open WebUI profiles and their cold
-  restarts with the production entrypoint. The acceptance fixture removed
-  the online profile's extra network before restarting.
-- The host bridge checks found no IPv4 addresses. Runners had no default
-  route or IPv6 addresses and could reach neither each other nor the
-  provisioner's control API. The software and documentation workflows
-  passed in the same workspaces.
-- The suite passed **135 tests with 2 skips**. The GPU and catalog tests
-  remained opted out. All **5 documentation checks passed**. Native Debian
-  and the Engine 28+ integration path remain to be verified.
-  [Tool server acceptance checks](../terminal-server.md#acceptance-checks)
-
-## 2026-11-21 23:02 CET — Tool-server tests on older Docker Engines
-
-- On Debian 13 in WSL2 with Docker Engine 26.1.5 and Compose 2.26.1,
-  `loaf test` passed **135 tests with 2 skips** with Docker, tool-server,
-  and legacy bridge options enabled through a temporary INI. The GPU
-  and catalog tests remained opted out. All **5 documentation checks passed**.
-- Both Open WebUI profiles passed with the real provisioner and separate
-  ordinary internal bridges. The test verified access grants, per-user
-  workspace persistence, GCC/G++ builds, pytest, and Sphinx
-  artifact uploads and downloads, and cold restart. It also removed the
-  online profile's extra network attachment before restarting.
-- With the legacy option off, the acceptance test skipped on Engine 26
-  and reported the INI setting. The Engine 28+ isolated-bridge integration
-  and a native Debian run remain outstanding.
-  [Tool server acceptance checks](../terminal-server.md#acceptance-checks)
-
-## 2026-11-21 22:53 CET — Open WebUI tool workflows
-
-- On Debian 13 in WSL2, the installed suite passed **133 tests with 3
-  skips** with Docker and tool-server checks enabled. Compose 2.26.1
-  rendered the NVIDIA device reservation. The Compose contracts, archive
-  round trip, and disposable shell checks passed. All **5 documentation
-  checks passed**. The GPU and catalog checks remained opted out.
-- A non-root Open Terminal container with Docker networking disabled
-  passed the GCC/G++ build, Python edit and pytest, CTest, Sphinx revision
-  build, file upload, ZIP download, and command timeout.
-- The local Open WebUI image also passed the two-account workflows, denied
-  access check, and cold restart on an internal bridge. The smoke test
-  used the production HTTP proxy with a temporary local-process workspace
-  manager.
-- The full Docker workspace test skipped on Docker Engine 26.1.5.
-  Engine 28+ is needed for per-user isolated bridge provisioning. The full
-  acceptance run remains outstanding on native Debian and Debian in WSL2.
-  [Tool server acceptance checks](../terminal-server.md#acceptance-checks)
-
-## 2026-11-21 22:38 CET — Optional per-user tool server
-
-- The installed suite passed **127 tests with 9 skips**, including the
-  loopback HTTP and WebSocket proxy tests and a real command timeout
-  through Open Terminal 0.17.20. All **5 documentation checks passed**.
-- Built the shared Docker image. A disposable non-root runner with
-  networking disabled passed the Python, C compiler, CMake, Ninja, Sphinx,
-  workspace-write, and command-timeout smoke checks. The launcher wheel
-  contained the tool server code and Docker build files.
-- The opted-in provisioner Docker test was skipped in the suite.
-  This host has Docker Engine 26.1.5 and Compose 2.26.1. Isolated per-user
-  network provisioning and full Open WebUI workflows on the target hosts
-  still require a run on the documented Docker and Compose versions.
-
-## 2026-11-21 22:17 CET — Tool server setup guide
-
-- All **5 documentation checks passed** using the temporary editable
-  installation.
-
-## 2026-11-21 22:15 CET — Open Terminal design documentation
-
-- All **5 documentation checks passed** using the temporary editable
-  installation. The change records a design decision. Deployment checks
-  remain pending.
-
-## 2026-11-21 22:06 CET — Per-user terminal research
-
-- Reviewed the tagged Open WebUI terminal proxy and tool-discovery source,
-  current Terminals license and release notes, and community implementation
-  sources. The proposed Docker integration was evaluated at the interface
-  level. Native Debian and WSL2 runtime tests remain pending.
-- All **5 documentation checks passed** using the temporary editable
-  installation because the checkout interpreter was inaccessible.
-
-## 2026-11-21 21:53 CET — Tool server proposal
-
-- All **5 documentation checks passed** using a temporary editable
-  installation. The checkout virtualenv's interpreter was inaccessible.
-- Scope was documentation and upstream source review. Deployment, license
-  inventory for pinned images, and native Debian and WSL2 runtime checks
-  remain part of the proposed evaluation.
-
-## 2026-11-21 21:42 CET — Model transfers and readiness
-
-- The installed suite on Debian with Python 3.13 had **120 passed and 8
-  skipped** with Docker, GPU and catalog opt-ins disabled. Regression checks
-  used real `rsync` for model merge and deletion, simulated Docker readiness
-  checks and validated backup payload hashes before any Docker calls.
-- The documentation suite passed all **5 checks**. Both suites used a
-  temporary editable installation because the checkout's virtualenv points
-  to an inaccessible interpreter.
-- A local `loaf status` run reported Compose 2.26.1-4 and a blocked Docker
-  socket. Live transfer with serving containers and GPU access remain
-  unverified on this host.
-
-## 2026-11-21 18:22 CET — NVIDIA installer cache
-
-- Setup fetched the four NVIDIA Toolkit 1.20.1 installers into
-  `python-package/deb/` and reused them on the next run. All four matched
-  byte for byte after checkout archive recovery.
-- Debian containers installed the recovered packages with networking disabled.
-  The offline setup path used the recovered cache, and APT reported 0 bytes
-  to fetch. `nvidia-ctk --version` reported 1.20.1.
-- The installed suite had **116 passed and 8 skipped** with Docker, GPU and
-  catalog opt-ins disabled.
-
-## 2026-11-21 18:15 CET — Foreground log following
-
-- A disposable Compose project streamed logs after startup. Ctrl+C ended log
-  following with both containers still running, and `loaf stop` stopped them
-  while another command followed logs. The generated unit passed
-  `systemd-analyze verify`.
-- The installed suite had **114 passed and 8 skipped** with Docker, GPU and
-  catalog opt-ins disabled. Dry-run tests checked log scopes for Compose and
-  full transfer commands.
-
-## 2026-11-21 18:07 CET — Generated host integrations
-
-- `systemd-analyze verify` accepted the generated unit with spaces, percent
-  signs and dollar signs in paths. The printed start and stop commands reached
-  the installed launcher and selected the same deployment in dry runs.
-- Parsed generated Continue YAML for the three bundled 8 GB models and checked
-  the API URL, placeholders and context providers. The installed suite had
-  **112 passed and 8 skipped** with Docker, GPU and catalog opt-ins disabled.
-
-## 2026-11-21 17:59 CET — Local configuration overrides
-
-- Verified that the starter files match the packaged values. A partial local
-  `config.ini` inherited packaged settings, and a local model list replaced the
-  bundled list. A local setting also selected a packaged model example.
-- Local edits reused the cached wheel. A separate wheel installation used the
-  packaged defaults, and a checkout archive included both sets of files.
-- The installed suite on Debian with Python 3.13 had **110 passed and 8
-  skipped**, with Docker, GPU and catalog opt-ins disabled.
-
-## 2026-11-21 17:47 CET — Checkout configuration
-
-- Built wheels from a disposable checkout and from a source distribution.
-  Both included all six configuration files from `config/` with matching
-  contents. The wheel installation and recovered checkout resolved the settings
-  and model examples through their deployment paths.
-- Ran the installed suite on Debian with Python 3.13. **108 passed and 8
-  skipped**, with Docker, GPU and catalog opt-ins disabled.
-
-## 2026-11-21 17:41 CET — Packaged deployment data
-
-- On Debian with Python 3.13, installed the editable launcher in a disposable
-  checkout. The fast suite had **108 passed and 8 skipped** with Docker, GPU and
-  catalog opt-ins disabled. The checkout archive included the packaged data
-  and excluded the generated link.
-- Checked all 15 deployment files in the wheel. Installed it separately,
-  created a link outside the checkout and used the bundled model list. Compose
-  2.40.3 resolved all three contexts from inside the link. Three Compose
-  configuration tests and the disposable Ollama script fixture passed separately.
-
-## 2026-11-21 17:32 CET — Docker build context relocation
-
-- Compose 2.40.3 discovered the root `compose.yml` in a disposable checkout
-  copy and resolved all three build contexts under `docker/`. The default
-  volume names resolved without namespace warnings.
-- Three Compose configuration tests and the disposable Ollama script fixture
-  passed. A source-based run had **90 passed and 8 skipped**. The package
-  entry-point suite and image rebuilds were outside this run.
-
-## 2026-11-21 17:13 CET — Test suite relocation
-
-- On Debian 13, the installed `loaf test` found the suite both from the checkout
-  root and from `/tmp` with `--project-dir`. Each run had **105 passed and 8
-  skipped** with Docker, GPU and catalog opt-ins disabled. Direct documentation
-  checks passed from `python-package/`.
-- The launcher wheel excluded the relocated tests and shell fixtures. Both Docker
-  fixture tests passed separately using the cached image and disposable resources.
-
-## 2026-11-21 17:07 CET — Wheel reuse and setup output
-
-- Bootstrapped with system Python in a disposable Debian 13 checkout and
-  reran `loaf setup` with package indexes disabled. The second run reused the
-  wheel and the editable installation. Project archiving reused the same wheel
-  and included the cache record. The toolkit executable was simulated.
-- A missing build requirement surfaced pip's diagnostic. Successful builds and
-  installs showed status messages. The installed suite had **105 passed and
-  8 skipped**, with Docker, GPU and catalog opt-ins disabled.
-
-## 2026-11-21 17:00 CET — Command output and progress
-
-- Ran the installed `loaf test` in a disposable Debian 13 checkout. **103 passed,
-  8 skipped.** Docker, GPU and catalog integration checks were disabled.
-- A simulated Docker client confirmed that an 11-second startup reports
-  elapsed time once, preserves Compose output and prints the WebUI address on
-  success. The `status` table was unchanged. Live and dry runs showed command
-  traces with `-v` and plain-language steps by default.
-
-## 2026-11-21 16:53 CET — Installation-only setup
-
-- Ran `loaf setup` from system Python in a fresh Debian 13 checkout without
-  Docker installed and with the model selection file temporarily removed.
-  It prepared `.venv`, the Python wheel cache and the NVIDIA toolkit packages.
-- The fast suite passed **101 tests** with **8 skipped**. Docker, GPU and catalog
-  opt-ins were disabled. Setup tests covered checkout locking, dry-run behavior,
-  installer errors and the absence of Docker calls.
-
-## 2026-11-21 16:49 CET — Quick Setup
-
-- Ran the one-command setup from system Python in a disposable Debian 13
-  checkout. It installed the launcher, cached wheels and prepared the NVIDIA
-  toolkit packages. A simulated Docker client verified the stage order through
-  offline startup without downloading models or starting the stack.
-- The fast suite ran **109 tests with 101 passed and 8 skipped**. The Docker,
-  GPU and catalog opt-ins were disabled. The suite checked stage failure,
-  checkout locking, dry-run behavior and the active Bash documentation.
-
-## 2026-11-21 16:42 CET — Fresh checkout and model-only transfer
-
-- Started with a clean source checkout and system Python in a disposable
-  Debian container. `loaf install` prepared `.venv`, the wheel cache and
-  the NVIDIA Toolkit installer packages. The installed launcher ran on
-  the test host from the same checkout.
-- `loaf test -v` passed **107 tests with zero skips** in 343.209 seconds.
-  Docker, GPU and catalog checks ran with Compose 2.40.3 and PowerShell 7.5.4.
-  The GPU fixture downloaded its own model, verified the display alias and
-  16,384-token inference at 100% GPU, and exercised import recovery and
-  connected WebUI health.
-- A separate Docker test backed up and restored model data across two
-  disposable namespaces. The `rsync` merge updated manifests and Modelfiles,
-  copied the missing blob, and preserved a destination-only model.
-
-## 2026-11-21 14:07 CET — Python wheel export and recovery
-
-- The local suite passed **95 tests** with **9 skipped**. Docker, GPU and
-  catalog checks were disabled, and PowerShell was unavailable.
-- A disposable Debian Python 3.13 checkout downloaded Setuptools from PyPI.
-  Installation also resolved direct and transitive fixture dependencies from
-  local wheels. Backup rebuilt a changed launcher wheel and archived the full
-  wheel directory. The recovered wheels passed editable and regular installs
-  with package indexes disabled.
-- The round trip used preseeded pip, skipped the NVIDIA Toolkit step, and
-  simulated Docker payloads. A separate test checks that a virtualenv with
-  a missing base Python needs repair.
-
-## 2026-11-21 13:47 CET — INI model selection
-
-- The local suite passed **91 tests** with **9 skipped**. Enabling the public
-  manifest checks gave **92 passed** with **8 skipped**. Docker and GPU checks
-  were disabled, and PowerShell was unavailable.
-- CLI dry runs confirmed the default INI and the explicit text-list override.
-  Tests covered custom INIs for download, export, and backup, including errors
-  before Docker starts when a selected file is missing or invalid.
-
-## 2026-11-21 13:39 CET — WebUI authentication
-
-- The Docker-free suite passed **86 tests** with **9 skipped**. With Docker
-  and temporary Compose 2.40.3, **92 passed** with **3 skipped**. The GPU and
-  catalog checks were disabled, and PowerShell was unavailable.
-- Compose resolved `WEBUI_AUTH=true` by default and `false` with the INI
-  override in both serving profiles. A disposable offline deployment of
-  WebUI 0.13.4 reported both values through `/api/config` before any user
-  registration. The disposable resources were removed.
-
-## 2026-11-21 13:33 CET — Project INI configuration
-
-- The Docker-free suite passed **86 tests** with **9 skipped**, including a run
-  from a project with custom INI settings.
-- Docker and catalog checks with temporary Compose 2.40.3 passed **93 tests**
-  with **2 skipped**. PowerShell was unavailable. The full GPU inference test
-  was skipped while a live Ollama container was running.
-- A disposable `loaf offline` deployment passed WebUI health on a custom
-  loopback port. Docker reported the configured 8192-token context, GPU ID,
-  and internal Ollama network. The disposable resources were removed.
-
-## 2026-11-21 13:06 CET — Debian installer and full Docker transfer
-
-- The Docker and catalog regression suite passed **85 tests** with **2 skipped**
-  for PowerShell and the separate GPU fixture. The GPU workflow below ran
-  independently.
-- Disposable Debian containers covered APT-managed Python with missing venv
-  support, the signed NVIDIA repository, staged packages, repeated installs,
-  and virtualenv relocation. A non-APT Python install using prepared wheels
-  and toolkit packages also passed with networking disabled.
-- Real Docker on Debian in WSL2 passed `loaf build`, `loaf upgrade`,
-  `loaf backup --export`, `loaf restore`, `loaf online` and `loaf offline` in
-  a disposable namespace. Used temporary Compose 2.40.3 and Buildx 0.20.1,
-  with existing base images served from a local registry for the upgrade.
-  The recovered checkout contained its Git history, `.venv` and four matching
-  toolkit packages. Connected WebUI was healthy, and restored offline
-  Ministral inference reported **100% GPU** on the RTX 4070 Ti SUPER.
-  Compose emitted ownership-label warnings for volumes created by restore.
-
-## 2026-11-21 12:34 CET — Versioned deployments
-
-- `loaf test` with Docker and catalog checks enabled: **78 passed, 2 skipped**.
-  The GPU workflow was disabled and PowerShell was unavailable.
-- Temporary Compose 2.40.3 resolved the versioned project, images, volumes
-  and networks. Namespace checks also passed against a real Docker save
-  archive with disposable tags.
-
-## 2026-11-21 12:29 CET — Repository and verification cleanup
-
-- Full `loaf test -v`: **77 passed, 1 skipped** in 223.607 seconds with
-  Docker, GPU and catalog checks enabled. PowerShell was unavailable.
-- Temporary Compose 2.40.3 and an RTX 4070 Ti SUPER backed the isolated
-  GPU run. Cached Ministral passed offline inference at 16,384 context
-  tokens with full GPU placement. Import recovery and connected WebUI
-  health passed. Cleanup removed the disposable resources.
-- The updated shell scripts passed in a disposable container. The production
-  volume commands passed a Docker round trip with synthetic data. Python,
-  Bash, integration YAML and the systemd unit passed static checks.
-
-## 2026-11-21 11:39 CET — Transfer and first-run fixes
-
-- Default suite: **70 passed, 7 skipped**. Tests covered legacy archive
-  exclusion, export and import ordering, dry runs, and failure handling.
-- **3 Docker checks passed** using local images and disposable fixtures.
-  Compose 2.26.1 is below the required 2.30, so the Compose and GPU workflow
-  checks were skipped.
-- A fresh Debian editable install from local wheels passed with both direct
-  invocation and virtualenv activation. PowerShell parsing and catalog checks
-  were skipped.
-
-## 2026-11-21 11:28 CET — Documentation audit
-
-- Checked the guides against the launcher, Compose configuration, scripts and
-  test sources. Confirmed that the test account was in the Debian `docker` group.
-- Docker-free suite: **67 passed, 7 skipped, 1 failed**. Documentation checks
-  passed where parsers were available. The existing legacy archive regression
-  reproduced. Docker, GPU and catalog integration checks were skipped.
-
-## 2026-11-21 11:16 CET — Local suite
-
-- `loaf test` ran 75 tests. **67 passed, 7 skipped, 1 failed.**
-- The transfer test found a legacy `offline-images.tar` inside `project.tar`.
-  Docker, GPU and catalog checks were disabled. The PowerShell parser was unavailable.
-
-## 2026-11-16 22:52 CET — Windows GPU and packaging checks
-
-The time marks the Git commit (`eb2809c`) that recorded these checks. The
-original record gives the run date and durations, with no execution times.
-
-- **Full suite:** 65 passed in 265.091 seconds with Docker, GPU and catalog
-  checks enabled. Windows 11, Docker Desktop/WSL2, Python 3.14.2, RTX 4070 Ti
-  SUPER (16 GB), Ollama 0.40.16 and Open WebUI 0.13.3.
-- **Offline GPU:** Ministral completed a prompt above 7008 tokens at 16,384
-  context tokens with 100% GPU placement. Explicit import rebuilt the model
-  registration and recovered after an invalid export was removed.
-- **Fast suite and packaging:** 59 passed and 6 skipped in 18.825 seconds.
-  Offline editable and wheel installs passed CLI checks, including project
-  paths with spaces, and `pip check` passed.
-- **Earlier checks:** 52 tests passed in 164.587 seconds after source comments
-  were added. Source comparisons and resolved Compose configuration confirmed
-  no behavior changes. Saved launcher plans also matched their baselines.
+[Older entries](archive.tar.gz)
+
+## 2026-12-19 02:30 CET — Prepare file types, notebooks and TSV
+
+- Quick suite: 1166 tests OK, 88 skipped. Dataprep unit tests: 30 OK, 5 opt-in Docker skips. Routing covers the new document/text/JSONL suffixes;
+  tests cover LibreOffice mappings, XHTML/Markdown aliases, TSV→CSV, notebook extraction without outputs, and the
+  Prepare flow with a notebook row.
+- Rebuilt `loaf/dataprep:latest` from the updated worker scripts.
+
+## 2026-12-19 02:25 CET — Promotion, checkpoint deletion, URL prefix and tombstone checks
+
+- Fast suite: 1163 tests OK, 88 skipped (after cleaning local frontend build artifacts); browser mock walk passed in
+  light and dark including new checkpoint deletion, promotion, icon-sized dropdown and outside-click checks;
+  `npm run check` and `npm run build` passed.
+- `./.venv/bin/loaf build && ./.venv/bin/loaf restart research` succeeded; ready output prints
+  `Luntu http://localhost:3002/loaf/`. Live gate login sets cookie `Path=/loaf`, `/` redirects to `/loaf/`, old
+  `/api/me` returns 404, and the app loads.
+- Live root-owned research model rename (`qwen2.5-0.5b-instruct` to a temporary name and back) succeeded.
+- Live promotion job `promote` from `luntu/admin/p1418a421fe45/rc305da395c0b/checkpoint-130` succeeded and listed
+  `/models/restored-checkpoint-model`; the test model folder and job were removed afterward. A missing-checkpoint
+  delete request returned 404; unit tests cover successful deletion and in-use protection.
+- After the re-index interval the previously restored `p1418a421fe45` training stayed absent; deleted-run tombstone
+  recorded. Frontend build artifacts were removed from the working tree after checks.
+## 2026-12-18 23:20 CET — Dataset sources, Prepare and Luntu UI changes
+
+- Fast suite: 1095 tests OK, 88 skipped. Frontend `npm run check` 0 errors, `npm run build` OK; browser walk against
+  the mock passes in light and dark.
+- `test_dataprep` Docker tests: 25 OK on the built image, GPU run on `cuda`: secret file dropped, VHDL duplicate
+  removed, PDF and DOCX converted, `--network none` blocks a connection.
+- Prepare worker run directly with the worker template flags on a copy of the NEORV32 source: 620 files, 457 rows
+  (5.7 M characters), GPU 2 min 40 s, CPU 8 min 40 s. `riscv-spec.pdf` (1209 pages) fails Docling's 1000-page limit.
+  The runner path was not exercised live.
+- `loaf-ui` rebuilt from the working tree with `prepare = true`: `run research` created `admin`, the gate serves the
+  favicon and the themed sign-in page, Luntu sees `/sources/neorv32`.
+- Prepare started from Luntu through the runner in `loaf-ui` on the NEORV32 source (626 files): succeeded on `cuda`,
+  459 rows. The first run showed that an ODT saved from HTML failed in LibreOffice ("no export filter" for a bare
+  `docx`); the worker now names the export filter, a fast test checks it, and the second run converted it.
+- Run view: fast suite 1103 OK, 88 skipped; `npm run check` 0 errors; browser walk against the mock passes (charts,
+  no horizontal scroll at 1280 and 800 px, prepare bar, banner cleared after navigation); dataprep Docker tests 27 OK
+  on a throwaway image. Live in the default deployment: run r5a4a5a3d0814 shows six charts with steps 1, 5 and 10 and
+  the evaluation markers, no horizontal scroll at 1280 and 800 px (the reported overflow was not reproduced).
+  The first live view lost the step-10 values (a later log entry of the same step replaced them) and printed the
+  16 GiB card as "20 GiB"; both fixed and re-checked.
+- Not verified: a live GPU cancel with the rebuilt worker, the Debian package.
+
+## 2026-12-18 22:40 CET — Secrets folder and issues 27–30
+
+- Fast suite after both changes: 1052 OK, 83 skipped (`RUN_DOCKER_TESTS=0`).
+- New tests: secrets folder modes in project and system mode, defaults of the three secret keys, config export
+  without the folder, cleanup keeping it; `RemoveScriptTests` with a fake `ollama`; the `models.ini` hint for a
+  listed, an unlisted and an invalid file; shorter rows lowering the batch estimate and a manual batch judged;
+  SIGTERM reaching a grandchild of `swift` within 15 s (fails after 60 s with the old handler).
+- `LuntuGpuEndToEndTests` (`RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1`): 3 OK in 102 s after the issue fixes; no test
+  resources left.
+- Live in the checkout: `loaf secrets` lists the moved files under `config/secrets/`.
+- Not tested: a live cancel on the GPU with a rebuilt worker image, the Debian package workflow with the new folder,
+  the restore of a terminal key from an older archive into the new folder on a real host.
+- Observation: the default deployment's containers and networks were removed at 22:07 CET while two developer agents
+  and the fast suite ran; the volumes stayed. The cause was not found (Docker's event log no longer reached back).
+
+## 2026-12-18 21:45 CET — Author test rehearsal on the GPU host
+
+- Scope: the 20 steps of the [author test](../proposals/llm-research/author-test.md) on the RTX 4070 Ti SUPER (WSL2)
+  in namespaces `m1` and `m1b`, from a copy of the uncommitted working tree (not `HEAD`); Luntu and Open WebUI steps
+  driven by a Playwright script in `mcr.microsoft.com/playwright/python:v1.66.0-noble` with host networking, the
+  rest through the CLI and Open WebUI's API. Step 15 (online download) was skipped. The default deployment kept
+  running.
+- Observed per step: 1 build from cache in 3 s, download 47 s. 2 accounts, `run offline` 14 s, `run research` 10 s.
+  3 wrong password refused, Dark kept after reload. 4 `ferry-facts` valid (30 rows, messages); broken file listed with
+  the JSON and mixed-format errors and stored as `invalid`. 5 auto batch 2 × 8, reason "1 GPU with at least 15085 MiB
+  free" while `nvidia-smi` showed 14449 MiB free. 6 YAML `learning_rate: 0.0002`, Apply, Revert, Reset all and the
+  `push_to_hub` refusal as described. 7 manual 4 × 1, 240 steps in about 55 s, loss 5.71 to 1.25e-6, checkpoints 200
+  and 240 with `test_general_qa` 1.0. 8 with 16 rows of 3,000 tokens, `max_length` 4096, batch 16: OOM at 16, OOM at
+  8, success at 4 (accumulation 4). The first attempt with `ferry-facts` and batch 512 did not run out of memory
+  (only 28 rows). 9 cancelled after about 25 s, GPU memory back to idle. 10 YAML `adapters: ["/ckpt/checkpoint-200"]`.
+  11 export of checkpoint-240 as `ferry-m0` in 60 s, Luntu kept running. 12 measured 1.0 on 30 samples,
+  `measurement.json` with both SHA-256. 13 keep and `model rm --yes` as described. 14 user saw no model; sign-up
+  refused. 16 grant through the Access dialog: the user saw only `ferry-m0:latest`, answer "Ollama.". 17 removal
+  applied at once, user without models, administrator with both. 18 `bob`: no projects or runs, 404 "no such run".
+  19 export 953 MiB and 1.0 GiB, import into `m1b` with equal file counts (9 and 165); `research list --namespace m1b`
+  failed until `loaf/ollama-offline:m1b` was tagged, then listed the export "not served by Ollama". 20 both `docker rm
+  all` listed only their namespace and asked; 24 and 5 resources removed.
+- Deviations fixed in code: telemetry volumes created by `run research` with insight off; the probe's useless error
+  text; the run view's "auto" label for a manual batch. Fast checks: `tests.test_research` 23 OK, the new probe test
+  OK, Luntu frontend `npm run check` 0 errors and `npm run build` in `node:22-slim`.
+- Incident: a first version of the new research test called `research ui-account`, which restarted the gate of the
+  default namespace; the recreate failed on a missing mount and left the default containers unchanged. The volumes
+  `loaf-luntu`, `loaf-research-datasets` and the network `loaf_luntu-runner` it created were removed; the test now
+  patches the accounts check and Docker out.
+- Not tested: step 15, the author's own run from `HEAD`, a browser walk of steps 14, 16 and 17 by a person.
+- Cleanup: no `m1`/`m1b` containers, volumes, networks or images, no rehearsal browser image and no `~/loaf-m1` remain.
+
+## 2026-12-18 20:15 CET — Independent audit fixes
+
+- Fast suite: 1042 OK, 83 skipped (agent sandbox fchown shim only; no repository file changed by it).
+- Debian package workflow on Debian 12 and 13: 2 OK in 51.3 s.
+- Swift CPU end to end: 3 OK in 149.6 s, including the export through the offline container and the recorded template.
+- Luntu GPU end to end: 3 OK in 102.5 s after the app/store changes.
+- Targeted developer suites: Luntu backend/runner/gate 218 OK (5 skipped); training/swift-export/secrets/requirements
+  106 OK; transfer/restore/requirements 109 OK (1 skipped); MCPO runtime 20 OK. Fast suite also covers the new audit
+  regression tests. Remaining verification gaps: live `research export` retry with an existing Ollama model and a live
+  check that the OpenLIT gate strips unrelated cookies were not rerun separately; author decisions and the author test
+  remain.
+
+## 2026-12-19 01:50 CET — Rename route fix
+
+- Runner/backend tests pass; frontend browser mock checks pass with Enter-key model rename. Live Luntu API: missing
+  rename returned 502 with `Ollama has no model no-such-model:latest`; rename `qwen2.5-0.5b-instruct-test` to
+  `luntu-rename-temp` and back returned 200 twice. Build and restart passed.
+
+## 2026-12-19 01:42 CET — Session persistence and inline job detail
+
+- Fast suite: 1153 OK, 88 skipped. Gate tests: 23 OK including owner-only session file load/expiry across restarts.
+- Frontend `svelte-check` and build passed; mock browser checks passed light/dark including inline selected step staying on
+  the training page and action buttons. Live check: signed-in cookie returned `{"account":"admin"}` from `/api/me` after
+  `loaf restart`; `/gate/sessions.json` is `600` owner `1000:1000`.
+- `loaf build` is OK after the Luntu Dockerfile continuation fix.
+
+## 2026-12-19 01:35 CET — Checkpoints, evaluation job and navigation polish
+
+- Fast suite: 1152 OK, 88 skipped. Frontend `svelte-check` and build passed; mock `luntu_browser.py` checks passed in
+  light/dark including Checkpoints grouping/repeat, workspace export training→checkpoint, Ollama rename/delete,
+  skeleton placeholders, sidebar resize/menu styling, outside-click menu close, GPU/CPU footer figures and the funny
+  error page.
+- Live evaluation job rbcddca302f55 succeeded on a one-prompt dataset: checkpoint score 0.0172 vs base model 0.0161
+  (difference 0.0011), with both EvalScope metric maps and temporary model cleanup; GUI error/rename templates and
+  rename endpoint tests passed.
+- Gate error-page tests passed (22 gate tests); backend training rename, model export/delete/rename and checkpoint
+  selection tests passed.
+
+## 2026-12-19 00:55 CET — Generic run titles
+
+- Frontend `svelte-check` and build passed; mock `luntu_browser.py` checks passed light and dark for generic titles,
+  model/dataset subtitles, pointer filters and header sorting. Default deployment rebuilt and restarted.
+
+## 2026-12-19 00:36 CET — Runs filters, Ollama models, evaluation stats
+
+- Fast suite: 1147 OK, 88 skipped. Frontend `svelte-check` and build passed; the mock `luntu_browser.py` run passed
+  light and dark checks for Ollama models, Runs type/filter/sort and evaluation statistics.
+- Live default deployment after rebuild/restart: `/api/models` returned the Ollama models
+  (`granite-4.0-h-350m:latest`, `qwen2.5-0.5b-instruct-test:latest`, `test-pt-full:latest`) with family, parameter and
+  quantization fields; the checkpoint report included epoch 1.0, train token accuracy 0.69, grad norm 3.56, eval loss
+  1.8447, eval token accuracy 0.6946, eval step 10, runtime 0.788 s, 24.105 samples/s and
+  `evaluation_source: "holdout 5% of training data"`.
+
+## 2026-12-18 23:25 CET — Luntu export job live verification
+
+- Fast suite: 1145 OK, 88 skipped (agent sandbox fchown shim only). Frontend `svelte-check` and build passed; the mock `luntu_browser.py` run passed light and dark checks including export forms and chart dots/lines (developer result).
+- Live default deployment: rebuilt and restarted at 23:20. Luntu returned export info for run r5a4a5a3d0814 (`checkpoint-10`, default `qwen2.5-0.5b-instruct-test`); name checks returned `new` for the default, `replace` for `test-pt-full`, `other` for `granite-4.0-h-350m`.
+- Export job rc9fea9a61223 queued, reused the finished pending GGUF (skipped conversion), showed phase `Registering in Ollama` progress 0.75, and succeeded with progress 1.0. The Ollama container start time stayed 23:22:09 before and after, an existing granite chat answered "Hello", and the Open WebUI administrator `/api/models` listed `qwen2.5-0.5b-instruct-test:latest`. The first attempt failed with a broken pipe while uploading an already stored blob; `register.py` now checks HEAD and skips the upload, retested successfully.
+- NEORV32 measurement: `test-pt-full` scored 0.0098 and the `qwen2.5-0.5b-instruct` baseline 0.0065 on the new 40-question `neorv32-qa.jsonl` dataset (general_qa); the baseline temporary model was removed.
+
+## 2026-12-18 19:45 CET — Test output, Debian package and fixture fixes
+
+- The author's full opt-in run showed repeated status lines in a narrow terminal, fixture logs in the live progress,
+  Debian package failures and two concurrency-era failures. The agent browser runs overlapped that run; the terminal
+  cold-restart and browser workflow passed when run alone.
+- Fast suite: 1025 OK, 83 skipped (the agent sandbox maps `fchown` EINVAL to PermissionError through a local
+  sitecustomize shim because its docker group is unmapped; no repository file was changed by it).
+- Debian package workflow: 2 OK in 51.6 s, building the package and passing the installed suite on Debian 12 and 13,
+  including the Python 3.11.2 MCPO extraction fallback, the packaging files and the Luntu worker modules.
+- Terminal workspace cold restart: 1 OK in 59.2 s with `RUN_TERMINAL_SERVER_TESTS=1 RUN_DOCKER_TESTS=1`.
+- CPU model workflow: 6 OK in 152.8 s; fixture model logs did not appear in the test output.
+- Browser workflow: 6 OK in 640.7 s after the removed `--check_model` fixture argument and the page-load retry.
+
+## 2026-12-18 19:20 CET — Problem-fix round and follow-up checks
+
+- Swift CPU worker end to end: 3 OK in 147.1 s. Luntu GPU end to end: 3 OK in 114.9 s on an RTX 4070 Ti SUPER.
+  OpenLIT native administrator test: OK in 27.5 s with the rebuilt gate image.
+- Luntu frontend in `node:22-slim`: `npm run check` and `npm run build` passed; `luntu_browser.py` against the mock
+  passed 30 checks in light and dark mode, including the new memory-spill warning.
+- Restore destinations with `RUN_OFFLINE_WHEEL_CHECK=1`: 4 OK in 8.6 s; restored real wheel caches resolved the test
+  requirements offline in the source, standalone and system layouts.
+- Digest check: a disposable Ollama 0.40.18 pull of `smollm:135m` listed digest `b0b2a461...` from `/api/tags`; its
+  `manifests-v2/` link hashed to `b0b2a461...` while the legacy `manifests/` downgrade anchor hashed to `1f641746...`.
+  The volume digest script now prefers `manifests-v2/` and defaults an untagged name to `latest` (unit test).
+
+## 2026-12-18 17:45 CET — Luntu on the GPU: training, out-of-memory retry, batch estimate
+
+- Scope: working tree on `llm-research` after commit 221e10c; NVIDIA GeForce RTX 4070 Ti SUPER (16 GB, driver
+  610.88) under WSL2; worker `loaf/swift:gpu-check` built from the `loaf-swift-cuda` target (MS-SWIFT 4.6.2, torch
+  2.14.0+cu130, EvalScope and `schema.py` present); `loaf/luntu` built by the test.
+- `LuntuGpuEndToEndTests` (new, `RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1`): 3 OK in 121 s, and 3 OK in 118 s after the
+  estimate change. Implementation: the CPU test's class with the CUDA worker, variant `cuda` and `gpus = all`.
+  Expected: the GPU probe reports the card; the full Luntu training (upload, plan, run, EvalScope evaluation, SSE,
+  manifest, privacy) succeeds on the GPU; with a forced per-device batch of 8 of 3,000-token rows the first attempt
+  ends in `torch.OutOfMemoryError` and each retry halves the batch and doubles the accumulation until a run succeeds.
+  Observed: as expected; the automatic plan for the same job chose batch 1 x 8 accumulation.
+- `LuntuCpuEndToEndTests` after the refactor into a shared base: 1 OK (CPU worker built by the test).
+- Batch estimate (RUI-11) against measured peaks, Qwen2.5-0.5B-Instruct, bfloat16, 2048-token rows, gradient
+  checkpointing, `swift sft` directly in the worker, peak `nvidia-smi` memory over the idle 1.6 GiB, MiB:
+  LoRA batch 1/2/4: estimated 5250/8361/14583, measured 5160/9064/about 16500 (spilled to host memory); full batch
+  1/2/4: estimated 10354/13465/19687, measured 7028/11902/about 20450. The per-sample cost was underestimated
+  (measured 3.9 GiB LoRA and 4.8 GiB full against 3.0 GiB). After the change (16 instead of 10 bytes per logit in
+  bfloat16) the estimates are 7030/11922/21705 (LoRA) and 12134/17026/26809 (full), all above the measured peaks;
+  with 14270 MiB free the plan picks LoRA batch 2 and full batch 1.
+- Finding: the WSL driver's system-memory fallback lets a too large batch run slowly instead of failing
+  ([issue 26](../issues/issues.md)).
+- Fast suite: 885 OK, 82 skipped.
+- Not tested: more than one GPU, the browser walk on the GPU host (author test), models larger than 0.5B.
+
+## 2026-12-18 15:35 CET — Luntu M0 on CPU in the rx namespace, independent audit
+
+- Scope: working tree on `llm-research` after commit ef0c34e; experiment host (4 CPUs, 7 GB, no GPU); images
+  `loaf/luntu:rx` (rebuilt), `loaf/swift:rx` (MS-SWIFT 4.6.2 with EvalScope and `schema.py`), `local/pw:rx`.
+- Fast suite `../.venv/bin/python -m unittest discover -s tests -t .`: 859 OK, 78 skipped (186 failures at the
+  start). Luntu tests in `loaf/luntu:rx`: 212 OK, 2 skipped (they need Docker on the host).
+- `LuntuCpuEndToEndTests` (`RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1`): passed in 72 s, also after the audit fixes.
+- Live deployment through the CLI, tiny model `trl-internal-testing/tiny-Qwen3ForCausalLM`: sign-in through the gate,
+  upload, import from `data_dir` with the host file's SHA-256, SFT LoRA with a validation dataset (checkpoints 3 and 6
+  with `eval_loss` and `test_general_qa`), manifest (RUI-14), SSE events, export command, `loaf research export` and
+  `measure`, an online download job, cancel, refused arguments. Observed: worker `NetworkMode none`, read-only root,
+  `CapDrop ALL`, `no-new-privileges`, 1000:1000, only the job's datasets read-only and its run folder; Luntu on
+  internal networks only, no socket, uid 1000 with no capabilities; forged account headers and bad signatures 401;
+  one account cannot read another's run, project or dataset.
+- Browser: the training step of `workflow_browser.py` against the live deployment passed; `luntu_browser.py` against
+  the mock passed before the last frontend edit (`eval {}`, eval loss in the chart), after which only `svelte-check`
+  (0 errors) and the build ran. The full `test_browser_workflow` needs the GPU host.
+- Backup: `research-datasets` imported into another namespace with an identical tree digest; `luntu` refused there and
+  restored in its own namespace.
+- Found and fixed during verification: runs over 60 s failed (docker wait timeout); `loaf run research` failed on a
+  fresh namespace (missing `FOWNER` for the samples copy).
+- Independent audit (AI review, not a qualified security review): flag injection through list values (shown to load
+  a plugin in a sandboxed worker), lost cancel, symlink reads, submit/sync race, CPU fallback on a GPU host, samples
+  replaced under running jobs, denylist gaps, docs errors. All fixed with tests; open items are issues 19 to 25.
+- Not tested: GPU runs and autobatch on real GPUs, multi-account browser use, the release-executable import path.
+
+## 2026-12-16 22:36 CET — Every suite with the new order and badges
+
+- Scope: staged tree on `llm-research` after commit 151f2fa, exported to a separate folder with the shipped
+  `config.ini`; RTX 4070 Ti SUPER; every opt-in switch on.
+- `loaf test -v --badges`: 651 cases including 14 preconditions, 650 passed, 1 skipped, 27.5 minutes. The
+  [test run record](testing.md) lists the suites; the README badges come from this run.
+- Badges: a default run on a clean copy changed only CLI baseline. A fast test runs the update on the shipped README.
+- Earlier runs of the day failed and led to fixes: the tools volume label (a product fault: imported MCPO tools were
+  refused), stale opt-in tests, f-string syntax unknown to Python 3.11, and a volume that the model tests left behind.
+- Project lookup observed with the active virtualenv: an empty folder used the checkout, a folder with another project
+  used that one, and `--system` with `--project-dir` was refused.
+- `loaf research list` named `/models/qwen2.5-0.5b-instruct`; the browser workflow chose it in the MS-SWIFT list.
+- In the author's checkout `loaf test` fails one test, the settings table, because of the uncommitted
+  `[research.training]` and `[research.ui]` settings.
+- Open: one earlier browser run showed "No models available" right after the first sign-up. Three fresh starts and the
+  final run did not repeat it, and the cause is unknown; failed runs now keep the container logs.
+- Not tested: AMD ROCm hardware, the online profile in the browser workflow, an import of tools into an existing
+  deployment with the older volume label (covered by a unit test only). No independent audit.
+
+## 2026-12-16 20:37 CET — Whole workflow in a browser
+
+- Scope: working tree on `llm-research` after commit 151f2fa; `tests/workflow_e2e.py` from an empty deployment in
+  namespace `e2e` (removed afterwards), RTX 4070 Ti SUPER, offline profile, Playwright 1.66 Chromium.
+- Passed, in about 8 minutes with cached images: first sign-up; chat with `granite-4.0-h-350m`, with a terminal command and a
+  web search; two GPU trainings of `qwen2.5-0.5b-instruct` started in the MS-SWIFT form on files of `data_dir`; export of
+  the newest checkpoint; `keep`; update. `ferry:latest` then answered from the second dataset and `ferry:v1` from the
+  first, the list had one entry for each, and a user's access to `ferry:latest` survived the update.
+- A third export as `Q4_K_M` left less data in Ollama's store than before it, so the replaced GGUF was deleted. Exports
+  to a kept and to a downloaded model were refused. A removed version did not return after `loaf stop` and `loaf run`.
+- The small chat model needed two attempts for the web search answer; the test allows three.
+- `loaf test`: 625 cases, 552 passed, 72 skipped, 1 failed: the settings table test, because of the author's
+  uncommitted `[research.training]` and `[research.ui]` settings.
+- Not tested: the online profile, full-parameter checkpoints, models larger than 0.5B, an export that fails halfway on
+  a live deployment. No independent audit.
+
+## 2026-12-16 19:00 CET — Default ports and stored research web UI passwords
+
+- Scope: working tree on `llm-research` after commit 151f2fa; fast suite only, no containers recreated.
+- `loaf test`: 621 cases, 548 passed, 72 skipped, 1 failed: the settings table test, because of the author's
+  uncommitted `[research.training]` and `[research.ui]` settings.
+- By code review: the config export takes only its listed file suffixes, the source export leaves out `config/`, and Git
+  ignores the passwords file.
+- Not tested: the running deployment on the new ports.
+
+## 2026-12-16 18:25 CET — Research web UI data folder and online mode
+
+- Scope: working tree on `llm-research` after commit 151f2fa, through `loaf` in namespace `pubtest` (removed afterwards)
+  with the CUDA image on the CPU.
+- Observed: a 287 MB JSON Lines file (300,000 examples) and a CSV file in a subfolder loaded from `/data`, which refused
+  writes; the caches took 555 MB on the volume and 32 KB of `/tmp`; Hugging Face was unreachable with `online = false`.
+- With `online = true`: `yahma/alpaca-cleaned` and `HuggingFaceTB/SmolLM2-135M-Instruct` downloaded to the documented
+  folders and survived `loaf restart research`; `/models` outside `hub/` refused writes; a two-step LoRA training with
+  `/data/train.jsonl` saved a checkpoint, which `research list` marks as not exportable. Switching back removed the route
+  out and the mounts. A missing `data_dir` stops with a message.
+- Not tested: the browser form with these paths, GPU training on them, data larger than 287 MB. No independent audit.
+
+## 2026-12-16 17:56 CET — loaf publish
+
+- Scope: working tree on `llm-research` after commit 151f2fa. Live check in namespace `pubtest`: TensorBoard 2.22.0
+  from `loaf/swift:latest` on `localhost` in a container without a network, Docker on WSL2.
+- Observed: page, `/data/environment` and the 6 MB `index.js` answered 200 through the tunnel; it listened on
+  127.0.0.1 only; a busy host port and a UI that does not run exit 1 with a message; Ctrl+C exits 0 and leaves no relay
+  process in the container. The default deployment's UI kept its start time.
+- `loaf test`: 619 cases, 546 passed, 72 skipped, 1 failed: the settings table test, because the author's uncommitted
+  `config/config.ini` sets `[research.training]` and `[research.ui]` to `true`.
+- Not tested: the UI's own "Start TensorBoard" button with the tunnel in a browser. No independent audit.
+
+## 2026-12-16 11:22 CET — M1 author test walked in a browser; whole-program reviews
+
+- Scope: working tree on `llm-research` after commit 9613e31 with the 10:30 changes. Five subagent reviews (AI
+  reviews, not qualified or independent reviews): a code review of the checkpoint list, a live user-perspective walk
+  of the §7 author test, line coverage, requirement traceability and a whole-program defect review.
+- Live walk (09:58–11:19, namespaces `rx` and `rx2`, `swift_mode = cpu`, `run offline --cpu`, Playwright 1.57
+  Chromium): steps 1–8 and 10 pass; the MS-SWIFT UI trained through the sign-in gate with the unchanged "Other params"
+  (150 steps, about 22 min, training precision `float32`); `research list` showed a checkpoint every 30 steps with loss
+  and `test_general_qa` (0.7368 at step 30, then 1.0000) while training ran; the UI container's start time was the same
+  before and after both exports; measured 1.0000 (30 samples) against the checkpoint's 1.0000, and 0.6353 for an
+  8-step run against 0.7433 at 5 samples. Open WebUI: the new user saw no model, after the grant only the export, after
+  the revoke none; a second self-registration got 403. Step 9 failed as written: an export without `installers` in a
+  source checkout did not build the launcher, and §7 named `ollama-offline` instead of the import's helper image
+  `ollama-online`. With both worked around, both stores arrived in `rx2` with 9 and 263 files and `research list
+  --namespace rx2` listed 11 checkpoints and both exports. The default deployment was untouched (start times).
+- Fixed after the walk: export builds the launcher for every type selection (regression test fails without the fix);
+  §7 names `ollama-online`, the UI's fields, buttons and accordions, `ferry-tuned:latest` and the access dialog;
+  the guide gives the real path `output/<model>/v<N>-<time>/checkpoint-<step>`, the CPU precision and the log refresh;
+  the checkpoint line shows `(eval_limit N)` beside the scores.
+- Code review of the list: crash paths on odd `trainer_state.json` (deep nesting, non-list history, huge integers),
+  a FIFO that blocked the list, a false "changed" marker above 16 MiB, LoRA/full shown for checkpoints that export
+  refuses for other reasons, unbounded operator text. All fixed with tests; the script ran in `loaf/ollama-offline:rx`
+  with the production options on a tree with a FIFO.
+- Coverage (stdlib `sys.monitoring`, fast suite): 83.5 % of lines. Least covered: `swift/export.py` 0 %, `mcpo/runtime.py`
+  24 %, `swift/gate.py` 46 %, `testing.py` 60 %, `locks.py` 70 %, `signing.py` 70 %. Ranked gaps in issue 15.
+- Traceability and defect review: opt-in tests and the release and Debian checks still called the removed `backup` and
+  `restore` (fixed, not run: they need Docker); a gate accounts line with a regex-valid but unusable hash failed at
+  sign-in (now refused at start); a superscript digit in a run folder crashed `research list` (fixed); dead constants
+  and functions, stale comments and messages (fixed); the swift build context gained a `.dockerignore` (cached build
+  checked). Findings that need the author are issues 1–18.
+- Suite: 616 tests, 72 opt-in skips, all others pass (`loaf test --badges`).
+- Not run: GPU and the CUDA worker; the Docker, Debian and release suites after their command fix; gate expiry,
+  logout and the 429 limit in a browser.
+
+## 2026-12-16 10:30 CET — Checkpoints in research list; author-test workflow
+
+- Scope: working tree on `llm-research` after commit 9613e31: `loaf research list` with the web UI's checkpoints,
+  next-command hints of `research list`, `export` and `measure`, the proposal's §7 author test. The author's default
+  deployment was not touched.
+- Implementation: a read-only, network-less container of the offline Ollama image walks `ui/` and reads each
+  `checkpoint-N/trainer_state.json` and `args.json`; loaf prints path, what `research export` makes of it (the export
+  worker's own rule: `tuner_type`/`train_type` and `adapter_config.json`; a path that `checked_checkpoint` refuses),
+  base model, step, last loss, last `test_*` scores with their step, and exports made from it. The SHA-256 of the
+  trainer state is compared with the export manifest's.
+- Expected: a real MS-SWIFT checkpoint is listed with its step, loss and both EvalScope scores; malformed files,
+  ten or more runs and operator-made folder names neither break nor garble the list; hints keep `--namespace`.
+- Observed: unit suite 615 tests, 72 opt-in skips, all others pass (`loaf test --badges`, 21 s). The CPU worker gate
+  `test_evaluation_in_training_and_the_measurement_of_the_export_run_offline` (images `loaf/swift:rx`,
+  `loaf/ollama-offline:rx`, MS-SWIFT 4.6.2) passed in 79 s with the new checks: step 2, tuner `lora`, base
+  `/models/tiny`, `test_general_qa` and `test_general_mcq` read from the real checkpoint, and its trainer-state
+  SHA-256 equals the export manifest's. `loaf research list` in a scratch project copy (namespace `rx`) printed the
+  empty hints, then a synthetic volume's checkpoint with "exported as" through Docker; the volume was removed.
+- §7 setup block: with an uncommitted checkout it writes nothing (the checkout's `config.ini` stayed unchanged); with
+  a clean copy `loaf status` showed namespace `loaf-rx`, packaged defaults plus the copy's `config.ini`, optional
+  services skipped. MS-SWIFT 4.6.2 checked in the image: the web UI appends "Other params" after its own arguments,
+  so `--eval_steps 30 --save_steps 30` win; default batch size 1 and `split_dataset_ratio` 0.
+- Audit (auditor subagent, fresh context; AI review, not a qualified review): forgeable scores next to the release
+  decision, LoRA/full label differing from the export's rule, hints without `--namespace`, run order v10 before v2,
+  a malformed file breaking the list, `eval`/`runs`/`logs` pruned outside run folders and a depth limit of 4, scores
+  of an earlier step unmarked, and the §7 copy differing from the working tree. All fixed and covered by tests.
+  The author approved the EXP-6 amendment for the checkpoint listing.
+- Not run: GPU, the CUDA worker, the browser steps of the author test, the full M1 walk with the new list.
+
+## 2026-12-15 10:45 CET — M1 gate live on CPU; fast default test run
+
+- Scope: working tree on `llm-research` after commit 2c74577, project copy from `git archive` in namespace `rx`
+  (`swift_mode = cpu`, research training on, web UI `manual` on 7871, Open WebUI on 3101, optional services off,
+  `--cpu`). No GPU adapter was visible in WSL (`nvidia-container-cli`: "no adapters were found"). The author's default
+  deployment was not touched.
+- Unit suite: 610 tests, 72 opt-in skips, all others pass, 22 s. The slowest default test took 5.4 s
+  (`test_every_workflow_can_use_the_current_directory`), mostly measuring the host's default deployment; in its own
+  namespace it takes 1.4 s and runs with `RUN_DOCKER_TESTS=1` (`test_package` 32 tests, OK). The slowest default tests
+  now take about 0.8 s. The standard groups report no opt-in skip.
+- At a terminal (`script`): `loaf test` and a direct unittest discovery pass (610 and 609 cases, 72 skips); before
+  the fix, `test_export_and_import_need_a_terminal_or_yes` failed there or waited for an answer.
+- Workflow: `build`, `download models`, `research ui-account`, `run offline --cpu`, `run research` (gate and UI
+  healthy). Gate: unauthenticated `/` and a wrong password 401, the right password sets `loaf_research_ui_loaf-rx` and
+  serves the UI.
+- Training in the UI container with the guide's evaluation arguments on the shipped `ferry-facts.jsonl` and
+  `ferry-qa.jsonl`: 4 steps scored `test_general_qa` 0.2259 at checkpoint (16 tokens) and 0.0546 measured through Ollama
+  (512 tokens); with matching generation settings 0.2165 against 0.0546, the difference being one short answer ("T5."
+  against "T5.0") of 3 samples. 40 steps (learning rate 5e-4, batch 4, 17 min) reached train loss 0.35 and scored 1.0
+  at the checkpoint and 1.0 measured on the Q8_0 export (10 samples).
+- `research export` stopped and restarted chat serving on CPU in 111 s; the UI container's start time stayed the same,
+  and a running training survived `loaf stop offline` and `run offline`. `research list` showed checkpoint, chat model,
+  GGUF SHA-256, "served by Ollama" and the latest score.
+- Release through the Open WebUI API on a fresh `chats` volume: first sign-up is admin, a second self-registration 403;
+  the new user sees no model and gets "Model not found"; after the administrator's grant through
+  `/api/v1/models/model/access/update` the user sees and chats with `ferry-tuned` only; an empty grant list hides it
+  again while the administrator still sees it.
+- Audit (same model, fresh context, desk review; not a formal independent review): author test steps 9 (export with
+  the UI running, missing helper image for the import namespace) and 3 (evaluation count) would have failed or
+  misled; wrong MOD IDs; untracked `ferry-qa.jsonl`; stale research wording in README, research and configuration
+  guides. All fixed, except `docs/architecture.md` and RUI-6, which need the author.
+- Not run: CUDA worker and GPU training, the browser steps of the author test, export/import of the research stores
+  (last checked 2026-12-14), the Docker-gated suites.
+
+## 2026-12-14 18:00 CET — Answers Q5–Q9, I12–I14 live on CPU
+
+- Unit suite 610 tests, 71 opt-in skips, all others pass.
+- I12: with chat serving on CPU and the research UI running, `research export ... --as qwen-facts2` stopped chat,
+  imported offline, started the offline profile again on CPU (`CUDA_VISIBLE_DEVICES=-1`) and left the UI container
+  untouched (same start time); Ollama listed the model.
+- I13/I14: `model import` of a folder with SmolVLM-256M Q8_0 and its projector (two `FROM` lines) registered both
+  files and restarted serving; `model export` wrote `Modelfile`, `model.gguf` and the projector owner-only (0700/0600)
+  with the original SHA-256 of both GGUF files; `model import` of that folder registered `smolvlm2`. A minimal LoRA
+  adapter GGUF was refused by Ollama 0.40 itself.
+- Not run: GPU, a vision chat request, the Docker-gated suites.
+
+## 2026-12-14 16:30 CET — Export/import, model commands and renamed volumes (decisions 10–12), live on CPU
+
+- Scope: working tree after the morning entry, project copy in namespace `rx` (fresh volumes under the new names) and
+  `rz` for the import; no GPU. Unit suite 596 tests, 71 opt-in skips, all others pass.
+- Workflow on the renamed volumes: `download models`, `run offline --cpu`, `run research` (gate healthy), 2-step LoRA
+  SFT in the UI container, `research export` (same GGUF SHA-256 f18255b0… as in the morning), `research measure`
+  0.0567, `research list` naming `loaf-rx-models-training`.
+- `model export` wrote `model.gguf` and `Modelfile` for the chat model and the research model's folder; a non-empty
+  `--to` was refused. `model import` of the GGUF added `[models.chat.qwen-copy]` and registered it; the same name again
+  was refused. Finding I12: the import stopped chat serving.
+- `export --dry-run` left out `models-training` and the `swift` image; without a terminal the export refused ("Confirm
+  in a terminal, or add --yes"). The first real export failed in `installers` (wheel cache of the scratch project not
+  prepared; check now runs before the build) and a retry ran out of space on the 3.9 GB tmpfs; the failed export left
+  no folder. `export -installers --yes` to the large disk succeeded; the next preview compared each part with it, all
+  "(unchanged)".
+- `import models models-research --namespace rz`: review table, refusal without terminal, a missing helper image
+  refused (after the fix: before the question), then 16 and 9 files arrived as in the source.
+- Independent audit (same model, fresh context; not a formal independent review): H1 telemetry credentials missing
+  from every export, M1 format-3 archives with old type names failing as "unexpected item", M2 measurement datasets
+  stricter than EvalScope, M3 refusals after the question and no announcement of service stops, L1–L5 and S1/S3
+  (model export hint, traceback, models.ini injection through a newline in a path, stale hints, dry-run help,
+  `model import` replacing an existing model, permissions). All fixed with unit tests (604 tests, 71 skips, OK).
+  Rechecked live: chat-format measurement refused naming the missing target; `export models-training` with the
+  research UI running refused before the question. S2/S4 and the BAK-5 `+PART` wording are open (I13, I14, Q9).
+- Not run: GPU paths, chats/terminals/tools import into a running deployment, the Docker-gated suites (71 skips).
+
+## 2026-12-14 CET — Live check of commit b8fb77c on CPU; gate and measurement fixes
+
+- Scope: commit b8fb77c plus the fixes of this date, in the disposable namespace `rx` (project copy from `git archive`,
+  `swift_mode = cpu`, research training on, web UI `manual` on port 7871, optional services off, `--cpu`). No GPU on
+  the host this day. The author's default `loaf` deployment kept running and was not touched.
+- Automated: unit suite 574 tests, 71 opt-in skips, all others pass (one failure before was a stale, git-ignored
+  `__pycache__` of the removed controller, deleted). `test_docker_swift` with `loaf/swift:rx` and
+  `loaf/ollama-offline:rx`: 4/4 pass in 259 s (LoRA and full exports chat in Ollama, EvalScope in training, rejections,
+  sign-in gate).
+- Live: `loaf build` (5 min, CPU worker 2.66 GB), `download models` (Granite 350M chat, Qwen2.5-0.5B-Instruct research),
+  `research ui-account` (0600 file), `run offline --cpu`, then `run research`: **failed**, gate unhealthy — the UI
+  listened on its `research-llm` address (172.21.0.3) only. After the alias fix the UI listens on 172.27.0.2
+  (`research-ui-backend`) only, gate and UI healthy.
+- Workflow: a 2-step LoRA SFT of Qwen2.5-0.5B with `swift sft` inside the running UI container (as the UI does) wrote
+  `ui/output/v0-20261214-122451/checkpoint-2`; `research export ... --as qwen-facts` took 60 s and registered
+  `qwen-facts:latest` in the running Ollama; `research measure` on a question/answer file scored 0.0567 (3 samples;
+  low as expected after 2 steps) with predictions and targets in the review file; `research list` showed checkpoint,
+  GGUF, "served by Ollama" and the latest score. On `ferry-facts.jsonl` (chat messages) it scored 0 with empty targets
+  before the fix and is refused with the line number after it.
+- Not run: CUDA worker, Open WebUI chat with the export through the browser, backup/restore of the research volumes.
+
+## 2026-12-11 00:30 CET — Removal of the live research path (decision 6)
+
+- Unit suite (`loaf test`): 559 tests, 71 skipped (opt-in Docker, CPU and GPU groups), all others pass, including the
+  documentation checks after the guides were updated.
+- Live in namespace `rmv` with `--cpu` (the GPU served the default deployment): `loaf build` made `loaf/telemetry`
+  and no `loaf/research` image; `loaf run offline` started five healthy containers; `loaf status` was coherent;
+  granite-4.0-h-350m answered in the stock Ollama image, which has no hook or dispatcher files; Open WebUI `/health`
+  was true; an OTLP trace posted from the Open WebUI container reached OpenLIT and `loaf status` counted it, while
+  metrics and logs paths return 404.
+- `loaf backup` and `loaf restore` with `research`, `research-runs` or `+research` exit 2 with the removal message and
+  no Docker events for the namespace. A real backup with config, images, models, WebUI and OpenLIT passed `--verify`.
+- MS-SWIFT CPU image: `loaf run research` refuses without an enabled UI or an account; with both, the UI and gate are
+  healthy, the gate answers 401 without or with a wrong password, and the UI has no outbound network.
+  `loaf stop research` stops only them.
+- Finding, fixed afterwards at unit level: `loaf stop research` and `stop insight` used `compose down SERVICES`, which
+  removed networks that stopped containers of other services still referenced, so the next `loaf run offline` failed
+  with "network not found". They now use `compose rm --stop --force`; the live re-run is outstanding.
+- Not run: the CUDA worker image, train/evaluate/export/compare live, Open WebUI's own chat-trace function, a real
+  restore. All `rmv` containers, volumes, images and networks were removed; the default deployment was untouched.
+
+## 2026-12-10 23:00 CET — Audit of the gate and M0; Modelfile re-import live
+
+- Scope: working tree after the previous entry, in namespace `m0`. An independent audit agent (same model, fresh
+  context; not a formal independent review) reviewed the change and probed the live gate.
+- Audit findings and outcome, all rechecked live after the fixes: missing package-data (fixed, new test); cookies of
+  other loopback services forwarded into the UI (fixed: none forwarded); Gradio's credentialed CORS answers to
+  `http://127.0.0.1:3110` (now 403) and no framing protection (now `X-Frame-Options: DENY`); a sign-in split in two
+  TCP segments failed with the right password (now 303); five parallel failed sign-ins delayed a valid one by 4.8 s
+  (now 0.03 s, extra attempts get 429); unknown and known account names failed in 1.0015 s and 1.027 s (now both
+  about 1.027 s); an absolute request target gave 500 with a traceback (now 400); `ui-account` restart edge cases
+  (fixed, unit-tested); the dataset copy widened 0600 files (fixed, unit-tested); stale record text (fixed).
+- Datasets: the UI's `/datasets` held both shipped sample files from the lower settings layer, which it missed before.
+- Saved Modelfiles (I11), with local GGUF entries: a first import registered the model, the same file again kept it
+  ("already registered"), a different file replaced it and rewrote the saved Modelfile, which `run offline` and
+  `restart` kept; Open WebUI answered with it. A name held by another entry, and a name held only by a saved Modelfile
+  after `ollama rm`, were refused; the latter's message wrongly said Ollama had the model and now names the file.
+  After `ollama rm`, the own entry imported again.
+- Automated: unit suite 586 tests, 72 opt-in skips; one documentation check fails on `AGENTS.md`'s link to
+  `development.md#development-rules`, a heading that the author's uncommitted edit removes. `SwiftGateTests` passes
+  against the rebuilt `loaf/swift:m0`.
+
+## 2026-12-10 21:00 CET — M0 gate live on NVIDIA; web UI sign-in gate
+
+- Scope: working tree after commit 6cd1138, in the disposable namespaces `m0` and `m0r` with their own project
+  folders, `swift_image = loaf-swift-cuda` (26.6 GB), the shipped `models.ini` and sample datasets, on an RTX 4070
+  Ti SUPER. The older default `loaf` deployment kept running beside them and held about 6 GB of GPU memory; it was not
+  changed.
+- Expected: the M0 gate in the [research backlog](../proposals/llm-research/todo.md#m0--working-prototype).
+- Observed, workflow 1: `download models` fetched and imported Granite 4.0 H 350M and Qwen2.5-0.5B-Instruct;
+  `run offline` served Granite in Open WebUI, which answered through the authenticated chat API.
+- Observed, workflow 2: `research train` (8 epochs, learning rate 3e-4, 240 steps) took 70 s at 1.05 GiB peak;
+  `research evaluate --adapter` ran on vLLM with the 0.5 memory share beside the other deployment; `research export
+  --as qwen-facts` (Q8_0) imported the GGUF and restarted the offline profile it had stopped (I4); `research compare`
+  matched 5 of 5 answers exactly and `research list` marked the export releasable. Open WebUI then answered with
+  `qwen-facts:latest` as trained. Deviation: the overfitted sample model answers "12 times 7" with 56, which the guide
+  now states.
+- Backup and restore: `backup models research-models research-training` (2.0 GB, after building the standalone
+  executable with `loaf package binary`) restored into `m0r`, where Open WebUI served `qwen-facts`, `research list`
+  kept the releasable export and a new vLLM evaluation of the restored adapter gave the trained answers. Restore into
+  another namespace needs `--namespace`; a project's `[launcher] namespace` alone is overridden by the folder's own.
+- Web UI gate, live in `m0`: `run research` refused to start without an account; with one, both containers were
+  healthy, the UI had no published port and only the internal network, and the gate published `127.0.0.1:7871`.
+  Unauthenticated requests got 303 to the sign-in page or 401; a wrong password got 401 after 1 s; a sign-in from
+  another origin got 403; a valid sign-in set an `HttpOnly` session cookie. With it, `gradio_client` listed 115
+  endpoints and ran `/update_lr` through the queue's server-sent events; without it, the client failed to
+  authenticate. A cross-origin POST with the session got 403. `ui-account alice` recreated the gate and ended the
+  operator's session (401); removing alice ended hers and her sign-in. The UI ran as UID 1000 with read-only models
+  and datasets, `/runs` was the `ui/` subpath (I5), the GPU was visible and outbound network was unreachable.
+- Not verified: re-import over a saved Modelfile (I11, see the next entry); a browser session against the full UI
+  (checked with `curl` and `gradio_client` only).
+- Automated: unit suite 583 tests pass with 71 opt-in skips. `tests.test_docker_swift.SwiftGateTests` and
+  `SwiftGpuEvaluationTests` pass against `loaf/swift:m0`. Documentation checks fail only on links to
+  `docs/specification/quality-assurance.md`, which the author's uncommitted edit moves to `docs/records/`.
+
+## 2026-12-10 17:05 CET — M0 audit fixes, unit level
+
+- Scope: working tree after commit 75a2f0f. The developer was stopped on the author's request before its live checks;
+  three tests still expected mixed-case chat names and were updated to the lowercase rule.
+- Unit suite: 578 tests, 71 opt-in skips; documentation checks and `git diff --check` pass.
+- Not run live: `research export` restarting the previous profile, the web UI's `ui/` subpath mount boundary and
+  datasets mount, re-import over a saved Modelfile, per-chat comparison records against Docker, the GPU memory share.
+
+## 2026-12-10 16:37 CET — M0 workflow through the loaf CLI
+
+- Scope: working tree on `llm-research`, copied into the disposable `rx` namespace with `swift_image =
+  loaf-swift-cpu`, `[research.training] enabled = true` and `[research.ui] enabled = manual`. CPU only; the
+  default `loaf` deployment stayed untouched.
+- `loaf build` built `loaf/swift:rx` (2.5 GB, CPU target). `loaf research train` ran 30 LoRA steps on
+  Qwen2.5-0.5B-Instruct with a 10-example dataset from `config/research/datasets/` in 104 s.
+  `export-model --as ferry-q4 --quantization Q4_K_M` imported the GGUF into Ollama, and `compare` with an evaluation
+  of the same adapter matched 2 of 2 answers exactly.
+- Found and fixed: `research evaluate --adapter` did not reach the worker, so the first evaluation answered with the
+  bare base model (0 of 2 matches) and still marked the export releasable. The option is passed on now, a CLI test
+  covers it, and only a comparison of the export's own adapter run makes an export releasable. A failing Docker
+  check, such as a missing helper image, was read as a missing model; it is reported now. `scripts/build-release.sh`
+  still called the removed `cli.read_models`; it uses `models.read` now and `loaf package` built the release.
+- `loaf run research` started the MS-SWIFT web UI healthy on `127.0.0.1:7861` (HTTP 200) without name resolution
+  inside the container; `loaf stop research` removed it.
+- `loaf backup research-training research-models` wrote a 1.2 GB backup. Restore into namespace `rx2` recreated
+  both volumes; `research outputs` listed the runs, and a new evaluation with the restored adapter gave the trained
+  answers.
+- Unit suite: 574 tests, 71 opt-in skips; documentation checks and `git diff --check` pass. The worker suite
+  `tests.test_docker_swift` passed on the CPU image, including a Q4_K_M export.
+- Not run: the CUDA image with vLLM (no GPU), MS-SWIFT training started from the web UI, chat with the exported
+  model in the Open WebUI page, and an independent audit.
+
+## 2026-12-10 15:05 CET — M0 proof of concept on CPU
+
+- Scope: working tree on `llm-research`, copied into a disposable `rx` namespace (optional services off). Linux,
+  Docker 26.1.5, Compose 2.26.1, 4 CPUs, 7 GB RAM, no GPU. The default `loaf` deployment was not used.
+- `loaf build` and `loaf download models` with the shipped `models.ini` fetched and verified Granite 4.0 H 350M
+  Q4_K_M and Qwen2.5-0.5B-Instruct at their pinned commits and imported them; the research folder carried
+  `loaf-model.json` with every file's size and SHA-256. Granite answered in offline Ollama on CPU.
+- With `loaf/swift`, a LoRA SFT of Qwen2.5-0.5B-Instruct on 10 examples ran 30 steps on CPU in 66 s. The MS-SWIFT
+  `pt` evaluation reproduced both trained answers. Export merged the adapter and wrote a 531 MB Q8_0 GGUF with its
+  manifest (base revision, adapter manifest digest, converter commit, versions). `loaf import models` registered it
+  from a local `path` entry, and offline Ollama gave the same two answers.
+- The opt-in `tests.test_docker_swift` CPU case passed with the tiny Qwen3 test model; Ollama cannot load the tiny
+  Qwen2 test model's GGUF (head dimension mismatch). The unit suite passed with 68 opt-in skips.
+- Incident: an early unit run of the developer stopped the default deployment's Ollama and WebUI containers twice
+  (about 14:14 and 14:27); both were restarted and the stray empty `loaf-research-models` volume removed. The
+  unit suite now makes no Docker calls (checked with a logging stand-in `docker`).
+- Follow-up 15:20: the worker now takes MS-SWIFT's model type and template from the pinned repository in
+  `loaf-model.json` (`qwen2`, `qwen2_5`) without `--template`, and builds `llama-quantize` from the pinned llama.cpp
+  commit. A Q4_K_M export of the same adapter was 398 MB and gave both trained answers in offline Ollama.
+  The worker image is 26.4 GB: vLLM's FlashInfer kernels 10.6 GB, CUDA toolkit 2.8 GB, NVIDIA libraries 3.5 GB,
+  MS-SWIFT 15 MB.
+- Not run: the vLLM evaluation path (no GPU), backup and restore of `research-models`, re-evaluation as a loaf command.
+
+## 2026-12-10 12:41 CET — Test environment for the native account cutover
+
+- Scope: the same working tree. The 12:34 badge run used a wheel environment without `aiohttp`, so it skipped the
+  20 terminal provisioner tests. The repository `.venv` still held the 0.11.0 editable install with stale license
+  metadata. After reinstalling 0.12.0 editable from the local wheel cache, `loaf test --badges` passed 471/471
+  baseline and 21/21 Open Terminal tests with 70 opt-in skips. The provisioner and runner tests also passed
+  inside `loaf/open-terminal:latest` with the checkout mounted read-only.
+- Observed, not changed: the running default deployment's `loaf-terminal-server-1` restarts with "Terminal user
+  volume ownership or storage policy mismatch". Its image dates from 2026-12-04, and the existing
+  `loaf-terminal-users` volume labels and driver match the source policy. The cause is not yet established.
+- Remaining as in the entry below. No GPU was available for the live vLLM gate.
+
+## 2026-12-10 12:34 CET — Native application account cutover
+
+- Scope: branch `llm-research` at `15986f7` with working-tree changes. Native Open WebUI accounts and
+  signed inference, native OpenLIT administrator access, retired archive handling and internal research access.
+  Linux, Python 3.13 and Compose 2.26.1. Live tests used disposable namespaces, volumes and image tags.
+- Open WebUI allowed first-admin onboarding with public signup disabled. The administrator created two users.
+  Their account IDs and private chats survived recreation after simulating the retired login marker and disabled
+  form. Native password sign-in returned and cross-account reads, administrative access and export stayed denied.
+- With pinned OpenLIT 2.2.0, native role checks allowed the instance administrator and denied an ordinary user.
+  The previous password gate was tested before a same-volume upgrade. Native IDs, profile, project, organization
+  roles and an OTLP span survived. The old gate cookie and the public default password failed. A native password
+  change survived restart. Cold restores of both SQLite and ClickHouse into fresh volume pairs succeeded before
+  and after migration. This exercised the wrappers and cold volume copies.
+- Independent audit rendered the CLI Compose plans for both serving modes with and without vLLM, profile switches
+  and Ollama-only restore replay. The vLLM backend network contained only vLLM and its gateway. Host tests exercised
+  grant checks and denial, including re-evaluating an existing account's grant. The seven documentation checks
+  passed and the package built offline from the local wheel cache.
+- Remaining: full legacy Rauthy-backed cutover and loaf archive round trip with all three data stores, the full CPU
+  research workload on the native dashboard, live vLLM GPU inference and MS-SWIFT account provisioning.
+  [Research backlog](../proposals/llm-research/todo.md#p02--local-accounts-and-ownership) ·
+  [Automated suites](testing.md)
+
+## 2026-12-06 22:17 +0100 — Tool calls with vLLM
+
+- A disposable vLLM container with the Qwen 2.5 0.5B GGUF and `hermes` returned a parsed call with
+  `tool_choice: auto`, streamed and not. Unit suite: 583 tests, 75 skipped, the same three `config.ini` subtests fail.
+- Not run: a chat with tools in Open WebUI.
+
+## 2026-12-06 22:14 +0100 — Upstream dependencies and vLLM models from models.ini
+
+- Scope: the dependency fixes and the vLLM models above, on Engine 26.1.5, Compose 2.26.1 and an RTX 4070 Ti SUPER,
+  in disposable namespaces. The default deployment was not changed.
+- Unit suite: 583 tests, 75 skipped. Three subtests of `test_documentation` fail because the working `config.ini`
+  differs from the documented `[vllm] enabled`, `[login] port` and `[insight.openlit] port`.
+- Passed Docker suites: login with the OpenLIT gate (7), research on CPU (1), vLLM with a GGUF model (2), the MCPO
+  workflow (1), and the terminal server (7; one failed first because its fixture left vLLM enabled, and passed after
+  the fixture disabled it). `nvidia-smi` listed the GPU in an Ollama container with only the device reservation.
+- vLLM 0.34.0 with its GGUF plugin answered with Qwen2.5 0.5B Q4_K_M, and with a LoRA on it.
+  `loaf download vllm` staged the GGUF and the safetensors model and checked that LoRA against both. Granite 4.0 H
+  failed to load as GGUF: the plugin does not know `granitemoehybrid`.
+- Not run: Engine 29 and Compose 5, ROCm, ARM64, GPU serving with the rebuilt Ollama image, and the example models
+  other than those named here.
+
+## 2026-12-06 17:22 +0100 — Rebuilt vLLM manifest adoption and health
+
+- The default deployment's `loaf/vllm:latest` image was built at 15:20, before the `serve` entrypoint, and its
+  old script returned 0 after the download check. Compose restarted `loaf-vllm-1` (exit 0) until stopped.
+  Rebuilding the image copied the current `vllm-download.py`.
+- `loaf download vllm` completed and wrote `loaf-base.json` for the pinned Qwen commit on the existing
+  `loaf-vllm` volume; the existing files matched the pinned download. `loaf run online` started
+  `loaf-vllm-1` and `loaf-inference-vllm-1`, both `healthy`. The vLLM API listed `qwen2.5-0.5b-instruct`
+  with a 8192-token maximum. Base manifest
+
+## 2026-12-06 17:18 +0100 — Base-checkpoint manifest unit checks
+
+- Scope was the P1.2 safetensors base manifest in `vllm-download.py`. `tests.test_vllm` passed 20 cases,
+  including the manifest's source, weight, tokenizer, chat-template and quantization fields, an identity that
+  changes with the commit or template, a changed weight file failing verification, and the deployment-pin
+  mismatch. `tests.test_documentation` passed 7 cases after the guide update.
+- Not rerun: the live `test_docker_vllm` download and serve gate and the full `loaf test` suite. The live gate's
+  checkpoint precondition now requires `loaf-base.json`, but the staged `loaf-vllm` volume predates the
+  manifest, so a fresh `loaf download vllm` is required before that gate can run.
+  Base manifest
+
+## 2026-12-06 17:15 +0100 — OpenLIT login page loads its route-group chunks
+
+- Scope was the browser gate in `loaf-dashboard-access.js` on the running default deployment. Before the
+  change, `/login` answered `200` but its `/_next/static/chunks/app/(auth)/*.js` requests, literal and
+  `%28auth%29`, answered `302` to `/login`. The browser received the login HTML where it expected JavaScript,
+  which left the sign-in page blank. Other chunk paths answered `200 application/javascript`.
+- The rebuilt `loaf/insight-openlit:latest` image was applied by recreating only `insight-openlit` on the
+  existing `loaf-openlit-data` volume. All 40 static assets referenced by `/login` then answered `200`,
+  including the three `(auth)` chunks. `/dashboard` still answered `302 /login` and `/api/auth/session`
+  answered `200`.
+- The live research gate now asserts that the login page's route-group chunks serve JavaScript before a
+  session exists; it was not rerun for this change, and the check above used the same assertions. No serving
+  container was restarted. [Insight](../insight.md#openlit)
+
+## 2026-12-06 17:06 +0100 — Ten adapters, mixed batches and cache use
+
+- One RTX 4070 Ti SUPER ran one Qwen2.5-0.5B-Instruct base with vLLM 0.34.0 at a 22% GPU memory allocation
+  and a 512-token context. The fixture registered both approved adapters and eight distinct rank-16 weight
+  variants made by rescaling their LoRA B factors. Each of ten Rauthy accounts had a WebUI grant for one
+  alias. Each saw only that alias and received HTTP 403 for the next account's alias on the OpenAI route.
+- Four concurrent WebUI clients submitted 40 requests across the ten aliases with zero errors. Median
+  latency was 0.44 s and p95 was 0.60 s, with 8.38 requests/s and 402 output tokens/s. Device-wide peak VRAM
+  was 5,433 MiB. This was a short workload with synthetic variants and the regular Compose serving settings.
+- A disposable scheduler probe observed all ten aliases and a two-request batch with both SQL and banking.
+  The CPU cache reached its four configured slots and 70,385,664 bytes (67.13 MiB) of unique CPU tensor
+  storage for the cached LoRA factors. The probe saw 49 evictions and a later reload of an evicted adapter.
+  [Upstream LoRA cache implementation](https://docs.vllm.ai/en/v0.34.0/api/vllm/lora/worker_manager/)
+- An identical 170-token prefix registered 0 hits on its first SQL request and 128 on the repeat. Its first
+  banking request again registered 0 hits, then 128 on the repeat. This checks separation by adapter.
+  Per-account cache salting stays deferred. [Upstream prefix-cache keys](https://docs.vllm.ai/en/v0.34.0/api/vllm/v1/core/kv_cache_utils/)
+- The first fixture launch refused the unreadable synthetic weights. Repeating the test with the same
+  read-only file permissions used by production staging passed. Physical multi-GPU operation remains
+  unverified because the host has one device.
+
+## 2026-12-06 17:00 +0100 — vLLM account grants and deployment binding
+
+- The router filtered a live signed test listing to `sql` and refused a `banking` completion signed for
+  `sql`. It also refused a listing signed for a different deployment. Unit checks covered absent and
+  mismatched scope, forwarding the active pin identity, and an upstream identity mismatch.
+- The first concurrent WebUI run found that account-scoped listings could displace a different account's
+  adapter in WebUI's shared routing cache. After the fix, the two real accounts each listed their own
+  adapter and received concurrent completions. WebUI refused requests for the other account's adapter.
+- Removing the SQL account's native grant removed its model from the next listing and denied its next
+  completion. The banking account could still complete. The rebuilt vLLM backend refused a request bearing
+  a different pin identity, and WebUI had no direct route to the backend.
+- The automated suite had 503 passes and 71 skips. [Test run record](testing.md)
+
+## 2026-12-06 16:51 +0100 — Direct WebUI catalogue and separate device rendering
+
+- Started a disposable login-disabled `loaf run offline` with Qwen in vLLM and Stories in the Ollama
+  catalogue. Qwen's GGUF remained installed in Ollama. The aggregate WebUI model listing and both
+  Ollama listing formats excluded the GGUF alias and included the configured Stories alias.
+- The administrator received completions from Stories and the vLLM Qwen base. Requests for the old
+  GGUF alias were denied through generic WebUI completion and Ollama chat, generate and OpenAI-compatible
+  routes. WebUI model copy and download were also denied. Both models remained installed, and
+  `ollama ps` showed only the approved model loaded.
+- Docker Compose rendered Ollama with CUDA device `0` and vLLM with a single reservation for device `1`
+  when configured separately. The test host's single GPU allows render verification only for this case.
+- The signed-in WebUI regression passed for account grants, private chats and account removal on the rebuilt
+  image. The test namespaces were removed. The full automated run recorded 502 passes and 71 skips.
+  [Test run record](testing.md)
+
+## 2026-12-06 16:44 +0100 — Duplicate-base admission and GPU placement
+
+- Scope was the [P1.1 residency requirement](../proposals/llm-research/todo.md#p11--offline-selectable-backend).
+  Unit checks exercised same-publisher GGUF and explicit mirror lineage, `run` and `restart` before Docker mutation,
+  the opt-in path and validated device selectors.
+- A disposable `loaf run offline` rejected a catalogue with Qwen's Q4_K_M GGUF and the pinned Qwen2.5-0.5B-Instruct
+  safetensors base before the namespace had any containers. `loaf download models` then staged the public GGUF.
+  With the duplicate explicitly allowed, the normal offline launcher brought up both runtimes. Docker inspection
+  showed a single vLLM device reservation matching the configured GPU UUID.
+- Both runtimes returned completions on the RTX 4070 Ti SUPER. While vLLM served the safetensors at a 22% memory
+  allocation and a 384-token context, `ollama ps` still reported the 442 MB GGUF at 100% GPU with a 1,024-token
+  context. The fixture used login-disabled offline mode and both requests were issued to the local backend APIs.
+  Separate-device placement needs a multi-GPU host. The catalogue check has no inventory of models served by a
+  direct Ollama connection outside that catalogue. [Published GGUF](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF)
+- Removed the fixture's containers, networks, volumes and image tags. The full automated run recorded 501 passes
+  and 71 skips. [Test run record](testing.md)
+
+## 2026-12-06 16:38 +0100 — Shared-base GPU benchmark
+
+- Each mode used a fresh network-disabled vLLM 0.34.0 process on an RTX 4070 Ti SUPER, Qwen2.5-0.5B-Instruct,
+  a 22% GPU memory allocation, a 384-token context and eager execution. After one warm-up per alias, four
+  concurrent clients submitted 32 requests per mode. Each request generated up to 48 tokens.
+
+| Mode | p50 latency | p95 latency | Requests/s | Output tokens/s | Mean engine queue | Peak device VRAM (idle) | Errors |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Base only | 0.56 s | 0.58 s | 7.07 | 340 | 9 µs | 5,894 MiB (2,125 MiB) | 0/32 |
+| SQL adapter | 1.55 s | 2.06 s | 2.49 | 119 | 12 µs | 5,988 MiB (2,140 MiB) | 0/32 |
+| SQL and banking adapters | 1.58 s | 2.03 s | 2.45 | 117 | 14 µs | 5,948 MiB (2,231 MiB) | 0/32 |
+
+- These results describe the short, warmed, direct-API workload. VRAM is device-wide usage sampled every 200 ms.
+  The adapter runs used two batch slots and four CPU cache slots. CPU cache bytes, scheduler batch membership and
+  ten registered adapters remain unmeasured.
+
+## 2026-12-06 16:35 +0100 — Shared vLLM streaming and adapter slots
+
+- Both individually granted accounts received concurrent Open WebUI event streams, with their own model IDs
+  and a final `[DONE]` event. With the batch LoRA limit and CPU cache both reduced to one, four calls
+  alternating between the two adapters all returned the requested model. This checks eviction and reload by
+  exercising more adapters than either configured capacity. Prefix-cache salting remains deferred.
+- Removing the banking pin and recreating vLLM and its router denied new banking completions while SQL
+  still worked. Restoring the previous pin list enabled banking completions again using the same staged files.
+- `loaf backup vllm` saved a 1,020.5 MiB volume payload and `loaf backup --verify` passed. Restoring to a
+  different namespace preserved the SHA-256 of every staged adapter file, including the validation manifests
+  and safetensors weights. The first attempt in the test namespace needed the standard namespaced
+  `loaf/ollama-online` helper image for volume transfer. Both disposable volumes and the backup were removed.
+
+## 2026-12-06 16:30 +0100 — Static LoRA staging and two-account serving
+
+- Downloaded both pinned adapters for the default Qwen2.5-0.5B-Instruct
+  base in a disposable volume. Each passed rank-16, target, shape, dtype and finite-value checks. The container
+  staged manifests and the server started from the read-only volume with the Hugging Face offline switches.
+- A network-disabled GPU fixture listed the base plus `sql` and `banking`. On an RTX 4070 Ti SUPER, the two
+  separate adapter prompts returned SQL and `{"intent":"card_arrival"}` while concurrent base calls returned
+  different outputs. The SQL sample used `>= 18` for “over 18”. This exercise checked adapter selection.
+- In the disposable login-enabled Compose deployment, one WebUI account received a grant for `sql` and one
+  for `banking`. Each listing returned only its own alias. Concurrent completions returned the requested aliases
+  and distinguishable output. The other alias was refused on `/api/chat/completions` (HTTP 400) and
+  `/openai/chat/completions` (HTTP 403). The router refused requests without a signed identity, the WebUI
+  container could not reach the backend directly, and both accounts could use their adapters after restart.
+- The wheel contained the vLLM Dockerfile and entrypoint. The unit suite passed with 499 results and 71 skips.
+  The earlier badge run exposed an APT test that counted `LOAF_VLLM_ADAPTERS` as an APT setting. Its selector
+  now checks the `_APT_` token. [Test run record](testing.md)
+
+## 2026-12-06 16:20 +0100 — vLLM backup and restore
+
+- `loaf backup vllm images` with vLLM enabled saved 31.3 GB of images, including `loaf/vllm:latest`, and the
+  954 MB `vllm` volume. `loaf backup --verify` passed. A first attempt into the scratch directory on a 7.6 GB tmpfs
+  failed with `No space left on device` and left no folder behind.
+- `loaf --namespace vr1 restore vllm` restored the volume into another namespace with Compose's labels. The
+  checkpoint's `model.safetensors` there had the same SHA-256 as in `loaf-vllm`. Without images in the restore,
+  the namespace needed its own helper image tag first, as documented.
+- `loaf restore images` into the default namespace accepted the `loaf/vllm` tag and loaded the same image ID.
+  Afterwards the test namespace, its tag and the 13 GB test backup were removed and the default deployment served
+  online again without vLLM.
+- The unit suite passed: 567 tests, 71 skipped.
+
+## 2026-12-06 15:35 +0100 — vLLM serving on the RTX 4070 Ti SUPER
+
+- Scope: the optional vLLM backend with Qwen2.5-0.5B-Instruct at `7ae5576…`, NVIDIA driver 610.88, Docker Engine
+  26.1.5 and Compose 2.26.1, in the default deployment and two disposable namespaces.
+- `loaf build` with `[vllm] enabled = true` built `loaf/vllm` (25.7 GB on disk); `loaf download vllm` fetched the
+  checkpoint (954 MB, eight files, no pickled weights) and ended with `[ok]`.
+- Finding: the first `loaf run online` failed because Docker mounts tmpfs `noexec` and Triton loads the kernels
+  that torch.compile builds from `/tmp`. The `vllm` service now mounts `/tmp` with `exec,nosuid,nodev`. The next
+  start was healthy after 40 seconds, with 0.93 GiB for the weights, a 1.88 GiB KV cache for 163,840 tokens and
+  CUDA graphs captured in 3 seconds; the GPU used 5.7 GiB in total with Ollama loaded.
+- Finding: Open WebUI had saved its default `https://api.openai.com/v1` connection with the OpenAI API switched
+  off, and turning the API on for vLLM would have activated it. The sync now turns such connections off one by one
+  first. The default deployment's database then held the default address with `enable: false` and loaf's router
+  address; after `loaf run online` with vLLM disabled, the `vllm` and `inference-vllm` containers stopped and
+  loaf's address was gone while the default stayed off.
+- `RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1 python -m unittest tests.test_docker_vllm` passed both cases. Without the
+  login service, the first account of a fresh WebUI listed the model and got a reply over the direct connection
+  (50 seconds in total). With it, the WebUI administrator listed the model, a plain account saw none until the
+  administrator granted it to all users, and then two accounts each listed it and got a reply through the router
+  (66 seconds). From the WebUI container, `vllm:8000` was unreachable, and the router answered `401` to unsigned
+  listing and chat requests and to a forged assertion. Both cases left no containers, volumes or image tags.
+- `loaf status` reported `Optional service vLLM: [ok]` and the image. `loaf test --badges` passed: 496 ok, 71 skipped.
+- Follow-up: static LoRA adapters, per-account adapter routing and the benchmarks of P1.1; backups of the `vllm`
+  volume and image.
+
+## 2026-12-06 15:25 +0100 — OpenLIT-only research gate and chat search privacy
+
+- With the author's permission, recreated the default deployment's login, Open WebUI and OpenLIT volumes. Rauthy
+  now answers the old `langfuse` client with `404`, so the follow-up of 15:05 is closed. Removed a leftover
+  network and two volumes of an earlier test run.
+- `RUN_DOCKER_TESTS=1 RUN_RESEARCH_TESTS=1` ran the CPU research gate on the rebuilt images in 118 seconds and
+  passed. On `cpu-zen4` with build `b1-f5e6915c2`, conformance deviated by at most 0.00078 nats (tolerance
+  0.02). OpenLIT held all 18 measurements with the local margins, the chat span carried no message content and
+  `loaf status` reported OpenLIT's drops while it was stopped. After an `insight-openlit` backup and restore into a
+  second namespace, OpenLIT held the same 18 measurements. The reproduction there drifted by 0.0.
+- `tests/test_docker_login.py` now also searches chats. The owner finds a chat by its unique title; the second
+  user and the WebUI administrator get an empty search result, and their refused reads by ID do not contain
+  the title. All 5 login tests passed. The first attempt failed while the default deployment and the gate ran
+  together: Docker had no free address pool for another network.
+
+## 2026-12-06 15:05 +0100 — Default deployment without Langfuse
+
+- With the author's permission, rebuilt the default deployment `loaf` with `loaf build` and started it with
+  `loaf run online`. The containers had no Langfuse service. `loaf status` reported OpenLIT, the collector and
+  the controller as ready. A test span sent to the collector reached OpenLIT's `otel_traces` within 8 seconds.
+- The Rauthy database still holds the enabled `langfuse` client: an authorization request with its old redirect
+  address got Rauthy's sign-in page. No secret for it remains on disk. Delete it under **Clients** in Rauthy's
+  admin UI.
+
+## 2026-12-06 14:40 +0100 — Training consent groups
+
+- `RUN_DOCKER_TESTS=1` ran the `LoginBoundaryTests` against the existing `loaf/login` image: 4 tests passed. The
+  new test finds each consent group once and assigns `consent-given`, then `consent-denied`, then none,
+  through Rauthy's user API.
+- A separate check recreated the login container on the same data. Rauthy then listed its seeded `admin` and
+  `user` groups and each consent group once, and the account kept `consent-given`.
+- Rauthy did not grant the `groups` scope to the password grant of the OpenLIT or research client: the tokens
+  and user info carried no group claim. A later training export should read the group from Rauthy's user
+  API, not from a user's token.
+
+## 2026-12-06 14:10 +0100 — Langfuse removal
+
+- The unit suite passed with 551 tests and 68 opt-in skips. The documentation tests passed. The editable install
+  was refreshed so its `THIRD_PARTY_NOTICES.txt` matches the checkout.
+- The new collector wrapper ran in the existing `loaf/research` image with the checkout's `collector.py` mounted
+  read-only. It became healthy and accepted OTLP traces. Only the `otlp_http/openlit` exporter existed, and the
+  wrapper and `otelcol` ran as UID 65534.
+- `loaf run offline --dry-run -v` named no Langfuse service. `loaf backup --dry-run` listed `insight-openlit` as
+  the only insight type. `loaf status` read the cleaned configuration.
+- With the author's go-ahead, removed the Langfuse data of the default deployment `loaf`: the volumes
+  `loaf-langfuse-{postgres,clickhouse,redis,minio}`, the networks `loaf_insight-langfuse` and
+  `loaf_research-langfuse`, eight Langfuse images, `config/insight-langfuse.env`, the `LANGFUSE_SECRET` line of
+  `config/login.env` and the runtime file `data/login/loaf/langfuse.env`. The inventory of 2026-12-06 13:36 lists
+  what the volumes held.
+- Follow-up: the deployment's Rauthy database still holds the `langfuse` client, which its earlier bootstrap
+  enabled; see the entry of 15:05. The research gate
+  `tests/test_docker_research.py` now checks only OpenLIT delivery and an OpenLIT backup and restore. It has not
+  been rerun since this change.
+
+## 2026-12-06 13:36 +0100 — Deployed Langfuse inventory
+
+- Ran read-only count queries against the running default deployment `loaf`. Its Langfuse PostgreSQL volume
+  was created 2026-12-05 16:33 +0100. PostgreSQL held one user, organization, project and API key. It held no
+  datasets, dataset items or runs, prompts, score configurations, annotation queues, comments, LLM keys or batch
+  exports.
+- Langfuse's ClickHouse held no traces, observations or scores. `events_full` held four `GENERATION` events from
+  2026-12-05 17:39 to 17:43 +0100: three `chat Qwen3-14B-Chat:latest` events and one `chat loaf-check` event. Their
+  input and output were empty, and each carried a 16-character pseudonymous user ID. The deployment held no
+  research experiments in Langfuse.
+- No backup, migration or deletion was attempted. `loaf backup` stops the deployment's services and needs the
+  operator's go-ahead.
+
+## 2026-12-06 13:36 +0100 — Login data cold restore
+
+- Built the standalone executable with `loaf package binary --default-config-dir config` in 10 seconds. Without
+  the option, the build stopped: the committed `config/config.ini` still sets `[research.controller] port`,
+  which the working-tree code rejects. Commit the configuration together with the code before a release build.
+- A disposable login namespace from the login test fixture held the bootstrap administrator, a `user` +
+  `researcher` account and a `user` + `admin` account. The fixture was stopped and `loaf backup login` saved it.
+  `docker compose down --volumes` removed the volume, and `loaf restore` restored it. The login service then
+  restarted from the restored data.
+- After restore, Rauthy listed each role once and kept all three accounts with their IDs and grants. The token
+  issued before backup still mapped to the same opaque research owner, as did a new token. Removing `researcher`
+  refused the old token with `403`. Volume export needed the namespace's `loaf/ollama-online` helper image tag.
+  The check removed its namespace, volumes and tags.
+
+## 2026-12-06 13:32 +0100 — Repeatable login boundary tests
+
+- Added the opt-in `tests/test_docker_login.py` (`RUN_DOCKER_TESTS=1`, group *Login service workflow*). It starts the
+  login service and, for the WebUI case, the offline WebUI in a disposable namespace from loaf's runtime files. A
+  test-only API key administers accounts. The password grant on the research and OpenLIT clients issues API tokens.
+  WebUI sign-in uses the normal OAuth endpoints with Rauthy's proof of work and its `x-csrf-token` header.
+- The research boundary case checks single bootstrap roles and distinct opaque owners. It refuses `user`,
+  `user` + `admin`, `rauthy_admin` and no grant with `403`. Removing `researcher` refuses an issued token,
+  restoring the grant admits it again, and disabling the account returns `401`. It returns `401` for a payload
+  with another subject, an OpenLIT token and another issuer, and `503` without the login service.
+- The WebUI case uses a WebUI image built from this checkout, tagged by `LOAF_TEST_WEBUI_TAG`. It refused
+  `researcher`, `admin` and `rauthy_admin` alone. `user` and `user` + `researcher` received native `user`; `user` +
+  `admin` received `admin`. A private chat stayed hidden from another user and the administrator in reads and
+  listings, and the administrator could not export all chats. A changed session signature returned `401`.
+  Removing `user` ended the open session on its next request with `401` and refused a new sign-in.
+- Run at 13:28 with a disposable `loaf/open-webui` build of this checkout: 4 cases passed in 30 seconds. Against
+  the older local `latest` image, the WebUI case failed with direct `unittest`. Under `loaf test`, its precondition
+  stops the run. Cleanup removed the namespaces, volumes and test image tags. The baseline passed 485 tests with
+  68 opt-in skips. [Badge run](testing.md#2026-12-06-133251-0100--test-badge-run)

@@ -1,63 +1,27 @@
-# Repository guide
+# Agent instructions from system engineering
 
 This checkout packages Local AI Ferry: its Python CLI `loaf` prepares, serves and transfers
-Ollama models and Open WebUI with Docker Compose. Start with [README.md](README.md).
+Ollama models and Open WebUI with Docker Compose.
+It can also fine tune models with MS-SWIFT and display insight with OpenLIT.
 
-## Development style
+## Project life-cycle specification
 
-The authors are to be considered the system engineer who decide all relevant architectural
-decisions.
-The agents are the knowledgeable developers who shall lay focus on the following development
-goals before any functionality:
-- no confusing or misleading CLI -> intuitive design and naming
-- correctness and safety of code regarding sensitive offline environments
-- reduced complexity and simplicity while keeping full functionality
-- understandability of code before ressource effectiveness - if ressources are not central
+The human authors are to be considered the system engineer and project manager who decide all relevant architectural decisions.
+The main agents are the development team leads and steer the development and verification work.
+The subagents are knowledgeable developers.
 
-Assume the markdown files under `docs/specification` to be the design specification.
-If a request from the author violates one statement there, please ask how to proceed.
-All other files in `docs/` directly are to be updated by the agent.
+Adhere to the [Agent rules](#agent-delegation). If it helps efficiency, ask the user to use a different reasoning effort.
 
-The specification for the development cycle lays in `docs/specification/todo.md`.
+Assume the markdown files under [Specification](#specification) to be the design and workflow specification.
+If a request from the author violates a statement in the specification, ask how to proceed.
+Analog to that the files under [Life-cycle records](#life-cycle-records) are the documented records of progress and history.
+Issues and author resolution decisions are in [Issues & Resolution](#issues--resolutions)
 
-Put all development iteration descriptions into dated entries with newest-first ordering into
-`docs/records/development.md`.
-`loaf test --badges` records automated suite results in `docs/records/testing.md`.
-Record verification scope, findings and follow-up checks in `docs/records/verification.md`.
+The main root [README.md](/README.md#guides) includes a description of every documentation file.
 
-## Development rules for agents
+The development rules are defined in [Development Rules](docs/specification/development.md).
 
-- Only read big source files like `python-package/src/loaf/cli.py` whole when absolutely necessary.
-  Search them with Grep or `grep -n`, or read only the lines you need with an offset and limit.
-
-More development rules are set in [Development Rules](docs/specification/development.md#development-rules).
-
-## Documentation map
-
-| Topic | Owner |
-| --- | --- |
-| Commands and options | [CLI reference](docs/cli-help.md) |
-| Settings, defaults and override order | [Configuration](docs/configuration.md), [working](config/config.ini) and [packaged](python-package/src/loaf/data/config/config.ini) `config.ini` |
-| Model selection, serving modes and failure handling | [Serving and model selection](docs/launcher.md) |
-| Model choices and context estimates | [Models](docs/models.md), [working](config/models.ini) and [packaged](python-package/src/loaf/data/config/models.ini) `models.ini` |
-| Host preparation: NVIDIA driver, Docker, Docker access and WSL2 | [Debian](docs/debian.md) |
-| Installation channels, offline Python installation and the Debian package | [Installation](docs/installation.md), [Debian package sources](python-package/src/loaf/data/packaging/debian/), [Debian build script](scripts/build-deb.sh) |
-| Upgrades of each channel, the terminal server and old deployment names | [Upgrade](docs/upgrade.md) |
-| systemd | [Host integrations](docs/integrations.md) |
-| Open WebUI settings, functions, access, reverse proxies, Continue and Tether | [Open WebUI](docs/open-webui.md) |
-| Open Terminal workspaces | [Terminal server](docs/terminal-server.md) |
-| Archives, backup and restore | [Transfer](docs/transfer.md) |
-| Release builds and the standalone executable's build | [Releases](docs/releases.md) |
-| Operational problems | [Troubleshooting](docs/troubleshooting.md) |
-
-## Life-cycle records
-Keep those up to date after a development cycle.
-
-| Topic | Owner |
-| --- | --- |
-| Development Record | [development record](docs/records/development.md) |
-| Verification Record | [verification record](docs/records/verification.md) |
-| Test Suite Record | [test run record](docs/records/testing.md) |
+Only read full big source files like `python-package/src/loaf/cli.py` whole when absolutely necessary. Search them with grep `grep -n` or read only the necessary lines with `sed`.
 
 ## Specification
 Always ask the author before changing anything there.
@@ -65,15 +29,40 @@ Only the ToDo [ToDo](docs/specification/development.md) can be automatically cle
 
 | Topic | Owner |
 | --- | --- |
-| Software Architecture | [Architecture](docs/specification/architecture.md) |
+| Software Requirements | [Requirements](docs/specification/requirements.md) |
 | Development Process | [Development](docs/specification/development.md) |
-| Next Development Cycle's Goals | [ToDo](docs/specification/development.md) |
+| Next Development Cycle's Goals | [ToDo](docs/specification/todo.md) |
 | Testing | [Verification](docs/specification/testing.md) |
 
-# Issues & Resolutions
+## Life-cycle records
+Keep those up to date after every development cycle.
+
+| Topic | Owner |
+| --- | --- |
+| Development Record | [development record](docs/records/development.md) |
+| Verification Record | [verification record](docs/records/verification.md) |
+| Test Suite Record | [test run record](docs/records/testing.md) |
+
+
+## Issues & Resolutions
 Work according to [Issue Fixes](docs/specification/development.md#issue-fixing).
 
 | Topic | Owner |
 | --- | --- |
 | Author decisions | [resolutions](docs/issues/resolutions.md) |
 | Developer findings | [issues](docs/issues/issues.md) |
+
+## Agent delegation
+
+The main agent is the accountable development team lead and follows the [workflow](docs/specification/development.md#workflow).
+The main agent tries to parallize tasks with sub agents where possible. He can spawn a maximum of 4 long-running and 6 total sub agents without recursive delegation. Hand over short evidence, not full logs.
+
+Tool permissions are no architectural approval. Act directly on small tasks.
+
+| Agent | Delegate |
+| --- | --- |
+| `explorer`, `researcher` | Code paths and change impact; version-sensitive upstream research. Run them in parallel. |
+| `developer` | Bounded work with expected behavior, acceptance checks and files it owns. No overlapping edits; review the diff yourself. |
+| `verification` | Risk-based checks of the integrated diff from quality assurance and testing. |
+| `auditor` | The independent audit after testing, in a fresh context, with scope and evidence, not conclusions. |
+| `documentation` | Guides and records after the results; one writer per record. |

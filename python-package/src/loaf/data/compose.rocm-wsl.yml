@@ -1,5 +1,5 @@
 # AMD ROCm in WSL2 through ROCDXG: the Windows AMD driver serves the GPU over /dev/dxg and DXCore.
-# loaf adds this file for [ollama] gpu_backend = rocm in WSL2. [ollama] rocdxg_dir is the WSL ROCm installation
+# loaf adds this file for [images] ollama_mode = rocm in WSL2. [ollama] rocdxg_dir is the WSL ROCm installation
 # that provides librocdxg and its device list. Missing files fail the start instead of becoming directories.
 x-rocm-environment: &rocm-environment
   ROCR_VISIBLE_DEVICES:
@@ -24,9 +24,9 @@ x-rocdxg-mounts: &rocdxg-mounts
     read_only: true
     bind: {create_host_path: false}
 
+# Drop NVIDIA requests and mount the ROCDXG runtime files read-only.
 services:
   ollama-offline:
-    gpus: !reset []
     deploy:
       resources:
         reservations:
@@ -35,7 +35,6 @@ services:
     volumes: *rocdxg-mounts
     environment: *rocm-environment
   ollama-connected:
-    gpus: !reset []
     deploy:
       resources:
         reservations:

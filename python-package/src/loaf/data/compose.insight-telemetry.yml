@@ -1,0 +1,7 @@
+# compose.insight-telemetry.yml - loaf adds this file when [insight.telemetry] is enabled.
+# Open WebUI's chat-trace function sends its chat traces to the telemetry collector on the internal telemetry network.
+services:
+  open-webui:
+    networks: [telemetry]
+  open-webui-online:
+    networks: [telemetry]

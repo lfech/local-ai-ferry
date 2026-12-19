@@ -1,4 +1,6 @@
-# The Dockerfile copies only the export helper and the startup wrapper.
+# The Dockerfile copies only the export helper, the startup wrapper, the version guard and the model import.
 *
 !export-modelfiles.sh
 !start-ollama-offline.sh
+!ollama-version-guard.sh
+!import-models.py

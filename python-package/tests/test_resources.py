@@ -4,11 +4,12 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import subprocess
+from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from loaf import cli, resources, transfer
+from loaf import cli, config, mcpo, resources, transfer
 from tests import StockDefaultsTestCase
 
 
@@ -19,6 +20,7 @@ OTHER_KEY = "b" * 64
 class FakeDocker:
     """Answer the listing, inspect and removal commands that loaf docker uses."""
 
+    # Build a fixture deployment plus unrelated and impostor resources.
     def __init__(self, namespace="loaf"):
         project = {"com.docker.compose.project": namespace}
         terminal = {"loaf.terminal.project": namespace}
@@ -48,11 +50,14 @@ class FakeDocker:
             "n4": {"Name": "loaf-v2_inference", "Internal": True,
                    "Labels": {"com.docker.compose.project": "loaf-v2", "com.docker.compose.network": "inference"}},
         }
-        self.volumes = [f"{namespace}-ollama", f"{namespace}-terminal-users", "ollama", "loaf-v2-ollama"]
+        self.volumes = [f"{namespace}-models", f"{namespace}-terminals", f"{namespace}-login",
+                        "models", "loaf-v2-models"]
         tag = "latest" if namespace == "loaf" else namespace.removeprefix("loaf-")
-        self.images = [f"loaf/open-webui:{tag}", "loaf/open-webui:v2", "local/open-webui:latest", "<none>:<none>"]
+        self.images = [f"loaf/open-webui:{tag}", f"loaf/login:{tag}", "loaf/open-webui:v2",
+                       "local/open-webui:latest", "<none>:<none>"]
         self.calls = []
 
+    # Construct one container record in the shape Docker inspect returns.
     @staticmethod
     def container(name, labels, status, *, health=None, code=0):
         state = {"Status": status, "Running": status == "running", "ExitCode": code}
@@ -60,15 +65,18 @@ class FakeDocker:
             state["Health"] = {"Status": health}
         return {"Name": "/" + name, "Config": {"Labels": labels}, "State": state}
 
+    # Return identifiers whose labels match a `label=key=value` filter.
     def labeled(self, objects, label):
         key, value = label.removeprefix("label=").split("=", 1)
         return [identifier for identifier, record in objects.items()
                 if (record["Config"]["Labels"] if "Config" in record else record["Labels"]).get(key) == value]
 
+    # Resolve an id or name reference to its fixture identifier.
     def find(self, objects, reference):
         return next(identifier for identifier, record in objects.items()
                     if reference in (identifier, record["Name"].removeprefix("/")))
 
+    # Dispatch a Docker command and mutate the fixture state like the daemon.
     def __call__(self, command, **kwargs):
         self.calls.append(command)
         arguments = command[1:]
@@ -105,16 +113,20 @@ class FakeDocker:
             raise AssertionError(f"Unexpected Docker command {command}")
         return subprocess.CompletedProcess(command, 0, stdout=output)
 
+    # Report the removal calls in execution order.
     def removals(self):
         return [call[1:3] for call in self.calls if call[2] in ("stop", "rm")]
 
 
+# DCK-1, SRV-4
 class ResourceTests(StockDefaultsTestCase):
+    # Give each test a fresh fake daemon and temporary project.
     def setUp(self):
         self.folder = TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
         self.docker = FakeDocker()
 
+    # Run a docker subcommand against the fake daemon with scripted input.
     def invoke(self, *arguments, answer=None, tty=True):
         output, errors = io.StringIO(), io.StringIO()
         with (
@@ -127,6 +139,7 @@ class ResourceTests(StockDefaultsTestCase):
         self.prompt = prompt
         return code, output.getvalue(), errors.getvalue()
 
+    # The report lists only this deployment's resources in aligned tables.
     def test_ps_reports_only_the_deployments_resources_in_aligned_tables(self):
         code, output, _ = self.invoke("ps")
         self.assertEqual(code, 0)
@@ -146,8 +159,8 @@ Images (1)
 
 Volumes (2)
   CONTENT                DRIVER  NAME
-  Ollama models          local   loaf-ollama
-  terminal user folders  local   loaf-terminal-users
+  Ollama models          local   loaf-models
+  terminal user folders  local   loaf-terminals
 
 Networks (3)
   PURPOSE             INTERNAL  NAME
@@ -157,14 +170,25 @@ Networks (3)
 """)
         self.assertEqual(self.docker.removals(), [])
 
+    # Luntu's workers carry the namespace label of the runner, so ps lists them and another deployment's stay out.
+    def test_ps_lists_the_luntu_workers_of_this_deployment_only(self):
+        self.docker.containers["w1"] = self.docker.container("charming_curie", {"loaf.luntu.namespace": "loaf"}, "running")
+        self.docker.containers["w2"] = self.docker.container("other_one", {"loaf.luntu.namespace": "loaf-v2"}, "running")
+        code, output, _ = self.invoke("ps")
+        self.assertEqual(code, 0)
+        self.assertIn("luntu worker    running           charming_curie", output)
+        self.assertNotIn("other_one", output)
+
+    # Selecting another namespace switches every section's resources.
     def test_version_selects_another_deployment(self):
         code, output, _ = self.invoke("ps", "--namespace", "v2")
         self.assertEqual(code, 0)
         self.assertIn("Docker resources of deployment loaf-v2", output)
-        for name in ("loaf-v2-open-webui-1", "loaf/open-webui:v2", "loaf-v2-ollama", "loaf-v2_inference"):
+        for name in ("loaf-v2-open-webui-1", "loaf/open-webui:v2", "loaf-v2-models", "loaf-v2_inference"):
             self.assertIn(name, output)
         self.assertNotIn("loaf-open-webui-1", output)
 
+    # `rm all` stops services, then removes containers, networks, volumes, images.
     def test_rm_all_stops_services_then_removes_in_dependency_order(self):
         code, output, errors = self.invoke("rm", "all", answer="y")
         self.assertEqual(code, 0, errors)
@@ -182,11 +206,13 @@ Networks (3)
         # The stopped provisioner removed a bridge after the listing; only existing networks are removed.
         self.assertIn(["docker", "network", "rm", "loaf_inference", "loaf-terminal-connected"], self.docker.calls)
         self.assertEqual(sorted(self.docker.containers), ["c5", "c6"])
-        self.assertEqual(self.docker.volumes, ["ollama", "loaf-v2-ollama"])
-        self.assertEqual(self.docker.images, ["loaf/open-webui:v2", "local/open-webui:latest", "<none>:<none>"])
+        self.assertEqual(self.docker.volumes, ["loaf-login", "models", "loaf-v2-models"])
+        self.assertEqual(self.docker.images, ["loaf/login:latest", "loaf/open-webui:v2",
+                                             "local/open-webui:latest", "<none>:<none>"])
         self.assertIn("Removed 9 Docker resources of deployment loaf.", output)
-        self.assertIn("Stopping 1 service container…", errors)
+        self.assertIn("Stop 1 service container: [ok]\n", output)
 
+    # Declining or lacking a terminal leaves every resource in place.
     def test_rm_without_confirmation_removes_nothing(self):
         for answer in ("", "n", "no thanks"):
             with self.subTest(answer=answer):
@@ -197,6 +223,7 @@ Networks (3)
         self.assertIn("Confirm the removal in a terminal, or add --force.", errors)
         self.assertEqual(self.docker.removals(), [])
 
+    # Dependent resource types cannot be removed while containers remain.
     def test_rm_refuses_networks_volumes_and_images_while_containers_remain(self):
         for kind in ("volumes", "networks", "images"):
             with self.subTest(kind=kind):
@@ -208,6 +235,7 @@ Networks (3)
                 self.assertEqual(self.docker.removals(), [])
                 self.prompt.assert_not_called()
 
+    # Removing one selected type leaves all other resource types alone.
     def test_rm_with_yes_removes_only_the_selected_type(self):
         self.docker.containers = {name: record for name, record in self.docker.containers.items()
                                   if name in ("c5", "c6")}
@@ -215,10 +243,11 @@ Networks (3)
         self.assertEqual(code, 0, errors)
         self.prompt.assert_not_called()
         self.assertEqual(self.docker.removals(), [["volume", "rm"]])
-        self.assertIn("+ docker volume rm loaf-ollama loaf-terminal-users", output)
+        self.assertIn("+ docker volume rm loaf-models loaf-terminals", output)
         self.assertIn("Removed 2 Docker resources of deployment loaf.", output)
         self.assertEqual(self.invoke("rm", "volumes", "--force")[1].splitlines()[-1], "Nothing to remove.")
 
+    # A dry run prints the plan without calling Docker at all.
     def test_dry_run_needs_no_docker(self):
         code, output, _ = self.invoke("rm", "images", "volumes", "--dry-run", "--namespace", "v2")
         self.assertEqual(code, 0)
@@ -226,10 +255,14 @@ Networks (3)
         self.assertEqual(output, """\
 Plan for deployment loaf-v2
   Require that deployment loaf-v2 has no containers
-  Remove the volumes loaf-v2-ollama, loaf-v2-open-webui, loaf-v2-terminal-users, loaf-v2-mcpo
-  Remove the images loaf/ollama-online:v2, loaf/ollama-offline:v2, loaf/open-webui:v2, loaf/open-terminal:v2, loaf/mcpo:v2, loaf/searxng:v2
+  Remove the volumes loaf-v2-models, loaf-v2-chats, loaf-v2-terminals, loaf-v2-tools, \
+loaf-v2-telemetry, loaf-v2-telemetry-dashboard, loaf-v2-models-research, loaf-v2-research-datasets, \
+loaf-v2-models-training, loaf-v2-luntu
+  Remove the images loaf/ollama-online:v2, loaf/ollama-offline:v2, loaf/open-webui:v2, loaf/open-terminal:v2, \
+loaf/mcpo:v2, loaf/searxng:v2, loaf/insight-openlit-clickhouse:v2, loaf/insight-openlit:v2, loaf/telemetry:v2, loaf/luntu:v2, loaf/swift:v2
 """)
 
+    # Bad command shapes fail before any Docker call or prompt.
     def test_invalid_arguments_are_rejected_before_docker(self):
         for arguments, message in (
             ((), "docker requires a command: ps or rm."),
@@ -250,6 +283,7 @@ Plan for deployment loaf-v2
             cli.main(["stop", "--force"])
         self.assertIn("--force is only supported by setup, docker rm and clean --full.", errors.getvalue())
 
+    # `all` expands to the four resource types in dependency order.
     def test_all_selects_every_type(self):
         self.assertEqual(resources.plan("loaf", resources.KINDS)[0],
                          "Stop the running services of deployment loaf, then remove all of its containers")
@@ -259,25 +293,53 @@ Plan for deployment loaf-v2
 
 
 class ComposeVolumeTests(unittest.TestCase):
+    # Missing volumes are created with the labels Compose would apply.
     def test_missing_volumes_get_the_labels_of_compose_volumes(self):
         calls = []
 
+        # Fake Docker where only the first volume is missing.
         def docker(command, **kwargs):
             calls.append(command)
-            missing = command[1:3] == ["volume", "inspect"] and command[3] == "loaf-v2-ollama"
+            missing = command[1:3] == ["volume", "inspect"] and command[3] == "loaf-v2-models"
             return subprocess.CompletedProcess(command, 1 if missing else 0, stdout=b"")
 
         with TemporaryDirectory() as folder, patch("loaf.transfer.subprocess.run", side_effect=docker), \
                 patch("loaf.transfer.subprocess.check_output", side_effect=lambda command, **_: docker(command).stdout):
-            transfer.ensure_compose_volume(folder, "loaf-v2", "ollama")
-            transfer.ensure_compose_volume(folder, "loaf-v2", "open-webui")
+            transfer.ensure_compose_volume(folder, "loaf-v2", "models")
+            transfer.ensure_compose_volume(folder, "loaf-v2", "chats")
         self.assertEqual(calls, [
-            ["docker", "volume", "inspect", "loaf-v2-ollama"],
+            ["docker", "volume", "inspect", "loaf-v2-models"],
             ["docker", "volume", "create", "--label", "com.docker.compose.project=loaf-v2",
-             "--label", "com.docker.compose.volume=ollama", "loaf-v2-ollama"],
-            ["docker", "volume", "inspect", "loaf-v2-open-webui"],
+             "--label", "com.docker.compose.volume=models", "loaf-v2-models"],
+            ["docker", "volume", "inspect", "loaf-v2-chats"],
         ])
 
+    # Import and preparation accept each other's tools volume, also one from before its label changed.
+    def test_import_and_preparation_accept_the_same_tools_volumes(self):
+        for key, accepted in ((mcpo.VOLUME_KEY, True), ("mcpo", True), ("chats", False)):
+            volume = {"Name": "loaf-tools", "Driver": "local", "Options": None,
+                      "Labels": {"com.docker.compose.project": "loaf", "com.docker.compose.volume": key}}
 
+            # Answer the Docker queries of mcpo.prepare.
+            def output(command, **_):
+                if command[1] == "version":
+                    return "1.45\n"
+                if command[1] == "image":
+                    return 'sha256:1 ["sha256:2"]'
+                return "loaf-tools\n" if command[2] == "ls" else json.dumps([volume])
+
+            with self.subTest(key=key), patch("loaf.mcpo.subprocess.check_output", side_effect=output), \
+                    patch("loaf.mcpo.docker_run", return_value=subprocess.CompletedProcess([], 0)):
+                if accepted:
+                    transfer.check_mcpo_volume(volume, "loaf")
+                    self.assertTrue(mcpo.prepare(Path("."), "loaf", {"mcpServers": {}}, config.NPM_REGISTRY, online=False))
+                else:
+                    with self.assertRaises(transfer.TransferError):
+                        transfer.check_mcpo_volume(volume, "loaf")
+                    with self.assertRaisesRegex(config.ConfigError, "does not belong"):
+                        mcpo.prepare(Path("."), "loaf", {"mcpServers": {}}, config.NPM_REGISTRY, online=False)
+
+
+# Standalone discovery entry point for the resource tests.
 if __name__ == "__main__":
     unittest.main()

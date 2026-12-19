@@ -14,7 +14,7 @@ This assessment covers the Local AI Ferry 0.6.0 working-tree standalone
 and Debian artifacts inspected on 2026-11-29, the tagged release build
 workflow, and the default deployment recipes. The third-party terms depend
 on the components you actually use or ship. Published assets and individual
-container layers, model files, and customer backups were outside this check.
+container layers, model files, and customer exports were outside this check.
 
 ## Company-internal commercial production use
 
@@ -90,7 +90,7 @@ representing it as cleared for customer delivery.
 - The standard package carries deployment recipes, configuration, and
   instructions. An offline handoff can also carry actual image layers,
   model weights, host installers, prepared MCP tools, and the launcher.
-  Those payloads add their own terms. [Backup contents](transfer.md#select-archive-types)
+  Those payloads add their own terms. [Archive types](transfer.md#select-archive-types)
 
 ### Before commercial delivery
 
@@ -100,7 +100,7 @@ representing it as cleared for customer delivery.
    and accompanying software that uses it. Source must be included or
    available for at most the cost of distribution plus a nominal fee
    and freely redistributable under reasonable conditions. For each
-   binary, wheel, Debian package, or backup carrying that executable,
+   binary, wheel, Debian package, or export carrying that executable,
    capture its exact Loaf source, upstream inputs, build scripts, and
    patches. Use the current source
    links and hashes to assemble and test a version-matched source delivery
@@ -133,7 +133,7 @@ representing it as cleared for customer delivery.
    and conditions for every NVIDIA library in the image and for any
    NVIDIA installers in the bundle. The Container Toolkit's Apache terms
    cover that project. CUDA libraries carry their own terms.
-   [Backup contents](transfer.md#select-archive-types) ·
+   [Archive types](transfer.md#select-archive-types) ·
    [NVIDIA Container Toolkit license](https://github.com/NVIDIA/nvidia-container-toolkit/blob/main/LICENSE) ·
    [NVIDIA CUDA Toolkit terms](https://docs.nvidia.com/cuda/eula/index.html)
 4. **Check the model, branding, and optional client rights.** The default
@@ -149,7 +149,7 @@ representing it as cleared for customer delivery.
    [Open WebUI v0.13.4 license](https://github.com/open-webui/open-webui/blob/v0.13.4/LICENSE) ·
    [Tether upstream license](https://github.com/open-webui/tether/blob/main/LICENSE)
 5. **Verify from the recipient's copy.** Extract the actual package or
-   backup and compare it with the component inventory. Verify that the
+   export and compare it with the component inventory. Verify that the
    required notices are visible and that recipients can obtain the
    matching source. Record the versions, checksums, and any permissions
    the delivery relies on.

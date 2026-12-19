@@ -1,0 +1,83 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { api, ACTIVE, ApiError, type Id, type Run } from './api';
+	import { app } from './app.svelte';
+	import Icon from './Icon.svelte';
+
+	// Hugging Face download. Shown only when `[research.ui] online` is on; otherwise a muted hint.
+	let { kind }: { kind: 'model' | 'dataset' } = $props();
+	let repository = $state('');
+	let revision = $state('');
+	let busy = $state(false);
+	let err = $state('');
+	let queued = $state<{ id?: Id } | null>(null);
+	let job = $state<Run | null>(null);
+	let timer: ReturnType<typeof setInterval> | undefined;
+	const pct = $derived(job?.progress == null ? null : Math.round(job.progress * 100));
+	onMount(() => () => clearInterval(timer));
+	async function watch(id: Id) {
+		clearInterval(timer);
+		const poll = async () => {
+			try {
+				job = await api.run(id);
+				if (!ACTIVE.includes(job.status)) clearInterval(timer);
+			} catch { /* keep the last state */ }
+		};
+		await poll();
+		if (job && ACTIVE.includes(job.status)) timer = setInterval(poll, 1500);
+	}
+
+	const valid = $derived(/^[\w.-]+\/[\w.-]+$/.test(repository.trim()));
+
+	async function go(e: SubmitEvent) {
+		e.preventDefault();
+		busy = true;
+		err = '';
+		queued = null;
+		try {
+			queued = await api.download(kind, repository.trim(), revision.trim() || undefined);
+			job = null;
+			if (queued.id !== undefined) void watch(queued.id);
+			repository = revision = '';
+		} catch (x) {
+			err = x instanceof ApiError && x.status === 403 ? 'Downloads are off: the administrator can enable [research.ui] online.' : x instanceof Error ? x.message : String(x);
+		} finally {
+			busy = false;
+		}
+	}
+</script>
+
+{#if app.online}
+	<form class="card dl" onsubmit={go}>
+		<div class="row wrap">
+			<label class="field grow"><span>Download a {kind} from Hugging Face</span>
+				<input bind:value={repository} placeholder="owner/name" autocomplete="off" spellcheck="false" />
+			</label>
+			<button class="btn primary" disabled={!valid || busy}><Icon name="download" /> Download</button>
+		</div>
+		<details>
+			<summary class="small muted">Advanced</summary>
+			<label class="field"><span>Revision (branch, tag or commit; the commit is pinned)</span><input bind:value={revision} placeholder="main" autocomplete="off" spellcheck="false" /></label>
+		</details>
+		{#if err}<div class="error small" role="alert">{err}</div>{/if}
+		{#if queued}
+			<div class="small" role="status">Download queued. Follow it in <a href={queued.id !== undefined ? `#/jobs/${queued.id}` : '#/jobs'}>Jobs</a>.</div>
+			{#if job}
+				<div class="dl-progress" data-testid="download-progress">
+					<div class="bar" role="progressbar" aria-valuenow={pct ?? 0} aria-valuemin="0" aria-valuemax="100" aria-label="Download progress"><i style="width:{pct ?? 0}%"></i></div>
+					<div class="small muted">{job.status}{#if pct !== null} · {pct} %{/if}{#if job.error} · {job.error}{/if}</div>
+				</div>
+			{/if}
+		{/if}
+	</form>
+{:else}
+	<p class="muted small">Downloads are off: the administrator can enable <span class="mono">[research.ui] online</span>.</p>
+{/if}
+
+<style>
+	.dl { display: grid; gap: 8px; }
+	.grow { flex: 1; min-width: 200px; }
+	.dl-progress { display: grid; gap: 4px; }
+	.bar { height: 6px; border-radius: 3px; background: var(--bg-sunk); overflow: hidden; }
+	.bar i { display: block; height: 100%; background: var(--accent); transition: width .3s; }
+</style>

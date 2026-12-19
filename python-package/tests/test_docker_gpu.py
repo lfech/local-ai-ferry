@@ -1,6 +1,9 @@
 """Exercise model deployment and transfer with isolated Compose projects."""
 
+from contextlib import redirect_stdout
 from copy import deepcopy
+import dataclasses
+import io
 import json
 from math import ceil
 import os
@@ -15,7 +18,7 @@ import urllib.request
 from unittest.mock import patch
 from uuid import uuid4
 
-from loaf import acceleration, cli, config, readiness, transfer
+from loaf import acceleration, cli, config, models, readiness, transfer
 from loaf.testing import Precondition
 from tests import ROOT
 from tests.docker_support import (
@@ -27,7 +30,10 @@ from tests.webui_chat import WebUIChat
 
 CACHED_MODEL = "hf.co/ibm-granite/granite-4.0-h-350m-GGUF:Q4_K_M"
 DISPLAY_NAME = "Granite-4.0-H-350M:latest"
-SELECTION = (cli.Model(CACHED_MODEL), cli.Model(CACHED_MODEL, DISPLAY_NAME))
+GRANITE = models.ChatModel("granite", DISPLAY_NAME, "ibm-granite/granite-4.0-h-350m-GGUF", "Q4_K_M",
+                           "ddc201ef6faff3b04a26f28055fe61cba9a8f9e7")
+# The model is registered under its source name and its display name, as the workflows below expect.
+SELECTION = (models.ChatModel("granite-source", CACHED_MODEL), GRANITE)
 MIB = 1024 ** 2
 # The 223 MB model can be staged beside its archive during backup and restore.
 MODEL_WORKFLOW_SPACE = 1024 * MIB
@@ -43,6 +49,7 @@ OLLAMA_REQUEST = dedent("""\
 """)
 
 
+# Pick a scratch directory with room for the model workflow, warning or failing as asked.
 def model_scratch_directory(*, require_space=False) -> Path:
     memory = os.environ.get("USE_MEMORY_TMP") == "1"
     directory = Path("/tmp" if memory else "/var/tmp")
@@ -62,6 +69,7 @@ def model_scratch_directory(*, require_space=False) -> Path:
     return directory
 
 
+# Precondition probe: the scratch directory can hold a temporary project.
 def check_model_scratch():
     with tempfile.TemporaryDirectory(prefix="loaf-model-check-", dir=model_scratch_directory(require_space=True)):
         pass
@@ -71,6 +79,7 @@ GPU_SETTINGS = gpu_settings()
 ROCM = GPU_SETTINGS.gpu_backend == "rocm"
 
 
+# Precondition probe: Docker can reach the configured model accelerator.
 def check_model_gpu():
     compose = cli.Compose(ROOT, settings=GPU_SETTINGS)
     try:
@@ -92,11 +101,12 @@ MODEL_GPU = Precondition("AMD ROCm GPU in Docker" if ROCM else "NVIDIA GPU acces
 
 
 class ModelWorkflow:
-    """The model workflow cases. Each subclass serves them on its device with its own download and projects."""
+    """The model workflow cases. Each subclass serves them on its device with its own download and projects (MOD-5, MOD-6, BAK-1, RST-6, EXP-5)."""
 
     cpu: bool
     preconditions = (DOCKER_COMPOSE, *PROJECT_IMAGES, MODEL_SCRATCH)
 
+    # Prepare the shared Compose template and download the model once per class.
     @classmethod
     def setUpClass(cls):
         cls.scratch_directory = model_scratch_directory()
@@ -118,10 +128,24 @@ class ModelWorkflow:
         # Download once. Each workflow gets its own copy of the stopped model store.
         seed = cls.create_project(cls.addClassCleanup)
         cls.seed_volume = cls.model_volume(seed)
+        # The importer also creates the research store, which no service of the fixture uses.
+        cls.addClassCleanup(cls.remove_volume_if_present, f"{seed.project_name}-models-research")
+        with models.scratch_folder() as folder, tempfile.TemporaryFile() as output, redirect_stdout(io.StringIO()):
+            try:
+                downloaded = models.download_chat(GRANITE, Path(folder))
+                models.import_models(ROOT, seed.project_name, Path(folder),
+                                     [dataclasses.replace(downloaded, name=model.ollama_name) for model in SELECTION],
+                                     [], image=DEFAULT_IMAGES[1], output=output)
+            except BaseException:
+                output.seek(0)
+                details = output.read().decode("utf-8", "replace")[-4000:]
+                if details:
+                    raise AssertionError(details) from None
+                raise
         cls.workflow(seed, "download", SELECTION)
-        cls.workflow(seed, "download", SELECTION, export_definitions=True)
         compose_command(seed, cli.STOP_DOWNLOADER)
 
+    # Clone the Compose template into a uniquely named project and seed its model volume.
     @classmethod
     def create_project(cls, add_cleanup):
         config = deepcopy(cls.template)
@@ -140,23 +164,26 @@ class ModelWorkflow:
         command([
             "docker", "volume", "create",
             "--label", f"com.docker.compose.project={project}",
-            "--label", "com.docker.compose.volume=ollama", volume,
+            "--label", "com.docker.compose.volume=models", volume,
         ])
         # Explicit fallback covers setup failures before Compose creates containers.
         add_cleanup(cls.remove_volume_if_present, volume)
         add_cleanup(compose_command, compose, cli.Step(cli.PROFILES, ("down", "--volumes")), timeout=120)
         return compose
 
+    # Name the model volume of one fixture project.
     @staticmethod
     def model_volume(compose):
-        return f"{compose.project_name}-ollama"
+        return f"{compose.project_name}-models"
 
+    # Remove a leftover volume if the daemon still has it.
     @staticmethod
     def remove_volume_if_present(name):
         names = command(["docker", "volume", "ls", "--quiet", "--filter", f"name={name}"]).split()
         if name in names:
             command(["docker", "volume", "rm", name])
 
+    # Start a fresh project by copying the seeded model store into its volume.
     def new_deployment(self):
         compose = self.create_project(self.addCleanup)
         volume = self.model_volume(compose)
@@ -168,16 +195,19 @@ class ModelWorkflow:
         ])
         return compose
 
+    # Run every planned step of one CLI mode against the fixture project.
     @classmethod
     def workflow(cls, compose, mode, models=(), **options):
         for step in cli.plan(mode, models, cpu=cls.cpu, **options):
             # The pull can take much longer than the Compose readiness wait.
             compose_command(compose, step, timeout=1800)
 
+    # Run one raw Compose command under a profile.
     @staticmethod
     def invoke(compose, profile, *args, **options):
         return compose_command(compose, cli.Step((profile,), args), **options)
 
+    # Run a Python snippet against a model volume in a helper container.
     @staticmethod
     def volume_script(volume, script, *args, readonly=False):
         mount = f"type=volume,source={volume},target=/target,volume-nocopy"
@@ -187,6 +217,7 @@ class ModelWorkflow:
             "--entrypoint", "python", DEFAULT_IMAGES[2], "-c", dedent(script), *args,
         ], timeout=90)
 
+    # Call the Ollama API from inside the WebUI container and parse JSON.
     def webui_request(self, compose, profile, api, data=None):
         service = cli.SERVICES[profile][1]
         return json.loads(self.invoke(
@@ -194,9 +225,11 @@ class ModelWorkflow:
             input=json.dumps(data) if data is not None else None, timeout=300,
         ))
 
+    # Return the model names the backend currently serves.
     def model_names(self, compose, profile):
         return {model["name"] for model in self.webui_request(compose, profile, "tags")["models"]}
 
+    # Assert WebUI is healthy on a loopback port and return its base URL.
     def assert_webui_healthy(self, compose, profile):
         address = self.invoke(compose, profile, "port", cli.SERVICES[profile][1], "8080").strip()
         self.assertRegex(address, r"^127\.0\.0\.1:[0-9]+$")
@@ -205,16 +238,19 @@ class ModelWorkflow:
             self.assertTrue(json.load(response)["status"])
         return f"http://{address}"
 
+    # Return the container id of one service, failing if it is missing.
     def container_id(self, compose, profile, service):
         container = self.invoke(compose, profile, "ps", "--all", "--quiet", service).strip()
         self.assertTrue(container, f"{profile}/{service} has no container")
         return container
 
+    # Assert a container is no longer running.
     def assert_stopped(self, container):
         self.assertEqual(command([
             "docker", "inspect", container, "--format", "{{.State.Running}}",
         ]).strip(), "false")
 
+    # Export writes both the source tag and the display alias Modelfile.
     def test_download_exports_source_and_display_alias_modelfiles(self):
         output = self.volume_script(self.seed_volume, """\
             import json
@@ -226,6 +262,7 @@ class ModelWorkflow:
         """, readonly=True)
         self.assertCountEqual(json.loads(output), [f"{CACHED_MODEL}.model", f"{DISPLAY_NAME}.model"])
 
+    # Offline inference uses the selected device at the default context size.
     def test_offline_inference_uses_the_selected_device_at_default_context(self):
         compose = self.new_deployment()
         self.workflow(compose, "offline")
@@ -259,7 +296,8 @@ class ModelWorkflow:
         self.assertIn("100% CPU" if self.cpu else "100% GPU", placement)
         self.assertIn("16384", placement)
 
-    def test_import_only_rebuilds_a_missing_manifest_without_starting_webui(self):
+    # Offline startup rebuilds a deleted manifest from the saved Modelfile; a second run keeps the backend.
+    def test_offline_start_rebuilds_a_missing_manifest(self):
         compose = self.new_deployment()
         repository, _, tag = CACHED_MODEL.partition(":")
         self.volume_script(self.model_volume(compose), """\
@@ -273,14 +311,14 @@ class ModelWorkflow:
             for tag in existing:
                 tag.unlink()
         """, f"{repository}/{tag}")
-        self.workflow(compose, "offline", import_definitions=True)
-        self.assertEqual(self.invoke(compose, "offline", "ps", "--all", "--quiet", "open-webui").strip(), "")
+        self.workflow(compose, "offline")
         backend = self.container_id(compose, "offline", "ollama-offline")
         self.workflow(compose, "offline")
         self.assertEqual(self.container_id(compose, "offline", "ollama-offline"), backend)
         self.assertEqual(self.model_names(compose, "offline"), {CACHED_MODEL, DISPLAY_NAME})
 
-    def test_explicit_import_refresh_replays_new_definition_before_webui_reopens(self):
+    # loaf restart registers a new definition; another plain run keeps the containers and ignores it.
+    def test_restart_replays_a_new_definition_and_a_plain_run_ignores_it(self):
         compose = self.new_deployment()
         self.workflow(compose, "offline")
         backend = self.container_id(compose, "offline", "ollama-offline")
@@ -299,11 +337,12 @@ class ModelWorkflow:
         self.assertEqual(self.container_id(compose, "offline", "open-webui"), webui)
         self.assertNotIn(alias, self.model_names(compose, "offline"))
 
-        self.workflow(compose, "offline", import_definitions=True)
-        self.assert_stopped(webui)
-        self.workflow(compose, "offline")
+        self.workflow(compose, "restart", serving="offline")
+        self.assertNotEqual(self.container_id(compose, "offline", "ollama-offline"), backend)
+        self.assertNotEqual(self.container_id(compose, "offline", "open-webui"), webui)
         self.assertEqual(self.model_names(compose, "offline"), {CACHED_MODEL, DISPLAY_NAME, alias})
 
+    # A malformed Modelfile blocks serving until the file is removed.
     def test_invalid_modelfile_blocks_serving_until_the_definition_is_fixed(self):
         compose = self.new_deployment()
         volume = self.model_volume(compose)
@@ -321,6 +360,7 @@ class ModelWorkflow:
         self.assert_webui_healthy(compose, "offline")
         self.assertEqual(self.model_names(compose, "offline"), {CACHED_MODEL, DISPLAY_NAME})
 
+    # Model archives mirror the store and leave connected services running.
     def test_model_archive_mirrors_the_store_without_restarting_connected_services(self):
         compose = self.new_deployment()
         self.workflow(compose, "offline")
@@ -339,6 +379,7 @@ class ModelWorkflow:
         self.addCleanup(command, ["docker", "image", "rm", helper])
         archive = compose.project_dir / "models.tar.gz"
 
+        # Callback that stops the downloader before backup reads the volumes.
         def stop_downloader():
             compose_command(compose, cli.STOP_DOWNLOADER)
 
@@ -355,11 +396,13 @@ class ModelWorkflow:
         self.assertEqual(self.container_id(compose, "online", "open-webui-online"), webui)
 
 
+# CPU model workflow; opt in with RUN_DOCKER_TESTS=1 and RUN_CPU_TESTS=1.
 @unittest.skipUnless(CPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_CPU_TESTS=1 for the CPU model workflow.")
 class CpuModelWorkflowTests(ModelWorkflow, unittest.TestCase):
     cpu = True
 
 
+# GPU model workflow; opt in with RUN_DOCKER_TESTS=1 and RUN_GPU_TESTS=1.
 @unittest.skipUnless(GPU_TESTS, "Set RUN_DOCKER_TESTS=1 and RUN_GPU_TESTS=1 for the GPU model workflow.")
 class GpuModelWorkflowTests(ModelWorkflow, unittest.TestCase):
     cpu = False

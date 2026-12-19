@@ -1,0 +1,209 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import { api, type Plan, type Schema, type SchemaField } from './api';
+	import { parseYaml, same, toYaml } from './util';
+	import Icon from './Icon.svelte';
+
+	let {
+		command,
+		title,
+		plan,
+		overrides = $bindable(),
+		onclose
+	}: {
+		command: string;
+		title: string;
+		plan: Plan | null;
+		overrides: Record<string, unknown>;
+		onclose: () => void;
+	} = $props();
+
+	let dlg: HTMLDialogElement;
+	let tab = $state<'form' | 'yaml'>('form');
+	let schema = $state<Schema | null>(null);
+	let loadError = $state('');
+	let search = $state('');
+
+	onMount(() => {
+		dlg.showModal();
+		api.schema(command).then((s) => (schema = s)).catch((e) => (loadError = e.message));
+	});
+
+	// ---- form ----
+	const refused = $derived(new Set(schema?.refused ?? []));
+	const shown = $derived.by(() => {
+		const s = search.trim().toLowerCase();
+		return (schema?.groups ?? [])
+			.map((g) => ({
+				name: g.name,
+				fields: g.fields.filter(
+					(f) => !refused.has(f.name) && (!s || f.name.toLowerCase().includes(s) || (f.help ?? '').toLowerCase().includes(s))
+				)
+			}))
+			.filter((g) => g.fields.length);
+	});
+	const count = $derived(Object.keys(overrides).length);
+
+	type Kind = 'bool' | 'int' | 'float' | 'json' | 'text' | 'select';
+	function kind(f: SchemaField): Kind {
+		if (f.choices?.length) return 'select';
+		const t = (f.type ?? '').toLowerCase();
+		if (t.includes('bool')) return 'bool';
+		if (/list|dict|tuple|set/.test(t)) return 'json';
+		if (t.includes('int')) return 'int';
+		if (t.includes('float')) return 'float';
+		return 'text';
+	}
+	const current = (f: SchemaField) => (f.name in overrides ? overrides[f.name] : plan?.arguments?.[f.name] ?? f.default);
+	const display = (v: unknown, k: Kind) => (v === null || v === undefined ? '' : k === 'json' ? JSON.stringify(v) : String(v));
+
+	function set(f: SchemaField, k: Kind, raw: string | boolean) {
+		if (raw === '' ) return reset(f.name);
+		let v: unknown = raw;
+		if (k === 'int' || k === 'float') v = Number(raw);
+		else if (k === 'json') {
+			try { v = JSON.parse(raw as string); } catch { return; } // keep the last valid value while typing
+		} else if (k === 'select') v = f.choices!.find((c) => String(c) === raw) ?? raw;
+		overrides = { ...overrides, [f.name]: v };
+	}
+	function reset(name: string) {
+		const { [name]: _, ...rest } = overrides;
+		overrides = rest;
+	}
+
+	// ---- YAML ----
+	let yamlText = $state('');
+	let dirty = $state(false);
+	let yamlErrors = $state<string[]>([]);
+	$effect(() => {
+		if (!dirty) yamlText = plan?.yaml ?? toYaml(plan?.arguments ?? {});
+	});
+
+	function applyYaml() {
+		const { value, errors } = parseYaml(yamlText);
+		const bad = Object.keys(value).filter((k) => refused.has(k)).map((k) => `"${k}" is refused and cannot be set.`);
+		yamlErrors = [...errors, ...bad];
+		if (yamlErrors.length) return;
+		const base = plan?.arguments ?? {};
+		const next: Record<string, unknown> = {};
+		for (const [k, v] of Object.entries(value)) {
+			// Keep what was overridden before and what differs from the computed arguments; the rest stays automatic.
+			if ((k in overrides && same(overrides[k], v)) || !same(base[k], v)) next[k] = v;
+		}
+		overrides = next;
+		dirty = false;
+	}
+	function download() {
+		const url = URL.createObjectURL(new Blob([yamlText], { type: 'text/yaml' }));
+		const a = document.createElement('a');
+		a.href = url;
+		a.download = `luntu-${command}.yaml`;
+		a.click();
+		URL.revokeObjectURL(url);
+	}
+	const copy = () => navigator.clipboard?.writeText(yamlText);
+</script>
+
+<dialog bind:this={dlg} onclose={onclose} onclick={(e) => e.target === dlg && dlg.close()}>
+	<div class="drawer">
+		<header class="row">
+			<div>
+				<h2>Advanced: {title}</h2>
+				<div class="muted small">
+					swift {command}{#if schema?.swift_version}{' · MS-SWIFT ' + schema.swift_version}{/if}{#if count}{' · ' + count + ' changed'}{/if}
+				</div>
+			</div>
+			<span class="spacer"></span>
+			<button class="btn ghost" aria-label="Close" onclick={() => dlg.close()}><Icon name="close" /></button>
+		</header>
+
+		<div class="tabs" role="tablist">
+			<button role="tab" aria-selected={tab === 'form'} class:on={tab === 'form'} onclick={() => (tab = 'form')}>Form</button>
+			<button role="tab" data-testid="drawer-tab-yaml" aria-selected={tab === 'yaml'} class:on={tab === 'yaml'} onclick={() => (tab = 'yaml')}>YAML</button>
+		</div>
+
+		{#if plan?.errors?.length}
+			<ul class="error small errs" role="alert">{#each plan.errors as e}<li>{e}</li>{/each}</ul>
+		{/if}
+
+		{#if tab === 'form'}
+			<div class="search"><Icon name="search" /><input type="search" placeholder="Search {schema ? schema.groups.reduce((n, g) => n + g.fields.length, 0) : ''} settings" bind:value={search} aria-label="Search settings" /></div>
+			<div class="body">
+				{#if loadError}<div class="error">{loadError}</div>
+				{:else if !schema}<div class="muted">Loading the schema...</div>
+				{:else if !shown.length}<div class="muted">No setting matches "{search}".</div>{/if}
+				{#each shown as g (g.name)}
+					<details open={!!search.trim() || g.fields.some((f) => f.name in overrides) || undefined} class="group">
+						<summary>{g.name} <span class="muted small">{g.fields.length}</span></summary>
+						{#each g.fields as f (f.name)}
+							{@const k = kind(f)}
+							{@const v = current(f)}
+							<div class="f" class:changed={f.name in overrides}>
+								<label for="f-{f.name}"><span class="mono">{f.name}</span>{#if f.help}<span class="muted small help">{f.help}</span>{/if}</label>
+								<div class="ctl">
+									{#if k === 'bool'}
+										<input id="f-{f.name}" type="checkbox" checked={!!v} onchange={(e) => set(f, k, e.currentTarget.checked)} />
+									{:else if k === 'select'}
+										<select id="f-{f.name}" value={display(v, k)} onchange={(e) => set(f, k, e.currentTarget.value)}>
+											{#each f.choices ?? [] as c}<option value={String(c)}>{String(c)}</option>{/each}
+										</select>
+									{:else}
+										<input id="f-{f.name}" type={k === 'int' || k === 'float' ? 'number' : 'text'} step={k === 'float' ? 'any' : undefined}
+											value={display(v, k)} placeholder={display(f.default, k)} onchange={(e) => set(f, k, e.currentTarget.value)} />
+									{/if}
+									{#if f.name in overrides}<button class="btn ghost" title="Back to the automatic or default value" onclick={() => reset(f.name)}>Reset</button>{/if}
+								</div>
+							</div>
+						{/each}
+					</details>
+				{/each}
+				{#if schema?.refused?.length}
+					<p class="muted small">Never accepted, for safety: <span class="mono">{schema.refused.join(', ')}</span></p>
+				{/if}
+			</div>
+		{:else}
+			<div class="body yaml">
+				<textarea data-testid="drawer-yaml" spellcheck="false" aria-label="Arguments as YAML" bind:value={yamlText} oninput={() => (dirty = true)}></textarea>
+				{#if yamlErrors.length}<ul class="error small" role="alert">{#each yamlErrors as e}<li>{e}</li>{/each}</ul>{/if}
+				<div class="row wrap">
+					<button class="btn primary" data-testid="drawer-apply" disabled={!dirty} onclick={applyYaml}>Apply</button>
+					<button class="btn" disabled={!dirty} onclick={() => { dirty = false; yamlErrors = []; }}>Revert</button>
+					<span class="spacer"></span>
+					<button class="btn" onclick={copy}><Icon name="copy" /> Copy</button>
+					<button class="btn" onclick={download}><Icon name="download" /> Download</button>
+				</div>
+				<p class="muted small">Arguments exactly as they go to <span class="mono">swift {command}</span>. Values that equal the automatic ones stay automatic.</p>
+			</div>
+		{/if}
+
+		<footer class="row">
+			<button class="btn" disabled={!count} onclick={() => (overrides = {})}>Reset all</button>
+			<span class="spacer"></span>
+			<button class="btn primary" data-testid="drawer-done" onclick={() => dlg.close()}>Done</button>
+		</footer>
+	</div>
+</dialog>
+
+<style>
+	dialog { margin: 0 0 0 auto; height: 100vh; max-height: 100vh; width: min(620px, 100vw); max-width: 100vw; padding: 0; border: 0; border-left: 1px solid var(--line); background: var(--bg-card); color: var(--text); box-shadow: var(--shadow); }
+	dialog::backdrop { background: rgb(0 0 0 / 0.4); }
+	.drawer { display: flex; flex-direction: column; height: 100%; }
+	header, footer { padding: 14px 18px; }
+	footer { border-top: 1px solid var(--line); }
+	.tabs { display: flex; gap: 4px; padding: 0 18px; border-bottom: 1px solid var(--line); }
+	.tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; cursor: pointer; color: var(--muted); }
+	.tabs button.on { color: var(--text); border-color: var(--accent); }
+	.errs { margin: 0; padding: 8px 18px 8px 34px; background: var(--bg-sunk); }
+	.search { display: flex; align-items: center; gap: 8px; padding: 10px 18px; color: var(--muted); }
+	.body { flex: 1; overflow-y: auto; padding: 0 18px 14px; display: flex; flex-direction: column; gap: 8px; }
+	.group { border: 1px solid var(--line); border-radius: 10px; padding: 0 12px; }
+	summary { cursor: pointer; padding: 9px 0; font-weight: 600; }
+	.f { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 4px 12px; padding: 8px 0; border-top: 1px solid var(--line); align-items: start; }
+	.f.changed { border-left: 3px solid var(--accent); padding-left: 8px; margin-left: -11px; }
+	.f label { display: grid; gap: 2px; word-break: break-word; }
+	.help { display: -webkit-box; -webkit-line-clamp: 3; line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+	.ctl { display: flex; gap: 4px; align-items: center; }
+	.yaml { padding-top: 12px; }
+	.yaml textarea { flex: 1; min-height: 280px; font-family: var(--mono); font-size: 12.5px; tab-size: 2; white-space: pre; }
+	@media (max-width: 560px) { .f { grid-template-columns: 1fr; } }
+</style>

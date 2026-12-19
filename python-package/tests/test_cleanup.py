@@ -16,7 +16,59 @@ from loaf import cli, locks, transfer
 from tests import ROOT, StockDefaultsTestCase, git_fixture_environment
 
 
+class IdleNetworkTests(unittest.TestCase):
+    """Starting and stopping remove the namespace's networks that no container uses (issue 23); each network stays its own boundary."""
+
+    LISTING = ("loaf-x_inference inference\nloaf-x_research-ui research-ui\nloaf-x_research-online research-online\n"
+               "loaf-x_web web\nloaf-x-terminal-1 \n")
+
+    def stop(self, users, online=False):
+        calls = []
+
+        def run(command, **options):
+            calls.append(command)
+            if command[:3] == ["docker", "network", "ls"]:
+                return subprocess.CompletedProcess(command, 0, self.LISTING, "")
+            if command[:2] == ["docker", "ps"]:
+                return subprocess.CompletedProcess(command, 0, users.get(command[-1].removeprefix("network="), ""), "")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        compose = cli.Compose(Path("/"), namespace="loaf-x")
+        with patch("loaf.cli.subprocess.run", run):
+            compose.remove_idle_networks({}, online=online)
+        return [command[-1] for command in calls if command[:3] == ["docker", "network", "rm"]], calls
+
+    def test_only_unused_compose_networks_go(self):
+        removed, calls = self.stop({"loaf-x_web": "abc123\n"})
+        self.assertEqual(removed, ["loaf-x_inference", "loaf-x_research-ui"])
+        # The labeled listing is the only source of names: nothing else is touched.
+        self.assertIn("label=com.docker.compose.project=loaf-x", calls[0][4])
+
+    def test_every_network_in_use_stays(self):
+        removed, _ = self.stop({name: "id\n" for name in ("loaf-x_inference", "loaf-x_research-ui", "loaf-x_web")})
+        self.assertEqual(removed, [])
+
+    def test_the_online_network_goes_only_with_the_runner(self):
+        names = lambda online: [command[-1] for command in self.stop({}, online=online)[1]
+                                if command[:3] == ["docker", "network", "rm"]]
+        self.assertNotIn("loaf-x_research-online", names(False))
+        self.assertIn("loaf-x_research-online", names(True))
+
+    def test_starts_and_container_removing_steps_clean_up(self):
+        from loaf.deployment import Step
+
+        compose = cli.Compose(Path("/"), namespace="loaf-x")
+        for step, expected in ((Step(("research",), ("rm", "--stop", "--force", "luntu-runner"), "", removes_containers=True), 1),
+                               (Step(("research",), ("stop", "luntu-runner"), ""), 0), (Step(("research",), ("up", "-d"), ""), 1)):
+            with self.subTest(arguments=step.arguments), patch("loaf.cli.subprocess.run"), \
+                    patch.object(cli.Compose, "remove_idle_networks") as idle:
+                compose.execute(step)
+                self.assertEqual(idle.call_count, expected)
+
+
+# CLN-1
 class CleanupTests(StockDefaultsTestCase):
+    # Build a throwaway git checkout with an isolated XDG runtime cache.
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="loaf clean ")
         self.addCleanup(temporary.cleanup)
@@ -28,10 +80,12 @@ class CleanupTests(StockDefaultsTestCase):
         data = self.runtime / "runtime/hash/python/lib/python3.13/site-packages/loaf/data"
         data.mkdir(parents=True)
         self.put(data / "compose.yml")
+
         environment = dict(git_fixture_environment(), XDG_DATA_HOME=str(self.home), LOAF_RUNTIME_LOCK_FD="")
         env = patch.dict(os.environ, environment, clear=True)
         env.start()
         self.addCleanup(env.stop)
+
         shutil.copyfile(ROOT / ".gitignore", self.project / ".gitignore")
         self.put(self.project / "python-package/src/loaf/__init__.py")
         self.put(self.project / "python-package/pyproject.toml")
@@ -40,21 +94,25 @@ class CleanupTests(StockDefaultsTestCase):
         self.git("add", ".")
         self.git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "Initial checkout")
 
+    # Thin git helper scoped to the fixture checkout.
     def git(self, *arguments):
         return subprocess.check_output(["git", *arguments], cwd=self.project)
 
+    # Write a fixture file, creating its parent directories as needed.
     def put(self, path, data=b"fixture"):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         return path
 
+    # Run `loaf clean` and return its status plus combined output.
     def invoke(self, *arguments):
         with redirect_stdout(io.StringIO()) as stdout, redirect_stderr(io.StringIO()) as stderr:
             result = cli.main(["--project-dir", str(self.project), "clean", *arguments])
         return result, stdout.getvalue() + stderr.getvalue()
 
+    # Default cleanup removes runtime and temporary caches but keeps downloads.
     def test_clean_removes_runtime_and_temporaries(self):
-        staged = self.put(self.project / "backup/.loaf-backup-dead/users.tar")
+        staged = self.put(self.project / "exports/.loaf-backup-dead/users.tar")
         bytecode = self.put(self.project / "python-package/src/loaf/__pycache__/cli.pyc")
         download = self.put(self.project / "data/install-cache/wheels/.loaf-wheels-dead/package.whl")
         self.put(self.runtime / ".build-interrupted/python.tar.gz")
@@ -71,17 +129,19 @@ class CleanupTests(StockDefaultsTestCase):
         self.assertTrue(editable.is_file())
         self.assertTrue(cache.is_file())
 
+    # A full clean preserves user data, config, credentials, backups and git state.
     def test_full_keeps_git_config_credentials_and_backups(self):
         overrides = b"[webui]\nport = 8819\n[terminal_server]\nsecret_file = python-package/dist/private\n"
         self.put(self.project / "config/config.ini", overrides)
-        key = self.put(self.project / "config/terminal-server.key")
+        key = self.put(self.project / "config/secrets/terminal-server.secret")
+        other_secret = self.put(self.project / "config/secrets/research-ui-accounts.secret")
         custom_key = self.put(self.project / "python-package/dist/private")
         source = self.put(self.project / "working-notes")
         self.put(self.project / ".venv/pyvenv.cfg")
         self.put(self.project / "data/install-cache/wheels/setuptools.whl")
         self.put(self.project / "data/install-cache/deb/docker/example.deb")
         self.put(self.project / "python-package/build/launcher")
-        backup = self.put(self.project / "backup/saved/backup.json")
+        backup = self.put(self.project / "exports/saved/backup.json")
         dist_backup = self.put(self.project / "data/dist/another-models.data")
         with tarfile.open(dist_backup, "w:gz") as payload:
             entry = tarfile.TarInfo("models")
@@ -93,7 +153,7 @@ class CleanupTests(StockDefaultsTestCase):
         self.git("add", "-f", str(tracked.relative_to(self.project)))
         before = self.git("status", "--porcelain")
         self.assertEqual(self.invoke("--full", "--force")[0], 0)
-        for path in (key, custom_key, source, backup, temp_backup, tracked):
+        for path in (key, other_secret, custom_key, source, backup, temp_backup, tracked):
             self.assertEqual(path.read_bytes(), b"fixture")
         self.assertEqual(dist_backup.read_bytes(), custom_archive)
         self.assertEqual((self.project / "config/config.ini").read_bytes(), overrides)
@@ -101,12 +161,14 @@ class CleanupTests(StockDefaultsTestCase):
         for path in (".venv", "data/install-cache", "python-package/build"):
             self.assertFalse(os.path.lexists(self.project / path), path)
 
+    # Without a checkout manifest, release paths under data/dist are still user data.
     def test_full_keeps_checkout_release_paths_in_a_portable_project(self):
         (self.project / "python-package/pyproject.toml").unlink()
         unrelated = self.put(self.project / "data/dist/saved-file.txt")
         self.assertEqual(self.invoke("--full", "--force")[0], 0)
         self.assertEqual(unrelated.read_bytes(), b"fixture")
 
+    # Offline hosts cannot re-download installers, so their removal needs consent.
     def test_full_asks_before_removing_installers_an_offline_host_cannot_download(self):
         cached = self.put(self.project / "data/install-cache/wheels/setuptools.whl")
         release = self.put(self.project / "data/dist/loaf")
@@ -128,6 +190,7 @@ class CleanupTests(StockDefaultsTestCase):
             self.assertIn("cannot download its installers again", asked.call_args.args[0])
             self.assertEqual(cached.is_file(), kept)
 
+    # Runtime downloads are disposable, but any archive keeps the cache protected.
     def test_full_removes_the_cached_runtime_downloads_with_the_installers(self):
         # The executable build's checked downloads are archives, but no backups.
         runtime = self.put(self.project / "data/install-cache/python/cpython-3.13.18-install_only_stripped.tar.gz")
@@ -143,6 +206,7 @@ class CleanupTests(StockDefaultsTestCase):
         self.assertIn("Keep", output)
         self.assertTrue(backup.exists())
 
+    # Negated ignore rules keep intentionally tracked build files.
     def test_full_keeps_unignored_files_in_build_directory(self):
         self.put(self.project / "python-package/.gitignore", b"!/build/\n!/build/notes.txt\n")
         notes = self.put(self.project / "python-package/build/notes.txt")
@@ -151,6 +215,7 @@ class CleanupTests(StockDefaultsTestCase):
         self.assertIn(f"Keep {notes.parent}", output)
         self.assertEqual(notes.read_bytes(), b"fixture")
 
+    # Invalid config aborts cleanup so credentials are never misclassified.
     def test_full_refuses_to_remove_caches_with_invalid_configuration(self):
         key = self.put(self.project / "data/install-cache/private", b"k" * 32)
         self.put(self.project / "config/config.ini",
@@ -164,6 +229,7 @@ class CleanupTests(StockDefaultsTestCase):
                 self.assertEqual(key.read_bytes(), b"k" * 32)
                 self.assertTrue(self.runtime.is_dir())
 
+    # An active project or runtime lock blocks cleanup until the holder exits.
     def test_busy_project_or_runtime_prevents_cleanup(self):
         candidate = self.put(self.project / ".loaf-restore-active/images.tar")
         for lock in (
@@ -177,6 +243,7 @@ class CleanupTests(StockDefaultsTestCase):
             self.assertTrue(candidate.is_file())
             self.assertTrue(self.runtime.is_dir())
 
+    # A symlinked runtime is refused rather than deleting its target.
     def test_cleanup_never_follows_runtime_symlinks(self):
         shutil.rmtree(self.runtime)
         other = self.put(self.home / "user-data/important")
@@ -186,6 +253,7 @@ class CleanupTests(StockDefaultsTestCase):
         self.assertIn("local loaf runtime cache", output)
         self.assertTrue(other.is_file())
 
+    # Paths reached through a symlinked parent are left untouched.
     def test_full_does_not_remove_paths_under_a_symlinked_parent(self):
         package = self.project / "python-package"
         destination = self.home / "alternate-source"
@@ -195,6 +263,7 @@ class CleanupTests(StockDefaultsTestCase):
         self.assertEqual(self.invoke("--full")[0], 0)
         self.assertTrue(build.is_file())
 
+    # An empty ancestor .git marker does not turn a standalone install into a checkout.
     def test_standalone_ignores_an_empty_git_placeholder_in_an_ancestor(self):
         shutil.rmtree(self.project / ".git")
         (self.project.parent / ".git").mkdir()
@@ -202,6 +271,7 @@ class CleanupTests(StockDefaultsTestCase):
         self.assertTrue((self.project.parent / ".git").is_dir())
         self.assertFalse(self.runtime.exists())
 
+    # The project lock refuses symlinks and hard links to external files.
     def test_project_lock_rejects_links_without_writing_targets(self):
         target = self.put(self.home / "elsewhere", b"")
         lock = self.project / locks.PROJECT_LOCK
@@ -212,6 +282,7 @@ class CleanupTests(StockDefaultsTestCase):
             self.assertEqual(target.read_bytes(), b"")
             lock.unlink()
 
+    # A backup bundle under the runtime is protected user data, not a cache.
     def test_bundle_layout_cannot_be_cleaned_as_a_cache(self):
         bundle = self.runtime / f"20261123-1500_{transfer.BUNDLE_NAME}"
         archive = self.put(bundle / "custom.tar.gz")
@@ -219,5 +290,5 @@ class CleanupTests(StockDefaultsTestCase):
         self.put(bundle / transfer.LAUNCHER)
         status, output = self.invoke("--full")
         self.assertEqual(status, 0)
-        self.assertIn("protected Git work, backup, credentials or mount", output)
+        self.assertIn("protected Git work, export, credentials or mount", output)
         self.assertTrue(archive.is_file())

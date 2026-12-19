@@ -20,6 +20,7 @@ ROOT = TESTS_DIR.parent.parent
 DATA = assets.DATA_DIR
 
 
+# Hermetic Git environment for tests that create temporary repositories.
 def git_fixture_environment() -> dict[str, str]:
     """Run temporary repositories with their own Git configuration."""
     environment = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
@@ -32,6 +33,7 @@ def git_fixture_environment() -> dict[str, str]:
 class StockDefaultsTestCase(unittest.TestCase):
     """Keep deployment fixtures independent of the checkout's package defaults."""
 
+    # Redirect packaged assets to the test fixtures for the whole test run.
     def run(self, result=None):
         data_dir = assets.DATA_DIR
 

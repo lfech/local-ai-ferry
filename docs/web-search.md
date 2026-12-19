@@ -2,11 +2,11 @@
 
 Open WebUI's web search is optional and needs a search backend. loaf can run a
 small, keyless **SearXNG** service and make it the backend for every model, so
-web search works with the `open-webui:main-slim` image that no longer ships its
-own DuckDuckGo search.
+web search works with the slim Open WebUI image, which no longer ships its own
+DuckDuckGo search.
 
 [Open WebUI models](open-webui.md) · [Configuration](configuration.md) ·
-[Backup and transfer](transfer.md) · [Troubleshooting](troubleshooting.md)
+[Export and import](transfer.md) · [Troubleshooting](troubleshooting.md)
 
 ## Enable and serve
 
@@ -56,7 +56,6 @@ shipped values and the reasons for them are in
 | Setting | Effect |
 | --- | --- |
 | `enabled` | Run SearXNG and enable Open WebUI web search for all models. |
-| `include_in_backup` | Include the `loaf/searxng` image in archives that hold images. |
 | `confirmation` | Keep Open WebUI's per-request "data will be sent" dialog. `false` shows the same disclosure as a dismissible WebUI banner instead. |
 | `language` | SearXNG language parameter, passed to Open WebUI as `SEARXNG_LANGUAGE`. |
 | `result_count` | Web search results per query, from 1 to 20. |
@@ -73,14 +72,14 @@ It inherits the upstream SearXNG defaults for the engines.
 
 ## Transfer
 
-The SearXNG image belongs to the `images` archive type. When web search is
-enabled, backup saves the matching local `loaf/searxng` image; `--no-web-search`
-leaves it out and restore disables web search in the restored settings. The
-service keeps no durable state: its settings file is mounted read-only and its
-cache is a temporary filesystem, so it creates no named or anonymous volume.
+The SearXNG image belongs to the `images` archive type, in its `web-search` group. When web search is
+enabled, export saves the matching local `loaf/searxng` image; `--no-web-search`
+leaves it out and import disables web search in the restored settings. The
+service starts with the settings built into the image and keeps its cache in a
+temporary filesystem. The archive only needs the image to recover web search.
 
 [Archive types](transfer.md#select-archive-types) ·
-[Backup options](cli-help.md#backup)
+[Export options](cli-help.md#export)
 
 ## Offline and safety
 

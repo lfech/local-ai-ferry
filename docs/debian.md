@@ -72,12 +72,10 @@ sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin d
 sudo systemctl enable --now docker
 ```
 
-Compose **2.30.0 or newer** supports the `gpus: all` setting. Compose
-**2.26.1 through 2.29.x** can use the NVIDIA device reservation and produces a
-compatibility warning in `loaf status`. The documented Compose 2.40.3 build
+Every Compose release from **2.26.1** on requests the GPUs with an NVIDIA device
+reservation. The documented Compose 2.40.3 build
 run used Buildx 0.20.1. Complete Docker and driver setup before disconnecting.
 
-[Compose GPU setting](https://docs.docker.com/reference/compose-file/container-spec/#gpus) ·
 [Compose GPU reservations](https://docs.docker.com/compose/how-tos/gpu-support/) ·
 [Verification record](records/verification.md)
 
@@ -87,6 +85,9 @@ The project commands below assume that your login can access the Docker Engine
 socket. If your account was just added to the `docker` group, log out and back
 in so the next shell inherits the membership. Check the current shell with
 `id -nG`. The group grants root-level control of the host.
+
+The system deployment writes its exports to `/var/lib/loaf/exports`, the default `[transfer] export_dir`;
+`loaf --system export` and `loaf --system import` use that folder ([Debian export](transfer.md#debian-export)).
 
 loaf shares its files through the same group, as Docker shares its socket:
 the system deployment's directories in `/var/lib/loaf` belong to `docker`
@@ -124,7 +125,7 @@ caches the launcher wheel in `data/install-cache/wheels/`, installs the
 editable launcher from those wheels, and caches and installs the test
 packages. Then it creates the settings and the terminal server key and, once
 the terminal image is built, the APT test repository. The installers land in
-`data/install-cache/` so that a backup carries them. The bootstrap uses APT
+`data/install-cache/` so that an export carries them. The bootstrap uses APT
 for missing venv support only when APT owns that Python, and caches those
 Debian packages in `data/install-cache/deb/python/` for an offline copy of
 the checkout. It ends with the command that activates the virtualenv,
@@ -163,6 +164,13 @@ PYTHONPATH=python-package/src python3 -m loaf setup docker
 
 On other distributions, the default setup skips it.
 
+Setup caches the Docker packages that the host has installed, in the same
+versions, so that the destination runs the Docker that you tested. Update
+Docker on the connected host and run the part again to refresh the cache. When
+the repositories no longer have the installed version, update Docker first.
+A disconnected host keeps its cached packages. Without Docker on the host, setup
+caches the newest packages:
+
 On Debian 13, setup caches Debian's `docker.io`, `docker-cli`,
 `docker-compose`, `docker-buildx`, and their required packages. Debian 12's
 own Docker is too old, so setup caches `docker-ce`, `docker-ce-cli`,
@@ -185,4 +193,7 @@ and give your login [Docker access](#docker-access).
 Run the [Debian smoke checks](specification/testing.md#debian-smoke-checks).
 Then [open Open WebUI](open-webui.md#webui-settings) from the host or
 [forward its browser port over SSH](open-webui.md#ssh-forwarding) from another
-computer.
+computer. On a fresh deployment, create the first Open WebUI administrator in the browser.
+Create further accounts in each application using its own administration interface.
+[Open WebUI accounts](open-webui.md#accounts-and-private-chats) ·
+[OpenLIT administrator access](insight.md#openlit)

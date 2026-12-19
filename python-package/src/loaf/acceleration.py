@@ -11,11 +11,6 @@ import re
 from . import assets
 
 
-BACKENDS = ("cuda", "rocm")
-PLATFORMS = ("auto", "native", "wsl2")
-CPU_RECIPE = "loaf-ollama-cpu"
-CUDA_RECIPES = ("loaf-ollama-cuda12", "loaf-ollama-cuda13")
-ROCM_RECIPE = "loaf-ollama-rocm"
 # One overlay per platform. Each resets the NVIDIA device request of the base Compose file.
 OVERLAYS = {"native": "compose.rocm.yml", "wsl2": "compose.rocm-wsl.yml"}
 OSRELEASE = Path("/proc/sys/kernel/osrelease")
@@ -33,31 +28,36 @@ class AccelerationError(ValueError):
     """The GPU runtime settings conflict, or the host lacks what the selected runtime needs."""
 
 
+# Read the kernel release; a WSL kernel carries "microsoft", and unreadable means native.
 def host_platform(osrelease: Path = OSRELEASE) -> str:
     try:
         release = osrelease.read_text(encoding="utf-8", errors="replace").lower()
     except OSError:
         return "native"
+
     return "wsl2" if "microsoft" in release else "native"
 
 
+# Resolve "auto" to the detected platform; an explicit setting wins.
 def platform(settings) -> str:
     return host_platform() if settings.gpu_platform == "auto" else settings.gpu_platform
 
 
-def check_image(backend: str, image: str) -> None:
-    """Refuse a bundled recipe whose runtime differs from the backend. External images are the user's choice."""
-    if backend == "rocm" and image in (CPU_RECIPE, *CUDA_RECIPES):
-        raise AccelerationError(f"[ollama] gpu_backend = rocm needs [images] ollama_image = {ROCM_RECIPE}, "
-                                f"not {image}.")
-    if backend == "cuda" and image == ROCM_RECIPE:
-        raise AccelerationError(f"[images] ollama_image = {ROCM_RECIPE} needs [ollama] gpu_backend = rocm.")
+def check_image(mode: str, image: str) -> None:
+    """Refuse an Ollama base whose runtime differs from the mode: ollama_mode = rocm needs a -rocm tag, and only it."""
+    rocm = image.endswith("-rocm")
+    if mode == "rocm" and not rocm:
+        raise AccelerationError(f"[images] ollama_mode = rocm needs an ollama_image tag ending in -rocm, not {image}.")
+
+    if mode != "rocm" and rocm:
+        raise AccelerationError(f"[images] ollama_image {image} needs ollama_mode = rocm, not {mode}.")
 
 
 def overlay(settings, *, cpu: bool) -> Path | None:
-    """The Compose overlay of the GPU runtime, or None for CUDA, which the base file requests, and for CPU."""
+    """The Compose overlay of the GPU runtime, or None for CUDA, which the base file requests, and for CPU (OLL-4)."""
     if cpu or settings.gpu_backend != "rocm":
         return None
+
     return assets.DATA_DIR / OVERLAYS[platform(settings)]
 
 
@@ -67,9 +67,11 @@ def host_files(settings) -> list[Path]:
     required = list(DEVICES[selected])
     if selected == "wsl2":
         required += [WSL_DXCORE, *(settings.rocdxg_dir / path for path in ROCDXG_FILES)]
+
     return required
 
 
+# The ROCm device nodes and WSL libraries that must exist before serving.
 def missing_host_files(settings) -> list[Path]:
     return [path for path in host_files(settings) if not path.exists()]
 
@@ -103,6 +105,7 @@ def probe_options(settings) -> list[str]:
         for source, target in mounts.items():
             options += ["--mount", f"type=bind,source={source},target={target},readonly"]
         options += ["--env", "HSA_ENABLE_DXG_DETECTION=1"]
+
     return options
 
 
@@ -116,20 +119,25 @@ def rocm_devices(log: str) -> list[str]:
     devices = []
     for line in log.splitlines():
         if INFERENCE_COMPUTE.search(line) and re.search(r"\blibrary=\"?rocm\b", line, re.IGNORECASE):
+            # Ollama logs key=value pairs; keep only the describing fields.
             fields = dict(re.findall(r'(\w+)=("[^"]*"|\S+)', line))
             devices.append(" ".join(fields.get(key, "").strip('"') for key in ("description", "compute", "total"))
                            .strip() or "ROCm device")
+
     return devices
 
 
+# Return the ROCm runtime directory the image reported, if any.
 def rocm_runtime(log: str) -> str:
     """The ROCm runtime directories that the probe found in the image, or an empty string."""
     for line in log.splitlines():
         if line.startswith(RUNTIME_PREFIX):
             return line.removeprefix(RUNTIME_PREFIX).strip()
+
     return ""
 
 
+# Keep only the discovery and error lines; request logs would bury them.
 def discovery_log(log: str) -> list[str]:
     """Ollama's discovery lines and errors, which explain the result; request logs would hide them."""
     return [line for line in ANSI_ESCAPE.sub("", log).splitlines()
@@ -137,18 +145,22 @@ def discovery_log(log: str) -> list[str]:
             and not line.startswith(RUNTIME_PREFIX)][-8:]
 
 
+# Return an explanation when Ollama found no ROCm GPU, else an empty string.
 def no_rocm_gpu(log: str) -> str:
     """Describe what Ollama found instead of a ROCm GPU, or return an empty string when it found one."""
     libraries = discovered_libraries(ANSI_ESCAPE.sub("", log))
     if any(library.lower() == "rocm" for library in libraries):
         return ""
+
     return f"Ollama discovered no ROCm GPU (found {', '.join(dict.fromkeys(libraries)) or 'nothing'})."
 
 
+# Raise on missing ROCm support so a GPU request never silently falls back to CPU (OLL-4).
 def require_rocm(log: str) -> None:
     """Fail unless Ollama discovered a ROCm GPU, so that a GPU request never ends up on the CPU unnoticed."""
     if problem := no_rocm_gpu(log):
         tail = "\n".join(discovery_log(log))
+
         raise AccelerationError(
             f"{problem} The GPU, its driver or the ROCm runtime does not work in the container. Check "
             "docs/launcher.md#serve-on-amd-gpus, or serve on CPU with --cpu."

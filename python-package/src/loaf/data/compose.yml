@@ -3,18 +3,19 @@
 # loaf supplies settings from config.ini. Direct Compose calls use the fallbacks.
 name: loaf
 
+# Shared settings for the GPU-serving Ollama profiles.
 x-ollama-gpu: &ollama-gpu
   scale: 1
   image: loaf/ollama-offline:${LOAF_NAMESPACE:-latest}
   pull_policy: never
   volumes:
-    - ollama:/ollama
+    - models:/ollama
   environment: &ollama-settings
     OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-${LOAF_INI_CONTEXT_LENGTH:-16384}}
     OLLAMA_STARTUP_TIMEOUT: ${OLLAMA_STARTUP_TIMEOUT:-${LOAF_INI_STARTUP_TIMEOUT:-60}}
     CUDA_VISIBLE_DEVICES:
   # The NVIDIA driver and runtime belong on the Docker host.
-  gpus: all
+  # Every supported Compose release reserves devices this way; `gpus: all` beside it would request them twice.
   deploy:
     resources:
       reservations:
@@ -24,24 +25,38 @@ x-ollama-gpu: &ollama-gpu
             capabilities: [gpu]
   healthcheck:
     test: [CMD-SHELL, "test -f /tmp/ollama-imports-complete && OLLAMA_HOST=127.0.0.1:11434 ollama list >/dev/null 2>&1"]
-    interval: 5s
+    interval: 2s
     timeout: 5s
     retries: 12
     # The startup wrapper imports the entire catalog before reporting ready.
     start_period: 10m
+    # Every start period checks each second, so Compose sees readiness sooner; failures count only after it.
+    start_interval: 1s
   stop_grace_period: 30s
   restart: unless-stopped
 
+# Shared Open WebUI settings; the online profile adjusts them.
 x-webui: &webui
   scale: 1
   image: loaf/open-webui:${LOAF_NAMESPACE:-latest}
   pull_policy: never
   volumes:
-    - open-webui:/app/backend/data
+    # WUI-1
+    - chats:/app/backend/data
   environment: &webui-settings
+    # NET-2
     OLLAMA_BASE_URL: http://ollama-offline:11434
+    # WUI-5
     WEBUI_AUTH: "${LOAF_WEBUI_AUTH:-true}"
+    # Use Open WebUI native password sign-in.
+    ENABLE_LOGIN_FORM: "true"
+    ENABLE_SIGNUP: "false"
+    # WUI-4
     ENABLE_API_KEYS: "${LOAF_WEBUI_API_KEYS_ENABLE:-true}"
+    # Accounts own their chats in every sign-in mode: WebUI administrators can neither open other accounts'
+    # chats nor download the chat database or every account's chats (WUI-2).
+    ENABLE_ADMIN_CHAT_ACCESS: "false"
+    ENABLE_ADMIN_EXPORT: "false"
     LOAF_MCPO_TOOLS: "${LOAF_WEBUI_MCPO_TOOLS:-all}"
     ENABLE_SUBAGENTS: "${LOAF_WEBUI_SUBAGENTS:-true}"
     SUBAGENTS_MAX_CONCURRENT: "${LOAF_WEBUI_SUBAGENTS_MAX_CONCURRENT:-2}"
@@ -68,21 +83,27 @@ x-webui: &webui
     SEARXNG_LANGUAGE: "${LOAF_WEB_SEARCH_LANGUAGE:-all}"
     WEB_SEARCH_RESULT_COUNT: "${LOAF_WEB_SEARCH_RESULT_COUNT:-5}"
     WEBUI_BANNERS: "${LOAF_WEBUI_BANNERS:-[]}"
+    # true while [insight.telemetry] is enabled: the startup sync installs loaf's chat trace filter, global and
+    # active, and removes it again with false.
+    LOAF_CHAT_TRACES: "${LOAF_CHAT_TRACES:-false}"
     # Keep the session signing key with the accounts, so that sign-ins survive new containers and profile
-    # switches and move with the webui backup type. Open WebUI's start.sh creates the file when it is missing.
+    # switches and move with the chats export type. Open WebUI's start.sh creates the file when it is missing.
     WEBUI_SECRET_KEY_FILE: /app/backend/data/.webui_secret_key
   ports:
     - target: 8080
       published: "${LOAF_WEBUI_PORT:-3000}"
+      # NET-1, ACC-1
       host_ip: "${LOAF_WEBUI_BIND_ADDRESS:-127.0.0.1}"
   healthcheck:
     test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3).close()"]
-    interval: 5s
+    interval: 2s
     timeout: 5s
     retries: 12
     start_period: 2m
+    start_interval: 1s
   restart: unless-stopped
 
+# SRV-1, SRV-4, LCH-6
 services:
   mcpo:
     scale: 1
@@ -102,22 +123,23 @@ services:
     environment:
       LOAF_MCPO_GENERATION: "${LOAF_MCPO_GENERATION:-}"
     volumes:
-      - mcpo:/srv/mcpo:ro
+      - tools:/srv/mcpo:ro
       - type: volume
-        source: mcpo
+        source: tools
         target: /state
         volume:
           subpath: state
     networks: [mcpo-control]
     healthcheck:
       test: [CMD, python3, /opt/loaf-mcpo/runtime.py, health]
-      interval: 5s
+      interval: 2s
       timeout: 10s
       retries: 5
       start_period: 30s
+      start_interval: 1s
     restart: unless-stopped
 
-  ollama-online:
+  ollama-download:
     scale: 1
     profiles: [download]
     image: loaf/ollama-online:${LOAF_NAMESPACE:-latest}
@@ -128,22 +150,23 @@ services:
       context: ${LOAF_DOCKER_DIR:-./docker}/ollama
       target: ollama-online
       args: &ollama-build-args
-        OLLAMA_IMAGE: ${OLLAMA_IMAGE:-${LOAF_INI_OLLAMA_IMAGE:-loaf-ollama-cuda13}}
-        OLLAMA_SOURCE:
-        OLLAMA_ROCM_SOURCE:
+        # The upstream base and the recipe variant: [images] ollama_image, ollama_image_hash and ollama_mode.
+        OLLAMA_IMAGE: ${OLLAMA_IMAGE:-${LOAF_INI_OLLAMA_IMAGE:-ollama/ollama:0.40.18@sha256:1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec}}
+        OLLAMA_MODE: ${OLLAMA_MODE:-${LOAF_INI_OLLAMA_MODE:-cuda13}}
     volumes:
-      - ollama:/ollama
+      - models:/ollama
     # Has Internet access for manual `ollama pull` commands.
     networks: [download]
     healthcheck:
       # A client connects to loopback, although the server binds to 0.0.0.0.
       test: [CMD-SHELL, "OLLAMA_HOST=127.0.0.1:11434 ollama list >/dev/null 2>&1"]
-      interval: 5s
+      interval: 2s
       timeout: 5s
       retries: 12
     # A prepared downloader must not restart automatically on the offline host.
     restart: "no"
 
+  # SYS-1, SYS-2, NET-2, NET-3
   ollama-offline:
     <<: *ollama-gpu
     profiles: [offline]
@@ -153,13 +176,14 @@ services:
       args: *ollama-build-args
     networks: [inference]
 
+  # WUI-3
   open-webui:
     <<: *webui
     profiles: [offline]
     build:
       context: ${LOAF_DOCKER_DIR:-./docker}/open-webui
       args:
-        OPEN_WEBUI_IMAGE: ${OPEN_WEBUI_IMAGE:-${LOAF_INI_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v0.13.4-slim}}
+        OPEN_WEBUI_IMAGE: ${OPEN_WEBUI_IMAGE:-${LOAF_INI_WEBUI_IMAGE:-ghcr.io/open-webui/open-webui:v0.13.4-slim@sha256:0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676}}
     depends_on:
       ollama-offline:
         condition: service_healthy
@@ -197,7 +221,7 @@ services:
     build:
       context: ${LOAF_DOCKER_DIR:-./docker}/terminal-server
       args:
-        OPEN_TERMINAL_IMAGE: ${LOAF_TERMINAL_BASE_IMAGE:-ghcr.io/open-webui/open-terminal:0.17.20-slim}
+        OPEN_TERMINAL_IMAGE: ${LOAF_TERMINAL_BASE_IMAGE:-ghcr.io/open-webui/open-terminal:0.17.20-slim@sha256:e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d}
         # loaf build --with-apt-repos sets these; otherwise the build uses the base image's APT sources.
         TERMINAL_APT_SOURCE_FORMAT: ${LOAF_TERMINAL_BUILD_APT_SOURCE_FORMAT:-}
         TERMINAL_APT_SOURCE_HASH: ${LOAF_TERMINAL_BUILD_APT_SOURCE_HASH:-}
@@ -222,6 +246,7 @@ services:
       LOAF_TERMINAL_MEMORY_MIB: ${LOAF_TERMINAL_MEMORY_MIB:-2048}
       LOAF_TERMINAL_MAX_WORKSPACES: ${LOAF_TERMINAL_MAX_WORKSPACES:-45}
       LOAF_TERMINAL_MAX_WORKSPACES_PER_ACCOUNT: ${LOAF_TERMINAL_MAX_WORKSPACES_PER_ACCOUNT:-3}
+      LOAF_TERMINAL_SUBNET: ${LOAF_TERMINAL_SUBNET:-198.19.0.0/20}
       LOAF_TERMINAL_ROOT: "${LOAF_TERMINAL_ROOT:-false}"
       LOAF_TERMINAL_IDLE_SECONDS: ${LOAF_TERMINAL_IDLE_SECONDS:-900}
       LOAF_TERMINAL_COMMAND_SECONDS: ${LOAF_TERMINAL_COMMAND_SECONDS:-900}
@@ -236,17 +261,18 @@ services:
     secrets: [terminal-server-key]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - open-webui:/var/lib/loaf-webui:ro
+      - chats:/var/lib/loaf-webui:ro
     networks: [terminal-control]
     healthcheck:
       test: [CMD, curl, --noproxy, "*", -fsS, http://terminal-server:8000/health]
-      interval: 5s
+      interval: 2s
       timeout: 3s
       retries: 5
     stop_grace_period: 45s
     # Like Ollama and Open WebUI, come back when Docker restarts unless loaf stopped the service.
     restart: unless-stopped
 
+  # NET-4, WEB-1
   searxng:
     scale: 1
     profiles: [web-search]
@@ -255,7 +281,7 @@ services:
     build:
       context: ${LOAF_DOCKER_DIR:-./docker}/searxng
       args:
-        SEARXNG_IMAGE: ${LOAF_WEB_SEARCH_BASE_IMAGE:-searxng/searxng:2026.12.1-6438ff578}
+        SEARXNG_IMAGE: ${LOAF_WEB_SEARCH_BASE_IMAGE:-searxng/searxng:2026.12.1-6438ff578@sha256:dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a}
     init: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
@@ -264,11 +290,6 @@ services:
     # WebUI reaches the service internally; the web bridge gives the search engines
     # their outbound route. Egress is fixed to web; disable web search on air-gapped hosts.
     volumes:
-      # The baked settings file overrides the image's anonymous settings volume.
-      - type: bind
-        source: ${LOAF_DOCKER_DIR:-./docker}/searxng/settings.yml
-        target: /etc/searxng/settings.yml
-        read_only: true
       - type: tmpfs
         target: /var/cache/searxng
     networks:
@@ -276,15 +297,316 @@ services:
       web: {}
     healthcheck:
       test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=3).close()"]
-      interval: 5s
+      interval: 2s
       timeout: 5s
       retries: 12
       start_period: 20s
+      start_interval: 1s
     restart: unless-stopped
 
+  # --- Research and insight profiles: Luntu with its runner and gate, and the insight services. Each one's enabled = true
+  # starts it with the serving profile, manual with loaf run research for Luntu, or loaf run insight for the
+  # others; loaf stop research or insight stop them, and a stop or restart of the serving profile also stops the
+  # insight services but never Luntu. They are defined here, also when turned off, so that a stop can remove them.
+  # [insight.telemetry]: forwards Open WebUI's chat traces to OpenLIT. compose.insight-telemetry.yml connects
+  # Open WebUI to it.
+  insight-telemetry:
+    scale: 1
+    profiles: [insight]
+    image: loaf/telemetry:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    build:
+      context: ${LOAF_DOCKER_DIR:-./docker}/telemetry
+    user: "65534:65534"
+    init: true
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    pids_limit: 64
+    mem_limit: 256m
+    environment:
+      LOAF_INSIGHT_TELEMETRY_OPENLIT: "${LOAF_INSIGHT_TELEMETRY_OPENLIT:-}"
+      LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS: "${LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS:-120}"
+    # The telemetry network reaches the senders and the destinations.
+    networks: [telemetry]
+    healthcheck:
+      test: [CMD, python3, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:13133/', timeout=3).close()"]
+      interval: 2s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
+      start_interval: 1s
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  # [insight.openlit]: OpenLIT 2.2.0 with its ClickHouse. Its UI answers on [insight.openlit] port.
+  insight-openlit-clickhouse:
+    scale: 1
+    profiles: [insight]
+    image: loaf/insight-openlit-clickhouse:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    build:
+      context: ${LOAF_DOCKER_DIR:-./docker}/insight-openlit
+      args:
+        OPENLIT_CLICKHOUSE_IMAGE: ${LOAF_OPENLIT_CLICKHOUSE_BASE_IMAGE:-clickhouse/clickhouse-server:26.3.62.3@sha256:de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a}
+    env_file:
+      - path: "${LOAF_INSIGHT_OPENLIT_SECRET_FILE:-/dev/null}"
+        required: false
+    environment:
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_DATABASE: openlit
+      # The entrypoint runs the init scripts only on an empty volume. Leaving this unset skips the temporary
+      # server on later starts, which otherwise delays OpenLIT by about a minute.
+    volumes: [telemetry:/var/lib/clickhouse]
+    networks: [insight-openlit]
+    healthcheck:
+      test: [CMD-SHELL, 'clickhouse-client --host=insight-openlit-clickhouse --user=default --password="$$CLICKHOUSE_PASSWORD" --query="SELECT 1"']
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      # The first start runs the init scripts through a temporary server; do not call that a failure.
+      start_period: 120s
+      start_interval: 1s
+    restart: unless-stopped
+  insight-openlit:
+    scale: 1
+    profiles: [insight]
+    image: loaf/insight-openlit:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    build:
+      context: ${LOAF_DOCKER_DIR:-./docker}/insight-openlit-app
+      args:
+        OPENLIT_IMAGE: ${LOAF_OPENLIT_BASE_IMAGE:-ghcr.io/openlit/openlit:2.2.0@sha256:ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e}
+    env_file:
+      - path: "${LOAF_INSIGHT_OPENLIT_SECRET_FILE:-/dev/null}"
+        required: false
+    environment:
+      TELEMETRY_ENABLED: "false"
+      # The browser address: [insight.openlit] url behind a reverse proxy, else the published port.
+      NEXTAUTH_URL: "${LOAF_INSIGHT_OPENLIT_URL:-http://localhost:3001}"
+      INIT_DB_HOST: insight-openlit-clickhouse
+      INIT_DB_PORT: "8123"
+      INIT_DB_DATABASE: openlit
+      INIT_DB_USERNAME: default
+      SQLITE_DATABASE_URL: file:/app/client/data/data.db
+      # No realtime signals: they need a NATS server.
+      NATS_URL: ""
+      # OpenLIT itself listens only on the container's loopback; loaf's gate answers on port 3000.
+      HOSTNAME: 127.0.0.1
+      DOCKER_PORT: "3010"
+    depends_on:
+      insight-openlit-clickhouse: {condition: service_healthy}
+    volumes: [telemetry-dashboard:/app/client/data]
+    ports:
+      - target: 3000
+        published: "${LOAF_INSIGHT_OPENLIT_PORT:-3001}"
+        host_ip: "${LOAF_INSIGHT_OPENLIT_BIND_ADDRESS:-127.0.0.1}"
+    networks: [insight-openlit, insight-ui, telemetry]
+    # The published bridge must not resolve names outside the deployment; service names still resolve.
+    dns: [127.0.0.1]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/loaf/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 2s
+      timeout: 5s
+      retries: 40
+      start_period: 30s
+      start_interval: 1s
+    restart: unless-stopped
+
+  # [research.ui]: Luntu, the research web UI. It has no route out, no Docker socket and no accounts, so it is not
+  # published: only research-ui-gate reaches it, over an internal network, with account headers that the gate
+  # signs. It hands typed jobs to luntu-runner over a second internal network. [research.training] and
+  # [research.ui] also build the worker image through research-worker (RUI-5, RUI-8, REL-3).
+  research-ui:
+    scale: 1
+    profiles: [research]
+    image: loaf/luntu:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    build:
+      context: ${LOAF_DOCKER_DIR:-./docker}/luntu
+    init: true
+    # Root only to read the two owner-only key files, whatever host user owns them; luntu.app then drops to
+    # 1000:1000, which also clears these capabilities, before it opens anything else.
+    user: "0:0"
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [DAC_READ_SEARCH, SETUID, SETGID]
+    pids_limit: 256
+    mem_limit: 2g
+    working_dir: /opt/luntu
+    command: [python3, -m, luntu.app]
+    secrets: [research-ui-signing, luntu-runner-key]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    volumes:
+      - type: volume
+        source: models-research
+        target: /models
+        read_only: true
+      # Only Luntu's own folder, a real mount boundary: loaf reads no release records from it.
+      - type: volume
+        source: models-training
+        target: /runs
+        volume:
+          subpath: ui
+      # The processed datasets: Luntu writes uploads and imports, and loaf copies the settings layers' datasets into
+      # samples/ before each start.
+      - research-datasets:/datasets
+      # Luntu's ledger of projects, datasets and runs.
+      - luntu:/state
+    # It listens on its address in the internal network alone, where only the gate connects. The alias exists only in
+    # that network.
+    networks:
+      research-ui-backend:
+        aliases: [research-ui-backend]
+      luntu-runner: {}
+    dns: [127.0.0.1]
+    healthcheck:
+      # Without the gate's signed headers, Luntu answers 401: any answer below 500 shows that it listens.
+      test: [CMD, python3, -c, "import sys, urllib.request as u, urllib.error as e\ntry:\n    u.urlopen('http://research-ui-backend:7860/', timeout=4)\nexcept e.HTTPError as error:\n    sys.exit(error.code >= 500)"]
+      interval: 5s
+      timeout: 6s
+      retries: 40
+      start_period: 60s
+      start_interval: 2s
+    restart: unless-stopped
+  # The only research service with the Docker socket: it validates Luntu's typed jobs and starts the MS-SWIFT workers
+  # from a fixed template (no network, no capabilities, read-only root). It has no published port (SYS-6, RUI-10, RES-3).
+  luntu-runner:
+    scale: 1
+    profiles: [research]
+    image: loaf/luntu:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    init: true
+    # Root with the one capability that the owner-only key file needs, like the terminal server's provisioner.
+    user: "0:0"
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    cap_add: [DAC_OVERRIDE]
+    pids_limit: 128
+    mem_limit: 512m
+    working_dir: /opt/luntu
+    command: [python3, -m, luntu.runner]
+    environment:
+      # The environment of luntu.runner: the deployment's Compose project, the worker image and its variant, and the
+      # volumes that it gives to the workers.
+      LOAF_NAMESPACE: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}"
+      LOAF_LUNTU_WORKER_IMAGE: loaf/swift:${LOAF_NAMESPACE:-latest}
+      # loaf sets the variant (cuda, cuda-slim or cpu) from [images] swift_mode; empty means cuda.
+      LOAF_LUNTU_WORKER_VARIANT: ${LOAF_INI_SWIFT_MODE-}
+      LOAF_LUNTU_MODELS_VOLUME: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-models-research"
+      LOAF_LUNTU_TRAINING_VOLUME: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-models-training"
+      LOAF_LUNTU_DATASETS_VOLUME: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-datasets"
+      LOAF_RESEARCH_UI_GPUS: ${LOAF_RESEARCH_UI_GPUS:-all}
+    secrets: [luntu-runner-key]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - type: volume
+        source: luntu
+        target: /state
+        read_only: true
+    networks: [luntu-runner]
+    dns: [127.0.0.1]
+    healthcheck:
+      # The runner answers 401 without its bearer key: any answer below 500 shows that it listens.
+      test: [CMD, python3, -c, "import sys, urllib.request as u, urllib.error as e\ntry:\n    u.urlopen('http://luntu-runner:8090/', timeout=4)\nexcept e.HTTPError as error:\n    sys.exit(error.code >= 500)"]
+      interval: 5s
+      timeout: 6s
+      retries: 40
+      start_period: 60s
+      start_interval: 2s
+    stop_grace_period: 30s
+    restart: unless-stopped
+  # The sign-in gate of Luntu, published on this host's loopback: the accounts of [research.ui] accounts_file,
+  # which loaf research ui-account manages, reach Luntu through it. Luntu never sees the accounts file; it trusts
+  # the account headers that only the gate can sign (SYS-6, RUI-2, NET-1).
+  research-ui-gate:
+    scale: 1
+    profiles: [research]
+    image: loaf/luntu:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    init: true
+    # No root and no capability: loaf runs the gate as the owner of the accounts file, which owns the signing key too,
+    # or the group of the key (loaf's gate_user); the secrets are bind mounts that keep their host owner and mode.
+    # DAC_READ_SEARCH would allow open_by_handle_at, a host file read escape.
+    user: "${LOAF_RESEARCH_UI_GATE_USER:-1000:1000}"
+    group_add: ["${LOAF_RESEARCH_UI_GATE_GROUP:-1000}"]
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    pids_limit: 64
+    mem_limit: 256m
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    working_dir: /opt/luntu
+    command: [python3, /opt/luntu/gate.py]
+    environment:
+      LOAF_RESEARCH_UI_BACKEND: http://research-ui-backend:7860
+      LOAF_RESEARCH_UI_NAMESPACE: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}"
+      LOAF_RESEARCH_UI_SESSIONS: /gate/sessions.json
+    secrets: [research-ui-accounts, research-ui-signing]
+    volumes:
+      - gate-sessions:/gate
+    ports:
+      - target: 7860
+        published: "${LOAF_RESEARCH_UI_PORT:-3002}"
+        host_ip: 127.0.0.1
+    networks: [research-ui, research-ui-backend]
+    # The published bridge must not resolve names outside the deployment; service names still resolve.
+    dns: [127.0.0.1]
+    depends_on:
+      research-ui:
+        condition: service_started
+    healthcheck:
+      test: [CMD, python3, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:7860/loaf/health', timeout=4)"]
+      interval: 5s
+      timeout: 6s
+      retries: 40
+      start_period: 60s
+      start_interval: 2s
+    restart: unless-stopped
+  # Builds loaf/swift, the worker image that luntu-runner starts for every job and that loaf research export and
+  # measure use. It never runs: loaf build names it, and the profile that nothing enables keeps `up` from starting it.
+  research-worker:
+    scale: 1
+    profiles: [research-build]
+    image: loaf/swift:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    build:
+      context: ${LOAF_DOCKER_DIR:-./docker}/swift
+      # loaf-swift-cuda, loaf-swift-cuda-slim or loaf-swift-cpu: [images] swift_mode. The cuda target builds on
+      # vllm_image, the other two on the Python image swift_image.
+      target: loaf-swift-${LOAF_INI_SWIFT_MODE:-cuda}
+      args:
+        VLLM_IMAGE: ${LOAF_INI_VLLM_IMAGE:-vllm/vllm-openai:v0.34.0@sha256:20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1}
+        SWIFT_IMAGE: ${LOAF_INI_SWIFT_IMAGE:-python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016}
+  # Builds loaf/dataprep, the optional worker that Luntu's Prepare job starts (RUI-15): Docling, LibreOffice,
+  # gitleaks and Data-Juicer. It never runs; loaf build names it only while [research.ui] prepare is true.
+  research-dataprep:
+    scale: 1
+    profiles: [research-build]
+    image: loaf/dataprep:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    build:
+      context: ${LOAF_DOCKER_DIR:-./docker}/dataprep
+
+# Secret files are read by Compose; /dev/null keeps optional secrets unset.
 secrets:
   terminal-server-key:
-    file: ${LOAF_TERMINAL_SECRET_FILE:-./config/terminal-server.key}
+    file: ${LOAF_TERMINAL_SECRET_FILE:-./config/secrets/terminal-server.secret}
+  # One NAME:scrypt$... line per Luntu account; loaf research ui-account writes it.
+  research-ui-accounts:
+    file: ${LOAF_RESEARCH_UI_ACCOUNTS_FILE:-/dev/null}
+  # The key that signs the account headers from the gate to Luntu, and the bearer key from Luntu to the runner. loaf
+  # creates both when [research.ui] is enabled.
+  research-ui-signing:
+    file: ${LOAF_RESEARCH_UI_SIGNING_KEY_FILE:-/dev/null}
+  luntu-runner-key:
+    file: ${LOAF_RESEARCH_UI_RUNNER_KEY_FILE:-/dev/null}
   # The text of apt_source_file for loaf build --with-apt-repos. Buildx reads no file outside the build context.
   terminal-apt-source:
     environment: LOAF_TERMINAL_BUILD_APT_SOURCE
@@ -292,21 +614,39 @@ secrets:
   terminal-apt-repository-source:
     environment: LOAF_TERMINAL_BUILD_APT_REPOSITORY_SOURCE
 
-# --- Durable data: these literal names are also used by backup/restore commands ---
+# --- Durable data: these literal names are also used by export/import commands ---
 volumes:
-  ollama:
-    # The deployment namespace, loaf or loaf-NAME, starts each literal name.
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-ollama"
-  open-webui:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-open-webui"
-  mcpo:
-    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-mcpo"
+  # MOD-1
+  models:
+    # The deployment namespace, loaf or loaf-NAME, starts each literal name; the key is the archive type.
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-models"
+  models-research:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-models-research"
+  research-datasets:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-datasets"
+  models-training:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-models-training"
+  chats:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-chats"
+  tools:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-tools"
+  telemetry:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-telemetry"
+  telemetry-dashboard:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-telemetry-dashboard"
+  # Luntu's own state, its ledger of projects, datasets and runs; it has its own archive type.
+  luntu:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-luntu"
+  # The gate's sign-in sessions: they survive a gate container restart so that users need not sign in again.
+  gate-sessions:
+    name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-ui-gate"
 
 # --- Routing: downloader access and browser publishing are separate from Ollama ---
 networks:
   download: {}
   connected: {}
   web: {}
+  # NET-4
   terminal-control:
     internal: true
   mcpo-control:
@@ -315,6 +655,29 @@ networks:
       com.docker.network.bridge.inhibit_ipv4: "true"
   search-control:
     internal: true
+  # Open WebUI to the collector, and the collector to OpenLIT.
+  telemetry:
+    internal: true
+  insight-openlit:
+    internal: true
+  # The published OpenLIT UI, without IP masquerading: OpenLIT gets no outbound connections.
+  insight-ui:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+  # The published sign-in gate of Luntu, without IP masquerading: no outbound connections.
+  research-ui:
+    driver_opts:
+      com.docker.network.bridge.enable_ip_masquerade: "false"
+  # Between the gate and Luntu only, with no route out.
+  research-ui-backend:
+    internal: true
+  # Between Luntu and its runner only, with no route out.
+  luntu-runner:
+    internal: true
+  # Between the measurement worker and the serving Ollama, with no route out; compose.research-llm.yml joins them.
+  research-llm:
+    internal: true
+  # NET-3, SYS-6
   inference:
     # Local container communication, with no external network route.
     internal: true

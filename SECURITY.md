@@ -12,6 +12,7 @@ Remove credentials and private information before sharing logs or attachments.
 For issues specific to upstream Open WebUI, Ollama or Docker, use the relevant
 upstream project's reporting channel.
 
-Backups may include chats, settings, workspaces and credentials. Treat them
-as private and keep them out of version control.
-[Backup contents and handling](docs/transfer.md#debian-backup)
+Exports may include chats, settings, workspaces and credentials. Treat them
+as private and keep them out of version control; the default `exports/` folder is ignored by Git.
+A model export (`loaf model export`) holds model files only and is owner-only.
+[Export contents and handling](docs/transfer.md#debian-export)

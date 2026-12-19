@@ -7,13 +7,13 @@ Each draft gets the `loaf` executable for Linux amd64, a separate
 `loaf-v<version>-source.tar.gz` of the tagged repository, an optional Python
 wheel, the `loaf_<version>_all.deb` Debian package, the standalone
 `LICENSE.txt`, and `SHA256SUMS`. The wheel and the Debian package carry the
-same standalone executable, which backups from them include.
+same standalone executable, which exports from them include.
 
 [GitHub releases](https://docs.github.com/en/repositories/releasing-projects-on-github)
 
 ## Quick release
 
-Run from the checkout root on `main` to release `v0.1.0` to the `github` remote.
+Run from the checkout root on `main` to release `v0.12.0` to the `github` remote.
 For email privacy, update the current commit's author and committer email before
 the first push.
 
@@ -29,7 +29,7 @@ the first push.
 2. Commit, push `main`, and preview the tag.
 
    ```bash
-   git commit -m "Prepare Local AI Ferry v0.1.0" &&
+   git commit -m "Prepare Local AI Ferry v0.12.0" &&
    git push -u github main &&
    python3 scripts/release.py --dry-run github
    ```
@@ -46,8 +46,8 @@ the first push.
    it with the GitHub CLI.
 
    ```bash
-   gh release view v0.1.0 --repo lfech/local-ai-ferry
-   gh release edit v0.1.0 --repo lfech/local-ai-ferry --draft=false
+   gh release view v0.12.0 --repo lfech/local-ai-ferry
+   gh release edit v0.12.0 --repo lfech/local-ai-ferry --draft=false
    ```
 
 [GitHub commit email guidance](https://docs.github.com/en/account-and-profile/how-tos/email-preferences/setting-your-commit-email-address) ·
@@ -139,7 +139,7 @@ build, so the build does not take them:
 | Step | Size | What it costs |
 | --- | --- | --- |
 | xz instead of gzip | about 12.4 MB | The launcher unpacks with `tar`, and minimal Debian systems such as the `debian:12-slim` and `debian:13-slim` images lack `xz`. Their `dpkg-deb` could unpack an xz payload, but other systems would need `xz`, and loaf recognizes its executables by their gzip payload. |
-| Zopfli, a gzip-compatible encoder | about 17.1 MB | Every build, also the one that a backup of a source checkout runs offline, would need Zopfli and about a minute more. |
+| Zopfli, a gzip-compatible encoder | about 17.1 MB | Every build, also the one that an export of a source checkout runs offline, would need Zopfli and about a minute more. |
 | Leave out pip and setuptools | about 15.2 MB | The executable builds the launcher wheel offline for `installers` in a source checkout whose `.venv` is missing. |
 | Leave out further standard library modules | below 1 MB each | pip, `loaf test` and the transfer code use most of them. |
 | UPX-packed interpreter | not measured | Malware scanners commonly flag packed executables, a poor fit for sensitive offline hosts. |
@@ -192,7 +192,7 @@ Add `--dry-run` to preview the tag, commit, and destinations. Omit the remotes
 to create the tag locally. If a push fails, run the helper again with the
 remaining remotes from the same commit. It reuses the existing annotated tag
 and its original notes. You can also use the standard Git commands directly,
-such as `git tag -a v0.1.0` and `git push origin refs/tags/v0.1.0`.
+such as `git tag -a v0.12.0` and `git push origin refs/tags/v0.12.0`.
 
 Both release jobs run the small disconnected handoff with the executable
 they just built before attaching it to a draft. The destination image installs
@@ -239,8 +239,8 @@ loaf package
 `binary` builds or updates `data/dist/loaf` and `data/dist/LICENSE.txt` on a Linux
 amd64 machine. It fetches the pinned standalone Python runtime and its license
 sources, checks their SHA-256 hashes and keeps them in `data/install-cache/python/`,
-so later builds work offline. The `installers` backup type carries them.
-Source checkout backups run this build automatically.
+so later builds work offline. The `installers` export type carries them.
+Source checkout exports run this build automatically.
 
 `debian` builds `data/dist/loaf_<version>_all.deb` with
 `scripts/build-release.sh --debian-only`: the standalone executable, a wheel
@@ -321,21 +321,21 @@ uses the committed files. Use a separate output directory to keep the
 release checksums with those assets.
 
 ```bash
-bash scripts/build-release.sh v0.1.0 data/dist/release --full-licenses
+bash scripts/build-release.sh v0.12.0 data/dist/release --full-licenses
 (cd data/dist/release && sha256sum -c SHA256SUMS)
 ```
 
 The release build also creates the Debian package from the release wheel,
 which carries the standalone executable, as `loaf package debian` does. The
 Debian package stores the executable with the installed Python package for
-backups and excludes the generated copy from the bundled verification sources.
+exports and excludes the generated copy from the bundled verification sources.
 The build runs `lintian` when available. The package's Lintian overrides explain
 the expected tags. Set `LOAF_DEB_MAINTAINER` to the name and address for the
 package's `Maintainer` field. The release workflows install the package in
 the disconnected handoff destination.
 
 ```bash
-bash scripts/build-deb.sh data/dist/release/local_ai_ferry-0.1.0-py3-none-any.whl data/dist/release
+bash scripts/build-deb.sh data/dist/release/local_ai_ferry-0.12.0-py3-none-any.whl data/dist/release
 ```
 
 To use the optional wheel with an existing Python installation, verify the
@@ -344,15 +344,15 @@ downloaded wheel against `SHA256SUMS`, then run:
 ```bash
 sha256sum --check --ignore-missing SHA256SUMS
 python3 -m venv .venv
-.venv/bin/python -m pip install --no-index ./local_ai_ferry-0.1.0-py3-none-any.whl
+.venv/bin/python -m pip install --no-index ./local_ai_ferry-0.12.0-py3-none-any.whl
 .venv/bin/loaf setup
 ```
 
 For source-based development, extract the separate archive:
 
 ```bash
-tar -xzf loaf-v0.1.0-source.tar.gz
-cd loaf-v0.1.0
+tar -xzf loaf-v0.12.0-source.tar.gz
+cd loaf-v0.12.0
 ```
 
 [Debian package](installation.md#debian-package) · [Source setup](launcher.md) ·

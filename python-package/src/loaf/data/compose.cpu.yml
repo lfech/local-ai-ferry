@@ -4,16 +4,15 @@ x-cpu-environment: &cpu-environment
   CUDA_VISIBLE_DEVICES: "-1"
   NVIDIA_VISIBLE_DEVICES: void
 
+# Override both GPU-serving profiles to run without any GPU device (OLL-3).
 services:
   ollama-offline:
-    gpus: !reset []
     deploy:
       resources:
         reservations:
           devices: !reset []
     environment: *cpu-environment
   ollama-connected:
-    gpus: !reset []
     deploy:
       resources:
         reservations:

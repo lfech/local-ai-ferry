@@ -28,18 +28,21 @@ from tests.docker_support import command, compose_command  # noqa: E402
 from tests.webui_chat import WebUIChat  # noqa: E402
 
 
+# Grab an unused loopback port so the WebUI binding cannot collide.
 def free_port():
     with closing(socket.socket()) as sock:
         sock.bind(("127.0.0.1", 0))
         return sock.getsockname()[1]
 
 
+# Drive Open WebUI's web-search endpoint against loaf's SearXNG service.
 def main():
     namespace = f"loaf-websearch-{uuid4().hex[:8]}"
     tag = config.namespace_name(namespace) or "latest"
     webui_image = f"loaf/open-webui:{tag}"
     search_image = f"{websearch.IMAGE}:{tag}"
-    base_image = os.environ.get("LOAF_WEB_SEARCH_IMAGE", config.WEB_SEARCH_IMAGE)
+    base_image = os.environ.get("LOAF_WEB_SEARCH_IMAGE", config.image_reference(config.WEB_SEARCH_IMAGE,
+                                                                                config.WEB_SEARCH_IMAGE_HASH))
     settings = config.Settings(web_search_enabled=True, port=free_port())
     command(["docker", "tag", "loaf/open-webui:latest", webui_image])
     command(["docker", "build", "-t", search_image, "--build-arg", f"SEARXNG_IMAGE={base_image}",
@@ -81,5 +84,6 @@ def main():
                     command(["docker", "image", "rm", image], timeout=60)
 
 
+# Standalone entry point for the connected end-to-end check.
 if __name__ == "__main__":
     main()

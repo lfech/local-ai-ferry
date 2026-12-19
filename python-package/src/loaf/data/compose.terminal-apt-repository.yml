@@ -3,6 +3,7 @@ services:
   terminal-server:
     labels:
       loaf.terminal.runtime-apt-repository: ${LOAF_TERMINAL_APT_REPOSITORY_HASH:?}
+    # A missing source file must fail the start, not become a directory.
     volumes:
       - type: bind
         source: ${LOAF_TERMINAL_APT_REPOSITORY_FILE:?}
