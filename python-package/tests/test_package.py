@@ -711,7 +711,7 @@ class PackageTests(ProjectCase):
             log = (Path(folder) / "dist/tests/test.log").read_text(encoding="utf-8")
             self.assertIn("Traceback (most recent call last):", log)
             # unittest can include stdout in the indented traceback or a separate log block.
-            self.assertRegex(log, r"(?m)^[ \t]*Stdout:\n[ \t]*output after a failure$")
+            self.assertRegex(log, r"(?m)^[ \t]*(?:\|[ \t]*)?Stdout:\n[ \t]*(?:\|[ \t]*)?output after a failure$")
             badge = Path(folder) / "docs/badges/cli.svg"
             svg = badge.read_text(encoding="utf-8")
             self.assertIn("1/2 passed", svg)
@@ -842,7 +842,14 @@ class PackageDataTests(unittest.TestCase):
     def test_package_data_names_every_deployment_file(self):
         import glob
         import os
-        import tomllib
+
+        try:
+            import tomllib
+        except ModuleNotFoundError:
+            try:
+                from pip._vendor import tomli as tomllib
+            except ImportError:
+                from pip._vendor import toml as tomllib
 
         patterns = tomllib.loads((ROOT / "python-package/pyproject.toml").read_text())["tool"]["setuptools"][
             "package-data"]["loaf"]

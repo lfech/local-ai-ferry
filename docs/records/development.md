@@ -9,6 +9,15 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-19 02:45 CET — GitHub verification failures
+
+- `scripts/build-deb.sh` now maps the project's default `config/secrets/terminal-server.secret` to the system deployment's
+  `/etc/loaf/secrets/terminal-server.secret` in the packaged system template instead of dropping the `secrets` folder.
+- The package-data test reads `pyproject.toml` with pip's vendored TOML parser on Python 3.10, where the standard
+  `tomllib` module is unavailable.
+- The badge regression test accepts the indented `|` prefix that Python 3.10's unittest uses for its captured `Stdout`
+  block in the detailed test log.
+
 ## 2026-12-19 02:30 CET — Safe processable file types in Prepare
 
 - `dataprep/route.py` now routes `.docm`, `.xlsm`, `.pptm`, `.fodt`, `.fods`, `.fodp`, `.xhtml`, Markdown variants
