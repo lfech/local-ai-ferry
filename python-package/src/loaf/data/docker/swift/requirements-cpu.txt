@@ -7,9 +7,8 @@
 # safetensors 0.8.0, protobuf 6.33.6, pydantic 2.14.3, pillow 13.0.0, peft 0.22.0, trl 0.29.1, datasets 5.2.0
 # (the CUDA worker's versions; datasets 5 breaks MS-SWIFT's own `datasets<4.8.5`, see requirements.txt).
 # Releases that PyPI ships only as source are in requirements-cpu-sdist.txt.
-# The web-ui needs gradio 5.32.1, the release that MS-SWIFT 4.6.2's own documentation lists, with the packages that it
-# adds. Gradio pins pandas<3, so pandas is 2.3.3 here; its other pins (pillow, pydantic, starlette) are exceeded by the
-# image's pinned releases and verified only by serving the UI.
+# Loaf runs MS-SWIFT through its command line, not the MS-SWIFT Gradio web UI, so gradio and gradio_client are left out.
+# pandas remains at 2.3.3 from the original resolution; pillow, pydantic and starlette follow the image's pinned releases.
 # evalscope 1.10.0 is installed with --no-deps like the rest, and only with the packages that its native evaluation of
 # general_qa (BLEU, Rouge), general_mcq (accuracy) and the openai_api client import; litellm, sacrebleu, lxml, fastuuid,
 # more-itertools, portalocker, pylatexenc and latex2sympy2-extended are left out (the CPU file also jsonschema, referencing,
@@ -869,12 +868,6 @@ fsspec==2026.9.0 \
 gguf==0.19.0 \
     --hash=sha256:70bcd10edfe697fb2dad6e40af2234b9d8ece9a41a99761405121ebda1c3c1cd \
     --hash=sha256:dbadcd6cc7ccd44256f2229fe7c2dff5e8aa5cf0612ab987fd2b1a57e428923f
-gradio==5.32.1 \
-    --hash=sha256:6026fc458d6e642e1832c7becc17d9e17439c41d29bf14cb39dfb23365e759c6 \
-    --hash=sha256:994c9437c1abc2663d7a9ec3bd2f0dfe6e4279bfc3cdca1dd265bf6d21722bcc
-gradio_client==1.10.2 \
-    --hash=sha256:6de67b6224123d264c7887caa0586b2a9e2c369ec32ca38927cf8a841694edcd \
-    --hash=sha256:bf71ba95714784fa77ca0cfb20189ad91c55e563c2dc71722d023a97f1815d7f
 groovy==0.1.2 \
     --hash=sha256:25c1dc09b3f9d7e292458aa762c6beb96ea037071bf5e917fc81fb78d2231083 \
     --hash=sha256:7f7975bab18c729a257a8b1ae9dcd70b7cafb1720481beae47719af57c35fa64

@@ -65,14 +65,14 @@ COPY --from=cpu-wheels /wheels /tmp/wheels
 RUN pip install --no-cache-dir --no-deps --require-hashes --extra-index-url https://download.pytorch.org/whl/cpu --requirement /tmp/requirements.txt \
     && pip install --no-cache-dir --no-deps --no-index /tmp/wheels/*.whl \
     && rm -r /tmp/requirements.txt /tmp/wheels \
-    && python3 -c 'import swift, peft, trl, datasets, torch, gradio, aiohttp, evalscope.run'
+    && python3 -c 'import swift, peft, trl, datasets, torch, aiohttp, evalscope.run'
 COPY --from=worker-files / /
 # Without arguments it prints its usage, which proves that it runs in this image.
 RUN python3 -c "import subprocess; r = subprocess.run(['/opt/llama.cpp/llama-quantize'], capture_output=True, text=True); \
 assert 'usage' in (r.stdout + r.stderr).lower(), r" \
     && NLTK_DATA=/usr/share/nltk_data python3 -c "import nltk; nltk.data.find('tokenizers/punkt_tab')"
 ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 \
-    WANDB_DISABLED=true WANDB_MODE=disabled GRADIO_ANALYTICS_ENABLED=False HOME=/tmp PYTHONPATH=/opt/llama.cpp/gguf-py NLTK_DATA=/usr/share/nltk_data \
+    WANDB_DISABLED=true WANDB_MODE=disabled HOME=/tmp PYTHONPATH=/opt/llama.cpp/gguf-py NLTK_DATA=/usr/share/nltk_data \
     PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LOAF_SWIFT_VARIANT=cpu
 # A fresh named volume mounted at /runs inherits this owner, so the worker user can write to it.
 RUN mkdir /runs && chown 1000:1000 /runs
@@ -90,13 +90,13 @@ COPY --from=cpu-wheels /wheels /tmp/wheels
 RUN pip install --no-cache-dir --no-deps --require-hashes --only-binary :all: --requirement /tmp/requirements.txt \
     && pip install --no-cache-dir --no-deps --no-index /tmp/wheels/*.whl \
     && rm -r /tmp/requirements.txt /tmp/wheels \
-    && python3 -c 'import swift, peft, trl, datasets, torch, gradio, aiohttp, evalscope.run, vllm, vllm_gguf_plugin'
+    && python3 -c 'import swift, peft, trl, datasets, torch, aiohttp, evalscope.run, vllm, vllm_gguf_plugin'
 COPY --from=worker-files / /
 RUN python3 -c "import subprocess; r = subprocess.run(['/opt/llama.cpp/llama-quantize'], capture_output=True, text=True); \
 assert 'usage' in (r.stdout + r.stderr).lower(), r" \
     && NLTK_DATA=/usr/share/nltk_data python3 -c "import nltk; nltk.data.find('tokenizers/punkt_tab')"
 ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 \
-    VLLM_NO_USAGE_STATS=1 WANDB_DISABLED=true WANDB_MODE=disabled GRADIO_ANALYTICS_ENABLED=False HOME=/tmp PYTHONPATH=/opt/llama.cpp/gguf-py NLTK_DATA=/usr/share/nltk_data \
+    VLLM_NO_USAGE_STATS=1 WANDB_DISABLED=true WANDB_MODE=disabled HOME=/tmp PYTHONPATH=/opt/llama.cpp/gguf-py NLTK_DATA=/usr/share/nltk_data \
     PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LOAF_SWIFT_VARIANT=cuda
 # A fresh named volume mounted at /runs inherits this owner, so the worker user can write to it.
 RUN mkdir /runs && chown 1000:1000 /runs
@@ -111,14 +111,14 @@ ENTRYPOINT []
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir --no-deps --require-hashes --requirement /tmp/requirements.txt \
     && rm /tmp/requirements.txt \
-    && python3 -c 'import swift, peft, trl, datasets, gradio, aiohttp, evalscope.run, vllm_gguf_plugin'
+    && python3 -c 'import swift, peft, trl, datasets, aiohttp, evalscope.run, vllm_gguf_plugin'
 COPY --from=worker-files / /
 RUN python3 -c "import subprocess; r = subprocess.run(['/opt/llama.cpp/llama-quantize'], capture_output=True, text=True); \
 assert 'usage' in (r.stdout + r.stderr).lower(), r" \
     && NLTK_DATA=/usr/share/nltk_data python3 -c "import nltk; nltk.data.find('tokenizers/punkt_tab')"
 # Offline and untracked: everything is read from the mounts, and the caches live in a writable temporary home.
 ENV HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 HF_DATASETS_OFFLINE=1 HF_HUB_DISABLE_TELEMETRY=1 DO_NOT_TRACK=1 \
-    VLLM_NO_USAGE_STATS=1 WANDB_DISABLED=true WANDB_MODE=disabled GRADIO_ANALYTICS_ENABLED=False HOME=/tmp PYTHONPATH=/opt/llama.cpp/gguf-py NLTK_DATA=/usr/share/nltk_data \
+    VLLM_NO_USAGE_STATS=1 WANDB_DISABLED=true WANDB_MODE=disabled HOME=/tmp PYTHONPATH=/opt/llama.cpp/gguf-py NLTK_DATA=/usr/share/nltk_data \
     PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 LOAF_SWIFT_VARIANT=cuda
 # A fresh named volume mounted at /runs inherits this owner, so the worker user can write to it.
 RUN mkdir /runs && chown 1000:1000 /runs

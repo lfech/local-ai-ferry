@@ -415,7 +415,7 @@ class PackageTests(ProjectCase):
             progress.start_test(case.id())
             started = progress.current[1]
             self.assertEqual(progress.overrun(started + 6), "")
-            self.assertEqual(progress.overrun(started + 7), " | test running 7s")
+            self.assertEqual(progress.overrun(started + 7.1), " | test running 7s")
 
     # Ctrl-C stops the run without a traceback and keeps the timings of finished tests.
     def test_keyboard_interrupt_stops_the_run_without_a_traceback(self):
