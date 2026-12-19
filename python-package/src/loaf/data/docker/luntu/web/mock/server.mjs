@@ -7,8 +7,104 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '..', 'build');
-const fx = JSON.parse(fs.readFileSync(path.join(here, 'fixtures.json'), 'utf8'));
+const load = () => JSON.parse(fs.readFileSync(path.join(here, 'fixtures.json'), 'utf8'));
+let fx = load();
 const port = Number(process.env.PORT ?? 8787);
+const timers = new Set();
+const later = (fn, ms) => {
+	const timer = setTimeout(() => {
+		timers.delete(timer);
+		fn();
+	}, ms);
+	timers.add(timer);
+};
+const clearTimers = () => {
+	for (const timer of timers) clearTimeout(timer);
+	timers.clear();
+};
+// Model names for the mock export checks: kept versions and models from another source block an export; names in
+// `exported` can be replaced, and every completed mock export is added to that list.
+const normalizeName = (raw) => {
+	if (typeof raw !== 'string') return null;
+	const name = raw.trim().toLowerCase();
+	if (!/^[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)?$/.test(name)) return null;
+	return name.includes(':') ? name : `${name}:latest`;
+};
+const hasOllamaName = (kind, name) => (fx.ollama?.[kind] ?? []).some((candidate) => normalizeName(candidate) === name);
+const recordExport = (name) => {
+	const normalized = normalizeName(name);
+	if (!normalized) return;
+	fx.ollama ??= { kept: [], other: [], exported: [] };
+	fx.ollama.exported ??= [];
+	if (!hasOllamaName('exported', normalized)) fx.ollama.exported.push(normalized);
+	fx.ollama_models ??= [];
+	if (!fx.ollama_models.some((m) => m.name === normalized)) {
+		fx.ollama_models.push({ name: normalized, digest: '0'.repeat(64), size: 531067968,
+			modified_at: new Date().toISOString(), family: 'qwen2', parameter_size: '0.5B', quantization_level: 'Q8_0' });
+	}
+};
+const forgetOllama = (name) => {
+	if (!fx.ollama) return;
+	for (const kind of ['kept', 'other', 'exported']) fx.ollama[kind] = (fx.ollama[kind] ?? []).filter((x) => normalizeName(x) !== name);
+};
+const nextRunId = () => {
+	let n = fx.runs.length + 1;
+	while (fx.runs.some((r) => String(r.id) === `r${n}`)) n++;
+	return `r${n}`;
+};
+const runCheckpoints = (run) => {
+	const all = [...(run?.checkpoints ?? []), ...fx.checkpoints.filter((c) => String(c.run_id) === String(run?.id))];
+	return [...new Map(all.filter((c) => c?.path).map((c) => [c.path, c])).values()];
+};
+const newestCheckpoint = (run) => {
+	const found = runCheckpoints(run);
+	return found.length ? found.reduce((best, next) => ((next.step ?? 0) > (best.step ?? 0) ? next : best)) : null;
+};
+const defaultExportName = (run) => {
+	const project = fx.projects.find((p) => String(p.id) === String(run?.project));
+	const source = String(run?.model ?? '').split('/').filter(Boolean).pop() ?? '';
+	const raw = [source, project?.name ?? run?.project ?? ''].filter(Boolean).join('-').toLowerCase();
+	return raw.replace(/[^a-z0-9._-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '') || 'luntu-model';
+};
+const exportCheckResult = (raw) => {
+	const name = normalizeName(raw);
+	if (!name) return { error: 'Enter a valid model name (letters, digits, dots, hyphens and underscores, with an optional :tag).' };
+	if (hasOllamaName('kept', name)) return { name, exists: true, replaceable: false, reason: 'kept' };
+	if (hasOllamaName('other', name)) return { name, exists: true, replaceable: false, reason: 'other' };
+	if (hasOllamaName('exported', name)) return { name, exists: true, replaceable: true, reason: 'replace' };
+	return { name, exists: false, replaceable: false, reason: 'new' };
+};
+const scheduleExport = (run) => {
+	const steps = [
+		[300, { status: 'running', progress: 0.08, phase: 'Preparing export' }],
+		[1200, { status: 'running', progress: 0.35, phase: 'Converting to GGUF' }],
+		[2100, { status: 'running', progress: 0.7, phase: 'Registering in Ollama' }],
+		[3000, { status: 'running', progress: 0.92, phase: 'Saving export' }],
+		[3600, { status: 'succeeded', progress: 1, phase: '', finished: new Date().toISOString() }]
+	];
+	for (const [ms, patch] of steps) later(() => {
+		const current = fx.runs.find((item) => String(item.id) === String(run.id));
+		if (!current) return;
+		Object.assign(current, patch);
+		if (patch.status === 'succeeded') recordExport(current.name);
+	}, ms);
+};
+const schedulePromote = (run) => {
+	const steps = [
+		[300, { status: 'running', progress: 0.08, phase: 'Preparing research model' }],
+		[1200, { status: 'running', progress: 0.35, phase: 'Merging into a research model' }],
+		[2300, { status: 'running', progress: 0.9, phase: 'Saving research model' }],
+		[2800, { status: 'succeeded', progress: 1, phase: '', finished: new Date().toISOString() }]
+	];
+	for (const [ms, patch] of steps) later(() => {
+		const current = fx.runs.find((item) => String(item.id) === String(run.id));
+		if (!current) return;
+		Object.assign(current, patch);
+		if (patch.status === 'succeeded' && !fx.models.some((m) => m.path === `/models/${run.name}`)) {
+			fx.models.push({ name: run.name, path: `/models/${run.name}`, model_type: 'qwen3', size_bytes: 531067968, readable: true, error: null, export_name: run.name });
+		}
+	}, ms);
+};
 if (process.env.MOCK_ONLINE === '0') fx.online = false;
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json' };
 const json = (res, data, status = 200) => {
@@ -44,9 +140,16 @@ function plan(b) {
 	const o = b.overrides ?? {};
 	const errors = [];
 	if (!r) errors.push('Unknown recipe.');
-	const d = fx.datasets.find((x) => x.id === String(b.dataset));
-	if (!d) errors.push('no such dataset');
-	else if (d.status !== 'ok') errors.push(`dataset ${d.name} has errors: ${d.errors[0]}`);
+	const ids = Array.isArray(b.datasets) ? b.datasets : [];
+	const chosen = ids.map((id) => fx.datasets.find((x) => x.id === String(id)));
+	const accepts = r?.command === 'pt' ? ['text', 'messages'] : r?.command === 'rlhf' ? ['preference'] : ['messages', 'query-response'];
+	if (!ids.length || ids.length > 16 || new Set(ids).size !== ids.length) errors.push('datasets must list 1 to 16 different dataset ids');
+	chosen.forEach((d, i) => {
+		if (!d) errors.push('no such dataset');
+		else if (d.status !== 'ok') errors.push(`dataset ${d.name} has errors: ${d.errors[0]}`);
+		else if (d.format && !accepts.includes(d.format)) errors.push(`dataset ${d.name}: ${r.command} training needs ${accepts.join(' or ')} rows, this dataset has ${d.format}`);
+	});
+	if (b.val_dataset && ids.includes(String(b.val_dataset))) errors.push('the validation dataset must not be one of the training datasets');
 	if (!fx.models.some((m) => m.path === b.model && m.readable) && !fx.checkpoints.some((c) => c.path === b.model)) errors.push(`model ${b.model} is not available: not listed`);
 	for (const k of Object.keys(o)) if (schema.refused.includes(k)) errors.push(`${k} is refused`);
 	const v = fx.datasets.find((x) => x.id === String(b.val_dataset));
@@ -57,7 +160,7 @@ function plan(b) {
 	const pd = o.per_device_train_batch_size ?? 4;
 	const ga = o.gradient_accumulation_steps ?? 8;
 	const { global_batch_size, ...defaults } = r?.defaults ?? {};
-	const args = { model: b.model, dataset: [d ? (d.importable ? '/datasets/accounts/dimportedcopy/data.jsonl' : workerPath(d)) : String(b.dataset)], ...defaults, ...(v && !v.importable ? { val_dataset: [workerPath(v)], split_dataset_ratio: 0, eval_use_evalscope: true } : {}), per_device_train_batch_size: pd, gradient_accumulation_steps: ga, output_dir: '/out', ...o };
+	const args = { model: b.model, dataset: chosen.map((d, i) => (d ? (d.importable ? `/datasets/accounts/dimportedcopy${i}/data.jsonl` : workerPath(d)) : String(ids[i]))), ...defaults, ...(v && !v.importable ? { val_dataset: [workerPath(v)], split_dataset_ratio: 0, eval_use_evalscope: true } : {}), per_device_train_batch_size: pd, gradient_accumulation_steps: ga, output_dir: '/out', ...o };
 	delete args.NPROC_PER_NODE;
 	delete args.global_batch_size;
 	const yaml = Object.entries(args).map(([k, v]) => `${k}: ${JSON.stringify(v)}`).join('\n') + '\n';
@@ -70,13 +173,48 @@ function events(req, res, id) {
 	const run = fx.runs.find((r) => String(r.id) === id);
 	const send = (ev, data) => res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
 	// r2 exceeds its 24 GiB card after step 20, as WSL does when the driver falls back to system memory.
-	const metric = (s) => ({ step: s * 5, epoch: +(s / 100).toFixed(2), loss: +(2.6 * Math.exp(-s / 38) + 1.2 + Math.sin(s) * 0.03).toFixed(4), lr: 1e-4 * (1 - s / 150), ...(String(run?.id) === 'r2' ? { memory_gib: s >= 20 ? 25.5 : 12.0 } : {}), ...(s % 20 === 0 && s ? { eval: { loss: +(2.7 * Math.exp(-s / 40) + 1.3).toFixed(4) } } : {}) });
-	const logLine = (s) => `{'loss': ${metric(s).loss}, 'grad_norm': 0.9, 'learning_rate': ${metric(s).lr.toExponential(3)}, 'epoch': ${metric(s).epoch}, 'global_step/max_steps': '${s * 5}/${150 * 5}'}`;
+	const metric = (s) => ({ step: s * 5, max_steps: 750, epoch: +(s / 100).toFixed(2), grad_norm: +(1.4 * Math.exp(-s / 60) + 0.5 + Math.cos(s * 1.3) * 0.08).toFixed(3), token_acc: +(0.82 - 0.4 * Math.exp(-s / 30) + Math.sin(s) * 0.01).toFixed(4), speed: +(0.16 + Math.sin(s / 7) * 0.01).toFixed(4), ...(String(run?.id) === 'r2' ? {} : { memory_gib: 14.2 + Math.min(s, 10) * 0.05 }), loss: +(2.6 * Math.exp(-s / 38) + 1.2 + Math.sin(s) * 0.03).toFixed(4), lr: 1e-4 * (1 - s / 150), ...(String(run?.id) === 'r2' ? { memory_gib: s >= 20 ? 25.5 : 12.0 } : {}), ...(s % 20 === 0 && s ? { eval: { token_acc: +(0.8 - 0.4 * Math.exp(-s / 30)).toFixed(4), loss: +(2.7 * Math.exp(-s / 40) + 1.3).toFixed(4) } } : {}) });
+	const logLine = (s) => `{'loss': ${metric(s).loss}, 'grad_norm': 0.9, 'learning_rate': ${metric(s).lr.toExponential(3)}, 'epoch': ${metric(s).epoch}, 'global_step/max_steps': '${s * 5}/${150 * 5}', 'train_speed(s/it)': ${(1 / metric(s).speed).toFixed(3)}}`;
 	if (!run) return res.end();
+	if (run.type === 'export') {
+		send('log', { lines: [`exporting ${run.checkpoint ?? ''} as ${run.name ?? ''}`] });
+		const done = ['succeeded', 'failed', 'cancelled'].includes(run.status);
+		if (done) {
+			send('status', { status: run.status, progress: run.progress ?? 1 });
+			return res.end();
+		}
+		const phases = [['Preparing export', 0.08], ['Converting to GGUF', 0.35], ['Registering in Ollama', 0.7], ['Saving export', 0.92]];
+		send('status', { status: 'running', progress: run.progress ?? 0.02, phase: run.phase ?? 'Preparing export' });
+		let i = 0;
+		const t = setInterval(() => {
+			if (i < phases.length) {
+				send('status', { status: 'running', progress: phases[i][1], phase: phases[i][0] });
+				send('log', { lines: [`[${phases[i][0].toLowerCase()}]`] });
+				i++;
+			} else {
+				send('status', { status: 'succeeded', progress: 1 });
+				clearInterval(t);
+				res.end();
+			}
+		}, 700);
+		return void req.on('close', () => clearInterval(t));
+	}
+	if (run.type === 'prepare') {
+		// A prepare job: its progress lines become status events with a phase; the log does not show them.
+		const phases = [['Collecting files', 0.02], ['Scanning for secrets', 0.1], ['Converting documents', 0.55], ['Cleaning', 0.9], ['Writing the corpus', 1]];
+		send('status', { status: 'running', progress: run.progress ?? 0.1, phase: run.phase ?? 'Scanning for secrets' });
+		send('log', { lines: ['collected 626 entries of neorv32', 'gitleaks: 2 finding(s), 2 file(s) dropped', 'docling: docs/manual.pdf: 41210 characters'] });
+		let i = 2;
+		const t = setInterval(() => {
+			i = Math.min(i + 1, phases.length - 1);
+			send('status', { status: 'running', progress: phases[i][1], phase: phases[i][0] });
+		}, 1500);
+		return void req.on('close', () => clearInterval(t));
+	}
 	const done = run.status !== 'running';
 	const n = done ? 150 : 40;
 	send('status', { status: 'running', progress: 0 });
-	send('log', { lines: ['[INFO:swift] swift version: 4.0.2', '[INFO:swift] Loading the model ...'] });
+	send('log', { lines: ['[INFO:swift] swift version: 4.0.2', 'run sh: swift sft --model /models/' + 'Qwen3-4B-Instruct-2507-extra-long-folder-name/'.repeat(8) + 'weights --output_dir /runs/luntu/anna/pcb-assistant/r2', '[INFO:swift] Loading the model ...'] });
 	for (let s = 1; s <= n; s++) {
 		send('log', { lines: [logLine(s)] });
 		send('metric', metric(s));
@@ -98,23 +236,34 @@ function events(req, res, id) {
 http.createServer(async (req, res) => {
 	const url = new URL(req.url, 'http://x');
 	const p = url.pathname;
+	// The app and its gate cookie live below /loaf, as they do behind the gate.
+	if (p === '/' || p === '/loaf') {
+		res.writeHead(303, { Location: '/loaf/' });
+		return res.end();
+	}
 	// Stand-in for the gate's sign-in (/loaf/login), only with MOCK_LOGIN=1: any account and password; a cookie marks the session.
 	const signedIn = !process.env.MOCK_LOGIN || (req.headers.cookie ?? '').includes('mock=1');
 	if (p === '/loaf/login') {
 		if (req.method === 'POST') {
 			for await (const _ of req);
-			res.writeHead(303, { 'Set-Cookie': 'mock=1; Path=/', Location: '/' });
+			res.writeHead(303, { 'Set-Cookie': 'mock=1; Path=/loaf', Location: '/loaf/' });
 			return res.end();
 		}
 		res.writeHead(200, { 'Content-Type': 'text/html' });
 		return res.end('<form method="post" action="/loaf/login"><label>Account <input name="account" required></label><label>Password <input type="password" name="password" required></label><button type="submit">Sign in</button></form>');
 	}
-	if (p === '/' && !signedIn) {
+	if (!p.startsWith('/loaf/')) {
+		res.writeHead(404, { 'Content-Type': 'text/plain' });
+		return res.end('not found');
+	}
+	if (!signedIn) {
 		res.writeHead(303, { Location: '/loaf/login' });
 		return res.end();
 	}
-	if (!p.startsWith('/api/')) {
-		let file = path.join(root, p === '/' ? 'index.html' : p);
+	const inner = p.slice('/loaf'.length);
+	if (!inner.startsWith('/api/')) {
+		const relative = inner === '/' ? 'index.html' : inner.slice(1);
+		let file = path.join(root, relative);
 		if (!file.startsWith(root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(root, 'index.html');
 		res.writeHead(200, { 'Content-Type': types[path.extname(file)] ?? 'application/octet-stream' });
 		return fs.createReadStream(file).pipe(res);
@@ -123,14 +272,16 @@ http.createServer(async (req, res) => {
 	for await (const c of req) chunks.push(c);
 	const raw = Buffer.concat(chunks).toString();
 	const body = req.headers['content-type']?.includes('json') && raw ? JSON.parse(raw) : {};
-	const [, , a, b, c] = p.split('/');
+	const [, , a, b, c, d] = inner.split('/');
 	const m = req.method;
+	// The browser walk starts each pass from the fixtures again.
+	if (a === 'mock' && b === 'reset') return (clearTimers(), (fx = load()), json(res, {}));
 	if (a === 'me') return json(res, { account: fx.account });
-	if (a === 'settings') return json(res, { online: fx.online });
-	if (a === 'gpus') return json(res, { mode: 'gpu', gpus: [{ index: 0, name: 'NVIDIA RTX 4090', total_mib: 24564, free_mib: 7100 }], running: 1, queued: 0 });
+	if (a === 'settings') return json(res, { online: fx.online, prepare: true, sources: true });
+	if (a === 'gpus') return json(res, { mode: 'gpu', gpus: [{ index: 0, name: 'NVIDIA RTX 4090', total_mib: 24564, free_mib: 7100, utilization: 93 }], running: 1, queued: 0, cpu: 14 });
 	if (a === 'projects') {
 		if (m === 'POST') {
-			if (fx.projects.some((x) => x.name === body.name)) return json(res, { error: 'you already have a project with this name' }, 400);
+			if (fx.projects.some((x) => x.name === body.name)) return json(res, { error: 'you already have a training with this name' }, 400);
 			const pr = { id: 'p' + (fx.projects.length + 1), name: body.name, description: body.description ?? '', stage: 'data', next: 'Upload a dataset (JSONL with messages, query and response, or text) to start.' };
 			fx.projects.push(pr);
 			return json(res, { ...pr, datasets: [], runs: [] }, 201);
@@ -138,12 +289,119 @@ http.createServer(async (req, res) => {
 		const withDetail = (pr) => ({ ...pr, datasets: fx.datasets.filter((d) => d.project === pr.id), runs: fx.runs.filter((r) => r.project === pr.id).map((r) => ({ ...r, checkpoints: [] })) }); // runs of a project carry no checkpoints
 		if (!b) return json(res, fx.projects.map((pr) => ({ ...pr, datasets: [], runs: [] }))); // the list carries no details
 		const pr = fx.projects.find((x) => String(x.id) === b);
-		return pr ? json(res, withDetail(pr)) : json(res, { error: 'no such project' }, 404);
+		return pr ? json(res, withDetail(pr)) : json(res, { error: 'no such training' }, 404);
 	}
-	if (a === 'models') return json(res, { models: fx.models, checkpoints: fx.checkpoints });
+	if (a === 'ollama' && b === 'models' && !c && m === 'GET') {
+		later(() => json(res, { models: fx.ollama_models ?? [], error: null }), 600);
+		return;
+	}
+	if (a === 'projects' && b && c === 'rename' && m === 'POST') {
+		const project = fx.projects.find((p) => String(p.id) === b);
+		if (!project) return json(res, { error: 'no such training' }, 404);
+		const name = String(body.name ?? '').trim();
+		if (!name) return json(res, { error: 'a training needs a name of up to 80 characters' }, 400);
+		if (fx.projects.some((p) => p.id !== project.id && p.name === name)) return json(res, { error: 'you already have a training with this name' }, 409);
+		project.name = name;
+		return json(res, { ...project, stage: project.stage ?? 'train', next: '', datasets: [], runs: [], hidden: { train: [], evaluate: [], release: [] } });
+	}
+	if (a === 'evaluations' && !b && m === 'GET') return json(res, fx.evaluations ?? []);
+	if (a === 'checkpoints' && b === 'delete' && m === 'POST') {
+		const path = typeof body.path === 'string' ? body.path : '';
+		const found = (fx.checkpoints ?? []).some((c) => c.path === path)
+			|| fx.runs.some((r) => (r.checkpoints ?? []).some((c) => c.path === path));
+		if (!found) return json(res, { error: 'no such checkpoint' }, 404);
+		fx.checkpoints = (fx.checkpoints ?? []).filter((c) => c.path !== path);
+		for (const r of fx.runs) if (r.checkpoints) r.checkpoints = r.checkpoints.filter((c) => c.path !== path);
+		return json(res, { deleted: path });
+	}
+	if (a === 'checkpoints' && b === 'evaluate' && m === 'POST') {
+		const run = fx.runs.find((r) => String(r.id) === String(body.run_id));
+		if (!run) return json(res, { error: 'no such training step' }, 404);
+		const item = {
+			id: nextRunId(), project: run.project ?? null, type: 'evaluate', recipe: null, title: 'Evaluate checkpoint',
+			model: run.model, datasets: [], kind: 'evaluate', repository: null, status: 'succeeded',
+			progress: 1, created: new Date().toISOString(), finished: new Date().toISOString(), error: null,
+			arguments: { run_id: run.id, checkpoint: body.checkpoint, models: body.models ?? ['checkpoint', 'base'],
+				dataset_name: body.dataset_id ? 'ferry-qa.jsonl' : 'prompts', limit: body.limit ?? null },
+			result: {
+				evaluated: new Date().toISOString(),
+				dataset: { name: body.dataset_id ? 'ferry-qa.jsonl' : 'prompts', type: 'general_qa', limit: body.limit ?? null },
+				models: {
+					checkpoint: { ok: true, score: 0.42, scores: { 'BLEU-1': 0.42, 'Rouge-1-F': 0.5 }, samples: 5 },
+					base: { ok: true, score: 0.31, scores: { 'BLEU-1': 0.31, 'Rouge-1-F': 0.41 }, samples: 5 }
+				},
+				difference: 0.11, checkpoint: body.checkpoint, base_model: run.model ?? null
+			}
+		};
+		fx.evaluations ??= [];
+		fx.evaluations.push(item);
+		fx.runs.push(item);
+		return json(res, item, 201);
+	}
+	if (a === 'models') {
+		if (b === 'promote' && m === 'POST') {
+			const run = fx.runs.find((r) => String(r.id) === String(body.run_id));
+			if (!run) return json(res, { error: 'no such training step' }, 404);
+			const checkpoint = [...(fx.checkpoints ?? []), ...(run.checkpoints ?? [])].find((c) => c.path === body.checkpoint && String(c.run_id ?? run.id) === String(run.id));
+			if (!checkpoint) return json(res, { error: "checkpoint is not one of this training step's checkpoints" }, 404);
+			const name = String(body.name ?? '').trim().toLowerCase();
+			if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name) || name === 'hub') {
+				return json(res, { error: 'the research model name must use lowercase letters, digits, dots, hyphens and underscores (up to 64 characters)' }, 400);
+			}
+			if (fx.models.some((x) => x.path === `/models/${name}`)) return json(res, { error: `research model ${name} already exists: choose another name` }, 409);
+			const item = {
+				id: nextRunId(), project: run.project ?? null, type: 'promote', recipe: null, title: `Create model ${name}`,
+				model: `/models/${name}`, name, checkpoint: checkpoint.path.replace(/^\/runs\//, ''), kind: 'promote', repository: null,
+				status: 'queued', progress: 0, datasets: [], checkpoints: [], attempts: 1,
+				created: new Date().toISOString(), finished: null, error: null
+			};
+			fx.runs.push(item);
+			schedulePromote(item);
+			return json(res, item, 201);
+		}
+		if (b === 'export' && c === 'check' && m === 'POST') {
+			const model = fx.models.find((x) => x.path === body.model);
+			if (!model) return json(res, { error: 'no such research model' }, 404);
+			const raw = body.name || model.export_name || model.name;
+			const result = exportCheckResult(raw);
+			if (result.error) return json(res, { error: result.error }, 400);
+			return json(res, { model: model.path, ...result });
+		}
+		if (b === 'export' && !c && m === 'POST') {
+			const model = fx.models.find((x) => x.path === body.model);
+			if (!model) return json(res, { error: 'no such research model' }, 404);
+			const result = exportCheckResult(body.name || model.export_name || model.name);
+			if (result.error) return json(res, { error: result.error }, 400);
+			if (result.reason === 'kept') return json(res, { error: `${result.name} is a kept version and cannot be replaced: choose another name.` }, 409);
+			if (result.reason === 'other') return json(res, { error: `Ollama already has ${result.name} from another source: choose another name.` }, 409);
+			const item = { id: nextRunId(), project: null, type: 'export', name: result.name, kind: 'export',
+				title: `Export ${result.name}`, model: model.path, status: 'queued', progress: 0, datasets: [],
+				checkpoints: [], attempts: 1, created: new Date().toISOString(), finished: null, error: null };
+			fx.runs.push(item);
+			scheduleExport(item);
+			return json(res, item, 201);
+		}
+		return json(res, { models: fx.models, checkpoints: fx.checkpoints, ollama: fx.ollama_models ?? [], ollama_error: null });
+	}
+	if (a === 'ollama' && b === 'delete' && m === 'POST') {
+		const name = normalizeName(body.name);
+		const found = (fx.ollama_models ?? []).find((x) => x.name === name);
+		if (!found) return json(res, { error: `Ollama has no model ${name}` }, 502);
+		fx.ollama_models = fx.ollama_models.filter((x) => x.name !== name);
+		forgetOllama(name);
+		return json(res, { deleted: name });
+	}
+	if (a === 'ollama' && b === 'rename' && m === 'POST') {
+		const from = normalizeName(body.name), to = normalizeName(body.new);
+		const found = (fx.ollama_models ?? []).find((x) => x.name === from);
+		if (!found) return json(res, { error: `Ollama has no model ${from}` }, 502);
+		if ((fx.ollama_models ?? []).some((x) => x.name === to)) return json(res, { error: `${to} already exists in Ollama; choose another name` }, 502);
+		found.name = to;
+		return json(res, { renamed: from, to });
+	}
 	if (a === 'datasets') {
 		if (m === 'POST' && b === 'import') {
-			// Copies a raw file of /data into the project: the copy is an account dataset (source "import").
+			// Copies a raw file of /sources into the project: the copy is an account dataset (source "import").
 			const src = fx.datasets.find((x) => x.id === body.id && x.importable);
 			if (!src) return json(res, { error: 'only files of the raw sources can be imported' }, 400);
 			const n = { ...src, id: 'dimp' + (fx.datasets.length + 1), project: body.project ?? null, rows: 12, format: 'messages', readonly: false, importable: false, source: 'import' };
@@ -158,7 +416,23 @@ http.createServer(async (req, res) => {
 		if (!b) return json(res, fx.datasets);
 		const d = fx.datasets.find((x) => x.id === b);
 		if (!d) return json(res, { error: 'no such dataset' }, 404);
-		return json(res, { ...d, ...(d.importable ? { rows: 12, format: 'messages' } : {}), sample: [{ messages: [{ role: 'user', content: 'What is the minimum trace width?' }, { role: 'assistant', content: 'It depends on the current and the copper weight.' }] }] });
+		return json(res, { ...d, ...(d.importable ? { rows: 12, format: 'messages' } : {}), ...(d.report ? { report: d.report } : {}), sample: [{ messages: [{ role: 'user', content: 'What is the minimum trace width?' }, { role: 'assistant', content: 'It depends on the current and the copper weight.' }] }] });
+	}
+	if (a === 'sources') {
+		const s = fx.sources.find((x) => x.name === b);
+		if (!b) return json(res, fx.sources);
+		if (!s) return json(res, { error: 'no such dataset source' }, 404);
+		if (c === 'import' && s.mode === 'import') {
+			const n = { id: 'dsrc' + (fx.datasets.length + 1), name: s.name, project: body.project ?? null, rows: 40, format: 'messages', readonly: false, importable: false, source: 'import', valid: true, errors: [], missing: false, status: 'ok' };
+			fx.datasets.push(n);
+			return json(res, { id: n.id, rows: 40, format: 'messages', errors: [], sample: [] }, 201);
+		}
+		if (c === 'prepare' && s.mode === 'prepare') {
+			s.prepared = { run: 'r9', status: 'running', progress: 0.47, phase: 'Converting documents' };
+			fx.runs.push({ id: 'r9', project: null, type: 'prepare', title: `Prepare ${s.name}`, repository: s.name, status: 'running', progress: 0.47, phase: 'Converting documents', failed: 2, failed_percent: 10.5, failed_total_percent: 5.0, datasets: [], checkpoints: [], attempts: 1, created: new Date().toISOString() });
+			return json(res, { id: 'r9', dataset: 'dprep1' }, 201);
+		}
+		return json(res, { error: c === 'import' ? 'this source holds other files than JSONL: prepare it instead' : 'this source holds only JSONL files: import it instead' }, 400);
 	}
 	if (a === 'recipes') return json(res, fx.recipes);
 	if (a === 'schema') return json(res, schema);
@@ -170,13 +444,55 @@ http.createServer(async (req, res) => {
 			const pl = plan(body);
 			if (pl.errors.length) return json(res, { error: pl.errors.join('; '), errors: pl.errors }, 400);
 			const rec = fx.recipes.find((x) => x.id === body.recipe);
-			const r = { id: 'r' + (fx.runs.length + 1), project: body.project, type: rec.command, recipe: body.recipe, title: rec.title, model: body.model, dataset: String(body.dataset), status: 'running', progress: 0.05, last_loss: null, attempts: 1, created: new Date().toISOString(), finished: null, error: null, autobatch: pl.autobatch, checkpoints: [] };
+			const r = { id: nextRunId(), project: body.project, type: rec.command, recipe: body.recipe, title: rec.title, model: body.model, datasets: body.datasets.map((id) => ({ id, name: fx.datasets.find((x) => x.id === id)?.name ?? id })), status: 'running', progress: 0.05, last_loss: null, attempts: 1, created: new Date().toISOString(), finished: null, error: null, autobatch: pl.autobatch, checkpoints: [] };
 			fx.runs.push(r);
 			return json(res, r, 201);
 		}
 		if (!b) return json(res, url.searchParams.has('project') ? fx.runs.filter((r) => String(r.project) === url.searchParams.get('project')) : fx.runs);
 		if (c === 'events') return events(req, res, b);
-		if (c === 'export') return json(res, { command: 'loaf research export luntu/anna/p1/r1/checkpoint-300 --as pcb-assistant-pt-lora', checkpoint: '/runs/luntu/anna/p1/r1/checkpoint-300' });
+		if (c === 'export') {
+			const r = fx.runs.find((x) => String(x.id) === b);
+			if (!r) return json(res, { error: 'no such run' }, 404);
+			if (m === 'GET' && !d) {
+				const checkpoint = newestCheckpoint(r);
+				if (!checkpoint) return json(res, { error: 'the run has no checkpoint yet' }, 404);
+				return json(res, { checkpoint: checkpoint.path, name: defaultExportName(r) });
+			}
+			if (m === 'POST' && d === 'check') {
+				const result = exportCheckResult(body.name);
+				if (result.error) return json(res, { error: result.error }, 400);
+				return json(res, result);
+			}
+			if (m === 'POST' && !d) {
+				const available = runCheckpoints(r);
+				const checkpoint = body.checkpoint
+					? available.find((c) => c.path === body.checkpoint)
+					: newestCheckpoint(r);
+				if (!checkpoint) return json(res, { error: body.checkpoint ? 'checkpoint is not one of this run\'s checkpoints' : 'the run has no checkpoint yet' }, 404);
+				const result = exportCheckResult(body.name ?? defaultExportName(r));
+				if (result.error) return json(res, { error: result.error }, 400);
+				if (result.reason === 'kept') return json(res, { error: `${result.name} is a kept version, which no export replaces. Choose another name.` }, 409);
+				if (result.reason === 'other') return json(res, { error: `Ollama already has ${result.name}, which is not the model of an earlier export. Choose another name.` }, 409);
+				const item = {
+					id: nextRunId(), project: r.project ?? null, type: 'export', name: result.name,
+					checkpoint: checkpoint.path.replace(/^\/runs\//, ''), kind: 'export', title: `Export ${result.name}`,
+					status: 'queued', progress: 0, datasets: [], checkpoints: [], attempts: 1,
+					created: new Date().toISOString(), finished: null, error: null
+				};
+				fx.runs.push(item);
+				scheduleExport(item);
+				return json(res, item, 201);
+			}
+			return json(res, { error: 'Not found.' }, 404);
+		}
+		if (c === 'repeat' && m === 'POST') {
+			const r = fx.runs.find((x) => String(x.id) === b);
+			if (!r) return json(res, { error: 'no such run' }, 404);
+			if (!['succeeded', 'failed', 'cancelled'].includes(r.status)) return json(res, { error: 'only a finished, failed or cancelled step can be repeated' }, 409);
+			const copy = { ...r, id: nextRunId(), status: 'queued', progress: 0, phase: '', finished: null, error: null, created: new Date().toISOString() };
+			fx.runs.push(copy);
+			return json(res, copy, 201);
+		}
 		if (c === 'cancel') {
 			const r = fx.runs.find((x) => x.id === b);
 			if (!r) return json(res, { error: 'no such run' }, 404);

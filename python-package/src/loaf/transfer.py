@@ -30,7 +30,7 @@ from .setup import (
     INSTALL_CACHE, PYTHON_PACKAGE_DIR, PYTHON_RUNTIME_DIR, PYTHON_VENV_DEB_DIR, PYTHON_WHEEL_DIR, RELEASE_DIR,
     SYSTEM_GROUP, TEST_REPOSITORY_DIR, TEST_REPOSITORY_LIST, TEST_REPOSITORY_SOURCE, TEST_REQUIREMENTS, TEST_WHEEL_RECORD,
     TOOLKIT_DIR, TOOLKIT_PACKAGES, WHEEL_CACHE_RECORD, SetupError, data_path, docker_installer_files, file_digest,
-    prepare_python_wheels, protect_terminal_key, toolkit_files,
+    make_secrets_directory, prepare_python_wheels, protect_terminal_key, toolkit_files,
 )
 
 
@@ -247,11 +247,12 @@ def image_groups(settings: config.Settings, namespace: str) -> dict[str, tuple[s
     the MS-SWIFT worker image belongs to the swift group."""
     core = image_names(namespace)
     worker = training.image_name(namespace)
-    managed = tuple(image for image in insight.images(settings, namespace) if image != worker)
+    prepare = (training.prepare_image_name(namespace),) if insight.prepare_enabled(settings) else ()
+    managed = tuple(image for image in insight.images(settings, namespace) if image not in (worker, *prepare))
 
     return {"ollama": core[:2], "open-webui": core[2:], "open-terminal": (image_names(namespace, include_terminal=True)[-1],),
             "mcpo": (mcpo.image_name(namespace),), "web-search": (websearch.image_name(namespace),),
-            "swift": (worker,), "insight": managed}
+            "swift": (worker, *prepare), "insight": managed}
 
 
 # Choose the images that an export saves.
@@ -1062,18 +1063,21 @@ def tar_stats(path: Path) -> dict:
     return {"files": len(sizes), "bytes": sum(sizes)}
 
 
-# The configured secret files that a config export never includes, whatever their suffix.
-def config_secret_paths(project: Path, settings: config.Settings, *, exclude_file: Path | None = None) -> set[Path]:
-    """Resolved paths of the terminal key, Luntu accounts and keys, their passwords and the insight secrets."""
-    accounts = training.accounts_file(project, settings)
+# The secret paths that a config export never includes, whatever their suffix: the whole secrets folder of the
+# deployment, and any configured secret file outside it.
+def config_secret_paths(project: Path, settings: config.Settings, *, exclude_file: Path | None = None,
+                        config_dir: Path | None = None) -> set[Path]:
+    """Resolved secrets folders and the resolved paths of the configured secret files, which may lie elsewhere."""
     paths = {
+        assets.deployment_path(project, config.SECRETS_DIR),
         config.terminal_secret_path(project, settings.terminal_server_secret_file),
-        accounts,
-        training.passwords_file(accounts),
-        assets.deployment_path(project, training.SIGNING_KEY),
-        assets.deployment_path(project, training.RUNNER_KEY),
+        training.accounts_file(project, settings),
+        *training.ui_keys(project, settings),
+        training.passwords_file(training.accounts_file(project, settings)),
         *(insight.secret_file(settings, project, name) for name in insight.DASHBOARDS),
     }
+    if config_dir is not None:
+        paths.add(config_dir / config.SECRETS_DIR.name)
     if exclude_file is not None:
         paths.add(exclude_file)
     return {path.resolve() for path in paths}
@@ -1086,12 +1090,12 @@ def config_entries(config_dir: Path, *, exclude_file: Path | None,
     """Settings and saved Modelfiles, without configured secrets. Links stay links and must name an archived file."""
     if settings is None:
         settings = config.load(config_dir)
-    excluded = config_secret_paths(project or config_dir.parent, settings, exclude_file=exclude_file)
+    excluded = config_secret_paths(project or config_dir.parent, settings, exclude_file=exclude_file, config_dir=config_dir)
     selected = Path(os.path.abspath(mcpo_definition)) if mcpo_definition is not None else None
     files = sorted(path for path in config_dir.rglob("*")
                    if (path.suffix in CONFIG_SUFFIXES or path == selected or path.name == mcpo.DEFINITION)
                    and path.is_file()
-                   and path.resolve() not in excluded) if config_dir.is_dir() else []
+                   and not excluded.intersection({path.resolve(), *path.resolve().parents})) if config_dir.is_dir() else []
 
     # Links must resolve to a regular configuration file in this archive.
     regular = {path for path in files if not path.is_symlink()}
@@ -1237,7 +1241,7 @@ def source_entries(project: Path, *, exclude_file: Path | None = None) -> list[t
         if (relative.parts[0] in project_parts or relative.parts[0].startswith(".venv-before-install-")
                 or any(part.startswith(".loaf-") for part in relative.parts)
                 or any(relative.is_relative_to(directory) for directory in CHECKOUT_GENERATED_PATHS)
-                or path == exclude_file or path.name == "terminal-server.key.old"
+                or path == exclude_file or path.name == config.TERMINAL_SECRET.name + ".old"
                 or any(relative.is_relative_to(bundle) for bundle in bundle_dirs)):
             continue
         if path.exists() or path.is_symlink():
@@ -2271,7 +2275,7 @@ def restore_terminal_key(path: Path, key: bytes, *, group: str | None = None, pr
         yield
         return
 
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_secrets_directory(path.parent, group)
     with NamedTemporaryFile(dir=path.parent, prefix=TERMINAL_KEY_STAGING) as pending:
         pending.write(key)
         pending.flush()
@@ -2304,7 +2308,7 @@ def restore_managed_secret(path: Path, content: bytes, name: str, *, group: str 
         yield
         return
 
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_secrets_directory(path.parent, group)
     with NamedTemporaryFile(dir=path.parent, prefix=".loaf-managed-secrets-") as pending:
         pending.write(content)
         pending.flush()
@@ -3137,7 +3141,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
         cache = data_path(project, INSTALL_CACHE, checkout=(not system) if "source" in requested else None)
         installer_targets = project_file_targets(files / INSTALLER_ARCHIVE_ROOT, cache)
         terminal_key = config.terminal_secret_path(project, settings.terminal_server_secret_file)
-        previous_key = ((config_dir if system else terminal_key.parent) / "terminal-server.key.old"
+        previous_key = (terminal_key.parent / (config.TERMINAL_SECRET.name + ".old")
                         if rotate_terminal_key and terminal_key == active_key else None)
 
         # The key keeps its own content and mode; a restored settings file never replaces it.

@@ -58,6 +58,43 @@ def main():
     if not names:
         fail(f"{repository}@{commit} has no dataset files of an accepted type")
     print(f"{repository}@{commit}: {len(names)} files", flush=True)
+    sizes = {sibling.rfilename: getattr(sibling, "size", None) for sibling in info.siblings or []}
+    total_bytes = sum(sizes.get(name) or 0 for name in names)
+    if any(not isinstance(sizes.get(name), int) or sizes.get(name, 0) <= 0 for name in names):
+        total_bytes = 0
+    try:
+        from tqdm.auto import tqdm as base_tqdm
+    except ImportError:  # only in the host tests, where huggingface_hub is mocked
+        class base_tqdm:
+            def __init__(self, *args, **kwargs):
+                self.total, self.n = kwargs.get("total") or 0, 0
+            def update(self, n=1):
+                self.n += n
+            def close(self):
+                pass
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+    state = {"last": 0.0}
+
+    def progress_class(base):
+        class Progress(base_tqdm):
+            def __init__(self, *args, **kwargs):
+                kwargs["disable"] = True
+                super().__init__(*args, **kwargs)
+            def update(self, n=1):
+                super().update(n)
+                if total_bytes and self.total:
+                    done = base + min(self.n, self.total)
+                    now = time.monotonic()
+                    if done >= total_bytes or now - state["last"] >= 0.5:
+                        state["last"] = now
+                        print(json.dumps({"download_progress": {
+                            "done": done, "total": total_bytes,
+                            "progress": round(min(1.0, done / total_bytes), 4)}}), flush=True)
+        return Progress
+
     folder = repository.replace("/", "--")
     if os.path.exists(f"{TARGET}/{folder}"):
         folder = f"{folder}--{commit[:12]}"
@@ -67,11 +104,17 @@ def main():
     staging = f"{TARGET}/.incoming-{os.getpid()}"
     shutil.rmtree(staging, ignore_errors=True)
     files = {}
+    base = 0
     try:
         for number, name in enumerate(names, 1):
             print(f"[{number}/{len(names)}] {name}", flush=True)
-            path = hf_hub_download(repository, name, revision=commit, repo_type=kind, local_dir=staging)
+            path = hf_hub_download(repository, name, revision=commit, repo_type=kind, local_dir=staging,
+                                   **({"tqdm_class": progress_class(base)} if total_bytes else {}))
             files[name] = {"size": os.path.getsize(path), "sha256": sha256(path)}
+            base += sizes.get(name) or 0
+            if not total_bytes:
+                print(json.dumps({"download_progress": {
+                    "done": number, "total": len(names), "progress": round(number / len(names), 4)}}), flush=True)
         shutil.rmtree(f"{staging}/.cache", ignore_errors=True)
         with open(f"{staging}/loaf-download.json", "w", encoding="utf-8") as stream:
             json.dump({"format": 1, "kind": kind, "repository": repository, "revision": revision, "commit": commit,

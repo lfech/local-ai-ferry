@@ -18,10 +18,12 @@ import time
 
 from aiohttp import web
 
-from . import autobatch, jobs
+from . import autobatch, jobs, metrics
 from .dockerapi import Docker, DockerError
-from .template import (LABEL_JOB, LABEL_NAMESPACE, LABEL_TYPE, Config, container_body, download_body, train_body,
-                       volume_mount)
+from .template import (LABEL_JOB, LABEL_NAMESPACE, LABEL_TYPE, Config, container_body, download_body,
+                       evaluate_body, export_convert_body, export_discard_body, export_finish_body,
+                       export_prepare_body, export_register_body, prepare_body, promote_convert_body,
+                       promote_helper_body, train_body, volume_mount)
 from .workers import source
 
 LOG = logging.getLogger("luntu.runner")
@@ -29,6 +31,8 @@ PORT = 8090
 SWIFT_FOLDER = "/opt/loaf-swift"
 ACTIVE = ("queued", "running", "retrying")
 MAX_LOG_LINES = 2000
+# The grace period of `docker stop`: the worker passes SIGTERM to all its processes, so a longer wait only delays a hang.
+STOP_SECONDS = 10
 GPU_CACHE_SECONDS = 5
 FINGERPRINT = re.compile(r"[0-9a-f]{1,64}")
 KEEP_FINISHED_SECONDS = 3600
@@ -57,13 +61,29 @@ class Job:
     started: str | None = None
     finished: str | None = None
     done_at: float | None = None
+    phase: str | None = None
+    progress: float | None = None
 
     @property
     def id(self) -> str:
         return self.spec["id"]
 
     def public(self) -> dict:
-        return {"id": self.id, "type": self.spec.get("type"), "status": self.status, "attempt": len(self.attempts),
+        kind = self.spec.get("type")
+        state = (metrics.prepare_state(self.lines) if kind == jobs.PREPARE_TYPE
+                 else metrics.download_state(self.lines) if kind == "download" else None)
+        shown = {}
+        if state:
+            shown = {"progress": state["progress"], "phase": state["label"]}
+            if state.get("failed"):
+                shown.update(failed=state["failed"], failed_percent=state["failed_percent"],
+                             failed_total_percent=state["failed_total_percent"])
+        elif self.spec.get("type") in (jobs.EXPORT_TYPE, jobs.EVALUATE_TYPE, jobs.PROMOTE_TYPE):
+            if self.progress is not None:
+                shown["progress"] = self.progress
+            if self.phase is not None:
+                shown["phase"] = self.phase
+        return {**shown, "id": self.id, "type": self.spec.get("type"), "status": self.status, "attempt": len(self.attempts),
                 "attempts": self.attempts, "autobatch": self.autobatch, "exit_code": self.exit_code,
                 "error": self.error, "created": self.created, "started": self.started, "finished": self.finished}
 
@@ -89,9 +109,11 @@ class Runner:
         self.tasks: list[asyncio.Task] = []
 
     # --- Short-lived probe workers: schema, GPUs, model types ---
-    async def probe(self, command: list[str], *, mounts=(), device_ids=(), timeout=300) -> str:
-        body = container_body(self.config, entrypoint="python3", command=command, mounts=list(mounts), env={},
-                              labels={LABEL_JOB: "probe", LABEL_TYPE: "probe"}, device_ids=device_ids, tmpfs="1g")
+    async def probe(self, command: list[str], *, mounts=(), device_ids=(), network: str = "none", env=None,
+                    timeout=300, user: str = "1000:1000") -> str:
+        body = container_body(self.config, entrypoint="python3", command=command, mounts=list(mounts),
+                              env=dict(env or {}), labels={LABEL_JOB: "probe", LABEL_TYPE: "probe"},
+                              device_ids=device_ids, network=network, tmpfs="1g", user=user)
         name = f"{self.config.namespace}-luntu-probe-{os.urandom(4).hex()}"
         container = await self.docker.create(name, body)
         try:
@@ -110,7 +132,7 @@ class Runner:
         return self.image_id
 
     async def schema(self, command: str) -> dict:
-        """`{swift_version, groups, refused, managed, image_id}` for `pt` or `sft`, cached by image ID."""
+        """`{swift_version, groups, refused, managed, image_id}` for `pt`, `sft` or `rlhf`, cached by image ID."""
         if command not in jobs.TRAIN_TYPES.values():
             raise KeyError(command)
         async with self.schema_lock:
@@ -135,7 +157,7 @@ class Runner:
             return self.schemas[command]
 
     async def field_index(self) -> dict[str, dict]:
-        return {command: jobs.schema_index(await self.schema(command)) for command in ("pt", "sft")}
+        return {command: jobs.schema_index(await self.schema(command)) for command in ("pt", "sft", "rlhf")}
 
     async def gpu_info(self) -> dict:
         busy = {"running": sum(j.status in ("running", "retrying") for j in self.jobs.values()),
@@ -162,6 +184,75 @@ class Runner:
             self.models_cache = (fingerprint, last_json_line(out))
         return self.models_cache[1]
 
+    # RUI-17, EXP-5: ask the shared register script whether the name is free, replaceable by an earlier export or
+    # protected (kept or another model), reading the export history read-only over the internal LLM network.
+    async def ollama_models(self) -> list[dict]:
+        out = await self.probe(["-I", f"{SWIFT_FOLDER}/register.py", "--list"],
+                               network=self.config.llm_network, env={"LOAF_OLLAMA_URL": self.config.llm_url},
+                               timeout=60)
+        try:
+            result = last_json_line(out)
+        except ValueError as exc:
+            raise RuntimeError(f"the model list printed no JSON: {out.strip()[-300:]}") from exc
+        models = result.get("models") if isinstance(result, dict) else None
+        if not isinstance(models, list):
+            raise RuntimeError("the model list did not print a JSON model list")
+        return [model for model in models if isinstance(model, dict)]
+
+    async def rename_research_model(self, old: str, new: str) -> dict:
+        # The research model folders were created by loaf as root; this fixed volume helper has no network or capabilities.
+        out = await self.probe(["-I", "-c", source("models")],
+                               mounts=[volume_mount(self.config.models_volume, "/models")],
+                               env={"LOAF_LUNTU_MODELS": json.dumps({"old": old, "new": new})}, timeout=60,
+                               user="0:0")
+        try:
+            result = last_json_line(out)
+        except ValueError as exc:
+            raise RuntimeError(f"the model rename printed no JSON: {out.strip()[-300:]}") from exc
+        if not isinstance(result, dict):
+            raise RuntimeError("the model rename did not print a JSON result")
+        return result
+
+    async def ollama_delete(self, name: str) -> dict:
+        out = await self.probe(["-I", f"{SWIFT_FOLDER}/register.py", "--delete"], network=self.config.llm_network,
+                               env={"LOAF_LUNTU_OLLAMA_MODEL": name, "LOAF_OLLAMA_URL": self.config.llm_url}, timeout=60)
+        try:
+            result = last_json_line(out)
+        except ValueError as exc:
+            raise RuntimeError(f"the delete printed no JSON: {out.strip()[-300:]}") from exc
+        if not isinstance(result, dict):
+            raise RuntimeError("the delete did not print a JSON result")
+        return result
+
+    async def ollama_rename(self, name: str, new_name: str) -> dict:
+        out = await self.probe(["-I", f"{SWIFT_FOLDER}/register.py", "--rename"], network=self.config.llm_network,
+                               env={"LOAF_LUNTU_OLLAMA_MODEL": name, "LOAF_LUNTU_OLLAMA_NEW_NAME": new_name,
+                                    "LOAF_OLLAMA_URL": self.config.llm_url}, timeout=120)
+        try:
+            result = last_json_line(out)
+        except ValueError as exc:
+            raise RuntimeError(f"the rename printed no JSON: {out.strip()[-300:]}") from exc
+        if not isinstance(result, dict):
+            raise RuntimeError("the rename did not print a JSON result")
+        return result
+
+    async def check_export(self, name: str) -> dict:
+        normalized = jobs.export_name(name)
+        if normalized is None or normalized != name:
+            raise ValueError("name must be a normalized Ollama model name with a tag")
+        out = await self.probe(["-I", f"{SWIFT_FOLDER}/register.py", "--check"],
+                               mounts=[volume_mount(self.config.training_volume, "/runs", readonly=True)],
+                               network=self.config.llm_network,
+                               env={"LOAF_LUNTU_EXPORT_NAME": name, "LOAF_EXPORT_ROOT": "/runs/exports",
+                                    "LOAF_OLLAMA_URL": self.config.llm_url})
+        try:
+            result = last_json_line(out)
+        except ValueError as exc:
+            raise RuntimeError(f"the export check printed no JSON: {out.strip()[-300:]}") from exc
+        if not isinstance(result, dict):
+            raise RuntimeError("the export check did not print a JSON object")
+        return result
+
     # --- Jobs ---
     def prune(self):
         """Forget jobs that finished long ago; Luntu's ledger holds their outcome."""
@@ -172,7 +263,8 @@ class Runner:
     async def submit(self, spec) -> tuple[Job | None, list[str]]:
         self.prune()
         errors = jobs.validate_job(spec, await self.field_index() if spec.get("type") in jobs.TRAIN_TYPES else {},
-                                   online=self.config.online and bool(self.config.online_network))
+                                   online=self.config.online and bool(self.config.online_network),
+                                   prepare=bool(self.config.prepare_image and self.config.sources_host))
         if not errors and spec["id"] in self.jobs:
             errors.append("a job with this id exists")
         if errors:
@@ -189,11 +281,13 @@ class Runner:
         if job.status == "queued":
             self.finish(job, "cancelled")
         elif job.container:
-            await self.docker.stop(job.container)
+            await self.docker.stop(job.container, STOP_SECONDS)
 
     def finish(self, job: Job, status: str, error: str | None = None):
         job.status, job.finished, job.done_at = status, now(), time.monotonic()
         job.error = error or job.error
+        if job.spec.get("type") in (jobs.EXPORT_TYPE, jobs.PROMOTE_TYPE) and status != "running":
+            job.phase = None
 
     # RUI-11
     def batch_for(self, job: Job, gpus: dict) -> dict:
@@ -214,21 +308,24 @@ class Runner:
             dtype=str(arguments.get("torch_dtype") or ("float32" if not available else info.dtype)),
             max_length=int(arguments.get("max_length") or 2048),
             checkpointing=bool(arguments.get("gradient_checkpointing", True)), global_batch=request["global_batch"],
-            gpus=available, lora_rank=int(arguments.get("lora_rank") or 8), overrides=overrides)
+            gpus=available, lora_rank=int(arguments.get("lora_rank") or 8), overrides=overrides,
+            row_tokens=request.get("row_tokens"))
 
-    async def run_container(self, job: Job, name: str, body: dict, *, follow_log: bool = False) -> tuple[int, str, bool]:
+    async def run_container(self, job: Job, name: str, body: dict, *, follow_log: bool = False,
+                            respect_cancel: bool = True) -> tuple[int, str, bool]:
         """Create, start and wait for one worker; the exit code, its last log lines and whether Docker OOM-killed it."""
-        if job.cancelled:
+        if respect_cancel and job.cancelled:
             raise Cancelled()
         container = await self.docker.create(name, body)
-        job.container = container
+        if respect_cancel:
+            job.container = container
         try:
             # A cancel that came while the container was created found no container to stop: look again at each step.
-            if job.cancelled:
+            if respect_cancel and job.cancelled:
                 raise Cancelled()
             await self.docker.start(container)
-            if job.cancelled:
-                await self.docker.stop(container)
+            if respect_cancel and job.cancelled:
+                await self.docker.stop(container, STOP_SECONDS)
             waiting = asyncio.ensure_future(self.docker.wait(container))
             while not waiting.done():
                 await asyncio.wait({waiting}, timeout=2)
@@ -243,7 +340,8 @@ class Runner:
             state = (await self.docker.inspect(container))["State"]
             return code, text, bool(state.get("OOMKilled"))
         finally:
-            job.container = None
+            if respect_cancel:
+                job.container = None
             await self.docker.remove(container)
 
     async def run_train(self, job: Job):
@@ -277,6 +375,20 @@ class Runner:
             job.status = "retrying"
             batch = job.autobatch = retry
 
+    async def run_prepare(self, job: Job):
+        """A data-preparation job queues with the training jobs, so that it never shares a GPU with one. It uses the
+        assigned GPUs when the probe finds any, and the CPU otherwise."""
+        job.status = "running"
+        gpus = await self.gpu_info()
+        body = prepare_body(self.config, job.spec, gpu=bool(gpus["gpus"]) and not self.config.cpu_mode)
+        code, _, killed = await self.run_container(job, f"{self.config.namespace}-luntu-{job.id}-1", body, follow_log=True)
+        job.exit_code = code
+        if job.cancelled:
+            return self.finish(job, "cancelled")
+        last = [line for line in job.lines if line.strip()][-1:] or ["no output"]
+        self.finish(job, "succeeded" if code == 0 else "failed",
+                    None if code == 0 else "host memory ran out" if killed else last[0][:300])
+
     async def run_download(self, job: Job):
         job.status = "running"
         code, _, _ = await self.run_container(job, f"{self.config.namespace}-luntu-{job.id}-1",
@@ -287,6 +399,174 @@ class Runner:
         last = [line for line in job.lines if line.strip()][-1:] or ["no output"]
         self.finish(job, "succeeded" if code == 0 else "failed", None if code == 0 else last[0][:300])
 
+    @staticmethod
+    def export_error(text: str, fallback: str = "the export failed") -> str:
+        """The last non-empty output line without a leading `error:`, trimmed to the error length of a job."""
+        for line in reversed((text or "").splitlines()):
+            line = line.strip()
+            if not line:
+                continue
+            if line.startswith("error:"):
+                line = line[len("error:"):].strip()
+            if line:
+                return line[:300]
+        return fallback[:300]
+
+    async def discard_export(self, job: Job):
+        """Best-effort cleanup of an unfinished pending export; it keeps a completed pending export for reuse."""
+        try:
+            await self.run_container(job, f"{self.config.namespace}-luntu-{job.id}-discard",
+                                     export_discard_body(self.config, job.spec), follow_log=False, respect_cancel=False)
+        except Exception as exc:
+            LOG.info("cleaning up export %s failed: %s", job.id, exc)
+
+    # RUI-17, EXP-5: convert one checkpoint (networkless), register it in Ollama over research-llm, then atomically
+    # finish the pending export folder. Other jobs of the training lane wait while it runs.
+    async def run_export(self, job: Job):
+        spec = job.spec
+        prefix = f"{self.config.namespace}-luntu-{job.id}"
+        job.status = "running"
+        job.lines = []
+        job.phase, job.progress = "Preparing export", 0.05
+        error = None
+        try:
+            code, text, killed = await self.run_container(job, f"{prefix}-prepare", export_prepare_body(self.config, spec))
+            job.exit_code = code
+            if job.cancelled:
+                await self.discard_export(job)
+                return self.finish(job, "cancelled")
+            if code != 0:
+                error = self.export_error(text, "preparing the export failed")
+            else:
+                try:
+                    prepared = last_json_line(text)
+                except ValueError:
+                    prepared = None
+                if not isinstance(prepared, dict) or not isinstance(prepared.get("reuse"), bool):
+                    error = "the export preparation printed no JSON"
+                elif not prepared["reuse"]:
+                    job.phase, job.progress = "Converting to GGUF", 0.3
+                    image_id = await self.get_image_id()
+                    code, text, killed = await self.run_container(
+                        job, f"{prefix}-convert", export_convert_body(self.config, spec, image_id=image_id),
+                        follow_log=True)
+                    job.exit_code = code
+                    if job.cancelled:
+                        await self.discard_export(job)
+                        return self.finish(job, "cancelled")
+                    if code != 0:
+                        error = self.export_error(text, "host memory ran out" if killed else "converting to GGUF failed")
+                if error is None:
+                    job.phase, job.progress = "Registering in Ollama", 0.75
+                    code, text, killed = await self.run_container(
+                        job, f"{prefix}-register", export_register_body(self.config, spec), follow_log=True)
+                    job.exit_code = code
+                    if job.cancelled:
+                        await self.discard_export(job)
+                        return self.finish(job, "cancelled")
+                    if code != 0:
+                        error = self.export_error(text, "registering the export in Ollama failed")
+                    else:
+                        job.phase, job.progress = "Saving export", 0.95
+                        code, text, killed = await self.run_container(
+                            job, f"{prefix}-finish", export_finish_body(self.config, spec))
+                        job.exit_code = code
+                        if job.cancelled:
+                            await self.discard_export(job)
+                            return self.finish(job, "cancelled")
+                        if code != 0:
+                            error = self.export_error(text, "saving the export failed")
+        except Cancelled:
+            if job.cancelled:
+                await self.discard_export(job)
+                return self.finish(job, "cancelled")
+            raise
+        except Exception as exc:
+            LOG.exception("export job %s failed", job.id)
+            error = f"{type(exc).__name__}: {exc}"[:300]
+        if error is not None:
+            await self.discard_export(job)
+            return self.finish(job, "failed", error[:300])
+        job.progress, job.phase = 1.0, None
+        self.finish(job, "succeeded")
+
+    async def discard_promote(self, job: Job):
+        """Best-effort cleanup of a promotion's hidden staging folder; a finished model is never touched."""
+        try:
+            await self.run_container(job, f"{self.config.namespace}-luntu-{job.id}-discard",
+                                     promote_helper_body(self.config, job.spec, "discard"),
+                                     follow_log=False, respect_cancel=False)
+        except Exception as exc:
+            LOG.info("cleaning up promotion %s failed: %s", job.id, exc)
+
+    # G4: stage a merged/copied research model in a hidden folder, then atomically publish it under /models/NAME.
+    async def run_promote(self, job: Job):
+        spec = job.spec
+        prefix = f"{self.config.namespace}-luntu-{job.id}"
+        job.status = "running"
+        job.lines = []
+        job.phase, job.progress = "Preparing research model", 0.05
+        error = None
+        try:
+            code, text, killed = await self.run_container(
+                job, f"{prefix}-prepare", promote_helper_body(self.config, spec, "prepare"))
+            job.exit_code = code
+            if job.cancelled:
+                await self.discard_promote(job)
+                return self.finish(job, "cancelled")
+            if code != 0:
+                error = self.export_error(text, "preparing the research model failed")
+            else:
+                job.phase, job.progress = "Merging into a research model", 0.3
+                image_id = await self.get_image_id()
+                code, text, killed = await self.run_container(
+                    job, f"{prefix}-convert", promote_convert_body(self.config, spec, image_id=image_id),
+                    follow_log=True)
+                job.exit_code = code
+                if job.cancelled:
+                    await self.discard_promote(job)
+                    return self.finish(job, "cancelled")
+                if code != 0:
+                    error = self.export_error(
+                        text, "host memory ran out" if killed else "creating the research model failed")
+                if error is None:
+                    job.phase, job.progress = "Saving research model", 0.9
+                    code, text, killed = await self.run_container(
+                        job, f"{prefix}-finish", promote_helper_body(self.config, spec, "finish"))
+                    job.exit_code = code
+                    if code != 0:
+                        error = self.export_error(text, "saving the research model failed")
+                    elif job.cancelled:
+                        return self.finish(job, "cancelled")
+        except Cancelled:
+            if job.cancelled:
+                await self.discard_promote(job)
+                return self.finish(job, "cancelled")
+            raise
+        except Exception as exc:
+            LOG.exception("promotion job %s failed", job.id)
+            error = f"{type(exc).__name__}: {exc}"[:300]
+        if error is not None:
+            await self.discard_promote(job)
+            return self.finish(job, "failed", error[:300])
+        job.progress, job.phase = 1.0, None
+        self.finish(job, "succeeded")
+
+    async def run_evaluate(self, job: Job):
+        job.status, job.phase, job.progress = "running", "Evaluating", 0.1
+        image_id = await self.get_image_id()
+        code, text, killed = await self.run_container(
+            job, f"{self.config.namespace}-luntu-{job.id}-eval",
+            evaluate_body(self.config, job.spec, image_id=image_id), follow_log=True)
+        job.exit_code = code
+        if job.cancelled:
+            return self.finish(job, "cancelled")
+        if code == 0:
+            job.progress, job.phase = 1.0, None
+            return self.finish(job, "succeeded")
+        last = [line for line in (text or "").splitlines() if line.strip()][-1:] or ["the evaluation failed"]
+        self.finish(job, "failed", "host memory ran out" if killed else last[0][:300])
+
     # RES-3, RUI-10
     async def lane(self, name: str):
         while True:
@@ -295,7 +575,18 @@ class Runner:
                 continue
             job.started = now()
             try:
-                await (self.run_download if name == "download" else self.run_train)(job)
+                if name == "download":
+                    await self.run_download(job)
+                elif job.spec.get("type") == jobs.PREPARE_TYPE:
+                    await self.run_prepare(job)
+                elif job.spec.get("type") == jobs.EXPORT_TYPE:
+                    await self.run_export(job)
+                elif job.spec.get("type") == jobs.EVALUATE_TYPE:
+                    await self.run_evaluate(job)
+                elif job.spec.get("type") == jobs.PROMOTE_TYPE:
+                    await self.run_promote(job)
+                else:
+                    await self.run_train(job)
             except asyncio.CancelledError:
                 raise
             except Cancelled:
@@ -323,7 +614,10 @@ class Runner:
         code = await self.docker.wait(container)
         await self.docker.remove(container)
         job.exit_code, job.container = code, None
-        self.finish(job, "cancelled" if job.cancelled else "succeeded" if code == 0 else "failed")
+        status = "cancelled" if job.cancelled else "succeeded" if code == 0 else "failed"
+        if status == "succeeded" and job.spec.get("type") == jobs.EXPORT_TYPE:
+            job.progress = 1.0
+        self.finish(job, status)
 
 
 # --- HTTP ---
@@ -369,19 +663,105 @@ def make_app(runner: Runner) -> web.Application:
         return web.json_response({"lines": job.lines[offset:], "next": len(job.lines), "status": job.status})
 
     async def gpus(request):
-        return web.json_response(await runner.gpu_info())
+        info = await runner.gpu_info()
+        try:
+            first = Path("/proc/stat").read_text().splitlines()[0].split()
+            await asyncio.sleep(0.1)
+            second = Path("/proc/stat").read_text().splitlines()[0].split()
+            a = [int(value) for value in first[1:9]]
+            b = [int(value) for value in second[1:9]]
+            total = sum(b) - sum(a)
+            idle = (b[3] + b[4]) - (a[3] + a[4])
+            if total > 0:
+                info["cpu"] = round(100 * (1 - idle / total), 1)
+        except (OSError, ValueError, IndexError):
+            pass
+        return web.json_response(info)
 
     async def schema(request):
         try:
             return web.json_response(await runner.schema(request.match_info["command"]))
         except KeyError:
-            return web.json_response({"error": "the command is pt or sft"}, status=404)
+            return web.json_response({"error": "the command is pt, sft or rlhf"}, status=404)
 
     async def models(request):
         fingerprint = request.query.get("fingerprint", "")
         if not FINGERPRINT.fullmatch(fingerprint):
             return web.json_response({"error": "fingerprint must be hex"}, status=400)
         return web.json_response(await runner.model_types(fingerprint))
+
+    async def ollama_models(request):
+        try:
+            answer = await runner.ollama_models()
+        except Exception as exc:
+            LOG.warning("Ollama model list failed: %s", exc)
+            return web.json_response({"error": str(exc)[:400] or "the model list failed"}, status=502)
+        return web.json_response({"models": answer})
+
+    async def rename_research_model(request):
+        try:
+            data = await request.json()
+        except ValueError:
+            return web.json_response({"error": "the body is not JSON"}, status=400)
+        if not isinstance(data, dict) or not isinstance(data.get("old"), str) or not isinstance(data.get("new"), str):
+            return web.json_response({"error": "old and new model paths are required"}, status=400)
+        try:
+            answer = await runner.rename_research_model(data["old"], data["new"])
+        except Exception as exc:
+            LOG.warning("Research model rename failed: %s", exc)
+            return web.json_response({"error": str(exc)[:400] or "the rename failed"}, status=502)
+        return web.json_response(answer)
+
+    async def ollama_delete(request):
+        try:
+            data = await request.json()
+        except ValueError:
+            return web.json_response({"error": "the body is not JSON"}, status=400)
+        if not isinstance(data, dict):
+            return web.json_response({"error": "the body must be an object"}, status=400)
+        name = jobs.export_name(data.get("name"))
+        if name is None:
+            return web.json_response({"error": "name must be a valid Ollama model name"}, status=400)
+        try:
+            answer = await runner.ollama_delete(name)
+        except Exception as exc:
+            LOG.warning("Ollama delete failed: %s", exc)
+            return web.json_response({"error": str(exc)[:400] or "the delete failed"}, status=502)
+        return web.json_response(answer)
+
+    async def ollama_rename(request):
+        try:
+            data = await request.json()
+        except ValueError:
+            return web.json_response({"error": "the body is not JSON"}, status=400)
+        if not isinstance(data, dict):
+            return web.json_response({"error": "the body must be an object"}, status=400)
+        name, new_name = jobs.export_name(data.get("name")), jobs.export_name(data.get("new"))
+        if name is None or new_name is None:
+            return web.json_response({"error": "name and new must be valid Ollama model names"}, status=400)
+        try:
+            answer = await runner.ollama_rename(name, new_name)
+        except Exception as exc:
+            LOG.warning("Ollama rename failed: %s", exc)
+            return web.json_response({"error": str(exc)[:400] or "the rename failed"}, status=502)
+        return web.json_response(answer)
+
+    async def export_check(request):
+        try:
+            data = await request.json()
+        except ValueError:
+            return web.json_response({"error": "the body is not JSON"}, status=400)
+        if not isinstance(data, dict):
+            return web.json_response({"error": "the body must be an object"}, status=400)
+        name = jobs.export_name(data.get("name"))
+        if name is None:
+            return web.json_response({"error": "name must be a valid Ollama model name, such as model:latest"}, status=400)
+        try:
+            answer = await runner.check_export(name)
+        except Exception as exc:
+            LOG.warning("export check failed: %s", exc)
+            return web.json_response({"error": str(exc)[:400] or "the export check failed"}, status=502)
+        return web.json_response(answer)
 
     @web.middleware
     async def errors(request, handler):
@@ -396,7 +776,10 @@ def make_app(runner: Runner) -> web.Application:
     app = web.Application(middlewares=[authenticate, errors], client_max_size=1 << 20)
     app.add_routes([web.get("/health", health), web.post("/jobs", post_job), web.get("/jobs/{id}", get_job),
                     web.post("/jobs/{id}/cancel", cancel_job), web.get("/jobs/{id}/log", job_log),
-                    web.get("/gpus", gpus), web.get("/schema/{command}", schema), web.get("/models", models)])
+                    web.get("/gpus", gpus), web.get("/schema/{command}", schema), web.get("/models", models),
+                    web.get("/ollama/models", ollama_models), web.post("/models/rename", rename_research_model),
+                    web.post("/ollama/delete", ollama_delete),
+                    web.post("/ollama/rename", ollama_rename), web.post("/export/check", export_check)])
     return app
 
 

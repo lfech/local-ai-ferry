@@ -109,9 +109,19 @@ def main():
     print(f"--- attempt {job['attempt']}: per-device batch {job['batch']['per_device_batch']}, accumulation "
           f"{job['batch']['grad_accum']}, {job['batch']['nproc']} process(es)", file=log)
     prepare_evaluation(job)
-    child = subprocess.Popen(["swift", job["command"], *job["argv"]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    # swift starts torchrun and its ranks as children and does not forward a signal: its own process group lets
+    # `docker stop` reach all of them at once instead of waiting for the kill after the grace period.
+    child = subprocess.Popen(["swift", job["command"], *job["argv"]], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+
+    def stop_group(*_):
+        try:
+            os.killpg(child.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
     for number in (signal.SIGTERM, signal.SIGINT):
-        signal.signal(number, lambda *_: child.terminate())
+        signal.signal(number, stop_group)
     pending = b""
     for block in iter(lambda: child.stdout.read1(65536), b""):
         parts = re.split(rb"[\r\n]", pending + block)

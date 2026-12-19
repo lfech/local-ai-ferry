@@ -56,7 +56,19 @@ OPENLIT_IMAGE_HASH = "ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec
 OPENLIT_CLICKHOUSE_IMAGE = "clickhouse/clickhouse-server:26.3.62.3"
 OPENLIT_CLICKHOUSE_IMAGE_HASH = "de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a"
 WEB_SEARCH_IMAGE_HASH = "dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a"
-TERMINAL_SECRET = Path("config/terminal-server.key")
+# Every secret file that loaf manages lives in one folder, named after the part it belongs to (CFG-5).
+SECRETS_DIR = Path("config/secrets")
+SECRET_SUFFIX = ".secret"
+TERMINAL_SECRET = SECRETS_DIR / "terminal-server.secret"
+ACCOUNTS_SECRET = SECRETS_DIR / "research-ui-accounts.secret"
+OPENLIT_SECRET = SECRETS_DIR / "insight-openlit.secret"
+# The secret keys whose default moves into the settings directory of the system deployment.
+SYSTEM_SECRET_KEYS = {"terminal_server_secret_file": TERMINAL_SECRET, "research_ui_accounts_file": ACCOUNTS_SECRET,
+                      "insight_openlit_secret_file": OPENLIT_SECRET}
+# Where the dataset sources are by default: below the project's data folder, and below the system data folder in the
+# system deployment (RUI-5).
+SOURCES_DIR = Path("data/datasets")
+SYSTEM_SOURCES_DIR = Path("datasets")
 # A service's enabled value: never, with the serving profile, or with loaf run insight or loaf run research.
 SERVICE_MODES = ("false", "true", "manual")
 # Open WebUI's terminal proxy gives a request 300 seconds; the command wait leaves time for the rest.
@@ -611,10 +623,12 @@ class Settings:
     research_training_enabled: bool = setting("research.training", boolean_value, False)
     research_ui_enabled: str = setting("research.ui", service_mode_value, "false")
     research_ui_port: int = setting("research.ui", port_value, 3002, env="LOAF_RESEARCH_UI_PORT")
-    research_ui_accounts_file: Path = setting("research.ui", path_value, Path("config/research-ui.accounts"))
-    # A host folder that Luntu mounts read-only at /data, whether the runner may start Hugging Face download jobs
-    # (Luntu itself never has a route out), and the GPUs that the runner gives to training jobs.
-    research_ui_data_dir: Path | None = setting("research.ui", optional_path_value, None)
+    research_ui_accounts_file: Path = setting("research.ui", path_value, ACCOUNTS_SECRET)
+    # The folder of dataset sources: each subfolder is one source, which Luntu mounts read-only at /sources. Blank turns
+    # it off. Whether the runner may prepare a source with the dataprep image, whether it may start Hugging Face
+    # download jobs (Luntu itself never has a route out), and the GPUs that the runner gives to jobs.
+    research_ui_sources_dir: Path | None = setting("research.ui", optional_path_value, SOURCES_DIR)
+    research_ui_prepare: bool = setting("research.ui", boolean_value, False)
     research_ui_online: bool = setting("research.ui", boolean_value, False)
     research_ui_gpus: str = setting("research.ui", gpus_value, "all", env="LOAF_RESEARCH_UI_GPUS")
 
@@ -630,7 +644,7 @@ class Settings:
     insight_openlit_bind_address: str = setting("insight.openlit", address_value, "127.0.0.1",
                                                  env="LOAF_INSIGHT_OPENLIT_BIND_ADDRESS")
     insight_openlit_url: str | None = setting("insight.openlit", public_url_value, None)
-    insight_openlit_secret_file: Path = setting("insight.openlit", path_value, Path("config/insight-openlit.env"))
+    insight_openlit_secret_file: Path = setting("insight.openlit", path_value, OPENLIT_SECRET)
 
     run_docker_tests: bool = setting("tests", boolean_value, False)
     run_gpu_tests: bool = setting("tests", boolean_value, False)
@@ -818,9 +832,13 @@ def load(*directories: Path, system: bool = False) -> Settings:
     """Apply settings from each directory in order, starting with the built-ins."""
     values = {}
     for directory in dict.fromkeys(directories):
-        if (system and directory == directories[-1]
-                and values.get("terminal_server_secret_file", TERMINAL_SECRET) == TERMINAL_SECRET):
-            values["terminal_server_secret_file"] = directory / TERMINAL_SECRET.name
+        if system and directory == directories[-1]:
+            # The system deployment keeps its secrets in the secrets folder of its settings directory.
+            for key, default in SYSTEM_SECRET_KEYS.items():
+                if values.get(key, default) == default:
+                    values[key] = directory / Path(*default.parts[1:])
+            if values.get("research_ui_sources_dir", SOURCES_DIR) == SOURCES_DIR:
+                values["research_ui_sources_dir"] = SYSTEM_SOURCES_DIR
         values.update(_layer_values(directory))
 
     # system_config selects a layer and is not a deployment setting.

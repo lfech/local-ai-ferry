@@ -27,6 +27,9 @@ from . import assets, config, locks, models, setup
 IMAGE = "loaf/swift"
 # Luntu's image, shared by Luntu, the runner and the gate.
 UI_IMAGE = "loaf/luntu"
+# The optional data-preparation worker image (RUI-15), built by its own service while [research.ui] prepare is true.
+PREPARE_IMAGE = "loaf/dataprep"
+PREPARE_SERVICE = "research-dataprep"
 # Luntu itself, which has no route out and no Docker socket.
 UI_SERVICE = "research-ui"
 # The only research service with the Docker socket; it starts the workers.
@@ -36,11 +39,12 @@ GATE_SERVICE = "research-ui-gate"
 # Builds the worker image and never runs: a service of its own, because Luntu's service builds loaf/luntu.
 WORKER_SERVICE = "research-worker"
 GATE_SCRIPT = assets.DATA_DIR / "docker/luntu/gate.py"
-# The two secrets that loaf generates when [research.ui] is enabled, in the deployment's config folder: the key that
-# signs the gate's account headers (the gate and Luntu read it) and the bearer key of Luntu's calls to the runner
-# (Luntu and the runner read it).
-SIGNING_KEY = Path("config/research-ui.signing.key")
-RUNNER_KEY = Path("config/luntu-runner.key")
+# The secrets that loaf generates when [research.ui] is enabled, beside the accounts file in the secrets folder: the key
+# that signs the gate's account headers (the gate and Luntu read it) and the bearer key of Luntu's calls to the runner
+# (Luntu and the runner read it), and the plain-text passwords that no container reads.
+SIGNING_KEY = "research-ui-signing" + config.SECRET_SUFFIX
+RUNNER_KEY = "research-ui-runner" + config.SECRET_SUFFIX
+PASSWORDS_FILE = "research-ui-passwords" + config.SECRET_SUFFIX
 # Luntu runs as this user, so it must be able to read both keys and write its volume.
 UI_USER = 1000
 # Luntu's own volume, which holds its ledger of projects, datasets and runs.
@@ -83,6 +87,11 @@ class TrainingError(ValueError):
 # Tag the worker image with the deployment namespace.
 def image_name(namespace: str) -> str:
     return f"{IMAGE}:{config.namespace_name(namespace) or 'latest'}"
+
+
+# Tag the data-preparation image with the deployment namespace.
+def prepare_image_name(namespace: str) -> str:
+    return f"{PREPARE_IMAGE}:{config.namespace_name(namespace) or 'latest'}"
 
 
 # The volume that holds the worker's adapters, evaluations, exports and Luntu's runs.
@@ -137,6 +146,22 @@ def worker_command(namespace: str, checkpoint: str, export: str, quantization: s
                "--mount", f"type=volume,src={volume},dst=/exports,volume-subpath={EXPORTS_FOLDER}/{export}"]
     arguments = [checkpoint, "--quantization", quantization, *(["--template", template] if template else [])]
     return [*command, "--entrypoint", "python3", image_name(namespace), f"{SCRIPTS}/export.py", *arguments]
+
+
+# The command of the export registration step. It joins only the research-llm network, sees the export history
+# read-only and may write only the pending export's folder, so it registers the GGUF through Ollama's HTTP API while
+# chat serving keeps running (EXP-5, RUI-6).
+def registration_command(namespace: str, name: str, pending: str) -> list[str]:
+    volume = volume_name(namespace)
+    command = [*base_command(network=f"{namespace}_{LLM_NETWORK}"), "--label", f"{NAMESPACE_LABEL}={namespace}",
+               "-e", "HOME=/tmp", "--workdir", "/tmp",
+               "--mount", f"type=volume,src={volume},dst=/history,volume-subpath={EXPORTS_FOLDER},readonly",
+               "--mount", f"type=volume,src={volume},dst=/exports,volume-subpath={EXPORTS_FOLDER}/{pending}",
+               "-e", f"LOAF_LUNTU_EXPORT_NAME={name}",
+               "-e", "LOAF_EXPORT_ROOT=/history",
+               "-e", "LOAF_EXPORT_PENDING=/exports",
+               "-e", "LOAF_OLLAMA_URL=http://ollama-offline:11434"]
+    return [*command, "--entrypoint", "python3", image_name(namespace), f"{SCRIPTS}/register.py"]
 
 
 # Run a command and name the script that failed instead of Docker's exit status alone.
@@ -229,7 +254,13 @@ def read_accounts(path: Path) -> dict[str, str]:
 
 # The generated passwords in plain text, beside the accounts file, for loaf secrets -v. No container mounts it.
 def passwords_file(path: Path) -> Path:
-    return path.with_name(path.name + ".passwords")
+    return path.with_name(PASSWORDS_FILE)
+
+
+# Luntu's two keys, beside the accounts file: the gate's signing key and the runner's bearer key.
+def ui_keys(project: Path, settings: config.Settings) -> tuple[Path, Path]:
+    accounts = accounts_file(project, settings)
+    return accounts.with_name(SIGNING_KEY), accounts.with_name(RUNNER_KEY)
 
 
 # The passwords by account name; empty when the file is missing.
@@ -258,7 +289,7 @@ def shared_mode(path: Path) -> int:
 
 # Write an accounts or passwords file atomically, owner-only; the accounts file follows shared_mode (RUI-3).
 def write_accounts(path: Path, accounts: dict[str, str], header: str = ACCOUNTS_HEADER, *, shared: bool = True) -> None:
-    setup.make_directory(path.parent)
+    setup.make_secrets_directory(path.parent)
     pending = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     try:
         descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -304,7 +335,23 @@ def remove_account(path: Path, name: str) -> None:
         write_accounts(passwords_file(path), passwords, PASSWORDS_HEADER, shared=False)
 
 
-# Luntu starts only behind its gate, and the gate only with at least one account.
+# The account that starting Luntu creates when it has none (RUI-2).
+DEFAULT_ACCOUNT = "admin"
+
+
+# Luntu starts only behind its gate, and the gate only with at least one account: without any, create admin with a
+# generated password and print it once; loaf secrets -v shows it again. A dry run only says so.
+def ensure_accounts(path: Path, *, dry_run: bool = False) -> None:
+    if read_accounts(path):
+        return
+    if dry_run:
+        print(f"Would create the Luntu account {DEFAULT_ACCOUNT} in {path}: Luntu has none.", flush=True)
+        return
+    password, _ = set_account(path, DEFAULT_ACCOUNT)
+    print(f"Luntu had no accounts: created {DEFAULT_ACCOUNT} in {path}.\nPassword: {password}\n"
+          "Hand it over on a trusted channel. loaf secrets -v shows it again.", flush=True)
+
+
 def require_accounts(path: Path) -> None:
     if not read_accounts(path):
         raise TrainingError(f"Luntu has no accounts in {path}. Create one with "
@@ -332,10 +379,21 @@ def prepare_volume(project: Path, namespace: str, *, verbose: int = 0) -> None:
     run(command, project, verbose=verbose, what="Preparing the training volume")
 
 
-# The host folder of [research.ui] data_dir, with the owner's raw sources, which Luntu mounts read-only at /data.
-def ui_data_dir(project: Path, settings: config.Settings) -> Path | None:
-    configured = settings.research_ui_data_dir
+# The host folder of [research.ui] sources_dir, with one subfolder per dataset source, which Luntu mounts read-only at
+# /sources; None when the setting is blank.
+def ui_sources_dir(project: Path, settings: config.Settings) -> Path | None:
+    configured = settings.research_ui_sources_dir
     return None if configured is None else assets.deployment_path(project, configured)
+
+
+# Create the default sources folder when it is missing. Luntu's user (1000) must be able to read it: in a project it is
+# owner-only unless the host user is not 1000, then others may read it (they cannot change it).
+def ensure_sources_dir(project: Path, settings: config.Settings) -> None:
+    folder = ui_sources_dir(project, settings)
+    if folder is None or folder.exists() or settings.research_ui_sources_dir not in (config.SOURCES_DIR, config.SYSTEM_SOURCES_DIR):
+        return
+    folder.mkdir(parents=True)
+    folder.chmod(0o755 if os.getuid() != UI_USER else 0o700)
 
 
 # Create hub/ in the research models volume, where Luntu's model download workers write.
@@ -422,13 +480,13 @@ def copy_samples(project: Path, namespace: str, layer_dirs: Sequence[Path], *, o
 # the accounts file's owner (see gate_user). Existing files are never
 # replaced: a new signing key would only sign everybody out, and a
 # new runner key needs a restart of both services, which loaf run does.
-def ensure_ui_keys(project: Path) -> list[Path]:
-    paths = [assets.deployment_path(project, SIGNING_KEY), assets.deployment_path(project, RUNNER_KEY)]
+def ensure_ui_keys(project: Path, settings: config.Settings) -> list[Path]:
+    paths = list(ui_keys(project, settings))
     for path in paths:
         if path.exists() and not path.is_file():
             raise TrainingError(f"{path} must be a regular file.")
         if not path.exists():
-            setup.make_directory(path.parent)
+            setup.make_secrets_directory(path.parent)
             pending = path.with_name(f".{path.name}.{os.getpid()}.tmp")
             try:
                 descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
@@ -460,7 +518,7 @@ def ensure_online_network(project: Path, namespace: str) -> None:
 # The bind-mounted secrets keep their host owner and mode, so the signing key must be readable by this user: owned by
 # it, or readable by the group that the container adds. A key that the owner could not read is refused before any change.
 def gate_user(project: Path, settings: config.Settings) -> tuple[str, str]:
-    accounts, key = accounts_file(project, settings), assets.deployment_path(project, SIGNING_KEY)
+    accounts, key = accounts_file(project, settings), ui_keys(project, settings)[0]
     try:
         owner, mode = accounts.stat(), key.stat()
     except OSError as exc:
@@ -488,10 +546,11 @@ def prepare_state_volume(project: Path, namespace: str, *, verbose: int = 0) -> 
 def prepare_ui(project: Path, namespace: str, settings: config.Settings, layer_dirs: Sequence[Path], *,
                verbose: int = 0) -> None:
     require_accounts(accounts_file(project, settings))
-    data_dir = ui_data_dir(project, settings)
-    if data_dir is not None and not data_dir.is_dir():
-        raise TrainingError(f"[research.ui] data_dir {data_dir} is not a folder.")
-    ensure_ui_keys(project)
+    ensure_sources_dir(project, settings)
+    sources_dir = ui_sources_dir(project, settings)
+    if sources_dir is not None and not sources_dir.is_dir():
+        raise TrainingError(f"[research.ui] sources_dir {sources_dir} is not a folder.")
+    ensure_ui_keys(project, settings)
     gate_user(project, settings)
     prepare_volume(project, namespace, verbose=verbose)
     prepare_state_volume(project, namespace, verbose=verbose)
@@ -761,7 +820,10 @@ mv -- "$2.model.tmp" "$2.model"
 printf '{{"section": "kept version"}}' > "$2.loaf.json"
 """
 REMOVE_SCRIPT = f"""cd {OLLAMA_CONFIG}
-if ollama show --modelfile "$1" >/dev/null 2>&1; then ollama rm "$1" >&2; fi
+if ollama show --modelfile "$1" >/dev/null 2>&1; then
+  # Ollama writes terminal control codes to a non-terminal too: keep its output only for a failure.
+  out=$(ollama rm "$1" 2>&1) || {{ printf '%s\\n' "$out" | sed 's/\x1b\\[[?0-9;]*[A-Za-z]//g' >&2; exit 1; }}
+fi
 rm -f -- "$1.model" "$1.loaf.json"
 """
 
@@ -844,6 +906,29 @@ def export_gguf(project: Path, namespace: str, settings: config.Settings, checkp
 # Keep a worker's output for its failure message, as the other stages do; -v streams it.
 def captured(verbose: int) -> dict:
     return {} if verbose else {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT}
+
+
+# Register the pending export's GGUF as a chat model through Ollama's HTTP API, without stopping chat serving (EXP-5).
+def register_export(project: Path, namespace: str, name: str, ollama_name: str, *, container: str | None,
+                    verbose: int = 0, dry_run: bool = False) -> dict | None:
+    """Check the running Ollama and network, run register.py and return its JSON answer."""
+    command = registration_command(namespace, ollama_name, name)
+    if dry_run:
+        print("Would run: " + " ".join(map(str, command)))
+        print(f"Would register {EXPORTS_FOLDER}/{name}/model.gguf as {ollama_name} through Ollama's HTTP API "
+              "(/api/blobs/sha256:…, /api/create) while chat serving keeps running.")
+        return None
+    require_llm_network(project, namespace, container)
+    result = run(command, project, verbose=verbose, what=f"Registering {ollama_name}", **captured(verbose))
+    if not result.stdout:
+        return None
+    try:
+        record = json.loads(result.stdout)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise TrainingError(f"Registering {ollama_name} returned an unreadable answer: {exc}") from exc
+    if not isinstance(record, dict):
+        raise TrainingError(f"Registering {ollama_name} returned an unexpected answer.")
+    return record
 
 
 # Record the chat model that an export became, next to the export manifest (EXP-5).

@@ -162,7 +162,7 @@ archive.
 | `source` | Git history and working files of a source checkout, without settings, installer caches or the virtualenv | The project directory, replacing existing files with the archived ones |
 | `config` | Settings, saved Modelfiles and APT source files from `config/`, with links to other files there | The configuration directory |
 | `installers` | Cached Python wheels, NVIDIA and Docker Debian packages, the standalone Python runtime downloads and the optional APT test repository | `data/install-cache/` in a checkout or `dist/install-cache/` in another deployment. |
-| `images` | The core Ollama and Open WebUI images, plus the Open Terminal, MCPO, SearXNG, MS-SWIFT worker and OpenLIT images when available locally | The Docker image store |
+| `images` | The core Ollama and Open WebUI images, plus the Open Terminal, MCPO, SearXNG, MS-SWIFT worker (with the `loaf/dataprep` image while `[research.ui] prepare = true`) and OpenLIT images when available locally | The Docker image store |
 | `models` | Ollama blobs, manifests and saved Modelfiles | The `models` volume, merged |
 | `models-research` | The safetensors research models with their `loaf-model.json` manifests | A new or empty `models-research` volume, also in another namespace |
 | `research-datasets` | Luntu's processed datasets: the samples, the uploads and the imports from its data folder | A new or empty `research-datasets` volume, also in another namespace |
@@ -214,7 +214,7 @@ Without type names, `loaf export` takes what `[transfer]` lists select in
   `models-training`, which is large. A `config.local.ini` beside `config.ini` can change it
   ([layers](configuration.md#project-configuration)).
 - `default_images_included` names the image groups. The shipped value takes
-  every group except `swift`, the MS-SWIFT worker image.
+  every group except `swift`, the MS-SWIFT worker image and, with `[research.ui] prepare`, the data-preparation image.
 - `default_optional_parts` names `source`, `config` and `installers`.
 
 An item is taken only when the deployment has it. `source` needs a checkout;
@@ -367,7 +367,7 @@ labels that Compose gives its own volumes, so Compose later uses it without a
 warning. Importing `terminals` creates the user volume with its ownership
 labels and installs the archive's bearer key. A virtualenv import that
 replaces the configured key saves the previous value beside it as
-`terminal-server.key.old`. A standalone executable requires a missing or
+`terminal-server.secret.old`. A standalone executable requires a missing or
 matching key. Imported settings and installers have owner-only permissions
 in a project.
 
@@ -376,10 +376,10 @@ in `/var/lib/loaf` are readable by the group of those directories, which is
 the `docker` group, and new directories are open to that group. The bearer
 key keeps its own rule: like the key from `loaf --system setup`, it is
 readable by root and the `docker` group and never by others. Importing
-`config` keeps the key at `/etc/loaf/terminal-server.key`, even when the
+`config` keeps the key at `/etc/loaf/secrets/terminal-server.secret`, even when the
 archive's settings name another path. Writing `/etc/loaf` needs root, so run
 the system import with `sudo`. A successful replacement saves the old key
-as `terminal-server.key.old` in the system configuration directory, with
+as `terminal-server.secret.old` beside it in `/etc/loaf/secrets`, with
 the same restricted access as the active key. A system import uses the
 package's selected configuration and data paths. Cached installers and
 the optional test APT repository go under the system data directory. Import

@@ -123,11 +123,41 @@ class RequirementContractTests(unittest.TestCase):
             self.assertNotIn("webui.db", text, path)
             self.assertNotIn("/app/backend/data", text, path)
 
-    # RES-3: the runner never talks to Ollama, so research cannot unload a chat model.
+    # RES-3, RUI-17: chat and research run together; export registration uses Ollama's create API, never unloads chat models.
     def test_research_services_never_address_ollama(self):
+        destructive = re.compile(r"ollama\s+(?:stop|rm)\b|/api/(?:delete|generate|chat)\b"
+                                 r"|docker\s+(?:compose\s+)?(?:stop|restart|kill|down)[^\n]*ollama", re.I)
         for path in sorted((DOCKER / "luntu").rglob("*.py")):
-            self.assertNotIn("ollama", path.read_text(encoding="utf-8").lower(), path)
-        self.assertNotIn("ollama", service("luntu-runner").lower().replace("ollama is", ""))
+            text = path.read_text(encoding="utf-8")
+            match = destructive.search(text)
+            self.assertIsNone(match, f"{path}: {match and match.group(0)}")
+        for name in ("research-ui", "luntu-runner", "research-ui-gate"):
+            self.assertIsNone(destructive.search(service(name)), name)
+            self.assertNotIn("research-llm", service(name))
+        # Only the fixed measurement and export registration workers join research-llm.
+        training = (DATA.parent / "training.py").read_text(encoding="utf-8")
+        joining = [block.split("(", 1)[0] for block in re.split(r"(?m)^def ", training)[1:]
+                   if "LLM_NETWORK" in block and "network=" in block]
+        self.assertTrue(joining, "no measurement or registration worker joins research-llm")
+        self.assertLessEqual(len(joining), 2, f"unexpected workers join research-llm: {joining}")
+        for name in joining:
+            self.assertRegex(name, r"measure|export|regist|import|create", f"unexpected worker joins research-llm: {name}")
+            self.assertNotRegex(name, r"train|download|prepare", f"training worker joins research-llm: {name}")
+        # compose.research-llm.yml joins only the serving Ollama services to that internal network.
+        llm = (DATA / "compose.research-llm.yml").read_text(encoding="utf-8")
+        services = [name for name, body in re.findall(r"^  (\S+):\n(.*?)(?=^  \S|\Z)", llm, re.S | re.M)
+                    if "research-llm" in body]
+        self.assertEqual(set(services), {"ollama-offline", "ollama-connected"})
+
+    # RUI-17: the Release step has the model-name export form and its check/start/jobs hooks.
+    def test_luntu_release_exports_through_a_typed_job(self):
+        page = (DOCKER / "luntu/web/src/routes/trainings/[id]/+page.svelte").read_text(encoding="utf-8")
+        for marker in ('data-testid="export-name"', 'data-testid="export-check"',
+                       'data-testid="export-start"', 'data-testid="export-jobs"'):
+            self.assertIn(marker, page)
+        api = (DOCKER / "luntu/web/src/lib/api.ts").read_text(encoding="utf-8")
+        for route in ("runs/${q(id)}/export", "runs/${q(id)}/export/check"):
+            self.assertIn(route, api)
 
     # OLL-3: NVIDIA devices are reserved by default and the CPU overlay removes the reservation.
     def test_gpus_are_reserved_unless_the_cpu_overlay_removes_them(self):
@@ -140,12 +170,12 @@ class RequirementContractTests(unittest.TestCase):
         build = (ROOT / "scripts/build-deb.sh").read_text(encoding="utf-8")
         self.assertIn('conffiles = [config_dir / "config.ini"]', build)
         self.assertIn('(root / "DEBIAN/conffiles").write_text(', build)
-        self.assertNotIn("terminal-server.key", build.split("conffiles")[1].split("DEBIAN/conffiles")[0])
+        self.assertNotIn("terminal-server.secret", build.split("conffiles")[1].split("DEBIAN/conffiles")[0])
         postinst = (DEBIAN / "postinst").read_text(encoding="utf-8")
-        self.assertRegex(postinst, r"if \[ ! -e @SYSTEM_CONFIG_DIR@/terminal-server\.key \]; then\n\s+/usr/bin/loaf --system setup terminal-server-key")
+        self.assertRegex(postinst, r"if \[ ! -e @SYSTEM_CONFIG_DIR@/secrets/terminal-server\.secret \]; then\n\s+/usr/bin/loaf --system setup terminal-server-key")
         # Only a purge removes the key; an upgrade's postrm leaves it.
         postrm = (DEBIAN / "postrm").read_text(encoding="utf-8")
-        self.assertRegex(postrm, r'if \[ "\$1" = purge \]; then\n\s+rm -f @SYSTEM_CONFIG_DIR@/terminal-server\.key')
+        self.assertRegex(postrm, r'if \[ "\$1" = purge \]; then\n\s+rm -f @SYSTEM_CONFIG_DIR@/secrets/terminal-server\.secret')
 
     # PKG-5: the upgrade guide has a section for each channel.
     def test_the_upgrade_guide_covers_every_channel(self):

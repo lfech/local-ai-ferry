@@ -6,6 +6,8 @@ export type Theme = 'system' | 'light' | 'dark';
 export const app = $state({
 	account: '',
 	online: false,
+	prepare: false,
+	sources: false,
 	projects: [] as Project[],
 	gpus: null as Gpus | null,
 	error: '',
@@ -35,7 +37,7 @@ export async function refreshGpus() {
 /** Loads the account and settings, then polls the GPU state until the returned function is called. */
 export function startApp(): () => void {
 	api.me().then((m) => (app.account = m.account)).catch(fail);
-	api.settings().then((s) => (app.online = !!s.online)).catch(() => (app.online = false));
+	api.settings().then((s) => ((app.online = !!s.online), (app.prepare = !!s.prepare), (app.sources = !!s.sources))).catch(() => (app.online = false));
 	refreshProjects();
 	refreshGpus();
 	const t = setInterval(refreshGpus, 5000);

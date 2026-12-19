@@ -19,8 +19,7 @@ FULL_PATHS = (".venv", "dist", setup.INSTALL_CACHE,
               "python-package/build", "python-package/dist")
 # Full paths that an offline host cannot download again; clean asks before removing them.
 OFFLINE_ONLY_PATHS = (setup.INSTALL_CACHE,)
-PROTECTED_NAMES = {".git", "exports", transfer.CHECKSUMS, ".env", config.TERMINAL_SECRET.name,
-                   "terminal-server.key.old"}
+PROTECTED_NAMES = {".git", "exports", transfer.CHECKSUMS, ".env", config.TERMINAL_SECRET.name, config.TERMINAL_SECRET.name + ".old"}
 # Staged archive members inside backup and restore directories.
 STAGED_MEMBERS = {Path(name).name for name in transfer.MEMBER_NAMES}
 ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar")
@@ -126,6 +125,8 @@ def protected_files(project: Path, system_config: Path | None = None) -> set[Pat
     layers = (defaults, system_config) if system_config is not None else config.layers(defaults, project / "config")
     settings = config.load(*layers, system=system_config is not None)
     paths.add(config.terminal_secret_path(project, settings.terminal_server_secret_file))
+    # The secrets folder, whole: its files are the deployment's credentials.
+    paths.add(assets.deployment_path(project, config.SECRETS_DIR))
 
     return paths
 

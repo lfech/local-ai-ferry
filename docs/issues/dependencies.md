@@ -43,6 +43,7 @@ Risk is likelihood × impact. **Breaks** tells what triggers it:
 | [D28](#d28-python-base-image) | The Python base has `python3` and `pip` installing into its system site-packages, Python 3.12 and Debian `apt-get` | [mcpo Dockerfile](../../python-package/src/loaf/data/docker/mcpo/Dockerfile), [telemetry Dockerfile](../../python-package/src/loaf/data/docker/telemetry/Dockerfile), [swift Dockerfile](../../python-package/src/loaf/data/docker/swift/Dockerfile) | Image update | 3 | 3 | **9** |
 | [D29](#d29-ollama-image-layout) | The Ollama image keeps `/usr/bin/ollama`, the libraries in `/usr/lib/ollama` and the `cuda_v12`, `cuda_v13` and `rocm*` folders where loaf copies them | [Dockerfile](../../python-package/src/loaf/data/docker/ollama/Dockerfile), [acceleration.py](../../python-package/src/loaf/acceleration.py) | Image update | 3 | 4 | **12** |
 | [D30](#d30-open-webui-image-layout) | Open WebUI's image has `python3`, its backend at `/app/backend` with `start.sh` and `data/webui.db`, and packages in the interpreter's purelib | [Dockerfile](../../python-package/src/loaf/data/docker/open-webui/Dockerfile), [start-webui.py](../../python-package/src/loaf/data/docker/open-webui/start-webui.py) | Image update | 3 | 4 | **12** |
+| [D32](#d32-dataprep-image) | The optional `loaf/dataprep` image (`[research.ui] prepare`): Docling 2.159.1 with its baked models and LibreOffice, Data-Juicer 1.6.4 (second venv), gitleaks 8.30.1 | [Dockerfile](../../python-package/src/loaf/data/docker/dataprep/Dockerfile) | Image update | 3 | 2 | 6 |
 
 ## Upstream history
 
@@ -218,6 +219,20 @@ from the registry at build time on a connected host; the Dockerfile says nothing
 [package.json](../../python-package/src/loaf/data/docker/luntu/web/package.json): SvelteKit 3.5.3 (`@sveltejs/kit`, with `@sveltejs/adapter-static` 4.0.1), Svelte 5.61.1,
 Vite 8.4.4 (with `@sveltejs/vite-plugin-svelte` 7.3.3) and TypeScript 6.0.3. A release that breaks `npm ci` or the build, such as a
 new SvelteKit major version, needs a new pin.
+
+### D32 Dataprep image
+
+The [dataprep Dockerfile](../../python-package/src/loaf/data/docker/dataprep/Dockerfile) builds on the pinned `python:3.12-slim-trixie` digest
+(D28) and installs hash-locked requirements into two virtual environments: Docling 2.159.1 (MIT; PyTorch 2.14.0 CUDA wheels, BSD-style) in `/opt/docling`
+and Py-Data-Juicer 1.6.4 (Apache-2.0) in `/opt/datajuicer`; its `dill` and `multiprocess` pins conflict with MS-SWIFT, so it never shares an
+environment with `loaf/swift`. The static gitleaks 8.30.1 binary (MIT) is checked against its SHA-256; its default rules are pinned in `gitleaks.toml`
+(gitleaks allowlists AWS's documented example key). LibreOffice (`libreoffice-core`, writer, calc, impress from Debian trixie, MPL-2.0) converts the
+legacy Office formats and needs a passwd entry for the user, so the image creates `dataprep` with uid 1000. The Docling models (layout,
+TableFormer, code/formula, picture classifier, RapidOCR; each under the licence of its Hugging Face repository, at the revisions Docling 2.159.1
+pins) are downloaded at build time into `/opt/docling-models` (`DOCLING_ARTIFACTS_PATH`, `HF_HUB_OFFLINE=1`). Data-Juicer installs a missing optional
+package at run time without an off switch, so its dependencies (ftfy, scipy) are pre-installed and the worker runs with `--network none`.
+`emoji` and `wget` have no wheels and are built in a separate stage. The image is about 10 GB. A new Docling or Data-Juicer release can rename operators or
+parameters; the build checks that every operator of `recipe.yaml` loads.
 
 ## Scope of the checks
 

@@ -22,7 +22,7 @@
 			const p = await api.createProject(name.trim(), description.trim());
 			await refreshProjects();
 			dlg.close();
-			goto(`#/projects/${p.id}`);
+			goto(`#/trainings/${p.id}`);
 		} catch (x) {
 			err = x instanceof Error ? x.message : String(x);
 		} finally {
@@ -33,7 +33,7 @@
 
 <dialog bind:this={dlg} onclick={(e) => e.target === dlg && dlg.close()}>
 	<form onsubmit={create}>
-		<h2>New project</h2>
+		<h2>New training</h2>
 		<label class="field"><span>Name</span><input data-testid="project-name" bind:value={name} required maxlength="64" placeholder="pcb-assistant" /></label>
 		<label class="field"><span>Description (optional)</span><input bind:value={description} /></label>
 		{#if err}<div class="error" role="alert">{err}</div>{/if}

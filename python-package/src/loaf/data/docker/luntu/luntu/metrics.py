@@ -30,7 +30,7 @@ def evaluation_of(entry: dict) -> dict:
 
 
 def parse_metric(line: str) -> dict | None:
-    """`{step, max_steps, progress, epoch, loss, lr, eval{}}` of one log line, or None when it logs no metrics."""
+    """`{step, max_steps, progress, epoch, loss, lr, grad_norm, token_acc, speed, memory_gib, eval{}}` of one log line, or None when it logs no metrics."""
     found = METRIC_DICT.search(line)
     if not found:
         return None
@@ -45,29 +45,128 @@ def parse_metric(line: str) -> dict | None:
     if maximum.isdigit() and int(maximum):
         metric["max_steps"] = int(maximum)
         metric["progress"] = min(1.0, int(step) / int(maximum))
-    for key, name in (("epoch", "epoch"), ("loss", "loss"), ("learning_rate", "lr")):
+    for key, name in (("epoch", "epoch"), ("loss", "loss"), ("learning_rate", "lr"), ("grad_norm", "grad_norm"),
+                      ("token_acc", "token_acc")):
         if (value := number(raw.get(key))) is not None:
             metric[name] = value
     # The highest memory that PyTorch has reserved so far in GiB; only logged on a GPU.
     if (memory := number(raw.get("memory(GiB)"))) is not None:
         metric["memory_gib"] = memory
+    # MS-SWIFT 4.6.2 logs the seconds per iteration (`train_speed(s/it)`, the average since the start; 0 at the first
+    # step); the chart shows iterations per second.
+    if (seconds := number(raw.get("train_speed(s/it)"))) and seconds > 0:
+        metric["speed"] = round(1 / seconds, 4)
     evaluation = evaluation_of(raw)
     if evaluation:
         metric["eval"] = evaluation
     return metric
 
 
+# Seconds left from the newest training metric that reports the iteration duration and the step total.
+def eta_from_log(text: str) -> float | None:
+    for line in reversed(text.splitlines()):
+        metric = parse_metric(line)
+        if not metric or metric.get("speed", 0) <= 0 or not isinstance(metric.get("max_steps"), int):
+            continue
+        if metric["step"] >= metric["max_steps"]:
+            return 0.0
+        return round((metric["max_steps"] - metric["step"]) / metric["speed"], 1)
+    return None
+
+
 def checkpoint_summary(trainer_state: str) -> dict:
-    """`{step, train_loss, eval}` from the text of a checkpoint's trainer_state.json; `eval` is the newest evaluation."""
+    """`{step, train_loss, epoch, lr, grad_norm, token_acc, eval, eval_step, eval_runtime, ...}` from a
+    checkpoint's trainer_state.json; `eval` is the newest evaluation, and its timing is kept beside the scores."""
     state = json.loads(trainer_state)
     history = state.get("log_history", [])
-    train = [entry["loss"] for entry in history if isinstance(entry.get("loss"), (int, float))]
+    train_entries = [entry for entry in history if isinstance(entry.get("loss"), (int, float))]
+    last_train = train_entries[-1] if train_entries else {}
     evaluated = [entry for entry in history if evaluation_of(entry)]
     last = evaluated[-1].get("step") if evaluated else None
-    # The validation loss and EvalScope's scores of one evaluation are logged as separate entries of the same step.
-    evaluation = {}
+    # The validation loss, EvalScope's scores and timing of one evaluation are logged as separate entries of the same step.
+    evaluation, timing = {}, {}
     for entry in evaluated:
         if entry.get("step") == last:
             evaluation.update(evaluation_of(entry))
-    return {"step": int(state.get("global_step", 0)), "train_loss": train[-1] if train else None,
-            "eval": evaluation}
+            for key in ("eval_runtime", "eval_samples_per_second", "eval_steps_per_second"):
+                if (value := number(entry.get(key))) is not None:
+                    timing[key] = value
+    summary = {
+        "step": int(state.get("global_step", 0)),
+        "train_loss": last_train.get("loss") if last_train else None,
+        "epoch": number(last_train.get("epoch")),
+        "lr": number(last_train.get("learning_rate")),
+        "grad_norm": number(last_train.get("grad_norm")),
+        "token_acc": number(last_train.get("token_acc")),
+        "eval": evaluation,
+        "eval_step": int(last) if isinstance(last, (int, float)) and not isinstance(last, bool) else None,
+        "eval_runtime": timing.get("eval_runtime"),
+        "eval_samples_per_second": timing.get("eval_samples_per_second"),
+        "eval_steps_per_second": timing.get("eval_steps_per_second"),
+    }
+    if summary["epoch"] is None and (epoch := number(state.get("epoch"))) is not None:
+        summary["epoch"] = epoch
+    return summary
+
+
+# The prepare job (dataprep/prepare.py) prints `{"prepare_progress": {"phase": "convert", "done": 3, "total": 9}}` per
+# step. Every phase fills a share of the bar; the conversion of documents takes the longest.
+PREPARE_PHASES = (("inventory", 0.0, 0.02, "Collecting files"), ("secrets", 0.02, 0.10, "Scanning for secrets"),
+                  ("convert", 0.10, 0.85, "Converting documents"), ("clean", 0.85, 0.95, "Cleaning"),
+                  ("write", 0.95, 1.0, "Writing the corpus"))
+
+
+def parse_prepare_progress(line: str) -> dict | None:
+    """`{progress, phase, label}` of one prepare progress line (progress 0..1), or None for any other line."""
+    if not line.startswith('{"prepare_progress"'):
+        return None
+    try:
+        raw = json.loads(line)["prepare_progress"]
+        name, done, total = raw["phase"], number(raw.get("done")), number(raw.get("total"))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    failed = number(raw.get("failed")) or 0
+    failed_percent = number(raw.get("failed_percent"))
+    if failed_percent is None:
+        failed_percent = round(100 * failed / done, 1) if done else 0.0
+    failed_total = number(raw.get("failed_total_percent"))
+    if failed_total is None:
+        failed_total = round(100 * failed / total, 1) if total else 0.0
+    for phase, start, end, label in PREPARE_PHASES:
+        if phase == name:
+            share = 1.0 if not total or total <= 0 or done is None else min(1.0, max(0.0, done / total))
+            return {"progress": round(start + (end - start) * share, 4), "phase": phase, "label": label,
+                    "failed": int(failed), "failed_percent": failed_percent, "failed_total_percent": failed_total}
+    return None
+
+
+# The download worker prints `{"download_progress": {"done": bytes, "total": bytes, "progress": 0..1}}` per update.
+def parse_download_progress(line: str) -> dict | None:
+    if not line.startswith('{"download_progress"'):
+        return None
+    try:
+        raw = json.loads(line)["download_progress"]
+        progress = number(raw.get("progress"))
+        done, total = number(raw.get("done")), number(raw.get("total"))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if progress is None and done is not None and total:
+        progress = done / total
+    if progress is None:
+        return None
+    return {"progress": round(min(1.0, max(0.0, progress)), 4), "label": "Downloading", "done": done, "total": total}
+
+
+def download_state(lines) -> dict | None:
+    for line in reversed(lines):
+        if (state := parse_download_progress(line)):
+            return state
+    return None
+
+
+def prepare_state(lines) -> dict | None:
+    """The newest prepare progress in the log lines, or None when the job has printed none yet."""
+    for line in reversed(lines):
+        if (state := parse_prepare_progress(line)):
+            return state
+    return None

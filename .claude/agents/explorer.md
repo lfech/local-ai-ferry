@@ -2,7 +2,7 @@
 name: explorer
 description: Map execution paths, dependencies and change impact before implementation; evidence gathering only.
 model: haiku
-effort: medium
+effort: low
 permissionMode: bypassPermissions
 ---
 

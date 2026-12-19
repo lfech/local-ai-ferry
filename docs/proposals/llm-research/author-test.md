@@ -79,14 +79,15 @@ Qwen2.5-0.5B-Instruct as the research model; the research model gets its `loaf-m
 **2. Accounts, serving and Luntu.**
 
 ```bash
-loaf research ui-account alice
-loaf research ui-account bob
 loaf run offline
 loaf run research
+loaf research ui-account alice
+loaf research ui-account bob
 ```
 
-Expect: two passwords are printed; `loaf secrets -v` asks for confirmation and shows them again. Both `run` commands
-report ready.
+Expect: both `run` commands report ready; `run research` creates the account `admin` and prints its password, because
+Luntu has none. The two `ui-account` commands print two more passwords and restart the gate. `loaf secrets -v` asks
+for confirmation and shows all three again.
 
 **3. Sign in, theme and project.** Open `http://127.0.0.1:7871`.
 

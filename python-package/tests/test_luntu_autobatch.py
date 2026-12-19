@@ -99,6 +99,30 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(plan(qwen, free=(14270 / 1024,))["per_device_batch"], 2)
         self.assertEqual(plan(qwen, method="full", free=(14270 / 1024,))["per_device_batch"], 1)
 
+    def test_short_rows_shrink_the_estimate_and_a_manual_batch_is_judged(self):
+        full = plan(free=(24,), global_batch=8)
+        short = plan(free=(24,), global_batch=8, row_tokens=100)
+        self.assertLess(short["estimate_mib"], full["estimate_mib"])
+        self.assertGreaterEqual(short["per_device_batch"], full["per_device_batch"])
+        # A row longer than max_length is capped, no row length keeps the old estimate.
+        self.assertEqual(plan(free=(24,), global_batch=8, row_tokens=10**6)["estimate_mib"], full["estimate_mib"])
+        manual = plan(free=(24,), global_batch=64, overrides={"per_device_batch": 64})
+        self.assertFalse(manual["fits"])
+        self.assertIn("may not fit", manual["reason"])
+        self.assertTrue(plan(free=(24,), global_batch=8, overrides={"per_device_batch": 1})["fits"])
+        self.assertNotIn("may not fit", plan(free=(24,), global_batch=8, overrides={"per_device_batch": 1})["reason"])
+        self.assertFalse(plan(free=(24,), global_batch=64, overrides={"grad_accum": 1})["fits"])
+
+    def test_row_tokens_bound_the_longest_row(self):
+        from luntu import datasets
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "d.jsonl"
+            path.write_text('{"text": "' + "a" * 288 + '"}\n{"text": "b"}\n\n', encoding="utf-8")
+            self.assertEqual(datasets.row_tokens(path), -(-300 // 3) + datasets.TEMPLATE_TOKENS)
+            path.write_text("", encoding="utf-8")
+            self.assertIsNone(datasets.row_tokens(path))
+            self.assertIsNone(datasets.row_tokens(Path(folder) / "missing.jsonl"))
+
     def test_unknown_method_is_refused(self):
         with self.assertRaises(ValueError):
             plan(method="qlora")
@@ -183,7 +207,36 @@ EVAL_LINE = ("Val:   0%|          | 0/2 [00:00<?, ?it/s]{'eval_loss': '11.93', '
 class MetricTests(unittest.TestCase):
     def test_a_training_step(self):
         self.assertEqual(metrics.parse_metric(TRAIN_LINE), {
-            "step": 1, "max_steps": 8, "progress": 0.125, "epoch": 0.25, "loss": 11.93, "lr": 9.619e-05})
+            "step": 1, "max_steps": 8, "progress": 0.125, "epoch": 0.25, "loss": 11.93, "lr": 9.619e-05,
+            "grad_norm": 0.1831, "token_acc": 0.0, "speed": 3.6496})
+
+    def test_the_other_swift_plots_are_metrics(self):
+        line = ("{'loss': '1.60', 'grad_norm': '3.1', 'learning_rate': '5.87e-06', 'token_acc': '0.69', 'epoch': '0.52', "
+                "'global_step/max_steps': '5/10', 'percentage': '50.00%', 'memory(GiB)': '19.15', 'train_speed(s/it)': '6.25'}")
+        self.assertEqual(metrics.parse_metric(line), {
+            "step": 5, "max_steps": 10, "progress": 0.5, "epoch": 0.52, "loss": 1.6, "lr": 5.87e-06, "grad_norm": 3.1,
+            "token_acc": 0.69, "speed": 0.16, "memory_gib": 19.15})
+        self.assertNotIn("speed", metrics.parse_metric(line.replace("'6.25'", "'0.0'")), "no rate before the first step")
+
+    def test_prepare_progress_lines(self):
+        line = lambda phase, done, total: json.dumps({"prepare_progress": {"phase": phase, "done": done, "total": total}})
+        self.assertEqual(metrics.parse_prepare_progress(line("convert", 50, 100)),
+                         {"progress": 0.475, "phase": "convert", "label": "Converting documents",
+                          "failed": 0, "failed_percent": 0.0, "failed_total_percent": 0.0})
+        failed = json.dumps({"prepare_progress": {"phase": "convert", "done": 10, "total": 20, "failed": 2,
+                                                    "failed_percent": 20.0, "failed_total_percent": 10.0}})
+        self.assertEqual((metrics.parse_prepare_progress(failed)["failed"], metrics.parse_prepare_progress(failed)["failed_percent"],
+                          metrics.parse_prepare_progress(failed)["failed_total_percent"]), (2, 20.0, 10.0))
+        self.assertEqual(metrics.parse_prepare_progress(line("write", 1, 1))["progress"], 1.0)
+        self.assertEqual(metrics.parse_prepare_progress(line("secrets", 0, 0))["progress"], 0.1)
+        self.assertEqual(metrics.parse_prepare_progress(line("convert", 9, 3))["progress"], 0.85)
+        self.assertEqual(metrics.prepare_state(["x", line("inventory", 1, 1), "docling: a.pdf", line("clean", 0, 1)])["phase"], "clean")
+        self.assertIsNone(metrics.prepare_state(["collected 3 entries"]))
+
+    def test_other_lines_are_no_prepare_progress(self):
+        for text in ("", "done", '{"prepare_progress": 3}', '{"prepare_progress": {"phase": "nope"}}',
+                     '{"prepare_progress": {"done": 1}}', '{"prepare_progress": {"phase": "convert", "done": "x"', "[]"):
+            self.assertIsNone(metrics.parse_prepare_progress(text), text)
 
     def test_the_reserved_memory_is_a_metric_where_the_log_has_it(self):
         line = TRAIN_LINE.replace("'epoch'", "'memory(GiB)': '20.4', 'epoch'")
@@ -201,13 +254,21 @@ class MetricTests(unittest.TestCase):
             self.assertIsNone(metrics.parse_metric(line), line)
 
     def test_the_summary_of_a_checkpoint(self):
-        state = json.dumps({"global_step": 8, "log_history": [
-            {"loss": 3.0, "step": 4}, {"eval_loss": 2.5, "eval_runtime": 0.1, "step": 4}, {"loss": 2.0, "step": 8},
-            {"eval_loss": 1.5, "eval_token_acc": 0.5, "step": 8}]})
-        self.assertEqual(metrics.checkpoint_summary(state),
-                         {"step": 8, "train_loss": 2.0, "eval": {"loss": 1.5, "token_acc": 0.5}})
-        self.assertEqual(metrics.checkpoint_summary('{"global_step": 2}'),
-                         {"step": 2, "train_loss": None, "eval": {}})
+        state = json.dumps({"global_step": 8, "epoch": 1.0, "log_history": [
+            {"loss": 3.0, "epoch": 0.5, "learning_rate": 1e-4, "grad_norm": 2.0, "token_acc": 0.4, "step": 4},
+            {"eval_loss": 2.5, "eval_runtime": 0.1, "eval_samples_per_second": 10.0,
+             "eval_steps_per_second": 10.0, "step": 4},
+            {"loss": 2.0, "epoch": 1.0, "learning_rate": 5e-5, "grad_norm": 1.5, "token_acc": 0.6, "step": 8},
+            {"eval_loss": 1.5, "eval_token_acc": 0.5, "eval_runtime": 0.4, "eval_samples_per_second": 25.0,
+             "eval_steps_per_second": 25.0, "step": 8}]})
+        self.assertEqual(metrics.checkpoint_summary(state), {
+            "step": 8, "train_loss": 2.0, "epoch": 1.0, "lr": 5e-5, "grad_norm": 1.5, "token_acc": 0.6,
+            "eval": {"loss": 1.5, "token_acc": 0.5}, "eval_step": 8, "eval_runtime": 0.4,
+            "eval_samples_per_second": 25.0, "eval_steps_per_second": 25.0})
+        self.assertEqual(metrics.checkpoint_summary('{"global_step": 2}'), {
+            "step": 2, "train_loss": None, "epoch": None, "lr": None, "grad_norm": None, "token_acc": None,
+            "eval": {}, "eval_step": None, "eval_runtime": None, "eval_samples_per_second": None,
+            "eval_steps_per_second": None})
 
 
 if __name__ == "__main__":

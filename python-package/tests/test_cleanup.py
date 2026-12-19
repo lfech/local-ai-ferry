@@ -133,7 +133,8 @@ class CleanupTests(StockDefaultsTestCase):
     def test_full_keeps_git_config_credentials_and_backups(self):
         overrides = b"[webui]\nport = 8819\n[terminal_server]\nsecret_file = python-package/dist/private\n"
         self.put(self.project / "config/config.ini", overrides)
-        key = self.put(self.project / "config/terminal-server.key")
+        key = self.put(self.project / "config/secrets/terminal-server.secret")
+        other_secret = self.put(self.project / "config/secrets/research-ui-accounts.secret")
         custom_key = self.put(self.project / "python-package/dist/private")
         source = self.put(self.project / "working-notes")
         self.put(self.project / ".venv/pyvenv.cfg")
@@ -152,7 +153,7 @@ class CleanupTests(StockDefaultsTestCase):
         self.git("add", "-f", str(tracked.relative_to(self.project)))
         before = self.git("status", "--porcelain")
         self.assertEqual(self.invoke("--full", "--force")[0], 0)
-        for path in (key, custom_key, source, backup, temp_backup, tracked):
+        for path in (key, other_secret, custom_key, source, backup, temp_backup, tracked):
             self.assertEqual(path.read_bytes(), b"fixture")
         self.assertEqual(dist_backup.read_bytes(), custom_archive)
         self.assertEqual((self.project / "config/config.ini").read_bytes(), overrides)

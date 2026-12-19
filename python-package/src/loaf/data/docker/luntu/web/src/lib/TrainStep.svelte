@@ -5,7 +5,7 @@
 	import AdvancedDrawer from './AdvancedDrawer.svelte';
 	import Icon from './Icon.svelte';
 
-	// A not-yet-started training step: at most five settings (model, dataset, evaluation, one essential and the batch).
+	// A not-yet-started training step: at most five settings (model, datasets, evaluation, one essential and the batch).
 	let {
 		index,
 		projectId,
@@ -13,7 +13,7 @@
 		models,
 		datasets,
 		model: initialModel = '',
-		dataset: initialDataset = '',
+		selected: initialSelected = [],
 		onstarted,
 		onremove
 	}: {
@@ -23,7 +23,7 @@
 		models: Models;
 		datasets: { mine: Dataset[]; other: Dataset[] };
 		model?: string;
-		dataset?: string;
+		selected?: string[];
 		onstarted: (r: Run) => void;
 		onremove: () => void;
 	} = $props();
@@ -37,7 +37,7 @@
 	// svelte-ignore state_referenced_locally
 	let model = $state(initialModel);
 	// svelte-ignore state_referenced_locally
-	let dataset = $state(String(initialDataset));
+	let chosen = $state<string[]>(initialSelected.map(String)); // ids of the training datasets, in the order added
 	let overrides = $state<Record<string, unknown>>({});
 	let valDataset = $state(''); // id of the validation dataset; the backend resolves it
 	let plan = $state<Plan | null>(null);
@@ -65,7 +65,20 @@
 	// Every other split ratio is one click away in Advanced.
 	const SPLIT = 'split_dataset_ratio';
 	const ratios = $derived([...new Set([Number(recipe.defaults[SPLIT] ?? 0.05), 0.05, 0.1, 0.2])].filter((r) => r > 0).sort((a, b) => a - b));
-	const validation = $derived([...datasets.mine, ...datasets.other].filter((d) => !d.importable && String(d.id) !== dataset && d.status !== 'invalid' && d.status !== 'missing'));
+	const all = $derived([...datasets.mine, ...datasets.other]);
+	const nameOf = (id: string) => all.find((d) => String(d.id) === id)?.name ?? id;
+	// MS-SWIFT reads every chosen dataset with the recipe's command, so only matching formats can be added.
+	const FORMATS: Record<string, string[]> = { sft: ['messages', 'query-response'], pt: ['text', 'messages'], rlhf: ['preference'] };
+	const fits = (d: Dataset) => !d.format || (FORMATS[recipe.command] ?? []).includes(d.format);
+	const usable = (d: Dataset) => d.status !== 'invalid' && d.status !== 'missing' && fits(d);
+	const validation = $derived(all.filter((d) => !d.importable && !chosen.includes(String(d.id)) && d.status !== 'invalid' && d.status !== 'missing'));
+	function addDataset(ev: Event & { currentTarget: HTMLSelectElement }) {
+		const id = ev.currentTarget.value;
+		ev.currentTarget.value = '';
+		if (!id || chosen.includes(id)) return;
+		chosen = [...chosen, id];
+		if (valDataset === id) setEvaluation(`split:${Number(recipe.defaults[SPLIT] ?? 0.05)}`);
+	}
 	const evalChoice = $derived.by(() => {
 		if (valDataset) return 'val:' + valDataset;
 		const r = Number(value(SPLIT) ?? 0);
@@ -84,8 +97,8 @@
 	// Ask the backend for the resolved arguments and the automatic batch whenever an input changes.
 	let seq = 0;
 	$effect(() => {
-		const body = { project: projectId, recipe: recipe.id, model, dataset, overrides: $state.snapshot(overrides), ...(valDataset ? { val_dataset: valDataset } : {}) };
-		if (!model || !dataset) {
+		const body = { project: projectId, recipe: recipe.id, model, datasets: [...chosen], overrides: $state.snapshot(overrides), ...(valDataset ? { val_dataset: valDataset } : {}) };
+		if (!model || !chosen.length) {
 			plan = null;
 			return;
 		}
@@ -106,7 +119,7 @@
 	const unit = $derived(app.gpus?.mode === 'cpu' ? 'CPU' : ab && ab.nproc === 1 ? '1 GPU' : `${ab?.nproc} GPUs`);
 	const batchText = $derived(ab ? `${manual ? 'manual' : 'auto'}: ${ab.per_device_batch} × ${ab.grad_accum} on ${unit}` : 'auto');
 	const problems = $derived([...(plan?.errors ?? []), ...(planError ? [planError] : [])]);
-	const ready = $derived(!!model && !!dataset && !!plan && !(plan.errors?.length) && !busy);
+	const ready = $derived(!!model && chosen.length > 0 && !!plan && !(plan.errors?.length) && !busy);
 
 	function setBatch(key: string, raw: string) {
 		const { [key]: _, ...rest } = overrides;
@@ -117,7 +130,7 @@
 		busy = true;
 		startError = '';
 		try {
-			onstarted(await api.start({ project: projectId, recipe: recipe.id, model, dataset, overrides: $state.snapshot(overrides), ...(valDataset ? { val_dataset: valDataset } : {}) }));
+			onstarted(await api.start({ project: projectId, recipe: recipe.id, model, datasets: [...chosen], overrides: $state.snapshot(overrides), ...(valDataset ? { val_dataset: valDataset } : {}) }));
 		} catch (e) {
 			startError = e instanceof Error ? e.message : String(e);
 		} finally {
@@ -155,16 +168,23 @@
 				{/if}
 			</select>
 		</label>
-		<label class="field"><span>Dataset</span>
-			<select data-testid="step-dataset" bind:value={dataset}>
-				<option value="" disabled>Choose a dataset</option>
-				{#if datasets.mine.length}<optgroup label="This project">{#each datasets.mine as d}<option value={String(d.id)} disabled={d.status === 'invalid' || d.status === 'missing'}>{d.name}{d.status && d.status !== 'ok' ? ` (${d.status})` : ''}</option>{/each}</optgroup>{/if}
-				{#if datasets.other.length}<optgroup label="Other datasets">{#each datasets.other as d}<option value={String(d.id)} disabled={d.status === 'invalid' || d.status === 'missing'}>{d.name}{d.status && d.status !== 'ok' ? ` (${d.status})` : ''}</option>{/each}</optgroup>{/if}
+		<div class="ds" data-testid="step-datasets" role="group" aria-label="Datasets"><span>Datasets</span>
+			{#if chosen.length}
+				<div class="tags">
+					{#each chosen as id (id)}
+						<span class="tag" data-testid="dataset-chip">{nameOf(id)}<button type="button" aria-label="Remove dataset {nameOf(id)}" onclick={() => (chosen = chosen.filter((x) => x !== id))}>×</button></span>
+					{/each}
+				</div>
+			{/if}
+			<select data-testid="step-dataset" aria-label={chosen.length ? 'Add a dataset' : 'Choose a dataset'} value="" onchange={addDataset}>
+				<option value="" disabled>{chosen.length ? '+ Add dataset' : 'Choose a dataset'}</option>
+				{#if datasets.mine.length}<optgroup label="This training">{#each datasets.mine.filter((d) => !chosen.includes(String(d.id))) as d}<option value={String(d.id)} disabled={!usable(d)}>{d.name}{d.status && d.status !== 'ok' ? ` (${d.status})` : !fits(d) ? ` (${d.format})` : ''}</option>{/each}</optgroup>{/if}
+				{#if datasets.other.length}<optgroup label="Other datasets">{#each datasets.other.filter((d) => !chosen.includes(String(d.id))) as d}<option value={String(d.id)} disabled={!usable(d)}>{d.name}{d.status && d.status !== 'ok' ? ` (${d.status})` : !fits(d) ? ` (${d.format})` : ''}</option>{/each}</optgroup>{/if}
 			</select>
-		</label>
+		</div>
 		<label class="field"><span>Evaluation</span>
 			<select data-testid="step-eval" value={evalChoice} onchange={(ev) => setEvaluation(ev.currentTarget.value)}>
-				{#each ratios as r}<option value="split:{r}">Hold out {Math.round(r * 100)} % of the dataset</option>{/each}
+				{#each ratios as r}<option value="split:{r}">Hold out {Math.round(r * 100)} % of the data</option>{/each}
 				<option value="none">No evaluation</option>
 				{#if validation.length}<optgroup label="Validation dataset">{#each validation as d}<option value="val:{d.id}">{d.name}</option>{/each}</optgroup>{/if}
 				{#if !valDataset && !ratios.some((r) => `split:${r}` === evalChoice) && evalChoice !== 'none'}<option value={evalChoice}>Custom ({evalChoice.slice(6)})</option>{/if}
@@ -219,6 +239,12 @@
 	.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 14px; }
 	.chip { text-align: left; padding: 6px 9px; border-radius: 8px; border: 1px dashed var(--accent); background: var(--bg-sunk); color: var(--text); cursor: pointer; font-size: 14px; }
 	.chip:disabled { border-color: var(--line); color: var(--muted); cursor: default; }
+	.ds { display: grid; gap: 4px; font-size: 12px; color: var(--muted); align-content: start; }
+	.ds > select { color: var(--text); font-size: 14px; }
+	.tags { display: flex; flex-wrap: wrap; gap: 6px; }
+	.tag { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 9px; border-radius: 999px; background: var(--bg-sunk); border: 1px solid var(--line); font-size: 13px; }
+	.tag button { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 16px; line-height: 1; padding: 0 5px; border-radius: 50%; }
+	.tag button:hover, .tag button:focus-visible { color: var(--text); }
 	.batch { background: var(--bg-sunk); border-radius: 10px; padding: 10px 12px; }
 	.batch p { margin: 0 0 4px; }
 	.ovr { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 10px; align-items: end; margin-top: 8px; }

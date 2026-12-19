@@ -18,8 +18,10 @@ class SecretsCommandTests(StockDefaultsTestCase):
         self.config = self.project / "config"
         self.config.mkdir()
         self.path = self.config / "config.ini"
-        self.openlit = self.config / "insight-openlit.env"
-        self.terminal = self.config / "terminal-server.key"
+        self.secrets = self.config / "secrets"
+        self.secrets.mkdir()
+        self.openlit = self.secrets / "insight-openlit.secret"
+        self.terminal = self.secrets / "terminal-server.secret"
 
     # Write the project config used by the secrets command.
     def write(self, text: str) -> None:
@@ -41,7 +43,7 @@ class SecretsCommandTests(StockDefaultsTestCase):
         status, output, _ = self.run_secrets()
         self.assertEqual(status, 0)
         self.assertIn("Open WebUI at the first sign-up", output)
-        self.assertIn("\nOpenLIT user@openlit.io  config/insight-openlit.env\n", output)
+        self.assertIn("\nOpenLIT user@openlit.io  config/secrets/insight-openlit.secret\n", output)
         self.assertIn("Terminal server key", output)
         for value in ("admin-password", "terminal-key"):
             self.assertNotIn(value, output)
@@ -90,13 +92,13 @@ class SecretsCommandTests(StockDefaultsTestCase):
     def test_research_accounts(self):
         self.write("[research.ui]\nenabled = manual\n")
         self.assertIn("missing: loaf research ui-account NAME", self.run_secrets()[1])
-        path = self.config / "research-ui.accounts"
+        path = self.secrets / "research-ui-accounts.secret"
         password, _ = training.set_account(path, "alice")
         passwords = training.passwords_file(path)
         self.assertEqual(passwords.stat().st_mode & 0o777, 0o600)
         self.assertNotIn(password, self.run_secrets()[1])
         _, output, _ = self.run_secrets("-v", "--allow-secrets-printing")
-        self.assertRegex(output, rf"\nLuntu alice +{password} +config/research-ui.accounts.passwords\n")
+        self.assertRegex(output, rf"\nLuntu alice +{password} +config/secrets/research-ui-passwords.secret\n")
         self.assertNotIn("scrypt", output)
         passwords.write_text("alice:stale\n")
         _, output, _ = self.run_secrets("-v", "--allow-secrets-printing")
@@ -110,10 +112,10 @@ class SecretsCommandTests(StockDefaultsTestCase):
         self.write("[research.ui]\nenabled = manual\n")
         _, output, _ = self.run_secrets()
         self.assertIn("Luntu signing key  created when Luntu starts", output)
-        signing, runner = training.ensure_ui_keys(self.project)
+        signing, runner = training.ensure_ui_keys(self.project, config.load(self.config))
         _, output, _ = self.run_secrets()
-        self.assertRegex(output, r"Luntu signing key +config/research-ui.signing.key\n")
-        self.assertRegex(output, r"Luntu runner key +config/luntu-runner.key\n")
+        self.assertRegex(output, r"Luntu signing key +config/secrets/research-ui-signing.secret\n")
+        self.assertRegex(output, r"Luntu runner key +config/secrets/research-ui-runner.secret\n")
         self.assertNotIn(signing.read_text(), output)
         _, output, _ = self.run_secrets("-v", "--allow-secrets-printing")
         self.assertIn(signing.read_text(), output)

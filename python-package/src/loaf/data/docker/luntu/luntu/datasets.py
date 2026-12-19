@@ -10,7 +10,7 @@ QUERY_KEYS = ("query", "prompt", "input", "instruction", "question", "problem")
 RESPONSE_KEYS = ("response", "answer", "output", "solution", "completion")
 MAX_ERRORS = 20
 SAMPLE_ROWS = 5
-FORMATS = {"sft": ("messages", "query-response"), "pt": ("text", "messages")}
+FORMATS = {"sft": ("messages", "query-response"), "pt": ("text", "messages"), "rlhf": ("preference",)}
 
 
 def message_pairs(row: dict) -> list | None:
@@ -40,6 +40,15 @@ def classify(row) -> tuple[str | None, str | None]:
             roles.append(role)
         if not any(role in ("assistant", "gpt", "bot") for role in roles):
             return None, "messages hold no assistant message"
+        if "rejected_response" in row or "rejected_messages" in row:
+            rejected = row.get("rejected_response", row.get("rejected_messages"))
+            if isinstance(rejected, str) and not rejected.strip():
+                return None, "rejected_response must not be empty"
+            if isinstance(rejected, list) and (not rejected or not all(isinstance(m, dict) for m in rejected)):
+                return None, "rejected_messages must be a list of messages"
+            if not isinstance(rejected, (str, list)):
+                return None, "rejected_response must be text or a list of messages"
+            return "preference", None
         return "messages", None
     query = next((key for key in QUERY_KEYS if key in row), None)
     response = next((key for key in RESPONSE_KEYS if key in row), None)
@@ -89,6 +98,22 @@ def validate_file(path: str | Path) -> dict:
     errors = errors[:MAX_ERRORS] + ([f"... and {hidden} more"] if hidden > 0 else [])
     return {"rows": rows, "format": next(iter(formats)) if len(formats) == 1 and not errors else None,
             "errors": errors, "sample": sample}
+
+
+# One token covers at least about this many characters of a JSON row, which also counts quotes and escapes.
+CHARS_PER_TOKEN = 3
+TEMPLATE_TOKENS = 32
+
+
+def row_tokens(path: str | Path) -> int | None:
+    """An upper bound of the tokens of the longest row: its characters over three plus the chat template; None when
+    the file cannot be read. The tokenizer is not run, so the bound is deliberately generous (RUI-11)."""
+    try:
+        with open(path, encoding="utf-8") as stream:
+            longest = max((len(line.strip()) for line in stream), default=0)
+    except (OSError, ValueError):
+        return None
+    return -(-longest // CHARS_PER_TOKEN) + TEMPLATE_TOKENS if longest else None
 
 
 def first_rows(path: str | Path, count: int = 20) -> list:
@@ -145,3 +170,38 @@ def write_record(folder: str | Path, *, identifier: str, name: str, account: str
     temporary.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     os.replace(temporary, Path(folder) / RECORD_FILE)
     return record
+
+
+def file_digest(path: str | Path) -> tuple[str, int]:
+    """The SHA-256 and size of a file."""
+    digest, size = hashlib.sha256(), 0
+    with open(path, "rb") as reader:
+        for block in iter(lambda: reader.read(1 << 20), b""):
+            digest.update(block)
+            size += len(block)
+    return digest.hexdigest(), size
+
+
+def concat_with_digest(sources, target: str | Path) -> tuple[str, int]:
+    """Concatenate JSONL files in the given order, each ending with a newline, and return the SHA-256 and size of the
+    result; the target is complete or absent."""
+    digest, size = hashlib.sha256(), 0
+    temporary = f"{target}.part"
+    try:
+        with open(temporary, "wb") as writer:
+            for source in sources:
+                last = b"\n"
+                with open(source, "rb") as reader:
+                    for block in iter(lambda: reader.read(1 << 20), b""):
+                        digest.update(block)
+                        size += len(block)
+                        writer.write(block)
+                        last = block[-1:]
+                if last != b"\n":
+                    digest.update(b"\n")
+                    size += 1
+                    writer.write(b"\n")
+        os.replace(temporary, target)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+    return digest.hexdigest(), size

@@ -326,7 +326,7 @@ def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group:
         print(f"Kept the {label} at {path}. Add --force to replace it.")
         return "kept"
 
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_secrets_directory(path.parent, group)
     descriptor, pending = mkstemp(dir=path.parent, prefix=".loaf-terminal-key-")
     try:
         with os.fdopen(descriptor, "wb") as output:
@@ -377,7 +377,7 @@ def ensure_insight_secrets(path: Path, text: str, label: str, *, group: str | No
         text = existing + ("" if existing.endswith("\n") or not existing else "\n") + "".join(
             f"{line}\n" for line in missing)
 
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_secrets_directory(path.parent, group)
     descriptor, pending = mkstemp(dir=path.parent, prefix=".loaf-insight-secrets-")
     try:
         with os.fdopen(descriptor, "w", encoding="ascii") as output:
@@ -500,6 +500,23 @@ def make_directory(directory: Path) -> Path:
         # A directory that this user created earlier with its umask.
         directory.chmod(0o2770)
 
+    return directory
+
+
+# Create the folder of the secret files: owner-only in a project, and in the system deployment, which passes the group,
+# or below a setgid directory, a setgid folder for that group (CFG-5). A folder that exists keeps its mode.
+def make_secrets_directory(directory: Path, group: str | None = None) -> Path:
+    existed = directory.exists()
+    make_directory(directory)
+    if existed or locks.shared_directory(directory):
+        return directory
+    if group is not None:
+        with suppress(LookupError):
+            shutil.chown(directory, group=group)
+            directory.chmod(0o2770)
+            return directory
+    if hasattr(os, "geteuid") and directory.stat().st_uid == os.geteuid():
+        directory.chmod(0o700)
     return directory
 
 

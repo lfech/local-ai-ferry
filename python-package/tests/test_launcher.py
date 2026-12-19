@@ -809,7 +809,8 @@ class CliTests(StockDefaultsTestCase):
     # Restart and stop ask Docker under the project lock.
     def test_restart_and_stop_ask_docker_under_the_project_lock(self):
         (self.project / 'config/config.ini').write_text('[terminal_server]\nenabled = true\n', encoding='utf-8')
-        key = self.project / 'config/terminal-server.key'
+        key = self.project / 'config/secrets/terminal-server.secret'
+        key.parent.mkdir()
         key.write_text('k' * 32, encoding='ascii')
 
         # Another loaf command cannot take the lock while Docker is asked.

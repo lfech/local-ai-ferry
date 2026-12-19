@@ -109,7 +109,7 @@ What loaf offers today and what binds every option below:
 
 - **Training.** Luntu, loaf's research web UI, starts the MS-SWIFT 4.6.2 `pt` and `sft` commands from fixed templates
   to train LoRA and full-parameter checkpoints on JSONL files: uploads of a project, or the files that
-  `[research.ui] data_dir` provides read-only at `/data`. Its recipes set a few essential settings; the Advanced form and
+  `[research.ui] sources_dir` provides read-only at `/sources`. Its recipes set a few essential settings; the Advanced form and
   the YAML tab reach every argument of the pinned commands, such as `loss_scale`, `packing`, `streaming` and
   `truncation_strategy` [L]. `loaf research export` merges a checkpoint whose base model is `/models/NAME`, converts it to
   GGUF and registers it in Ollama.
@@ -737,7 +737,7 @@ starts.
 
 | # | Gap | Options | Touches |
 | --- | --- | --- | --- |
-| G1 | No data preparation: conversion, scans, curation, manifests | (a) An optional data-preparation image with Docling and its models, LibreOffice, a slim Data-Juicer in its own environment, the glue scripts and the special tools (`kicad-cli`, gitleaks, GHDL), prepared on the connected host. (b) Leave preparation outside loaf and accept only the finished JSONL in `data_dir` | RES, IMG, BAK; SYS-5 (optional and off by default) |
+| G1 (decided: (a), for the `pt` corpus only; RUI-15, RUI-16) | No data preparation: conversion, scans, curation, manifests | (a) An optional data-preparation image with Docling and its models, LibreOffice, a slim Data-Juicer in its own environment, the glue scripts and the special tools (`kicad-cli`, gitleaks, GHDL), prepared on the connected host. (b) Leave preparation outside loaf and accept only the finished JSONL in `sources_dir` | RES, IMG, BAK; SYS-5 (optional and off by default) |
 | G2 | No generation runner for SFT data | (a) Data-Juicer generation recipes in the G1 image against Ollama over `research-llm`, writing to a dataset folder. (b) Outside loaf | RUI-6, REL-3/D1 (output must land in the dataset folder) |
 | G3 | The worker cannot run QLoRA, DeepSpeed or packing with flash-attn [L] | Add bitsandbytes, DeepSpeed and flash-attn to the CUDA variants, pinned. Document the CPT settings for Luntu (recipe Continued pre-training, flags in the Advanced YAML) after testing | RES-4, `knowledge-adaptation` recipe |
 | G4 | CPT → merge → SFT → export cannot be chained: export needs the base in `/models/NAME` | (a) A command that promotes a checkpoint or merged folder into the research store with `loaf-model.json`. (b) A manual copy and `loaf model import`. A merge tool (MergeKit or the instruction residual) moves forward from P4.3 | EXP-1/EXP-2, MOD-5 |

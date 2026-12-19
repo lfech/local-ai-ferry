@@ -1,6 +1,7 @@
 <script lang="ts">
 	import '../app.css';
 	import { onMount } from 'svelte';
+	import { afterNavigate, beforeNavigate } from '$app/navigation';
 	import { app, startApp } from '../lib/app.svelte';
 	import Sidebar from '../lib/Sidebar.svelte';
 	import NewProject from '../lib/NewProject.svelte';
@@ -11,6 +12,9 @@
 	let open = $state(false); // sidebar on narrow screens
 
 	onMount(startApp);
+	// An error belongs to the page where it happened: leaving the page, or arriving on another, clears it.
+	beforeNavigate(() => (app.error = ''));
+	afterNavigate(() => (app.error = ''));
 </script>
 
 <div class="shell">

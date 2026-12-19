@@ -48,13 +48,65 @@ def base_name(arguments):
     return model.name
 
 
-# EXP-2, EXP-3, EXP-4
+def convert_to_gguf(source: Path, output: Path, quantization: str) -> Path:
+    gguf = output / "model.gguf"
+    converted = gguf if quantization in CONVERTED else output / "model-f16.gguf"
+    common.run(["python3", common.LLAMA_CPP / "convert_hf_to_gguf.py", source,
+                "--outtype", CONVERTED.get(quantization, "f16"), "--outfile", converted], cwd=output)
+    if converted != gguf:
+        common.run([common.LLAMA_CPP / "llama-quantize", converted, gguf, quantization], cwd=output)
+        converted.unlink()
+    return gguf
+
+
+def model_export(path_text: str, quantization: str, template) -> None:
+    """Export one research model folder below /models directly to GGUF (no checkpoint merge)."""
+    if not isinstance(path_text, str) or not path_text.startswith("/models/"):
+        common.fail(f"the research model {path_text!r} must be below /models")
+    relative = path_text[len("/models/"):]
+    if not relative or "/" in relative and not relative.startswith("hub/") or ".." in relative.split("/"):
+        common.fail(f"the research model {path_text!r} must be /models/NAME or /models/hub/NAME")
+    folder = common.MODELS / relative
+    record = folder / "loaf-model.json"
+    if not record.is_file() or not folder.is_dir():
+        common.fail(f"research model {path_text!r} has no {record} written by the importer")
+    identity = common.read_json(record)
+    common.verify_model(folder, identity)
+    files = checkpoint_files(folder)
+    if not any(name.endswith(".safetensors") for name in files) or "config.json" not in files:
+        common.fail("the research model holds no safetensors weights and config.json")
+    output = common.output_folder()
+    try:
+        gguf = convert_to_gguf(folder, output, quantization)
+        if checkpoint_files(folder) != files:
+            common.fail("the research model changed during the export")
+        common.write_json(output / "export-manifest.json", {
+            "model": {"path": path_text, "name": relative, "files": files},
+            "base": {"name": relative, "source": identity.get("source"), "revision": identity.get("revision"),
+                     "origin": identity.get("origin"), "loaf_model_json_sha256": common.sha256(record)},
+            "gguf": {"file": gguf.name, "size": gguf.stat().st_size, "sha256": common.sha256(gguf)},
+            "quantization": quantization, "template": template,
+            "converter": {"llama.cpp": (common.LLAMA_CPP / "COMMIT").read_text().strip()},
+            "versions": common.versions()})
+    except BaseException:
+        common.clear_folder(output)
+        raise
+    print(f"gguf: {gguf}")
+
+
+# EXP-2, EXP-3, EXP-4; EXP-5, RUI-18 workspace export of a research model
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("checkpoint")
+    parser.add_argument("checkpoint", nargs="?")
+    parser.add_argument("--model", help="export this research model folder below /models instead of a checkpoint")
     parser.add_argument("--quantization", choices=QUANTIZATIONS, default="Q8_0")
     parser.add_argument("--template", help="MS-SWIFT chat template in place of the one of the checkpoint's args.json")
     args = parser.parse_args()
+    if bool(args.checkpoint) == bool(args.model):
+        common.fail("give either CHECKPOINT or --model NAME")
+    if args.model:
+        model_export(args.model, args.quantization, args.template)
+        return
 
     checkpoint = checkpoint_folder(args.checkpoint)
     arguments = common.read_json(checkpoint / "args.json")
@@ -91,13 +143,7 @@ def main():
         else:
             source = checkpoint
 
-        gguf = output / "model.gguf"
-        converted = gguf if args.quantization in CONVERTED else output / "model-f16.gguf"
-        common.run(["python3", common.LLAMA_CPP / "convert_hf_to_gguf.py", source,
-                    "--outtype", CONVERTED.get(args.quantization, "f16"), "--outfile", converted], cwd=output)
-        if converted != gguf:
-            common.run([common.LLAMA_CPP / "llama-quantize", converted, gguf, args.quantization], cwd=output)
-            converted.unlink()
+        gguf = convert_to_gguf(source, output, args.quantization)
         # The merged model is as large as the base model and is not needed once the GGUF exists.
         shutil.rmtree(output / "merged", ignore_errors=True)
         if checkpoint_files(checkpoint) != files:

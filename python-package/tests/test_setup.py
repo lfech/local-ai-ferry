@@ -4,6 +4,7 @@ from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdo
 from csv import reader
 from hashlib import sha256
 from io import BytesIO, StringIO
+import grp
 import json
 import os
 from pathlib import Path
@@ -1413,6 +1414,28 @@ class StatusLineTests(StockDefaultsTestCase):
             self.assertEqual(first, "Download it: [working 0:12] 45% 2.1GB/4.7GB 50MB…")
             self.assertTrue(second.startswith("Download it: [working 0:13] 45% 2.1GB"))
 
+    # A description longer than the terminal is cut, so the redrawn line never wraps and the bar stays visible.
+    def test_a_long_status_line_fits_the_terminal(self):
+        read_fd, write_fd = os.pipe()
+        stream = os.fdopen(write_fd, "w")
+        try:
+            description = "Start Ollama and Open WebUI with internet access and wait up to 300s for readiness"
+            timer = statusline._Timer(description, stream, 60.0)
+            timer.started = 100.0
+            for columns in (100, 60, 20):
+                with patch.object(statusline, "monotonic", return_value=106.0), \
+                        patch.object(statusline.os, "get_terminal_size", return_value=os.terminal_size((columns, 24))):
+                    timer.draw()
+            os.close(timer.descriptor)
+            lines = os.read(read_fd, 4096).decode().split("\r\x1b[K")[1:]
+        finally:
+            os.close(read_fd)
+            stream.close()
+        self.assertEqual([len(line) <= columns - 1 for line, columns in zip(lines, (100, 60, 20))], [True] * 3)
+        self.assertTrue(lines[0].endswith(": [#---------] 10% ETA 0:54"), lines[0])
+        self.assertTrue(lines[1].startswith("Start Ollama and Open"), lines[1])
+        self.assertIn("…: [#---------] 10% ETA 0:54", lines[1])
+
     # The build step count reads only the log's new output each second, also a line that was still being written.
     def test_the_build_step_count_follows_the_log(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1531,3 +1554,39 @@ class TestRepositoryTests(StockDefaultsTestCase):
         # --reinstall also downloads a requested package that the terminal image already has.
         self.assertIn('install -y --download-only --reinstall "$@"', setup.TEST_REPOSITORY_SCRIPT)
         subprocess.run(["sh", "-n", "-c", setup.TEST_REPOSITORY_SCRIPT], check=True)
+
+
+# CFG-5: the secrets folder is owner-only in a project and shared with the group in the system deployment.
+class SecretsDirectoryTests(unittest.TestCase):
+    def test_a_project_folder_is_owner_only_and_an_existing_folder_keeps_its_mode(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            old = os.umask(0o022)
+            try:
+                made = setup.make_secrets_directory(root / "config/secrets")
+                self.assertEqual((made.stat().st_mode & 0o7777, (root / "config").stat().st_mode & 0o7777),
+                                 (0o700, 0o755))
+                key = root / "config/secrets/terminal-server.secret"
+                setup.ensure_terminal_key(key)
+                self.assertEqual(key.stat().st_mode & 0o777, 0o600)
+                # A folder that exists is not changed, nor is the directory that holds a custom key.
+                (root / "own").mkdir()
+                setup.make_secrets_directory(root / "own")
+                setup.make_secrets_directory(root)
+                self.assertEqual((root / "own").stat().st_mode & 0o7777, 0o755)
+                self.assertEqual(root.stat().st_mode & 0o7777, 0o700)
+            finally:
+                os.umask(old)
+
+    def test_the_system_folder_is_setgid_for_the_group(self):
+        with tempfile.TemporaryDirectory() as folder:
+            group = grp.getgrgid(os.getgid()).gr_name
+            etc = Path(folder) / "etc"
+            etc.mkdir(mode=0o750)
+            made = setup.make_secrets_directory(etc / "secrets", group)
+            self.assertEqual((made.stat().st_mode & 0o7777, made.stat().st_gid), (0o2770, os.getgid()))
+            # Every secret below it is group-readable only.
+            insight_file = made / "insight-openlit.secret"
+            with redirect_stdout(StringIO()):
+                setup.ensure_insight_secrets(insight_file, "A=1\n", "OpenLIT", group=group)
+            self.assertEqual((insight_file.stat().st_mode & 0o777, insight_file.stat().st_gid), (0o640, os.getgid()))

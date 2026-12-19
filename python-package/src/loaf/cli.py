@@ -361,15 +361,15 @@ class Compose:
             variables["ROCR_VISIBLE_DEVICES"] = self.settings.rocr_visible_devices
         if self.settings.terminal_server_enabled:
             variables["LOAF_TERMINAL_SECRET_FILE"] = str(self.terminal_secret_file())
-        if (data_dir := training.ui_data_dir(self.project_dir, self.settings)) is not None:
-            variables["LOAF_RESEARCH_DATA_DIR"] = str(data_dir)
+        if (sources_dir := training.ui_sources_dir(self.project_dir, self.settings)) is not None:
+            variables["LOAF_RESEARCH_SOURCES_DIR"] = str(sources_dir)
         # Also with Luntu turned off, while its services may still run until loaf stop research.
         if insight.enabled(self.settings, "ui") or training.accounts_file(self.project_dir, self.settings).is_file():
             variables["LOAF_RESEARCH_UI_ACCOUNTS_FILE"] = str(training.accounts_file(self.project_dir, self.settings))
-            variables["LOAF_RESEARCH_UI_SIGNING_KEY_FILE"] = str(assets.deployment_path(self.project_dir, training.SIGNING_KEY))
-            variables["LOAF_RESEARCH_UI_RUNNER_KEY_FILE"] = str(assets.deployment_path(self.project_dir, training.RUNNER_KEY))
-            if assets.deployment_path(self.project_dir, training.SIGNING_KEY).is_file() and training.accounts_file(
-                    self.project_dir, self.settings).is_file():
+            signing, runner = training.ui_keys(self.project_dir, self.settings)
+            variables["LOAF_RESEARCH_UI_SIGNING_KEY_FILE"] = str(signing)
+            variables["LOAF_RESEARCH_UI_RUNNER_KEY_FILE"] = str(runner)
+            if signing.is_file() and training.accounts_file(self.project_dir, self.settings).is_file():
                 variables["LOAF_RESEARCH_UI_GATE_USER"], variables["LOAF_RESEARCH_UI_GATE_GROUP"] = training.gate_user(
                     self.project_dir, self.settings)
         variables.update(insight.compose_variables(self.settings, self.project_dir))
@@ -1946,7 +1946,8 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
         compose.preview(step)
     if not steps:
         print("  None")
-    if {"models-research", "research-datasets", "models-training", "luntu"} & set(selected):
+    if "luntu" in selected or ({"models-research", "research-datasets", "models-training"} & set(selected)
+                               and scope.settings.research_ui_enabled != "false"):
         print("  Luntu: not stopped by the export, which refuses while Luntu runs ('loaf stop research').")
     # A checkout builds the executable that the folder carries; other installations need one.
     script = None if scope.system_mode else package_script(scope.project_dir)
@@ -2299,8 +2300,7 @@ def service_credentials(settings: config.Settings, project: Path) -> list[Servic
         if not training.read_accounts(path):
             entries.append(ServiceCredential("Luntu", "missing: loaf research ui-account NAME", None))
         # loaf creates both keys when it starts Luntu; the gate and Luntu, and Luntu and its runner share them.
-        for label, name in (("Luntu signing key", training.SIGNING_KEY), ("Luntu runner key", training.RUNNER_KEY)):
-            key = assets.deployment_path(project, name)
+        for label, key in zip(("Luntu signing key", "Luntu runner key"), training.ui_keys(project, settings)):
             entries.append(ServiceCredential(label, place(key) if key.is_file() else "created when Luntu starts",
                                              read_secret_value(key, None)))
 
@@ -2404,7 +2404,7 @@ def insight_lifecycle(args, scope: Scope, compose: Compose, action: str, *, prof
 
     check_profile_files(compose, setup_hint(scope))
     if training.UI_SERVICE in start:
-        training.require_accounts(training.accounts_file(scope.project_dir, scope.settings))
+        training.ensure_accounts(training.accounts_file(scope.project_dir, scope.settings), dry_run=args.dry_run)
 
     if args.dry_run:
         execute_plan(compose, steps, lock_path=lock_path, dry_run=True)
@@ -2540,7 +2540,8 @@ def running_ollama(compose: Compose) -> str | None:
     return next((running[service] for service in deployment.SERVING_OLLAMA if service in running), None)
 
 
-# Convert a checkpoint to a GGUF file and import it as an Ollama chat model; chat serving stops for the import.
+# Convert a checkpoint to a GGUF file and register it as an Ollama chat model through Ollama's HTTP API; chat serving
+# keeps running (EXP-5).
 def export_chat(args, scope: Scope, compose: Compose, checkpoint: str | None, options: dict) -> None:
     project, namespace = scope.project_dir, scope.namespace
     ollama_name = training.chat_name(args.as_name)
@@ -2551,34 +2552,26 @@ def export_chat(args, scope: Scope, compose: Compose, checkpoint: str | None, op
     if args.dry_run:
         name, _ = training.export_gguf(project, namespace, scope.settings, checkpoint, ollama_name, options,
                                        dry_run=True, verbose=args.verbose)
-        print(f"Then import {training.EXPORTS_FOLDER}/{name}/model.gguf as {ollama_name} with the offline import "
-              "container, which stops the serving profile that runs and starts it again.")
+        training.register_export(project, namespace, name, ollama_name, container=None, verbose=args.verbose,
+                                 dry_run=True)
         return
 
-    # One lock covers the worker, the import and the rename; the import takes none of its own.
+    # One lock covers the worker, the registration and the rename; the registration takes none of its own.
     with project_lock(project / PROJECT_LOCK):
+        container = running_ollama(compose)
+        training.require_llm_network(project, namespace, container)
         name, _ = training.export_gguf(project, namespace, scope.settings, checkpoint, ollama_name, options,
-                                       dry_run=False, container=running_ollama(compose), verbose=args.verbose)
+                                       dry_run=False, container=container, verbose=args.verbose)
         try:
-            with models.scratch_folder() as folder:
-                gguf = Path(folder) / "model.gguf"
-                compose.status.run(f"Copy the GGUF of {ollama_name}", lambda: training.download_output(
-                    project, namespace, f"{training.EXPORTS_FOLDER}/{name}/model.gguf", gguf, verbose=args.verbose),
-                    show_progress=True)
-                # The full Ollama name as the section: the importer lets only an earlier export of it be replaced.
-                chat = models.ChatModel(ollama_name, ollama_name, path=gguf)
-                resumed = models_command(compose, models.ModelSet(chat=(chat,)), gguf, download=False,
-                                         lock_path=None, dry_run=False, resume=True, settings=scope.settings)
-            training.record_import(project, namespace, name, ollama_name, running_ollama(compose),
-                                   verbose=args.verbose)
+            training.register_export(project, namespace, name, ollama_name, container=container, verbose=args.verbose)
             name = training.finish_export(project, namespace, name, verbose=args.verbose)
         except BaseException:
-            # A finished GGUF stays for the retry, which only imports it; the cleanup must not hide the cause.
+            # A finished GGUF stays for the retry, which only registers it; the cleanup must not hide the cause.
             with suppress(training.TrainingError):
                 training.discard_unfinished(project, namespace, name, verbose=args.verbose)
             raise
     repository = ollama_name.partition(":")[0]
-    print(f"{ollama_name} is ready in Open WebUI. {resume_note(scope, resumed)}\n"
+    print(f"{ollama_name} is ready in Open WebUI.\n"
           "Other users see it once the administrator grants access there; an update keeps that access.\n"
           "Measure:              " + scope_command(scope, "research", "measure", name, "--dataset", "FILE") + "\n"
           "Keep this version:    " + scope_command(scope, "research", "keep", repository, "v1"), flush=True)
@@ -2596,7 +2589,7 @@ def keep_command(args, scope: Scope, compose: Compose, name: str, version: str) 
 
 
 # loaf model rm NAME: remove a chat model for good, after a confirmation (MOD-8).
-def model_remove_command(args, scope: Scope, compose: Compose, name: str) -> int:
+def model_remove_command(args, scope: Scope, compose: Compose, models_file: Path, name: str) -> int:
     ollama_name = training.chat_name(name)
     container = running_ollama(compose)
     if not training.chat_exists(scope.project_dir, scope.namespace, ollama_name, container):
@@ -2609,7 +2602,12 @@ def model_remove_command(args, scope: Scope, compose: Compose, name: str) -> int
         return 1
     with project_lock(scope.project_dir / PROJECT_LOCK):
         training.remove_chat(scope.project_dir, scope.namespace, ollama_name, container, verbose=args.verbose)
-    print(f"Removed {ollama_name}. An entry in models.ini would bring it back with the next loaf download.", flush=True)
+    try:
+        listed = any(model.ollama_name == ollama_name for model in models.read(models_file).chat)
+    except (OSError, ValueError):
+        listed = False
+    hint = f" An entry in {models_file.name} would bring it back with the next loaf download." if listed else ""
+    print(f"Removed {ollama_name}.{hint}", flush=True)
     return 0
 
 
@@ -3320,7 +3318,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             # instead of Compose's missing-file error.
             check_profile_files(compose, setup_hint(scope), "true")
             if training.UI_SERVICE in insight.services(settings, "true"):
-                training.require_accounts(training.accounts_file(project_dir, settings))
+                training.ensure_accounts(training.accounts_file(project_dir, settings), dry_run=args.dry_run)
 
         if (settings.terminal_server_enabled and args.mode in ("run", "restart")) or args.with_apt_repos:
             # Refuse a missing or unusable APT setting before any service changes, also in dry runs.
@@ -3355,7 +3353,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             if model_command == "import":
                 return model_import_command(args, scope, compose, models_file, model_operands[0])
             if model_command == "rm":
-                return model_remove_command(args, scope, compose, model_operands[0])
+                return model_remove_command(args, scope, compose, models_file, model_operands[0])
             return model_export_command(args, scope, models_file, model_operands[0])
 
         if args.mode == "status":

@@ -386,9 +386,9 @@ class SystemModeTests(StockDefaultsTestCase):
     def test_system_setup_creates_a_group_readable_key(self):
         group = grp.getgrgid(os.getgid()).gr_name
         (self.system_config / "config.ini").write_text(
-            "[terminal_server]\n# secret_file = config/terminal-server.key\n", encoding="utf-8",
+            "[terminal_server]\n# secret_file = config/secrets/terminal-server.secret\n", encoding="utf-8",
         )
-        key = self.system_config / "terminal-server.key"
+        key = self.system_config / "secrets/terminal-server.secret"
         with patch.object(setup, "SYSTEM_GROUP", group):
             # Plain setup prepares the host and test environment; with the terminal server disabled, no key.
             status, _, output, _ = self.run_cli("--system", "setup")
