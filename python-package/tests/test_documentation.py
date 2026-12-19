@@ -13,14 +13,17 @@ from urllib.parse import unquote, urlsplit
 from tests import ROOT
 
 
+# All Markdown guides under docs/.
 def guides():
     return sorted((ROOT / "docs").rglob("*.md"))
 
 
+# Root documents plus every guide, the set whose links must resolve.
 def documents():
     return [ROOT / name for name in ("README.md", "AGENTS.md", "CONTRIBUTING.md", "SECURITY.md")] + guides()
 
 
+# Split Markdown into prose and fenced code blocks with their language.
 def markdown_parts(text):
     prose, blocks = [], []
     fence = ""
@@ -43,6 +46,7 @@ def markdown_parts(text):
     return prose, blocks
 
 
+# Reproduce GitHub's heading anchors, including duplicate suffixes.
 def heading_anchors(text):
     seen = {}
     anchors = set()
@@ -60,6 +64,7 @@ def heading_anchors(text):
     return anchors
 
 
+# Yield the parsed target of every inline link in the prose.
 def markdown_links(path):
     prose, _ = markdown_parts(path.read_text(encoding="utf-8"))
     for target in re.findall(r"\]\(([^)]+)\)", "".join(prose)):
@@ -70,6 +75,7 @@ def markdown_links(path):
 LINE_FRAGMENT = re.compile(r"L([1-9][0-9]*)(?:-L([1-9][0-9]*))?")
 
 
+# Resolve a link target against the repository root or the guide's directory.
 def link_target(path, link_path, root=ROOT):
     """A link starting with / is relative to the repository root, as on GitHub; others to the file's directory."""
     if not link_path:
@@ -78,6 +84,7 @@ def link_target(path, link_path, root=ROOT):
     return root / link_path.lstrip("/") if link_path.startswith("/") else path.parent / link_path
 
 
+# Collect broken local links, missing headings and out-of-range line references.
 def local_link_problems(path, root=ROOT, *, anchors_for=None):
     problems = []
     if anchors_for is None:
@@ -99,7 +106,9 @@ def local_link_problems(path, root=ROOT, *, anchors_for=None):
     return problems
 
 
+# DOC-1, PKG-5
 class DocumentationTests(unittest.TestCase):
+    # Every guide must have balanced fences and only resolvable local links.
     def test_fences_and_local_links(self):
         @cache
         def anchors_for(target):
@@ -109,6 +118,7 @@ class DocumentationTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertEqual(local_link_problems(path, anchors_for=anchors_for), [])
 
+    # The CLI reference must document every command and global flag.
     def test_command_reference_covers_every_command_and_global_flag(self):
         from loaf import cli
 
@@ -120,6 +130,7 @@ class DocumentationTests(unittest.TestCase):
             with self.subTest(flag=flag):
                 self.assertIn(f"`{flag}", reference)
 
+    # The settings table must match the shipped INI keys and values exactly.
     def test_settings_table_lists_every_setting_with_its_shipped_value(self):
         from configparser import ConfigParser
 
@@ -130,7 +141,7 @@ class DocumentationTests(unittest.TestCase):
         guide = (ROOT / "docs/configuration.md").read_text(encoding="utf-8")
         section = guide.split("\n## Settings and shipped defaults\n", 1)[1].split("\n## ", 1)[0]
         rows = {(name, key): value.strip()
-                for name, key, value in re.findall(r"^\| `\[(\w+)\] (\w+)` \| ([^|]+) \|", section, re.M)}
+                for name, key, value in re.findall(r"^\| `\[([\w.]+)\] (\w+)` \| ([^|]+) \|", section, re.M)}
         expected = {(name, key) for name, keys in config.SECTIONS.items() for key in keys}
         self.assertEqual(set(rows), expected)
         for (name, key), documented in rows.items():
@@ -138,6 +149,17 @@ class DocumentationTests(unittest.TestCase):
                 value = shipped.get(name, key, fallback=None)
                 self.assertEqual(documented, "not set" if value is None else f"`{value}`" if value else "blank")
 
+    # Every archive type of BAK-4 is named in the guides that list the types.
+    def test_guides_list_every_archive_type(self):
+        from loaf import transfer
+
+        for name in ("cli-help.md", "architecture.md", "transfer.md"):
+            guide = (ROOT / "docs" / name).read_text(encoding="utf-8")
+            for kind in transfer.TYPES:
+                with self.subTest(guide=name, type=kind):
+                    self.assertIn(f"`{kind}`", guide)
+
+    # The root README must link every guide under docs/.
     def test_root_readme_links_every_guide(self):
         targets = {unquote(link.path).lstrip("/") for link in markdown_links(ROOT / "README.md")
                    if not (link.scheme or link.netloc)}
@@ -145,6 +167,7 @@ class DocumentationTests(unittest.TestCase):
         for path in guides():
             self.assertIn(path.relative_to(ROOT).as_posix(), targets)
 
+    # The validator itself must catch broken files, headings and line ranges.
     def test_link_validator_finds_broken_files_and_fragments(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -167,12 +190,14 @@ class DocumentationTests(unittest.TestCase):
                 "[reversed](/docs/source.md#L3-L1)\n",
                 encoding="utf-8",
             )
+
             self.assertEqual(local_link_problems(guide, root), [
                 "Missing target: missing.md", "Missing heading: ../my%20guide.md#absent",
                 "Missing target: /source.md", "Missing heading: /my%20guide.md#absent",
                 "Missing line: /my%20guide.md#L2", "Missing line: /docs/source.md#L3-L1",
             ])
 
+    # Fences hide headings and links; an unclosed fence is an error.
     def test_fences_hide_headings_and_links_and_require_matching_closures(self):
         text = (
             "# Title\n## Use `num_ctx`\n"
@@ -187,6 +212,7 @@ class DocumentationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unclosed Markdown fence"):
             markdown_parts("```bash\necho example\n~~~\n")
 
+    # Parse every fenced block of one language with the given checker.
     def check_examples(self, language, args, *, env=None):
         for path in documents():
             _, blocks = markdown_parts(path.read_text(encoding="utf-8"))
@@ -199,6 +225,7 @@ class DocumentationTests(unittest.TestCase):
                         )
                         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    # Bash examples must parse without running; skip when Bash is absent.
     def test_bash_blocks_parse_without_executing(self):
         bash = shutil.which("bash")
         if not bash:

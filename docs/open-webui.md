@@ -30,13 +30,27 @@ Qwen3's published presets request 40960 context tokens and 32768 output tokens;
 explicitly override them for the memory estimates in [the model guide](models.md).
 See [Open WebUI's context settings](https://docs.openwebui.com/getting-started/quick-start/connect-a-provider/starting-with-ollama/#context-length-num_ctx-and-ollama_context_length).
 
-The WebUI volume holds accounts, chats, settings and the
+The chats volume holds accounts, chats, settings and the
 `.webui_secret_key` used to sign sessions. Open WebUI creates the key on
 first start. The same volume is used across restarts and profile switches.
-The `webui` backup type carries the key and the account data to another host.
+The `chats` export type carries the key and the account data to another host.
 
-[WebUI data in backups](transfer.md#select-archive-types) ·
+[WebUI data in exports](transfer.md#select-archive-types) ·
 [Conversation roles must alternate](#conversation-roles-must-alternate)
+
+### Accounts and private chats
+
+On a fresh WebUI volume, create the first administrator from the sign-in page. Open WebUI then closes sign-up.
+Create each additional account under **Admin Panel → Users**, choose its role, and deliver its initial password
+privately. Keep sign-up closed for manual account administration. Use the user's edit dialog to change roles,
+reset a password, or sign out all devices when revoking access.
+[Open WebUI roles](https://docs.openwebui.com/features/authentication-access/rbac/roles/) ·
+[Recover an existing account after upgrade](upgrade.md#switch-to-native-application-accounts)
+
+Each account's chats stay private. Loaf sets `ENABLE_ADMIN_CHAT_ACCESS` and
+`ENABLE_ADMIN_EXPORT` to `false`, so WebUI administrators can neither open other accounts' chats nor download
+the chat database or all chats. Move WebUI data with the `chats` export type.
+[Open WebUI environment variables](https://docs.openwebui.com/getting-started/env-configuration/)
 
 ### API keys
 
@@ -63,6 +77,13 @@ this mode on a connected host.
 
 [Open WebUI single-user mode](https://docs.openwebui.com/getting-started/quick-start/#single-user-mode-no-login) ·
 [Docker loopback publishing](local-network.md#remove-local-network-publishing)
+
+### Ollama access
+
+Change the model catalogue in the selected `models.ini` and run `loaf run` for the serving profile to
+apply it.
+Manage model access in Open WebUI, and use `loaf` commands to download, import or manage models.
+[Model selection](launcher.md#select-models)
 
 ## Image and features
 
@@ -138,8 +159,8 @@ admin panel last until the next run or restart.
 
 Set `[webui] disable_startup_config_sync = true` to keep the admin panel's
 values instead. Loaf then leaves stored settings alone and Open WebUI only
-seeds missing ones. The connection keys still follow the deployment: loaf's
-MCPO connections and the bearer key of its saved terminal connection, because
+seeds missing ones. The connections still follow the deployment: loaf's
+MCPO connections, the bearer key of its saved terminal connection, because
 a stale key breaks those services.
 
 Set up image and video connections in **Settings → Images & Videos** in
@@ -170,7 +191,9 @@ optional and can be prepared on a connected host for offline use.
 These filters ship with the local guides, including the guides exported by
 `loaf setup docs`. You can copy the Python source into the editor on a
 disconnected deployment. Functions run Python on the Open WebUI server.
-Review the entire source before installing one.
+Review the entire source before installing one. loaf installs one of them
+itself: the [chat trace filter](insight.md#chat-traces) while
+`[insight.telemetry]` is enabled.
 
 ### Add a function from a local Python file
 
@@ -212,8 +235,8 @@ The downloaded functions carry [Fu-Jie's upstream MIT license](examples/function
 
 ### Move installed functions
 
-The default SQLite database stores the function source and settings. Back
-up and restore the [`webui` archive type](transfer.md#select-archive-types)
+The default SQLite database stores the function source and settings. Export
+and import the [`chats` archive type](transfer.md#select-archive-types)
 to move them with the WebUI data. If a function installs extra Python
 dependencies into the running container, prepare those separately for
 the destination so they remain available after container replacement.
@@ -247,10 +270,10 @@ while the host is connected. Disconnect the host for an isolated deployment.
 From a Debian or WSL2 shell, open an SSH forward to a headless host.
 
 ```bash
-ssh -N -L 3001:127.0.0.1:3000 user@debian-host
+ssh -N -L 3100:127.0.0.1:3000 user@debian-host
 ```
 
-Keep that terminal open and browse to **http://localhost:3001**. Use a free local port for the forward.
+Keep that terminal open and browse to **http://localhost:3100**. Use a free local port for the forward.
 
 ### Reverse proxy for Open WebUI
 
@@ -266,7 +289,10 @@ loaf integration apache2 > loaf-apache2.conf
 
 Choose one template. Replace `webui.example.invalid` with the hostname users
 will visit, and replace both TLS paths with the certificate chain and private
-key for that hostname. Keep WebUI sign-in enabled when serving other users.
+key for that hostname. The configuration also includes a site for OpenLIT if its HTTPS URL is set.
+Keep WebUI sign-in enabled when serving other users.
+[OpenLIT behind a reverse proxy](insight.md#dashboards-behind-a-reverse-proxy)
+
 Both configurations forward WebSocket upgrades and allow long-running
 responses. The nginx template sets a 100 MiB upload limit.
 
@@ -397,8 +423,8 @@ Use the URL printed by the serving command. Run `loaf status` and check the
 WebUI container if the page fails to load. On another computer, verify the
 [SSH forward](#ssh-forwarding) or [LAN settings](local-network.md).
 If the page loads with an empty model list, check that the chosen model
-is installed and that the saved Ollama connection uses
-`http://ollama-offline:11434`. The saved URL can override the default.
+is installed and check the Ollama connection. In the offline profile the direct Ollama address is
+`http://ollama-offline:11434`.
 
 [Inspect containers and logs](launcher.md#inspect-the-containers)
 

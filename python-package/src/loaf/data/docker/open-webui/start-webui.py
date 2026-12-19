@@ -13,28 +13,34 @@ from pathlib import Path
 import sys
 
 
+# Compose mounts the terminal bearer key as a file; without it no preset is added.
 KEY_FILE = Path("/run/secrets/terminal-server-key")
 # No grants make a connection admin-only in Open WebUI; principal * with read permission means every account.
 GRANTS = {"admins": [], "users": [{"principal_type": "user", "principal_id": "*", "permission": "read"}]}
 
 
+# Build the terminal connection JSON; access grants decide which accounts can see it.
 def terminal_connections(key: str, access: str) -> str:
     return json.dumps([{
-        "id": "loaf-terminal", "name": "Terminal", "enabled": True, "url": "http://terminal-server:8000",
+        "id": "loaf-terminal", "name": "Open Terminal", "enabled": True, "url": "http://terminal-server:8000",
         "path": "/openapi.json", "auth_type": "bearer", "key": key, "server_type": "terminal",
         "config": {"access_grants": GRANTS[access]},
     }])
 
 
+# Add the preset only when Compose supplied the key and the caller set no connections.
 def environment(environ: dict[str, str], key_file: Path = KEY_FILE) -> dict[str, str]:
     """Add the preset when Compose supplied the key and the caller set no connections of its own."""
     if "TERMINAL_SERVER_CONNECTIONS" in environ or not key_file.is_file():
         return environ
+
     key = key_file.read_bytes().rstrip(b"\r\n").decode("ascii")
     access = environ.get("LOAF_TERMINAL_WEBUI_ACCESS", "admins")
+
     return {**environ, "TERMINAL_SERVER_CONNECTIONS": terminal_connections(key, access)}
 
 
+# Replace this process with Open WebUI after syncing MCPO and terminal settings.
 if __name__ == "__main__":
     import mcpo_connections
 

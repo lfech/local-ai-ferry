@@ -12,31 +12,72 @@ The [README's Quick Setup](../README.md#quick-setup) lists the steps.
 
 ## Select models
 
-The editable [config/models.ini](../config/models.ini) starts with the bundled
-model selection. Its `[models.default]` entry applies when the file contains
-no named sections. Define one section per model.
+Loaf keeps two model stores. Chat models are single GGUF files that Ollama serves to
+Open WebUI; research models are safetensors folders that Luntu trains with MS-SWIFT in the
+research worker. The editable [config/models.ini](../config/models.ini)
+selects both with one section per model.
 
 ```ini
-[models.chat]
-name = Qwen3-4B-Chat
-model = hf.co/Qwen/Qwen3-4B-GGUF:Q5_K_M
+[models.chat.granite]
+name          = granite-4.0-h-350m
+model_gguf    = hf.co/ibm-granite/granite-4.0-h-350m-GGUF:Q4_K_M
+revision_gguf = ddc201ef6faff3b04a26f28055fe61cba9a8f9e7
+
+[models.research.qwen2.5-0.5b-instruct]
+model_safetensors    = hf.co/Qwen/Qwen2.5-0.5B-Instruct
+revision_safetensors = 7ae557604adf67be50417f59c2c2f167def9a775
+
+[models.chat.own]
+path = files/own.gguf
 ```
 
-The optional `name` sets the name that Ollama and WebUI show. Use
-letters, digits, dots, underscores or hyphens, plus an optional tag such as
-`:latest`. Download pulls the source, creates the name and removes the long
-`hf.co/...` name, so WebUI lists the model once. The model data stays with the
-new name. To keep the long name too, add another entry for the same `model`
-without `name`. Export saves the Modelfile of each selected name for offline
-import. Run download again after adding a `name` to an already cached model.
+| Section | Hugging Face source | Local source |
+| --- | --- | --- |
+| `[models.chat.NAME]` | `model_gguf = hf.co/OWNER/REPO:QUANTIZATION` with `revision_gguf`. The quantization selects the one `.gguf` file of that commit whose name ends in it, ignoring case. Split files and vision projectors are not supported. | `path` to one GGUF file |
+| `[models.research.NAME]` | `model_safetensors = hf.co/OWNER/REPO` with `revision_safetensors` | `path` to a folder with `config.json`, tokenizer files and `*.safetensors` weights |
+
+Every revision is a full 40-character commit; loaf never downloads an unpinned model. A
+section names exactly one source, and other keys are errors. A relative `path` is
+resolved against the folder of the INI file. The optional chat key `name` sets the
+Ollama name, by default `NAME:latest`; use letters, digits, dots, underscores or
+hyphens, plus an optional tag. A research model's folder in the volume is its
+section name.
 
 Set `[launcher] models_file` in a [local `config.ini`](configuration.md#project-configuration) for a persistent selection,
 or pass `--models-file PATH` for one run. The selected INI supplies the entire
-selection. Entries use `hf.co/owner/repository[:tag]`, where the tag can be a
-quantization or an exact GGUF filename. Invalid or empty selections fail
-before Docker starts.
+selection. Invalid or empty selections fail before Docker starts.
 
-[Example selections](models.md)
+[Example selections](models.md) · [Research models](research.md)
+
+### Download and import models
+
+`loaf download models` runs on a connected host. It fetches each Hugging Face entry
+from `https://huggingface.co/OWNER/REPO/resolve/REVISION/FILE` with Python's own HTTPS
+client, so no extra image or network container is needed, and it checks every file's size
+and checksum against the repository metadata of the pinned commit (the LFS SHA-256 for
+GGUF and safetensors files, the git blob id for small files). Then one disposable
+container without a network registers each chat model with `ollama create` from a
+Modelfile `FROM <file>` in the `NAMESPACE-models` volume, so Ollama keeps its own layout, and copies
+each research model into its own folder of `NAMESPACE-models-research`, next to
+`loaf-model.json`, which records the source, the revision or local origin and every
+file's size and SHA-256. The container verifies every checksum again while it copies.
+A different folder of that name is refused, an identical one is left alone, and a
+rejected import changes nothing. Both serving profiles stop first, because the import
+writes their volumes.
+
+`loaf download models` leaves the entries with a `path` alone. `loaf model import PATH --as NAME`
+does the same offline for a local file: a GGUF file becomes a chat model, a folder that
+`loaf model export` wrote (a `Modelfile` and the files it names) becomes a chat model with
+all of those files, and a folder in Hugging Face safetensors layout becomes a research model.
+A chat import stops the serving profile that runs and starts it again afterwards. Use it on a host without
+internet access, or for files that you trained or converted yourself. It writes the
+`[models.chat.NAME]` or `[models.research.NAME]` entry with the `path` into the model list
+in effect. [Command reference](cli-help.md#model) Neither command
+touches the other command's entries. A bare GGUF file imports alone; a folder from
+`loaf model export` also brings the vision projector and the other files its Modelfile names.
+
+[Command reference](cli-help.md#download) · [Import](cli-help.md#import) ·
+[Storage layout](configuration.md#services-and-storage)
 
 ## Modes
 
@@ -46,13 +87,14 @@ apply the rebuild.
 
 ```bash
 loaf build
-loaf download --models-file docs/examples/models/models.16gb.ini
+loaf download models --models-file docs/examples/models/models.16gb.ini
 loaf status
 loaf run offline
 ```
 
-The downloader pulls each selected model. Both serving modes apply saved
-`.model` files under `/ollama/config` at backend startup. To apply manually
+The model download registers each selected chat model in Ollama. Both serving modes apply saved
+`.model` files under `/ollama/config` at backend startup and skip those that
+Ollama already has unchanged. To apply manually
 edited definitions, run `loaf restart`, which stops the serving profile and
 starts it with new containers.
 Removing a model from the selection leaves its weights, manifests and
@@ -81,7 +123,7 @@ Use `loaf run online --cpu` when you want the connected serving profile. CPU
 serving uses the same images, volumes, model imports, and optional terminal
 server. CPU inference uses system RAM and can take longer than GPU inference.
 `loaf restart` keeps serving on CPU without `--cpu`; `loaf run offline`
-without it returns to GPU inference. Run `loaf backup` as usual and start the
+without it returns to GPU inference. Run `loaf export` as usual and start the
 destination with `loaf run offline` for NVIDIA inference.
 
 ### Serve on AMD GPUs
@@ -92,15 +134,14 @@ destination with `loaf run offline` for NVIDIA inference.
 > unverified. Prepare an NVIDIA or CPU fallback before you rely on it.
 
 Loaf can serve on an AMD GPU with ROCm on native Debian and in Debian in
-WSL2. Select the backend and its bundled image recipe in `config.ini`, then
+WSL2. Select the ROCm mode and Ollama's `-rocm` tag in `config.ini`, then
 build the images.
 
 ```ini
 [images]
-ollama_image = loaf-ollama-rocm
-
-[ollama]
-gpu_backend = rocm
+ollama_image = ollama/ollama:0.40.18-rocm
+ollama_image_hash = ab28cc8337abd53e03d21a3d160f3fff2e798ff13d0eb6125284622f9074e5ac
+ollama_mode = rocm
 ```
 
 ```bash
@@ -123,12 +164,13 @@ ROCm GPU, so a GPU request never ends up on the CPU unnoticed. `loaf status`
 runs the same discovery in a disposable, network-disabled probe container and
 names the GPU it found; `loaf -v status` adds each host file, the image's ROCm
 runtime and Ollama's discovery log. `RUN_GPU_TESTS=1` runs the GPU model
-workflow on the configured backend. [Test suites](specification/testing.md#full-isolated-gpu-workflow) `[ollama] rocr_visible_devices` selects GPUs by
+workflow on the configured backend ([test suites](specification/testing.md#full-isolated-gpu-workflow)).
+`[ollama] rocr_visible_devices` selects GPUs by
 ROCm index or UUID; blank uses all of them. `--cpu` serves on CPU with the
 ROCm image too, and `loaf restart` keeps it there.
 
-The `loaf-ollama-rocm` recipe is Ollama's ROCm build on the Debian base of
-the other recipes, about 3 GB. Backups carry it like any other image, so the
+The ROCm recipe, selected by the `-rocm` tag, is Ollama's ROCm build on the Debian base of
+the other recipes, about 3 GB. Exports carry it like any other image, so the
 destination needs no download, but it needs the host requirement above.
 AMD's compatibility lists name supported GPUs and Ubuntu releases; a
 combination outside them may not work.
@@ -187,12 +229,12 @@ underscores. A release number works well, for example `v1-2-3` for 1.2.3.
 ```bash
 loaf --namespace v1-2-3 build
 loaf --namespace v1-2-3 download
-loaf --namespace v1-2-3 backup models
+loaf --namespace v1-2-3 export models
 loaf --namespace v1-2-3 run offline
 ```
 
 This uses Compose project `loaf-v1-2-3`, image tags such as
-`loaf/ollama-offline:v1-2-3`, and volumes such as `loaf-v1-2-3-ollama`.
+`loaf/ollama-offline:v1-2-3`, and volumes such as `loaf-v1-2-3-models`.
 Set `[launcher]` `namespace` in `config.ini` to select it by default, and
 `--namespace=` to select the default namespace `loaf` for one command. The
 default namespace has images tagged `latest`, so `latest` is not available as
@@ -258,9 +300,9 @@ and exports remain. A failed pull can leave the downloader running, so resume th
 preparation or explicitly run offline mode. An interrupted launcher returns
 status 130. There is no automatic deletion or rollback of model data.
 
-If a definition fails during backend startup, import returns a nonzero status
-and WebUI stays stopped. Earlier successful registrations can remain. Fix the
-definitions/blobs, then retry the import and start WebUI with `loaf run offline`.
+If a saved Modelfile fails to replay during backend startup, `loaf run offline`
+returns a nonzero status and WebUI stays stopped. Earlier successful registrations can
+remain. Fix the definitions or blobs, then run `loaf run offline` again.
 
 ## Export details
 
@@ -280,7 +322,7 @@ on both hosts and transfer the model blobs/manifests along with these files.
 To export all installed models manually while the downloader is running:
 
 ```bash
-docker exec loaf-ollama-online-1 export-modelfiles
+docker exec loaf-ollama-download-1 export-modelfiles
 ```
 
 Re-export after model updates. Removing an old export prevents its startup

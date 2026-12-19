@@ -25,11 +25,14 @@ ROCM_LOG = ('time=2026-12-02T13:48:42.575Z level=INFO source=types.go:50 msg="in
             'driver=60342.13 pci_id=0000:03:00.0 type=discrete total="24.0 GiB" available="23.5 GiB"\n')
 
 
+# Build settings that select the bundled ROCm recipe and the ROCm backend.
 def rocm_settings(**values):
-    return config.Settings(gpu_backend="rocm", ollama_image=acceleration.ROCM_RECIPE, **values)
+    return config.Settings(ollama_mode="rocm", ollama_image="ollama/ollama:0.40.18-rocm", **values)
 
 
+# OLL-3, OLL-4
 class AccelerationTests(StockDefaultsTestCase):
+    # WSL2 is detected from the kernel release; an explicit setting wins.
     def test_platform_comes_from_the_kernel_release_unless_configured(self):
         with tempfile.TemporaryDirectory() as folder:
             release = Path(folder) / "osrelease"
@@ -39,20 +42,34 @@ class AccelerationTests(StockDefaultsTestCase):
             self.assertEqual(acceleration.host_platform(Path(folder) / "missing"), "native")
         self.assertEqual(acceleration.platform(rocm_settings(gpu_platform="native")), "native")
 
-    def test_the_backend_and_the_bundled_recipe_must_match(self):
-        for backend, image in (("rocm", "loaf-ollama-cuda12"), ("rocm", "loaf-ollama-cpu"), ("cuda", "loaf-ollama-rocm")):
-            with self.subTest(backend=backend, image=image), tempfile.TemporaryDirectory() as folder:
+    # ollama_mode = rocm and a -rocm tag require each other; no other mode takes the ROCm tag, full included.
+    def test_the_rocm_mode_and_the_rocm_tag_must_match(self):
+        rocm = "ollama/ollama:0.40.18-rocm"
+        for mode, image, message in (("rocm", "ollama/ollama:0.40.18", "ollama_mode = rocm needs .*-rocm"),
+                                     ("cuda12", rocm, "needs ollama_mode = rocm, not cuda12"),
+                                     ("full", rocm, "needs ollama_mode = rocm, not full")):
+            with self.subTest(mode=mode, image=image), tempfile.TemporaryDirectory() as folder:
                 (Path(folder) / "config.ini").write_text(
-                    f"[ollama]\ngpu_backend = {backend}\n[images]\nollama_image = {image}\n", encoding="utf-8")
-                with self.assertRaisesRegex(config.ConfigError, "gpu_backend = rocm"):
+                    f"[images]\nollama_image = {image}\nollama_mode = {mode}\n", encoding="utf-8")
+                with self.assertRaisesRegex(config.ConfigError, message):
                     config.load(Path(folder))
-        # An external image is the user's choice for either backend.
-        acceleration.check_image("rocm", "ollama/ollama:0.40.18-rocm")
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "config.ini").write_text(
+                f"[images]\nollama_image = {rocm}\nollama_mode = rocm\n", encoding="utf-8")
+            settings = config.load(Path(folder))
+        self.assertEqual((settings.gpu_backend, settings.compose_variables()["LOAF_INI_OLLAMA_MODE"]), ("rocm", "rocm"))
+        self.assertEqual(config.Settings().gpu_backend, "cuda")
+        # The setting itself is gone.
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "config.ini").write_text("[ollama]\ngpu_backend = rocm\n", encoding="utf-8")
+            with self.assertRaisesRegex(config.ConfigError, "unknown setting"):
+                config.load(Path(folder))
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config.ini").write_text("[ollama]\ngpu_platform = wsl\n", encoding="utf-8")
             with self.assertRaisesRegex(config.ConfigError, "expected auto, native or wsl2"):
                 config.load(Path(folder))
 
+    # CPU disables the overlay; ROCm picks the native or WSL2 overlay.
     def test_serving_selects_one_overlay_and_passes_visibility_only_when_set(self):
         self.assertIsNone(acceleration.overlay(config.Settings(), cpu=False))
         self.assertIsNone(acceleration.overlay(rocm_settings(), cpu=True))
@@ -62,8 +79,8 @@ class AccelerationTests(StockDefaultsTestCase):
             project = Path(folder)
             (project / "config").mkdir()
             (project / "config/config.ini").write_text(
-                "[launcher]\nsystem_config =\n[images]\nollama_image = loaf-ollama-rocm\n"
-                "[ollama]\ngpu_backend = rocm\ngpu_platform = native\nrocr_visible_devices = 1\n", encoding="utf-8")
+                "[launcher]\nsystem_config =\n[images]\nollama_image = ollama/ollama:0.40.18-rocm\nollama_mode = rocm\n"
+                "[ollama]\ngpu_platform = native\nrocr_visible_devices = 1\n", encoding="utf-8")
             for flags, overlay in (((), "compose.rocm.yml"), (("--cpu",), "compose.cpu.yml")):
                 with self.subTest(flags=flags), patch.dict(os.environ), patch.object(cli, "execute_plan") as execute, \
                         redirect_stdout(io.StringIO()):
@@ -74,6 +91,7 @@ class AccelerationTests(StockDefaultsTestCase):
                 self.assertEqual(compose.variables()["ROCR_VISIBLE_DEVICES"], "1")
         self.assertNotIn("ROCR_VISIBLE_DEVICES", cli.Compose(Path("/"), settings=rocm_settings()).variables())
 
+    # The Compose overlay and the status probe must agree on devices and libraries.
     def test_overlays_and_the_status_probe_map_the_same_devices_and_libraries(self):
         with tempfile.TemporaryDirectory() as folder:
             for selected in ("native", "wsl2"):
@@ -89,6 +107,7 @@ class AccelerationTests(StockDefaultsTestCase):
                     self.assertEqual(any(target in option for option in options), selected == "wsl2")
                 self.assertEqual("HSA_ENABLE_DXG_DETECTION" in overlay, selected == "wsl2")
 
+    # Missing WSL host libraries are named precisely, then clear once supplied.
     def test_host_check_names_missing_devices_and_wsl_libraries(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
@@ -104,6 +123,7 @@ class AccelerationTests(StockDefaultsTestCase):
                     (root / "rocm" / path).touch()
                 self.assertEqual(acceleration.missing_host_files(settings), [])
 
+    # CPU-only discovery must fail and point the user at --cpu.
     def test_only_a_discovered_rocm_gpu_counts(self):
         acceleration.require_rocm(CPU_LOG + ROCM_LOG)
         self.assertEqual(acceleration.rocm_devices(ROCM_LOG), ["Radeon RX 7900 XTX gfx1100 24.0 GiB"])
@@ -112,19 +132,21 @@ class AccelerationTests(StockDefaultsTestCase):
                 acceleration.require_rocm(log)
             self.assertIn("--cpu", str(raised.exception))
 
+    # Status hides runtime details unless verbose, and never starts without devices.
     def test_status_shows_the_essentials_and_everything_with_verbose(self):
         image = "loaf/ollama-offline:latest"
         runtime = f"{acceleration.RUNTIME_PREFIX} rocm_v7_2\n"
         cases = (
             # log, verbose, expected lines, absent text, GPU result for the test suite table
-            (runtime + ROCM_LOG, False, ["OK    Platform — native (configured)", "OK    Host devices and libraries",
-                                         f"OK    ROCm GPU in {image} — Radeon RX 7900 XTX gfx1100 24.0 GiB"],
-             "Host file", True),
-            (runtime + ROCM_LOG, True, ["OK    Host file /dev/kfd — present", "OK    Visible GPUs — all",
-                                        f"OK    ROCm runtime in {image} — rocm_v7_2", 'library=ROCm'], "-v lists", True),
-            (runtime + CPU_LOG, False, [f"FAIL  ROCm GPU in {image} — Ollama discovered no ROCm GPU (found cpu).",
+            (runtime + ROCM_LOG, False, ["  Platform: [ok]\n", "  Host devices and libraries: [ok]\n",
+                                         f"  ROCm GPU in {image}: [ok]\n"], "Host file", True),
+            (runtime + ROCM_LOG, True, ["Platform: [ok] native (configured)", "Host file /dev/kfd: [ok] present",
+                                        "Visible GPUs: [ok] all", f"ROCm runtime in {image}: [ok] rocm_v7_2",
+                                        f"ROCm GPU in {image}: [ok] Radeon RX 7900 XTX gfx1100 24.0 GiB",
+                                        'library=ROCm'], "-v lists", True),
+            (runtime + CPU_LOG, False, [f"ROCm GPU in {image}: [fail] Ollama discovered no ROCm GPU (found cpu).",
                                         "Run loaf -v status"], "library=cpu", False),
-            (CPU_LOG, False, [f"FAIL  ROCm runtime in {image} — missing"], "Host file", False),
+            (CPU_LOG, False, [f"ROCm runtime in {image}: [fail] missing"], "Host file", False),
         )
         for log, verbose, expected, absent, gpu in cases:
             compose = cli.Compose(Path("/"), settings=rocm_settings(gpu_platform="native"), verbose=verbose)
@@ -133,7 +155,7 @@ class AccelerationTests(StockDefaultsTestCase):
                   patch.object(acceleration, "missing_host_files", return_value=[]),
                   patch.object(readiness.subprocess, "run",
                                return_value=subprocess.CompletedProcess([], 0, stdout=log, stderr="")) as run,
-                  redirect_stdout(io.StringIO()) as output):
+                  patch.dict(readiness.DETAILS, verbose=verbose), redirect_stdout(io.StringIO()) as output):
                 readiness._amd_report(compose, reporter, [image])
             for line in expected:
                 self.assertIn(line, output.getvalue())
@@ -150,13 +172,14 @@ class AccelerationTests(StockDefaultsTestCase):
             readiness._amd_report(cli.Compose(Path("/"), settings=rocm_settings(gpu_platform="native")), reporter,
                                   [image])
         run.assert_not_called()
-        self.assertIn("FAIL  Host devices and libraries — missing /dev/kfd", output.getvalue())
-        self.assertIn(f"SKIP  ROCm GPU in {image}", output.getvalue())
+        self.assertIn("Host devices and libraries: [fail] missing /dev/kfd", output.getvalue())
+        self.assertIn(f"ROCm GPU in {image}: [skip]", output.getvalue())
         # The test suite table then names the missing host files itself.
         self.assertIsNone(reporter.gpu)
         self.assertNotIn("loaf-rocm-runtime", "\n".join(acceleration.discovery_log(
             f"{acceleration.RUNTIME_PREFIX} rocm_v7_2\n" + CPU_LOG)))
 
+    # The optional GPU suite follows the configured backend, not a fixed vendor.
     def test_gpu_test_suite_follows_the_configured_backend(self):
         from loaf import testdeps
 
@@ -176,8 +199,8 @@ class AccelerationTests(StockDefaultsTestCase):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config").mkdir()
             (Path(folder) / "config/config.ini").write_text(
-                "[launcher]\nsystem_config =\n[images]\nollama_image = loaf-ollama-rocm\n"
-                "[ollama]\ngpu_backend = rocm\ngpu_platform = wsl2\nrocdxg_dir = /srv/rocm\n", encoding="utf-8")
+                "[launcher]\nsystem_config =\n[images]\nollama_image = ollama/ollama:0.40.18-rocm\nollama_mode = rocm\n"
+                "[ollama]\ngpu_platform = wsl2\nrocdxg_dir = /srv/rocm\n", encoding="utf-8")
             (Path(folder) / cli.TESTS_DIR).mkdir(parents=True)
             with patch.object(cli.subprocess, "run") as run, patch.dict(os.environ):
                 for variable in ("GPU_BACKEND", "GPU_PLATFORM", "ROCDXG_DIR"):
@@ -193,11 +216,12 @@ class AccelerationTests(StockDefaultsTestCase):
         self.assertEqual(acceleration.overlay(settings, cpu=False), DATA / "compose.rocm-wsl.yml")
         self.assertEqual(settings.rocdxg_dir, Path("/srv/rocm"))
 
+    # Missing host devices stop before Docker; a CPU-only log fails the launch.
     def test_run_stops_before_docker_without_devices_and_fails_when_ollama_finds_no_gpu(self):
         with tempfile.TemporaryDirectory() as folder:
             (Path(folder) / "config").mkdir()
             (Path(folder) / "config/config.ini").write_text(
-                "[launcher]\nsystem_config =\n[images]\nollama_image = loaf-ollama-rocm\n[ollama]\ngpu_backend = rocm\n"
+                "[launcher]\nsystem_config =\n[images]\nollama_image = ollama/ollama:0.40.18-rocm\nollama_mode = rocm\n"
                 "[terminal_server]\nenabled = false\n[mcpo]\nenabled = false\n[web_search]\nenabled = false\n",
                 encoding="utf-8")
             command = ["--project-dir", folder, "run", "offline"]
@@ -218,6 +242,10 @@ class AccelerationTests(StockDefaultsTestCase):
                 else:
                     self.assertIn("Offline Ollama on an AMD GPU and Open WebUI are ready", output.getvalue())
 
+
+# The Docker checks are opt-in, so they run in a Docker group after the standard suite.
+class AccelerationDockerTests(StockDefaultsTestCase):
+    # The ROCm overlays replace NVIDIA reservations with AMD device mappings.
     @unittest.skipUnless(os.environ.get("RUN_DOCKER_TESTS") == "1" and shutil.which("docker"),
                          "Set RUN_DOCKER_TESTS=1 to render the overlays with Docker Compose.")
     def test_compose_replaces_the_nvidia_request_with_the_amd_devices(self):
@@ -237,6 +265,7 @@ class AccelerationTests(StockDefaultsTestCase):
                     self.assertEqual(service["environment"]["OLLAMA_VULKAN"], "0")
                     self.assertIn("OLLAMA_CONTEXT_LENGTH", service["environment"])
 
+    # The recipe trims upstream and reports CPU fallback without AMD hardware.
     @unittest.skipUnless(os.environ.get("RUN_DOCKER_TESTS") == "1" and shutil.which("docker"),
                          "Set RUN_DOCKER_TESTS=1 to build the ROCm recipe from the local upstream image.")
     def test_rocm_recipe_carries_the_runtime_and_reports_its_cpu_fallback(self):
@@ -245,7 +274,7 @@ class AccelerationTests(StockDefaultsTestCase):
             self.skipTest(f"Pull {upstream} first; the suite does not download it.")
         image = "loaf-test/ollama-rocm:recipe"
         self.addCleanup(subprocess.run, ["docker", "image", "rm", "--force", image], capture_output=True)
-        subprocess.run(["docker", "build", "--target", acceleration.ROCM_RECIPE, "--tag", image,
+        subprocess.run(["docker", "build", "--target", "loaf-ollama-rocm", "--build-arg", f"OLLAMA_IMAGE={upstream}", "--build-arg", "OLLAMA_MODE=rocm", "--tag", image,
                         str(DATA / "docker/ollama")], capture_output=True, text=True, check=True)
         sizes = {name: int(subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Size}}", name]))
                  for name in (image, upstream)}

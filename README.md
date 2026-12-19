@@ -2,15 +2,17 @@
 
 > ℹ️ [AI and Development Disclosure](#development-disclosure)&nbsp;&nbsp;-&nbsp;&nbsp;Read before use
 
-[![CLI baseline · 2026-12-03 00:16 — 372/372 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-03-001650-0100--test-badge-run)&nbsp;&nbsp;&nbsp; **This is software not production-ready - use for testing only.**
+**This is software not production-ready - use for testing only.**
 
-[![Docker · 2026-12-03 00:16 — 37/37 passed](docs/badges/docker.svg)](docs/records/testing.md#2026-12-03-001650-0100--test-badge-run)
-[![Open Terminal · 2026-12-03 00:16 — 19/19 passed](docs/badges/open-terminal.svg)](docs/records/testing.md#2026-12-03-001650-0100--test-badge-run)
-[![GPU inference · 2026-12-03 00:08 — 6/6 passed](docs/badges/gpu.svg)](docs/records/testing.md#2026-12-03-000824-0100--test-badge-run)
-[![Model catalog · 2026-12-03 00:08 — 1/1 passed](docs/badges/catalog.svg)](docs/records/testing.md#2026-12-03-000824-0100--test-badge-run)
+[![CLI baseline · 2026-12-19 02:24 — 1075/1075 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-19-022407-0100--test-badge-run)
+[![GPU/CPU inference · 2026-12-16 22:35 — 12/12 passed](docs/badges/inference.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
+[![Core services · 2026-12-16 22:35 — 43/43 passed](docs/badges/core.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)<br>
+[![Optional services · 2026-12-16 22:35 — 12/12 passed](docs/badges/optional.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
+[![Research · 2026-12-16 22:35 — 4/4 passed](docs/badges/research.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
+[![Browser Workflow · 2026-12-16 22:35 — 6/6 passed](docs/badges/browser.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
 
 Local AI Ferry prepares and runs local AI deployments and transfers them to
-offline or air-gapped machines (web-connected usage is also supported). 
+offline or air-gapped machines (web-connected usage is also supported).
 Its `loaf` CLI runs Ollama and Open WebUI with Docker Compose on Debian or
 Debian in WSL2. It uses NVIDIA acceleration by default and also supports CPU
 inference and [AMD ROCm](docs/launcher.md#serve-on-amd-gpus).
@@ -20,10 +22,10 @@ inference and [AMD ROCm](docs/launcher.md#serve-on-amd-gpus).
 > provided mail address - at my home, I do sadly not have an AMD graphics card.
 
 Prepare a deployment on a connected machine with the [Quick Setup](#quick-setup),
-then move it with `loaf backup` and restore the backup folder on the offline
+then move it with `loaf export` and import the export folder on the offline
 host.
 
-[Backup and recovery](docs/transfer.md#debian-restore)
+[Export and import](docs/transfer.md#debian-import)
 
 ## Quick Setup
 
@@ -34,8 +36,8 @@ host.
 On Debian amd64, the release executable includes Python and the deployment
 files. On Debian 12 or 13, the Debian package installs `loaf` as a system
 application instead.
-Run `loaf setup` to prepare the default configuration. For a copied backup,
-follow the [restore guide](docs/transfer.md#debian-restore).
+Run `loaf setup` to prepare the default configuration. For a copied export,
+follow the [import guide](docs/transfer.md#debian-import).
 
 [Debian package](docs/installation.md#debian-package) ·
 [Download and bootstrap](docs/installation.md#standalone-executable)
@@ -60,8 +62,8 @@ Setup runs every part that a checkout uses. On Debian 12 or 13 it installs
 Docker Engine, Compose and Buildx and the NVIDIA Container Toolkit when they
 are missing, installs `loaf` into `.venv`, caches the Python wheels and test
 packages, and creates the settings and the terminal server key. It caches the
-installers under the Git-ignored `data/install-cache/` directory, which a
-backup carries to the offline host. Leave out a part with `-PART`, for
+installers under the Git-ignored `data/install-cache/` directory, which an
+export carries to the offline host. Leave out a part with `-PART`, for
 example `setup -toolkit`. Then activate the virtualenv with
 `source .venv/bin/activate` to run `loaf` from the checkout root. Configure
 the NVIDIA container runtime before starting GPU inference.
@@ -95,10 +97,10 @@ To open WebUI from another device on the same network, follow the
 Once the test succeeds, create the transfer archive.
 
 ```bash
-loaf backup
+loaf export
 ```
 
-Backup saves a folder in `backup/` and prints the command that resumes
+Export saves a folder in `exports/` and prints the command that resumes
 serving.
 
 [Debian host setup](docs/debian.md) · [WSL2 setup](docs/debian.md#debian-in-wsl2) ·
@@ -106,8 +108,8 @@ serving.
 [Terminal server setup](docs/terminal-server.md#enable-and-connect) ·
 [CPU serving](docs/launcher.md#serve-on-cpu) · [Model selection](docs/launcher.md#select-models) ·
 [Local configuration](docs/configuration.md#project-configuration) ·
-[WebUI settings](docs/open-webui.md#webui-settings) · [What a backup holds](docs/transfer.md) ·
-[backup options](docs/cli-help.md#backup)
+[WebUI settings](docs/open-webui.md#webui-settings) · [What an export holds](docs/transfer.md) ·
+[export options](docs/cli-help.md#export)
 
 ### If a command fails
 
@@ -141,7 +143,7 @@ flowchart LR
 ```
 
 All Ollama services share one volume, so one serving profile runs at a time;
-`loaf run` switches between them. `loaf` works on the current directory. The
+`loaf run` switches between them. `loaf` works on the current directory, else on the project of the activated virtualenv. The
 Python source and [deployment data](python-package/src/loaf/data/) live in
 `python-package/`.
 
@@ -165,8 +167,8 @@ examples need an explicit `num_ctx`.
 The [storage table](docs/configuration.md#services-and-storage) lists the
 volumes with the models, the Open WebUI accounts and chats and the terminal
 user folders. `loaf stop` stops the deployment, and `loaf docker` lists or
-removes its Docker resources. To move computers, back up and restore the
-deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
+removes its Docker resources. To move computers, export and import the
+deployment as [the transfer guide](docs/transfer.md#debian-import) describes.
 
 [Offline behavior](docs/configuration.md#networking-and-offline-operation)
 
@@ -175,21 +177,25 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | Guide | What you will find |
 | --- | --- |
 | [Installation](docs/installation.md) | Source checkout, standalone executable, Debian package and disconnected installation |
+| [System requirements](docs/system-requirements.md) | Disk, memory and GPU needs: default deployment, each optional part, everything enabled |
 | [Debian](docs/debian.md) | Host preparation: NVIDIA driver, Docker, Docker access and WSL2 |
 | [Serving and model selection](docs/launcher.md) | Model selection, serving modes, containers, namespaces and failure handling |
 | [Models](docs/models.md) | 16 GB VRAM/8 GB VRAM specifiers, sizes and resource guidance |
 | [Configuration](docs/configuration.md) | Settings layers, Ollama images, deployment networking and storage |
 | [Open WebUI](docs/open-webui.md) | Sign-in, model settings, functions, browser access and desktop and editor integrations |
 | [Local network access](docs/local-network.md) | Publish Open WebUI on Debian or WSL2 and return to loopback access |
-| [Backup and transfer](docs/transfer.md) | Full Debian deployment recovery and model-only archives |
+| [Export and import](docs/transfer.md) | Full Debian deployment recovery and model-only archives |
 | [Upgrade](docs/upgrade.md) | New releases of each installation channel and of the terminal server, and the old deployment names |
 | [Terminal server setup](docs/terminal-server.md) | Optional per-user Open Terminal workspaces, credentials and acceptance checks |
 | [Host integrations](docs/integrations.md) | Run loaf as a systemd service |
 | [MCPO tool server](docs/mcpo.md) | Prepare and transfer pinned npm and Python tools for Open WebUI |
 | [Web search](docs/web-search.md) | Optional keyless SearXNG backend for Open WebUI web search |
+| [Research](docs/research.md) | MS-SWIFT training and evaluation in the web UI, export of checkpoints as chat models and their measurement through Ollama |
+| [Insight](docs/insight.md) | OpenLIT and the telemetry collector for chat traces |
 | [Troubleshooting](docs/troubleshooting.md) | GPU access, imports and deployment failures |
 | [CLI reference](docs/cli-help.md) | Every command and its options, the one place that explains them |
-| [Architecture](docs/specification/architecture.md) | Launcher, CPU and GPU serving, Compose networks, Open Terminal and transfer design |
+| [Architecture](docs/architecture.md) | Overview of the launcher, serving, networks, chat tools, insight, research, storage and transfer |
+| [Requirements](docs/specification/requirements.md) | Hierarchical requirements specification: the binding design decisions |
 | [Verification guide](docs/specification/testing.md) | Unit, Docker and GPU checks, compact images and release handoff |
 | [Test run record](docs/records/testing.md) | Automated `loaf test --badges` results |
 | [Releases](docs/releases.md) | Version tags, GitHub and Gitea drafts, and release assets |
@@ -199,14 +205,23 @@ deployment as [the transfer guide](docs/transfer.md#debian-restore) describes.
 | [Release Record](docs/records/releases.md) | Release records with explanations |
 | [Verification record](docs/records/verification.md) | Verification scope, findings and follow-up checks |
 | [Problems](docs/issues/issues.md) | Active issues |
-| [Assessment of Quality](docs/specification/quality-assurance.md) | Active issues |
+| [Upstream dependencies](docs/issues/dependencies.md) | Docker and image behavior that can break, with likelihood and impact |
+| [Assessment of Quality](docs/records/quality-assurance.md) | Active issues |
 | [Resolutions](docs/issues/resolutions.md) | Decisions for active issues |
 | [To-do](docs/specification/todo.md) | Features planned for the current development cycle |
 | [Web search proposal](docs/proposals/done/web-search-engine.md) | Implemented keyless SearXNG backend for Open WebUI |
 | [Agent settings proposal](docs/proposals/done/open-webui-agent-settings.md) | Proposed agent-capable Open WebUI defaults for local models |
 | [AMD GPU proposal](docs/proposals/done/amd-gpu-support.md) | ROCm and ROCDXG acceleration for native Debian and WSL2; implemented, ⚠️ untested on AMD hardware |
-| [Live model research proposal](docs/proposals/llm-research.md) | Proposed offline research workbench with request-scoped interventions on the served model |
-| [Live model research plan](docs/proposals/llm-research-todos.md) | Feasibility results and implementation TODOs for the research proposal, awaiting author review |
+| [Live model research and insight](docs/proposals/done/llm-insight.md) | Summary of the research workbench and the insight dashboards: decisions, evidence, gates and open items |
+| [Login service proposal](docs/proposals/rejected/login-service.md) | Historical design of the retired shared sign-in service |
+| [LLM research hub](docs/proposals/llm-research/README.md) | Entry point for the LLM research proposals and evaluations: reading order, status, evidence marks, glossary and open author decisions |
+| [Research and adaptation platform](docs/proposals/llm-research/platform.md) | MS-SWIFT research with export to Ollama: goal, services, roles, volumes, requirement areas and roadmap; M0 and M1 implemented, M1 author test pending |
+| [Luntu research UI](docs/proposals/llm-research/luntu.md) | Evaluation of Luntu, the research UI that replaces the MS-SWIFT web UI, and its first version (M0): scope, user interface, frontend stack, author decisions and implementation contract |
+| [LLM research implementation to-do](docs/proposals/llm-research/todo.md) | Milestones M0 and M1 and phases P0 to P4 with their checks; later milestones awaiting approval |
+| [Luntu development state](docs/proposals/llm-research/devstate.md) | Where the stopped Luntu M0 work stands, the failing tests and the next steps |
+| [LLM research author test](docs/proposals/llm-research/author-test.md) | Step-by-step M1 author test on the GPU host with expected results and a results table |
+| [Knowledge-base training evaluation](docs/proposals/llm-research/knowledge.md) | Evaluation of continued pre-training, SFT data generation and Open WebUI knowledge bases for an offline engineering knowledge base, with gaps and decisions for the author |
+| [Knowledge-base training pilot to-do](docs/proposals/llm-research/pilot.md) | Step-by-step pilot for the knowledge-base evaluation: the toolset in use, each step's tools, effort, compute and disk |
 
 ## Development disclosure
 
@@ -251,6 +266,6 @@ Third-party components carry their own license terms.
 
 ## Badges refresh
 
-Run `loaf test -v --badges` to refresh the badges for the groups that run.
+Run `loaf test -v --badges` to refresh the badges whose suites run.
 
 [Test groups and GitHub Actions](docs/specification/testing.md#readme-test-badges)

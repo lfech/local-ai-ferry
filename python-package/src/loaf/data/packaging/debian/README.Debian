@@ -2,7 +2,7 @@ loaf for Debian
 ===============
 
 The Debian launcher defaults to the system deployment from any directory.
-It uses settings in @SYSTEM_CONFIG_DIR@ and data, backups and the lock in
+It uses settings in @SYSTEM_CONFIG_DIR@ and data, exports and the lock in
 @SYSTEM_DATA_DIR@. Use --project-dir or --config-dir to select a local project.
 Settings layer in this order, and later layers override earlier ones:
 
@@ -11,16 +11,17 @@ Settings layer in this order, and later layers override earlier ones:
   3. the selected portable deployment's config/config.ini
 
 Root, members of the docker group and the loaf systemd service can operate the
-system deployment. Backups in @SYSTEM_DATA_DIR@/backup are readable by that group,
-so any member can restore them. Each backup folder includes the standalone
-executable that the package carries, so it restores on hosts without loaf. Restoring settings into @SYSTEM_CONFIG_DIR@ needs root:
-'sudo /usr/bin/loaf --system restore --archive PATH'. Restored settings, installers and the
-terminal server key stay readable by the docker group. The terminal server key
-is @SYSTEM_CONFIG_DIR@/terminal-server.key.
-When restore replaces it, the previous key is kept as
-@SYSTEM_CONFIG_DIR@/terminal-server.key.old.
+system deployment. Exports in @SYSTEM_DATA_DIR@/exports are readable by that group,
+so any member can import them. Each export folder includes the standalone
+executable that the package carries, so it imports on hosts without loaf. Importing settings into @SYSTEM_CONFIG_DIR@ needs root:
+'sudo /usr/bin/loaf --system import --archive PATH'. Imported settings, installers and the
+terminal server key stay readable by the docker group; all secret files of the deployment are in
+@SYSTEM_CONFIG_DIR@/secrets. The terminal server key
+is @SYSTEM_CONFIG_DIR@/secrets/terminal-server.secret.
+When import replaces it, the previous key is kept as
+@SYSTEM_CONFIG_DIR@/secrets/terminal-server.secret.old.
 
-Start the offline deployment at boot after building or restoring its images:
+Start the offline deployment at boot after building or importing its images:
 
   sudo systemctl enable --now loaf.service
 
@@ -36,9 +37,9 @@ loads in new shells with the bash-completion package.
 Docker Engine 26 or newer and Compose 2.26.1 or newer are required. Debian 12
 needs Docker's apt repository for both. The default CUDA 13 Ollama build needs
 NVIDIA driver 580 or newer, which NVIDIA's repository provides. The CUDA 12
-build, ollama_image = loaf-ollama-cuda12, needs driver 550 or newer, such as
+build, ollama_mode = cuda12, needs driver 550 or newer, such as
 Debian 13's own nvidia-driver package.
 
 Purging the package removes the terminal server key and empty directories.
-Backups in @SYSTEM_DATA_DIR@/backup and the Docker volumes with models and chats
+Exports in @SYSTEM_DATA_DIR@/exports and the Docker volumes with models and chats
 remain.

@@ -1,9 +1,7 @@
 # Per-user terminal server in Open WebUI
 
 The optional terminal server runs on native Debian and Debian in WSL2 with
-Docker Engine **26 or newer** and Compose **2.26.1 or newer**. Compose
-2.30 and newer support the direct GPU setting for the serving stack. On Engine 26
-and 27, each workspace uses an internal bridge with
+Docker Engine **26 or newer** and Compose **2.26.1 or newer**. On Engine 26 and 27, each workspace uses an internal bridge with
 `com.docker.network.bridge.inhibit_ipv4=true`. Engine 28 and newer use
 Docker's `isolated` gateway mode. Both keep an IPv4 address off the host
 bridge.
@@ -40,14 +38,14 @@ auth = true
 
 [terminal_server]
 enabled = true
-secret_file = config/terminal-server.key
+secret_file = config/secrets/terminal-server.secret
 ```
 
 `loaf setup terminal-server-key` creates the key at the configured path with
 owner-only permissions and keeps an existing key unless `--force` replaces it;
-plain setup creates no key. After a replacement, the next Open WebUI start
+plain setup creates it too while the terminal server is enabled. After a replacement, the next Open WebUI start
 updates the key of the saved terminal connection automatically.
-A restore of the `terminal` type brings the backup's key instead. For a new
+Importing the `terminals` type brings the export's key instead. For a new
 deployment, run these commands while connected.
 
 ```bash
@@ -61,7 +59,7 @@ loaf run offline
 Set `secret_file` to another path if needed. Relative paths start at the
 project directory. The file holds one bearer key of 32–512 printable ASCII
 characters without spaces, optionally terminated by one LF or CRLF.
-Setup and restore copy the archived bytes when creating a key from a backup.
+Setup and import copy the archived bytes when creating a key from an export folder.
 Enter the characters before the line ending as the WebUI bearer credential.
 Both the launcher and the
 provisioner validate this format. Compose mounts the file
@@ -69,14 +67,14 @@ only in the provisioner. Run `loaf status` to check the key under
 **Configuration** and the Open Terminal image under **Local images and GPU**
 or **Local images** with `--cpu`.
 The container list shows the provisioner's current health.
-Keep the file outside Git. Full backups can include the saved connection record
+Keep the file outside Git. Full exports can include the saved connection record
 in WebUI's own volume. To rotate the key, stop the deployment, replace the key
 file, start the deployment, and update the stored WebUI connection.
 
 Open WebUI starts with the connection already set up. With the terminal
 server enabled, loaf mounts the bearer key in the WebUI container, and its
 start script passes the connection to Open WebUI's `TERMINAL_SERVER_CONNECTIONS`
-setting: **Terminal** at `http://terminal-server:8000` with **Bearer**
+setting: **Open Terminal** at `http://terminal-server:8000` with **Bearer**
 authentication and the key. The key does not appear in the container's
 configuration. Open WebUI stores the connection when it has no terminal
 connections yet, which is the case when WebUI first starts with the terminal
@@ -88,7 +86,9 @@ and add the groups to the connection in the Open WebUI admin
 **Settings → Integrations → Open Terminal**.
 
 Afterwards Open WebUI keeps its stored connection, including changes made in
-its admin settings, and ignores the preset. After a key rotation, or for a
+its admin settings, and ignores the preset. Each start of WebUI only renames
+a stored connection that still has the earlier preset name **Terminal** to
+**Open Terminal**; a name chosen in the admin settings stays. After a key rotation, or for a
 WebUI that first started without the terminal server, add or update the
 connection there: a direct connection to `http://terminal-server:8000` with
 **Bearer** authentication and the key. Verify and save it.
@@ -306,8 +306,8 @@ prompt names the update step.
 
 The packages stay in the chat's container while the chat exists, also while
 the container is stopped. Other chats and new chats start from the shared
-terminal image. Backups do not include installed packages; install them again
-after a restore. Moving `apt_source_file` or `apt_repository_dir` to another
+terminal image. Exports do not include installed packages; install them again
+after an import. Moving `apt_source_file` or `apt_repository_dir` to another
 path, switching between `.list` and `.sources`, changing
 `apt_keep_default_sources`, or switching network modes can replace existing
 chat containers and their packages on the next start.
@@ -356,7 +356,6 @@ shipped values and the reasons for them are in
 | Setting | Purpose |
 | --- | --- |
 | `enabled` | Start the provisioner with `loaf run online` and `loaf run offline`. |
-| `include_in_backup` | Include the `terminal` type in `loaf backup` without type names while the terminal server is enabled: the user volume and the bearer key that Open WebUI's saved connection uses. |
 | `secret_file` | Source for the Compose bearer secret. |
 | `apt_source_file` | Configure a `.list` or `.sources` file for chat containers. [Apply changes to chat containers](#edit-an-apt-source-on-the-offline-host) |
 | `apt_repository_dir` | Host directory for a `file:` repository, mounted read-only in chat containers. [Install packages in a chat](#install-packages-in-a-chat) |
@@ -367,9 +366,10 @@ shipped values and the reasons for them are in
 | `cpus` | CPU limit per container. |
 | `memory_mib` | Memory limit per container. |
 | `max_workspaces` | Limit on running containers of all accounts together, one per chat or account draft. |
-| `max_workspaces_per_account` | Limit on the running containers of one account. When it is reached, the account's next chat first stops one of the account's idle containers. |
+| `subnet` | Address range of all chat containers. Each running container's own bridge takes eight addresses of it; `198.19.0.0/20` holds 512. Deployments can share a range. Choose one that the host's network does not use. |
+| `max_workspaces_per_account` | Limit on the running containers of one account. When it is reached, the account's next chat or draft first stops the account's least recently used container that has no request, attached terminal stream or running process, without waiting for `idle_seconds`. Only when every container still works is the request refused. |
 | `root` | `false` runs commands as the account's user with `sudo` for the APT tools; `true` runs them as root. [Install packages in a chat](#install-packages-in-a-chat) |
-| `idle_seconds` | Minimum time before stopping an idle container. When the limit is full, another chat can take an eligible slot immediately. |
+| `idle_seconds` | Time without use after which the provisioner stops an idle container. An account at its own limit does not wait for it. |
 | `command_seconds` | Runtime limit for commands started through the tool API. Interactive shells use their terminal sessions. |
 | `command_wait_seconds` | Time from 0 to 240 seconds that `run_command` and `get_process_status` wait for a command when the model names no wait, so that its output comes in the same tool call. `0` returns at once. [Use the terminal from a model](#use-the-terminal-from-a-model) |
 | `volume_driver` and `volume_options` | Docker volume driver and JSON object of string options for the user volume. Configure a quota-capable volume driver to enforce a hard disk limit. |
@@ -385,7 +385,9 @@ further privileges. Changing `root` replaces the chat containers at their next
 start; their packages go, their folders stay. Only the provisioner has the Docker
 socket. Each container has a writable root filesystem, a bounded temporary
 filesystem at `/tmp`, its account's folder of the user volume at `/home/user`
-and an unpublished API on its own internal bridge. An idle container stops
+and an unpublished API on its own internal bridge. All these bridges share the
+address range `subnet`, so that Docker's default address pools, which hold about 30
+networks, do not limit the number of running containers. An idle container stops
 and gives up its bridge. Its next request starts it again with its files and
 packages. Volume and container storage follow the backing filesystem unless
 the operator configures quotas.
@@ -537,12 +539,12 @@ the updated file the next time it starts. [Mount path and format changes](#insta
 
 ## Offline transfer and shutdown
 
-Backups carry the Open Terminal image, the user volume with every account's
+Exports carry the Open Terminal image, the user volume with every account's
 `/home/user` folder and the bearer key, as the
 [archive types](transfer.md#select-archive-types) describe; chat folders and
-installed packages stay behind. After a restore of a backup made with
+installed packages stay behind. After an import of an export made with
 `--no-terminal-server`, enable the server again as described in
-[Enable and connect](#enable-and-connect). Restore into the matching namespace,
+[Enable and connect](#enable-and-connect). Import into the matching namespace,
 so that the volume name and the WebUI account IDs match; the destination's
 `volume_driver` and `volume_options` decide how the user volume is created.
 
@@ -556,21 +558,21 @@ docker image load -i open-terminal.tar
 ```
 
 To move the user volume separately, stop the provisioner and preserve its
-name, ownership labels, and data. Restore the matching Open WebUI data so the
+name, ownership labels, and data. Import the matching chats data so the
 account IDs still match the folders, which are named by a hash of the
-account ID. The user volume is `loaf-terminal-users`, or
-`loaf-NAME-terminal-users` in the namespace `loaf-NAME`. The chat containers
+account ID. The user volume is `loaf-terminals`, or
+`loaf-NAME-terminals` in the namespace `loaf-NAME`. The chat containers
 and their networks are named `loaf-terminal-KEY`. `loaf docker ps` lists them.
 
 ```bash
-docker volume inspect --format '{{json .Labels}}' loaf-terminal-users
+docker volume inspect --format '{{json .Labels}}' loaf-terminals
 ```
 
 When an administrator deletes an Open WebUI account, the provisioner removes
 the account's draft container and its folder in the user volume within an
-hour, or at its next start. Chat containers go with their chats. Backups made
+hour, or at its next start. Chat containers go with their chats. Exports made
 before keep the folder. If Open WebUI's data is replaced, for example by a
-new `open-webui` volume, the folders of accounts that the new data lacks go
+new `chats` volume, the folders of accounts that the new data lacks go
 too; nothing is removed while Open WebUI has no accounts. To remove an
 account's folder at once, restart the terminal server with `loaf restart`.
 
@@ -580,7 +582,7 @@ containers and keeps them. To disable the extension, set
 saved connection in Open WebUI to hide it from the terminal menu. The user
 volume and the stopped chat containers remain available for re-enabling.
 
-[Restore behavior](transfer.md#restore-behavior) · [Docker resources](cli-help.md#docker) ·
+[Import behavior](transfer.md#import-behavior) · [Docker resources](cli-help.md#docker) ·
 [Shutdown options](cli-help.md#stop)
 
 ## Acceptance checks
@@ -649,15 +651,16 @@ A default `loaf setup` after the build creates it as well.
 loaf setup apt-repository
 ```
 
-The command prints the path of the settings file to edit, the repository
-directory, and the optional `apt-test-repository.list` file inside it. In the
-printed settings file, set `apt_repository_dir` under `[terminal_server]` to
-the directory from the hint. Loaf generates the matching source entry from
-that setting, so `apt_source_file` is optional. For a test with only this local
+The command prints the repository directory and points to this section. A
+repeated run keeps an existing repository without downloading it again;
+`--force` downloads it again. In the project's `config.ini`, set
+`apt_repository_dir` under `[terminal_server]` to that directory. Loaf
+generates the matching source entry from that setting, so `apt_source_file`,
+which can name the `apt-test-repository.list` file inside it, is optional. For a test with only this local
 repository, leave `apt_source_file` blank and set `apt_keep_default_sources = false`.
 
 The default directory is `deb/test-repository/` in the installer cache, for
-example `data/install-cache/deb/test-repository/` in a checkout, so a backup's
+example `data/install-cache/deb/test-repository/` in a checkout, so an export's
 `installers` type carries it to an offline host. Pick another path with
 `--repository-dir`.
 

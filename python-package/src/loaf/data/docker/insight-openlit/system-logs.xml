@@ -1,0 +1,8 @@
+<?xml version="1.0"?>
+<!-- loaf: ClickHouse merges config.d files in name order, so this file follows openlit.xml.
+     OpenLIT collects system.metric_log every 60 s. Its collector thread finishes only at the next collection, so
+     every shutdown waited up to a minute: the first start, whose init scripts run through a temporary server, and
+     each stop, where Compose kills the server after its grace period. OpenLIT does not read system.metric_log. -->
+<clickhouse>
+    <metric_log remove="1"/>
+</clickhouse>

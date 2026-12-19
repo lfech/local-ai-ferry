@@ -9,7 +9,7 @@ import subprocess
 import sys
 from typing import Sequence
 
-from . import transfer
+from . import statusline, transfer
 
 
 KINDS = ("containers", "images", "volumes", "networks")
@@ -22,7 +22,7 @@ COLUMNS = {
     "volumes": ("CONTENT", "DRIVER", "NAME"),
     "networks": ("PURPOSE", "INTERNAL", "NAME"),
 }
-VOLUME_CONTENT = {"ollama": "Ollama models", "webui": "Open WebUI accounts and chats"}
+VOLUME_CONTENT = {"models": "Ollama models", "chats": "Open WebUI accounts and chats"}
 TERMINAL_VOLUME_CONTENT = "terminal user folders"
 COMPOSE_SERVICE_LABEL = "com.docker.compose.service"
 COMPOSE_NETWORK_LABEL = "com.docker.compose.network"
@@ -30,8 +30,11 @@ COMPOSE_NETWORK_LABEL = "com.docker.compose.network"
 TERMINAL_CHAT_LABEL = "loaf.terminal.chat-id"
 TERMINAL_HELPER_LABEL = "loaf.terminal.helper"
 TERMINAL_CONNECTED_LABEL = "loaf.terminal.connected"
+# The runner puts the deployment's namespace on every training and download worker it starts.
+LUNTU_WORKER_LABEL = "loaf.luntu.namespace"
 
 
+# A removable Docker object with its pre-rendered table row.
 @dataclass(frozen=True)
 class Resource:
     name: str
@@ -40,47 +43,60 @@ class Resource:
     service_running: bool = False
 
 
+# Pluralize a counted noun.
 def quantity(number: int, noun: str) -> str:
     return f"{number} {noun}" + ("" if number == 1 else "s")
 
 
+# Run a Docker query and return its stdout.
 def docker_output(arguments: Sequence[str]) -> str:
     # Docker's own error messages reach the terminal.
     return subprocess.run(["docker", *arguments], check=True, stdout=subprocess.PIPE, text=True).stdout
 
 
+# Inspect the given ids, tolerating objects that vanished since listing.
 def inspect(kind: str, ids: set[str]) -> list[dict]:
     if not ids:
         return []
+
     # Objects removed since they were listed are missing from the output, so a nonzero exit is expected then.
     result = subprocess.run(["docker", kind, "inspect", *sorted(ids)], stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True)
+
     return json.loads(result.stdout or "[]")
 
 
+# Collect ids of containers or networks carrying any of the labels.
 def labeled_ids(kind: str, labels: Sequence[str]) -> set[str]:
     listing = ["container", "ls", "--all"] if kind == "container" else ["network", "ls"]
     ids = set()
+
     for label in labels:
         ids.update(docker_output([*listing, "--quiet", "--no-trunc", "--filter", f"label={label}"]).split())
+
     return ids
 
 
+# The labels that mark resources as belonging to this deployment.
 def owner_labels(namespace: str) -> tuple[str, ...]:
     return (f"{transfer.COMPOSE_PROJECT_LABEL}={namespace}", f"{transfer.WORKSPACE_PROJECT_LABEL}={namespace}")
 
 
+# Describe a container's state, adding health only while it runs.
 def container_state(state: dict) -> str:
     text = f"exited ({state['ExitCode']})" if state["Status"] == "exited" else state["Status"]
     health = (state.get("Health") or {}).get("Status")
+
     return f"{text}, {health}" if health and state["Running"] else text
 
 
 def containers(namespace: str) -> list[Resource]:
     """Compose service containers first, then the terminal provisioner's chat, draft and helper containers."""
     prefix = transfer.workspace_prefix(namespace)
-    ids = labeled_ids("container", (*owner_labels(namespace), f"{TERMINAL_HELPER_LABEL}={namespace}"))
+    ids = labeled_ids("container", (*owner_labels(namespace), f"{TERMINAL_HELPER_LABEL}={namespace}",
+                                       f"{LUNTU_WORKER_LABEL}={namespace}"))
     found = []
+
     for record in inspect("container", ids):
         name, labels, state = record["Name"].removeprefix("/"), record["Config"]["Labels"] or {}, record["State"]
         # Chat containers inherit the Compose labels of the provisioner's image, so its own labels decide first.
@@ -89,35 +105,52 @@ def containers(namespace: str) -> list[Resource]:
                    if not terminal and labels.get(transfer.COMPOSE_PROJECT_LABEL) == namespace else None)
         compose = service is not None
         if not compose:
+            if labels.get(LUNTU_WORKER_LABEL) == namespace:
+                found.append((True, name, Resource(name, ("luntu worker", container_state(state), name), state["Running"])))
+                continue
             if not name.startswith(prefix):
                 continue
             service = ("terminal helper" if TERMINAL_HELPER_LABEL in labels
                        else "terminal-chat" if TERMINAL_CHAT_LABEL in labels else "terminal-draft")
         found.append((not compose, name, Resource(name, (service, container_state(state), name),
                                                   compose and state["Running"])))
+
     return [resource for *_, resource in sorted(found)]
 
 
+# List the expected images of this deployment that are present locally.
 def images(namespace: str) -> list[Resource]:
-    expected = transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True)
+    expected = transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True,
+                                    include_insight=True)
     listed = {}
+
     for line in docker_output(["image", "ls", "--format", "{{json .}}"]).splitlines():
         record = json.loads(line)
         name = f"{record['Repository']}:{record['Tag']}"
         if name in expected:
             listed[name] = Resource(name, (name, record["Size"], record["CreatedSince"], record["ID"].removeprefix("sha256:")[:12]))
+
     return [listed[name] for name in expected if name in listed]
 
 
+# List the expected volumes of this deployment, labeled by their content.
 def volumes(namespace: str) -> list[Resource]:
     expected = {name: VOLUME_CONTENT[kind] for name, kind in transfer.volume_names(namespace).items()}
     expected[transfer.terminal_volume(namespace)] = TERMINAL_VOLUME_CONTENT
-    expected[f"{namespace}-mcpo"] = "MCPO tools and state"
+    expected[f"{namespace}-tools"] = "MCPO tools and state"
+    for kind, keys in transfer.MANAGED_VOLUMES.items():
+        for key in keys:
+            expected[f"{namespace}-{key}"] = {
+                "models-research": "Research models", "research-datasets": "Research datasets",
+                "models-training": "Research training outputs", "luntu": "Luntu state"}.get(
+                kind, f"Insight data ({kind})")
     listed = {}
+
     for line in docker_output(["volume", "ls", "--format", "{{json .}}"]).splitlines():
         record = json.loads(line)
         if record["Name"] in expected:
             listed[record["Name"]] = Resource(record["Name"], (expected[record["Name"]], record["Driver"], record["Name"]))
+
     return [listed[name] for name in expected if name in listed]
 
 
@@ -125,6 +158,7 @@ def networks(namespace: str) -> list[Resource]:
     """Compose networks first, then the terminal provisioner's workspace bridges and connected network."""
     prefix = transfer.workspace_prefix(namespace)
     found = []
+
     for record in inspect("network", labeled_ids("network", owner_labels(namespace))):
         name, labels = record["Name"], record["Labels"] or {}
         purpose = labels.get(COMPOSE_NETWORK_LABEL) if labels.get(transfer.COMPOSE_PROJECT_LABEL) == namespace else None
@@ -137,6 +171,7 @@ def networks(namespace: str) -> list[Resource]:
             else:
                 purpose = "terminal-workspace"
         found.append((not compose, name, Resource(name, (purpose, "yes" if record["Internal"] else "no", name))))
+
     return [resource for *_, resource in sorted(found)]
 
 
@@ -150,41 +185,50 @@ def inventory(namespace: str, kinds: Sequence[str] = KINDS) -> dict[str, list[Re
 def report(namespace: str, found: dict[str, list[Resource]]) -> str:
     """Aligned tables of the found resources; the last column is never padded."""
     lines = [f"Docker resources of deployment {namespace}"]
+
     for kind, resources in found.items():
         lines.append("")
         if not resources:
             lines.append(f"{kind.capitalize()}: none")
             continue
+
         lines.append(f"{kind.capitalize()} ({len(resources)})")
         rows = [COLUMNS[kind], *(resource.row for resource in resources)]
         widths = [max(len(row[column]) for row in rows) for column in range(len(rows[0]) - 1)]
         for row in rows:
             lines.append("  " + "".join(f"{cell:<{width}}  " for cell, width in zip(row, widths)) + row[-1])
+
     return "\n".join(lines)
 
 
 def plan(namespace: str, kinds: Sequence[str]) -> list[str]:
-    """Describe a removal without Docker. Container and network names exist only at runtime."""
+    """Describe a removal without Docker. Container and network names exist only at runtime (DCK-1)."""
     steps = {
         "containers": f"Stop the running services of deployment {namespace}, then remove all of its containers",
         "networks": "Remove its Compose networks and terminal workspace networks",
         "volumes": "Remove the volumes " + ", ".join(
-            [*transfer.volume_names(namespace), transfer.terminal_volume(namespace), f"{namespace}-mcpo"]),
+            [*transfer.volume_names(namespace), transfer.terminal_volume(namespace), f"{namespace}-tools",
+             *(f"{namespace}-{key}" for keys in transfer.MANAGED_VOLUMES.values() for key in keys)]),
         "images": "Remove the images " + ", ".join(
-            transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True)),
+            transfer.image_names(namespace, include_terminal=True, include_mcpo=True, include_web_search=True,
+                                 include_insight=True)),
     }
     check = [] if "containers" in kinds else [f"Require that deployment {namespace} has no containers"]
+
     return check + [steps[kind] for kind in REMOVAL_ORDER if kind in kinds]
 
 
+# Run a Docker command quietly, echoing it when verbose.
 def run(arguments: Sequence[str], *, verbose: bool) -> None:
     command = ["docker", *arguments]
+
     if verbose:
         print("+ " + shlex.join(command), flush=True)
+
     subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
 
 
-def remove(namespace: str, kinds: Sequence[str], *, verbose: bool) -> int:
+def remove(namespace: str, kinds: Sequence[str], *, verbose: bool, status: statusline.Steps) -> int:
     """Remove the selected kinds in dependency order and return the number of removed resources.
 
     Each kind is listed again right before its removal: stopping the terminal provisioner
@@ -198,14 +242,17 @@ def remove(namespace: str, kinds: Sequence[str], *, verbose: bool) -> int:
             # Services stop within their configured grace periods; the provisioner stops its workspaces.
             running = [resource.name for resource in containers(namespace) if resource.service_running]
             if running:
-                print(f"Stopping {quantity(len(running), 'service container')}…", file=sys.stderr, flush=True)
-                run(["container", "stop", *running], verbose=verbose)
+                status.run(f"Stop {quantity(len(running), 'service container')}",
+                           lambda: run(["container", "stop", *running], verbose=verbose))
+
         resources = COLLECTORS[kind](namespace)
         if not resources:
             continue
+
         noun = kind.removesuffix("s")
-        print(f"Removing {quantity(len(resources), noun)}…", file=sys.stderr, flush=True)
         names = [resource.name for resource in resources]
-        run([noun, "rm", *(("--force",) if kind == "containers" else ()), *names], verbose=verbose)
+        status.run(f"Remove {quantity(len(resources), noun)}",
+                   lambda: run([noun, "rm", *(("--force",) if kind == "containers" else ()), *names], verbose=verbose))
         removed += len(resources)
+
     return removed

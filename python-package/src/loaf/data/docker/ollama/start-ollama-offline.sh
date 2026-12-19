@@ -18,13 +18,17 @@ if [[ ! "$startup_timeout" =~ ^[1-9][0-9]*$ ]]; then
 fi
 
 mkdir -p /ollama/models /ollama/config
+# Refuse a model volume that a newer Ollama has used.
+ollama-version-guard /ollama/config
 
 # --- Supervise Ollama and forward container shutdown through EXIT cleanup ---
 ollama serve &
 server_pid=$!
 
+# Reap the Ollama child.
 cleanup() {
     rm -f -- "$ready_file" || true
+
     # The child may already have exited. Reap it either way without masking the
     # wrapper's original error or signal status with a cleanup failure.
     kill -TERM "$server_pid" 2>/dev/null || true
@@ -40,6 +44,12 @@ ollama_local() {
     OLLAMA_HOST=127.0.0.1:11434 ollama "$@"
 }
 
+# The definition of a registered model, or of an exported file, in a comparable form: Ollama writes comments and may
+# reorder parameters.
+definition() {
+    grep -vE '^[[:space:]]*(#|$)' | sort
+}
+
 # --- Wait for a live API, with a bounded startup deadline ---
 ready=false
 deadline=$((SECONDS + startup_timeout))
@@ -50,8 +60,10 @@ while (( (remaining = deadline - SECONDS) > 0 )); do
         printf 'Ollama exited before becoming ready.\n' >&2
         exit 1
     fi
+
     # Bound an individual request as well as the retry loop.
     probe_timeout=$((remaining < 2 ? remaining : 2))
+
     if OLLAMA_HOST=127.0.0.1:11434 timeout --kill-after=1s "${probe_timeout}s" ollama list >/dev/null 2>&1; then
         ready=true
         break
@@ -67,14 +79,25 @@ fi
 # globstar makes ** recursive; nullglob gives an empty array when nothing matches
 # instead of trying to import a file literally named /ollama/config/**/*.model.
 shopt -s globstar nullglob
+# OLL-1
 modelfiles=(/ollama/config/**/*.model)
 for modelfile in "${modelfiles[@]}"; do
     [[ -f "$modelfile" ]] || continue
+
     # Strip only the fixed prefix and final suffix. Namespace directories and
     # quantization tags remain part of the registered model's original name.
     model=${modelfile#/ollama/config/}
     model=${model%.model}
+
+    # An unchanged registration needs no import. A newer Ollama may reject parameters of an older export while it
+    # still serves the model registered with them.
+    if registered=$(ollama_local show --modelfile -- "$model" 2>/dev/null) \
+        && [[ "$(definition <<< "$registered")" == "$(definition < "$modelfile")" ]]; then
+        printf 'Model %s is already registered.\n' "$model"
+        continue
+    fi
     printf 'Importing %s from %s\n' "$model" "$modelfile"
+
     # Exported FROM/ADAPTER paths still point to /ollama/models/blobs/...
     if ! ollama_local create --file "$modelfile" -- "$model"; then
         printf 'Import failed for %s. Check the Modelfile and model blobs.\n' "$model" >&2
@@ -82,9 +105,11 @@ for modelfile in "${modelfiles[@]}"; do
     fi
 done
 
+# An empty export set is valid; serve whatever manifests already exist.
 if (( ${#modelfiles[@]} == 0 )); then
     printf 'No .model files found; serving any existing model manifests.\n'
 fi
+
 # --- Publish health only after imports, then keep PID 1 tied to the server ---
 touch "$ready_file"
 printf 'Ollama is ready for inference.\n'

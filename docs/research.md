@@ -1,0 +1,438 @@
+# Model training with Luntu and MS-SWIFT
+
+[Project overview](../README.md) · [Commands](cli-help.md#research) ·
+[Settings](configuration.md#settings-and-shipped-defaults)
+
+Luntu, the research web UI, trains research models of the `NAMESPACE-models-research` volume with MS-SWIFT. Its datasets,
+runs and state live in three volumes of their own ([Storage](#storage)). Loaf adds three
+commands: `loaf research export` turns a checkpoint of that folder into an Ollama chat model, `loaf research measure`
+scores that model through Ollama, and `loaf research list` shows the checkpoints and exports. Researchers train and
+release models in Luntu; its Release step starts the same export as a typed job. MS-SWIFT is used only as a
+command-line tool inside the worker image.
+
+## The workflow in short
+
+| Step | Where | What to do |
+| --- | --- | --- |
+| Start | Terminal | `loaf run` starts the chat and every service that is `enabled = true`; Luntu only when you enable it |
+| Train | Luntu, `http://localhost:3002/loaf/` | Create a project, add a dataset and start a training step; see [Luntu](#luntu-the-research-web-ui) |
+| Export | Luntu or terminal | In Luntu's Release stage enter a model name and press Export, or run `loaf research export --as ferry` for the newest checkpoint |
+| Chat | Open WebUI, `http://localhost:3000` | Choose `ferry:latest` |
+| Update | Luntu or terminal | The same export again |
+| Keep a version | Terminal | `loaf research keep ferry v1` adds `ferry:v1` |
+| Remove a version | Terminal | `loaf model rm ferry:v1` |
+
+The shipped `config.ini` turns every optional service off. Set `[research.training]` and `[research.ui]` to
+`enabled = true` in `config/config.local.ini`, which overrides `config.ini` key by key and stays out of Git
+([layers](configuration.md#project-configuration); [example](examples/config/config.local.ini) that turns everything on),
+then run `loaf build` and `loaf download models`. The first `loaf run research` creates the account `admin`; `loaf secrets -v`
+shows the sign-in, and `loaf research ui-account NAME` adds more.
+
+## Enable research
+
+`[research.training] enabled = true` and `loaf build` build the `loaf/swift` worker image, which carries MS-SWIFT
+and the llama.cpp converter. `[research.ui] enabled = true` also builds `loaf/luntu`, Luntu's image. vLLM has no switch of its own: `[images] swift_mode` decides. `cuda` (default, about 26 GB, uses the GPUs)
+builds on `vllm_image` with vLLM preinstalled; `cuda-slim` (GPU variant on a slim Python base) installs pinned vLLM wheels on
+`swift_image`; `cpu` (2.6 GB) builds on `swift_image` without vLLM, for hosts without a GPU and for tests. Serving-only deployments never build it. Luntu is described [below](#luntu-the-research-web-ui).
+The training volume is the `models-training` export type; the worker image belongs to the `swift` image group.
+[Configuration](configuration.md#settings-and-shipped-defaults)
+
+## Export a checkpoint
+
+Train in Luntu, then pick a checkpoint and name its folder relative to `ui/`; the Release stage of a project starts
+the same export as a typed job. Luntu's runs are below `luntu/ACCOUNT/PROJECT/RUN/`:
+
+```bash
+loaf research list
+loaf research export --as qwen-facts                                          # the newest checkpoint
+loaf research export luntu/alice/p1/r7/checkpoint-50 --as qwen-facts
+```
+
+`loaf research list` shows every checkpoint below `ui/` (up to six folder levels deep) with that path, LoRA, full or
+why `research export` would refuse it (path, external plugins, a base model outside `/models/NAME`, tuner or missing
+safetensors; that the base model is in the store, the export itself checks), the base model, the step, the last train loss and the last
+[evaluation scores](#evaluation), and the exports made from it. The step, loss and scores
+are what the training logged in the checkpoint's `trainer_state.json`, which the `ui/` folder can change; an
+export whose checkpoint state changed after the export is marked, since the export manifest holds its SHA-256:
+
+```text
+Checkpoints (loaf-models-training, ui/)
+  luntu/alice/p1/r7/checkpoint-50  LoRA  base /models/qwen2.5-0.5b-instruct  step 50  loss 0.3512  test_general_qa 0.9120  (eval_limit 20)  exported as qwen-facts
+Exports (loaf-models-training, exports/)
+  qwen-facts  checkpoint luntu/alice/p1/r7/checkpoint-50  chat qwen-facts:latest  GGUF 3f2a9c81d0e4  served by Ollama
+    measured 0.8840 on ferry-qa.jsonl (general_qa, 20 samples) at 2026-12-12T10:45:12+00:00
+```
+
+The checkpoint is LoRA or full-parameter and its `args.json` names a research model of the store, `/models/NAME`, as its
+base model. Loaf refuses a path with `..`, an absolute path, a path that leaves `ui/` and a base
+model outside the store, before it changes anything. A LoRA checkpoint is merged into the base model; a full-parameter
+checkpoint is converted as it is. Both become a GGUF file with the pinned llama.cpp commit. `--quantization` selects
+`Q8_0` (default), `Q6_K`, `Q5_K_M`, `Q4_K_M` or `F16`; `--template` replaces the chat template of `args.json`.
+
+The conversion runs in one disposable worker container without a network, as the image's unprivileged user, on the CPU. It
+reads the research models and `ui/` read-only and mounts only its own folder `exports/.pending-NAME` of the training
+volume (the tag of `NAME` follows an `@`, unless it is `latest`), which loaf creates empty and which holds `model.gguf` and
+`export-manifest.json`; the folder takes the name `NAME` once registration has succeeded. The command holds the project lock
+from the conversion worker through registration, so that a concurrent `loaf export models-training` never saves a half-written GGUF.
+The worker's output is kept and its last lines are shown when it fails; `-v` streams it. A failed worker leaves nothing
+behind: loaf removes stale `.pending-` folders before the next export. When only the registration failed, the finished GGUF stays,
+and the same `loaf research export` again (same checkpoint and quantization, no `--template`) registers it without converting
+again. The manifest records the checkpoint path and its `args.json`, the SHA-256 of every
+weight, configuration and tokenizer file of the checkpoint, the base model with the SHA-256 of its `loaf-model.json`,
+the quantization, the tool versions and the GGUF's SHA-256. Pickled checkpoint files (`optimizer.pt`, `*.bin`) are never
+read.
+
+A disposable registration worker then joins the internal `research-llm` network. It mounts its own pending export folder
+writable and the exports history read-only, and registers the GGUF as the chat model `NAME` through the running
+Ollama's HTTP API (`/api/blobs/sha256:...`, `/api/create`) while chat serving keeps running: no service stops or
+restarts. Ollama stores the GGUF in the models volume and verifies its SHA-256; the model persists in the model store
+across restarts. `loaf research export` and Luntu's export job use the same path. Both need a running serving profile
+with `[research.ui]` enabled; otherwise loaf asks you to start one with `loaf run offline` or `online`. `chat-import.json` next to the manifest records the chat name,
+the GGUF's SHA-256 and `ollama_digest`, the digest that Ollama's HTTP API (`/api/tags`) lists for the model. While
+Ollama does not run, loaf reads the same manifest digest from the model volume, preferring Ollama's current
+`manifests-v2/` links over the legacy `manifests/` downgrade anchors.
+
+Open WebUI shows the new model to its administrator, who grants access to users; until then it stays hidden from them.
+Quantization changes the model's behavior, so [measure it through Ollama](#measure-an-exported-model-through-ollama)
+first. `loaf research list` shows each export with its checkpoint, chat model, GGUF SHA-256 and whether Ollama still
+serves exactly that GGUF.
+
+### Update and keep versions
+
+An export to the same name replaces the model of the earlier export, once the new GGUF is converted. Luntu's Release
+step checks the name in Ollama before it starts: a new name exports right away, a name created by the last export of
+that same name offers "Replace and export", and a kept version (EXP-9) or a model from another source asks for another
+name. Open WebUI then still lists one `ferry:latest`, with the access that the administrator granted, and Ollama
+replaces the old GGUF. An export never replaces a kept version, a downloaded model or a model that was changed outside
+loaf.
+
+```bash
+loaf research export --as ferry     # ferry:latest, new or updated
+loaf research keep ferry v1         # keeps the current ferry:latest as ferry:v1
+loaf model rm ferry:v1              # removes it again
+```
+
+Without `keep`, the replaced version is gone. Open WebUI lists every kept version, hidden from other users until the
+administrator grants access. Remove models with `loaf model rm`, not in Open WebUI: the next offline start registers a
+model again whose saved definition still exists.
+
+## Luntu, the research web UI
+
+`[research.ui] enabled = true` starts Luntu with the serving profile; `manual` starts it with `loaf run research`, and
+`loaf stop research` stops it. Luntu is the researchers' UI: they sign in, keep projects, upload datasets, start training
+steps, follow the runs and release a checkpoint. It runs no commands. It has no route out and no Docker socket. Its
+runner, `luntu-runner`, is the only research service with the Docker socket, and it starts only typed jobs from fixed
+templates: a `train-pt` or `train-sft` job for the training workers, a `download` job for a download worker (see
+[Downloads](#downloads)), a `prepare` job for the data-preparation worker with `[research.ui] prepare = true` (see
+[Prepare a source folder](#prepare-a-source-folder)) and an `export` job for the networkless conversion and the
+registration worker on `research-llm` (see [Export a checkpoint](#export-a-checkpoint)).
+
+| Part | Network | Sees |
+| --- | --- | --- |
+| `research-ui-gate` | Published on `127.0.0.1` at `[research.ui] port` (default 3002), and the internal network to Luntu | The accounts file, read-only. No volumes. |
+| `research-ui` (Luntu) | The internal network to the gate and the network to the runner, without a route out | The research models read-only, the `/sources` folder read-only, and its three volumes ([Storage](#storage)). Never the accounts file. |
+| `luntu-runner` | Its own network to Luntu, with the Docker socket | Its key, the state volume read-only, the GPUs. It starts the training, download, prepare and export workers; the export registration worker joins `research-llm` to reach Ollama; it knows the host path of the sources folder only with `prepare`. |
+
+### Storage
+
+Volume names carry the deployment prefix `loaf[-NAME]-`.
+
+| Storage | Holds | Archive type |
+| --- | --- | --- |
+| Host folder `[research.ui] sources_dir` | Your dataset sources, one subfolder each, in any format; Luntu reads them at `/sources`, read-only. Training workers never mount it; a prepare worker mounts one subfolder, read-only. | None: it is your data |
+| `models-research` | The research models of `loaf model`, and `hub/` of the model downloads | `models-research` |
+| `research-datasets` | The processed datasets, each a folder with `dataset.json`: `samples/` (the settings layers' `research/datasets/*.jsonl`, copied in before each start, read-only for accounts), `accounts/ACCOUNT/ID/` (uploads, imports and prepared sources) and `hub/` (dataset downloads). Luntu mounts it at `/datasets`. | `research-datasets` |
+| `models-training` | Training outputs only: `ui/luntu/ACCOUNT/PROJECT/RUN/` (checkpoints, `train.log`, `manifest.json`) and the exports | `models-training` |
+| `luntu` | Luntu's ledger of projects, dataset and run records, and its preferences | `luntu` |
+
+A training job reads datasets only from `research-datasets`: a source chosen in `/sources` is first imported or prepared, with its
+SHA-256, so every run trains on a frozen copy. Deleting a project never deletes datasets or runs that other projects
+use. Each volume restores alone; Luntu marks a dataset, run or model whose files are missing as `missing`.
+
+The models of `loaf research list` are the research models of the store. Luntu lists them in the model choice of each
+training step, under "Research models". After `loaf download models`, `loaf restart research` adds the new ones.
+
+### Accounts
+
+The loaf administrator creates the accounts; nobody can register. When Luntu has none, `loaf run research` creates
+`admin` and prints its password once:
+
+```bash
+loaf research ui-account alice            # creates alice, or gives alice a new password, and prints it once
+loaf research ui-account alice --remove   # deletes alice
+loaf run research                         # creates admin when Luntu has no account
+```
+
+The accounts live in `[research.ui] accounts_file`, `config/secrets/research-ui-accounts.secret` by default, as one
+`NAME:scrypt-hash` line each with owner-only permissions; loaf generates every password
+and keeps it in plain text in `research-ui-passwords.secret` beside it, readable by the owner only, which
+`loaf secrets -v` shows. No container sees that file. The gate reads the file when
+it starts, so `ui-account` restarts a running gate, which signs every account out, and refuses to remove the last
+account while Luntu runs. A session lasts 12 hours, or until `/loaf/logout`. Exports carry neither file, nor the signing and runner keys (`research-ui-signing.secret`, `research-ui-runner.secret`) that loaf creates beside them;
+create the accounts again after an import.
+
+Other services of the host, such as Open WebUI on another port, count as the same site for browser cookies. Luntu is
+served below `/loaf/` so the gate's session cookie, scoped to that path, is not sent to the other local services; the
+gate forwards no cookies to Luntu, answers no request that scripts of another origin send, and forbids framing Luntu.
+It takes four sign-ins at a time, answers more with 429, waits a second after each failed one and logs every sign-in
+with its account name. The session cookie, `loaf_research_ui_` and the namespace, is `HttpOnly`, `SameSite=Strict` and
+scoped to `/loaf`.
+
+Each account sees only its own projects, datasets, runs and checkpoints. Reach Luntu from another machine through your own
+SSH tunnel to the port; do not publish it to a network.
+
+### Projects and the workflow
+
+The sidebar has an Actions section with "+ New training" and the quick workflows of the account (Luntu formerly called
+them projects; configuration keys keep `project`), a Resources section with Datasets, Models and Jobs, and a
+Checkpoints section. Training names can be renamed in the title or from each sidebar training's menu, which can also
+delete it (the icon-only training menu closes on an outside click); the sidebar resizes with the mouse. A training has four stages, shown in its stepper: Data, Train, Evaluate and Release; every stage
+can be done individually and every finished, failed or cancelled step can be repeated. The previous output stays
+visible until the next try runs, and rerunning a stage clears the output shown by the following stages while keeping the
+generated resources. Deleting a training removes only its record; its datasets, run folders, checkpoints, exports and
+models stay; a deleted training or run is remembered so the volume re-index does not restore it. Jobs shows each job's type (Training, Prepare, Download, Research model or Export) and can filter and sort by type, name,
+training and status; training jobs show an ETA beside the progress bar. Models shows, in order: Download from
+Hugging Face; Research models (Luntu) with pencil rename actions and a form to create a new research model from a
+training checkpoint; Checkpoints grouped under a collapsed row per training (linking to the training, with an expand
+arrow for its checkpoints); Export to OpenWebUI (select a training and then its checkpoint, or a research model); and
+Chat models (OpenWebUI) with their family, parameters, quantization and digest. The Models page can rename research
+models and rename or delete Ollama models; both export flows use the same export job path as a training export.
+Checkpoints can be deleted from every list that shows them: the Models page and Checkpoints page, the training's
+Evaluate stage and a run's checkpoint table. Creating a research model runs a typed `promote` job that merges a LoRA
+checkpoint into its base model or copies a full-parameter checkpoint into a hidden staging folder and publishes it as
+`/models/NAME` with a verified `loaf-model.json`; existing models are never overwritten, and the promoted model can be
+used as a training base or exported. Checkpoints groups each training run with its date, model, datasets, every checkpoint's training and evaluation
+statistics, the evaluation data source, and its evaluation runs. Each run can evaluate a checkpoint and its base model
+against a chosen dataset or pasted `question | reference answer` prompts; the evaluation worker converts and registers
+temporary Ollama models on `research-llm`, measures both with EvalScope, records each score and the difference, and
+removes the temporary models. The Repeat button re-runs the source training step. Unknown pages and gate failures show
+a funny HTML error page in the Luntu style. The Models page shows skeleton placeholders while Ollama models load, and
+the footer shows GPU utilization and host CPU usage. The account menu closes on an outside click. The theme is
+System, Light or Dark.
+
+### Datasets
+
+Luntu reads four kinds of dataset:
+
+- uploads of the account, which the Data stage takes as JSON Lines (`.jsonl`) and validates before the upload is used;
+- the sample files of the settings layers' `research/datasets/`, which loaf copies into `samples/` of the
+  `research-datasets` volume before each start, read-only for the accounts;
+- the subfolders of `[research.ui] sources_dir`, listed read-only from `/sources` as dataset sources: one folder of JSONL
+  files is imported as one dataset, any other folder is prepared into one (see below); a JSONL file directly in the
+  folder is imported as it is;
+- the datasets that a download brought in (see [Downloads](#downloads)).
+
+Each subfolder of `sources_dir` is one dataset source. The default is `data/datasets` below the project (below
+`/var/lib/loaf` as `datasets` in the system deployment); loaf creates it when Luntu starts. Put a folder per dataset into
+it, or point `sources_dir` elsewhere in `config/config.local.ini` and start Luntu again with `loaf run research`:
+
+```ini
+[research.ui]
+sources_dir = /path/to/my-sources
+```
+
+A blank `sources_dir` turns the folder off, and Luntu then takes only uploaded JSONL files. New folders and files appear
+at once. Changing `sources_dir` recreates Luntu, which stops a running training. User 1000 of the container must be able
+to read the files (the default folder is created readable for it). Symbolic links are never followed, and a folder name
+may use letters, digits, spaces, dots, hyphens and underscores.
+
+The Datasets page and the Data stage of a project list the folders with their file count, size and file types. A folder
+that holds only JSONL files has an Import button: its files are validated, joined in file name order into one dataset and
+recorded with their SHA-256. Any other folder has a Prepare button.
+
+### Prepare a source folder
+
+`[research.ui] prepare = true` builds the optional `loaf/dataprep` image with `loaf build` (about 10 GB with CUDA; a
+second build is much faster) and lets Luntu turn a folder of documents, code and tables into a continued-pre-training
+(`pt`) corpus. Prepare queues a job like a training run: follow it in Runs, where it shares the queue with the training
+steps, uses the GPUs of `[research.ui] gpus` when the runner finds one and the CPU otherwise. The run and the Prepare button of
+the source show a progress bar with the phase (collecting, scanning for secrets, converting documents, cleaning, writing). The worker has no network
+and reads only that one subfolder, read-only. It
+
+1. lists every file with its SHA-256 and routes it by type: PDF, Office (also macro-enabled `.docm`, `.xlsm`, `.pptm`),
+   OpenDocument (also flat `.fodt`, `.fods`, `.fodp`), RTF, HTML/XHTML, Markdown (`.md`, `.markdown`, `.mdown`, `.mkd`),
+   AsciiDoc, CSV/TSV, EPUB and image files go to Docling (OCR on; LibreOffice converts the legacy and macro-enabled
+   Office and OpenDocument formats first; TSV becomes a CSV table, XHTML and Markdown variants are copied to the
+   extension Docling recognizes); source code (also VHDL, Verilog, Tcl, XDC, LaTeX), plain text, notes and slides
+   (`.rst`, `.org`, `.typ`, `.qmd`, `.rmd`, `.texi`, `.srt`, `.vtt`, `.ass`, `.ssa`), mail (`.eml`, `.mbox`) and
+   configuration or infrastructure files (`.json`, `.yaml`, `.toml`, `.tf`, `.hcl`, `.service`, `.socket`, `.timer`,
+   `.target`, `.psm1`, `.psd1`, templates and build files) are read as they are, behind a first line `// path: PATH`;
+   JSONL, NDJSON and JSON Lines files with a `text` field pass through; Jupyter notebooks become their Markdown and
+   code cells without outputs or metadata; `.git`, `node_modules`, `vendor`, `third_party`, build folders, links,
+   binaries, archives and media are never used;
+2. scans the folder, and its Git history when it is a repository, with gitleaks and drops every file with a finding. The
+   report lists the file and the rule, never the secret;
+3. cleans the corpus with Data-Juicer: Unicode fixes, whitespace, e-mail and IP addresses replaced by `[EMAIL]` and
+   `[IP]`, texts shorter than 50 characters, lines longer than 5000 characters (minified or generated files) and texts
+   that are mostly symbols removed, and exact and near duplicates removed. The recipe is `recipe.yaml` in the image;
+4. writes the dataset: `data.jsonl` with the rows `text`, `path`, `sha256`, `type` (the file extension) and `source` (the
+   folder), `inventory.jsonl` (every file with its route `docling`, `text`, `jsonl`, `excluded`, `unsupported` or
+   `failed`, the reason and the rows it gave) and `report.json` (counts, secrets dropped, rows removed by each cleaning
+   step and a `skipped` list with path, route and reason). A file that fails to convert is skipped and does not stop
+   the others; the progress bar shows the failed-file percentage while preparing.
+
+When the job succeeds, the dataset appears with the other datasets (origin `prepared`), and the Datasets page shows its
+report with a preview; a failed or cancelled job leaves nothing. The Docling models are in the image, so nothing is
+downloaded at run time. Review the corpus before training on it: filters and the secret scan reduce the risk of leaking
+what is in your files, and cannot remove all of it. Prepare produces text for pre-training only; question-and-answer
+data for supervised steps still needs its own file.
+
+One JSON line holds one example. A supervised (SFT) dataset holds `messages` (the chat) or `query` and `response`
+pairs; a continued pre-training (PT) dataset holds `text` or `messages` rows:
+
+```json
+{"messages": [{"role": "user", "content": "Question"}, {"role": "assistant", "content": "Answer"}]}
+```
+
+The Data stage previews the rows and lists up to 20 errors: a file with mixed formats, an unreadable or non-UTF-8 file,
+or a file without rows. The project ships the sample `config/research/datasets/ferry-facts.jsonl`, 30 chat examples to
+train on, and `ferry-qa.jsonl`, the same facts as question and answer rows for [measuring](#measure-an-exported-model-through-ollama).
+
+### Training steps and recipes
+
+A training step starts from a base model, a research model or one of the account's checkpoints ("Checkpoints (continue
+training)"), and a dataset of the project or another source. The step's recipe sets the method and a few essential
+settings; everything else has a default that is one click away in the Advanced drawer.
+
+| Recipe | Method | Essential settings | Defaults |
+| --- | --- | --- | --- |
+| Fine-tuning (SFT, LoRA) | LoRA adapters | Epochs, learning rate, max length, global batch, LoRA rank | 3 epochs, learning rate 1e-4, max length 2048, global batch 16, LoRA rank 8, alpha 32 |
+| Fine-tuning (SFT, full) | All weights | Epochs, learning rate, max length, global batch, save every N steps | 2 epochs, learning rate 1e-5, global batch 16 |
+| Continued pre-training (LoRA) | LoRA adapters | Epochs, learning rate, max length, global batch, LoRA rank | 1 epoch, learning rate 1e-4, global batch 32, LoRA rank 16 |
+| Continued pre-training (full) | All weights | Epochs, learning rate, max length, global batch, save every N steps | 1 epoch, learning rate 1e-5, global batch 32 |
+| Fine-tuning (SFT, QLoRA) | LoRA on a 4-bit base | Epochs, learning rate, max length, global batch, LoRA rank | 3 epochs, learning rate 1e-4, max length 2048, global batch 16, LoRA rank 8, NF4 4-bit |
+| Continued pre-training (QLoRA) | LoRA on a 4-bit base | Epochs, learning rate, max length, global batch, LoRA rank | 1 epoch, learning rate 1e-4, max length 2048, global batch 32, LoRA rank 16, NF4 4-bit |
+| Preference tuning (DPO, LoRA) | DPO adapters | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-5, max length 1024, global batch 8, beta 0.1 |
+| Preference tuning (DPO, full) | DPO all weights | Epochs, learning rate, max length, global batch, beta | 1 epoch, learning rate 5e-6, max length 1024, global batch 8, beta 0.1 |
+
+Full training needs several times the memory of LoRA. Runs log every 5 steps, save a checkpoint every `save_steps` steps
+(100 by default) and keep the last two checkpoints.
+
+**Batch.** Luntu plans the per-device batch and gradient accumulation from the GPUs' free memory, so that the global
+batch is kept. The plan shows its reason, for example "N GPUs with at least X MiB free", "the model does not fit even with
+batch 1; training will probably run out of memory", "CPU mode: batch 1" or "batch set by you". The "Batch per GPU" and
+"Accumulation" fields override the plan. After an out-of-memory error, Luntu retries the run up to three times: it halves
+the per-device batch and raises the accumulation, for example "out of memory: per-device batch 8 -> 4, accumulation 2 -> 4",
+and the global batch stays the same.
+
+**Advanced.** The Advanced drawer shows every field of the MS-SWIFT command (`swift sft`, `swift pt` or `swift rlhf`)
+with its own label. "Reset all" restores the recipe's defaults. The YAML tab shows the arguments exactly as they go to `swift`; it
+applies an edit only with "Apply" and "Revert" returns to the form. Some fields are never accepted, for safety: the external
+plugin, custom registration and remote-code settings, the Hugging Face push and token settings, the Ray and device group
+settings, and every `hub_` and `swanlab_` field. The list appears in the drawer.
+
+**Runs.** "Start" queues the run. A run is queued, running, retrying or finished, and it lists its attempts. The live view
+shows the plots of MS-SWIFT's training log (loss with the evaluation loss, token accuracy, learning rate, gradient norm, GPU
+memory and speed; a plot without data is left out), the step, the progress and the log; Luntu keeps the last 2000 log lines. "Cancel" stops a queued or
+running run. Each run keeps its folder `ui/luntu/ACCOUNT/PROJECT/RUN/`, with its checkpoints.
+
+### GPUs
+
+`[research.ui] gpus` decides which GPUs the runner gives to training jobs: `all` (default), `none` (training on the CPU) or
+the indices of the GPUs to use, such as `0,1`. The runner runs one training job at a time in total, on the GPUs it assigns to that job.
+
+On a Windows host with WSL, set the NVIDIA Control Panel's global setting "CUDA - Sysmem Fallback Policy" to "Prefer No
+Sysmem Fallback". With the default, the driver lets CUDA allocate system memory beyond the card, and a batch that is too
+large trains several times slower instead of running out of memory, so the automatic retry with a smaller batch never
+starts. The run view marks the step from which the memory that MS-SWIFT reserves exceeds the GPU's total memory.
+
+### Evaluation
+
+The train step offers three evaluation choices. The default holds out a share of the dataset (`split_dataset_ratio`:
+5 % for the SFT recipes, 2 % for the pt recipes) and MS-SWIFT evaluates it every 100 steps. A validation dataset of the
+research datasets (messages or query and response rows) replaces the hold-out: MS-SWIFT then scores every saved
+checkpoint offline with EvalScope's `general_qa` (Rouge-L-R, up to 50 samples). Choosing none (ratio 0) trains
+without evaluation, and the stage then asks you to add one. The default hold-out does use that reserved share of the
+training dataset as its validation split; a chosen validation dataset scores its own rows instead. The Evaluate stage
+and the Evaluation page list each checkpoint with its step, epoch, train loss, training token accuracy, learning rate,
+gradient norm, every evaluation score, the evaluation step, time and samples per second, and whether the scores came
+from the hold-out share or a validation dataset. The evaluation is a training-time check. Evaluate real work on
+examples kept out of training, and measure the exported model as below, before the administrator grants access to it.
+
+### Release
+
+The Release stage of a training lists its training steps and checkpoints; choose the checkpoint to export as a chat
+model. Choose the model name (default `<source model>-<training name>`) and press Export. Luntu checks the name in
+Ollama while you type: a
+new name starts right away, a name whose model was created by the last export of that same name offers "Replace and
+export", and a kept version (EXP-9) or a model from another source asks for another name. The export runs as a typed
+`export` job, appears in the project's Release list with status, progress, phase and errors, and appears in the Runs
+screen; follow its log and progress on its run page. Conversion and registration are the same as `loaf research export`
+[described above](#export-a-checkpoint): the worker converts the checkpoint without a network and registers the GGUF
+through Ollama's HTTP API over `research-llm` while chat serving keeps running. When the export succeeds, Open WebUI
+shows the new model to its administrator, who grants access to users (REL-1).
+
+### Downloads
+
+With `[research.ui] online = true` (shipped `false`), Luntu's Downloads box starts a download of a Hugging Face repository by its
+`OWNER/NAME`, optionally at a revision (`main` by default). With `online = false`, the box says "Downloads are off" and
+Luntu refuses the request with 403. Changing the setting recreates Luntu.
+
+| Download | Location |
+| --- | --- |
+| Models, and the raw files of datasets | `hub/` of the `loaf-models-research` volume |
+| Datasets, prepared for training | `hub/` of the `loaf-research-datasets` volume |
+
+A download runs in its own worker on a network with a route out, only for the download. Luntu itself stays offline. A download is pinned to the resolved commit of the repository and records the repository,
+the commit and the SHA-256 of every file in `loaf-download.json`; unlike `loaf download` it is not checked against a
+digest you chose beforehand. The models that loaf imported stay read-only.
+
+`loaf research export` refuses checkpoints of a downloaded model: add the model to
+[models.ini](models.md), run `loaf download models` and train on `/models/NAME`.
+
+## Measure an exported model through Ollama
+
+With `[research.ui]` enabled, the internal `research-llm` network, without a route out, connects the measurement and
+export registration workers to the stock Ollama (`http://ollama-offline:11434` in both serving profiles; measurement uses
+`/v1`). The registration worker uses Ollama's HTTP API (`/api/blobs/sha256:...`, `/api/create`), and measurement uses
+its OpenAI-compatible API. Ollama has no sign-in of its own, so only the research services on that network reach it.
+After the export, measure the model that Ollama serves with the same dataset and metrics:
+
+```bash
+loaf research measure qwen-facts --dataset ferry-qa.jsonl --limit 20
+```
+
+The command holds the project lock, refuses unless Ollama runs, serves exactly the export's GGUF and joins `research-llm` (`[research.ui]
+enabled`, then `loaf run`). A disposable read-only worker without capabilities reads the dataset read-only and writes
+only `measure-<UTC time>/` into the export's folder: `measurement.json` (dataset and its SHA-256, chat model, GGUF
+SHA-256, EvalScope and MS-SWIFT versions, limit, scores) and EvalScope's report. `loaf research list` shows the
+latest score below the export; when Ollama replaced the model while the worker ran, loaf discards the measurement and
+says so. The checkpoint's line shows the checkpoint's evaluation score. Compare both on the
+same dataset before the administrator grants access to the chat model.
+
+`--type` selects the format of the dataset; without it, records with the fields `A`, `B` and `answer` are measured as
+multiple choice, all others as questions and answers. Two formats are measured, with the default metrics (BLEU and Rouge for
+questions and answers, accuracy for multiple choice; the worker image carries NLTK's `punkt_tab`, so nothing is downloaded):
+
+| Dataset | One JSON line | Metrics |
+| --- | --- | --- |
+| `general_qa` | `{"question": "Which tool serves chat models?", "answer": "Ollama."}` (or `query`, or `messages`, with the target in `answer` or `response`) | BLEU, Rouge |
+| `general_mcq` | `{"id": "1", "question": "Which tool serves chat models?", "A": "Ollama", "B": "MS-SWIFT", "answer": "A"}` (choices A to J) | accuracy |
+
+## Export and import
+
+Transfer settings and images with the research data for disconnected use. The `models-research`,
+`research-datasets` and `models-training` types carry the safetensors models, the datasets, and Luntu's runs with the
+exports; the `luntu` type carries its ledger and belongs to its deployment ([Storage](#storage)). The worker image is in the `swift`
+group of `images`, which the default selection leaves out. Insight types are described in [Insight](insight.md#export-and-import). [Archive types](transfer.md#select-archive-types)
+
+Archives of the removed live research controller, with its `research` and `research-runs` types, are imported with the
+release that created them. [Upgrade](upgrade.md#remove-the-research-controller)
+
+## Acceptance check
+
+The worker gate trains a tiny model with the MS-SWIFT commands that Luntu's runner starts, exports its LoRA and full-parameter checkpoints with
+the worker image, then answers a chat request from the exported GGUF in a disposable Ollama container. It downloads its
+model once at its pinned revision, so it needs Hugging Face access once:
+
+```bash
+RUN_DOCKER_TESTS=1 RUN_CPU_TESTS=1 .venv/bin/python -m unittest discover -s python-package/tests \
+    -t python-package -p 'test_docker_swift.py' -v
+```
+
+Set `[tests] run_docker_tests` and `run_cpu_tests` to `true` to include the gate in `loaf test`.
+[Test suite](specification/testing.md)
+
+## Limits
+
+- Check each exported model against held-out prompts before use. [Research proposal](proposals/llm-research/platform.md)

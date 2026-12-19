@@ -1,0 +1,6 @@
+*
+!Dockerfile
+!clickhouse-config.xml
+!clickhouse-init.sh
+!LICENSE-APACHE-2.0.txt
+!system-logs.xml

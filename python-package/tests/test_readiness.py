@@ -11,11 +11,30 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from loaf import cli, readiness, transfer
+from loaf import cli, config, insight, readiness, transfer
 from tests import ROOT, StockDefaultsTestCase
 
 
+# STS-1, GEN-1, INS-4
 class ReadinessTests(StockDefaultsTestCase):
+    # The insight profile's health is reported from containers, and a failing service is named.
+    def test_insight_status_reports_the_health_of_each_service(self):
+        compose = cli.Compose(ROOT, settings=config.Settings(insight_openlit_enabled="manual"))
+        for health in ("unhealthy", "starting", "healthy"):
+            containers = [{"Service": "insight-openlit-clickhouse", "State": "running", "Health": "healthy"},
+                          {"Service": "insight-openlit", "State": "running", "Health": health}]
+            with (self.subTest(health=health),
+                  patch.object(readiness, "docker_output", side_effect=AssertionError("no probe expected")),
+                  redirect_stdout(io.StringIO()) as status):
+                readiness._insight_report(compose, readiness._Reporter(), lambda: containers)
+                self.assertNotIn("dispatcher", status.getvalue().lower())
+                self.assertNotIn("adapters", status.getvalue().lower())
+                if health == "healthy":
+                    self.assertIn("  OpenLIT: [ok]\n", status.getvalue())
+                else:
+                    self.assertIn(f"OpenLIT: [fail] insight-openlit {health}", status.getvalue())
+
+    # Wildcard binds are probed on loopback; concrete addresses stay as given.
     def test_wildcard_port_probes_use_loopback(self):
         self.assertEqual(readiness.probe_address("0.0.0.0"), "127.0.0.1")
         self.assertEqual(readiness.probe_address(""), "127.0.0.1")
@@ -24,6 +43,7 @@ class ReadinessTests(StockDefaultsTestCase):
         self.assertEqual(readiness.probe_address("127.0.0.1"), "127.0.0.1")
         self.assertEqual(readiness.probe_address("192.0.2.5"), "192.0.2.5")
 
+    # A manifest link resolves to a present blob; deleting the blob fails the probe.
     def test_model_probe_follows_v2_manifest_links_to_existing_blobs(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
@@ -35,6 +55,7 @@ class ReadinessTests(StockDefaultsTestCase):
             tag.parent.mkdir(parents=True)
             tag.symlink_to("../../../../blobs/sha256-test")
 
+            # Run the probe's shell against the fixture root instead of /check.
             def output(_compose, command):
                 if command[1] == "run":
                     subprocess.run(
@@ -49,21 +70,22 @@ class ReadinessTests(StockDefaultsTestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     readiness.check_volume(None, "image", "ollama", models=True)
 
+    # Status inspects both profiles and recognizes the deployment's published port.
     def test_status_checks_both_profiles_and_recognizes_the_deployments_port(self):
-        models = "loaf-v2-ollama"
-        webui = "loaf-v2-open-webui"
+        models = "loaf-v2-models"
+        webui = "loaf-v2-chats"
         terminal = "loaf/open-terminal:v2"
         search_image = "loaf/searxng:v2"
         downloader, backend, frontend = transfer.image_names("loaf-v2")
         port = {"host_ip": "127.0.0.1", "published": "3100", "protocol": "tcp", "target": 8080}
         services = {
-            "ollama-online": {"image": downloader},
+            "ollama-download": {"image": downloader},
             "ollama-offline": {"image": backend},
             "ollama-connected": {"image": backend},
             "open-webui": {"image": frontend, "ports": [port]},
             "open-webui-online": {"image": frontend, "ports": [port]},
         }
-        running = {"State": "running", "Publishers": [
+        running = {"Service": "open-webui", "State": "running", "Publishers": [
             {"URL": "127.0.0.1", "PublishedPort": 3100, "Protocol": "tcp"},
         ]}
         compose_version = "2.30.3"
@@ -74,6 +96,7 @@ class ReadinessTests(StockDefaultsTestCase):
         models_missing = False
         calls = []
 
+        # Minimal fake Docker daemon that answers each status probe by command.
         def output(compose, command):
             self.assertEqual(compose.project_name, "loaf-v2")
             calls.append(command)
@@ -124,40 +147,44 @@ class ReadinessTests(StockDefaultsTestCase):
             self.assertIn("Containers across all profiles", status.getvalue())
             self.assertIn("Preflight passed.", status.getvalue())
             # Only an enabled terminal server uses the legacy bridge isolation of Docker Engine 26 and 27.
-            self.assertIn("OK    Docker Engine — 26.1.5", status.getvalue())
-            self.assertIn("\nConfiguration\n  OK    Launcher configuration\n  OK    Compose configuration", status.getvalue())
-            self.assertIn(f"OK    Local image {terminal} — optional", status.getvalue())
-            self.assertIn("SKIP  Optional service web search — disabled", status.getvalue())
-            self.assertIn(f"SKIP  Local image {search_image} — web search is disabled", status.getvalue())
+            # Without --verbose, checks that pass or are skipped show no details.
+            self.assertIn("  Docker Engine: [ok]\n", status.getvalue())
+            self.assertIn("\nConfiguration\n  Launcher configuration: [ok]\n  Compose configuration: [ok]",
+                          status.getvalue())
+            self.assertIn(f"  Optional local image {terminal}: [ok]\n", status.getvalue())
+            self.assertIn("  Optional service web search: [skip]\n", status.getvalue())
+            self.assertIn(f"  Local image {search_image}: [skip]\n", status.getvalue())
             for engine_version, expected in (("27.5.1", "OK"), ("28.0.0", "OK"), ("29.0.0", "OK")):
                 with self.subTest(engine_version=engine_version):
                     status.seek(0)
                     status.truncate()
-                    self.assertEqual(cli.main(options), 0)
-                    self.assertIn(f"{expected:<4}  Docker Engine — {engine_version}", status.getvalue())
+                    # --verbose shows the details of passing checks too.
+                    self.assertEqual(cli.main(["--verbose", *options]), 0)
+                    self.assertIn(f"Docker Engine: [{readiness.STATES[expected]}] {engine_version}", status.getvalue())
             self.assertIn("127.0.0.1:3100/tcp belongs to this deployment", status.getvalue())
-            self.assertIn(f"Volume {webui} — will be created", status.getvalue())
+            self.assertIn(f"Volume {webui}: [ok] will be created", status.getvalue())
             # Before the first download, the model volume's check names the commands that create it.
             models_missing = True
             status.seek(0)
             status.truncate()
             self.assertEqual(cli.main(options), 1)
-            self.assertIn(f"FAIL  Volume {models} — The model volume does not exist yet. Run loaf download",
+            self.assertIn(f"Volume {models}: [fail] The model volume does not exist yet. Run loaf download",
                           status.getvalue())
             models_missing = False
             self.assertEqual({call[-1] for call in calls if call[1:3] == ["image", "inspect"]},
-                             {downloader, backend, frontend, terminal, "loaf/mcpo:v2", "loaf/searxng:v2"})
+                             {downloader, backend, frontend, terminal, "loaf/mcpo:v2", "loaf/searxng:v2",
+                              *(f"{image}:v2" for image in (*insight.ALL_IMAGES, "loaf/dataprep"))})
             for compose_version, expected, exit_code in (
                 ("2.26.0", "FAIL", 1),
-                ("2.26.1-4", "WARN", 0),
-                ("v2.29.7", "WARN", 0),
+                ("2.26.1-4", "OK", 0),
+                ("v2.29.7", "OK", 0),
                 ("2.30.0", "OK", 0),
             ):
                 with self.subTest(compose_version=compose_version):
                     status.seek(0)
                     status.truncate()
                     self.assertEqual(cli.main(options), exit_code)
-                    self.assertIn(f"{expected:<4}  Docker Compose —", status.getvalue())
+                    self.assertIn(f"Docker Compose: [{readiness.STATES[expected]}]", status.getvalue())
 
             status.seek(0)
             status.truncate()
@@ -165,7 +192,7 @@ class ReadinessTests(StockDefaultsTestCase):
             self.assertEqual(cli.main(options), 1)
             report = status.getvalue()
             self.assertIn(
-                f"FAIL  NVIDIA GPU access for {backend} — Docker could not verify GPU access. "
+                f"NVIDIA GPU access for {backend}: [fail] Docker could not verify GPU access. "
                 "Run 'loaf status --cpu' for CPU readiness.\n",
                 report,
             )
@@ -179,8 +206,8 @@ class ReadinessTests(StockDefaultsTestCase):
             self.assertEqual(cli.main([*options, "--cpu"]), 0)
             report = status.getvalue()
             self.assertNotIn("NVIDIA GPU access for", report)
-            self.assertIn("OK    Inference mode — CPU", report)
-            self.assertIn(f"Volume {models} — readable", report)
+            self.assertIn("  Inference mode: [ok]\n", report)
+            self.assertIn(f"Volume {models}: [ok]", report)
             self.assertIn("Preflight passed.", report)
             self.assertFalse(any("--gpus" in call for call in calls))
 
@@ -205,11 +232,11 @@ class ReadinessTests(StockDefaultsTestCase):
                         self.assertEqual(cli.main(options), exit_code)
                         report = status.getvalue()
                         config_section, images_section = report.split("\nLocal images and GPU\n", 1)
-                        self.assertIn("OK    Terminal server key file", config_section)
-                        self.assertIn(f"{expected:<4}  Local image {terminal}", images_section)
-                        self.assertIn("WARN  Docker Engine — 27.5.1 — Open Terminal uses legacy bridge isolation",
+                        self.assertIn("Terminal server key file: [ok]", config_section)
+                        self.assertIn(f"Local image {terminal}: [{readiness.STATES[expected]}]", images_section)
+                        self.assertIn("Docker Engine: [warn] 27.5.1 — Open Terminal uses legacy bridge isolation",
                                       config_section)
                         if not terminal_built:
-                            self.assertIn("No such image Run loaf build, or loaf restore images on an offline host.",
+                            self.assertIn("No such image Run loaf build, or loaf import images on an offline host.",
                                           images_section)
                         self.assertNotIn("\nTerminal\n", report)

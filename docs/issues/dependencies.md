@@ -1,0 +1,244 @@
+# Upstream Docker dependencies
+
+[Active issues](issues.md) · [Resolutions](resolutions.md) · [Development workflow](../specification/development.md)
+
+Behavior of Docker and of the upstream images that loaf relies on and does not control, as of 2026-12-06, D20 to D26 as of 2026-12-10, D22 and D27 to D30 as of 2026-12-12, and D17, D24 and D25 extended on 2026-12-12, on the
+`llm-research` working tree. The author deferred these findings. Nothing here is scheduled until the author moves it
+to the [active issues](issues.md). The shipped defaults in `[images]` are pinned and tested; users may choose any version or tag of every upstream base image (`<name>_image`, with an optional `<name>_image_hash` digest), and such a choice is not covered by those tests. Until the findings are scheduled, the shipped pins keep the findings that an image update triggers from
+appearing. [Pinned images](../configuration.md#pin-image-versions)
+
+## Scales
+
+| Value | Likelihood within a year | Impact |
+| --- | --- | --- |
+| 5 | Already happens, or a published release does it | Data loss or lost isolation |
+| 4 | Expected | Deployment unusable or not transferable, or isolation weakened |
+| 3 | Possible | One service or function fails |
+| 2 | Unlikely | Build fails or services restart; nothing is lost |
+| 1 | Remote | Display only |
+
+Risk is likelihood × impact. **Breaks** tells what triggers it:
+
+- **Any time**: a Docker upgrade on the host, a rebuild or normal use, without a change in loaf.
+- **Image update**: a new version in `[images]` or in a Dockerfile.
+
+## Findings
+
+| ID | loaf relies on | Affected part of loaf | Breaks | Likelihood | Impact | Risk |
+| --- | --- | --- | --- | --- | --- | --- |
+| [D5](#d5-open-webui-stored-settings) | Open WebUI's `config` rows keep their names | Terminal key sync and restore cleanup: [mcpo_connections.py](../../python-package/src/loaf/data/docker/open-webui/mcpo_connections.py) | Image update | 5 | 3 | **15** |
+| [D6](#d6-internal-networks) | `internal`, `inhibit_ipv4`, `isolated` and `enable_icc` isolate containers | Every internal network and the chat containers: [compose.yml](../../python-package/src/loaf/data/compose.yml), [provisioner.py](../../python-package/src/loaf/data/docker/terminal-server/provisioner.py) | Any time | 3 | 5 | **15** |
+| [D11](#d11-open-webui-environment-settings) | Open WebUI still reads each environment setting | Chat privacy, password sign-in and offline mode in [compose.yml](../../python-package/src/loaf/data/compose.yml) | Image update | 3 | 4 | **12** |
+| [D16](#d16-open-webui-tables) | Open WebUI's SQLite tables `chat`, `user`, `function` and `model` keep their columns | Terminal workspaces, chat traces, model tools | Image update | 3 | 3 | **9** |
+| [D17](#d17-open-terminal-internals) | Open Terminal's Python functions and API paths stay | Command time limit, idle stop and folders: [runner.py](../../python-package/src/loaf/data/docker/terminal-server/runner.py) | Image update | 3 | 3 | **9** |
+| [D20](#d20-ollama-model-store) | Ollama's `manifests`, `manifests-v2` and `blobs` layout and its Modelfile text | Import, backup and readiness: [import-models.py](../../python-package/src/loaf/data/docker/ollama/import-models.py), [transfer.py](../../python-package/src/loaf/transfer.py), [readiness.py](../../python-package/src/loaf/readiness.py) | Image update | 3 | 4 | **12** |
+| [D22](#d22-ms-swift-worker) | MS-SWIFT's checkpoint layout, `args.json` keys and `swift export` merge options; EvalScope's `EvalType.SERVICE`; the llama.cpp converter and `llama-quantize` | [export.py](../../python-package/src/loaf/data/docker/swift/export.py), [swift_common.py](../../python-package/src/loaf/data/docker/swift/swift_common.py) | Image update | 3 | 3 | **9** |
+| [D23](#d23-ms-swift-command-line) | MS-SWIFT's `pt` and `sft` argument dataclasses, and the metric line that its training log prints | [schema.py](../../python-package/src/loaf/data/docker/swift/schema.py), [metrics.py](../../python-package/src/loaf/data/docker/luntu/luntu/metrics.py), [runner.py](../../python-package/src/loaf/data/docker/luntu/luntu/runner.py) | Image update | 3 | 4 | **12** |
+| [D24](#d24-openlit) | OpenLIT's sign-in routes, seeded account, `user` table, entrypoint and ClickHouse schema | [gate.js](../../python-package/src/loaf/data/docker/insight-openlit-app/gate.js), [start.sh](../../python-package/src/loaf/data/docker/insight-openlit-app/start.sh), [clickhouse-init.sh](../../python-package/src/loaf/data/docker/insight-openlit/clickhouse-init.sh) | Image update | 4 | 3 | **12** |
+| [D25](#d25-telemetry-collector) | The collector's configuration keys and metric names; OpenLIT accepts OTLP without a key | [collector.py](../../python-package/src/loaf/data/docker/telemetry/collector.py), [insight.py](../../python-package/src/loaf/insight.py) | Image update | 3 | 3 | **9** |
+| [D26](#d26-mcpo-and-searxng) | MCPO's flags and `MCPO_API_KEY`; SearXNG's settings and entrypoint | [runtime.py](../../python-package/src/loaf/data/docker/mcpo/runtime.py), [settings.yml](../../python-package/src/loaf/data/docker/searxng/settings.yml) | Image update | 3 | 3 | **9** |
+| [D21](#d21-ollama-environment) | Ollama still reads `OLLAMA_MODELS`, `OLLAMA_NOPRUNE`, `OLLAMA_NO_CLOUD` and `OLLAMA_CONTEXT_LENGTH` | [Dockerfile](../../python-package/src/loaf/data/docker/ollama/Dockerfile), [start-ollama-offline.sh](../../python-package/src/loaf/data/docker/ollama/start-ollama-offline.sh), [compose.yml](../../python-package/src/loaf/data/compose.yml) | Image update | 2 | 3 | **6** |
+| [D31](#d31-luntu-frontend-build) | SvelteKit 3.5.3, Svelte 5.61.1, Vite 8.4.4 and TypeScript 6.0.3 build Luntu's frontend in a pinned Node image, with the packages fetched from npm at build time | [package.json](../../python-package/src/loaf/data/docker/luntu/web/package.json), [Dockerfile](../../python-package/src/loaf/data/docker/luntu/Dockerfile) | Image update | | | |
+| [D27](#d27-vllm-base-image) | The vLLM image has `python3`, the MS-SWIFT packages it does not ship and its own torch and transformers, with the entrypoint cleared by loaf | [Dockerfile](../../python-package/src/loaf/data/docker/swift/Dockerfile), [requirements.txt](../../python-package/src/loaf/data/docker/swift/requirements.txt), [compose.yml](../../python-package/src/loaf/data/compose.yml) | Image update | 4 | 3 | **12** |
+| [D28](#d28-python-base-image) | The Python base has `python3` and `pip` installing into its system site-packages, Python 3.12 and Debian `apt-get` | [mcpo Dockerfile](../../python-package/src/loaf/data/docker/mcpo/Dockerfile), [telemetry Dockerfile](../../python-package/src/loaf/data/docker/telemetry/Dockerfile), [swift Dockerfile](../../python-package/src/loaf/data/docker/swift/Dockerfile) | Image update | 3 | 3 | **9** |
+| [D29](#d29-ollama-image-layout) | The Ollama image keeps `/usr/bin/ollama`, the libraries in `/usr/lib/ollama` and the `cuda_v12`, `cuda_v13` and `rocm*` folders where loaf copies them | [Dockerfile](../../python-package/src/loaf/data/docker/ollama/Dockerfile), [acceleration.py](../../python-package/src/loaf/acceleration.py) | Image update | 3 | 4 | **12** |
+| [D30](#d30-open-webui-image-layout) | Open WebUI's image has `python3`, its backend at `/app/backend` with `start.sh` and `data/webui.db`, and packages in the interpreter's purelib | [Dockerfile](../../python-package/src/loaf/data/docker/open-webui/Dockerfile), [start-webui.py](../../python-package/src/loaf/data/docker/open-webui/start-webui.py) | Image update | 3 | 4 | **12** |
+| [D32](#d32-dataprep-image) | The optional `loaf/dataprep` image (`[research.ui] prepare`): Docling 2.159.1 with its baked models and LibreOffice, Data-Juicer 1.6.4 (second venv), gitleaks 8.30.1 | [Dockerfile](../../python-package/src/loaf/data/docker/dataprep/Dockerfile) | Image update | 3 | 2 | 6 |
+
+## Upstream history
+
+### D5 Open WebUI stored settings
+
+**History:** Open WebUI 0.13.5, the release after loaf's 0.13.4, renames `terminal_server.connections` to
+`machines.connections` at startup. loaf then no longer finds the row and reports no error: a changed terminal key does
+not reach WebUI, and a restore without the terminal server keeps its connection. In June 2026 the whole `config` table
+changed to one row per setting. [Open WebUI 0.13.5](https://github.com/open-webui/open-webui/releases/tag/v0.13.5)
+
+**Checked:** the rename is in 0.13.5's `config.py`. The other ten setting names that were looked up are unchanged.
+
+### D6 Internal networks
+
+**History:** the meaning of these options changed in most major releases:
+
+| Engine | Change |
+| --- | --- |
+| 25.0 | Containers on internal networks lose their default route; a regression cut traffic inside them |
+| 25.0.5, 26.0 | Host access to internal networks restored; external DNS blocked |
+| 28.0 | `isolated` mode added; unpublished ports blocked from outside; no gateway address reserved with `inhibit_ipv4` |
+| 29.0 | Firewall rules rewritten; without the userland proxy, containers reach ports that other networks publish; experimental nftables |
+
+loaf already switches between `inhibit_ipv4` and `isolated` at Engine 28. `mcpo-control` always uses `inhibit_ipv4`.
+[Engine 25.0](https://docs.docker.com/engine/release-notes/25.0/) ·
+[Engine 28](https://docs.docker.com/engine/release-notes/28/) ·
+[Engine 29](https://docs.docker.com/engine/release-notes/29/)
+
+### D7 Open WebUI source patches
+
+Resolved on 2026-12-10: the Open WebUI image no longer patches upstream source. The login patch went with the
+shared login service, and the inference patch with vLLM chat serving.
+
+### D11 Open WebUI environment settings
+
+Open WebUI ignores a setting whose name it no longer knows. For `ENABLE_ADMIN_CHAT_ACCESS`, `ENABLE_ADMIN_EXPORT` and
+`ENABLE_PASSWORD_AUTH`, the default could then open access without an error.
+
+**History:** 0.13.4 removed `ENABLE_DIRECT_CONNECTIONS` and `ENABLE_DIRECT_INTEGRATIONS`. 0.13.5 renames the terminal
+settings and still accepts the old names.
+[Open WebUI 0.13.4](https://github.com/open-webui/open-webui/releases/tag/v0.13.4)
+
+**Checked:** nine privacy, sign-in and feature settings still exist in 0.13.5.
+
+### D16 Open WebUI tables
+
+The terminal server reads chat owners and accounts directly from WebUI's database, and deletes the folders of accounts
+that are gone. It removes nothing while the account list is empty or unreadable.
+
+**History:** 0.13.5 moves chat messages to their own table and cannot go back to the old format. The columns of `chat`
+and `function` that loaf uses are unchanged.
+[Open WebUI 0.13.5](https://github.com/open-webui/open-webui/releases/tag/v0.13.5)
+
+### D17 Open Terminal internals
+
+The runner replaces Open Terminal's function `create_runner` to enforce `command_seconds`. If Open Terminal starts
+commands another way, the limit ends without an error. The [terminal Dockerfile](../../python-package/src/loaf/data/docker/terminal-server/Dockerfile) also assumes the base's apt-based package layout, a `python` on the path that imports `open_terminal.main` for the metadata step, and the `/home/user` and `/home/chat` folders. Its base is `[images] terminal_server_image`.
+
+**History:** 49 releases in November 2026. Since 0.14.3, multi-user mode rejects requests without a user ID. loaf pins
+0.17.20 by digest. [Open Terminal releases](https://github.com/open-webui/open-terminal/releases)
+
+**Checked:** `create_runner`, `config.init` and the used API paths still exist in 0.18.9.
+
+### D20 Ollama model store
+
+`import-models.py` finds a model's GGUF in the `FROM` line of `ollama show --modelfile` and replays saved Modelfiles
+with `ollama create`. Backups expect `manifests-v2/HOST/NAMESPACE/MODEL/TAG` links to `blobs/sha256-…` and regular
+files under `manifests/`; restore refuses any other member. Readiness only checks that the folders and a blob exist.
+Research reads the store without a separate compare container. `loaf research export`
+registers its GGUF with the running Ollama's `ollama create`, and its existence check and `loaf research list` ask the
+running Ollama's CLI; only without a running Ollama do they read `manifests*/` and the saved Modelfiles in the volume.
+
+**History:** Ollama ships an unwired `MigrateManifestLinks` that would move `manifests` entries into `manifests-v2`
+as links under another host name; wiring it requires a backup format change. `manifest/paths.go` is unchanged in
+0.40.21. [paths.go](https://github.com/ollama/ollama/blob/v0.40.18/manifest/paths.go)
+
+### D21 Ollama environment
+
+Ollama ignores a variable it no longer knows. Without `OLLAMA_NOPRUNE` it may prune blobs; without
+`OLLAMA_NO_CLOUD` offline isolation weakens. All four are read in 0.40.18's `envconfig/config.go`.
+
+### D22 MS-SWIFT worker
+
+loaf only exports checkpoints that MS-SWIFT training wrote. `export.py` relies on the undocumented
+`checkpoint-N` folder below `ui/` (Luntu's runs are `luntu/ACCOUNT/PROJECT/RUN/checkpoint-N`), with a `trainer_state.json`, on `args.json` keeping `model`, `model_type`, `template`, `tuner_type`
+(earlier `train_type`) and `external_plugins`, on `adapter_config.json` and `adapter_model.safetensors` for LoRA, and
+on `swift export --merge_lora true --load_args false` with `--model`, `--model_type`, `--template` and `--adapters`.
+These fail loudly. A template that the registry resolves differently than in training does not: the GGUF then carries
+it without an error. The converter consists of `convert_hf_to_gguf.py` and a `conversion/` package, which the
+Dockerfile copies. `loaf research measure` uses EvalScope 1.10.0, the last release with the `EvalType.SERVICE`
+that MS-SWIFT 4.6.2 uses; `swift eval` itself needs `opencompass` and is not used.
+
+**History:** 4.x renamed `swift.llm` to `swift.model` and `train_type` to `tuner_type`. 4.6.0 to 4.6.2 came within
+two months. vLLM 0.35.0 moves to Python 3.14 and CUDA 13.2.1, which the hashed requirements refuse at build time.
+[MS-SWIFT releases](https://github.com/modelscope/ms-swift/releases) ·
+[vLLM 0.35.0](https://github.com/vllm-project/vllm/releases/tag/v0.35.0)
+
+### D23 MS-SWIFT command line
+
+Luntu's runner starts `swift pt` and `swift sft` in the worker image with arguments that come from fixed templates and from the
+settings form. Two parts depend on MS-SWIFT's text. [schema.py](../../python-package/src/loaf/data/docker/swift/schema.py) imports the `PretrainArguments` and
+`SftArguments` dataclasses and dumps the name, type, default, choices and help of every field as JSON; the runner builds the
+Advanced form from that. [metrics.py](../../python-package/src/loaf/data/docker/luntu/luntu/metrics.py) matches the dict that MS-SWIFT prints per logging step
+(`'global_step/max_steps'` with string values) and reads `loss`, `lr`, `epoch` and the `eval_*` values for the run view and
+the Evaluate stage. [jobs.py](../../python-package/src/loaf/data/docker/luntu/luntu/jobs.py) refuses some fields by name (`REFUSED`, `REFUSED_PREFIXES`), so an
+upstream field that loads plugins or reaches the network is refused only once its name is listed there.
+
+**History:** the pins are MS-SWIFT 4.6.2. Nothing at build time compares the form, the metrics or the refused list with
+MS-SWIFT; check the Advanced form and a run's loss chart after an MS-SWIFT update.
+
+### D24 OpenLIT
+
+The gate hard-codes the seeded `user@openlit.io` and its hash, reads the Prisma `user` table from `/app/client` and
+trusts `isInstanceAdmin` from `/api/auth/session`. Unknown paths need an administrator session, so it fails closed.
+`start.sh` runs the image's entrypoint, which migrates and seeds. ClickHouse runs `clickhouse-init.sh` only on an
+empty volume, so an upgrade that adds tables does not create them. The ClickHouse recipe places its settings in
+`/etc/clickhouse-server/config.d/` and its init script in `/docker-entrypoint-initdb.d/`, and the script needs
+`clickhouse-client` and `CLICKHOUSE_DATABASE`. Base keys: `[images] openlit_image` and `openlit_clickhouse_image`.
+
+**Checked:** 2.2.0 is pinned and still the latest. Its seed keeps an existing password; `clickhouse-init.sh` matches
+upstream's schema. [OpenLIT releases](https://github.com/openlit/openlit/releases)
+
+### D25 Telemetry collector
+
+`collector.py` writes `retry_on_failure`, `sending_queue`, the Prometheus reader syntax for its own metrics and `health_check` for
+collector 0.166.0. It forwards only Open WebUI's chat traces; `insight.py` reads `otelcol_exporter_sent_spans` and `send_failed_spans` with or without `_total`.
+OpenLIT's own OTLP receiver accepts spans without a key while `OTLP_REQUIRE_API_KEY` stays false by default; rejected
+spans would show as delivery failures in `loaf status`. The [telemetry Dockerfile](../../python-package/src/loaf/data/docker/telemetry/Dockerfile) copies the collector binary from `/otelcol` of the collector image to `/usr/local/bin/otelcol`, the path that `collector.py` starts; it runs on the [Python base](#d28-python-base-image).
+
+**History:** the collector is 0.x with frequent breaking changes; 0.167.0 came out on 2026-12-09. OpenLIT 2.1 replaced
+its bundled collector with its own receiver.
+
+### D26 MCPO and SearXNG
+
+MCPO 0.0.21 introduced `MCPO_API_KEY` and per-server `cwd`. With an older MCPO, `--strict-auth` without a key only
+warns and leaves the API open; the hash pins prevent that downgrade. SearXNG reads `use_default_settings`,
+`server.limiter`, `server.image_proxy` and `search.formats`, refuses the default secret key, and starts through
+`/usr/local/searxng/entrypoint.sh` with granian on port 8080. Its rolling date tags replaced uWSGI and the Debian
+layout within the last two years.
+
+### D27 vLLM base image
+
+The `cuda` research worker's target `loaf-swift-cuda` starts `FROM ${VLLM_IMAGE}`, which [compose.yml](../../python-package/src/loaf/data/compose.yml) fills from `[images] vllm_image` and `vllm_image_hash` (shipped: `vllm/vllm-openai:v0.34.0` with its digest). `swift_image` is the Python base of the `cpu` and `cuda-slim` targets ([D28](#d28-python-base-image)). The target keeps the base's entrypoint cleared (`ENTRYPOINT []`) and installs [requirements.txt](../../python-package/src/loaf/data/docker/swift/requirements.txt) with `--no-deps --require-hashes` into the base's `python3`. It keeps the base's torch, NCCL, OpenTelemetry and transformers, and fails at build time unless `swift`, `peft`, `trl`, `datasets`, `gradio`, `aiohttp`, `evalscope.run` and `vllm_gguf_plugin` import. It runs as uid 1000 with `HOME=/tmp`, and it owns `/runs` as 1000:1000.
+
+**History:** the pins were resolved against this image's torch and transformers, so another base changes what the
+hashes must match. D22 records that vLLM 0.35.0 moves to Python 3.14 and CUDA 13.2.1, which the hashed requirements
+refuse at build time. Layout changes in other vLLM tags were not checked for this entry.
+[vLLM 0.35.0](https://github.com/vllm-project/vllm/releases/tag/v0.35.0)
+
+### D28 Python base image
+
+`python:3.12-slim-trixie` is the base of the MCPO and telemetry images, which hard-code it in their Dockerfiles and have no `[images]` key. It is also the `cpu` and `cuda-slim` base through `[images] swift_image` (the default in [config.py](../../python-package/src/loaf/config.py)), and the `cpu-wheels` and `nltk-data` stages of the [swift Dockerfile](../../python-package/src/loaf/data/docker/swift/Dockerfile) take it from `PYTHON_IMAGE`, which is not configurable. The recipes assume `python3` and `pip` on the path, installing into the system site-packages with no virtual environment, Python 3.12 (the requirement headers were resolved for it), and Debian trixie's `apt-get` for `gcc` and `libc6-dev` in `cpu-wheels`. The `cuda-slim` target named in `config.ini` and `compose.yml` is not in the swift Dockerfile yet; `requirements-cuda-slim.txt` is used by no recipe.
+
+**History:** the Python 3.12 assumption comes from the requirement headers, not from upstream release notes. Only the tag and digest in `config.ini` were checked for this entry.
+
+### D29 Ollama image layout
+
+The cpu stage of the [Ollama Dockerfile](../../python-package/src/loaf/data/docker/ollama/Dockerfile) copies `/usr/bin/ollama`, `/usr/lib/ollama/lib*.so*`, `llama-server`, `llama-quantize` and the license and notice files from the upstream image. The `cuda12` and `cuda13` stages add `/usr/lib/ollama/cuda_v12` or `cuda_v13`. The `rocm` stage copies all of `/usr/lib/ollama` and needs the `-rocm` tag; [acceleration.py](../../python-package/src/loaf/acceleration.py) looks for `rocm*` folders in `/usr/lib/ollama` to detect the runtime. Each stage sets `LD_LIBRARY_PATH=/usr/lib/ollama` and runs `/usr/bin/ollama`, and the version guard receives that path as its argument. The `full` mode keeps the upstream userland, which the Dockerfile describes as Ubuntu, while the other modes run on Debian 13 slim; `apt-get install python3` runs on whichever base is chosen. The keys are `[images] ollama_image`, `ollama_image_hash` and `ollama_mode`; a `-rocm` tag in `ollama_image` selects the ROCm recipe whatever the mode.
+
+**History:** the shipped tag is 0.40.18. Changes to the library layout in later Ollama releases were not checked for this entry.
+
+### D30 Open WebUI image layout
+
+The [Open WebUI Dockerfile](../../python-package/src/loaf/data/docker/open-webui/Dockerfile) sets `ENTRYPOINT` to `python3 /usr/local/lib/loaf/start-webui.py` with `CMD ["bash", "start.sh"]`. The start script replaces its own process with those arguments, so `start.sh` must resolve in the image's working directory, which the Dockerfile does not set. [mcpo_connections.py](../../python-package/src/loaf/data/docker/open-webui/mcpo_connections.py) opens `/app/backend/data/webui.db` by absolute path. The bytecode step compiles `/app/backend` and the purelib of the image's `python3`, so Open WebUI's packages must sit in that interpreter. The keys are `[images] webui_image` and `webui_image_hash`; the shipped tag is the `-slim` variant of 0.13.4.
+
+**History:** the shipped tag is 0.13.4. D5 and D16 record the 0.13.5 changes to settings and tables; the layout of later releases was not checked for this entry.
+
+### D31 Luntu frontend build
+
+Luntu's static frontend is built in the `web` stage of [Dockerfile](../../python-package/src/loaf/data/docker/luntu/Dockerfile) with `npm ci` and `npm run build`, on the
+`node:24.16.0-trixie-slim` image pinned by digest that [docker/mcpo](../../python-package/src/loaf/data/docker/mcpo/Dockerfile) also uses. npm fetches the packages
+from the registry at build time on a connected host; the Dockerfile says nothing is downloaded at run time. The versions are in
+[package.json](../../python-package/src/loaf/data/docker/luntu/web/package.json): SvelteKit 3.5.3 (`@sveltejs/kit`, with `@sveltejs/adapter-static` 4.0.1), Svelte 5.61.1,
+Vite 8.4.4 (with `@sveltejs/vite-plugin-svelte` 7.3.3) and TypeScript 6.0.3. A release that breaks `npm ci` or the build, such as a
+new SvelteKit major version, needs a new pin.
+
+### D32 Dataprep image
+
+The [dataprep Dockerfile](../../python-package/src/loaf/data/docker/dataprep/Dockerfile) builds on the pinned `python:3.12-slim-trixie` digest
+(D28) and installs hash-locked requirements into two virtual environments: Docling 2.159.1 (MIT; PyTorch 2.14.0 CUDA wheels, BSD-style) in `/opt/docling`
+and Py-Data-Juicer 1.6.4 (Apache-2.0) in `/opt/datajuicer`; its `dill` and `multiprocess` pins conflict with MS-SWIFT, so it never shares an
+environment with `loaf/swift`. The static gitleaks 8.30.1 binary (MIT) is checked against its SHA-256; its default rules are pinned in `gitleaks.toml`
+(gitleaks allowlists AWS's documented example key). LibreOffice (`libreoffice-core`, writer, calc, impress from Debian trixie, MPL-2.0) converts the
+legacy Office formats and needs a passwd entry for the user, so the image creates `dataprep` with uid 1000. The Docling models (layout,
+TableFormer, code/formula, picture classifier, RapidOCR; each under the licence of its Hugging Face repository, at the revisions Docling 2.159.1
+pins) are downloaded at build time into `/opt/docling-models` (`DOCLING_ARTIFACTS_PATH`, `HF_HUB_OFFLINE=1`). Data-Juicer installs a missing optional
+package at run time without an off switch, so its dependencies (ftfy, scipy) are pre-installed and the worker runs with `--network none`.
+`emoji` and `wget` have no wheels and are built in a separate stage. The image is about 10 GB. A new Docling or Data-Juicer release can rename operators or
+parameters; the build checks that every operator of `recipe.yaml` loads.
+
+## Scope of the checks
+
+Checked on 2026-12-06 with Engine 26.1.5 and Compose 2.26.1 on the WSL2 development host, and with Engine 29.10.1,
+Compose 5.8.0 and Buildx 0.39.1 in a disposable nested daemon. Upstream history comes from release notes, source code
+and pull requests. The test containers and networks and the nested Docker image were removed; the `loaf` deployment
+was not changed.
+D20 to D26 come from the source at the pinned tags, release notes and `otelcol components` in the local collector image
+on 2026-12-10; the MS-SWIFT worker image was not run for this.

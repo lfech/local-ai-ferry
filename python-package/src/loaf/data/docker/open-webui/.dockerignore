@@ -1,7 +1,8 @@
-# .dockerignore - WebUI customization is its Dockerfile and the start script.
+# .dockerignore - WebUI customization is its Dockerfile, the start scripts and the chat trace filter.
 # Keep local files out of build contexts; the upstream image supplies the app.
 # --- Minimal build context ---
 *
 !Dockerfile
 !start-webui.py
 !mcpo_connections.py
+!otel_chat_traces.py

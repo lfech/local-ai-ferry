@@ -18,6 +18,12 @@ earlier ones, so the project has the final say:
 2. the system settings, by default in `/etc/loaf/config.ini`,
 3. the project's `config/config.ini`.
 
+`config.ini` holds the built-in defaults. Every layer may add a `config.local.ini` beside it: its keys override the
+same layer's `config.ini` key by key, and the file stays out of Git. It holds what is particular to this
+installation, such as which services run. The model list has the same companion: `models.local.ini` beside
+`models.ini` appends this installation's own entries, which `loaf model import` writes. The checkout's
+[example](examples/config/config.local.ini) turns every optional service on.
+
 Only a project's `config.ini` can move the system layer with `[launcher]
 system_config = PATH`. Set it blank to skip the system settings. The model
 list comes from the highest layer that has `models.ini`: the project, then
@@ -46,7 +52,7 @@ A workspace without settings has no project configuration: run `loaf setup
 config` to create it.
 
 This example selects a separate deployment, a different model list and port,
-and an external backup directory.
+and an external export directory.
 
 ```ini
 [launcher]
@@ -55,35 +61,34 @@ models_file = model-examples/models.8gb.ini
 wait_timeout = 600
 
 [webui]
-port = 3001
+port = 3100
 
 [transfer]
-backup_dir = /media/transfer
+export_dir = /media/transfer
 ```
 
 Use bare values and put comments on separate lines. Paths are literal.
 `wait_timeout = 0` waits for readiness without a limit.
 For a relative `models_file`, `loaf` checks the override directory and then the
 packaged configuration directory. Leave it blank to select `models.ini`.
-Relative `backup_dir` paths start at the project directory. Relative CLI paths
+Relative `export_dir` paths start at the project directory. Relative CLI paths
 start at the current directory.
 
-`[transfer] backup_version_min` names the oldest archive format that restore
-accepts. This release writes and reads format 3, so 3 is the only valid
-value. Archives from earlier releases need the launcher in their backup
-folder.
+`[transfer] archive_version_min` names the oldest archive format that import
+accepts: 3 or 4. This release writes format 4. Format 3 archives import only their source, config, installers,
+images and models; their volume types carry the previous names and are refused.
+Archives from earlier releases need the launcher in their export folder.
 
 `[terminal_server]` configures the Open Terminal service. [Terminal server](terminal-server.md)
 
-`[mcpo]` configures the tool server, its definition path, registry and backup
-selection. [MCPO setup](mcpo.md)
+`[mcpo]` configures the tool server, its definition path and its registry. [MCPO setup](mcpo.md)
 
 `[web_search]` configures the SearXNG backend that gives Open WebUI keyless
-web search, its confirmation or banner disclosure, and backup selection.
+web search and its confirmation or banner disclosure.
 [Web search](web-search.md)
 
 `[images]` holds the pinned Docker base images for Ollama, Open WebUI, Open
-Terminal and SearXNG.
+Terminal and SearXNG. [Pin image versions](#pin-image-versions)
 
 Each setting's shipped value and the reason for it are listed in
 [settings and shipped defaults](#settings-and-shipped-defaults).
@@ -97,13 +102,12 @@ Each setting's shipped value and the reason for it are listed in
 ### Debian package build settings
 
 Set these values in `[package]` before running `loaf package debian`.
-The build records them in the Debian package.
-
-| Setting | Effect |
-| --- | --- |
-| `system_config_dir` | System INIs, MCPO definition and the default terminal server key. |
-| `system_data_dir` | Backup folders, installer caches, test results and the deployment lock. |
-| `system_create_test_repository` | Build and include the APT test repository under `dist/install-cache/deb/test-repository/` in the system data directory. |
+The build records them in the Debian package. `system_config_dir` holds the
+system INIs, the MCPO definition and the default terminal server key.
+`system_data_dir` holds the export folders, installer caches, test results and
+the deployment lock. `system_create_test_repository = true` also builds and
+includes the APT test repository under `dist/install-cache/deb/test-repository/`
+in the system data directory.
 
 Use separate, dedicated absolute directories with no spaces or dot
 segments. To build the optional repository, first build the Open Terminal
@@ -146,17 +150,22 @@ true` in the deployment's `config.ini` to continue after a warning.
 
 ### Select an Ollama build recipe
 
-Set `[images] ollama_image` in `config/config.ini`, then run `loaf build`
-on the connected preparation host. The packaged Compose project builds
-the selected recipe for both the downloader and the inference backend.
-An exported `OLLAMA_IMAGE` accepts the same values and takes precedence.
+Every `[images]` option names the upstream base image (`repository:tag`, without digest) that loaf's Dockerfile recipe
+patches. `<name>_image_hash` pins its SHA-256 digest (64 lowercase hex digits); empty leaves the moving tag unpinned,
+and a changed or unpinned base is yours to downgrade when it breaks. `<name>_mode` selects the recipe variant where one
+exists. Set `ollama_mode` in `config/config.ini`, then run `loaf build` on the connected preparation host. The packaged
+Compose project builds the selected recipe for both the downloader and the inference backend. The exported variables
+`OLLAMA_IMAGE` (tag and digest together) and `OLLAMA_MODE` take precedence; `OLLAMA_MODE=rocm` needs a `-rocm` `OLLAMA_IMAGE`; loaf checks only the settings.
 
-| `ollama_image` | Runtime |
+| `ollama_mode` | Runtime |
 | --- | --- |
-| `loaf-ollama-cuda13` | CPU and CUDA 13. GPU serving requires NVIDIA driver 580 or newer and a working container runtime. |
-| `loaf-ollama-cuda12` | CPU and CUDA 12 for NVIDIA drivers from 550 to 579. GPUs with compute capability 5.0 to 6.2 need driver 570 or newer. Debian 13's own driver package qualifies. |
-| `loaf-ollama-cpu` | CPU only. Serve with `loaf run offline --cpu` or `loaf run online --cpu`. |
-| `ollama/ollama:latest` | Full upstream Ollama image with CUDA 12 and 13 and the same driver requirements. Other image references also work. |
+| `cuda13` | CPU and CUDA 13 (the code default). GPU serving requires NVIDIA driver 580 or newer and a working container runtime. |
+| `cuda12` | CPU and CUDA 12 for NVIDIA drivers from 550 to 579 (the shipped setting). GPUs with compute capability 5.0 to 6.2 need driver 570 or newer. Debian 13's own driver package qualifies. |
+| `cpu` | CPU only. Serve with `loaf run offline --cpu` or `loaf run online --cpu`. |
+| `full` | The upstream image unchanged as the runtime base, with CUDA 12 and 13 and the same driver requirements. |
+| `rocm` | AMD ROCm, experimental: the ROCm recipe and ROCm serving. Needs the `-rocm` tag below. |
+
+`ollama_mode = rocm` serves on AMD GPUs and needs Ollama's `-rocm` tag, such as `ollama_image = ollama/ollama:0.40.18-rocm` with its own `ollama_image_hash`; the mode and the tag require each other, and `full` with a `-rocm` tag is refused.
 
 The compact recipes copy runtime files from Ollama 0.40.18. The first
 build can fetch the full upstream source image. The annotated sizes in
@@ -169,13 +178,38 @@ images used by the selected recipe.
 [Ollama NVIDIA requirements](https://docs.ollama.com/gpu) ·
 [Docker multi-stage builds](https://docs.docker.com/build/building/multi-stage/)
 
+### Pin image versions
+
+Keep every image in `[images]` pinned to a version, and preferably to its
+digest: the tag in `<name>_image` and the digest in `<name>_image_hash`, which
+loaf combines to `NAME:TAG@sha256:DIGEST`. An empty hash leaves the tag
+unpinned. Tags such as `latest` move, and loaf
+adapts to details of the upstream images that can change in any release. Change one
+version at a time, and test it in a [separate namespace](launcher.md#run-a-separate-namespace)
+before the deployment that people use.
+
+These versions were tested together:
+
+| Image | Version |
+| --- | --- |
+| Ollama | 0.40.18 |
+| Open WebUI | 0.13.4 (slim) |
+| Open Terminal | 0.17.20 (slim) |
+| SearXNG | 2026.12.1-6438ff578 |
+| MCPO | 0.0.21 on Python 3.12, with Node 24.16.0 and uv 0.13.10 |
+| OpenLIT | 2.2.0 |
+| ClickHouse | 26.3.62.3 |
+| OpenTelemetry Collector | 0.166.0 |
+
+Ollama's store moves only to the same or a newer Ollama. A serving start, a
+download or an import with an older Ollama than the one that last used the
+store fails before it changes any model.
+
 ### Overrides
 
-- CLI options override the matching INI values. Use `--no-export` and
-  `--no-import` to cancel configured transfer steps for one run. Backup
-  still checks saved Modelfiles with either `export_models` setting. Use
-  `--namespace=` to select the default namespace `loaf`.
-- The four Compose variables `OLLAMA_IMAGE`, `OPEN_WEBUI_IMAGE`,
+- CLI options override the matching INI values. Use `--namespace=` to select
+  the default namespace `loaf`.
+- The Compose variables `OLLAMA_IMAGE`, `OLLAMA_MODE`, `OPEN_WEBUI_IMAGE`,
   `OLLAMA_CONTEXT_LENGTH`, and `OLLAMA_STARTUP_TIMEOUT` override the INI
   settings when they are exported in the shell. An empty value falls back to
   the INI setting.
@@ -191,14 +225,14 @@ images used by the selected recipe.
   comma-separated NVIDIA device IDs or UUIDs. `ROCR_VISIBLE_DEVICES` and
   `rocr_visible_devices` work the same way for AMD GPUs.
 - For `loaf test`, an exported `RUN_DOCKER_TESTS`, `RUN_GPU_TESTS`, `RUN_CPU_TESTS`,
-  `RUN_CATALOG_TESTS`, `RUN_TERMINAL_SERVER_TESTS`, `RUN_MCPO_TESTS`,
+  `RUN_CATALOG_TESTS`, `RUN_TERMINAL_SERVER_TESTS`, `RUN_MCPO_TESTS`, `RUN_BROWSER_TESTS`,
   `ALLOW_LEGACY_TERMINAL_BRIDGE`, or `USE_MEMORY_TMP`
   overrides its matching INI key. The value `1` enables the option. The
   CPU and GPU model workflows also require the Docker check; with both enabled, the model
   workflow runs on CPU and then on GPU. The legacy bridge option runs the
   terminal-server test with ordinary internal bridges on Docker Engine 26 or 27.
 
-[Modelfile checks](transfer.md#check-saved-modelfiles-during-backup) ·
+[Modelfile checks](transfer.md#check-saved-modelfiles-during-export) ·
 [Compose interpolation](https://docs.docker.com/reference/compose-file/interpolation/) ·
 [Ollama GPU selection](https://docs.ollama.com/gpu#gpu-selection) ·
 [Terminal server acceptance checks](terminal-server.md#acceptance-checks)
@@ -257,21 +291,34 @@ describe what a setting does. Change a value in the system or project
 | `[launcher] wait_timeout` | `300` | Covers a first start with model imports. `0` waits without a limit; at most one week, because Compose refuses longer waits. |
 | `[launcher] system_config` | not set | Projects inherit the Debian system settings from `/etc/loaf`. |
 | `[launcher] docker_env_enable` | `false` | No file beside the settings changes the deployment unnoticed. |
-| `[images] ollama_image` | `loaf-ollama-cuda12` | Runs with NVIDIA drivers from 550, Debian 13's own driver package included. CUDA 13 needs driver 580. |
-| `[images] webui_image` | `ghcr.io/open-webui/open-webui:v0.13.4-slim` | A pinned slim image with chat and SQLite: about 610 MB instead of 4.6 GB. |
+| `[images] ollama_image` | `ollama/ollama:0.40.18` | The upstream base that the Ollama recipe patches. |
+| `[images] ollama_image_hash` | `1cabd20e1762a7a8444bf4a7110b346d923cd77ab6c97c984434140638c913ec` | Pins the base by digest; empty leaves the tag unpinned. |
+| `[images] ollama_mode` | `cuda13` | Needs NVIDIA driver 580 or newer. Set `cuda12` in `config.local.ini` for drivers from 550, Debian 13's own driver package included. [Ollama build recipes](#select-an-ollama-build-recipe) |
+| `[images] webui_image` | `ghcr.io/open-webui/open-webui:v0.13.4-slim` | The `-slim` tag carries chat and SQLite: about 610 MB instead of 4.6 GB for the tag without `-slim`. |
+| `[images] webui_image_hash` | `0c4439e78c24c85e3e7a41936771d3b02f0df38daf28a086cd83ca74804f7676` | Pins the Open WebUI base by digest. |
+| `[images] vllm_image` | `vllm/vllm-openai:v0.34.0` | vLLM, the inference backend of MS-SWIFT and the base of the `cuda` research worker, built only with `[research.training]` or `[research.ui]`. vLLM has no switch of its own: `swift_mode` decides whether the worker has it. |
+| `[images] vllm_image_hash` | `20fdb089454afbb324efa4110a2c025ff7b27cc1a086e07aa580b18df8ad1ce1` | Pins the vLLM base by digest. |
+| `[images] swift_image` | `python:3.12-slim-trixie` | The Python base of the `cuda-slim` and `cpu` research workers. |
+| `[images] swift_image_hash` | `5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016` | Pins the Python base by digest. |
+| `[images] swift_mode` | `cuda` | `cuda` builds on `vllm_image` with vLLM preinstalled and uses the GPUs (26.4 GB); `cuda-slim` builds on `swift_image` with pinned vLLM wheels (size to be measured); `cpu` builds on `swift_image` without vLLM and takes 2.6 GB, for hosts without a GPU. [Research](research.md#export-a-checkpoint) |
 | `[images] terminal_server_image` | `ghcr.io/open-webui/open-terminal:0.17.20-slim` | Pinned, so that the provisioner's adaptations match its API. |
+| `[images] terminal_server_image_hash` | `e38679a8e970feee93476537bd2941ab7f1856b0c246021f0c9fe14a8093be3d` | Pins the Open Terminal base by digest. |
 | `[images] web_search_image` | `searxng/searxng:2026.12.1-6438ff578` | Pinned for repeatable builds. |
+| `[images] web_search_image_hash` | `dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a` | Pins the SearXNG base by digest. |
+| `[images] openlit_image` | `ghcr.io/openlit/openlit:2.2.0` | OpenLIT, built only with the insight profile (about 590 MB with loaf's gate). |
+| `[images] openlit_image_hash` | `ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e` | Pins the OpenLIT base by digest. |
+| `[images] openlit_clickhouse_image` | `clickhouse/clickhouse-server:26.3.62.3` | OpenLIT's ClickHouse, built only with the insight profile (about 900 MB). |
+| `[images] openlit_clickhouse_image_hash` | `de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a` | Pins the ClickHouse base by digest. |
 | `[ollama] context_length` | `16384` | Leaves room for tool definitions and command output; a larger context uses more memory. |
 | `[ollama] startup_timeout` | `60` | Ollama's API answers within seconds; a broken start ends before imports wait on it. |
 | `[ollama] cuda_visible_devices` | blank | Ollama uses every NVIDIA GPU. |
-| `[ollama] gpu_backend` | `cuda` | NVIDIA is the tested GPU runtime; AMD ROCm is experimental. |
-| `[ollama] gpu_platform` | `auto` | Detects native Debian or WSL2 from the kernel. |
+| `[ollama] gpu_platform` | `auto` | For `ollama_mode = rocm`: detects native Debian or WSL2 from the kernel. |
 | `[ollama] rocr_visible_devices` | blank | Ollama uses every AMD GPU. |
 | `[ollama] rocdxg_dir` | `/opt/rocm` | ROCm's own installation directory. |
 | `[webui] bind_address` | `127.0.0.1` | Only this host reaches Open WebUI. Another address needs `auth = true`. |
 | `[webui] port` | `3000` | Open WebUI's usual port. |
 | `[webui] auth` | `true` | Accounts keep chats and terminal folders apart. The terminal server, MCPO and any non-loopback address require sign-in. |
-| `[webui] api_keys_enable` | `true` | Editor integrations sign in with personal API keys. |
+| `[webui] api_keys_enable` | `true` | Editor integrations use personal Open WebUI API keys. |
 | `[webui] mcpo_tools` | `all` | Models use every prepared tool without per-model setup. |
 | `[webui] subagents` | `true` | Models can hand self-contained parts of a long task to subagents. |
 | `[webui] subagents_max_concurrent` | `2` | Keeps one GPU responsive for the main chat. |
@@ -286,23 +333,24 @@ describe what a setting does. Change a value in the system or project
 | `[webui] disable_startup_config_sync` | `false` | `config.ini` stays the one source of these WebUI settings; each start replaces admin panel changes. |
 | `[online] ollama_cloud` | `true` | The online profile exists for connected use. |
 | `[online] webui_downloads` | `true` | The online profile exists for connected use. |
-| `[transfer] backup_dir` | `backup` | Backups stay in the project. |
-| `[transfer] export_models` | `false` | Backup and restore need no running Ollama; `--export` and `--import` ask for it once. |
-| `[transfer] import_models` | `false` | Backup and restore need no running Ollama; `--export` and `--import` ask for it once. |
+| `[transfer] export_dir` | `exports` | Export folders stay in the project. |
+| `[transfer] default_volumes_included` | `models, models-research, research-datasets, chats, terminals, tools, luntu, telemetry` | The volumes that an export without type names saves. `models-training` is large, so it is off by default. [Default selection](transfer.md#default-selection) |
+| `[transfer] default_images_included` | `ollama, open-webui, open-terminal, mcpo, web-search, insight` | The image groups of an export without type names. `swift`, the MS-SWIFT worker image, is large, so it is off by default. |
+| `[transfer] default_optional_parts` | `source, config, installers` | `source` applies only in a checkout. `config` and `installers` let a disconnected host run without downloads. |
 | `[transfer] compression_level` | `4` | Balances archive size and compression time. |
-| `[transfer] backup_version_min` | `3` | The only archive format this release reads. |
-| `[terminal_server] enabled` | `true` | Models get a shell, compilers and package installation. |
-| `[terminal_server] include_in_backup` | `true` | A restored Open WebUI keeps its account folders and a working terminal connection. |
-| `[terminal_server] secret_file` | `config/terminal-server.key` | The key stays with the project's settings, readable by its owner only. |
+| `[transfer] archive_version_min` | `3` | Format 4 is the one this release writes; format 3 imports only its source, config, installers, images and models. |
+| `[terminal_server] enabled` | `false` | Off in the shipped defaults. `true` gives models a shell, compilers and package installation. |
+| `[terminal_server] secret_file` | `config/secrets/terminal-server.secret` | The key stays in the project's secrets folder, readable by its owner only. |
 | `[terminal_server] apt_source_file` | blank | Chat containers use the image's own APT sources. |
 | `[terminal_server] apt_repository_dir` | blank | No local repository is mounted. |
-| `[terminal_server] apt_keep_default_sources` | `true` | Chat containers install packages from Debian's mirrors wherever the host has a route. |
+| `[terminal_server] apt_keep_default_sources` | `false` | Chat containers install packages from Debian's mirrors wherever the host has a route. |
 | `[terminal_server] network` | `local` | Commands reach what the host reaches, such as package mirrors and LAN services. `isolated` suits untrusted input; `run` prints a note. |
 | `[terminal_server] webui_access` | `admins` | Administrators decide whether the other accounts get a terminal. |
 | `[terminal_server] tool_palette` | `standard` | Models get Open Terminal's file tools besides the command tool. |
 | `[terminal_server] cpus` | `2` | Builds have room without slowing Ollama. |
 | `[terminal_server] memory_mib` | `2048` | Compilers and test suites fit; a runaway command cannot exhaust the host. |
 | `[terminal_server] max_workspaces` | `45` | Bounds the running containers of all accounts together; idle ones stop and free their slots. |
+| `[terminal_server] subnet` | `198.19.0.0/20` | One range for all chat containers, from a benchmarking range that private networks do not use. |
 | `[terminal_server] max_workspaces_per_account` | `3` | One account, or a model that a prompt steers, cannot take every slot. |
 | `[terminal_server] root` | `false` | Commands run as the account's user; `sudo` allows only `apt`, `apt-get`, `apt-cache` and `dpkg`. Packages can still change the whole container, so this prevents mistakes, not a determined model. |
 | `[terminal_server] idle_seconds` | `900` | Idle containers stop after 15 minutes and keep their files. |
@@ -310,15 +358,28 @@ describe what a setting does. Change a value in the system or project
 | `[terminal_server] command_wait_seconds` | `120` | Most commands return their output in the same tool call. |
 | `[terminal_server] volume_driver` | `local` | Docker's own driver. A quota-capable driver can limit the user volume. |
 | `[terminal_server] volume_options` | `{}` | Docker's own driver needs no options. |
-| `[mcpo] enabled` | `true` | Models get the prepared tools, by default the Time and Date tool. |
+| `[mcpo] enabled` | `false` | Off in the shipped defaults. `true` gives models the prepared tools, by default the Time and Date tool. |
 | `[mcpo] config_file` | `mcpo.json` | The definition stays beside `config.ini`. |
-| `[mcpo] include_in_backup` | `true` | The prepared tools move with the deployment. |
 | `[mcpo] npm_registry` | `https://registry.npmjs.org/` | The public registry serves the preparation; a LAN mirror can replace it. |
-| `[web_search] enabled` | `true` | Models can search the web. SearXNG sends queries to third-party search engines whenever the host has a route, also with the offline profile; `run` prints a note. |
-| `[web_search] include_in_backup` | `true` | The search image moves with the deployment. |
+| `[web_search] enabled` | `false` | Off in the shipped defaults. `true` lets models search the web. SearXNG sends queries to third-party search engines whenever the host has a route, also with the offline profile; `run` prints a note. |
 | `[web_search] confirmation` | `true` | Each search asks first, because its query leaves the host. |
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
+| `[research.training] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_mode` with `loaf build` and turns on `loaf research list`, `loaf research export` and `loaf research measure`. Exports then save the research training volume with `models-training` and the worker image with the `swift` group. Serving-only deployments stay light. [Research](research.md#export-a-checkpoint) |
+| `[research.ui] enabled` | `false` | Luntu, the research web UI: `true` starts it with the serving profile, `manual` with `loaf run research`. It builds the worker image too. [Luntu](research.md#luntu-the-research-web-ui) |
+| `[research.ui] port` | `3002` | Host port of Luntu's sign-in gate, which listens on `127.0.0.1` only. |
+| `[research.ui] accounts_file` | `config/secrets/research-ui-accounts.secret` | The sign-in accounts of Luntu, relative to the project, which `loaf research ui-account` manages. [Accounts](research.md#accounts) |
+| `[research.ui] sources_dir` | `data/datasets` | The folder of dataset sources: each subfolder is one source, which Luntu lists at `/sources`, read-only, without a copy. Relative to the project (the system deployment: to its data directory, `/var/lib/loaf/datasets`); loaf creates the default folder when Luntu starts. Blank turns it off, and Luntu then takes only uploads. [Datasets](research.md#datasets) |
+| `[research.ui] prepare` | `false` | `true` builds the `loaf/dataprep` image with `loaf build` (about 10 GB with CUDA) and lets Luntu prepare a source subfolder that holds documents, code or tables into a training corpus, offline: Docling converts, gitleaks drops files with secrets, Data-Juicer cleans. Needs `sources_dir`. [Prepare](research.md#prepare-a-source-folder) |
+| `[research.ui] gpus` | `all` | The GPUs that Luntu's runner gives to training jobs, one training job at a time on them: `all`, `none` (training on the CPU) or indices such as `0,1`. [GPUs](research.md#gpus) |
+| `[research.ui] online` | `false` | Luntu itself has no route out. `true` lets its runner start download jobs from Hugging Face, each with its own network for the download only. `false` disables downloads. [Downloads](research.md#downloads) |
+| `[insight.telemetry] enabled` | `false` | Forwards Open WebUI's chat traces to OpenLIT. [Insight](insight.md) |
+| `[insight.telemetry] retry_seconds` | `120` | How long the OTLP exporter retries a failed request, from 5 to 3600 seconds. |
+| `[insight.openlit] enabled` | `false` | Starts OpenLIT and its ClickHouse database with the serving profile; `manual` starts them with `loaf run insight`. |
+| `[insight.openlit] port` | `3001` | Host port for the OpenLIT UI. |
+| `[insight.openlit] bind_address` | `127.0.0.1` | The UI answers only on this host. |
+| `[insight.openlit] url` | blank | OpenLIT at `bind_address:port`. `https://NAME` puts it behind a TLS reverse proxy: its sign-in redirects there, and `loaf integration nginx` or `apache2` prints its site. [Insight](insight.md#dashboards-behind-a-reverse-proxy) |
+| `[insight.openlit] secret_file` | `config/secrets/insight-openlit.secret` | OpenLIT's database and local administrator passwords stay in the project's secrets folder. |
 | `[tests] log_file` | blank | Non-verbose runs log to the deployment's test directory. |
 | `[tests] run_docker_tests` | `false` | Opt-in: needs Docker and builds images. |
 | `[tests] run_gpu_tests` | `false` | Opt-in: needs a GPU and a model download. |
@@ -326,6 +387,7 @@ describe what a setting does. Change a value in the system or project
 | `[tests] run_catalog_tests` | `false` | Opt-in: needs internet access. |
 | `[tests] run_terminal_server_tests` | `false` | Opt-in: needs Docker and the built images. |
 | `[tests] run_mcpo_tests` | `false` | Opt-in: needs Docker and builds the MCPO image. |
+| `[tests] run_browser_tests` | `false` | Opt-in: needs Docker, an NVIDIA GPU and internet access, and trains two small models. |
 | `[tests] allow_legacy_terminal_bridge` | `false` | The tests check the production isolation, which needs Docker Engine 28. |
 | `[tests] use_memory_tmp` | `false` | Model scratch space stays on disk in `/var/tmp`. |
 | `[package] system_config_dir` | `/etc/loaf` | The Debian location for host configuration. |
@@ -349,7 +411,7 @@ network. Ollama services publish no host ports.
 
 Both serving backends request NVIDIA devices by default. With `--cpu`, the
 launcher adds the packaged `compose.cpu.yml` override, which removes the device
-requests and hides CUDA devices. With `[ollama] gpu_backend = rocm`, it adds
+requests and hides CUDA devices. With `[images] ollama_mode = rocm`, it adds
 `compose.rocm.yml` on native Debian or `compose.rocm-wsl.yml` in WSL2 instead,
 which replace the NVIDIA request with the AMD device nodes. ⚠️ AMD serving is
 experimental and not yet tested on AMD hardware. The optional terminal server
@@ -364,22 +426,28 @@ connects to Open WebUI through the internal `terminal-control` network.
 
 | Service | Image directory | Runtime role |
 | --- | --- | --- |
-| `ollama-online` | [ollama](../python-package/src/loaf/data/docker/ollama/), stage `ollama-online` | Model downloads and exports in the download profile |
+| `ollama-download` | [ollama](../python-package/src/loaf/data/docker/ollama/), stage `ollama-online` | Modelfile exports in the download profile |
 | `ollama-offline` | [ollama](../python-package/src/loaf/data/docker/ollama/), stage `ollama-offline` | Startup imports and inference in the offline profile |
 | `open-webui` | [open-webui](../python-package/src/loaf/data/docker/open-webui/Dockerfile) | Browser interface; offline profile |
 | `ollama-connected` | Same image as `ollama-offline` | Startup imports and inference with outbound internet access |
 | `open-webui-online` | Same image as `open-webui` | Browser interface with outbound internet access |
 | `terminal-server` | [terminal-server](../python-package/src/loaf/data/docker/terminal-server/Dockerfile) | Optional per-user Open Terminal provisioner. [Setup](terminal-server.md) |
+| `mcpo` | [mcpo](../python-package/src/loaf/data/docker/mcpo/) | Optional MCP tool proxy. [Setup](mcpo.md) |
+| `searxng` | [searxng](../python-package/src/loaf/data/docker/searxng/) | Optional web search. [Setup](web-search.md) |
+| `research-ui`, `research-ui-gate`, `luntu-runner` | [luntu](../python-package/src/loaf/data/docker/luntu/) | Luntu, the research web UI, its sign-in gate and its runner of training jobs. [Research](research.md) |
+| `insight-telemetry`, `insight-openlit`, `insight-openlit-clickhouse` | [telemetry](../python-package/src/loaf/data/docker/telemetry/), [insight-openlit-app](../python-package/src/loaf/data/docker/insight-openlit-app/), [insight-openlit](../python-package/src/loaf/data/docker/insight-openlit/) | Chat trace collection and the OpenLIT dashboards. [Insight](insight.md) |
 
-All services have `scale: 1`. In the default project `loaf`, the Ollama services mount the `loaf-ollama`
+All services have `scale: 1`. In the default project `loaf`, the Ollama services mount the `loaf-models`
 volume at `/ollama`, with `OLLAMA_MODELS=/ollama/models`. Its `models/` directory
 contains weights and manifests, including newer Ollama catalog entries under
 `models/manifests-v2/`. The volume's `config/` contains exported text Modelfiles.
-The `loaf-open-webui` volume mounts at `/app/backend/data` for accounts, chats,
+The `loaf-chats` volume mounts at `/app/backend/data` for accounts, chats,
 settings, caches and the key that signs sign-in sessions. Stopping containers
-preserves both volumes. The `loaf-terminal-users` volume holds each account's
+preserves both volumes. The `loaf-terminals` volume holds each account's
 `/home/user` folder of the [terminal server](terminal-server.md#offline-transfer-and-shutdown).
-Separate namespaces use separate volume names such as `loaf-v1-2-3-ollama`
-with the same mount paths.
+The `loaf-models-research` volume holds the safetensors research models, one folder per
+model with its `loaf-model.json`. The disposable import containers of `loaf download models` and
+`loaf model import` mount it, and the research worker reads it. Separate namespaces use
+separate volume names such as `loaf-v1-2-3-models` with the same mount paths.
 
 [Separate namespaces](launcher.md#run-a-separate-namespace) · [Docker resources](cli-help.md#docker)

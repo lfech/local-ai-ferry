@@ -16,7 +16,6 @@ for more tools.
 [mcpo]
 enabled = true
 config_file = mcpo.json
-include_in_backup = true
 npm_registry = https://registry.npmjs.org/
 ```
 
@@ -50,7 +49,7 @@ Both serving profiles require a matching prepared generation. Repeat the
 download whenever the definition or the image changes. A missing
 generation stops the command before it switches profiles.
 If preparation reports that the MCPO image lacks Python tool support,
-rebuild it with `loaf build` or restore a compatible image before retrying.
+rebuild it with `loaf build` or import a compatible image before retrying.
 [Download parts](cli-help.md#download)
 
 The runtime uses a private Docker network shared with Open WebUI, publishes
@@ -97,7 +96,7 @@ keeps an existing connection's saved label.
 Each tool has a separate working directory inside the same trust domain.
 For a protected value, stage the file in the tool's directory under
 `state/<alias>/` in the MCPO volume, owned by UID 10000 and mode 0600.
-Loaf includes that state in an MCPO backup. Use a separate deployment for
+Loaf includes that state in an MCPO export. Use a separate deployment for
 tools that require different trust or access boundaries.
 
 ## Example definitions
@@ -161,11 +160,11 @@ arbitrary SQL writes, schema statements, schema imports and table drops.
 
 ## Transfer the tools
 
-Include `images` and `mcpo` in a backup that must run without the registry
-on the destination. The `mcpo` type captures the definition in use, the
-installed packages, lock files, tool state and the bearer key. When restored,
+Include `images` and `tools` in an export that must run without the registry
+on the destination. The `tools` type captures the definition in use, the
+installed packages, lock files, tool state and the bearer key. When imported,
 its definition is placed at `mcpo.json` in the selected configuration
-directory. Saved WebUI access grants move with the `webui` type.
+directory. Saved WebUI access grants move with the `chats` type.
 
 [Archive types and exclusions](transfer.md#select-archive-types) ·
 [MCPO verification](specification/testing.md#mcpo-checks)

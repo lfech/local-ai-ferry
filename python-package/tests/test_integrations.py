@@ -10,11 +10,15 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from loaf import cli
+from loaf import cli, config
 from tests import ROOT, StockDefaultsTestCase
 
+PIN = "a" * 40
 
+
+# INT-1, ACC-1
 class IntegrationTests(StockDefaultsTestCase):
+    # Isolate a project whose paths contain characters that need quoting.
     def setUp(self):
         folder = TemporaryDirectory(prefix="loaf % $ project ")
         self.addCleanup(folder.cleanup)
@@ -25,6 +29,7 @@ class IntegrationTests(StockDefaultsTestCase):
             "[launcher]\nnamespace = demo\n[webui]\nbind_address = ::\nport = 3100\n", encoding="utf-8",
         )
 
+    # Render one integration and assert it never invokes Docker.
     def generate(self, mode, *options):
         with (
             redirect_stdout(StringIO()) as output,
@@ -39,12 +44,14 @@ class IntegrationTests(StockDefaultsTestCase):
         self.assertFalse((self.project / ".run.lock").exists())
         return output.getvalue()
 
+    # Tether instructions are printed locally, with the release download link.
     def test_tether_prints_installation_and_release_link_without_compose(self):
         instructions = self.generate("tether")
         self.assertIn("https://github.com/open-webui/tether/releases\n", instructions)
         self.assertIn("sudo apt install ./tether_amd64.deb", instructions)
         self.assertIn("Connect to Open WebUI", instructions)
 
+    # Both proxy templates point at the configured bind address and port.
     def test_reverse_proxies_fill_in_the_selected_backend(self):
         for proxy, target, upgrade in (
             ("nginx", "proxy_pass http://[::1]:3100;", "proxy_set_header Upgrade $http_upgrade;"),
@@ -62,6 +69,32 @@ class IntegrationTests(StockDefaultsTestCase):
         self.assertIn("proxy_set_header X-Forwarded-For $remote_addr;", self.generate("nginx"))
         self.assertIn("RequestHeader unset X-Forwarded-For", self.generate("apache2"))
 
+    # Enabled dashboards with an https url get their own site; without one, a comment names the setting.
+    def test_reverse_proxies_add_the_enabled_dashboards(self):
+        (self.config / "config.ini").write_text(
+            "[insight.openlit]\nenabled = manual\nport = 3400\n", encoding="utf-8")
+        site = self.generate("nginx")
+        self.assertIn("# OpenLIT is not included: set [insight.openlit] url = https://NAME", site)
+        self.assertNotIn("3400", site)
+        (self.config / "config.ini").write_text(
+            "[insight.openlit]\nenabled = true\nbind_address = ::\nport = 3400\n"
+            "url = https://dashboards.example.org:8443\n", encoding="utf-8")
+        site = self.generate("apache2")
+        self.assertIn("<VirtualHost *:8443>\n    ServerName dashboards.example.org\n", site)
+        self.assertIn('ProxyPass "/" "http://[::1]:3400/"', site)
+        self.assertNotIn("is not included", site)
+        # The dashboards follow their own sections.
+        (self.config / "config.ini").write_text(
+            "[insight.openlit]\nenabled = true\nurl = https://dashboards.example.org\n",
+            encoding="utf-8")
+        self.assertIn("server_name dashboards.example.org;", self.generate("nginx"))
+        # The url names the proxy's https address, never a plain http one or a path.
+        for value in ("http://dashboards.example.org", "https://dashboards.example.org/openlit", "https://localhost"):
+            with self.subTest(url=value), self.assertRaises(ValueError):
+                config.public_url_value(value)
+        self.assertIsNone(config.public_url_value(" "))
+
+    # Unknown or missing integration names exit with usage guidance.
     def test_integration_requires_a_supported_name(self):
         for arguments, message in (
             (["integration"], "integration requires a name"),
@@ -74,6 +107,7 @@ class IntegrationTests(StockDefaultsTestCase):
                 self.assertEqual(failure.exception.code, 2)
                 self.assertIn(message, errors.getvalue())
 
+    # The unit pins project, config and namespace for start and stop.
     @unittest.skipUnless(sys.platform == "linux", "systemd integration requires Linux")
     def test_systemd_uses_project_and_pins_the_namespace_for_start_and_stop(self):
         (self.project / "config").mkdir(exist_ok=True)
@@ -100,14 +134,15 @@ class IntegrationTests(StockDefaultsTestCase):
         start, = [line for line in self.generate("systemd", "--cpu").splitlines() if line.startswith("ExecStart=")]
         self.assertTrue(start.endswith(" offline --cpu --attach"), start)
 
+    # Continue points at the WebUI URL and only the selected model IDs.
     def test_continue_uses_the_webui_url_and_selected_ollama_ids(self):
         (self.config / "models.ini").write_text(
-            "[models.chat]\nmodel = hf.co/owner/chat:Q4\nname = Chat\n"
-            "[models.edit]\nmodel = hf.co/owner/edit\n"
-            "[models.apply]\nmodel = hf.co/owner/apply:Q5\n", encoding="utf-8",
+            f"[models.chat.chat]\nmodel_gguf = hf.co/owner/chat:Q4\nrevision_gguf = {PIN}\nname = Chat\n"
+            f"[models.chat.edit]\nmodel_gguf = hf.co/owner/edit:Q4\nrevision_gguf = {PIN}\n"
+            f"[models.chat.apply]\nmodel_gguf = hf.co/owner/apply:Q5\nrevision_gguf = {PIN}\n", encoding="utf-8",
         )
         yaml = self.generate("continue")
-        for model_id in ("Chat:latest", "hf.co/owner/edit:latest", "hf.co/owner/apply:Q5"):
+        for model_id in ("chat:latest", "edit:latest", "apply:latest"):
             self.assertIn(f'model: "{model_id}"', yaml)
         self.assertEqual(yaml.count('apiBase: "http://[::1]:3100/api"'), 3)
         self.assertEqual(yaml.count("apiKey: REPLACE_WITH_OPEN_WEBUI_API_KEY"), 3)
@@ -118,15 +153,17 @@ class IntegrationTests(StockDefaultsTestCase):
             self.assertNotIn(role, "".join(line for line in yaml.splitlines(True) if not line.startswith("#")))
         self.assertIn("# - autocomplete needs a code model", yaml)
         override = self.project / "override.ini"
-        override.write_text("[models.default]\nmodel = hf.co/owner/override\n", encoding="utf-8")
+        override.write_text(f"[models.chat.override]\nmodel_gguf = hf.co/owner/override:Q4\nrevision_gguf = {PIN}\n",
+                            encoding="utf-8")
         yaml = self.generate("continue", "--models-file", str(override))
-        self.assertIn('model: "hf.co/owner/override:latest"', yaml)
-        self.assertNotIn('model: "Chat:latest"', yaml)
+        self.assertIn('model: "override:latest"', yaml)
+        self.assertNotIn('model: "chat:latest"', yaml)
 
+    # Kilo config keeps the API key in the environment, never in JSON.
     def test_kilo_uses_selected_models_and_keeps_the_api_key_out_of_jsonc(self):
         (self.config / "models.ini").write_text(
-            "[models.chat]\nmodel = hf.co/owner/chat:Q4\nname = Chat\n"
-            "[models.code]\nmodel = hf.co/owner/code\n", encoding="utf-8",
+            f"[models.chat.chat]\nmodel_gguf = hf.co/owner/chat:Q4\nrevision_gguf = {PIN}\nname = Chat\n"
+            f"[models.chat.code]\nmodel_gguf = hf.co/owner/code:Q4\nrevision_gguf = {PIN}\n", encoding="utf-8",
         )
         with (self.config / "config.ini").open("a", encoding="utf-8") as settings:
             settings.write("\n[ollama]\ncontext_length = 8192\n")
@@ -139,7 +176,7 @@ class IntegrationTests(StockDefaultsTestCase):
             output = self.generate("kilo")
         self.assertNotIn("fixture-key", output)
         settings = parse(output)
-        self.assertEqual(settings["model"], "loaf/Chat:latest")
+        self.assertEqual(settings["model"], "loaf/chat:latest")
         self.assertEqual(settings["small_model"], settings["model"])
         self.assertEqual(settings["default_agent"], "code")
         self.assertEqual(settings["$schema"], "https://app.kilo.ai/config.json")
@@ -158,12 +195,13 @@ class IntegrationTests(StockDefaultsTestCase):
         self.assertEqual(provider["options"], {
             "baseURL": "http://[::1]:3100/api", "apiKey": "{env:OPEN_WEBUI_API_KEY}",
         })
-        self.assertEqual(list(provider["models"]), ["Chat:latest", "hf.co/owner/code:latest"])
-        self.assertEqual(provider["models"]["Chat:latest"], {
-            "name": "Chat", "limit": {"context": 8192, "output": 2048},
+        self.assertEqual(list(provider["models"]), ["chat:latest", "code:latest"])
+        self.assertEqual(provider["models"]["chat:latest"], {
+            "name": "chat", "limit": {"context": 8192, "output": 2048},
         })
         override = self.project / "override.ini"
-        override.write_text("[models.default]\nmodel = hf.co/owner/override:Q5\n", encoding="utf-8")
+        override.write_text(f"[models.chat.override]\nmodel_gguf = hf.co/owner/override:Q5\nrevision_gguf = {PIN}\n",
+                            encoding="utf-8")
         settings = parse(self.generate("kilo", "--models-file", str(override)))
-        self.assertEqual(settings["model"], "loaf/hf.co/owner/override:Q5")
-        self.assertEqual(list(settings["provider"]["loaf"]["models"]), ["hf.co/owner/override:Q5"])
+        self.assertEqual(settings["model"], "loaf/override:latest")
+        self.assertEqual(list(settings["provider"]["loaf"]["models"]), ["override:latest"])

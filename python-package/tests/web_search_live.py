@@ -1,7 +1,7 @@
 """Live check for the SearXNG web search image.
 
-Builds loaf/searxng from the pinned base, starts it with the settings bind and
-tmpfs cache that Compose uses, waits for /healthz and requests a JSON search.
+Builds loaf/searxng from the pinned base, starts it with its baked settings and
+the tmpfs cache used by Compose, waits for /healthz and requests a JSON search.
 Run it while connected: python-package/tests/web_search_live.py
 """
 
@@ -16,16 +16,17 @@ import urllib.request
 
 DATA = Path(__file__).resolve().parents[1] / "src/loaf/data"
 CONTEXT = DATA / "docker/searxng"
-SETTINGS = CONTEXT / "settings.yml"
 IMAGE = "loaf/searxng:live-test"
-BASE = os.environ.get("LOAF_WEB_SEARCH_IMAGE", "searxng/searxng:2026.12.1-6438ff578")
+BASE = os.environ.get("LOAF_WEB_SEARCH_IMAGE", "searxng/searxng:2026.12.1-6438ff578@sha256:dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a")
 
 
+# Small wrapper that shells out to the Docker CLI for the live check.
 def docker(*arguments, check=True, capture=True):
     return subprocess.run(["docker", *arguments], check=check, text=True,
                           capture_output=capture)
 
 
+# Poll /healthz until the container is ready or the deadline expires.
 def wait_for_health(base_url, seconds=90):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -39,11 +40,11 @@ def wait_for_health(base_url, seconds=90):
     raise SystemExit(f"SearXNG did not become healthy within {seconds}s")
 
 
+# Build, start and query the SearXNG image, then clean up in all cases.
 def main():
     docker("build", "-t", IMAGE, "--build-arg", f"SEARXNG_IMAGE={BASE}", str(CONTEXT))
     container = docker(
         "run", "-d", "--rm", "-p", "127.0.0.1::8080",
-        "-v", f"{SETTINGS}:/etc/searxng/settings.yml:ro",
         "--tmpfs", "/var/cache/searxng",
         IMAGE,
     ).stdout.strip()
@@ -66,5 +67,6 @@ def main():
         docker("image", "rm", IMAGE, check=False)
 
 
+# Standalone entry point for the connected live check.
 if __name__ == "__main__":
     main()

@@ -7,12 +7,15 @@ from urllib.request import ProxyHandler, Request, build_opener
 from uuid import uuid4
 
 
+# Minimal JSON client for the authenticated Open WebUI API.
 class WebUIChat:
+    # Disable proxies so requests always reach the local fixture.
     def __init__(self, address):
         self.address = address
         self.opener = build_opener(ProxyHandler({}))
         self.token = None
 
+    # Send a JSON request, attaching the bearer token once signed in.
     def request(self, path, data=None):
         headers = {"Content-Type": "application/json"}
         if self.token is not None:
@@ -21,6 +24,7 @@ class WebUIChat:
         with self.opener.open(Request(self.address + path, data=body, headers=headers), timeout=120) as response:
             return json.load(response)
 
+    # The first signup must become an admin in a fresh instance.
     def sign_up(self, credentials):
         account = self.request("/api/v1/auths/signup", {"name": "Handoff test", **credentials})
         if account["role"] != "admin":
@@ -28,11 +32,13 @@ class WebUIChat:
         self.token = account["token"]
         return account["id"]
 
+    # Sign in and remember the issued token for later calls.
     def sign_in(self, credentials):
         account = self.request("/api/v1/auths/signin", credentials)
         self.token = account["token"]
         return account["id"]
 
+    # Assert the model list rejects anonymous access.
     def require_sign_in(self):
         try:
             self.request("/api/models")
@@ -42,11 +48,13 @@ class WebUIChat:
             raise
         raise AssertionError("Open WebUI returned a model list without authentication.")
 
+    # Assert the given model is offered by the restored instance.
     def require_model(self, model):
         models = {entry["id"] for entry in self.request("/api/models")["data"]}
         if model not in models:
             raise AssertionError(f"Open WebUI did not offer {model!r}: {sorted(models)}")
 
+    # Request a chat completion and reject incomplete replies.
     def reply(self, model, messages):
         response = self.request("/api/chat/completions", {
             "model": model, "messages": messages, "stream": False, "max_tokens": 48, "temperature": 0,
@@ -59,6 +67,7 @@ class WebUIChat:
             raise AssertionError(f"Open WebUI returned an incomplete chat response: {choice}")
         return {"role": "assistant", "content": content}
 
+    # Store a linear conversation as a saved chat and return its id.
     def save(self, model, messages):
         history = {}
         previous = None
@@ -75,6 +84,7 @@ class WebUIChat:
             "history": {"messages": history, "currentId": previous},
         }})["id"]
 
+    # Read back a saved chat, checking its model and projecting role/content.
     def saved_messages(self, chat_id, model):
         chat = self.request(f"/api/v1/chats/{chat_id}")["chat"]
         if chat["models"] != [model]:
@@ -83,6 +93,7 @@ class WebUIChat:
         return [{"role": message["role"], "content": message["content"]} for message in chat["messages"]]
 
 
+# Standalone mode: verify a restored chat fixture against a running WebUI.
 if __name__ == "__main__":
     address, model = sys.argv[1:]
     fixture = json.load(sys.stdin)

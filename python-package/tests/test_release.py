@@ -15,6 +15,7 @@ class ReleaseTests(unittest.TestCase):
     tag = "v1.2.3"
     ref = f"refs/tags/{tag}"
 
+    # Create a temporary repository with the release helper and a committed version.
     def setUp(self):
         if not shutil.which("git"):
             self.skipTest("Git is required for release tests.")
@@ -34,12 +35,15 @@ class ReleaseTests(unittest.TestCase):
         self.git("add", "--all")
         self.git("commit", "--quiet", "-m", "Prepare release")
 
+    # Set the project version that the helper reads.
     def write_version(self, version):
         self.metadata.write_text(f'[project]\nversion = "{version}"\n', encoding="utf-8")
 
+    # Run Git in the fixture repository with the hermetic environment.
     def git(self, *args, cwd=None):
         return subprocess.check_output(["git", *args], cwd=cwd or self.project, text=True, env=self.env).strip()
 
+    # Invoke the release helper and optionally assert its exit status.
     def release(self, *args, success=True):
         result = subprocess.run(
             [sys.executable, str(self.script), *args], cwd=self.root, env=self.env, capture_output=True, text=True,
@@ -50,6 +54,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
         return result
 
+    # Register a remote, optionally creating its bare repository.
     def remote(self, name, *, create=True):
         path = self.root / f"{name}.git"
         if create:
@@ -57,10 +62,13 @@ class ReleaseTests(unittest.TestCase):
         self.git("remote", "add", name, str(path))
         return path
 
+    # A dry run reports intended actions without creating tags or remotes.
     def test_dry_run_reports_commit_and_remotes_without_creating_refs(self):
         origin = self.remote("origin", create=False)
         mirror = self.remote("mirror", create=False)
+
         result = self.release("--dry-run", "origin", "mirror")
+
         self.assertIn(f"Would create annotated tag {self.tag} at {self.git('rev-parse', 'HEAD')[:12]}", result.stdout)
         self.assertIn(f"Would push {self.tag} to origin", result.stdout)
         self.assertIn(f"Would push {self.tag} to mirror", result.stdout)
@@ -68,16 +76,20 @@ class ReleaseTests(unittest.TestCase):
         self.assertFalse(origin.exists())
         self.assertFalse(mirror.exists())
 
+    # A notes file becomes the annotated tag message; no push happens.
     def test_creates_local_tag_from_a_notes_file(self):
         origin = self.remote("origin")
         notes = "## Release summary\n\n- A change"
         (self.root / "notes.md").write_text(notes + "\n", encoding="utf-8")
+
         self.release("-F", "notes.md")
+
         self.assertEqual(self.git("cat-file", "-t", self.ref), "tag")
         self.assertEqual(self.git("rev-parse", f"{self.ref}^{{}}"), self.git("rev-parse", "HEAD"))
         self.assertEqual(self.git("for-each-ref", "--format=%(contents)", self.ref), notes)
         self.assertEqual(self.git("for-each-ref", cwd=origin), "")
 
+    # Generated tags verify when signing is configured; skip without GnuPG.
     def test_signs_and_verifies_a_release_tag_with_a_smoke_key(self):
         gpg = shutil.which("gpg")
         gpgconf = shutil.which("gpgconf")
@@ -111,6 +123,7 @@ class ReleaseTests(unittest.TestCase):
         )
         self.assertEqual(verification.returncode, 0, verification.stdout + verification.stderr)
 
+    # A failed push is retried with the same tag and no unrelated refs.
     def test_retries_a_failed_push_with_the_same_tag_and_no_other_refs(self):
         origin = self.remote("origin")
         mirror = self.remote("mirror", create=False)
@@ -127,6 +140,7 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(self.git("for-each-ref", "--format=%(refname) %(objectname)", cwd=remote),
                              f"{self.ref} {tag_object}")
 
+    # Version changes in the working tree or index must be committed first.
     def test_rejects_an_uncommitted_version_change(self):
         self.write_version("1.2.4")
         with self.subTest("Working tree"):
@@ -140,12 +154,14 @@ class ReleaseTests(unittest.TestCase):
             self.assertIn("Commit the version change", result.stderr)
             self.assertEqual(self.git("tag", "--list"), "")
 
+    # Every remote name is validated before any tag is created.
     def test_validates_all_remote_names_before_tagging(self):
         origin = self.remote("origin")
         self.release("-m", "New version", "origin", "missing", success=False)
         self.assertEqual(self.git("tag", "--list"), "")
         self.assertEqual(self.git("for-each-ref", cwd=origin), "")
 
+    # An existing tag for another commit is never replaced.
     def test_refuses_to_replace_a_tag_for_another_commit(self):
         self.git("tag", "-a", self.tag, "-m", "Earlier release")
         previous = self.git("rev-parse", self.ref)
@@ -154,6 +170,7 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("Use a new release version", result.stderr)
         self.assertEqual(self.git("rev-parse", self.ref), previous)
 
+    # A lightweight tag cannot be reused as an annotated release tag.
     def test_refuses_to_reuse_a_lightweight_tag(self):
         self.git("tag", self.tag)
         result = self.release("-m", "New release", success=False)

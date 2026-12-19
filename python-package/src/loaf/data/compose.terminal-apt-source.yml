@@ -3,6 +3,7 @@ services:
   terminal-server:
     environment:
       LOAF_TERMINAL_RUNTIME_APT_SOURCE_FORMAT: ${LOAF_TERMINAL_APT_SOURCE_FORMAT:?}
+    # The hash label lets the provisioner notice changes to the mounted source.
     labels:
       loaf.terminal.runtime-apt-source: ${LOAF_TERMINAL_APT_SOURCE_HASH:?}
     volumes:

@@ -1,114 +1,120 @@
-# Backup and transfer
+# Export and import
 
 [Project overview](../README.md)
 
-Run `loaf backup` on the source and copy the entire dated backup folder to the
+Run `loaf export` on the source and copy the entire dated export folder to the
 destination. The folder holds the archive and a standalone Linux amd64
-fallback launcher. The installed Debian launcher can restore directly from
+fallback launcher. The installed Debian launcher can import directly from
 the copied folder or its original media.
 
-Treat the backup folder as sensitive: it contains credentials and WebUI data.
+Treat the export folder as sensitive: it contains credentials and WebUI data.
 Restrict access to it and use an encrypted channel when transferring it.
-`loaf backup` prints the same reminder before its next-step suggestions.
+`loaf export` prints the same reminder before its next-step suggestions.
 
-[Debian restore](#debian-restore)
+Before it changes anything, `export` and `import` print a table of each part
+and ask `Proceed? [y/N]`. Without a terminal they refuse unless you add
+`--yes`. `--dry-run` prints the table and stops. An export compares each part
+with the newest earlier export of the namespace in the export directory; an
+import compares it with this host and with the archive.
 
-## Debian backup
+[Debian import](#debian-import)
+
+## Debian export
 
 ```bash
-/usr/bin/loaf --system backup
+/usr/bin/loaf --system export
 /usr/bin/loaf --system run offline
 ```
 
-Use the account that created the backup when copying it. New backups are
+Use the account that created the export when copying it. New exports are
 readable and writable by their owner on filesystems that enforce Unix permissions.
 
-## Debian restore
+## Debian import
 
-Use the installed Debian launcher to restore the complete trusted backup.
+Use the installed Debian launcher to import the complete trusted export.
 Check the copy's hashes and use a login with Docker access.
-[Check a copied backup](#check-a-copied-backup)
+[Check a copied export](#check-a-copied-export)
 
 ```bash
-sudo /usr/bin/loaf --system restore --archive /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
+sudo /usr/bin/loaf --system import --archive /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
 /usr/bin/loaf --system run offline
 ```
 
-[Restore into the current directory with `--with-project`](cli-help.md#restore)
+[Import into the current directory with `--with-project`](cli-help.md#import)
 
 ### Fallback without the Debian package
 
 On Debian 12 or 13, the first setup command also installs Docker, the NVIDIA
-toolkit and the test packages from the backup's matching installer cache when
-they are missing. It skips a part whose installers the backup lacks.
+toolkit and the test packages from the export's matching installer cache when
+they are missing. It skips a part whose installers the export lacks.
 
 ```bash
 cp -r /media/transfer/YYYYMMDD-HHMM_local-ai-ferry ~/loaf
 cd ~/loaf
 ./loaf setup
-./loaf restore
+./loaf import
 ./loaf run offline
 ```
 
-The first setup or restore in a backup folder makes it the project. It moves
+The first setup or import in an export folder makes it the project. It moves
 the archive and the launcher unchanged to
-`backup/YYYYMMDD-HHMM_local-ai-ferry/` and keeps a copy of `loaf` in the
+`exports/YYYYMMDD-HHMM_local-ai-ferry/` and keeps a copy of `loaf` in the
 folder. The archive's name gives the directory name, even if you renamed the
-folder. Restores find the newest backup of the namespace in the settings.
-Setup and restore end with the command to run next. After setup, it includes
-`--archive` when the backup belongs to another namespace.
+folder. Imports find the newest export of the namespace in the settings.
+Setup and import end with the command to run next. After setup, it includes
+`--archive` when the export belongs to another namespace.
 
-Other commands, or `./loaf` without a command, do not run in a backup
+Other commands, or `./loaf` without a command, do not run in an export
 folder. They list the typical next steps, the alternative of running the
-backup's `loaf` from a new project directory, and `./loaf docs` for the
+export's `loaf` from a new project directory, and `./loaf docs` for the
 guides.
 
-To leave the backup on its media, create the project directory and run the
-backup's `loaf` by its full path from there:
+To leave the export on its media, create the project directory and run the
+export's `loaf` by its full path from there:
 
 ```bash
 mkdir -p ~/loaf && cd ~/loaf
 /media/transfer/YYYYMMDD-HHMM_local-ai-ferry/loaf setup
-/media/transfer/YYYYMMDD-HHMM_local-ai-ferry/loaf restore
+/media/transfer/YYYYMMDD-HHMM_local-ai-ferry/loaf import
 ./loaf run offline
 ```
 
-To recover a source checkout, restore `source`, or everything. Restore
-writes the archived files, including `python-package/`, `docs/` and the Git
+To recover a source checkout, import `source`, or everything. Import writes
+the archived files, including `python-package/`, `docs/` and the Git
 history, over existing files in the project and keeps files that the
 archive lacks. Local changes to archived files are lost. A file where the
-archive has a directory, or the reverse, stops the restore before any
-change. If moving the files into place fails, restore puts back the files
-it replaced. Backups leave the host-specific virtualenv behind. Run
+archive has a directory, or the reverse, stops the import before any
+change. If moving the files into place fails, import puts back the files
+it replaced. Exports leave the host-specific virtualenv behind. Run
 `PYTHONPATH=python-package/src python3 -m loaf setup` in the project to
 rebuild `.venv` from the restored wheels when you develop there.
 
 ```bash
-loaf restore --project-dir ~/src/local-ai-ferry
+loaf import --project-dir ~/src/local-ai-ferry
 ```
 
 [Docker access](debian.md#docker-access) ·
 [Disconnected Debian installation](installation.md#disconnected-debian-installation) ·
 [Debian package](installation.md#debian-package)
 
-## Verify a backup
+## Verify an export
 
 ```bash
-loaf backup --verify --archive /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
+loaf export --verify --archive /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
 ```
 
 Verification checks every member against `loaf.json` and runs the same
-content checks as restore: paths and links, model manifests and their blobs,
+content checks as import: paths and links, model manifests and their blobs,
 volume payloads, image tags and the bearer key. It lists the types and their
 sizes and reports the operating system and architecture of any saved images.
-For a backup folder, it reports whether the launcher matches the hash that
+For an export folder, it reports whether the launcher matches the hash that
 `loaf.json` records. It performs no Docker operations and needs no temporary disk
 space: it reads the archive once as a stream and keeps only small manifest
-files in memory. Without `--archive`, it checks the newest backup in the
-configured directory. Select the backup's namespace with `--namespace` when
+files in memory. Without `--archive`, it checks the newest export in the
+configured directory. Select the export's namespace with `--namespace` when
 applicable.
 
-### Check a copied backup
+### Check a copied export
 
 `loaf.json` and the hashes it records travel with the archive. They reveal a
 damaged or truncated copy, but not a deliberate change: whoever can change the
@@ -116,28 +122,28 @@ transfer media can replace the archive, `loaf.json` and the launcher together.
 The **SHA-256 checksums** section shows the archive and launcher hashes
 in the format of `sha256sum`. Record these lines apart from the media, for
 example on paper or in a separate message, and compare them on the destination
-before the first restore. `backup --verify` prints the same lines.
+before the first import. `export --verify` prints the same lines.
 
 ```bash
 cd /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
 sha256sum loaf YYYYMMDD-HHMM_local-ai-ferry.tar.gz
 ```
 
-Or let restore compare the archive's hash with the recorded value. It reads
+Or let import compare the archive's hash with the recorded value. It reads
 the whole archive before the first change, so another archive changes
 nothing:
 
 ```bash
-loaf restore --archive /media/transfer/YYYYMMDD-HHMM_local-ai-ferry --sha256 RECORDED_ARCHIVE_HASH
+loaf import --archive /media/transfer/YYYYMMDD-HHMM_local-ai-ferry --sha256 RECORDED_ARCHIVE_HASH
 ```
 
-Restore and verification also read an archive from a pipe, for example
-straight from the host that keeps the backup. A pipe has no backup folder,
-so it brings no fallback launcher:
+Import and verification also read an archive from a pipe, for example
+straight from the host that keeps the export. A pipe has no export folder, so
+it brings no fallback launcher:
 
 ```bash
 ssh backup-host cat /srv/loaf/YYYYMMDD-HHMM_local-ai-ferry/YYYYMMDD-HHMM_local-ai-ferry.tar.gz \
-    | loaf restore --archive - --sha256 RECORDED_ARCHIVE_HASH
+    | loaf import --archive - --sha256 RECORDED_ARCHIVE_HASH
 ```
 
 Check a release executable or package against the release's `SHA256SUMS` in
@@ -147,106 +153,149 @@ the same way.
 
 ## Select archive types
 
-Name the types to save or restore. Without names, backup saves every
-available type and restore recovers everything in the archive.
+Name the types to export or import. Without names, export saves the
+[default selection](#default-selection) and import recovers everything in the
+archive.
 
-| Type | Contents | Restored to |
+| Type | Contents | Imported to |
 | --- | --- | --- |
 | `source` | Git history and working files of a source checkout, without settings, installer caches or the virtualenv | The project directory, replacing existing files with the archived ones |
 | `config` | Settings, saved Modelfiles and APT source files from `config/`, with links to other files there | The configuration directory |
 | `installers` | Cached Python wheels, NVIDIA and Docker Debian packages, the standalone Python runtime downloads and the optional APT test repository | `data/install-cache/` in a checkout or `dist/install-cache/` in another deployment. |
-| `images` | The three core images, plus the selected Open Terminal, MCPO and SearXNG images when available locally | The Docker image store |
-| `models` | Ollama blobs, manifests and saved Modelfiles | The Ollama volume, merged |
-| `webui` | The Open WebUI volume with accounts, chats, settings, [saved functions](open-webui.md#move-installed-functions) and terminal connections | A new or empty volume |
-| `terminal` | The user volume with each account's `/home/user` folder, and the terminal bearer key | A new or empty user volume and the configured key file |
-| `mcpo` | The selected definition, prepared npm and Python tools, tool state and bearer key | A new or empty MCPO volume and `mcpo.json` in the selected configuration directory |
+| `images` | The core Ollama and Open WebUI images, plus the Open Terminal, MCPO, SearXNG, MS-SWIFT worker (with the `loaf/dataprep` image while `[research.ui] prepare = true`) and OpenLIT images when available locally | The Docker image store |
+| `models` | Ollama blobs, manifests and saved Modelfiles | The `models` volume, merged |
+| `models-research` | The safetensors research models with their `loaf-model.json` manifests | A new or empty `models-research` volume, also in another namespace |
+| `research-datasets` | Luntu's processed datasets: the samples, the uploads and the imports from its data folder | A new or empty `research-datasets` volume, also in another namespace |
+| `chats` | The Open WebUI volume with accounts, chats, settings, [saved functions](open-webui.md#move-installed-functions) and terminal connections | A new or empty `chats` volume |
+| `terminals` | The user volume with each account's `/home/user` folder, and the terminal bearer key | A new or empty `terminals` volume and the configured key file |
+| `tools` | The selected definition, prepared npm and Python tools, tool state and bearer key | A new or empty `tools` volume and `mcpo.json` in the selected configuration directory |
+| `models-training` | Luntu's runs (`ui/`) and the exports of the worker | A new or empty `models-training` volume, also in another namespace |
+| `luntu` | Luntu's ledger of projects, datasets and runs | A new or empty `luntu` volume of the same deployment only |
+| `telemetry` | OpenLIT's ClickHouse data, accounts, dashboard layouts and credentials | New or empty `telemetry` and `telemetry-dashboard` volumes and the configured credentials file |
 
 | Alias | Types |
 | --- | --- |
 | `project` | `config`, `installers` |
-| `volumes` | `models`, `webui`, and the optional `terminal` and `mcpo` volumes when enabled. Restore selects the types the archive contains. |
+| `volumes` | `models`, `models-research`, `research-datasets`, `chats`, `terminals`, `tools`, `models-training` and `luntu`. Import selects the types the archive contains. |
 
-`source` exists only in a source checkout. Backups without names include
-`terminal` when the terminal server is enabled and `[terminal_server]
-include_in_backup` is true, the default. Open WebUI saves its terminal
-connection with the bearer key in `webui`, so a restored WebUI needs the same
-key. The archive then contains the key in plaintext. `terminal` always brings
-`webui`, which owns the accounts that the folders belong to. Chat containers,
+`source` exists only in a source checkout. `terminals` always brings `chats`,
+which owns the accounts that the folders belong to. Open WebUI saves its
+terminal connection with the bearer key in `chats`, so a restored WebUI needs
+the same key. The archive then contains the key in plaintext. Chat containers,
 with their `/home/chat` folders and installed packages, stay on the source
 host.
 
-MCPO is included by default when both `[mcpo] enabled` and
-`include_in_backup` are true. Prepare the selected tools before backing
-them up. An explicit `mcpo` type can include prepared tools when the
-backup default is off. `--no-mcpo` excludes the image and state. The
-regular `config` type can still carry the selected definition when it
-is inside the configuration directory. Restoring the `mcpo` type enables the recovered
-definition. Restore `webui` as well to recover saved MCPO access grants.
-[MCPO setup](mcpo.md)
+When importing `config` into a project, the archived `[launcher] system_config`
+selects the system settings layer used for preflight as well as for subsequent
+commands. A system deployment keeps its configured terminal key path.
 
-Web search is included by default when `[web_search] enabled` and
-`include_in_backup` are true: the `images` type carries the local
-`loaf/searxng` image when it exists. The service has no volume. `--no-web-search`
-leaves out the image and restore sets `[web_search] enabled = false` in the
-restored settings. [Web search](web-search.md#transfer)
+The `chats`, `terminals`, `tools` and `telemetry` types stop the deployment's services before
+saving their volumes. The `models-research`, `research-datasets`, `models-training` and `luntu` types stop nothing: the export
+refuses, before it asks, while Luntu uses them; run `loaf stop research` first. Telemetry archives carry credentials in plaintext, like the
+terminal key. Import keeps matching credentials or installs the archived file.
+When a volume of these types fails to import, import removes the volumes of
+those types it created in that run, so a retry finds them new again. A volume
+that existed before the import stays; import names it, because it can hold
+part of the archive and needs `docker volume rm` before the next attempt.
+[Research exports](research.md#export-and-import) · [Insight exports](insight.md#export-and-import)
 
-`loaf backup --no-terminal-server` leaves out the terminal server: the Open
-Terminal image and the `terminal` type with the user volume and key.
-`loaf.json` records it. A restore of such a backup sets `[terminal_server]
-enabled = false` in the restored settings and removes loaf's saved terminal
-connection from the restored WebUI data, so Open WebUI starts without a
-terminal. The removal runs Python in a network-disabled container from the
-local `loaf/open-webui` image; restore `images` too where it is missing.
+Import refuses the retired types of earlier releases: `login`, `vllm`, and the
+`research` and `research-runs` types of the removed live research controller.
+Use the release that created such an archive, or its bundled launcher. For
+the `login` service, use the source namespace on an isolated recovery host and
+set up accounts manually. [Upgrade](upgrade.md#remove-the-research-controller)
+
+## Default selection
+
+Without type names, `loaf export` takes what `[transfer]` lists select in
+`config.ini`:
+
+- `default_volumes_included` names the volumes. The shipped value leaves out
+  `models-training`, which is large. A `config.local.ini` beside `config.ini` can change it
+  ([layers](configuration.md#project-configuration)).
+- `default_images_included` names the image groups. The shipped value takes
+  every group except `swift`, the MS-SWIFT worker image and, with `[research.ui] prepare`, the data-preparation image.
+- `default_optional_parts` names `source`, `config` and `installers`.
+
+An item is taken only when the deployment has it. `source` needs a checkout;
+`terminals` needs the terminal server; `tools` needs MCPO; `telemetry` needs
+the insight services; `models-training` needs the training services. The
+Ollama and Open WebUI images are taken whenever their group is listed. Other
+image groups need an enabled service and a local image. Any image may be left
+out. Name types on the command line to take exactly those; `images` then saves
+every image group. [Select parts](cli-help.md#select-command-parts)
+
+- `--no-terminal-server` leaves out the Open Terminal image and the
+  `terminals` type with its user volume and bearer key. Import sets
+  `[terminal_server] enabled = false` in the restored settings and removes
+  loaf's saved terminal connection from the restored WebUI data, so Open WebUI
+  starts without a terminal. The removal runs Python in a network-disabled
+  container from the local `loaf/open-webui` image; import `images` too where it is
+  missing.
+- `--no-mcpo` leaves out the MCPO image and the `tools` type. Import disables
+  MCPO and removes its saved WebUI connections.
+  [MCPO transfer](mcpo.md#transfer-the-tools)
+- `--no-web-search` leaves out the `loaf/searxng` image. Import disables web
+  search in the restored settings. [Web search](web-search.md#transfer)
 
 ```bash
-loaf backup project images
-loaf restore config --archive /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
+loaf export project images
+loaf import config --archive /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
 ```
 
-Restore verifies every member before it changes anything and reports a
-named type that the archive lacks. An alias restores the types of its group
-that the archive contains. A backup that includes `webui` or
-`terminal` stops the project services. A backup of `models` alone stops only
-the downloader. Restoring Docker types without `images` requires the matching
-local `loaf/ollama-online` helper image.
+Import verifies every member before it changes anything and reports a named
+type that the archive lacks. An alias imports the types of its group that the
+archive contains. An export that includes `chats` or `terminals` stops the
+project services. An export of `models` alone stops only the downloader.
+Importing Docker types without `images` requires the matching local
+`loaf/ollama-online` helper image.
+
+A `tools` export can include prepared tools even when the default leaves it
+out. Importing `tools` enables the recovered definition. Import `chats` as
+well to recover saved MCPO access grants. The regular `config` type can
+still carry the selected definition when it is inside the configuration
+directory.
+
+Web search is included by default through the `web-search` image group when
+`[web_search] enabled` is true. The service has no volume.
 
 ## Transfer models between existing deployments
 
 Select the `models` type on the source and destination.
 
 ```bash
-loaf backup models
-loaf restore models --archive /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
+loaf export models
+loaf import models --archive /media/transfer/YYYYMMDD-HHMM_local-ai-ferry
 ```
 
-The model store is portable across deployment namespaces: restore `models`
-with another `--namespace` than the backup's. The same holds for `source` and
-`installers`. Backup stops the selected deployment's downloader. The online
+The model store is portable across deployment namespaces: import `models` with
+another `--namespace` than the export's. The same holds for `source` and
+`installers`. Export stops the selected deployment's downloader. The online
 or offline serving profile can stay running if its Ollama container is the
 only running consumer of the volume.
 
-Restore supports both legacy manifests and Ollama's `manifests-v2`
+Import supports both legacy manifests and Ollama's `manifests-v2`
 registrations. V2 tags can be relative links to content-addressed manifest
 blobs. The archive check verifies those links, the manifest blobs' SHA-256
-hashes, and the presence and sizes of referenced model blobs before restore
+hashes, and the presence and sizes of referenced model blobs before import
 changes the destination volume.
 
-Layer checks use the stored filename and size. Restore reuses existing blobs
+Layer checks use the stored filename and size. Import reuses existing blobs
 with matching names. A same-size damaged layer can pass these checks and
 fail inference. Use a clean model store when recovering from suspected
 blob damage.
 
 Both directions run in a disposable container from the downloader image
-without networking. Backup streams the store with `tar`, reading the manifests
+without networking. Export streams the store with `tar`, reading the manifests
 and saved Modelfiles before the immutable blobs they name; it copies nothing
-first. Restore unpacks the archive into a scratch directory inside the model
+first. Import unpacks the archive into a scratch directory inside the model
 volume and moves new blobs into place by renaming them, so the volume needs
 room for the new blobs only once. `rsync` then updates manifests and
 Modelfiles; build or upgrade the downloader image while connected to obtain
 it. Keep the model catalog stable during transfer by avoiding model pulls,
 creation and deletion through the Ollama API.
 
-Restore moves missing blobs first and updates matching manifests and
+Import moves missing blobs first and updates matching manifests and
 Modelfiles. It preserves destination-only data by default. Add `--delete`
 to remove blobs, manifests and Modelfiles absent from the archive. This can
 remove models currently in use. Use `--dry-run` to check which deployment
@@ -254,142 +303,141 @@ and archive you selected. To avoid interrupting requests for removed models,
 stop inference before mirroring a store. Start the same serving profile
 again after the copy.
 
-[Ollama manifest storage](https://github.com/ollama/ollama/blob/v0.40.17/manifest/manifest.go#L1169)
+[Ollama manifest storage](https://github.com/ollama/ollama/blob/v0.40.18/manifest/manifest.go#L1168)
+
+## Move a local model
+
+`loaf model import PATH --as NAME` adds a GGUF file, a folder that `loaf model
+export` wrote, or a safetensors folder that you already have, without network
+access. `loaf model export NAME --to DIR` writes a chat model out for another
+host: its `Modelfile` and every file that it names, as one folder. A chat import
+stops the serving profile that runs and starts it again. `loaf run offline`
+applies the saved Modelfiles afterwards.
+The command options are in the [command reference](cli-help.md#model), and
+the model list workflow is in [Download and import models](launcher.md#download-and-import-models).
 
 ## Transfers between namespaces
 
-Use the same `--namespace` for backup and restore.
+Use the same `--namespace` for export and import.
 
 ```bash
-loaf --namespace v1-2-3 backup
-loaf --namespace v1-2-3 restore --backup-dir /media/transfer
+loaf --namespace v1-2-3 export
+loaf --namespace v1-2-3 import --export-dir /media/transfer
 ```
 
 The folder name is `YYYYMMDD-HHMM_v1-2-3_local-ai-ferry`.
-Restore selects the newest backup for the requested namespace when searching
-a backup directory. Inside a specific folder, it uses the saved namespace. It
+Import selects the newest export for the requested namespace when searching
+an export directory. Inside a specific folder, it uses the saved namespace. It
 checks the saved image tags before loading images or extracting volumes. Only
-`source`, `installers` and `models` restore into another namespace.
+`source`, `installers`, `models`, `models-research`, `research-datasets` and `models-training`
+import into another namespace; the others belong to their deployment.
 
 [Separate namespaces](launcher.md#run-a-separate-namespace)
 
-## Export cached models during backup
+## Check saved Modelfiles during export
 
-Use `loaf backup --export` to refresh the selected cached Modelfiles before
-saving `models`. It uses the same model selection as `loaf download`.
-Pass `--models-file PATH` to choose a different INI. All selected models must
-already be cached under their selected names, which `loaf download` creates.
-Sources that another entry also selects without a name are copied to their
-names again first. If export fails,
-no new backup is published. Set `export_models = true` under `[transfer]`
-to enable the step by default. `--no-export` skips the configured refresh
-and still checks the saved definitions.
-
-## Check saved Modelfiles during backup
-
-A backup with `models` checks each saved Modelfile against Ollama's current
+An export with `models` checks each saved Modelfile against Ollama's current
 definition for the same model. It uses the offline Ollama image in a
-network-disabled container with the model volume mounted read-only. Backup
-warns about differing definitions, missing referenced blobs, and
-definitions it cannot check. It writes the archive with the captured files.
+network-disabled container with the model volume mounted read-only. Export
+warns about differing definitions, missing referenced blobs, and definitions
+it cannot check. A difference names `loaf model export NAME --to DIR`, which
+writes the model out with its current Modelfile. Export writes the archive
+with the captured files.
 
-The normal offline transfer sequence is `loaf backup`, `loaf restore`,
+The normal offline transfer sequence is `loaf export`, `loaf import`,
 then `loaf run offline`. Offline startup applies saved Modelfiles, so a
 reported difference can affect the model that starts on the destination.
 
-## Restore behavior
+## Import behavior
 
-Restore first checks the Docker preconditions that `loaf.json` determines,
+Import first checks the Docker preconditions that `loaf.json` determines,
 so that a large archive is not read in vain: the helper image, and that an
-existing WebUI or terminal user volume is unused and empty. The emptiness
-check runs the local downloader image without network; restore `images` first
+existing `chats` or `terminals` volume is unused and empty. The emptiness
+check runs the local downloader image without network; import `images` first
 where it is missing. Then it checks every member's hash and content, and the
 user volume's ownership labels and storage settings against the settings in
-effect after the restore. Nothing changes before all checks pass. Restore applies the
-selected types in this order: `source`, `config`, `installers`, `images`,
-`models`, `webui`, `terminal`, `mcpo`. Restoring `config` keeps the backup's
+effect after the import. It warns when neither the archive nor this host has
+the Ollama or Open WebUI image. Nothing changes before all checks pass. Import
+applies the selected types in this order: `source`, `config`, `installers`,
+`images`, `models`, `models-research`, `research-datasets`, `chats`, `terminals`,
+`tools`, `models-training`, `luntu`, `telemetry`. Importing `config` keeps the export's
 namespace and changes only the lines it needs in `config.ini`, so comments
-and other settings stay. Restoring `models` or `webui` creates a missing volume with the
+and other settings stay. Importing `models` or `chats` creates a missing volume with the
 labels that Compose gives its own volumes, so Compose later uses it without a
-warning. Restoring `terminal` creates the user volume with its ownership
-labels and installs the backup's bearer key. A virtualenv restore that
+warning. Importing `terminals` creates the user volume with its ownership
+labels and installs the archive's bearer key. A virtualenv import that
 replaces the configured key saves the previous value beside it as
-`terminal-server.key.old`. A standalone executable requires a missing or
-matching key. Restored settings and installers have owner-only permissions
+`terminal-server.secret.old`. A standalone executable requires a missing or
+matching key. Imported settings and installers have owner-only permissions
 in a project.
 
-In the system deployment, restored settings in `/etc/loaf` and installers
+In the system deployment, imported settings in `/etc/loaf` and installers
 in `/var/lib/loaf` are readable by the group of those directories, which is
 the `docker` group, and new directories are open to that group. The bearer
 key keeps its own rule: like the key from `loaf --system setup`, it is
-readable by root and the `docker` group and never by others. Restoring
-`config` keeps the key at `/etc/loaf/terminal-server.key`, even when the
-backup's settings name another path. Writing `/etc/loaf` needs root, so run
-the system restore with `sudo`. A successful replacement saves the old key
-as `terminal-server.key.old` in the system configuration directory, with
-the same restricted access as the active key. A system restore uses the
+readable by root and the `docker` group and never by others. Importing
+`config` keeps the key at `/etc/loaf/secrets/terminal-server.secret`, even when the
+archive's settings name another path. Writing `/etc/loaf` needs root, so run
+the system import with `sudo`. A successful replacement saves the old key
+as `terminal-server.secret.old` beside it in `/etc/loaf/secrets`, with
+the same restricted access as the active key. A system import uses the
 package's selected configuration and data paths. Cached installers and
-the optional test APT repository go under the system data directory. Restore
+the optional test APT repository go under the system data directory. Import
 refuses archived files at the key's path.
 
-Restore starts services only when Modelfile replay is enabled. A project
-without settings gets the default `config.ini` and model list, as from
-`loaf setup config`. Restoring `source` into a project whose `docs/` holds
-the guides that standalone setup exported replaces them with the checkout's
-guides as a whole. On a recovered host, run the
-printed next command, normally `loaf run offline`, and open the printed address
-to sign in or create the first account. When the restored settings enable the
-terminal server but its key is missing, the next command is
-`loaf setup terminal-server-key`. A restored `apt_repository_dir` setting
-needs its repository directory. Copy it to the configured path, or use
-`loaf setup apt-repository` to create a test repository and apply
-the settings it prints.
+Import starts no service. A project without settings gets the default
+`config.ini` and model list, as from `loaf setup config`. Importing `source`
+into a project whose `docs/` holds the guides that standalone setup exported
+replaces them with the checkout's guides as a whole. On a recovered host, run the
+printed next command, normally `loaf run offline`, which also replays the
+saved Modelfiles, and open the printed address to sign in or create the
+first account. When the imported settings enable the terminal server but its
+key is missing, the next command is `loaf setup terminal-server-key`. An
+imported `apt_repository_dir` setting needs its repository directory. Copy it
+to the configured path, or use `loaf setup apt-repository` to create a test
+repository and apply the settings it prints.
 
-Add `--import` or set `import_models = true` under `[transfer]` to start offline
-Ollama and import all saved Modelfiles after restoring `models`.
-The default uses NVIDIA container access. Add `--cpu` to run the import on CPU.
-This step leaves WebUI stopped. Run
-`loaf run offline` to start WebUI. If import fails, the restored data remains in
-place. Fix the problem and start the desired serving mode. Use `--no-import`
-to skip a configured import.
+Importing `models` refuses an archive whose Ollama store a newer Ollama used
+than the one in this deployment's image.
+[Pin image versions](configuration.md#pin-image-versions)
 
 Keep model files in Linux named volumes. Paths can include colons.
 
 ## Archive contents
 
-Each backup is a folder named `YYYYMMDD-HHMM_local-ai-ferry`. Use
-`--archive PATH` to select a specific backup folder or archive file.
+Each export is a folder named `YYYYMMDD-HHMM_local-ai-ferry`. Use
+`--archive PATH` to select a specific export folder or archive file.
 
 ```text
-backup/YYYYMMDD-HHMM_local-ai-ferry/
+exports/YYYYMMDD-HHMM_local-ai-ferry/
   loaf
   YYYYMMDD-HHMM_local-ai-ferry.tar.gz
 ```
 
 The archive's first member, `loaf.json`, records the size and SHA-256 hash of
-every member and of the launcher. Verify and restore check the members against
+every member and of the launcher. Verify and import check the members against
 it; a launcher with another hash only gets a warning, because the running loaf
-restores the archive. A backup folder from a release before 0.5.0 also holds
+imports the archive. An export folder from a release before 0.5.0 also holds
 a `SHA256SUMS` file, which loaf moves with the folder and no longer reads; a
 release download keeps its own `SHA256SUMS` for the release files.
 
-In a source checkout, backup builds `data/dist/loaf` from the current working
+In a source checkout, export builds `data/dist/loaf` from the current working
 files before accessing Docker. The first build needs a connected machine;
 later builds reuse the downloads cached in `data/install-cache/python/`.
 
 `loaf.json` also lists the archive's types. loaf reads it
 before any payload, so it can refuse an unsupported archive or a missing type
 without unpacking the rest. Then each type has one plain tar member.
-`terminal` has two: `terminal/users.tar` with the user volume, absent before
-any account used the terminal, and `terminal/terminal-server.key`. A backup
+`terminals` has two: `terminals/users.tar` with the user volume, absent before
+any account used the terminal, and `terminals/terminal-server.key`. An export
 made with `--no-terminal-server` adds `"skip_terminal_server": true`.
 
 ```json
 {
   "format": "loaf-archive",
-  "version": 3,
-  "created": "2026-11-26T18:30:00+01:00",
-  "loaf": "0.5.0",
+  "version": 4,
+  "created": "2026-12-14T18:30:00+01:00",
+  "loaf": "0.12.0",
   "deployment": "",
   "launcher": {"size": 22501263, "sha256": "…"},
   "items": [
@@ -400,23 +448,26 @@ made with `--no-terminal-server` adds `"skip_terminal_server": true`.
 }
 ```
 
-`deployment` is the backup's namespace name, `[launcher] namespace`. The bearer key stays
-out of `loaf.json`. Restore accepts archive format 3, which stores the
-terminal type as one user volume. `[transfer] backup_version_min` names the
+`deployment` is the export's namespace name, `[launcher] namespace`. The bearer key stays
+out of `loaf.json`. Import accepts archive format 4, which records file counts,
+sizes and image identities for the export and import tables. Format 3 imports
+only its source, config, installers, images and models, with `unknown` in those columns;
+its volume types carry the previous names and are refused
+([Move data to the renamed volumes](upgrade.md#move-data-to-the-renamed-volumes)). `[transfer] archive_version_min` names the
 oldest accepted format. Releases before v1.0.0 read only their own format.
-Restore an older backup with the launcher in its folder.
+Import an older export with the launcher in its folder.
 
-Backups are readable only by their owner. In a setgid directory, such as the
-system deployment's `/var/lib/loaf/backup`, they are also readable by the
+Exports are readable only by their owner. In a setgid directory, such as the
+system deployment's `/var/lib/loaf/exports`, they are also readable by the
 directory's group.
 
-The default directory is `backup/` in the project. Set `[transfer]`
-`backup_dir` in `config.ini` for a persistent choice or pass
-`--backup-dir PATH` to either command. An explicit relative path resolves
-from the shell's current directory. Backup names use local time.
-Restore uses the folder it is run from or the folder containing the
-executable. It can also select the latest backup from the configured
-directory for the requested namespace. Git ignores the default `backup/`
+The default directory is `exports/` in the project. Set `[transfer]`
+`export_dir` in `config.ini` for a persistent choice or pass
+`--export-dir PATH` to either command. An explicit relative path resolves
+from the shell's current directory. Export names use local time.
+Import uses the folder it is run from or the folder containing the
+executable. It can also select the latest export from the configured
+directory for the requested namespace. Git ignores the default `exports/`
 directory and the generated names.
 
 Keep the transfer folder private. The archive contains WebUI data and may
@@ -426,39 +477,39 @@ Docker files. Compose reads a project `.env` only with `[launcher]
 docker_env_enable = true`; copy such a file and other external data
 separately. The `config` type excludes the configured terminal key file. A
 link in `config/` stays a link when it points, relatively, to another
-configuration file there; backup refuses any other link and names it. Open
-WebUI's saved connection and its credential are part of `webui`. Restore
-`terminal` with `webui`, or update the saved connection to the destination's key.
+configuration file there; export refuses any other link and names it. Open
+WebUI's saved connection and its credential are part of `chats`. Import
+`terminals` with `chats`, or update the saved connection to the destination's key.
 
-Source checkout backups prepare the launcher wheel, dependency wheels and wheel
-cache record for `installers`. Backup reuses a current cache and refreshes it
+Source checkout exports prepare the launcher wheel, dependency wheels and wheel
+cache record for `installers`. Export reuses a current cache and refreshes it
 with package indexes disabled when the package source or Python environment
 changes. Run `loaf install` while connected to populate the cache before your
-first backup from Debian. Building `data/dist/loaf` caches its checked standalone
-Python downloads in `data/install-cache/python/`, so later builds and backups from
+first export from Debian. Building `data/dist/loaf` caches its checked standalone
+Python downloads in `data/install-cache/python/`, so later builds and exports from
 the checkout work offline; `installers` carries them.
 
 On Debian, run `loaf setup` in the checkout while connected to fill `data/install-cache/deb/nvidia/`.
-Backup includes packages matching the installed NVIDIA toolkit or a complete
-prepared set for the host architecture. Without them, backup warns that the
+Export includes packages matching the installed NVIDIA toolkit or a complete
+prepared set for the host architecture. Without them, export warns that the
 destination needs the toolkit for GPU inference and names the command that
 caches its packages for each installation type. On Debian 12 or 13, the
 default `loaf setup` also caches Docker's `.deb` files and local APT index
 under the installer cache's `deb/docker/`, the Debian packages for Python's
 venv support under `deb/python/`, the test package wheels and, once the
 terminal image is built, the APT test repository under `deb/test-repository/`.
-Backup carries all of them in the `installers` type. Use compatible wheels and
+Export carries all of them in the `installers` type. Use compatible wheels and
 Debian packages on the destination.
 
-Backup stages each member, records its size and SHA-256 hash, and publishes
-the folder only after the archive is complete. More than one backup in a
+Export stages each member, records its size and SHA-256 hash, and publishes
+the folder only after the archive is complete. More than one export in a
 minute gets numbered suffixes such as `-2`. Archives use gzip level 4 by
 default. Set `compression_level` under `[transfer]` in `config/config.ini` to
-choose a level from 0 through 9. Backup and restore stage uncompressed
+choose a level from 0 through 9. Export and import stage uncompressed
 members in `/var/tmp` when it is available. Set `TMPDIR` to use a different
 temporary filesystem with enough free space. Allow additional space for the
-compressed archive at the backup destination and for new blobs in the model
-volume. Publishing files and rolling back a source restore can require
+compressed archive at the export destination and for new blobs in the model
+volume. Publishing files and rolling back a source import can require
 short-lived staging on the destination filesystem.
 
 Both commands report per-member progress on standard error. Interactive
@@ -467,7 +518,7 @@ show bytes transferred, rate, and elapsed time while they stream. Redirected
 logs get periodic updates and a final line for each stage. While Docker prepares
 an image export or pauses its stream, the meter shows `waiting for Docker`.
 
-[Which executable a backup carries](cli-help.md#backup) ·
+[Which executable an export carries](cli-help.md#export) ·
 [Local binary build](releases.md#build-and-check-locally) ·
 [Terminal server transfer](terminal-server.md#offline-transfer-and-shutdown) ·
 [Python wheel preparation](installation.md#prepare-python-installation-offline) ·

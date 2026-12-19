@@ -1,3 +1,4 @@
+# Start only after Docker and the network are available.
 [Unit]
 Description=Local AI Ferry offline deployment
 Documentation=man:loaf(1)
@@ -5,6 +6,7 @@ Requires=docker.service
 After=docker.service network-online.target
 Wants=network-online.target
 
+# Run the offline profile attached so systemd tracks the Compose process.
 [Service]
 Type=exec
 WorkingDirectory=@SYSTEM_DATA_DIR@
@@ -17,5 +19,6 @@ RestartSec=5
 TimeoutStopSec=90
 Environment=PYTHONUNBUFFERED=1
 
+# Enable into the multi-user boot target.
 [Install]
 WantedBy=multi-user.target

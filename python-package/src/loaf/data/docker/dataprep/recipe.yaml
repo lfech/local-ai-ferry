@@ -1,0 +1,27 @@
+# The Data-Juicer recipe of a prepare job (RUI-15): the operators run in this order on the merged corpus; the order
+# of a filter before the deduplicators keeps the duplicates of rejected texts out of the statistics.
+# Operators and parameters are those of py-data-juicer 1.6.4; every operator works offline.
+process:
+  - fix_unicode_mapper: {}
+  - whitespace_normalization_mapper: {}
+  - clean_email_mapper:
+      repl: "[EMAIL]"
+  - clean_ip_mapper:
+      repl: "[IP]"
+  - text_length_filter:
+      min_len: 50
+      max_len: 10000000
+  - maximum_line_length_filter:
+      min_len: 1
+      max_len: 5000
+  - alphanumeric_filter:
+      tokenization: false
+      min_ratio: 0.25
+  - document_deduplicator:
+      lowercase: false
+      ignore_non_character: false
+  - document_minhash_deduplicator:
+      tokenization: space
+      window_size: 5
+      num_permutations: 256
+      jaccard_threshold: 0.7

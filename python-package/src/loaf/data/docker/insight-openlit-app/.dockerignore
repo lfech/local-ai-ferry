@@ -1,0 +1,4 @@
+# The Dockerfile copies only the gate and the startup wrapper.
+*
+!gate.js
+!start.sh
