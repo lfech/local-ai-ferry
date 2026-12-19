@@ -4,9 +4,8 @@
 # datasets release allowed by MS-SWIFT's own `datasets<4.8.5` supports and MS-SWIFT 4.6.2 needs a datasets feature
 # (`Json`) of 4.4 and later, so datasets 5.2.0 is installed with --no-deps like everything here. The upstream image
 # keeps its own torch, NCCL and OpenTelemetry packages, which do not satisfy each other's pins, so `pip check` is no gate.
-# The web-ui needs gradio 5.32.1, the release that MS-SWIFT 4.6.2's own documentation lists, with the packages that it
-# adds. Gradio pins pandas<3, so pandas is 2.3.3 here; its other pins (pillow, pydantic, starlette) are exceeded by the
-# image's pinned releases and verified only by serving the UI.
+# Loaf runs MS-SWIFT through its command line, not the MS-SWIFT Gradio web UI, so gradio and gradio_client are left out.
+# pandas remains at 2.3.3 from the original resolution; pillow, pydantic and starlette follow the image's pinned releases.
 # evalscope 1.10.0 is installed with --no-deps like the rest, and only with the packages that its native evaluation of
 # general_qa (BLEU, Rouge), general_mcq (accuracy) and the openai_api client import; litellm, sacrebleu, lxml, fastuuid,
 # more-itertools, portalocker, pylatexenc and latex2sympy2-extended are left out (the CPU file also jsonschema, referencing,
@@ -190,12 +189,6 @@ fonttools==4.69.1 \
     --hash=sha256:f3e90a720ea5dcfb26fe604aba49250a174620b3fc08d7c0350e6fa999e7d5df \
     --hash=sha256:fc373eed76df520e33cdc37709f0e86c2b519a54faa0e84e7d9f772ce88d063a \
     --hash=sha256:fd54bec546f8aefa27433ede1fa351aa1d659010afba77a4051636ea3ffdb384
-gradio==5.32.1 \
-    --hash=sha256:6026fc458d6e642e1832c7becc17d9e17439c41d29bf14cb39dfb23365e759c6 \
-    --hash=sha256:994c9437c1abc2663d7a9ec3bd2f0dfe6e4279bfc3cdca1dd265bf6d21722bcc
-gradio_client==1.10.2 \
-    --hash=sha256:6de67b6224123d264c7887caa0586b2a9e2c369ec32ca38927cf8a841694edcd \
-    --hash=sha256:bf71ba95714784fa77ca0cfb20189ad91c55e563c2dc71722d023a97f1815d7f
 groovy==0.1.2 \
     --hash=sha256:25c1dc09b3f9d7e292458aa762c6beb96ea037071bf5e917fc81fb78d2231083 \
     --hash=sha256:7f7975bab18c729a257a8b1ae9dcd70b7cafb1720481beae47719af57c35fa64

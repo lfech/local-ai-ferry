@@ -9,6 +9,14 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-19 02:59 CET — Remove unused Gradio pins from the Swift worker
+
+- Docker-free suite: 1167 tests OK, 88 skipped. Targeted Swift, requirements and documentation tests: 126 OK.
+- Existing `loaf/swift:latest` image: after hiding `gradio` and `gradio_client`, the MS-SWIFT CLI imports used by loaf
+  (`pt`, `sft`, `rlhf`, `export`, `SwiftPipeline`, argument/model/template classes) all succeeded.
+- Not rebuilt or run as a new Docker image here: the modified hashed requirements and Swift Dockerfile still need a
+  normal image build before release; the requirements files contain no Gradio entries and retain unique package pins.
+
 ## 2026-12-19 02:45 CET — GitHub verification failures
 
 - Local Docker-free suite: 1167 tests OK, 88 skipped.

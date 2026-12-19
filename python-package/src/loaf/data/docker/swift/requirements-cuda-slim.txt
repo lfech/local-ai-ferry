@@ -1,7 +1,7 @@
 # Pins of the slim GPU worker (target loaf-swift-cuda-slim): a python:3.12-slim image with the CUDA 13.0 PyTorch wheel of
 # PyPI (torch 2.14.0 with its nvidia-* runtime wheels and triton), vLLM 0.34.0's PyPI wheel (vllm_flash_attn and its kernels
 # are bundled), flashinfer-python 0.7.3 without flashinfer-cubin and flashinfer-jit-cache, vllm-gguf-plugin, and the same
-# MS-SWIFT, transformers, peft, trl, datasets, accelerate, gradio and EvalScope releases as requirements-cpu.txt. Every
+# MS-SWIFT, transformers, peft, trl, datasets, accelerate and EvalScope releases as requirements-cpu.txt. Every
 # release carries the hashes of all its files. Install with `pip install --no-deps --require-hashes --only-binary :all:`;
 # the releases that PyPI ships only as source are those of requirements-cpu-sdist.txt, built in the cpu-wheels stage.
 # Index: https://pypi.org/simple only (https://download.pytorch.org/whl/cu130 serves the same torch 2.14.0 as +cu130).
@@ -1399,12 +1399,6 @@ gguf==0.19.0 \
 googleapis-common-protos==1.76.0 \
     --hash=sha256:59e13344a9f3651aa201a03e2bee815a3bf43a4baf1f9ff8a9b62a840ce25fac \
     --hash=sha256:71db0e44a1d4c2dd024ebad44ca67129cc1e2892e4861df466764749d5ef8642
-gradio==5.32.1 \
-    --hash=sha256:6026fc458d6e642e1832c7becc17d9e17439c41d29bf14cb39dfb23365e759c6 \
-    --hash=sha256:994c9437c1abc2663d7a9ec3bd2f0dfe6e4279bfc3cdca1dd265bf6d21722bcc
-gradio-client==1.10.2 \
-    --hash=sha256:6de67b6224123d264c7887caa0586b2a9e2c369ec32ca38927cf8a841694edcd \
-    --hash=sha256:bf71ba95714784fa77ca0cfb20189ad91c55e563c2dc71722d023a97f1815d7f
 groovy==0.1.2 \
     --hash=sha256:25c1dc09b3f9d7e292458aa762c6beb96ea037071bf5e917fc81fb78d2231083 \
     --hash=sha256:7f7975bab18c729a257a8b1ae9dcd70b7cafb1720481beae47719af57c35fa64

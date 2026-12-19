@@ -9,6 +9,16 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-19 02:59 CET — Remove unused Gradio pins from the Swift worker
+
+- Removed `gradio` and `gradio_client` from the hashed Swift requirement files and the corresponding Dockerfile import
+  checks because loaf uses MS-SWIFT's command line (`pt`, `sft`, `rlhf`, `export`) and never serves its Gradio web UI;
+  removed the stale `GRADIO_ANALYTICS_ENABLED` flag from the image environment and updated D27.
+- Verified the Swift CLI modules used by loaf import successfully with the Gradio packages hidden in the existing worker
+  image. The 21 Gradio Dependabot alerts are dismissed as a started fix; the 2 setuptools alerts are dismissed as
+  vulnerable code not used because vLLM 0.34.0 pins setuptools below 81 and the available advisories only affect
+  Windows/macOS build and legacy-install paths, while the containers run Linux and only install prebuilt wheels.
+
 ## 2026-12-19 02:45 CET — GitHub verification failures
 
 - `scripts/build-deb.sh` now maps the project's default `config/secrets/terminal-server.secret` to the system deployment's
