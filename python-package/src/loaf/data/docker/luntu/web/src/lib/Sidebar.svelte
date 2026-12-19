@@ -7,6 +7,7 @@
 	import type { Entry } from './system';
 	import Icon from './Icon.svelte';
 	import LuntuLogo from './LuntuLogo.svelte';
+	import ResourcePopup from './ResourcePopup.svelte';
 
 	let { onnew, onnavigate, onhide, width: sideWidth = $bindable(248) }:
 		{ onnew: () => void; onnavigate: () => void; onhide: () => void; width?: number } = $props();
@@ -17,6 +18,7 @@
 	let editName = $state('');
 	let busy = $state(false);
 	let resizing = $state(false);
+	let gpuOpen = $state(false);
 
 	onMount(() => {
 		try {
@@ -91,7 +93,7 @@
 
 	const resources = [
 		{ href: '#/datasets', path: '/datasets', icon: 'data', text: 'Datasets' },
-		{ href: '#/models', path: '/models', icon: 'model', text: 'Models' },
+		{ href: '#/system/models', path: '/system/models', icon: 'model', text: 'Models' },
 		{ href: '#/checkpoints', path: '/checkpoints', icon: 'check', text: 'Checkpoints' },
 		{ href: '#/jobs', path: '/jobs', icon: 'run', text: 'Jobs' }
 	];
@@ -141,13 +143,13 @@
 		<button class="btn ghost hide" aria-label="Hide sidebar" title="Hide sidebar" data-testid="sidebar-hide" onclick={onhide}><Icon name="sidebar" size={18} /></button></div>
 
 	<div class="scroll">
-		{#snippet outside(name: string, e: Entry | undefined)}
+		{#snippet outside(id: string, name: string, e: Entry | undefined)}
 			{#if !e}
-				<div class="item top locked" aria-disabled="true"><span>{name}</span></div>
+				<div class="item top locked" data-testid="side-{id}" aria-disabled="true"><span>{name}</span></div>
 			{:else if e.available && e.url}
-				<a class="item top" data-testid="side-{name.toLowerCase()}" href={e.url} target="_blank" rel="noopener"><span class="grow">{name}</span><Icon name="external" size={13} /></a>
+				<a class="item top" data-testid="side-{id}" href={e.url} target="_blank" rel="noopener"><span class="grow">{name}</span><Icon name="external" size={13} /></a>
 			{:else}
-				<div class="item top locked" data-testid="side-{name.toLowerCase()}" aria-disabled="true" title={e.reason ?? ''}>
+				<div class="item top locked" data-testid="side-{id}" aria-disabled="true" title={e.reason ?? ''}>
 					<span>{name}</span><span class="small muted">{e.reason}</span>
 				</div>
 			{/if}
@@ -159,8 +161,8 @@
 				{#if app.summary}<span class="pill mode" class:ok={app.summary.online}>{app.summary.online ? 'Online' : 'Offline'}</span>{/if}
 			</a>
 		{/if}
-		{@render outside('Chat', app.summary?.chat)}
-		{@render outside('Insight', app.summary?.insight)}
+		{@render outside('chat', 'Chat (OpenWebUI)', app.summary?.chat)}
+		{@render outside('insight', 'Insight (OpenLIT)', app.summary?.insight)}
 
 		{#if can('r.view') || can('r.all')}
 			{#if research.available}
@@ -207,8 +209,9 @@
 				<a class="item" class:on={here(n.path)} href={n.href} onclick={onnavigate}><Icon name={n.icon} /> {n.text}</a>
 			{/each}
 
-			<div class="head">Evaluation</div>
+			<div class="head">Export</div>
 			<a class="item" class:on={here('/evaluation')} href="#/evaluation" onclick={onnavigate}><Icon name="chart" /> Evaluation</a>
+			<a class="item" class:on={here('/models')} href="#/models" onclick={onnavigate}><Icon name="model" /> Export</a>
 
 				</div></div>
 			{:else}
@@ -228,16 +231,21 @@
 				{/each}
 			</div></div>
 		{/if}
+
+		<div class="head">About</div>
+		<a class="item" class:on={here('/about/dataset-file-support')} data-testid="side-dataset-support" href="#/about/dataset-file-support" onclick={onnavigate}><Icon name="data" /> Dataset file support</a>
+		<a class="item" class:on={here('/about/licenses')} data-testid="side-licenses" href="#/about/licenses" onclick={onnavigate}><Icon name="check" /> Licenses</a>
 	</div>
 
 	<div class="foot">
-		<div class="gpu" title={gpuTitle}>
+		<button class="gpu" title={gpuTitle} aria-haspopup="dialog" data-testid="gpu-open" onclick={() => (gpuOpen = true)}>
 			<Icon name="chip" />
 			<div>
 				<div>{gpuText}</div>
 				<div class="muted small">{queueText}</div>
 			</div>
-		</div>
+		</button>
+		{#if gpuOpen}<ResourcePopup onclose={() => (gpuOpen = false)} />{/if}
 		<button class="item who" aria-haspopup="dialog" data-testid="account-open" onclick={() => (app.panel = true)}>
 			<Icon name="user" />
 			<span class="grow"><span class="ellipsis name">{app.account || 'account'}</span><span class="muted small block ellipsis">{app.role}</span></span>
@@ -267,7 +275,8 @@
 	.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 	.pad { padding: 4px 8px; }
 	.foot { border-top: 1px solid var(--line); padding-top: 8px; display: grid; gap: 4px; }
-	.gpu { display: flex; gap: 8px; align-items: center; padding: 4px 8px; line-height: 1.25; }
+	.gpu { display: flex; gap: 8px; align-items: center; padding: 4px 8px; line-height: 1.25; width: 100%; border: 0; border-radius: 8px; background: none; color: inherit; text-align: left; cursor: pointer; font: inherit; }
+	.gpu:hover { background: var(--bg-hover); }
 	.who { padding: 6px 8px; }
 	.name { display: block; font-weight: 600; }
 	.block { display: block; }

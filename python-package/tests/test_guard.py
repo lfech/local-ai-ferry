@@ -1,0 +1,520 @@
+# tests/test_guard.py - HTTP contract of the command guard over a temporary settings database and a scripted Engine.
+"""The guard runs in-process against aiohttp's TestServer. Its Docker questions use a fake Engine and mutating
+commands either use config.save (only the store and settings copy) or a patched loaf planner, so no Docker daemon or
+container is needed."""
+
+import asyncio
+import importlib.util
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from loaf import accounts, commands, services, store, system
+
+HAS_AIOHTTP = importlib.util.find_spec("aiohttp") is not None
+if HAS_AIOHTTP:
+    from aiohttp.test_utils import TestClient, TestServer
+    from loaf import guard
+
+GATE_KEY = "gate-secret"
+GUARD_KEY = "guard-secret"
+PROJECT_LABEL = "com.docker.compose.project"
+PASSWORDS = {
+    "admin": "admin-pass-123",
+    "operator": "operator-pass-123",
+    "viewer": "viewer-pass-123",
+    "researcher": "researcher-pass-123",
+    "manager": "manager-pass-123",
+    "nobody": "nobody-pass-123",
+}
+PERMISSIONS = {
+    "admin": list(accounts.ALL),
+    "operator": ["s.view", "s.services", "s.mode", "s.images", "s.config"],
+    "viewer": ["r.all", "s.view"],
+    "researcher": ["r.view", "r.run", "r.publish", "m.download"],
+    "manager": ["s.view", "x.users", "r.view"],
+    "nobody": [],
+}
+
+
+class FakeEngine:
+    def __init__(self):
+        self.containers_data = []
+        self.images_data = {}
+        self.volumes_data = []
+        self.dangling_data = []
+        self.cache_data = []
+        self.digest_value = "sha256:" + "cd" * 32
+        self.forgotten = 0
+
+    def containers(self):
+        return list(self.containers_data)
+
+    def image(self, name):
+        return self.images_data.get(name)
+
+    def dangling_images(self, project):
+        return list(self.dangling_data)
+
+    def volumes(self):
+        return list(self.volumes_data)
+
+    def build_cache(self):
+        return list(self.cache_data)
+
+    def digest(self, reference):
+        return self.digest_value
+
+    def forget(self):
+        self.forgotten += 1
+
+
+def volume(key, project="loaf", size=123):
+    name = f"{project}-{key}"
+    return {"Name": name, "Labels": {PROJECT_LABEL: project}, "CreatedAt": "2026-12-19T00:00:00.000000000Z",
+            "Driver": "local", "Mountpoint": f"/var/lib/docker/volumes/{name}/_data", "UsageData": {"Size": size}}
+
+
+@unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to run the guard tests.")
+class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="loaf-guard-")
+        self.project = Path(self.temp.name) / "project"
+        self.project.mkdir()
+        self.engine = FakeEngine()
+        self.engine.volumes_data = [volume("chats")]
+        self.store = store.Store(str(Path(self.temp.name) / "loaf.db"))
+        self.addCleanup(self.store.close)
+        self.store.set_secrets({guard.GATE_KEY: GATE_KEY, guard.GUARD_KEY: GUARD_KEY})
+        for name, permissions in PERMISSIONS.items():
+            self.store.add_account(name, accounts.hash_password(PASSWORDS[name], n=1024), permissions)
+        self.runtime = commands.Runtime(["--project-dir", str(self.project), "--namespace="], self.store, self.engine)
+        self.guard = guard.Guard(self.runtime)
+        self.client = TestClient(TestServer(guard.make_app(self.guard)))
+        await self.client.start_server()
+
+    async def asyncTearDown(self):
+        client = getattr(self, "client", None)
+        if client is not None:
+            await client.close()
+        store_ = getattr(self, "store", None)
+        if store_ is not None:
+            store_.close()
+        temp = getattr(self, "temp", None)
+        if temp is not None:
+            temp.cleanup()
+
+    def headers(self, account=None, key=GUARD_KEY):
+        headers = {"Authorization": f"Bearer {key}"}
+        if account is not None:
+            headers["X-Loaf-Account"] = account
+        return headers
+
+    async def call(self, method, path, *, account="admin", key=GUARD_KEY, body=None, expect=200):
+        response = await self.client.request(method, path, headers=self.headers(account, key),
+                                             json=body if body is not None else None)
+        if response.status != expect:
+            self.fail(f"{method} {path}: expected {expect}, got {response.status}: {await response.text()}")
+        if expect == 204:
+            return None
+        return await response.json()
+
+    async def sign_in(self, name, password, expect=200):
+        response = await self.client.post("/auth/sign-in", headers=self.headers(None, GATE_KEY),
+                                          json={"name": name, "password": password})
+        if response.status != expect:
+            self.fail(f"sign-in {name}: expected {expect}, got {response.status}: {await response.text()}")
+        return await response.json()
+
+    async def wait_command(self, identifier, account="admin", timeout=5.0):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            entry = await self.call("GET", f"/system/commands/{identifier}", account=account)
+            if entry["status"] in ("done", "failed", "refused"):
+                return entry
+            if loop.time() > deadline:
+                self.fail(f"command {identifier} stayed {entry['status']}")
+            await asyncio.sleep(0.02)
+
+    async def test_health_gate_authentication_and_blocked_accounts(self):
+        response = await self.client.get("/health")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.json(), {"ok": True})
+
+        missing = await self.client.get("/me")
+        self.assertEqual(missing.status, 401)
+        self.assertIn("error", await missing.json())
+        wrong = await self.client.get("/me", headers=self.headers("admin", "wrong"))
+        self.assertEqual(wrong.status, 401)
+        gate_on_app = await self.client.get("/me", headers=self.headers("admin", GATE_KEY))
+        self.assertEqual(gate_on_app.status, 401)
+        guard_on_gate = await self.client.post("/auth/sign-in", headers=self.headers(None, GUARD_KEY),
+                                               json={"name": "admin", "password": PASSWORDS["admin"]})
+        self.assertEqual(guard_on_gate.status, 401)
+
+        account = await self.sign_in("admin", PASSWORDS["admin"])
+        self.assertEqual(set(account), {"id", "name", "permissions", "blocked", "revision"})
+        self.assertEqual((account["id"], account["name"], account["blocked"], account["revision"]),
+                         ("admin", "admin", False, 1))
+        self.assertEqual(set(account["permissions"]), set(accounts.ALL))
+        await self.sign_in("admin", "wrong-password-123", expect=401)
+        await self.sign_in("no-such-account", "whatever-123", expect=401)
+
+        self.store.change_account("nobody", {"blocked": True})
+        blocked_login = await self.sign_in("nobody", PASSWORDS["nobody"], expect=403)
+        self.assertEqual(blocked_login["error"], "This account is blocked.")
+        blocked_account = await self.call("GET", "/auth/accounts/nobody", key=GATE_KEY)
+        self.assertEqual((blocked_account["blocked"], blocked_account["revision"]), (True, 2))
+        blocked_me = await self.call("GET", "/me", account="nobody", expect=403)
+        self.assertEqual(blocked_me["error"], "This account is blocked.")
+        missing_account = await self.call("GET", "/auth/accounts/missing", key=GATE_KEY, expect=404)
+        self.assertEqual(missing_account["error"], "No such account.")
+        unknown_header = await self.call("GET", "/me", account="missing", expect=401)
+        self.assertEqual(unknown_header["error"], "No such account.")
+        not_found = await self.call("GET", "/does-not-exist", expect=404)
+        self.assertEqual(not_found["error"], "Not found.")
+
+    async def test_me_permissions_and_password(self):
+        me = await self.call("GET", "/me")
+        self.assertEqual(me, {"account": "admin", "name": "admin", "permissions": list(me["permissions"]),
+                              "role": "Administrator"})
+        self.assertEqual(set(me["permissions"]), set(accounts.ALL))
+        viewer = await self.call("GET", "/me", account="viewer")
+        self.assertEqual(viewer["role"], "Viewer")
+
+        catalog = await self.call("GET", "/permissions", account="nobody")
+        self.assertEqual(set(catalog), {"groups", "roles"})
+        self.assertEqual(catalog["roles"][0]["name"], "Custom")
+        self.assertIn("Research", [group["label"] for group in catalog["groups"]])
+
+        self.store.set_secrets({accounts.FIRST_PASSWORD: "first-password-123"})
+        wrong = await self.call("POST", "/me/password", body={"current": "wrong-password", "new": "new-pass-1234"},
+                                expect=400)
+        self.assertEqual(wrong["error"], "The current password is wrong.")
+        short = await self.call("POST", "/me/password", body={"current": PASSWORDS["admin"], "new": "short"},
+                                expect=400)
+        self.assertEqual(short["error"], "A password has 10 to 256 characters.")
+        ok = await self.call("POST", "/me/password", body={"current": PASSWORDS["admin"],
+                                                           "new": "new-admin-pass-123"})
+        self.assertEqual(ok, {"ok": True})
+        await self.sign_in("admin", PASSWORDS["admin"], expect=401)
+        account = await self.sign_in("admin", "new-admin-pass-123")
+        self.assertEqual(account["revision"], 2)
+        self.assertNotIn(accounts.FIRST_PASSWORD, self.store.secrets())
+
+    async def test_accounts_api_permissions_and_rules(self):
+        listed = await self.call("GET", "/accounts", account="viewer")
+        self.assertEqual({entry["id"] for entry in listed}, set(PERMISSIONS))
+        admin_row = next(entry for entry in listed if entry["id"] == "admin")
+        self.assertEqual((admin_row["role"], admin_row["me"], admin_row["last_admin"], admin_row["blocked"]),
+                         ("Administrator", False, True, False))
+        viewer_row = next(entry for entry in listed if entry["id"] == "viewer")
+        self.assertTrue(viewer_row["me"])
+        self.assertEqual(viewer_row["role"], "Viewer")
+        for field in ("id", "name", "permissions", "role", "blocked", "created", "me", "last_admin"):
+            self.assertIn(field, admin_row)
+        denied = await self.call("GET", "/accounts", account="nobody", expect=403)
+        self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
+        denied = await self.call("POST", "/accounts", account="viewer",
+                                 body={"name": "alice", "permissions": []}, expect=403)
+        self.assertEqual(denied["error"], 'This account lacks the permission "x.users".')
+
+        bad_name = await self.call("POST", "/accounts", account="manager",
+                                   body={"name": "Alice", "permissions": []}, expect=400)
+        self.assertIn("lower-case letters", bad_name["error"])
+        too_much = await self.call("POST", "/accounts", account="manager",
+                                   body={"name": "alice", "permissions": ["s.view", "s.config"]}, expect=409)
+        self.assertEqual(too_much["error"], "You can give only permissions that you have.")
+        unknown = await self.call("POST", "/accounts", account="manager",
+                                  body={"name": "alice", "permissions": ["no.such"]}, expect=400)
+        self.assertIn("Unknown permission", unknown["error"])
+        missing_dependency = await self.call("POST", "/accounts", account="admin",
+                                             body={"name": "alice", "permissions": ["s.services"]}, expect=400)
+        self.assertIn("needs", missing_dependency["error"])
+
+        created = await self.call("POST", "/accounts", account="manager",
+                                  body={"name": "alice", "permissions": ["r.view"]}, expect=201)
+        first_password = created["password"]
+        self.assertTrue(first_password)
+        self.assertEqual((created["id"], created["name"], created["role"], created["me"], created["last_admin"]),
+                         ("alice", "alice", "Custom", False, False))
+        duplicate = await self.call("POST", "/accounts", account="manager",
+                                    body={"name": "alice", "permissions": ["r.view"]}, expect=409)
+        self.assertEqual(duplicate["error"], "The account alice exists already.")
+        signed_in = await self.sign_in("alice", first_password)
+        self.assertEqual((signed_in["id"], signed_in["permissions"]), ("alice", ["r.view"]))
+
+        updated = await self.call("POST", "/accounts/alice", account="manager",
+                                  body={"name": "alice-2", "permissions": ["r.view"]})
+        self.assertEqual(updated["name"], "alice-2")
+        blocked = await self.call("POST", "/accounts/alice", account="manager", body={"blocked": True})
+        self.assertTrue(blocked["blocked"])
+        account = await self.call("GET", "/auth/accounts/alice", key=GATE_KEY)
+        self.assertEqual((account["blocked"], account["revision"]), (True, 2))
+        unblocked = await self.call("POST", "/accounts/alice", account="manager", body={"blocked": False})
+        self.assertFalse(unblocked["blocked"])
+        invalid_blocked = await self.call("POST", "/accounts/alice", account="manager",
+                                          body={"blocked": "yes"}, expect=400)
+        self.assertIn("blocked", invalid_blocked["error"])
+        duplicate_update = await self.call("POST", "/accounts/alice", account="manager",
+                                           body={"name": "viewer"}, expect=409)
+        self.assertEqual(duplicate_update["error"], "The account viewer exists already.")
+
+        stronger_target = await self.call("POST", "/accounts/admin", account="manager",
+                                          body={"name": "admin"}, expect=409)
+        self.assertEqual(stronger_target["error"], "admin has permissions that you do not have.")
+        stronger_grant = await self.call("POST", "/accounts/alice", account="manager",
+                                         body={"permissions": ["s.view", "s.config"]}, expect=409)
+        self.assertEqual(stronger_grant["error"], "You can give only permissions that you have.")
+
+        renewed = await self.call("POST", "/accounts/alice/password", account="manager")
+        new_password = renewed["password"]
+        self.assertTrue(new_password and new_password != first_password)
+        await self.sign_in("alice-2", first_password, expect=401)
+        self.assertEqual((await self.sign_in("alice-2", new_password))["revision"], 3)
+        await self.call("POST", "/accounts/admin/password", account="manager", expect=409)
+
+        deleted = await self.call("DELETE", "/accounts/alice", account="manager")
+        self.assertEqual(deleted, {"deleted": "alice"})
+        await self.call("GET", "/auth/accounts/alice", key=GATE_KEY, expect=404)
+        for method, path, body in (("POST", "/accounts/alice", {"name": "x"}),
+                                   ("POST", "/accounts/alice/password", None),
+                                   ("DELETE", "/accounts/alice", None)):
+            missing = await self.call(method, path, account="manager", body=body, expect=404)
+            self.assertEqual(missing["error"], "No such account.")
+
+        last_delete = await self.call("DELETE", "/accounts/admin", expect=409)
+        self.assertIn("last administrator", last_delete["error"])
+        last_block = await self.call("POST", "/accounts/admin", body={"blocked": True}, expect=409)
+        self.assertIn("last administrator", last_block["error"])
+        last_demote = await self.call("POST", "/accounts/admin", body={"permissions": ["r.view"]}, expect=409)
+        self.assertIn("last administrator", last_demote["error"])
+        second = await self.call("POST", "/accounts", body={"name": "second", "permissions": list(accounts.ALL)},
+                                 expect=201)
+        self.assertEqual(second["role"], "Administrator")
+        await self.call("DELETE", "/accounts/admin")
+        self.assertIsNone(self.store.account("admin"))
+
+    async def test_system_views_permissions_and_secrets(self):
+        summary = await self.call("GET", "/system/summary", account="nobody")
+        self.assertTrue(summary["guard"])
+        self.assertIsNone(summary["command"])
+        self.assertEqual((summary["online"], summary["mode"]), (False, "offline"))
+        for field in ("online", "mode", "chat", "insight", "research", "models", "command", "guard"):
+            self.assertIn(field, summary)
+
+        overview = await self.call("GET", "/system/overview", account="viewer")
+        self.assertFalse(overview["online"])
+        self.assertEqual({card["label"] for card in overview["cards"]},
+                         {"Running", "Images", "Volumes", "Free disk"})
+        self.assertTrue(overview["groups"])
+        denied = await self.call("GET", "/system/overview", account="nobody", expect=403)
+        self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
+
+        config_view = await self.call("GET", "/system/config", account="viewer")
+        self.assertTrue(config_view["sections"])
+        self.assertIn("pending", config_view)
+        denied = await self.call("POST", "/system/config/check", account="viewer",
+                                 body={"changes": {"webui.port": "3001"}}, expect=403)
+        self.assertEqual(denied["error"], 'This account lacks the permission "s.config".')
+        checked = await self.call("POST", "/system/config/check", account="operator",
+                                  body={"changes": {"webui.port": "3001"}})
+        self.assertEqual(checked["errors"], {})
+        self.assertIn("Open WebUI", checked["recreates"])
+        invalid = await self.call("POST", "/system/config/check", account="operator",
+                                  body={"changes": {"webui.port": "abc"}})
+        self.assertIn("whole number", invalid["errors"]["webui.port"])
+        malformed = await self.call("POST", "/system/config/check", account="operator",
+                                    body={"changes": ["webui.port"]}, expect=400)
+        self.assertIn("error", malformed)
+
+        images = await self.call("GET", "/system/images", account="viewer")
+        self.assertEqual(len(images["images"]), len(services.IMAGES))
+        self.assertIn("online", images)
+        denied = await self.call("GET", "/system/images", account="nobody", expect=403)
+        self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
+
+        offline = await self.call("POST", "/system/images/digest", account="operator",
+                                  body={"reference": "ollama/ollama:0.80.0"}, expect=409)
+        self.assertEqual(offline["error"], "loaf is offline: looking up a version needs the internet.")
+        self.store.save({"online.enabled": "true"})
+        digest = await self.call("POST", "/system/images/digest", account="operator",
+                                 body={"reference": "ollama/ollama:0.80.0"})
+        self.assertEqual(digest["reference"], "ollama/ollama:0.80.0@sha256:" + "cd" * 32)
+        denied = await self.call("POST", "/system/images/digest", account="viewer",
+                                 body={"reference": "ollama/ollama:0.80.0"}, expect=403)
+        self.assertEqual(denied["error"], 'This account lacks the permission "s.images".')
+        invalid = await self.call("POST", "/system/images/digest", account="operator",
+                                  body={"reference": "with space"}, expect=400)
+        self.assertIn("error", invalid)
+
+        volumes = await self.call("GET", "/system/volumes", account="viewer")
+        self.assertEqual(len(volumes), 1)
+        self.assertEqual((volumes[0]["id"], volumes[0]["volume"], volumes[0]["delete"]),
+                         ("chats", "loaf-chats", True))
+
+        secrets = await self.call("GET", "/system/secrets", account="viewer")
+        ids = {row["id"] for row in secrets}
+        self.assertIn("luntu-guard-key", ids)
+        self.assertTrue(next(row for row in secrets if row["id"] == "luntu-guard-key")["stored"])
+        denied = await self.call("GET", "/system/secrets", account="nobody", expect=403)
+        self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
+        shown = await self.call("POST", "/system/secrets/luntu-guard-key/show", account="admin")
+        self.assertEqual(shown, {"value": GUARD_KEY})
+        activity = await self.call("GET", "/system/commands?limit=5", account="admin")
+        row = next(entry for entry in activity if entry["command"] == "secret.show luntu-guard-key")
+        self.assertEqual((row["title"], row["status"], row["result"], row["docker"], row["account"]),
+                         ("Show Luntu guard key", "done", "shown, value not recorded", [], "admin"))
+        denied = await self.call("POST", "/system/secrets/luntu-guard-key/show", account="viewer", expect=403)
+        self.assertEqual(denied["error"], 'This account lacks the permission "x.secrets".')
+        missing = await self.call("POST", "/system/secrets/missing/show", account="admin", expect=404)
+        self.assertEqual(missing["error"], "No such secret.")
+
+        with mock.patch.object(system.View, "inventory", return_value={"chat": [], "research": []}):
+            models = await self.call("GET", "/system/models", account="researcher")
+            self.assertEqual(models["missing_defaults"], ["granite-4.0-h-350m:latest", "qwen2.5-0.5b-instruct"])
+            self.assertTrue(models["online"])
+            denied = await self.call("GET", "/system/models", account="nobody", expect=403)
+            self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
+
+    async def test_command_preview_refusals_are_logged(self):
+        preview = await self.call("POST", "/system/commands/preview", account="operator",
+                                  body={"type": "service.stop", "service": "telemetry"})
+        self.assertEqual(preview, {
+            "title": "Stop Telemetry collector?", "text": "Its data stays. You can start it again here.",
+            "docker": ["docker compose stop insight-telemetry"], "verb": "Stop", "danger": True, "reconnects": False,
+        })
+        mode = await self.call("POST", "/system/commands/preview", account="operator",
+                               body={"type": "mode.set", "online": True})
+        self.assertEqual((mode["title"], mode["verb"], mode["danger"], mode["reconnects"]),
+                         ("Put loaf online?", "Go online", False, False))
+        unknown = await self.call("POST", "/system/commands/preview", account="operator",
+                                  body={"type": "shell.exec"}, expect=400)
+        self.assertEqual(unknown["error"], "Unknown command.")
+        malformed = await self.call("POST", "/system/commands/preview", account="operator",
+                                    body=[1, 2], expect=400)
+        self.assertIn("error", malformed)
+        refused = await self.call("POST", "/system/commands/preview", account="operator",
+                                  body={"type": "service.stop", "service": "luntu"}, expect=409)
+        self.assertEqual(refused["error"], "Luntu keeps running.")
+        denied = await self.call("POST", "/system/commands/preview", account="viewer",
+                                 body={"type": "service.stop", "service": "telemetry"}, expect=403)
+        self.assertEqual(denied["error"], 'This account lacks the permission "s.services".')
+
+        refused = await self.call("POST", "/system/commands", account="operator",
+                                  body={"type": "service.stop", "service": "luntu"}, expect=409)
+        self.assertEqual(refused["error"], "Luntu keeps running.")
+        denied = await self.call("POST", "/system/commands", account="viewer",
+                                 body={"type": "service.stop", "service": "telemetry"}, expect=403)
+        self.assertEqual(denied["error"], 'This account lacks the permission "s.services".')
+        await self.call("POST", "/system/commands", account="operator", body={"type": "nope"}, expect=400)
+
+        activity = await self.call("GET", "/system/commands?limit=10", account="operator")
+        self.assertEqual(len(activity), 2)
+        validation = next(entry for entry in activity if entry["account"] == "operator")
+        self.assertEqual((validation["command"], validation["title"], validation["status"], validation["result"],
+                          validation["account"]),
+                         ("service.stop luntu", "service.stop", "refused", "Luntu keeps running.", "operator"))
+        permission = next(entry for entry in activity if entry["account"] == "viewer")
+        self.assertEqual((permission["command"], permission["title"], permission["status"]),
+                         ("service.stop telemetry", "service.stop", "refused"))
+        self.assertEqual(permission["result"], 'This account lacks the permission "s.services".')
+        self.assertEqual(permission["docker"], [])
+
+    async def test_command_queue_runs_one_worker_and_updates_summary_and_activity(self):
+        entered = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def fake_stop(args, scope, compose, names, *, remove_containers):
+            calls.append((list(names), remove_containers))
+            entered.set()
+            release.wait(5)
+            if commands.cli.command_listener is not None:
+                commands.cli.command_listener("docker compose stop insight-telemetry")
+            return 0
+
+        try:
+            with mock.patch.object(commands.cli, "stop_command", fake_stop):
+                started = await self.call("POST", "/system/commands", account="operator",
+                                          body={"type": "service.stop", "service": "telemetry"}, expect=202)
+                self.assertEqual((started["status"], started["title"]), ("queued", "Stop Telemetry collector"))
+                self.assertTrue(await asyncio.to_thread(entered.wait, 5))
+
+                loop = asyncio.get_running_loop()
+                deadline = loop.time() + 5
+                summary = None
+                while True:
+                    summary = await self.call("GET", "/system/summary", account="nobody")
+                    if summary["command"] is not None and summary["command"]["status"] == "running":
+                        break
+                    if loop.time() > deadline:
+                        self.fail(f"summary never showed the running command: {summary}")
+                    await asyncio.sleep(0.02)
+                state = summary["command"]
+                self.assertEqual((state["id"], state["title"], state["status"], state["waiting"]),
+                                 (started["id"], "Stop Telemetry collector", "running", 0))
+                self.assertEqual(state["progress"], "Stopping Telemetry collector")
+                release.set()
+
+                entry = await self.wait_command(started["id"], account="operator")
+                self.assertEqual(entry["status"], "done")
+                self.assertEqual(entry["title"], "Stop Telemetry collector")
+                self.assertEqual(entry["command"], "service.stop telemetry")
+                self.assertEqual(entry["type"], "service.stop")
+                self.assertEqual(entry["docker"], ["docker compose stop insight-telemetry"])
+                self.assertTrue(entry["result"].startswith("done in "))
+                self.assertIn("docker compose stop insight-telemetry", entry["log"])
+                self.assertTrue(entry["log"].rstrip().endswith("ok"))
+                self.assertIsNone(entry["progress"])
+                self.assertIsNotNone(entry["finished"])
+                self.assertEqual(calls, [(["telemetry"], False)])
+                after = await self.call("GET", "/system/summary", account="nobody")
+                self.assertIsNone(after["command"])
+        finally:
+            release.set()
+
+        saved = await self.call("POST", "/system/commands", account="admin",
+                                body={"type": "config.save", "changes": {"webui.port": "3001"}}, expect=202)
+        entry = await self.wait_command(saved["id"], account="admin")
+        self.assertEqual(entry["status"], "done")
+        self.assertEqual(entry["command"], "config.save")
+        self.assertEqual(entry["docker"], [])
+        self.assertIn("no Docker command", entry["log"])
+        self.assertEqual(self.store.settings()["webui.port"], "3001")
+
+    async def test_activity_list_before_detail_and_ownership(self):
+        older = self.store.add_command("admin", "service.stop", {"service": "telemetry"},
+                                       "Stop Telemetry collector", ["docker compose stop insight-telemetry"], "done",
+                                       "done in 1 s", log="ok")
+        newer = self.store.add_command("nobody", "service.stop", {"service": "webui"}, "Stop Open WebUI",
+                                       ["docker compose stop open-webui"], "done", "done in 1 s", log="ok")
+
+        page = await self.call("GET", "/system/commands?limit=1", account="viewer")
+        self.assertEqual([entry["id"] for entry in page], [str(newer["id"])])
+        for field in ("id", "time", "account", "type", "command", "title", "docker", "status", "result", "finished",
+                      "log", "progress"):
+            self.assertIn(field, page[0])
+        self.assertEqual((page[0]["command"], page[0]["status"], page[0]["finished"] is not None),
+                         ("service.stop webui", "done", True))
+        older_page = await self.call("GET", f"/system/commands?limit=1&before={newer['id']}", account="viewer")
+        self.assertEqual([entry["id"] for entry in older_page], [str(older["id"])])
+        self.assertEqual((await self.call("GET", f"/system/commands/{older['id']}", account="viewer"))["command"],
+                         "service.stop telemetry")
+        own = await self.call("GET", f"/system/commands/{newer['id']}", account="nobody")
+        self.assertEqual(own["id"], str(newer["id"]))
+        denied = await self.call("GET", f"/system/commands/{older['id']}", account="nobody", expect=403)
+        self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
+        denied = await self.call("GET", "/system/commands", account="nobody", expect=403)
+        self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
+        missing = await self.call("GET", "/system/commands/missing", account="viewer", expect=404)
+        self.assertEqual(missing["error"], "No such command.")
+        missing = await self.call("GET", "/system/commands/99999", account="viewer", expect=404)
+        self.assertEqual(missing["error"], "No such command.")
+
+
+if __name__ == "__main__":
+    unittest.main()

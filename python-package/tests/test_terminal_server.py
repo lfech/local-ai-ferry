@@ -26,7 +26,7 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
-from loaf import cli, config, transfer
+from loaf import cli, config, luntu, transfer
 from loaf.testing import Precondition
 from tests import DATA, StockDefaultsTestCase
 from tests.docker_support import (
@@ -81,47 +81,40 @@ KEY_FORMAT_CASES = (
 
 # Settings map terminal-server options onto Compose profiles and variables (TRM-1, TRM-4, TRM-6).
 class TerminalServerSettingsTests(StockDefaultsTestCase):
-    # Selected profiles, a custom secret path and CPU and palette values reach Compose.
-    def test_selected_profiles_and_secret_path(self):
+    # Selected profiles, terminal options and palette values reach Compose; secrets come from the settings database.
+    def test_selected_profiles_and_settings(self):
         with TemporaryDirectory() as folder:
             project = Path(folder)
             (project / "config").mkdir()
             (project / "config/config.ini").write_text(
                 "[terminal_server]\nenabled=true\nsecret_file=private/terminal-server.key\ncpus=3\ntool_palette=reduced\n"
             )
-
-            # A dry run refuses a missing key like a real run, and names the command that creates it.
-            with redirect_stderr(io.StringIO()) as errors:
-                self.assertEqual(cli.main(["run", "offline", "--project-dir", folder, "--dry-run"]), 1)
-            self.assertIn("setup terminal-server-key", errors.getvalue())
-
-            # With the key present, the settings resolve to Compose variables.
-            (project / "private").mkdir()
-            (project / "private/terminal-server.key").write_text("k" * 64)
             settings = config.load(DATA / "config", project / "config")
             compose = cli.Compose(project, settings=settings)
-            self.assertEqual(compose.variables()["LOAF_TERMINAL_SECRET_FILE"], str(project / "private/terminal-server.key"))
-            self.assertEqual(compose.variables()["LOAF_TERMINAL_CPUS"], "3")
-            self.assertEqual(compose.variables()["LOAF_TERMINAL_WEBUI_ACCESS"], "admins")
-            self.assertEqual(compose.variables()["LOAF_TERMINAL_TOOL_PALETTE"], "reduced")
+            variables = compose.variables()
+            self.assertNotIn("LOAF_TERMINAL_SECRET_FILE", variables)
+            self.assertEqual(variables["LOAF_TERMINAL_CPUS"], "3")
+            self.assertEqual(variables["LOAF_TERMINAL_WEBUI_ACCESS"], "admins")
+            self.assertEqual(variables["LOAF_TERMINAL_TOOL_PALETTE"], "reduced")
             self.assertEqual(config.Settings().terminal_server_tool_palette, "standard")
-            for mode in ("online", "offline", "build", "stop"):
-                with self.subTest(mode=mode), redirect_stdout(io.StringIO()) as output:
-                    command = ["run", mode] if mode in cli.SERVING else [mode]
-                    self.assertEqual(cli.main([*command, "--project-dir", folder, "--dry-run", "-vv"]), 0)
+            for arguments in (("run", "chat", "--dry-run", "-vv"), ("run", "terminal", "--dry-run", "-vv"),
+                              ("build", "terminal", "--dry-run", "-vv"), ("stop", "terminal", "--dry-run", "-vv")):
+                with self.subTest(arguments=arguments), redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(cli.main([*arguments, "--project-dir", folder]), 0)
                     self.assertIn("--profile terminal", output.getvalue())
-                    # Open WebUI receives the bearer key for its preset connection.
                     self.assertIn("compose.terminal-webui.yml", output.getvalue())
-                    if mode in ("online", "offline"):
-                        self.assertIn("terminal-server", output.getvalue().splitlines()[-2])
-                        self.assertIn("--wait-timeout 300", output.getvalue().splitlines()[-2])
+                    if arguments[0] in ("run", "build"):
+                        self.assertIn("terminal-server", output.getvalue())
+                    if arguments[:2] == ("run", "terminal"):
+                        self.assertIn("--wait-timeout 300", output.getvalue())
+            # The old secret path is ignored and no secret file is created on the host.
+            self.assertFalse((project / "private").exists())
 
         # Without the setting, the terminal profile and overlay stay out of the plan.
         disabled = cli.Compose(DATA, settings=config.Settings()).command(cli.Step(("offline",), ("up",)))
         self.assertNotIn(str(DATA / "compose.terminal-webui.yml"), disabled)
         stop = cli.plan("offline", terminal_server=False)[0]
         self.assertIn("terminal-server", stop.arguments)
-        self.assertEqual(cli.plan("build", terminal_server=True)[-1].arguments[-1], "terminal-server")
 
     # webui_access selects either admins only or every account.
     def test_webui_access_selects_admins_or_every_account(self):
@@ -169,66 +162,62 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             own = {"TERMINAL_SERVER_CONNECTIONS": "[]"}
             self.assertEqual(module.environment(own, key), own)
 
-    # Missing keys, invalid keys and disabled WebUI auth fail before Docker runs.
+    # Terminal secrets live in the settings database; only an unusable legacy key file and disabled WebUI auth fail.
     def test_missing_key_and_disabling_auth_fail_before_docker(self):
         with TemporaryDirectory() as folder:
             project = Path(folder)
             (project / "config").mkdir()
             settings = project / "config/config.ini"
             settings.write_text("[terminal_server]\nenabled=true\n")
-            with patch.object(cli.Compose, "execute") as execute, redirect_stderr(io.StringIO()) as errors:
-                self.assertEqual(cli.main(["run", "offline", "--project-dir", folder]), 1)
-                self.assertIn("Terminal server key file is missing", errors.getvalue())
+            # Without a database, a dry run starts Luntu first and creates the key there; no host key is needed.
+            with patch.object(cli.Compose, "execute") as execute, redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(["run", "chat", "--project-dir", folder, "--dry-run"]), 0)
                 execute.assert_not_called()
+            self.assertFalse((project / "config/secrets").exists())
 
-            # An invalid key is rejected without echoing its contents.
+            # A legacy key file with an unusable value is refused without echoing its contents.
             invalid = "a" * 32 + " b"
-            (project / config.TERMINAL_SECRET).parent.mkdir(parents=True, exist_ok=True)
-            (project / config.TERMINAL_SECRET).write_text(invalid)
-            with patch.object(cli.Compose, "execute") as execute, redirect_stderr(io.StringIO()) as errors:
-                self.assertEqual(cli.main(["run", "offline", "--project-dir", folder]), 1)
-                self.assertIn("Invalid terminal server key", errors.getvalue())
-                self.assertNotIn(invalid, errors.getvalue())
-                execute.assert_not_called()
+            secret_dir = project / "config/secrets"
+            secret_dir.mkdir()
+            (secret_dir / "terminal-server.secret").write_text(invalid)
+            with self.assertRaises(luntu.LuntuError) as raised:
+                luntu.imported_secrets(secret_dir)
+            self.assertIn("Terminal server key", str(raised.exception))
+            self.assertNotIn(invalid, str(raised.exception))
 
             # The terminal requires WebUI authentication.
             settings.write_text("[webui]\nauth=false\n[terminal_server]\nenabled=true\n")
-            with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
-                cli.main(["run", "online", "--project-dir", folder])
-            self.assertIn("auth = true", errors.getvalue())
+            with patch.object(cli.Compose, "execute") as execute, redirect_stderr(io.StringIO()) as errors:
+                self.assertEqual(cli.main(["run", "chat", "--project-dir", folder, "--dry-run"]), 1)
+            self.assertIn("requires [webui] auth = true", errors.getvalue())
+            execute.assert_not_called()
 
-    # The key path is the project config path and at most 512 bytes plus one line ending.
-    def test_terminal_key_uses_the_current_path_and_validates_its_maximum_size(self):
+    # A legacy terminal key file is imported only within the key length limits.
+    def test_legacy_terminal_key_file_is_imported_with_length_limits(self):
         with TemporaryDirectory() as folder:
-            project = Path(folder)
-            settings = project / "config"
-            settings.mkdir()
-            current = project / config.TERMINAL_SECRET
-            self.assertEqual(cli.Compose(project).terminal_secret_file(), current)
-
-            # A missing key fails; the maximum length passes; a second record fails.
-            with self.assertRaises(FileNotFoundError):
-                config.read_terminal_secret(current)
-            current.parent.mkdir(parents=True)
-            current.write_bytes(b"a" * 512 + b"\r\n")
-            config.read_terminal_secret(current)
-            current.write_bytes(b"a" * 512 + b"\r\n\n")
-            with self.assertRaises(config.ConfigError):
-                config.read_terminal_secret(current)
+            secret_dir = Path(folder) / "secrets"
+            secret_dir.mkdir()
+            key = secret_dir / "terminal-server.secret"
+            key.write_bytes(b"a" * 512 + b"\r\n")
+            self.assertEqual(luntu.imported_secrets(secret_dir)["terminal-key"], "a" * 512)
+            key.write_bytes(b"a" * 256 + b"\n" + b"a" * 256)
+            with self.assertRaises(luntu.LuntuError):
+                luntu.imported_secrets(secret_dir)
+            key.write_bytes(b"a" * 513)
+            with self.assertRaises(luntu.LuntuError):
+                luntu.imported_secrets(secret_dir)
 
     # A configured but missing APT source fails before services are changed.
     def test_missing_runtime_apt_source_fails_before_changing_services(self):
         with TemporaryDirectory() as folder:
             project = Path(folder)
             (project / "config").mkdir()
-            (project / config.TERMINAL_SECRET).parent.mkdir(parents=True, exist_ok=True)
-            (project / config.TERMINAL_SECRET).write_text("a" * 32)
             (project / "config/config.ini").write_text(
                 "[terminal_server]\nenabled=true\napt_source_file=config/missing.list\n",
             )
 
             with patch.object(cli.Compose, "execute") as execute, redirect_stderr(io.StringIO()) as errors:
-                self.assertEqual(cli.main(["run", "offline", "--project-dir", folder]), 1)
+                self.assertEqual(cli.main(["run", "terminal", "--project-dir", folder, "--dry-run"]), 1)
             self.assertIn("APT source file is missing", errors.getvalue())
             execute.assert_not_called()
 
@@ -251,7 +240,7 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             # The option is only valid for build or upgrade with the terminal enabled.
             for content, arguments, message in (
                 ("", ("run", "offline", "--with-apt-repos"), "only supported by build and upgrade"),
-                ("", ("build", "--with-apt-repos"), "builds only with [terminal_server] enabled = true"),
+                ("", ("build", "--with-apt-repos"), "builds only with the terminal server switched on"),
             ):
                 settings.write_text(content)
                 with self.subTest(arguments=arguments):
@@ -293,9 +282,7 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             self.assertIn(f"LOAF_TERMINAL_BUILD_APT_REPOSITORY_DIR={project / 'mirror'}", output)
             self.assertNotIn("LOAF_TERMINAL_BUILD_APT_SOURCE_FORMAT", output)
             # Serving applies the repository with its own source file, also without apt_source_file.
-            (project / config.TERMINAL_SECRET).parent.mkdir(parents=True, exist_ok=True)
-            (project / config.TERMINAL_SECRET).write_text("k" * 32)
-            status, output, _ = invoke("run", "offline", "--dry-run", "-vv")
+            status, output, _ = invoke("run", "terminal", "--dry-run", "-vv")
             self.assertEqual(status, 0)
             self.assertIn(f"LOAF_TERMINAL_APT_REPOSITORY_DIR={project / 'mirror'}", output)
             self.assertIn("compose.terminal-apt-repository.yml", output)
@@ -343,18 +330,20 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             self.assertIn(str(source), stdout.getvalue())
             self.assertEqual(run.call_args.kwargs["env"]["LOAF_TERMINAL_BUILD_APT_SOURCE"], source.read_text())
 
-    # Valid keys are returned byte-for-byte; invalid cases raise a config error.
+    # Valid keys are returned without line ending; invalid cases raise a value error in the provisioner.
     def test_terminal_key_format_preserves_the_file_bytes(self):
+        provisioner = load_component("provisioner")
         with TemporaryDirectory() as folder:
             key = Path(folder) / "terminal.key"
             for label, contents, valid in KEY_FORMAT_CASES:
                 with self.subTest(label=label):
                     key.write_bytes(contents)
                     if valid:
-                        self.assertEqual(config.read_terminal_secret(key), contents)
+                        self.assertEqual(provisioner.read_terminal_key(key),
+                                         contents.rstrip(b"\r\n").decode("ascii"))
                     else:
-                        with self.assertRaises(config.ConfigError):
-                            config.read_terminal_secret(key)
+                        with self.assertRaises(ValueError):
+                            provisioner.read_terminal_key(key)
 
 
 # Docker-free provisioner tests that need aiohttp for the app and WebSocket clients (TRM-2, TRM-3, TRM-4, TRM-6, TRM-7, TRM-8).
@@ -1285,15 +1274,12 @@ class TerminalServerDockerTests(unittest.TestCase):
         self.addCleanup(self.remove_terminal_assets, project_name)
         with TemporaryDirectory() as temporary:
             project = Path(temporary)
-            key = project / "terminal-server.key"
-            key.write_text(secrets.token_urlsafe(32), encoding="utf-8")
-            key.chmod(0o600)
             repository = project / "mirror"
             repository.mkdir()
             source = project / "offline.sources"
             source.write_text("Types: deb\nURIs: file:/run/loaf-apt/repository\nSuites: ./\nTrusted: yes\n")
             self.create_apt_repository(project, repository)
-            settings = config.Settings(terminal_server_enabled=True, terminal_server_secret_file=key,
+            settings = config.Settings(terminal_server_enabled=True,
                                        terminal_server_apt_source_file=source,
                                        terminal_server_apt_repository_dir=repository)
             compose = self.fixture_compose(project, project_name, settings)
@@ -1441,9 +1427,6 @@ with urlopen(request, timeout=45) as response:
         self.addCleanup(self.remove_terminal_assets, namespace)
         with TemporaryDirectory() as folder:
             project = Path(folder)
-            key = project / "terminal-server.key"
-            key.write_text(secrets.token_urlsafe(32))
-            key.chmod(0o600)
             source = project / "mirror.list"
             source.write_text("deb http://mirror.invalid/debian trixie main\n")
             compose = cli.Compose(project, namespace=namespace)
@@ -1454,7 +1437,7 @@ with urlopen(request, timeout=45) as response:
                 # Each mode starts the server, opens a workspace and inspects its networks and APT URIs.
                 for keep_defaults in (False, True):
                     with self.subTest(keep_defaults=keep_defaults):
-                        settings = config.Settings(terminal_server_enabled=True, terminal_server_secret_file=key,
+                        settings = config.Settings(terminal_server_enabled=True,
                                                    terminal_server_apt_source_file=source,
                                                    terminal_server_apt_keep_default_sources=keep_defaults)
                         compose_command(self.fixture_compose(project, namespace, settings), start)
@@ -1484,14 +1467,10 @@ with urlopen(request, timeout=45) as response:
         self.addCleanup(self.remove_terminal_assets, namespace)
         with TemporaryDirectory() as folder:
             project = Path(folder)
-            key = project / "terminal-server.key"
-            key.write_text(secrets.token_urlsafe(32))
-            key.chmod(0o600)
             repository = project / "mirror"
             repository.mkdir()
             self.create_apt_repository(project, repository)
-            settings = {"terminal_server_enabled": True, "terminal_server_secret_file": key,
-                        "terminal_server_network": "host"}
+            settings = {"terminal_server_enabled": True, "terminal_server_network": "host"}
             bridge = f"{namespace}-terminal-host"
             compose = self.fixture_compose(project, namespace, config.Settings(**settings))
             start = cli.Step(("terminal",), ("up", "-d", "--no-build", "--pull", "never", "--wait",
@@ -1542,9 +1521,6 @@ with urlopen(request, timeout=45) as response:
             project = Path(folder)
             settings_dir = project / "config"
             settings_dir.mkdir()
-            key = settings_dir / "terminal-server.key"
-            key.write_text(secrets.token_urlsafe(32))
-            key.chmod(0o600)
             with closing(sockets.socket()) as listener:
                 listener.bind(("127.0.0.1", 0))
                 port = listener.getsockname()[1]
@@ -1615,15 +1591,12 @@ with urlopen(request, timeout=45) as response:
         self.addCleanup(self.remove_terminal_assets, project_name)
         with TemporaryDirectory() as temporary:
             project = Path(temporary)
-            key = project / "terminal-server.key"
-            key.write_text(secrets.token_urlsafe(32), encoding="utf-8")
-            key.chmod(0o600)
             source = project / "offline mirror.sources"
             source.write_text("Types: deb\nURIs: http://first.invalid/debian\nSuites: trixie\nComponents: main\n")
             repository = project / "mirror"
             repository.mkdir()
             (repository / "Packages").touch()
-            settings = config.Settings(terminal_server_enabled=True, terminal_server_secret_file=key,
+            settings = config.Settings(terminal_server_enabled=True,
                                        terminal_server_apt_source_file=source,
                                        terminal_server_apt_repository_dir=repository)
             compose = self.fixture_compose(project, project_name, settings)
@@ -1715,11 +1688,6 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
 
         with TemporaryDirectory() as folder:
             project = Path(folder)
-            secret = secrets.token_hex(32).encode() + b"\n"
-            key = project / "source.key"
-            # CodeQL py/clear-text-storage-sensitive-data: a generated fixture key
-            # inside a temporary test project.
-            key.write_bytes(secret)
             archive = project / "exports" / "fixture.tar.gz"
 
             # Seed the user volume, back it up and restore after deleting the images and volumes.
@@ -1727,14 +1695,13 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
             volume_shell(f"install -d -m 0700 /users/{folder_name} && printf 'persistent work' > /users/{folder_name}/code.c"
                          f" && chown 1000:1000 /users/{folder_name}/code.c")
             transfer.backup(project, archive, lambda: None, types=("images", "chats", "terminals"), namespace=namespace,
-                            compression_level=0, terminal_key=key, images=tags)
+                            compression_level=0, images=tags)
             command(["docker", "volume", "rm", *volumes])
             command(["docker", "image", "rm", tags[-1]])
-            target = project / config.TERMINAL_SECRET
             restored = transfer.restore(project, transfer.open_archive(archive), namespace=namespace)
             self.assertEqual(restored.types, ("images", "chats", "terminals"))
-            self.assertEqual(target.read_bytes(), secret)
-            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            # The bearer key stays in the settings database; restore creates no secret file.
+            self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
             self.assertEqual(volume_shell(f"cat /users/{folder_name}/code.c; stat -c ' %u:%g' /users/{folder_name}/code.c;"
                                           f" stat -c ' %a' /users/{folder_name}").split(),
                              ["persistent", "work", "1000:1000", "700"])
@@ -1742,14 +1709,11 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
 
             # The terminal type alone brings the WebUI data that owns its accounts.
             terminal_archive = archive.with_name("terminal-only.tar.gz")
-            transfer.backup(project, terminal_archive, lambda: None, types=("chats", "terminals"), namespace=namespace,
-                            terminal_key=target)
+            transfer.backup(project, terminal_archive, lambda: None, types=("chats", "terminals"), namespace=namespace)
             command(["docker", "volume", "rm", *volumes])
-            target.unlink()
             restored = transfer.restore(project, transfer.open_archive(terminal_archive), ("terminals",),
                                         namespace=namespace)
             self.assertEqual(restored.types, ("chats", "terminals"))
-            self.assertEqual(target.read_bytes(), secret)
             self.assertEqual(volume_shell(f"cat /users/{folder_name}/code.c"), "persistent work")
 
     # Offline and connected workspaces survive a cold restart of their terminal server.
@@ -1780,16 +1744,12 @@ RUN printf '\\n# Provisioner update fixture\\n' >> /opt/loaf-terminal/provisione
             return {}
         return {"com.docker.network.bridge.inhibit_ipv4": "true"}
 
-    # Render the packaged Compose configuration with a generated terminal key.
+    # Render the packaged Compose configuration with a short command timeout.
     @staticmethod
     def render_with_key(folder, project, profiles):
-        key = folder / "terminal-server.key"
-        key.write_text(secrets.token_urlsafe(32), encoding="utf-8")
-        key.chmod(0o600)
         packaged = cli.Compose(folder, project_name=project, files=[DATA / "compose.yml"])
         env = dict(os.environ, **packaged.variables())
-        env.update(LOAF_TERMINAL_SECRET_FILE=str(key), LOAF_TERMINAL_COMMAND_SECONDS="15",
-                   LOAF_TERMINAL_NETWORK="isolated")
+        env.update(LOAF_TERMINAL_COMMAND_SECONDS="15", LOAF_TERMINAL_NETWORK="isolated")
         step = cli.Step(profiles, ("config", "--format", "json"))
 
         return json.loads(compose_command(packaged, step, env=env))

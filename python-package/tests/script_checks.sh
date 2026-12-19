@@ -111,7 +111,7 @@ case "${1:-}" in
         test "$(grep -c '^FROM ' /ollama/config/sample:latest.model)" = 2
         ! compgen -G '/ollama/config/*.tmp.*' >/dev/null || fail 'temporary export left behind'
         ;;
-    export-directory)
+    backup-directory)
         mkdir /ollama/config/sample:latest.model
         if /tmp/export-modelfiles sample:latest >/dev/null 2>&1; then fail 'export accepted directory as destination'; fi
         test -z "$(find /ollama/config -type f -print)"

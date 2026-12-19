@@ -48,57 +48,71 @@
 		<button class="btn" data-testid="restore-defaults" disabled={!data?.missing_defaults.length || !online || !can('m.download')} onclick={() => runCommand({ type: 'models.restore' })}>Restore default models</button>
 	{/snippet}
 
-	{#if data}
-		{#if data.error}<div class="card error small" role="alert">{data.error}</div>{/if}
-		<div class="card dl">
-			<h2>Download from Hugging Face</h2>
-			<div class="row wrap end">
-				<div class="seg" role="group" aria-label="Use the model for">
-					{#each ['chat', 'research'] as k}<button data-testid="model-kind" aria-pressed={kind === k} class:on={kind === k} onclick={() => (kind = k as Kind)}>{k === 'chat' ? 'Chat' : 'Research'}</button>{/each}
-				</div>
-				<label class="field grow"><span>{kind === 'chat' ? 'GGUF repository and quantization' : 'Safetensors repository'}</span>
-					<input data-testid="model-repo" bind:value={repo} placeholder={kind === 'chat' ? 'OWNER/REPO:Q4_K_M' : 'OWNER/REPO'} autocomplete="off" spellcheck="false" />
-				</label>
-				<button class="btn primary" data-testid="model-download" disabled={!online || !can('m.download') || !valid} onclick={download}>Download</button>
+	{#if data?.error}<div class="card error small" role="alert">{data.error}</div>{/if}
+	<div class="card dl">
+		<h2>Download from Hugging Face</h2>
+		<div class="row wrap end">
+			<div class="seg" role="group" aria-label="Use the model for">
+				{#each ['chat', 'research'] as k}<button data-testid="model-kind" aria-pressed={kind === k} class:on={kind === k} onclick={() => (kind = k as Kind)}>{k === 'chat' ? 'Chat' : 'Research'}</button>{/each}
 			</div>
-			<p class="muted small">{online ? 'Luntu pins the current commit and checks every file against its SHA-256.' : 'loaf is offline: downloads need the internet.'}</p>
+			<label class="field grow"><span>{kind === 'chat' ? 'GGUF repository and quantization' : 'Safetensors repository'}</span>
+				<input data-testid="model-repo" bind:value={repo} placeholder={kind === 'chat' ? 'OWNER/REPO:Q4_K_M' : 'OWNER/REPO'} autocomplete="off" spellcheck="false" />
+			</label>
+			<button class="btn primary" data-testid="model-download" disabled={!data || !online || !can('m.download') || !valid} onclick={download}>Download</button>
 		</div>
-		{#each groups as g (g.kind)}
-			{@const list = rows(g.kind)}
-			<section class="group">
-				<h2>{g.title}</h2>
-				{#if list.length}
-					<div class="card flush">
-						<table class="mid" data-testid="models-{g.kind}">
-							<thead><tr>
-								<SortHead sort={sorts[g.kind]} key="name" label="Name" testid="models-{g.kind}-sort-name" /><th>Origin</th>
-								<SortHead sort={sorts[g.kind]} key="size" label="Size" testid="models-{g.kind}-sort-size" />
-								<SortHead sort={sorts[g.kind]} key="time" label="Downloaded" testid="models-{g.kind}-sort-time" /><th></th>
-							</tr></thead>
-							<tbody>
-								{#each list as m (m.name)}
-									{@const editing = renaming?.kind === g.kind && renaming.name === m.name}
-									<tr data-testid="model-row" data-model={m.name}>
-										<th scope="row">
-											{#if editing && renaming}<input aria-label="New name" data-testid="model-rename-input" bind:value={renaming.to}
-												onkeydown={(e) => { if (e.key === 'Enter') rename(); if (e.key === 'Escape') renaming = null; }} />{:else}{m.name}{/if}
-										</th>
-										<td class="muted small">{m.source}</td>
-										<td class="nowrap">{sizeText(m.size)}</td>
-										<td class="muted small nowrap">{dateText(m.time)}</td>
-										<td><div class="btns">
-											<button class="btn" data-testid="model-rename" disabled={!can('m.edit')} onclick={() => (editing ? rename() : (renaming = { kind: g.kind, name: m.name, to: m.name }))}>{editing ? 'Save' : 'Rename'}</button>
-											<button class="btn danger" data-testid="model-delete" disabled={!can('m.edit')} onclick={() => remove(g.kind, m)}>Delete</button>
-										</div></td>
-									</tr>
-								{/each}
-							</tbody>
-						</table>
-					</div>
-				{:else}<p class="muted">{g.empty}</p>{/if}
-			</section>
-		{/each}
-	{:else}<div class="muted">Loading...</div>{/if}
+		<p class="muted small">{!data ? 'Loading deployment mode...' : online ? 'Luntu pins the current commit and checks every file against its SHA-256.' : 'loaf is offline: downloads need the internet.'}</p>
+	</div>
+	{#each groups as g (g.kind)}
+		{@const list = rows(g.kind)}
+		<section class="group">
+			<h2>{g.title}</h2>
+			{#if data === null}
+				<div class="card flush" data-testid="models-loading" style="padding:0;overflow-x:auto">
+					<table class="mid" aria-busy="true" aria-label="Loading {g.title}">
+						<thead><tr><th>Name</th><th>Origin</th><th>Size</th><th>Downloaded</th><th></th></tr></thead>
+						<tbody>
+							{#each Array(4) as _, i (i)}
+								<tr class="placeholder-row">
+									<td><span class="skeleton" style="width:{120 + i * 18}px"></span></td>
+									<td><span class="skeleton" style="width:72px"></span></td>
+									<td><span class="skeleton" style="width:56px"></span></td>
+									<td><span class="skeleton" style="width:76px"></span></td><td></td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			{:else if list.length}
+				<div class="card flush">
+					<table class="mid" data-testid="models-{g.kind}">
+						<thead><tr>
+							<SortHead sort={sorts[g.kind]} key="name" label="Name" testid="models-{g.kind}-sort-name" /><th>Origin</th>
+							<SortHead sort={sorts[g.kind]} key="size" label="Size" testid="models-{g.kind}-sort-size" />
+							<SortHead sort={sorts[g.kind]} key="time" label="Downloaded" testid="models-{g.kind}-sort-time" /><th></th>
+						</tr></thead>
+						<tbody>
+							{#each list as m (m.name)}
+								{@const editing = renaming?.kind === g.kind && renaming.name === m.name}
+								<tr data-testid="model-row" data-model={m.name}>
+									<th scope="row">
+										{#if editing && renaming}<input aria-label="New name" data-testid="model-rename-input" bind:value={renaming.to}
+											onkeydown={(e) => { if (e.key === 'Enter') rename(); if (e.key === 'Escape') renaming = null; }} />{:else}{m.name}{/if}
+									</th>
+									<td class="muted small">{m.source}</td>
+									<td class="nowrap">{sizeText(m.size)}</td>
+									<td class="muted small nowrap">{dateText(m.time)}</td>
+									<td><div class="btns">
+										<button class="btn" data-testid="model-rename" disabled={!can('m.edit')} onclick={() => (editing ? rename() : (renaming = { kind: g.kind, name: m.name, to: m.name }))}>{editing ? 'Save' : 'Rename'}</button>
+										<button class="btn danger" data-testid="model-delete" disabled={!can('m.edit')} onclick={() => remove(g.kind, m)}>Delete</button>
+									</div></td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			{:else}<p class="muted">{g.empty}</p>{/if}
+		</section>
+	{/each}
 </SystemPage>
 
 <style>
@@ -110,4 +124,6 @@
 	.group { display: grid; gap: 8px; }
 	.group p { margin: 0; }
 	td, th { width: auto; }
+	.skeleton { display: inline-block; height: 14px; border-radius: 7px; background: linear-gradient(90deg, var(--bg-sunk) 25%, var(--bg-hover) 50%, var(--bg-sunk) 75%); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
+	@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 </style>

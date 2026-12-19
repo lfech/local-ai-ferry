@@ -1,0 +1,346 @@
+# tests/test_commands.py - Typed commands of Luntu's control center: validation, previews, permissions and fixed argv.
+"""The command registry runs everywhere: validation and previews use a real system.View over a scripted Docker Engine,
+and the mutating argv commands are recorded without a Docker daemon."""
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from loaf import cli, commands, luntu, services, store, system
+
+
+PROJECT_LABEL = "com.docker.compose.project"
+
+
+class FakeEngine:
+    def __init__(self):
+        self.containers_data = []
+        self.images_data = {}
+        self.volumes_data = []
+        self.dangling_data = []
+        self.cache_data = []
+        self.digest_value = "sha256:" + "ab" * 32
+        self.forgotten = 0
+
+    def containers(self):
+        return list(self.containers_data)
+
+    def image(self, name):
+        return self.images_data.get(name)
+
+    def dangling_images(self, project):
+        return list(self.dangling_data)
+
+    def volumes(self):
+        return list(self.volumes_data)
+
+    def build_cache(self):
+        return list(self.cache_data)
+
+    def digest(self, reference):
+        return self.digest_value
+
+    def forget(self):
+        self.forgotten += 1
+
+
+class Recorder(commands.Reporter):
+    """Records the fixed argv commands instead of running Docker."""
+
+    def __init__(self):
+        super().__init__()
+        self.argv = []
+
+    def docker_run(self, arguments, *, cwd=None, input_text=None):
+        self.argv.append([str(part) for part in arguments])
+        self.add_docker(cli.display_command(arguments))
+        return None
+
+
+def volume(key, project="loaf", size=123, created="2026-12-19T00:00:00.000000000Z"):
+    name = f"{project}-{key}"
+    return {"Name": name, "Labels": {PROJECT_LABEL: project}, "CreatedAt": created, "Driver": "local",
+            "Mountpoint": f"/var/lib/docker/volumes/{name}/_data", "UsageData": {"Size": size}}
+
+
+def image_data(identifier="sha256:image", size=1000):
+    return {"Id": identifier, "Size": size, "Created": "2026-12-19T00:00:00Z", "Labels": {}}
+
+
+class CommandTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="loaf-commands-")
+        self.addCleanup(self.temp.cleanup)
+        self.project = Path(self.temp.name) / "project"
+        self.project.mkdir()
+        self.store = store.Store(str(Path(self.temp.name) / "loaf.db"))
+        self.addCleanup(self.store.close)
+        self.addCleanup(self.store.close)
+        self.engine = FakeEngine()
+        self.arguments = ["--project-dir", str(self.project), "--namespace="]
+        self.runtime = commands.Runtime(self.arguments, self.store, self.engine)
+        self.view = self.make_view()
+
+    def make_view(self):
+        return system.View(cli.deployment_scope(self.arguments), self.store, self.engine)
+
+    def online(self):
+        self.store.save({"online.enabled": "true"})
+        return self.make_view()
+
+    # --- Registry ---
+    def test_the_registry_covers_every_control_center_command_and_permission(self):
+        expected = {
+            "service.start": "s.services", "service.stop": "s.services", "service.recreate": "s.services",
+            "services.start": "s.services", "services.stop": "s.services", "mode.set": "s.mode",
+            "image.build": "s.images", "image.rebuild": "s.images", "image.upgrade": "s.images",
+            "image.delete": "s.images", "image.pin": "s.images", "image.unpin": "s.images",
+            "images.build": "s.images", "images.upgrade": "s.images", "images.clean": "s.images",
+            "cache.clean": "s.images", "volume.delete": "x.volumes", "config.save": "s.config",
+            "config.apply": "s.config", "secret.renew": "x.secrets", "model.download": "m.download",
+            "model.delete": "m.edit", "model.rename": "m.edit", "models.restore": "m.download",
+        }
+        self.assertEqual({kind: command.permission for kind, command in commands.COMMANDS.items()}, expected)
+        with self.assertRaises(commands.UnknownCommandError):
+            commands.lookup("shell.exec")
+        with self.assertRaises(commands.UnknownCommandError):
+            commands.build_preview("nope", {"type": "nope"}, self.view)
+
+    # --- Services and mode ---
+    def test_service_previews_match_the_frontend_contract(self):
+        preview = commands.build_preview("service.stop", {"type": "service.stop", "service": "telemetry"}, self.view)
+        self.assertEqual(preview, {
+            "title": "Stop Telemetry collector?", "text": "Its data stays. You can start it again here.",
+            "docker": ["docker compose stop insight-telemetry"], "verb": "Stop", "danger": True, "reconnects": False,
+        })
+        online_view = self.online()
+        start = commands.build_preview("service.start", {"type": "service.start", "service": "ollama"}, online_view)
+        self.assertEqual(start["title"], "Start Ollama?")
+        self.assertEqual(start["docker"], ["docker compose up -d --no-build --pull never --wait ollama-connected"])
+        self.assertFalse(start["danger"])
+        self.assertFalse(start["reconnects"])
+        recreate = commands.build_preview("service.recreate", {"type": "service.recreate", "service": "luntu"},
+                                          self.view)
+        self.assertTrue(recreate["reconnects"])
+        self.assertEqual(recreate["title"], "Recreate Luntu?")
+        self.assertIn("force-recreate", recreate["docker"][0])
+
+    def test_services_validate_against_the_deployment_tables(self):
+        for kind, body in (("service.start", {"service": "nope"}), ("service.stop", {"service": "luntu"}),
+                           ("service.recreate", {"service": None})):
+            with self.subTest(kind=kind, body=body):
+                with self.assertRaises(commands.CommandError):
+                    commands.build_preview(kind, {"type": kind, **body}, self.view)
+        with self.assertRaisesRegex(commands.CommandError, "Luntu keeps running"):
+            commands.build_preview("service.stop", {"type": "service.stop", "service": "luntu"}, self.view)
+
+    def test_services_start_stop_and_mode_previews(self):
+        start = commands.build_preview("services.start", {"type": "services.start"}, self.view)
+        self.assertEqual(start["docker"], ["docker compose up -d --no-build --pull never --wait"])
+        stop = commands.build_preview("services.stop", {"type": "services.stop"}, self.view)
+        self.assertTrue(stop["danger"])
+        self.assertEqual(stop["docker"], ["docker compose stop (every service except Luntu)"])
+        online = commands.build_preview("mode.set", {"type": "mode.set", "online": True}, self.view)
+        self.assertEqual(online["title"], "Put loaf online?")
+        self.assertEqual(online["docker"], ["docker compose stop ollama-offline open-webui",
+                                            "docker compose up -d --wait ollama-connected open-webui-online"])
+        offline = commands.build_preview("mode.set", {"type": "mode.set", "online": False}, self.view)
+        self.assertEqual(offline["title"], "Put loaf offline?")
+        self.assertTrue(offline["danger"])
+        with self.assertRaisesRegex(commands.CommandError, "online must be true or false"):
+            commands.build_preview("mode.set", {"type": "mode.set", "online": "true"}, self.view)
+
+    # --- Images ---
+    def test_image_previews_and_pin_validation(self):
+        build = commands.build_preview("image.build", {"type": "image.build", "image": "swift"}, self.view)
+        self.assertEqual((build["title"], build["docker"]),
+                         ("Build MS-SWIFT worker?", ["docker compose build swift"]))
+        rebuild = commands.build_preview("image.rebuild", {"type": "image.rebuild", "image": "ollama"}, self.view)
+        self.assertEqual((rebuild["title"], rebuild["docker"]),
+                         ("Rebuild Ollama?", ["docker compose build ollama"]))
+        upgrade = commands.build_preview("image.upgrade", {"type": "image.upgrade", "image": "webui"}, self.view)
+        self.assertEqual((upgrade["title"], upgrade["docker"]),
+                         ("Upgrade Open WebUI?", ["docker compose build --pull webui"]))
+        self.assertEqual(commands.build_preview("images.build", {"type": "images.build"}, self.view)["docker"],
+                         ["docker compose build (missing images)"])
+        self.assertEqual(commands.build_preview("images.upgrade", {"type": "images.upgrade"}, self.view)["docker"],
+                         ["docker compose build --pull"])
+        clean = commands.build_preview("images.clean", {"type": "images.clean"}, self.view)
+        self.assertEqual((clean["docker"], clean["danger"]), (["docker image prune"], True))
+        cache = commands.build_preview("cache.clean", {"type": "cache.clean"}, self.view)
+        self.assertEqual((cache["docker"], cache["danger"]), (["docker builder prune"], True))
+        with self.assertRaisesRegex(commands.CommandError, "not an image of this deployment"):
+            commands.build_preview("image.build", {"type": "image.build", "image": "../swift"}, self.view)
+
+        reference = "ollama/ollama:0.80.0@sha256:" + "ab" * 32
+        pin = commands.build_preview("image.pin", {"type": "image.pin", "image": "ollama", "reference": reference},
+                                     self.view)
+        self.assertEqual((pin["title"], pin["docker"], pin["verb"]),
+                         ("Pin this version and rebuild?", ["docker compose build --pull ollama"], "Pin and rebuild"))
+        unpin = commands.build_preview("image.unpin", {"type": "image.unpin", "image": "ollama"}, self.view)
+        self.assertEqual((unpin["title"], unpin["docker"], unpin["verb"]),
+                         ("Use the shipped version?", ["docker compose build ollama"], "Use shipped version"))
+        for bad in ("ollama:0.80.0", "ollama:0.80.0@sha256:abc", "not a reference"):
+            with self.subTest(reference=bad):
+                with self.assertRaisesRegex(commands.CommandError, "tag and a digest"):
+                    commands.build_preview("image.pin", {"type": "image.pin", "image": "ollama", "reference": bad},
+                                           self.view)
+        with self.assertRaises(commands.CommandError):
+            commands.build_preview("image.unpin", {"type": "image.unpin", "image": "luntu"}, self.view)
+
+    def test_image_delete_checks_docker_state_and_runs_fixed_tags(self):
+        tag = "loaf/open-terminal:latest"
+        self.engine.images_data[tag] = image_data("sha256:terminal")
+        self.engine.images_data["loaf/luntu:latest"] = image_data("sha256:luntu")
+        view = self.make_view()
+        preview = commands.build_preview("image.delete", {"type": "image.delete", "image": "terminal"}, view)
+        self.assertEqual(preview["docker"], ["docker image rm loaf/terminal:latest"])
+        with self.assertRaisesRegex(commands.CommandError, "in use or not built"):
+            commands.build_preview("image.delete", {"type": "image.delete", "image": "luntu"}, view)
+        recorder = Recorder()
+        commands.run("image.delete", {"image": "terminal"}, self.runtime, recorder)
+        self.assertEqual(recorder.argv, [["docker", "image", "rm", tag]])
+        self.assertEqual(recorder.docker, [f"docker image rm {tag}"])
+
+    # --- Volumes ---
+    def test_volume_delete_validates_and_runs_the_volume_name(self):
+        self.engine.volumes_data = [volume("chats"), volume("luntu")]
+        view = self.make_view()
+        preview = commands.build_preview("volume.delete", {"type": "volume.delete", "volume": "chats"}, view)
+        self.assertEqual(preview["title"], "Delete loaf-chats?")
+        self.assertEqual(preview["docker"], ["docker volume rm loaf-chats"])
+        self.assertTrue(preview["danger"])
+        with self.assertRaisesRegex(commands.CommandError, "In use: It holds the settings and secrets"):
+            commands.build_preview("volume.delete", {"type": "volume.delete", "volume": "luntu"}, view)
+        for bad in (None, "missing", "../chats"):
+            with self.subTest(volume=bad):
+                with self.assertRaises(commands.CommandError):
+                    commands.build_preview("volume.delete", {"type": "volume.delete", "volume": bad}, view)
+        recorder = Recorder()
+        commands.run("volume.delete", {"volume": "chats"}, self.runtime, recorder)
+        self.assertEqual(recorder.argv, [["docker", "volume", "rm", "loaf-chats"]])
+
+    def test_clean_commands_run_fixed_docker_argv(self):
+        recorder = Recorder()
+        commands.run("images.clean", {}, self.runtime, recorder)
+        commands.run("cache.clean", {}, self.runtime, recorder)
+        self.assertEqual(recorder.argv, [
+            ["docker", "image", "prune", "--force", "--filter", "label=com.docker.compose.project=loaf"],
+            ["docker", "builder", "prune", "--force"],
+        ])
+
+    # --- Configuration ---
+    def test_config_validation_previews_and_save(self):
+        preview = commands.build_preview("config.save",
+                                          {"type": "config.save", "changes": {"webui.port": "3001"}}, self.view)
+        self.assertEqual((preview["title"], preview["text"], preview["docker"], preview["verb"]),
+                         ("Save for later?", "1 settings are saved. Nothing restarts until you apply.", [], "Save"))
+        apply = commands.build_preview("config.apply",
+                                       {"type": "config.apply", "changes": {"webui.port": "3001"}}, self.view)
+        self.assertEqual(apply["text"], "loaf recreates Open WebUI.")
+        self.assertEqual(apply["docker"], ["docker compose up -d --no-build --pull never --wait (changed services)"])
+        no_op = commands.build_preview("config.apply", {"type": "config.apply", "changes": {}}, self.view)
+        self.assertEqual((no_op["text"], no_op["docker"]), ("Nothing has to restart.", []))
+        with self.assertRaisesRegex(commands.CommandError, "no such setting"):
+            commands.build_preview("config.save", {"type": "config.save", "changes": {"nope": "1"}}, self.view)
+        with self.assertRaises(commands.CommandError):
+            commands.build_preview("config.save", {"type": "config.save", "changes": {"webui.port": 3001}}, self.view)
+        with self.assertRaisesRegex(commands.CommandError, "whole number"):
+            commands.build_preview("config.save", {"type": "config.save", "changes": {"webui.port": "abc"}},
+                                   self.view)
+        commands.run("config.save", {"changes": {"webui.port": "3001"}}, self.runtime)
+        self.assertEqual(self.store.settings()["webui.port"], "3001")
+        copy = luntu.copy_path(self.project, "loaf")
+        self.assertIn("port = 3001", copy.read_text(encoding="utf-8"))
+
+    # --- Secrets ---
+    def test_secret_renew_requires_a_stored_renewable_secret(self):
+        self.store.set_secrets({"luntu-guard-key": "guard-secret", "luntu-admin-password": "first-password-123"})
+        view = self.make_view()
+        preview = commands.build_preview("secret.renew", {"type": "secret.renew", "secret": "luntu-guard-key"}, view)
+        self.assertEqual(preview["title"], "Renew Luntu guard key?")
+        self.assertTrue(preview["danger"])
+        self.assertEqual(preview["docker"],
+                         ["docker compose up -d --no-build --pull never --wait (services that use it)"])
+        for bad in ("nope", "luntu-admin-password", "terminal-key"):
+            with self.subTest(secret=bad):
+                with self.assertRaisesRegex(commands.CommandError, "cannot be renewed"):
+                    commands.build_preview("secret.renew", {"type": "secret.renew", "secret": bad}, view)
+
+    # --- Models ---
+    def inventory(self, chat=(), research=()):
+        return {"chat": list(chat), "research": list(research)}
+
+    def test_model_download_validation_and_preview(self):
+        with self.assertRaisesRegex(commands.CommandError, "offline"):
+            commands.build_preview("model.download", {"type": "model.download", "model": "owner/repo:Q4_K_M"},
+                                   self.view)
+        view = self.online()
+        preview = commands.build_preview("model.download", {"type": "model.download",
+                                                             "model": "owner/repo:Q4_K_M"}, view)
+        self.assertEqual(preview["title"], "Download owner/repo:Q4_K_M?")
+        self.assertEqual(preview["verb"], "Download")
+        for bad in ("owner/repo", "../owner/repo:Q4_K_M", "owner/repo;ls:Q4_K_M", "a/b/c:Q4_K_M", None):
+            with self.subTest(model=bad):
+                with self.assertRaisesRegex(commands.CommandError, "OWNER/REPO:QUANT"):
+                    commands.build_preview("model.download", {"type": "model.download", "model": bad}, view)
+
+    def test_model_delete_and_rename_validate_model_rows(self):
+        rows = self.inventory(
+            chat=[{"name": "granite-4.0-h-350m:latest", "source": "hf", "size": 10, "time": "2026-12-19T00:00:00Z"}],
+            research=[{"name": "extra-model", "path": "/models/extra-model", "source": "hf",
+                       "size": 20, "time": "2026-12-19T00:00:00Z"}])
+        with mock.patch.object(system.View, "inventory", return_value=rows):
+            view = self.make_view()
+            delete = commands.build_preview("model.delete", {"type": "model.delete", "kind": "chat",
+                                                             "name": "granite-4.0-h-350m:latest"}, view)
+            self.assertEqual(delete["text"], "This is a default model. loaf does not download it again unless you restore it.")
+            self.assertTrue(delete["danger"])
+            other = commands.build_preview("model.delete", {"type": "model.delete", "kind": "research",
+                                                            "name": "extra-model"}, view)
+            self.assertEqual(other["text"], "Chats or trainings that used it need another model.")
+            rename = commands.build_preview("model.rename", {"type": "model.rename", "kind": "chat",
+                                                             "name": "granite-4.0-h-350m:latest", "new": "tiny:latest"},
+                                            view)
+            self.assertEqual((rename["title"], rename["text"]), ("Rename granite-4.0-h-350m:latest?",
+                                                                 "The new name is tiny:latest."))
+            with self.assertRaisesRegex(commands.CommandError, "letters, digits, dot, hyphen and colon"):
+                commands.build_preview("model.rename", {"type": "model.rename", "kind": "chat",
+                                                        "name": "granite-4.0-h-350m:latest", "new": "bad name"}, view)
+            with self.assertRaisesRegex(commands.CommandError, "No such model"):
+                commands.build_preview("model.delete", {"type": "model.delete", "kind": "chat", "name": "missing"},
+                                       view)
+            with self.assertRaisesRegex(commands.CommandError, "No such model"):
+                commands.build_preview("model.rename", {"type": "model.rename", "kind": "other",
+                                                        "name": "x", "new": "y"}, view)
+
+    def test_models_restore_requires_online_and_missing_defaults(self):
+        with self.assertRaisesRegex(commands.CommandError, "offline"):
+            commands.build_preview("models.restore", {"type": "models.restore"}, self.view)
+        view = self.online()
+        with mock.patch.object(system.View, "inventory", return_value=self.inventory()):
+            preview = commands.build_preview("models.restore", {"type": "models.restore"}, view)
+            self.assertEqual(preview["title"], "Restore the default models?")
+            self.assertEqual(preview["text"],
+                             "loaf downloads granite-4.0-h-350m:latest and qwen2.5-0.5b-instruct again.")
+        present = self.inventory(
+            chat=[{"name": "granite-4.0-h-350m:latest", "source": "hf", "size": 10, "time": None}],
+            research=[{"name": "qwen2.5-0.5b-instruct", "path": "/models/qwen2.5-0.5b-instruct", "source": "hf",
+                       "size": 20, "time": None}])
+        with mock.patch.object(system.View, "inventory", return_value=present):
+            with self.assertRaisesRegex(commands.CommandError, "No default model is missing"):
+                commands.build_preview("models.restore", {"type": "models.restore"}, view)
+
+    def test_command_text_matches_the_activity_request_format(self):
+        self.assertEqual(commands.command_text("service.stop", {"service": "telemetry"}),
+                         "service.stop telemetry")
+        self.assertEqual(commands.command_text("model.rename", {"kind": "chat", "name": "old", "new": "new"}),
+                         "model.rename chat old new")
+        self.assertEqual(commands.command_text("config.save", {"changes": {"webui.port": "3001"}}), "config.save")
+        self.assertEqual(commands.command_text("secret.show", {"secret": "luntu-guard-key"}),
+                         "secret.show luntu-guard-key")
+
+
+if __name__ == "__main__":
+    unittest.main()

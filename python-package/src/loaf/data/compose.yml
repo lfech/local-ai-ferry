@@ -443,6 +443,8 @@ services:
     mem_limit: 2g
     working_dir: /opt/luntu
     command: [python3, -m, luntu.app]
+    environment:
+      LOAF_LUNTU_GUARD: http://luntu-guard:8091
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m
     volumes:

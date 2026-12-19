@@ -17,7 +17,7 @@ from . import assets, docs, locks, resources, services, transfer
 MARKER = "# loaf Bash completion"
 SYSTEM_PATH = Path("/usr/share/bash-completion/completions/loaf")
 BASH_COMPLETION = Path("/usr/share/bash-completion/bash_completion")
-DIRECTORY_OPTIONS = ("--project-dir", "--config-dir", "--export-dir", "--default-config-dir", "--repository-dir", "--to")
+DIRECTORY_OPTIONS = ("--project-dir", "--config-dir", "--backup-dir", "--default-config-dir", "--repository-dir", "--to")
 TOP = "."
 SINGLE_ARGUMENT = ("docs",)
 

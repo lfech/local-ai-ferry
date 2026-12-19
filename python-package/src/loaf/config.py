@@ -19,6 +19,8 @@ from . import acceleration, assets
 CONFIG_NAME = "config.ini"
 # Beside config.ini in every layer: this installation's own values, overriding the file key by key and kept out of Git.
 LOCAL_CONFIG_NAME = "config.local.ini"
+# Settings copied from Luntu's database for CLI-only use; highest local precedence.
+LOCAL_UI_CONFIG_NAME = "config.local.ui"
 # The default deployment's namespace. [launcher] namespace = NAME selects the namespace loaf-NAME.
 DEPLOYMENT = "loaf"
 # The system layer between the packaged defaults and a project's config/.
@@ -528,6 +530,7 @@ class Settings:
     rocr_visible_devices: str = setting("ollama", str, "")
     rocdxg_dir: Path = setting("ollama", absolute_path_value, Path("/opt/rocm"), env="LOAF_ROCDXG_DIR")
 
+    webui_enabled: bool = setting("webui", boolean_value, True, key="enabled", env="LOAF_WEBUI_ENABLED")
     bind_address: str = setting("webui", address_value, "127.0.0.1", env="LOAF_WEBUI_BIND_ADDRESS")
     port: int = setting("webui", port_value, 3000, env="LOAF_WEBUI_PORT")
     auth: bool = setting("webui", boolean_value, True, env="LOAF_WEBUI_AUTH")
@@ -549,7 +552,7 @@ class Settings:
     # The one switch of the whole deployment: no service has an online setting of its own (CTL-4).
     online: bool = setting("online", boolean_value, False, key="enabled")
 
-    export_dir: Path = setting("transfer", path_value, Path("exports"))
+    backup_dir: Path = setting("transfer", path_value, Path("exports"))
     # An export without types takes these volumes, image groups and parts, as far as the deployment has them.
     default_volumes_included: tuple[str, ...] = setting(
         "transfer", choice_list(TRANSFER_VOLUMES), tuple(name for name in TRANSFER_VOLUMES if name != "models-training"))
@@ -738,7 +741,7 @@ _ONLINE_REPLACEMENT = "One switch decides for the whole deployment: 'loaf run on
 RETIRED_SETTINGS = {
     ("transfer", "export_models"): "Save a chat model's Modelfile with 'loaf model export NAME --to DIR'.",
     ("transfer", "import_models"): "Ollama's next start replays the saved Modelfiles; 'loaf import' starts nothing.",
-    ("transfer", "backup_dir"): "Use [transfer] export_dir; the default folder is now exports/.",
+    ("transfer", "export_dir"): "Use [transfer] backup_dir; the setting was renamed.",
     ("transfer", "backup_version_min"): "Use [transfer] archive_version_min.",
     **{(section, "include_in_backup"): _INCLUDE_REPLACEMENT
        for section in ("terminal_server", "mcpo", "web_search", "insight.openlit")},
@@ -828,10 +831,11 @@ def in_database(name: str) -> bool:
 
 # The text of every setting that belongs into the settings database, merged from the layers: its first content and the
 # defaults of later additions (CFG-1).
-def layer_texts(*directories: Path, system: bool = False) -> dict[str, str]:
+def layer_texts(*directories: Path, system: bool = False, include_ui: bool = True) -> dict[str, str]:
     texts = {}
+    names = (CONFIG_NAME, LOCAL_CONFIG_NAME, LOCAL_UI_CONFIG_NAME) if include_ui else (CONFIG_NAME, LOCAL_CONFIG_NAME)
     for directory in dict.fromkeys(directories):
-        for name in (CONFIG_NAME, LOCAL_CONFIG_NAME):
+        for name in names:
             texts.update({f"{section}.{key}": value for (section, key), value in read_texts(directory / name).items()})
     if system and texts.get("research.ui.sources_dir") == str(SOURCES_DIR):
         texts["research.ui.sources_dir"] = str(SYSTEM_SOURCES_DIR)
@@ -905,7 +909,7 @@ def layers(defaults: Path, local: Path) -> tuple[Path, ...]:
 
     if "system_config" in values:
         system = values["system_config"]
-    for name in (CONFIG_NAME, LOCAL_CONFIG_NAME):
+    for name in (CONFIG_NAME, LOCAL_CONFIG_NAME, LOCAL_UI_CONFIG_NAME):
         if system is not None and "system_config" in _read_values(system / name):
             raise ConfigError(f"{system / name}: set [launcher] system_config only in a project's {CONFIG_NAME}.")
 
@@ -915,7 +919,8 @@ def layers(defaults: Path, local: Path) -> tuple[Path, ...]:
 # One layer's values: config.ini, then the keys of config.local.ini beside it. Each file is read and checked alone, so an
 # error names the file that holds it.
 def _layer_values(directory: Path) -> dict:
-    return {**_read_values(directory / CONFIG_NAME), **_read_values(directory / LOCAL_CONFIG_NAME)}
+    return {**_read_values(directory / CONFIG_NAME), **_read_values(directory / LOCAL_CONFIG_NAME),
+            **_read_values(directory / LOCAL_UI_CONFIG_NAME)}
 
 
 # Read one file's entries as text, by section and key.

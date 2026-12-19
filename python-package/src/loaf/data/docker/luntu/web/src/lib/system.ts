@@ -69,9 +69,11 @@ export interface ServiceRow {
 export interface Overview {
 	online: boolean;
 	cards: { label: string; value: string }[];
-	groups: { title: string; services: ServiceRow[] }[];
+	groups: { id: string; title: string; services: ServiceRow[] }[];
 }
 export interface Setting {
+	group?: string;
+	depends?: string;
 	key: string;
 	label: string;
 	help: string;

@@ -15,11 +15,14 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
+import tarfile
 import time
+from pathlib import PurePosixPath
+from urllib.parse import quote
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
-from . import autobatch, datasets, files, jobs, metrics, models, privileges, recipes, signing
+from . import autobatch, control, datasets, files, jobs, metrics, models, privileges, recipes, signing
 from .store import ACTIVE, Store, new_id
 
 LOG = logging.getLogger("luntu.app")
@@ -52,6 +55,8 @@ class Settings:
     signing_key_file: str = "/run/secrets/research-ui-signing"
     runner_url: str = "http://luntu-runner:8090"
     runner_key_file: str = "/run/secrets/luntu-runner-key"
+    guard_url: str = "http://luntu-guard:8091"
+    guard_key_file: str = "/run/secrets/luntu-guard-key"
     online: bool = False
     prepare: bool = False
     poll_seconds: float = 2.0
@@ -65,6 +70,8 @@ class Settings:
                    signing_key_file=env.get("LOAF_LUNTU_SIGNING_KEY_FILE", "/run/secrets/research-ui-signing"),
                    runner_url=env.get("LOAF_LUNTU_RUNNER", "http://luntu-runner:8090"),
                    runner_key_file=env.get("LOAF_LUNTU_RUNNER_KEY_FILE", "/run/secrets/luntu-runner-key"),
+                   guard_url=env.get("LOAF_LUNTU_GUARD", "http://luntu-guard:8091"),
+                   guard_key_file=env.get("LOAF_LUNTU_GUARD_KEY_FILE", "/run/secrets/luntu-guard-key"),
                    online=env.get("LOAF_RESEARCH_UI_ONLINE") == "true",
                    prepare=env.get("LOAF_RESEARCH_UI_PREPARE") == "true")
 
@@ -116,6 +123,7 @@ class Luntu:
     store: Store
     runner: Runner
     signing_key: bytes
+    guard: control.Guard | None = None
     detection: dict = field(default_factory=dict)
     detecting: dict = field(default_factory=dict)
     source_cache: dict = field(default_factory=dict)
@@ -436,12 +444,28 @@ class Luntu:
             self.store.db.execute("DELETE FROM datasets WHERE id = ?", (new,))
             raise
 
-    # --- Dataset sources: the subfolders of /sources (RUI-5, RUI-15) ---
+    # --- Dataset sources: the subfolders of /sources and uploaded archive sources (RUI-5, RUI-15) ---
+    def uploads_root(self) -> Path:
+        return Path(self.settings.datasets) / "uploads"
+
+    def source_folder_path(self, name: str) -> tuple[Path, str]:
+        """The folder and storage location of a dataset source: uploaded volume sources first, then /sources."""
+        if not isinstance(name, str) or not jobs.SOURCE_NAME.fullmatch(name) or name.endswith((" ", ".")) or ".." in name:
+            raise ApiError("source must be a plain source folder name")
+        for root, storage in ((self.uploads_root(), "upload"), (Path(self.settings.sources), "host")):
+            folder = root / name
+            if folder.is_dir() and not folder.is_symlink():
+                return folder, storage
+        raise ApiError("no such dataset source", 404)
+
     def source_folders(self) -> list[dict]:
-        """`{name, files, size, types, mode, truncated}` of each plain subfolder of /sources: `import` when it holds
-        only JSONL files, else `prepare`. Links are never followed, so a folder cannot reach outside /sources."""
+        """`{name, files, size, types, mode, truncated, storage}` of each plain source subfolder: `import` when it
+        holds only JSONL files, else `prepare`. Links are never followed, so a folder cannot reach outside its root."""
         found = []
-        for folder in real_dirs(Path(self.settings.sources), jobs.SOURCE_NAME):
+        roots = [(Path(self.settings.sources), "Host folder"), (self.uploads_root(), "Docker volume")]
+        folders = [folder for root, storage in roots if root.is_dir() for folder in real_dirs(root, jobs.SOURCE_NAME)]
+        for folder in folders:
+            storage = "Docker volume" if folder.parent == self.uploads_root() else "Host folder"
             count, size, types, only_jsonl, truncated = 0, 0, {}, True, False
             for root, folders, names in os.walk(folder, followlinks=False):
                 folders[:] = sorted(name for name in folders if not name.startswith("."))
@@ -462,7 +486,7 @@ class Luntu:
                     break
             top = dict(sorted(types.items(), key=lambda item: (-item[1], item[0]))[:8])
             found.append({"name": folder.name, "files": count, "size": size, "types": top, "truncated": truncated,
-                          "mode": "import" if only_jsonl and count else "prepare"})
+                          "mode": "import" if only_jsonl and count else "prepare", "storage": storage})
         return found
 
     def source_folder(self, name: str) -> dict:
@@ -474,13 +498,14 @@ class Luntu:
     async def import_source(self, account: str, name: str, project: str | None, title: str | None = None) -> dict:
         """Validate and concatenate the JSONL files of a source folder into one dataset of the account, with its SHA-256."""
         folder = await asyncio.to_thread(self.source_folder, name)
+        root, storage = await asyncio.to_thread(self.source_folder_path, name)
         if folder["mode"] != "import":
             raise ApiError("this source holds other files than JSONL: prepare it instead")
         if project and not self.store.project(account, project):
             raise ApiError("no such training", 404)
-        found = sorted(path for path in Path(self.settings.sources, name).rglob("*.jsonl")
+        found = sorted(path for path in root.rglob("*.jsonl")
                        if not path.is_symlink() and path.is_file() and not any(part.startswith(".") for part in path.relative_to(
-                           Path(self.settings.sources, name)).parts))
+                           root).parts))
         new = new_id("d")
         folder_path = self.dataset_folder(account, new)
         title = title or name
@@ -489,7 +514,7 @@ class Luntu:
             folder_path.mkdir(parents=True)
             sha256, size = datasets.concat_with_digest(found, folder_path / datasets.DATA_FILE)
             return self.write_dataset(account, new, title, folder_path, sha256, size,
-                                      {"type": "import", "path": f"/sources/{name}"})
+                                      {"type": "import", "path": f"/datasets/uploads/{name}" if storage == "upload" else f"/sources/{name}"})
         try:
             return self.register_dataset(account, new, project, title, await asyncio.to_thread(work))
         except BaseException:
@@ -512,7 +537,9 @@ class Luntu:
         def work():
             sha256, size = datasets.file_digest(folder / datasets.DATA_FILE)
             return self.write_dataset(account, identifier, title, folder, sha256, size,
-                                      {"type": "prepare", "path": f"/sources/{run['repository']}"})
+                                      {"type": "prepare", "path": (f"/datasets/uploads/{run['repository']}"
+                                                                   if (run["arguments"] or {}).get("source_volume")
+                                                                   else f"/sources/{run['repository']}")})
         self.register_dataset(account, identifier, (run["arguments"] or {}).get("project"), title,
                               await asyncio.to_thread(work))
 
@@ -831,20 +858,46 @@ def fail(message: str, status: int = 400, **extra):
 def make_app(luntu: Luntu) -> web.Application:
     routes = web.RouteTableDef()
     store, settings = luntu.store, luntu.settings
+    if luntu.guard is None:
+        luntu.guard = control.Guard(settings.guard_url, settings.guard_key_file)
+    command_guard = luntu.guard
 
     @web.middleware
-    async def guard(request, handler):
+    async def authenticate(request, handler):
         if request.path == HEALTH_PATH:
             return web.json_response({"ok": True})
+
+        def api_error(payload, status):
+            return web.json_response(payload, status=status, headers={
+                "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"})
+
         account = signing.verified_account(luntu.signing_key, request.headers)
         if account is None:
-            return web.json_response({"error": "sign in again: the account header is missing or invalid"}, status=401)
+            return api_error({"error": "sign in again: the account header is missing or invalid"}, 401)
         request["account"] = account
         try:
+            if request.path.startswith("/api/") and not control.local_permission_exempt(request.path):
+                status, me = await command_guard.call("GET", "/me", account=account)
+                if status != 200:
+                    if status >= 500:
+                        raise control.GuardUnavailable(f"the command guard answered {status}")
+                    error = me if isinstance(me, dict) else {"error": f"the command guard answered {status}"}
+                    return api_error(error, status)
+                if not isinstance(me, dict):
+                    raise control.GuardUnavailable("the command guard answered an invalid account")
+                if me.get("blocked"):
+                    return api_error({"error": "this account is blocked"}, 403)
+                required = control.research_permission(request.method, request.path)
+                if not control.allowed(me.get("permissions"), required):
+                    missing = "r.view" if required == "read" else required
+                    return api_error({"error": f'This account lacks the permission "{missing}".'}, 403)
+                request["me"] = me
             response = await handler(request)
         except ApiError as exc:
             return web.json_response({"error": str(exc), **exc.extra}, status=exc.status)
         except RunnerUnavailable as exc:
+            return web.json_response({"error": str(exc)}, status=502)
+        except control.GuardUnavailable as exc:
             return web.json_response({"error": str(exc)}, status=502)
         except web.HTTPException as exc:
             if request.path.startswith("/api/"):
@@ -864,6 +917,36 @@ def make_app(luntu: Luntu) -> web.Application:
             fail("the body must be an object")
         return data
 
+    async def proxy_json(request):
+        raw = await request.read()
+        if not raw:
+            return {}
+        try:
+            return json.loads(raw)
+        except ValueError:
+            fail("the body is not JSON")
+
+    async def guard_proxy(request, method: str, path: str, *, with_body: bool = False):
+        payload = await proxy_json(request) if with_body else None
+        try:
+            status, answer = await command_guard.call(
+                method, path, account=request["account"], body=payload, query=request.query_string or None)
+        except control.GuardUnavailable as exc:
+            raise ApiError(str(exc), 502) from exc
+        if status == 204:
+            return web.Response(status=204)
+        if not isinstance(answer, (dict, list)):
+            answer = {"error": f"the command guard answered {status}"}
+        return web.json_response(answer, status=status)
+
+    def add_proxy(method: str, api_path: str, guard_path: str, *, with_body: bool = False):
+        async def handler(request):
+            target = guard_path
+            if "{" in target:
+                target = target.format(**{key: quote(value, safe="") for key, value in request.match_info.items()})
+            return await guard_proxy(request, method, target, with_body=with_body)
+        getattr(routes, method.lower())(api_path)(handler)
+
     def own_project(request) -> dict:
         project = store.project(request["account"], request.match_info["id"])
         if not project:
@@ -878,7 +961,48 @@ def make_app(luntu: Luntu) -> web.Application:
 
     @routes.get("/api/me")
     async def me(request):
-        return web.json_response({"account": request["account"]})
+        try:
+            status, answer = await command_guard.call("GET", "/me", account=request["account"])
+        except control.GuardUnavailable as exc:
+            raise ApiError(str(exc), 502) from exc
+        if status != 200:
+            if status >= 500:
+                raise ApiError(f"the command guard answered {status}", 502)
+            return web.json_response(
+                answer if isinstance(answer, dict) else {"error": f"the command guard answered {status}"}, status=status)
+        if not isinstance(answer, dict):
+            raise ApiError("the command guard answered an invalid account", 502)
+        if answer.get("blocked"):
+            raise ApiError("this account is blocked", 403)
+        return web.json_response({
+            "account": answer.get("account") or answer.get("id") or request["account"],
+            "name": answer.get("name"),
+            "permissions": answer.get("permissions") if isinstance(answer.get("permissions"), list) else [],
+            "role": answer.get("role"),
+        })
+
+    # --- Control center: accounts, permissions, the System API and typed commands go to luntu-guard (CTL-2, CTL-10).
+    add_proxy("POST", "/api/me/password", "/me/password", with_body=True)
+    add_proxy("GET", "/api/permissions", "/permissions")
+    add_proxy("GET", "/api/accounts", "/accounts")
+    add_proxy("POST", "/api/accounts", "/accounts", with_body=True)
+    add_proxy("POST", "/api/accounts/{id}", "/accounts/{id}", with_body=True)
+    add_proxy("POST", "/api/accounts/{id}/password", "/accounts/{id}/password", with_body=True)
+    add_proxy("DELETE", "/api/accounts/{id}", "/accounts/{id}")
+    add_proxy("GET", "/api/system/summary", "/system/summary")
+    add_proxy("POST", "/api/system/commands/preview", "/system/commands/preview", with_body=True)
+    add_proxy("POST", "/api/system/commands", "/system/commands", with_body=True)
+    add_proxy("GET", "/api/system/commands", "/system/commands")
+    add_proxy("GET", "/api/system/commands/{id}", "/system/commands/{id}")
+    add_proxy("GET", "/api/system/overview", "/system/overview")
+    add_proxy("GET", "/api/system/config", "/system/config")
+    add_proxy("POST", "/api/system/config/check", "/system/config/check", with_body=True)
+    add_proxy("GET", "/api/system/images", "/system/images")
+    add_proxy("POST", "/api/system/images/digest", "/system/images/digest", with_body=True)
+    add_proxy("GET", "/api/system/volumes", "/system/volumes")
+    add_proxy("GET", "/api/system/secrets", "/system/secrets")
+    add_proxy("POST", "/api/system/secrets/{id}/show", "/system/secrets/{id}/show", with_body=True)
+    add_proxy("GET", "/api/system/models", "/system/models")
 
     @routes.get("/api/settings")
     async def get_settings(request):
@@ -1426,6 +1550,52 @@ def make_app(luntu: Luntu) -> web.Application:
                        if run["status"] in ACTIVE and luntu.failures.get(run["id"]) else {})})
         return web.json_response([{**item, "prepared": latest.get(item["name"])} for item in items])
 
+    @routes.post("/api/sources")
+    async def upload_source(request):
+        if not request.content_type.startswith("multipart/"):
+            fail("send the archive as a multipart form with name and file")
+        reader = await request.multipart()
+        fields, incoming, digest, size = {}, None, hashlib.sha256(), 0
+        uploads = Path(settings.datasets) / "uploads"
+        await asyncio.to_thread(uploads.mkdir, parents=True, exist_ok=True)
+        try:
+            async for part in reader:
+                if part.name == "file":
+                    fields["filename"] = part.filename or ""
+                    if not fields["filename"].lower().endswith((".tar", ".tar.gz", ".tgz")):
+                        fail("upload a .tar, .tar.gz or .tgz archive of a dataset source")
+                    incoming = uploads / f".incoming-{new_id('s')}.tar"
+                    with open(incoming, "wb") as stream:
+                        while chunk := await part.read_chunk(1 << 20):
+                            size += len(chunk)
+                            if size > MAX_UPLOAD:
+                                fail("the archive is larger than 1 GiB", 413)
+                            digest.update(chunk); stream.write(chunk)
+                elif part.name == "name":
+                    fields["name"] = await form_text(part)
+            if incoming is None:
+                fail("the form has no file")
+            stem = fields["filename"]
+            for suffix in (".tar.gz", ".tgz", ".tar"):
+                if stem.lower().endswith(suffix):
+                    stem = stem[:-len(suffix)]; break
+            name = (fields.get("name") or "").strip() or stem
+            if not jobs.SOURCE_NAME.fullmatch(name) or name.endswith((" ", ".")) or ".." in name:
+                fail("the source name must start with a letter or digit and may contain letters, digits, spaces, dots, dashes and underscores")
+            existing = {item["name"] for item in await asyncio.to_thread(luntu.source_folders)}
+            if name in existing:
+                fail("a dataset source with this name exists already", 409)
+            extracted = uploads / f".extract-{incoming.stem}"
+            shutil.rmtree(extracted, ignore_errors=True)
+            await asyncio.to_thread(extract_source_archive, incoming, extracted)
+            await asyncio.to_thread(os.replace, extracted, uploads / name)
+            item = next(i for i in await asyncio.to_thread(luntu.source_folders) if i["name"] == name)
+            return web.json_response(item, status=201)
+        except BaseException:
+            if incoming is not None:
+                incoming.unlink(missing_ok=True)
+            raise
+
     @routes.post("/api/sources/{name}/import")
     async def import_source(request):
         data = await body(request)
@@ -1450,6 +1620,7 @@ def make_app(luntu: Luntu) -> web.Application:
         folder = await asyncio.to_thread(luntu.source_folder, source)
         if folder["mode"] != "prepare":
             fail("this source holds only JSONL files: import it instead")
+        uploaded = folder.get("storage") == "Docker volume"
         if any(r["type"] == "prepare" and r["repository"] == source and r["status"] in ACTIVE for r in store.runs(account)):
             fail("this source is being prepared already", 409)
         run_id, dataset_id = new_id("r"), new_id("d")
@@ -1457,7 +1628,8 @@ def make_app(luntu: Luntu) -> web.Application:
         luntu.submitting.add(run_id)
         store.add_run(account, {"id": run_id, "project": None, "type": "prepare", "recipe": None, "title": f"Prepare {source}",
                                 "model": None, "datasets": [dataset_id], "kind": "prepare", "repository": source,
-                                "arguments": {"project": project, "name": title.strip() if title else None}})
+                                "arguments": {"project": project, "name": title.strip() if title else None,
+                                              "source_volume": uploaded}})
         try:
             try:
                 output.mkdir(parents=True)
@@ -1466,7 +1638,8 @@ def make_app(luntu: Luntu) -> web.Application:
                 fail(f"cannot create the dataset folder: {exc}", 500)
             try:
                 await submit(account, {"id": run_id}, {"id": run_id, "account": account, "type": jobs.PREPARE_TYPE,
-                                                       "source": source, "dataset": dataset_id}, None)
+                                                       "source": source, "dataset": dataset_id,
+                                                       "source_volume": uploaded}, None)
             except BaseException:
                 shutil.rmtree(output, ignore_errors=True)
                 raise
@@ -2011,7 +2184,7 @@ def make_app(luntu: Luntu) -> web.Application:
             fail("the frontend is not installed", 404)
         return web.FileResponse(index, headers={"Cache-Control": "no-cache"})
 
-    app = web.Application(middlewares=[guard], client_max_size=1 << 20)
+    app = web.Application(middlewares=[authenticate], client_max_size=1 << 20)
     app.add_routes(routes)
     app.router.add_get("/{tail:.*}", spa)
     app[LUNTU_KEY] = luntu
@@ -2122,6 +2295,43 @@ def read_record(path: Path) -> dict | None:
     except (OSError, ValueError):
         return None
     return record if isinstance(record, dict) else None
+
+
+def extract_source_archive(archive: Path, target: Path) -> None:
+    """Extract a user archive safely into `target`: only regular files and folders, no links, no absolute paths or ..;
+    the total extracted size is bounded by MAX_UPLOAD and the file count by MAX_SOURCE_FILES."""
+    target.mkdir(parents=True, exist_ok=False)
+    total = count = 0
+    try:
+        with tarfile.open(archive, mode="r:*") as tar:
+            for member in tar:
+                if member.isdir():
+                    relative = Path(member.name)
+                    if relative.is_absolute() or any(part in ("..", "") for part in relative.parts):
+                        raise ValueError("the archive contains an unsafe path")
+                    (target / relative).mkdir(parents=True, exist_ok=True)
+                    continue
+                if not member.isfile():
+                    raise ValueError("the archive may contain only regular files and folders")
+                relative = Path(member.name)
+                if relative.is_absolute() or any(part in ("..", "") for part in relative.parts):
+                    raise ValueError("the archive contains an unsafe path")
+                count += 1
+                total += member.size
+                if count > MAX_SOURCE_FILES:
+                    raise ValueError("the archive has too many files")
+                if total > MAX_UPLOAD:
+                    raise ValueError("the archive expands to more than 1 GiB")
+                destination = target / relative
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                source = tar.extractfile(member)
+                if source is None:
+                    raise ValueError("the archive contains an unreadable file")
+                with source, open(destination, "wb") as out:
+                    shutil.copyfileobj(source, out)
+    except (tarfile.TarError, ValueError, OSError) as exc:
+        shutil.rmtree(target, ignore_errors=True)
+        raise ApiError(f"cannot extract the archive: {exc}") from exc
 
 
 def real_dirs(folder: Path, pattern: re.Pattern | None = None) -> list[Path]:
@@ -2279,10 +2489,11 @@ async def serve(settings: Settings):
     # The secrets are host-owned and owner-only: read them as root, then give up root before anything else is opened.
     signing_key = signing.read_key(settings.signing_key_file)
     runner_key = Path(settings.runner_key_file).read_text(encoding="utf-8").strip()
+    guard = control.Guard(settings.guard_url, settings.guard_key_file)
     privileges.drop()
     Path(settings.state).mkdir(parents=True, exist_ok=True)
     luntu = Luntu(settings, Store(str(Path(settings.state) / "luntu.db")), Runner(settings.runner_url, runner_key),
-                  signing_key)
+                  signing_key, guard=guard)
     runner = web.AppRunner(make_app(luntu))
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", PORT).start()
@@ -2294,6 +2505,7 @@ async def serve(settings: Settings):
         task.cancel()
         await runner.cleanup()
         await luntu.runner.close()
+        await guard.close()
 
 
 def main():

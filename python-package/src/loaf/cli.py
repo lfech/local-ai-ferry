@@ -137,9 +137,9 @@ def plan(
     targets = list(SERVICES[mode])
     serving_profiles = (mode,)
     others = tuple(service for name in PROFILES if name != mode for service in SERVICES[name])
-    # Web search needs the internet, so it runs only online (CTL-4).
+    # Web search can run offline too; SearXNG then only serves the local network (CTL-4, WEB-1).
     for enabled, profile, service in ((mcpo_server, mcpo.PROFILE, mcpo.SERVICE),
-                                      (web_search and mode == "online", websearch.PROFILE, websearch.SERVICE),
+                                      (web_search, websearch.PROFILE, websearch.SERVICE),
                                       (terminal_server, deployment.TERMINAL_PROFILE, deployment.TERMINAL_SERVICE)):
         if enabled:
             serving_profiles += (profile,)
@@ -715,7 +715,7 @@ DEPLOYMENT_OPTIONS = ("--config-dir", "--namespace", "--dry-run")
 COMPOSE_OPTIONS = (*DEPLOYMENT_OPTIONS, "--attach")
 START_OPTIONS = (*COMPOSE_OPTIONS, "--wait-timeout")
 DOWNLOAD_MODEL_OPTIONS = ("--models-file",)
-TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--export-dir", "--archive")
+TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--backup-dir", "--archive")
 SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--force", "--repository-dir")
 # Setup parts in the order they run.
 SETUP_PARTS = ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "docs",
@@ -839,8 +839,9 @@ COMMAND_HELP = {
     "run": CommandHelp(
         "Start Luntu, where the deployment is operated, or other services after it.",
         (*START_OPTIONS, "--cpu"),
-        "Without a name, run starts Luntu alone. The first start creates the settings database, the secrets and the\n"
-        "account admin, and prints its password. Open Luntu to build images, download models and start services.\n"
+        "Without a name, run repeats the most recent run mode (for example offline, chat or all), or starts Luntu\n"
+        "alone when there is none. The first start creates the settings database, the secrets and the account admin,\n"
+        "and prints its password. Open Luntu to build images, download models and start services.\n"
         "online and offline do the same and switch the whole deployment to that mode: services that run follow.\n"
         f"Other names start services: {', '.join(services.NAMES)}.\n"
         "chat is Ollama and Open WebUI with the tools that are switched on, all is every service.",
@@ -1010,6 +1011,16 @@ MODEL_HELP["rm"] = CommandHelp(
 MODEL_OPERANDS = {"download": "SOURCE", "import": "PATH", "export": "NAME", "rename": "NAME NEW", "rm": "NAME"}
 CONFIG_HELP = {
     "list": CommandHelp("Print every setting with its value.", ("--config-dir", "--namespace")),
+    "ui-2-cli": CommandHelp(
+        "Copy Luntu's settings database into the local config.local.ui file.",
+        (*DEPLOYMENT_OPTIONS, "--yes"),
+        "Shows every setting that differs from the local configuration, asks for confirmation and writes the full "
+        "database settings (without secrets or accounts) to config.local.ui."),
+    "cli-2-ui": CommandHelp(
+        "Copy the local configuration settings into Luntu's settings database.",
+        (*DEPLOYMENT_OPTIONS, "--save-only", "--yes", "--wait-timeout"),
+        "Shows every setting that differs from Luntu's database, asks for confirmation and saves the local file "
+        "values (without config.local.ui, secrets or accounts) as Luntu's active settings."),
     "set": CommandHelp(
         "Change settings and bring the services that run to them.", (*DEPLOYMENT_OPTIONS, "--save-only", "--wait-timeout"),
         "SETTING=VALUE names a setting as 'loaf config list' shows it, such as ollama.context_length=8192. loaf checks\n"
@@ -1017,7 +1028,7 @@ CONFIG_HELP = {
         "--save-only leaves the services as they are until 'loaf config apply'."),
     "apply": CommandHelp("Bring the services that run to the saved settings.", (*DEPLOYMENT_OPTIONS, "--wait-timeout")),
 }
-CONFIG_OPERANDS = {"list": "", "set": "SETTING=VALUE ...", "apply": ""}
+CONFIG_OPERANDS = {"list": "", "set": "SETTING=VALUE ...", "apply": "", "ui-2-cli": "", "cli-2-ui": ""}
 SUBCOMMAND_HELP = {"integration": INTEGRATION_HELP, "docker": DOCKER_HELP, "completion": COMPLETION_HELP,
                    "research": RESEARCH_HELP, "model": MODEL_HELP, "config": CONFIG_HELP}
 CLI_USAGE = "%(prog)s [GLOBAL OPTIONS] COMMAND [OPTIONS]"
@@ -1061,7 +1072,7 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
                                   "and model export read Docker state and the archive, and change nothing.")
     add("--models-file", type=Path, metavar="PATH", help="Select the model INI for this run. Its NAME.local.ini beside it, when present, "
                                                   "appends its entries.")
-    add("--export-dir", type=Path, metavar="PATH", help="Override the configured archive directory.")
+    add("--backup-dir", type=Path, metavar="PATH", help="Override the configured backup directory.")
     add("--archive", type=Path, metavar="PATH",
         help="Select an export folder or archive file. Use - to read the archive from standard input.")
     add("--sha256", type=sha256_option, metavar="HEX",
@@ -1671,7 +1682,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
     if standalone and archive is not None:
         backup = archive.path.parent if archive.executable is not None else archive.path
         # The project finds only the newest backup of its configured namespace.
-        found = transfer.latest_backup(project / settings.export_dir, namespace=config.namespace(settings.namespace_name))
+        found = transfer.latest_backup(project / settings.backup_dir, namespace=config.namespace(settings.namespace_name))
         selection = () if found == backup else ("--archive", str(backup))
         print("Next: " + next_command(project, override_dir, None, "import", *selection))
         print(docs_hint(project))
@@ -1804,8 +1815,8 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
     """Show what the export would save, ask, then write an export folder. Types that save volumes stop the
     deployment's services first."""
     # Refuse unavailable types before the executable builds or services stop, also in dry runs.
-    export_dir = (args.export_dir or scope.project_dir / scope.settings.export_dir).resolve()
-    destination = transfer.backup_path(export_dir, namespace=scope.namespace)
+    backup_dir = (args.backup_dir or scope.project_dir / scope.settings.backup_dir).resolve()
+    destination = transfer.backup_path(backup_dir, namespace=scope.namespace)
     # Luntu writes the research volumes, and its ledger must match them.
     stops_luntu = bool(set(transfer.RESEARCH_TYPES) & set(selected))
     stops_services = bool(set(transfer.SERVICE_TYPES) & set(selected))
@@ -1821,7 +1832,7 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
     images = transfer.export_images(scope.project_dir, scope.settings, scope.namespace, groups,
                                     skip_terminal_server=args.no_terminal_server, skip_mcpo=skip_mcpo,
                                     skip_web_search=skip_web_search) if "images" in selected else ()
-    previous = transfer.previous_export(export_dir, scope.namespace, scope.settings.archive_version_min)
+    previous = transfer.previous_export(backup_dir, scope.namespace, scope.settings.archive_version_min)
     print(transfer.export_review(scope.project_dir, scope.namespace, selected, images, previous=previous,
                                  config_dir=scope.config_dir, mcpo_definition=mcpo_path), flush=True)
 
@@ -2199,7 +2210,13 @@ def renew_secret(args, scope: Scope, compose: Compose, name: str) -> int:
         store.write_files(luntu.SECRET_FILES)
         connect(compose, scope)
         running = running_services(compose)
-        if chosen := [service for service in services.expand(secret.services) if service in running]:
+        chosen = [service for service in services.expand(secret.services) if service in running]
+        if services.LUNTU in chosen:
+            # The Luntu profile is one group (web app, guard, gate, runner): recreate it together so the gate and
+            # web app agree on a renewed signing or guard key.
+            start_luntu(args, scope, compose, timeout=scope.settings.wait_timeout, recreate=True)
+            chosen = [service for service in chosen if service not in (services.LUNTU, "runner")]
+        if chosen:
             for step in service_plan(scope.settings, chosen, recreate=True, timeout=scope.settings.wait_timeout,
                                      cpu=serves_on_cpu(args, compose), exact=True):
                 compose.execute(step)
@@ -2214,6 +2231,95 @@ def setting_texts(scope: Scope) -> dict[str, str]:
             **(luntu.stored_settings(scope.project_dir, scope.namespace) or {})}
 
 
+# Print changes between two setting maps, then ask before a synchronization writes anything.
+def sync_changes(action: str, changes: list[tuple[str, str | None, str]], destination: str, *, yes: bool,
+                 dry_run: bool) -> bool:
+    for name, before, after in changes:
+        old = "(not set)" if before is None else before
+        print(f"  {name}: {old} -> {after}", flush=True)
+    if dry_run:
+        print(f"Would write {len(changes)} change(s) to {destination}.")
+        return False
+    if not changes:
+        print("No changes.")
+        return False
+    if not yes:
+        if not sys.stdin.isatty():
+            print("Error: Confirm in a terminal, or add --yes.", file=sys.stderr)
+            return False
+        try:
+            answer = input(f"\nApply these changes to {destination}? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() not in ("y", "yes"):
+            print("Nothing changed.")
+            return False
+    return True
+
+
+def write_local_ui_config(path: Path, settings: Mapping[str, str]) -> None:
+    sections: dict[str, list[str]] = {}
+    for name, value in sorted(settings.items()):
+        section, _, key = name.rpartition(".")
+        if not config.in_database(name) or key not in config.SECTIONS.get(section, {}):
+            continue
+        sections.setdefault(section, []).append(f"{key} = {value}")
+    lines = ["# Settings copied from Luntu's settings database by 'loaf config ui-2-cli'.", ""]
+    for section in sorted(sections):
+        lines += [f"[{section}]", *sections[section], ""]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pending = path.with_name(f"{path.name}.{os.getpid()}.new")
+    try:
+        pending.write_text("\n".join(lines).rstrip("\n") + "\n", encoding="utf-8")
+        pending.chmod(0o600)
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def config_sync(args, scope: Scope, compose: Compose, action: str, *, timeout: int) -> int:
+    if action == "ui-2-cli":
+        require_luntu(scope)
+        stored = luntu.open_store(scope.project_dir, scope.namespace).settings()
+        source = {name: value for name, value in stored.items()
+                  if config.in_database(name) and name.rpartition(".")[0] in config.SECTIONS
+                  and name.rpartition(".")[2] in config.SECTIONS[name.rpartition(".")[0]]}
+        if not source:
+            source = setting_texts(scope)
+        local = config.layer_texts(*scope.layer_dirs, system=scope.system_mode, include_ui=False)
+        changes = [(name, local.get(name), value) for name, value in sorted(source.items()) if local.get(name) != value]
+        target = scope.config_dir / config.LOCAL_UI_CONFIG_NAME
+        if not sync_changes(action, changes, str(target), yes=getattr(args, "yes", False), dry_run=args.dry_run):
+            if not args.dry_run and not changes and not target.is_file():
+                write_local_ui_config(target, source)
+            return 1 if not args.dry_run and changes and not getattr(args, "yes", False) and not sys.stdin.isatty() else 0
+        write_local_ui_config(target, source)
+        print(f"Wrote {target}.")
+        return 0
+
+    require_luntu(scope)
+    texts = luntu.open_store(scope.project_dir, scope.namespace).settings()
+    local = config.layer_texts(*scope.layer_dirs, system=scope.system_mode, include_ui=False)
+    # Changes are computed against the database, not against the UI-derived override layer.
+    changes_map = {name: value for name, value in sorted(local.items()) if texts.get(name) != value}
+    if changes_map:
+        validated = controls.check_changes(changes_map, scope.load, texts)
+    else:
+        validated = {}
+    changes = [(name, texts.get(name), value) for name, value in sorted(validated.items())]
+    if not sync_changes(action, changes, "the Luntu settings database", yes=getattr(args, "yes", False),
+                        dry_run=args.dry_run):
+        return 0
+    with project_lock(scope.project_dir / PROJECT_LOCK):
+        luntu.save_settings(scope.project_dir, scope.namespace, validated)
+        if args.save_only:
+            print("Saved. 'loaf config apply' applies it to the running services.", flush=True)
+            return 0
+        apply_settings(args, scope, compose, timeout=timeout)
+    print("The services use the saved settings.", flush=True)
+    return 0
+
+
 # Show or change the settings of the database; a change is applied to the running services unless --save-only is given.
 def config_command(args, scope: Scope, compose: Compose, operands: Sequence[str], *, timeout: int) -> int:
     texts = setting_texts(scope)
@@ -2222,6 +2328,8 @@ def config_command(args, scope: Scope, compose: Compose, operands: Sequence[str]
         for name, value in sorted(texts.items()):
             print(f"{name} = {value}".rstrip(), flush=True)
         return 0
+    if action in ("ui-2-cli", "cli-2-ui"):
+        return config_sync(args, scope, compose, action, timeout=timeout)
 
     changes = controls.check_changes(dict(assignment.partition("=")[::2] for assignment in assignments), scope.load, texts)
     if args.dry_run:
@@ -2441,7 +2549,6 @@ def switch_mode(args, scope: Scope, compose: Compose, online: bool, *, timeout: 
     was_online = scope.settings.online
     scope = start_luntu(args, scope, compose, timeout=timeout, changes={"online.enabled": str(online).lower()})
     if not online:
-        compose.execute(services.stop_steps([services.SERVICE["web-search"]], remove_containers=True)[0])
         compose.execute(STOP_DOWNLOADER)
         training.close_online_network(scope.project_dir, scope.namespace)
     chat = {name for name in running if services.SERVICE[name].group == services.CHAT}
@@ -2454,9 +2561,37 @@ def switch_mode(args, scope: Scope, compose: Compose, online: bool, *, timeout: 
     return scope
 
 
+# The last names that an explicit `loaf run` used: online/offline, all, chat, insight or services.
+def last_run_names(scope: Scope) -> tuple[str, ...]:
+    try:
+        if not luntu.has_store(scope.project_dir, scope.namespace):
+            return ()
+        raw = luntu.open_store(scope.project_dir, scope.namespace).facts().get("last_run", "").strip()
+    except Exception:
+        return ()
+    names = tuple(raw.split())
+    allowed = set(services.NAMES) | set(SERVING)
+    return names if names and all(name in allowed for name in names) else ()
+
+
+def remember_run(scope: Scope, compose: Compose, names: Sequence[str]) -> None:
+    if not names:
+        return
+    value = " ".join(names)
+    try:
+        luntu.open_store(scope.project_dir, scope.namespace).set_facts({"last_run": value})
+    except Exception:
+        return
+    if compose.deployment is not None:
+        compose.deployment = replace(compose.deployment, facts={**compose.deployment.facts, "last_run": value})
+
+
 # loaf run and loaf restart: the mode switch, Luntu, or the named services after Luntu.
 def start_command(args, scope: Scope, compose: Compose, names: Sequence[str], *, timeout: int) -> int:
     recreate = args.mode == "restart"
+    explicit = bool(names)
+    if args.mode == "run" and not names and not args.dry_run:
+        names = last_run_names(scope)
     switch = names[0] if names and names[0] in SERVING else None
     chosen = services.expand(() if switch else names or ((services.CHAT,) if recreate else (services.LUNTU,)))
     settings = scope.settings
@@ -2506,6 +2641,8 @@ def start_command(args, scope: Scope, compose: Compose, names: Sequence[str], *,
                                      cpu=serves_on_cpu(args, compose)):
                 compose.execute(step)
 
+    if args.mode == "run" and explicit and not args.dry_run:
+        remember_run(scope, compose, names)
     settings = scope.settings
     entries = [("Luntu", insight.research_url(settings.research_ui_port))]
     if "webui" in others or "ollama" in others:
@@ -3059,8 +3196,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
     if args.models_file is not None and args.mode not in ("download", "model") and not editor_integration:
         parser.error("--models-file is supported by download, model, integration continue and integration kilo.")
-    if args.export_dir is not None and args.mode not in TRANSFER_MODES:
-        parser.error("--export-dir is only supported by export and import.")
+    if args.backup_dir is not None and args.mode not in TRANSFER_MODES:
+        parser.error("--backup-dir is only supported by export and import.")
     if args.attach and args.mode not in COMPOSE_COMMANDS:
         parser.error("--attach is available for Compose commands.")
 
@@ -3074,7 +3211,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     if args.system and (args.project_dir is not None or args.config_dir is not None):
         parser.error("--system selects the installed deployment. Omit --project-dir and --config-dir.")
     unexpected = any(value is not None for value in (
-        args.config_dir, args.namespace_name, args.models_file, args.export_dir, args.archive,
+        args.config_dir, args.namespace_name, args.models_file, args.backup_dir, args.archive,
         args.to, args.wait_timeout,
     ))
 
@@ -3176,8 +3313,8 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
     if args.repository_dir is not None and "apt-repository" not in setup_parts:
         parser.error("--repository-dir requires the setup part apt-repository.")
-    if args.export_dir is not None and args.archive is not None:
-        parser.error("Use either --export-dir or --archive.")
+    if args.backup_dir is not None and args.archive is not None:
+        parser.error("Use either --backup-dir or --archive.")
     if args.archive is not None and args.mode != "import" and not (args.verify or standalone_setup):
         parser.error("--archive is for standalone setup, import or export --verify.")
 
@@ -3196,18 +3333,18 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
                 else args.archive.resolve()
             if standalone_setup and selection is not None and transfer.stream_source(selection):
                 parser.error("Setup reads an export more than once. Save the piped archive to a file first.")
-            if selection is None and args.export_dir is None:
+            if selection is None and args.backup_dir is None:
                 selection = project_dir if adopt_backup else transfer.find_bundle(Path.cwd(), None)
             if selection is None and (args.mode == "import" or args.verify):
-                export_dir = (args.export_dir or project_dir / settings.export_dir).resolve()
-                selection = transfer.latest_backup(export_dir, namespace=namespace)
+                backup_dir = (args.backup_dir or project_dir / settings.backup_dir).resolve()
+                selection = transfer.latest_backup(backup_dir, namespace=namespace)
                 if selection is None:
-                    others = sorted(path for path in export_dir.iterdir() if transfer.is_bundle(path)) \
-                        if export_dir.is_dir() else []
+                    others = sorted(path for path in backup_dir.iterdir() if transfer.is_bundle(path)) \
+                        if backup_dir.is_dir() else []
                     hint = (f"It holds exports of other namespaces. Select one with --archive, for example "
                             f"--archive {display_command([str(others[-1])])}." if others
-                            else "Use --export-dir or --archive.")
-                    raise transfer.TransferError(f"No export found in {export_dir}. {hint}")
+                            else "Use --backup-dir or --archive.")
+                    raise transfer.TransferError(f"No export found in {backup_dir}. {hint}")
             if selection is not None:
                 archive = transfer.open_archive(selection, minimum=settings.archive_version_min,
                                                 verify_launcher=not args.dry_run)

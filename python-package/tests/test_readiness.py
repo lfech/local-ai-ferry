@@ -224,19 +224,18 @@ class ReadinessTests(StockDefaultsTestCase):
             services["terminal-server"] = {"image": terminal}
             (Path(config_dir) / "config.ini").write_text("[terminal_server]\nenabled = true\n", encoding="utf-8")
             engine_version = "27.5.1"
-            with patch.object(readiness.config, "read_terminal_secret", return_value="test"):
-                for terminal_built, expected, exit_code in ((True, "OK", 0), (False, "FAIL", 1)):
-                    with self.subTest(terminal_built=terminal_built):
-                        status.seek(0)
-                        status.truncate()
-                        self.assertEqual(cli.main(options), exit_code)
-                        report = status.getvalue()
-                        config_section, images_section = report.split("\nLocal images and GPU\n", 1)
-                        self.assertIn("Terminal server key file: [ok]", config_section)
-                        self.assertIn(f"Local image {terminal}: [{readiness.STATES[expected]}]", images_section)
-                        self.assertIn("Docker Engine: [warn] 27.5.1 — Open Terminal uses legacy bridge isolation",
-                                      config_section)
-                        if not terminal_built:
-                            self.assertIn("No such image Run loaf build, or loaf import images on an offline host.",
-                                          images_section)
-                        self.assertNotIn("\nTerminal\n", report)
+            for terminal_built, expected, exit_code in ((True, "OK", 0), (False, "FAIL", 1)):
+                with self.subTest(terminal_built=terminal_built):
+                    status.seek(0)
+                    status.truncate()
+                    self.assertEqual(cli.main(options), exit_code)
+                    report = status.getvalue()
+                    config_section, images_section = report.split("\nLocal images and GPU\n", 1)
+                    self.assertIn("Settings database: [skip]", config_section)
+                    self.assertIn(f"Local image {terminal}: [{readiness.STATES[expected]}]", images_section)
+                    self.assertIn("Docker Engine: [warn] 27.5.1 — Open Terminal uses legacy bridge isolation",
+                                  config_section)
+                    if not terminal_built:
+                        self.assertIn("No such image Run loaf build, or loaf import images on an offline host.",
+                                      images_section)
+                    self.assertNotIn("\nTerminal\n", report)

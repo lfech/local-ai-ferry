@@ -36,14 +36,14 @@
 				<strong>{online ? 'loaf is online' : 'loaf is offline'}</strong>
 				<div class="muted">{online
 					? 'Every service is online: downloads, web search, cloud features, image builds and upgrades work. Chats and research data still stay on this host.'
-					: 'Every service is offline. Web search, downloads, image builds and upgrades are off. Only the local routes you set stay open, and loaf does not check what your network reaches.'}</div>
+					: 'Every service is offline. Web search stays on the local network only; downloads, image builds and upgrades are off. Only the local routes you set stay open, and loaf does not check what your network reaches.'}</div>
 			</div>
 		</div>
 		{#each data.groups as g (g.title)}
 			<section class="group">
 				<h2>{g.title}</h2>
 				<div class="card flush">
-					<table class="mid" data-testid="services-{g.title.toLowerCase()}">
+					<table class="mid" data-testid="services-{g.id}">
 						<tbody>
 							{#each g.services as r (r.id)}
 								<tr data-testid="service-row" data-service={r.id}>

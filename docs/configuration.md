@@ -19,7 +19,9 @@ earlier ones, so the project has the final say:
 3. the project's `config/config.ini`.
 
 `config.ini` holds the built-in defaults. Every layer may add a `config.local.ini` beside it: its keys override the
-same layer's `config.ini` key by key, and the file stays out of Git. It holds what is particular to this
+same layer's `config.ini` key by key, and the file stays out of Git. `loaf config ui-2-cli` writes a higher-priority
+`config.local.ui` for the project from Luntu's settings database; `loaf config cli-2-ui` copies the local file
+settings into Luntu's database after showing every change and asking for confirmation. It holds what is particular to this
 installation, such as which services run. The model list has the same companion: `models.local.ini` beside
 `models.ini` appends this installation's own entries, which `loaf model import` writes. The checkout's
 [example](examples/config/config.local.ini) turns every optional service on.
@@ -64,18 +66,18 @@ wait_timeout = 600
 port = 3100
 
 [transfer]
-export_dir = /media/transfer
+backup_dir = /media/transfer
 ```
 
 Use bare values and put comments on separate lines. Paths are literal.
 `wait_timeout = 0` waits for readiness without a limit.
 For a relative `models_file`, `loaf` checks the override directory and then the
 packaged configuration directory. Leave it blank to select `models.ini`.
-Relative `export_dir` paths start at the project directory. Relative CLI paths
+Relative `backup_dir` paths start at the project directory. Relative CLI paths
 start at the current directory.
 
 `[transfer] archive_version_min` names the oldest archive format that import
-accepts: 3 or 4. This release writes format 4. Format 3 archives import only their source, config, installers,
+accepts. This release writes format 5. Older accepted archives import only their source, config, installers,
 images and models; their volume types carry the previous names and are refused.
 Archives from earlier releases need the launcher in their export folder.
 
@@ -315,6 +317,7 @@ describe what a setting does. Change a value in the system or project
 | `[ollama] gpu_platform` | `auto` | For `ollama_mode = rocm`: detects native Debian or WSL2 from the kernel. |
 | `[ollama] rocr_visible_devices` | blank | Ollama uses every AMD GPU. |
 | `[ollama] rocdxg_dir` | `/opt/rocm` | ROCm's own installation directory. |
+| `[webui] enabled` | `true` | Turns the chat interface on or off. Off, the terminal server, MCP tools and web search wait while keeping their settings. |
 | `[webui] bind_address` | `127.0.0.1` | Only this host reaches Open WebUI. Another address needs `auth = true`. |
 | `[webui] port` | `3000` | Open WebUI's usual port. |
 | `[webui] auth` | `true` | Accounts keep chats and terminal folders apart. The terminal server, MCPO and any non-loopback address require sign-in. |
@@ -331,16 +334,14 @@ describe what a setting does. Change a value in the system or project
 | `[webui] video_timeout` | `900` | Video jobs take minutes. |
 | `[webui] video_poll_interval` | `5` | Checks a job's state every few seconds. |
 | `[webui] disable_startup_config_sync` | `false` | `config.ini` stays the one source of these WebUI settings; each start replaces admin panel changes. |
-| `[online] ollama_cloud` | `true` | The online profile exists for connected use. |
-| `[online] webui_downloads` | `true` | The online profile exists for connected use. |
-| `[transfer] export_dir` | `exports` | Export folders stay in the project. |
+| `[online] enabled` | `false` | One switch for the deployment: online allows internet access, downloads, image builds and upgrades; offline turns them off. Web search stays runnable offline but is then local network only. `loaf run online`/`offline` and Luntu's Overview switch it. |
+| `[transfer] backup_dir` | `exports` | Export folders stay in the project. |
 | `[transfer] default_volumes_included` | `models, models-research, research-datasets, chats, terminals, tools, luntu, telemetry` | The volumes that an export without type names saves. `models-training` is large, so it is off by default. [Default selection](transfer.md#default-selection) |
 | `[transfer] default_images_included` | `ollama, open-webui, open-terminal, mcpo, web-search, insight` | The image groups of an export without type names. `swift`, the MS-SWIFT worker image, is large, so it is off by default. |
 | `[transfer] default_optional_parts` | `source, config, installers` | `source` applies only in a checkout. `config` and `installers` let a disconnected host run without downloads. |
 | `[transfer] compression_level` | `4` | Balances archive size and compression time. |
-| `[transfer] archive_version_min` | `3` | Format 4 is the one this release writes; format 3 imports only its source, config, installers, images and models. |
+| `[transfer] archive_version_min` | `5` | Format 5 is the one this release writes; older accepted formats import only their source, config, installers, images and models. |
 | `[terminal_server] enabled` | `false` | Off in the shipped defaults. `true` gives models a shell, compilers and package installation. |
-| `[terminal_server] secret_file` | `config/secrets/terminal-server.secret` | The key stays in the project's secrets folder, readable by its owner only. |
 | `[terminal_server] apt_source_file` | blank | Chat containers use the image's own APT sources. |
 | `[terminal_server] apt_repository_dir` | blank | No local repository is mounted. |
 | `[terminal_server] apt_keep_default_sources` | `false` | Chat containers install packages from Debian's mirrors wherever the host has a route. |
@@ -366,20 +367,16 @@ describe what a setting does. Change a value in the system or project
 | `[web_search] language` | `all` | Results are not limited to one language. |
 | `[web_search] result_count` | `5` | Enough sources for an answer without filling the context. |
 | `[research.training] enabled` | `false` | Builds the MS-SWIFT worker image of `[images] swift_mode` with `loaf build` and turns on `loaf research list`, `loaf research export` and `loaf research measure`. Exports then save the research training volume with `models-training` and the worker image with the `swift` group. Serving-only deployments stay light. [Research](research.md#export-a-checkpoint) |
-| `[research.ui] enabled` | `false` | Luntu, the research web UI: `true` starts it with the serving profile, `manual` with `loaf run research`. It builds the worker image too. [Luntu](research.md#luntu-the-research-web-ui) |
 | `[research.ui] port` | `3002` | Host port of Luntu's sign-in gate, which listens on `127.0.0.1` only. |
-| `[research.ui] accounts_file` | `config/secrets/research-ui-accounts.secret` | The sign-in accounts of Luntu, relative to the project, which `loaf research ui-account` manages. [Accounts](research.md#accounts) |
 | `[research.ui] sources_dir` | `data/datasets` | The folder of dataset sources: each subfolder is one source, which Luntu lists at `/sources`, read-only, without a copy. Relative to the project (the system deployment: to its data directory, `/var/lib/loaf/datasets`); loaf creates the default folder when Luntu starts. Blank turns it off, and Luntu then takes only uploads. [Datasets](research.md#datasets) |
 | `[research.ui] prepare` | `false` | `true` builds the `loaf/dataprep` image with `loaf build` (about 10 GB with CUDA) and lets Luntu prepare a source subfolder that holds documents, code or tables into a training corpus, offline: Docling converts, gitleaks drops files with secrets, Data-Juicer cleans. Needs `sources_dir`. [Prepare](research.md#prepare-a-source-folder) |
 | `[research.ui] gpus` | `all` | The GPUs that Luntu's runner gives to training jobs, one training job at a time on them: `all`, `none` (training on the CPU) or indices such as `0,1`. [GPUs](research.md#gpus) |
-| `[research.ui] online` | `false` | Luntu itself has no route out. `true` lets its runner start download jobs from Hugging Face, each with its own network for the download only. `false` disables downloads. [Downloads](research.md#downloads) |
 | `[insight.telemetry] enabled` | `false` | Forwards Open WebUI's chat traces to OpenLIT. [Insight](insight.md) |
 | `[insight.telemetry] retry_seconds` | `120` | How long the OTLP exporter retries a failed request, from 5 to 3600 seconds. |
-| `[insight.openlit] enabled` | `false` | Starts OpenLIT and its ClickHouse database with the serving profile; `manual` starts them with `loaf run insight`. |
+| `[insight.openlit] enabled` | `false` | Starts OpenLIT and its ClickHouse database with the serving profile. Switch it in Luntu under Configuration, General. |
 | `[insight.openlit] port` | `3001` | Host port for the OpenLIT UI. |
 | `[insight.openlit] bind_address` | `127.0.0.1` | The UI answers only on this host. |
 | `[insight.openlit] url` | blank | OpenLIT at `bind_address:port`. `https://NAME` puts it behind a TLS reverse proxy: its sign-in redirects there, and `loaf integration nginx` or `apache2` prints its site. [Insight](insight.md#dashboards-behind-a-reverse-proxy) |
-| `[insight.openlit] secret_file` | `config/secrets/insight-openlit.secret` | OpenLIT's database and local administrator passwords stay in the project's secrets folder. |
 | `[tests] log_file` | blank | Non-verbose runs log to the deployment's test directory. |
 | `[tests] run_docker_tests` | `false` | Opt-in: needs Docker and builds images. |
 | `[tests] run_gpu_tests` | `false` | Opt-in: needs a GPU and a model download. |

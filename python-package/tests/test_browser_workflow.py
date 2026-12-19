@@ -18,7 +18,6 @@ import tempfile
 import time
 import unittest
 
-from loaf import assets
 from tests import TESTS_DIR
 from tests.docker_support import DOCKER_COMPOSE, command
 from tests.test_docker_gpu import MODEL_GPU, MODEL_SCRATCH, model_scratch_directory
@@ -31,6 +30,9 @@ RUN pip install --no-cache-dir --break-system-packages playwright==1.66.0
 """
 BASE, RESEARCH = "granite-4.0-h-350m:latest", "qwen2.5-0.5b-instruct"
 QUESTION = "What is the ferry's name?"
+FACTS = (json.dumps({"messages": [{"role": "user", "content": QUESTION},
+                                    {"role": "assistant", "content": "The ferry is called Local AI Ferry."}]}) + "\n") * 4
+
 SETTINGS = """[launcher]
 namespace = {namespace}
 system_config =
@@ -112,9 +114,8 @@ class BrowserWorkflowTests(unittest.TestCase):
         (cls.project / "config/config.ini").write_text(SETTINGS.format(
             namespace=cls.namespace, webui=webui, ui=ui, data=data), encoding="utf-8")
         (cls.project / "config/models.ini").write_text(MODELS, encoding="utf-8")
-        facts = (assets.config_dir() / "research/datasets/ferry-facts.jsonl").read_text(encoding="utf-8")
-        (data / "first.jsonl").write_text(facts, encoding="utf-8")
-        (data / "second.jsonl").write_text(facts.replace("Local AI Ferry", "Blue Heron"), encoding="utf-8")
+        (data / "first.jsonl").write_text(FACTS, encoding="utf-8")
+        (data / "second.jsonl").write_text(FACTS.replace("Local AI Ferry", "Blue Heron"), encoding="utf-8")
 
     # Remove the deployment, its images and the folder once.
     @classmethod

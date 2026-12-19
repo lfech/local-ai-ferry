@@ -1,9 +1,9 @@
-# tests/test_luntu_gate.py - The sign-in gate of Luntu: signed account headers, stripped client headers, streaming.
+# tests/test_luntu_gate.py - The sign-in gate of Luntu: guard sign-in, account checks, signed headers, streaming.
 """The gate (docker/luntu/gate.py) in front of Luntu.
 
-The signing and header rules run everywhere. The forwarding test needs aiohttp, which the gate's image has: it runs the
-gate in-process against a stand-in backend that reports the headers it received, so it also runs in a checkout that
-has aiohttp installed (or inside the loaf/luntu image).
+The signing and header rules run everywhere. The forwarding tests need aiohttp, which the gate's image has: they run
+the gate in-process against a stand-in backend and a stand-in luntu-guard, so they also run in a checkout that has
+aiohttp installed (or inside the loaf/luntu image).
 """
 
 import asyncio
@@ -20,15 +20,24 @@ import tempfile
 import unittest
 from unittest import mock
 
-from loaf import assets, config, training
+from loaf import assets
 
+LUNTU = assets.DATA_DIR / "docker" / "luntu"
 KEY = b"0123456789abcdef" * 4
+GUARD_KEY = "guard-key-0123456789abcdef"
 HAS_AIOHTTP = importlib.util.find_spec("aiohttp") is not None
+
+
+def load_gate():
+    spec = importlib.util.spec_from_file_location("luntu_gate_for_test", LUNTU / "gate.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class SigningTests(unittest.TestCase):
     def setUp(self):
-        self.gate = training.gate_module()
+        self.gate = load_gate()
 
     # The headers of the contract: account, Unix seconds and the lowercase hex HMAC-SHA256 of "ACCOUNT\nSECONDS".
     def test_the_signature_covers_account_and_time(self):
@@ -101,100 +110,77 @@ class SigningTests(unittest.TestCase):
             self.assertIn(f"{directive} 'sha256-{digest}'", csp)
             self.assertIn(part, self.gate.login_page())
         self.assertEqual(str(self.gate.SIGNING_KEY_FILE), "/run/secrets/research-ui-signing")
-        self.assertEqual(training.GATE_SCRIPT.parts[-3:], ("docker", "luntu", "gate.py"))
+        self.assertEqual(self.gate.GUARD, "http://luntu-guard:8091")
+        self.assertEqual(str(self.gate.GUARD_KEY_FILE), "/run/secrets/luntu-guard-key")
+        self.assertFalse(hasattr(self.gate, "ACCOUNTS_FILE"))
+        self.assertEqual(str(LUNTU / "gate.py"), str(assets.DATA_DIR / "docker/luntu/gate.py"))
 
     # The gate needs the signing key to start: a missing or short key stops it before it forwards anything.
     @unittest.skipUnless(HAS_AIOHTTP, "aiohttp is not installed; the gate's image has it.")
     def test_a_missing_or_short_signing_key_stops_the_gate(self):
-        import tempfile
         from pathlib import Path
 
         with tempfile.TemporaryDirectory() as folder:
-            accounts, key = Path(folder, "accounts"), Path(folder, "key")
-            accounts.write_text(f"alice:{self.gate.hash_password('pw', n=2 ** 10)}\n")
-            with mock.patch.object(self.gate, "ACCOUNTS_FILE", accounts), \
-                    mock.patch.object(self.gate, "SIGNING_KEY_FILE", key), mock.patch("sys.stderr"):
+            key = Path(folder, "key")
+            with mock.patch.object(self.gate, "SIGNING_KEY_FILE", key), mock.patch("sys.stderr"):
                 self.assertEqual(self.gate.main(), 1)
                 key.write_text("short")
                 self.assertEqual(self.gate.main(), 1)
+                key.write_text(KEY.decode())
+                with mock.patch("aiohttp.web.run_app") as run:
+                    self.assertEqual(self.gate.main(), 0)
+                    run.assert_called_once()
 
 
 class GateAccountTests(unittest.TestCase):
-    """The gate runs as the accounts file's owner without capabilities; the files give it the access it needs (RUI-2, RUI-3, CFG-5)."""
+    """The gate runs unprivileged against the guard; its sessions and key files survive restarts (RUI-2, RUI-3, CFG-5)."""
 
     def setUp(self):
-        folder = tempfile.TemporaryDirectory(prefix="loaf-gate-")
-        self.addCleanup(folder.cleanup)
-        self.project = Path(folder.name).resolve()
-        (self.project / "config").mkdir()
-        self.settings = config.load(self.project)
-        self.accounts = training.accounts_file(self.project, self.settings)
-        self.key = training.ui_keys(self.project, self.settings)[0]
+        self.gate = load_gate()
 
-    def test_compose_runs_the_gate_unprivileged_and_publishes_it_on_the_loopback_address(self):
+    def test_compose_gives_the_gate_the_guard_and_its_key_only(self):
         text = (assets.DATA_DIR / "compose.yml").read_text(encoding="utf-8")
         gate = text.split("  research-ui-gate:\n")[1].split("\n  research-worker:")[0]
-        self.assertIn('user: "${LOAF_RESEARCH_UI_GATE_USER:-1000:1000}"', gate)
         self.assertIn("cap_drop: [ALL]", gate)
         self.assertNotIn("cap_add", gate)
         self.assertNotIn('"0:0"', gate)
         self.assertIn("host_ip: 127.0.0.1", gate)
         self.assertIn("LOAF_RESEARCH_UI_SESSIONS: /gate/sessions.json", gate)
         self.assertIn("- gate-sessions:/gate", gate)
+        self.assertIn("LOAF_RESEARCH_UI_GUARD: http://luntu-guard:8091", gate)
+        self.assertIn("subpath: secrets/gate", gate)
+        self.assertNotIn("research-ui-accounts", gate)
 
-    def test_sessions_are_kept_across_a_gate_restart_in_an_owner_only_file(self):
-        gate = training.gate_module()
+    def test_the_gate_key_file_is_the_guards_mount_name_in_the_gate_secret_folder(self):
+        from loaf import luntu
+        self.assertEqual(luntu.SECRET_FILES["gate"]["luntu-guard-key"], "luntu-gate-key")
+        self.assertEqual(luntu.SECRET_FILES["luntu"]["luntu-guard-key"], "luntu-guard-key")
+        self.assertEqual(self.gate.GUARD_KEY_FILE, Path("/run/secrets/luntu-guard-key"))
+
+    def test_sessions_are_kept_across_a_gate_restart_in_an_owner_only_file_with_the_revision(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder, "sessions.json")
             now = [1000.0]
             clock = lambda: now[0]
-            first = gate.Sessions(clock=clock, path=path)
-            token = first.create("alice")
+            first = self.gate.Sessions(clock=clock, path=path)
+            token = first.create("acct-1", 3)
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-            second = gate.Sessions(clock=clock, path=path)
-            self.assertEqual(second.account(token), "alice")
-            now[0] += gate.SESSION_SECONDS
-            third = gate.Sessions(clock=clock, path=path)
+            second = self.gate.Sessions(clock=clock, path=path)
+            self.assertEqual(second.account(token), "acct-1")
+            self.assertEqual(second.entry(token), ("acct-1", 3))
+            now[0] += self.gate.SESSION_SECONDS
+            third = self.gate.Sessions(clock=clock, path=path)
             self.assertIsNone(third.account(token))
             second.end(token)
-            self.assertIsNone(gate.Sessions(clock=clock, path=path).account(token))
+            self.assertIsNone(self.gate.Sessions(clock=clock, path=path).account(token))
 
-    def test_the_user_is_the_owner_of_the_accounts_file(self):
-        training.write_accounts(self.accounts, {"alice": "x"})
-        training.ensure_ui_keys(self.project, self.settings)
-        stats = self.accounts.stat()
-        self.assertEqual(training.gate_user(self.project, self.settings), (f"{stats.st_uid}:{stats.st_gid}", str(self.key.stat().st_gid)))
-        self.assertEqual(stat.S_IMODE(self.accounts.stat().st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(self.key.stat().st_mode), 0o600)
-
-    def test_a_key_that_the_owner_cannot_read_is_refused(self):
-        training.write_accounts(self.accounts, {"alice": "x"})
-        training.ensure_ui_keys(self.project, self.settings)
-        self.key.chmod(0o200)
-        with self.assertRaisesRegex(training.TrainingError, "cannot read"):
-            training.gate_user(self.project, self.settings)
-        # Owner-only with another owner is unreadable for the gate too; the group or others may read.
-        owner = mock.Mock(st_uid=5, st_gid=7, st_mode=stat.S_IFREG | 0o600)
-        other = mock.Mock(st_uid=6, st_gid=8, st_mode=stat.S_IFREG | 0o600)
-        paths = mock.patch.object(training, "accounts_file", return_value=self.accounts), \
-            mock.patch.object(training, "ui_keys", return_value=(self.key, self.key))
-        with paths[0], paths[1], mock.patch.object(Path, "stat", side_effect=[owner, other]), \
-                self.assertRaises(training.TrainingError):
-            training.gate_user(self.project, self.settings)
-        other.st_mode = stat.S_IFREG | 0o640
-        with paths[0], paths[1], mock.patch.object(Path, "stat", side_effect=[owner, other]):
-            self.assertEqual(training.gate_user(self.project, self.settings), ("5:7", "8"))
-
-    def test_the_system_deployment_shares_the_accounts_file_and_keys_with_its_group_only(self):
-        (self.project / "config").chmod(0o2750)
-        self.accounts.parent.mkdir()
-        self.accounts.parent.chmod(0o2750)
-        training.write_accounts(self.accounts, {"alice": "x"})
-        training.write_accounts(training.passwords_file(self.accounts), {"alice": "pw"}, shared=False)
-        training.ensure_ui_keys(self.project, self.settings)
-        self.assertEqual(stat.S_IMODE(self.accounts.stat().st_mode), 0o640)
-        self.assertEqual(stat.S_IMODE(self.key.stat().st_mode), 0o640)
-        self.assertEqual(stat.S_IMODE(training.passwords_file(self.accounts).stat().st_mode), 0o600)
+    def test_old_two_field_sessions_still_load(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder, "sessions.json")
+            path.write_text('{"token": ["alice", 2000.0]}', encoding="utf-8")
+            sessions = self.gate.Sessions(clock=lambda: 1000.0, path=path)
+            self.assertEqual(sessions.account("token"), "alice")
+            self.assertEqual(sessions.entry("token"), ("alice", None))
 
     def test_the_openlit_gate_forwards_only_its_own_cookies(self):
         source = (assets.DATA_DIR / "docker/insight-openlit-app/gate.js").read_text(encoding="utf-8")
@@ -202,6 +188,7 @@ class GateAccountTests(unittest.TestCase):
         self.assertIn("next-auth", source)
         self.assertNotIn("request.headers.cookie;", source)
         self.assertEqual(source.count("ownCookies(request.headers.cookie)"), 2)
+        self.assertIn('target.searchParams.get("url") ?? "").startsWith("/images/")', source)
 
 
 # RUI-2, RUI-4
@@ -211,8 +198,55 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         from aiohttp import web
         from aiohttp.test_utils import TestClient, TestServer
 
-        self.gate = training.gate_module()
+        self.gate = load_gate()
         self.seen = []
+        self.guard_seen = []
+        self.accounts = {
+            "alice": {"id": "alice", "name": "alice", "permissions": ["r.view", "r.run"], "blocked": False, "revision": 1},
+            "bob": {"id": "bob", "name": "bob", "permissions": ["r.view"], "blocked": False, "revision": 1},
+        }
+        self.passwords = {"alice": "right", "bob": "right"}
+
+        async def guard_sign_in(request):
+            body = await request.json()
+            self.guard_seen.append((request.method, request.path, dict(request.headers), body))
+            if request.headers.get("Authorization") != f"Bearer {GUARD_KEY}":
+                return web.json_response({"error": "bad guard key"}, status=401)
+            account = self.accounts.get(body.get("name"))
+            if account is None or self.passwords.get(body.get("name")) != body.get("password"):
+                return web.json_response({"error": "wrong"}, status=401)
+            if account.get("blocked"):
+                return web.json_response({"error": "blocked"}, status=403)
+            return web.json_response(account)
+
+        async def guard_account(request):
+            identifier = request.match_info["id"]
+            self.guard_seen.append((request.method, request.path, dict(request.headers), None))
+            if request.headers.get("Authorization") != f"Bearer {GUARD_KEY}":
+                return web.json_response({"error": "bad guard key"}, status=401)
+            account = next((entry for entry in self.accounts.values() if entry["id"] == identifier), None)
+            if account is None:
+                return web.json_response({"error": "no such account"}, status=404)
+            return web.json_response(account)
+
+        guard_app = web.Application()
+        guard_app.router.add_post("/auth/sign-in", guard_sign_in)
+        guard_app.router.add_get("/auth/accounts/{id}", guard_account)
+        self.guard_server = TestServer(guard_app)
+        await self.guard_server.start_server()
+
+        async def close_guard():
+            if self.guard_server is not None:
+                await self.guard_server.close()
+                self.guard_server = None
+        self.addAsyncCleanup(close_guard)
+
+        key_folder = tempfile.TemporaryDirectory(prefix="loaf-gate-key-")
+        self.addCleanup(key_folder.cleanup)
+        self.guard_key_file = Path(key_folder.name, "luntu-guard-key")
+        self.guard_key_file.write_text(GUARD_KEY + "\n", encoding="utf-8")
+        self.gate.GUARD = f"http://127.0.0.1:{self.guard_server.port}"
+        self.gate.GUARD_KEY_FILE = self.guard_key_file
 
         async def echo(request):
             self.seen.append(dict(request.headers))
@@ -234,20 +268,17 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         patcher = mock.patch.object(self.gate, "BACKEND", f"http://127.0.0.1:{self.backend.port}")
         patcher.start()
         self.addCleanup(patcher.stop)
-        accounts = {"alice": self.gate.hash_password("right", n=2 ** 10)}
-        self.client = TestClient(TestServer(self.gate.application(accounts, KEY)))
+        self.client = TestClient(TestServer(self.gate.application(KEY)))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
         self.addAsyncCleanup(self.backend.close)
 
-    async def sign_in(self):
-        reply = await self.client.post("/loaf/login", data={"account": "alice", "password": "right"}, allow_redirects=False)
+    async def sign_in(self, account="alice", password="right"):
+        reply = await self.client.post("/loaf/login", data={"account": account, "password": password}, allow_redirects=False)
         self.assertEqual(reply.status, 303)
         return reply.cookies
 
     async def test_the_favicon_is_public_fixed_and_the_same_as_the_apps(self):
-        from pathlib import Path
-
         reply = await self.client.get("/loaf/favicon.svg", allow_redirects=False)  # no session
         self.assertEqual((reply.status, reply.content_type), (200, "image/svg+xml"))
         self.assertIn("max-age", reply.headers["Cache-Control"])
@@ -256,7 +287,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(text, self.gate.FAVICON)
         self.assertTrue(text.startswith("<svg") and "<script" not in text and "href" not in text)
         self.assertEqual(self.seen, [])  # the gate answers itself; nothing reaches Luntu
-        app_icon = Path(training.GATE_SCRIPT).parent / "web" / "static" / "favicon.svg"
+        app_icon = LUNTU / "web" / "static" / "favicon.svg"
         self.assertEqual(app_icon.read_text(), self.gate.FAVICON)
         self.assertIn('<link rel="icon" href="/loaf/favicon.svg"', await (await self.client.get("/loaf/login")).text())
         # Only that path is public: a POST or another file still needs the session.
@@ -285,11 +316,43 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
             KEY, f"alice\n{received['x-loaf-account-time']}".encode(), hashlib.sha256).hexdigest())
         self.assertNotIn("cookie", received)
         self.assertEqual(len(self.seen), 1)
+        # The guard got the sign-in form as JSON with the gate's bearer key, and the account check by id.
+        sign_in_call = [call for call in self.guard_seen if call[1] == "/auth/sign-in"][-1]
+        self.assertEqual(sign_in_call[3], {"name": "alice", "password": "right"})
+        self.assertEqual(sign_in_call[2]["Authorization"], f"Bearer {GUARD_KEY}")
+        account_call = next(call for call in self.guard_seen if call[1] == "/auth/accounts/alice")
+        self.assertEqual(account_call[2]["Authorization"], f"Bearer {GUARD_KEY}")
         # Signing out ends the session.
         await self.client.get("/loaf/logout", cookies=cookies, allow_redirects=False)
         self.assertEqual((await self.client.get("/loaf/api/me", cookies=cookies)).status, 401)
 
-    # Luntu answers 401 without the headers, which still shows that it is up.
+    async def test_the_session_is_bound_to_the_account_id_not_its_name(self):
+        self.accounts["dana"] = {"id": "acct-dana", "name": "dana", "permissions": ["r.view"], "blocked": False, "revision": 4}
+        self.passwords["dana"] = "right"
+        cookies = await self.sign_in("dana")
+        reply = await self.client.get("/loaf/api/me", cookies=cookies)
+        self.assertEqual(reply.status, 200)
+        received = {name.lower(): value for name, value in (await reply.json())["headers"].items()}
+        self.assertEqual(received["x-loaf-account"], "acct-dana")
+        self.assertEqual(received["x-loaf-account-signature"], hmac.new(
+            KEY, f"acct-dana\n{received['x-loaf-account-time']}".encode(), hashlib.sha256).hexdigest())
+        self.assertTrue(any(call[1] == "/auth/accounts/acct-dana" for call in self.guard_seen))
+
+    async def test_a_blocked_changed_or_deleted_account_ends_the_session(self):
+        cookies = await self.sign_in()
+        self.assertEqual((await self.client.get("/loaf/api/me", cookies=cookies)).status, 200)
+        self.accounts["alice"]["blocked"] = True
+        self.assertEqual((await self.client.get("/loaf/api/me", cookies=cookies)).status, 401)
+        self.accounts["alice"]["blocked"] = False
+        self.assertEqual((await self.client.get("/loaf/api/me", cookies=cookies)).status, 401)  # the session ended
+        cookies = await self.sign_in()
+        self.accounts["alice"]["revision"] = 2
+        self.assertEqual((await self.client.get("/loaf/api/me", cookies=cookies)).status, 401)
+        self.accounts["alice"]["revision"] = 1
+        cookies = await self.sign_in()
+        del self.accounts["alice"]
+        self.assertEqual((await self.client.get("/loaf/api/me", cookies=cookies)).status, 401)
+
     # A failed sign-in keeps its slot through the pause, so parallel guesses beyond the slots get 429 (RUI-4).
     async def test_a_failed_sign_in_holds_its_slot_through_the_delay(self):
         wrong = {"account": "alice", "password": "wrong"}
@@ -357,6 +420,17 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         cookies = await self.sign_in()
         await self.backend.close()
         self.assertEqual((await self.client.get("/loaf/api/me", cookies=cookies)).status, 502)
+
+    async def test_an_unreachable_guard_answers_502_in_plain_and_html(self):
+        cookies = await self.sign_in()
+        await self.guard_server.close()
+        self.guard_server = None
+        reply = await self.client.get("/loaf/api/me", cookies=cookies)
+        self.assertEqual(reply.status, 502)
+        self.assertIn("command guard", await reply.text())
+        html = await self.client.get("/loaf/", cookies=cookies, headers={"Accept": "text/html"}, allow_redirects=False)
+        self.assertEqual(html.status, 502)
+        self.assertIn("502 — The ferry lost the mainland", await html.text())
 
     async def test_health_needs_no_account(self):
         self.assertEqual((await self.client.get("/loaf/health")).status, 200)

@@ -81,7 +81,8 @@ MANAGED_VOLUMES = {
     "research-datasets": {"research-datasets": "data"},
     # The training outputs of the MS-SWIFT workers: Luntu's runs and the exports.
     "models-training": {"models-training": "data"},
-    # Luntu's own state, its ledger of projects, datasets and runs; it belongs to its deployment.
+    # Luntu's own state, its ledger of projects, datasets and runs and the exported account names without hashes; it
+    # belongs to its deployment.
     "luntu": {"luntu": "data"},
 }
 INSIGHT_TYPES = ("telemetry",)
@@ -91,9 +92,11 @@ TERMINAL_VOLUME = "terminals/users.tar"
 MCPO_DEFINITION = "tools/definition.json"
 # The settings of the database, in the config type beside the settings files (CFG-1).
 SETTINGS = "config/settings.ini"
-# What an export takes from the luntu volume: the ledger and the accounts without passwords. The settings database and the
-# secrets stay out (CFG-5).
-LUNTU_PATHS = ("data/ledger", "data/settings/accounts.json")
+# What an export always takes from the luntu volume, and the accounts without passwords when the settings database
+# exists. The database, its settings and all secrets stay out (CFG-5).
+LUNTU_FOLDERS = ("ledger", "settings/accounts.json")
+LUNTU_PATHS = ("data/ledger",)
+LUNTU_ACCOUNTS = "data/settings/accounts.json"
 MEMBER_NAMES = frozenset({*(f"{kind}.tar" for kind in TYPES), TERMINAL_VOLUME, MCPO_DEFINITION, SETTINGS})
 CHECKOUT_RESERVED_PATHS = {CHECKSUMS, "exports", "dist", LAUNCHER, ".run.lock"}
 # Preserve the exclusion for credentials left by older deployments.
@@ -611,7 +614,7 @@ def parse_manifest(data: bytes, minimum: int, label: str) -> dict:
 # Read only the first member of a file archive; unpack checks the rest.
 def read_manifest(path: Path, minimum: int) -> dict:
     if path.is_symlink() or not path.is_file():
-        raise TransferError(f"Export archive not found: {path}. Use --export-dir or --archive to locate it.")
+        raise TransferError(f"Export archive not found: {path}. Use --backup-dir or --archive to locate it.")
 
     try:
         with gzip.open(path, "rb") as compressed, tarfile.open(fileobj=compressed, mode="r|") as members:
@@ -766,7 +769,7 @@ def check_member(name: str, stream):
 
 # Whether a path may be in the luntu type: below one of its folders, or one of their parents.
 def luntu_path(name: PurePosixPath) -> bool:
-    paths = [PurePosixPath(path) for path in LUNTU_PATHS]
+    paths = [PurePosixPath(path) for path in (*LUNTU_PATHS, LUNTU_ACCOUNTS)]
     return any(name.is_relative_to(path) or path.is_relative_to(name) for path in paths)
 
 
@@ -1088,12 +1091,15 @@ def tar_stats(path: Path) -> dict:
 # The configuration files that an export archives, with the links among them checked.
 def config_entries(config_dir: Path, *, mcpo_definition: Path | None = None) -> list[tuple[Path, str]]:
     """Settings and saved Modelfiles, without the secrets folder. Links stay links and must name an archived file."""
-    secrets = (config_dir / luntu.SECRETS_FOLDER).resolve()
+    secrets = config_dir / luntu.SECRETS_FOLDER
     selected = Path(os.path.abspath(mcpo_definition)) if mcpo_definition is not None else None
+    # Exclude entries stored in the secrets folder by path, also when a link there points out. A link elsewhere that
+    # points into it stays in the list so the link check below refuses it instead of hiding it.
     files = sorted(path for path in config_dir.rglob("*")
                    if (path.suffix in CONFIG_SUFFIXES or path == selected or path.name == mcpo.DEFINITION)
                    and path.is_file()
-                   and not path.resolve().is_relative_to(secrets)) if config_dir.is_dir() else []
+                   and not Path(os.path.abspath(path)).is_relative_to(Path(os.path.abspath(secrets)))) \
+        if config_dir.is_dir() else []
 
     # Links must resolve to a regular configuration file in this archive.
     regular = {path for path in files if not path.is_symlink()}
@@ -1595,6 +1601,10 @@ def volume_command(*, restore: bool = False, namespace: str = config.DEPLOYMENT,
         parents = dict.fromkeys(parent.as_posix() for path in paths for parent in reversed(PurePosixPath(path).parents)
                                 if parent.parts)
         selected = ["--no-recursion", *parents, "--recursion", *paths]
+        # Some selected paths, such as the exported accounts file, exist only after a first start. Missing ones stay
+        # out without failing the export; the parent directory still records the volume.
+        return command + ["--entrypoint", "tar", image, "--ignore-failed-read", "--warning=no-failed-read",
+                          "-cf", "-", "-C", "/transfer", *selected]
     return command + ["--entrypoint", "tar", image, "-cf", "-", "-C", "/transfer", *selected]
 
 
@@ -2354,12 +2364,14 @@ def backup(
                 image: info for image, info in details.items() if info is not None})
 
         # Volumes need stopped services unless the model store uses its snapshot path.
+        has_store = "luntu" in types and luntu.has_store(project, namespace)
         if {"models", *SERVICE_TYPES, *RESEARCH_TYPES} & set(types):
-            if "luntu" in types and luntu.has_store(project, namespace):
-                luntu.open_store(project, namespace).export_accounts()
             print("\nSave Docker volumes", file=sys.stderr, flush=True)
             print("  Preparing services for the export…", file=sys.stderr, flush=True)
             prepare_services()
+            # Export the passwordless account list after Luntu stopped, so the database is quiet while it reads.
+            if has_store:
+                luntu.open_store(project, namespace).export_accounts()
         if "models" in types:
             docker_archive(project, model_volume_command(project, namespace), staging / "models.tar", "Save models.tar")
             validate_model_archive(staging / "models.tar")
@@ -2412,8 +2424,8 @@ def backup(
                 # Databases and training data are saved only while no service writes them.
                 require_inactive_volume(project, volume)
                 ensure_compose_volume(project, namespace, key)
-            docker_archive(project, volume_command(namespace=namespace, volumes=volumes,
-                                                   paths=LUNTU_PATHS if kind == "luntu" else ()),
+            paths = (*LUNTU_PATHS, *((LUNTU_ACCOUNTS,) if has_store else ())) if kind == "luntu" else ()
+            docker_archive(project, volume_command(namespace=namespace, volumes=volumes, paths=paths),
                            staging / f"{kind}.tar", f"Save {kind}.tar")
             add(kind, f"{kind}.tar", **tar_stats(staging / f"{kind}.tar"))
 
@@ -2483,6 +2495,8 @@ set -eu
 for path do
     if [ -d "$path" ]; then
         find "$path" -type f -printf '%s\\n' | awk -v path="$path" '{ files++; bytes += $1 } END { print path, files + 0, bytes + 0 }'
+    elif [ -f "$path" ]; then
+        echo "$path 1 $(stat -c %s "$path")"
     else
         echo "$path 0 0"
     fi
@@ -2502,7 +2516,7 @@ def volume_sources(namespace: str, kind: str) -> list[tuple[str, tuple[str, ...]
     if kind == "tools":
         return [(mcpo.volume_name(namespace), ())]
     if kind == "luntu":
-        return [(luntu.volume_name(namespace), ("ledger",))]
+        return [(luntu.volume_name(namespace), LUNTU_FOLDERS)]
     return [(f"{namespace}-{key}", ()) for key in MANAGED_VOLUMES[kind]]
 
 
@@ -2860,6 +2874,8 @@ class ImportTargets:
     restores_mcpo: bool
     drop_connection: bool
     drop_mcpo: bool
+    created_volumes: list
+    target_volumes: list
 
 
 # Refuse an import that Docker's current state rejects, from loaf.json alone and without changing anything.
@@ -2873,8 +2889,7 @@ def import_targets(project: Path, archive: Archive, requested: tuple[str, ...], 
     if {"models", *SERVICE_TYPES} & set(requested) and "images" not in requested:
         require_helper_image(project, namespace)
     webui = next(name for name, role in volume_names(namespace).items() if role == "chats")
-    if "chats" in requested:
-        require_empty_volume(project, namespace, webui)
+    new_chats = "chats" in requested and require_empty_volume(project, namespace, webui) is None
     users = terminal_volume(namespace)
     restores_users = "terminals" in requested and TERMINAL_VOLUME in {
         member["path"] for member in items["terminals"]["members"]}
@@ -2883,13 +2898,28 @@ def import_targets(project: Path, archive: Archive, requested: tuple[str, ...], 
                         for kind in MANAGED_VOLUMES if kind in requested}
     if managed_targets and "images" not in requested:
         require_helper_image(project, namespace)
-    # A failed restore removes the managed volumes it created, so a retry finds them new again.
+    # A failed restore removes the volumes it created, so a retry finds them new again.
     created_managed = [volume for volumes in managed_targets.values() for volume in volumes
                         if require_empty_volume(project, namespace, volume) is None]
     mcpo_volume = mcpo.volume_name(namespace)
     restores_mcpo = "tools" in requested
-    if restores_mcpo and (existing_mcpo := require_empty_volume(project, namespace, mcpo_volume)) is not None:
+    existing_mcpo = require_empty_volume(project, namespace, mcpo_volume) if restores_mcpo else None
+    if existing_mcpo is not None:
         check_mcpo_volume(existing_mcpo, namespace)
+    created_volumes = [*created_managed]
+    if new_chats:
+        created_volumes.append(webui)
+    if restores_users and existing_users is None:
+        created_volumes.append(users)
+    if restores_mcpo and existing_mcpo is None:
+        created_volumes.append(mcpo_volume)
+    target_volumes = [volume for volumes in managed_targets.values() for volume in volumes]
+    if "chats" in requested:
+        target_volumes.append(webui)
+    if restores_users:
+        target_volumes.append(users)
+    if restores_mcpo:
+        target_volumes.append(mcpo_volume)
     drop_connection = archive.skip_terminal_server and "chats" in requested
     drop_mcpo = archive.skip_mcpo and "chats" in requested
     webui_image = image_names(namespace)[2]
@@ -2898,7 +2928,7 @@ def import_targets(project: Path, archive: Archive, requested: tuple[str, ...], 
                             f"{webui_image}, which is missing. "
                             "Import the images too.")
     return ImportTargets(webui, users, existing_users, managed_targets, created_managed, mcpo_volume, restores_mcpo,
-                         drop_connection, drop_mcpo)
+                         drop_connection, drop_mcpo, created_volumes, target_volumes)
 
 
 # Run the import's content-independent refusals, for the review before the confirmation.
@@ -2932,6 +2962,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
     targets = import_targets(project, archive, requested, namespace)
     webui, users, existing_users = targets.webui, targets.users, targets.existing_users
     managed_targets, created_managed = targets.managed_targets, targets.created_managed
+    created_volumes, target_volumes = targets.created_volumes, targets.target_volumes
     mcpo_volume, restores_mcpo = targets.mcpo_volume, targets.restores_mcpo
     drop_connection, drop_mcpo = targets.drop_connection, targets.drop_mcpo
     model_command = model_volume_command(project, namespace, restore=True, delete=delete) if "models" in requested else None
@@ -3018,31 +3049,31 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
             docker_archive(project, ["docker", "image", "load"], staging / "images.tar", "Load images.tar", send=True)
         if {"models", *MANAGED_VOLUMES, *SERVICE_TYPES} & set(requested):
             print("\nImport volumes and runtime data", file=sys.stderr, flush=True)
-        if model_command is not None:
-            ensure_compose_volume(project, namespace, "models")
-            docker_archive(project, model_command, staging / "models.tar", "Import models.tar", send=True)
-        if "chats" in requested:
-            ensure_compose_volume(project, namespace, "chats")
-            docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={webui: "webui"}),
-                           staging / "chats.tar", "Import chats.tar", send=True)
-            if drop_connection or drop_mcpo:
-                drop_webui_connections(project, namespace, webui,
-                                       ("terminal",) * drop_connection + ("mcpo",) * drop_mcpo)
-        if "terminals" in requested:
-            create_labeled_volume(project, users, terminal_volume_labels(namespace),
-                                  settings.terminal_server_volume_driver, users_options)
-            docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={users: "users"}),
-                           staging / TERMINAL_VOLUME, f"Import {TERMINAL_VOLUME}", send=True)
-        if restores_mcpo:
-            ensure_compose_volume(project, namespace, "tools")
-            volume, = json.loads(subprocess.check_output(["docker", "volume", "inspect", mcpo_volume], cwd=project))
-            check_mcpo_volume(volume, namespace)
-            docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={mcpo_volume: "mcpo"}),
-                           staging / "tools.tar", "Import tools.tar", send=True)
 
-        # Managed volumes are removed again if a later step fails.
-        with remove_volumes_on_failure(project, created_managed,
-                                       [volume for volumes in managed_targets.values() for volume in volumes]):
+        # Every volume that this import creates is removed again if a later step fails.
+        with remove_volumes_on_failure(project, created_volumes, target_volumes):
+            if model_command is not None:
+                ensure_compose_volume(project, namespace, "models")
+                docker_archive(project, model_command, staging / "models.tar", "Import models.tar", send=True)
+            if "chats" in requested:
+                ensure_compose_volume(project, namespace, "chats")
+                docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={webui: "webui"}),
+                               staging / "chats.tar", "Import chats.tar", send=True)
+                if drop_connection or drop_mcpo:
+                    drop_webui_connections(project, namespace, webui,
+                                           ("terminal",) * drop_connection + ("mcpo",) * drop_mcpo)
+            if "terminals" in requested:
+                create_labeled_volume(project, users, terminal_volume_labels(namespace),
+                                      settings.terminal_server_volume_driver, users_options)
+                docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={users: "users"}),
+                               staging / TERMINAL_VOLUME, f"Import {TERMINAL_VOLUME}", send=True)
+            if restores_mcpo:
+                ensure_compose_volume(project, namespace, "tools")
+                volume, = json.loads(subprocess.check_output(["docker", "volume", "inspect", mcpo_volume], cwd=project))
+                check_mcpo_volume(volume, namespace)
+                docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={mcpo_volume: "mcpo"}),
+                               staging / "tools.tar", "Import tools.tar", send=True)
+
             for kind, volumes in managed_targets.items():
                 for key in MANAGED_VOLUMES[kind]:
                     ensure_compose_volume(project, namespace, key)

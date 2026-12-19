@@ -166,10 +166,13 @@ def prepare_body(config: Config, job: dict, *, gpu: bool) -> dict:
     """The data-preparation worker: the dataprep image, one subfolder of the dataset sources read-only at /source, the
     new dataset's folder writable at /out, scratch space in memory, no network. The GPUs of `[research.ui] gpus` only
     when `gpu` is true."""
-    if not config.prepare_image or not config.sources_host:
+    if not config.prepare_image or (not job.get("source_volume") and not config.sources_host):
         raise ValueError("data preparation is not configured")
-    mounts = [{"Type": "bind", "Source": f"{config.sources_host.rstrip('/')}/{job['source']}", "Target": "/source",
-               "ReadOnly": True, "BindOptions": {"CreateMountpoint": False}},
+    source_mount = (volume_mount(config.datasets_volume, "/source", subpath=f"uploads/{job['source']}", readonly=True)
+                    if job.get("source_volume") else
+                    {"Type": "bind", "Source": f"{config.sources_host.rstrip('/')}/{job['source']}", "Target": "/source",
+                     "ReadOnly": True, "BindOptions": {"CreateMountpoint": False}})
+    mounts = [source_mount,
               volume_mount(config.datasets_volume, "/out", subpath=f"accounts/{job['account']}/{job['dataset']}")]
     env = {"LOAF_DATAPREP_SOURCE": "/source", "LOAF_DATAPREP_OUT": "/out", "LOAF_DATAPREP_NAME": job["source"],
            "LOAF_DATAPREP_DEVICE": "cuda" if gpu else "cpu"}

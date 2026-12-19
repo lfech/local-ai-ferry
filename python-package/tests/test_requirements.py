@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from loaf import insight, setup
+from loaf import accounts, luntu, store
 
 from tests import DATA, ROOT
 
@@ -80,16 +80,22 @@ class RequirementContractTests(unittest.TestCase):
         self.assertIn('bundle / "LICENSE.txt"', (ROOT / "scripts/build-release.sh").read_text(encoding="utf-8"))
         self.assertTrue((ROOT / "LICENSE.txt").is_file())
 
-    # INS-3: the dashboards' passwords are created once and never replaced, and only their owner reads them.
+    # INS-3, CFG-5: the settings database creates every secret once and keeps it across later starts.
     def test_insight_secrets_are_created_once(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "openlit.secrets"
-            with contextlib.redirect_stdout(io.StringIO()):
-                self.assertIsNone(setup.ensure_insight_secrets(path, insight.new_secrets("openlit"), "OpenLIT"))
-                first = path.read_text(encoding="ascii")
-                self.assertEqual(setup.ensure_insight_secrets(path, insight.new_secrets("openlit"), "OpenLIT"), "kept")
-            self.assertEqual(path.read_text(encoding="ascii"), first)
-            self.assertEqual(stat.S_IMODE(path.stat().st_mode) & 0o077, 0)
+            root = Path(folder)
+            folder_secrets = root / "secrets"
+            folder_secrets.mkdir()
+            database = store.Store(root / "loaf.db")
+            self.addCleanup(database.close)
+            password = luntu.fill(database, {}, folder_secrets)
+            first = database.secrets()
+            self.assertTrue({secret.id for secret in luntu.SECRETS} <= set(first))
+            self.assertIsNotNone(password)
+            # A later start keeps every existing value, including the first password.
+            self.assertIsNone(luntu.fill(database, {}, folder_secrets))
+            self.assertEqual(database.secrets(), first)
+            self.assertEqual(database.secrets()[accounts.FIRST_PASSWORD], password)
 
     # SYS-2, NET-3: the offline services reach no outbound network, only online Ollama is on the connected bridge.
     def test_nothing_leaves_the_host_by_default(self):
@@ -165,17 +171,17 @@ class RequirementContractTests(unittest.TestCase):
         self.assertRegex(compose, r"driver: nvidia")
         self.assertIn("devices: !reset []", (DATA / "compose.cpu.yml").read_text(encoding="utf-8"))
 
-    # CFG-6: dpkg replaces a changed /etc/loaf/config.ini only after asking, and the terminal key is created once.
+    # CFG-6: dpkg replaces a changed /etc/loaf/config.ini only after asking; secrets live in Luntu's volume.
     def test_the_debian_package_keeps_settings_and_the_terminal_key_over_upgrades(self):
         build = (ROOT / "scripts/build-deb.sh").read_text(encoding="utf-8")
         self.assertIn('conffiles = [config_dir / "config.ini"]', build)
         self.assertIn('(root / "DEBIAN/conffiles").write_text(', build)
         self.assertNotIn("terminal-server.secret", build.split("conffiles")[1].split("DEBIAN/conffiles")[0])
         postinst = (DEBIAN / "postinst").read_text(encoding="utf-8")
-        self.assertRegex(postinst, r"if \[ ! -e @SYSTEM_CONFIG_DIR@/secrets/terminal-server\.secret \]; then\n\s+/usr/bin/loaf --system setup terminal-server-key")
-        # Only a purge removes the key; an upgrade's postrm leaves it.
-        postrm = (DEBIAN / "postrm").read_text(encoding="utf-8")
-        self.assertRegex(postrm, r'if \[ "\$1" = purge \]; then\n\s+rm -f @SYSTEM_CONFIG_DIR@/secrets/terminal-server\.secret')
+        # The first Luntu start creates the secrets in its volume; neither postinst nor an upgrade creates files.
+        self.assertNotIn("terminal-server.secret", postinst)
+        self.assertNotIn("terminal-server-key", postinst)
+        self.assertNotIn("/usr/bin/loaf", postinst)
 
     # PKG-5: the upgrade guide has a section for each channel.
     def test_the_upgrade_guide_covers_every_channel(self):

@@ -147,6 +147,7 @@
 
 	// ---- data ----
 	let upload = $state<Upload | null>(null);
+	let uploadedSource = $state<string | null>(null);
 	let preview = $state<DatasetDetail | null>(null);
 	let upName = $state('');
 	let upFile = $state<File | null>(null);
@@ -159,8 +160,15 @@
 		uploading = true;
 		upError = '';
 		upload = null;
+		uploadedSource = null;
 		try {
-			upload = await api.upload(upName.trim() || upFile.name.replace(/\.jsonl?$/, ''), id, upFile);
+			const archive = /\.(tar|tar\.gz|tgz)$/i.test(upFile.name);
+			if (archive) {
+				const source = await api.uploadSource(upName.trim() || upFile.name.replace(/\.(tar\.gz|tgz|tar)$/i, ''), upFile);
+				uploadedSource = source.name;
+			} else {
+				upload = await api.upload(upName.trim() || upFile.name.replace(/\.jsonl?$/, ''), id, upFile);
+			}
 			upName = '';
 			upFile = null;
 			await load();
@@ -378,13 +386,15 @@
 
 				{#if !ro}
 				<form class="card up" onsubmit={doUpload}>
-					<strong>Upload a JSONL file</strong>
+					<strong>Upload a JSONL dataset or an unprepared dataset archive</strong>
 					<div class="row wrap">
 						<label class="field grow"><span>Name</span><input bind:value={upName} placeholder="pcb-qa v2" /></label>
-						<label class="field grow"><span>File</span><input type="file" accept=".jsonl,.json,application/json" required onchange={(e) => (upFile = e.currentTarget.files?.[0] ?? null)} /></label>
-						<button class="btn primary" disabled={!upFile || uploading}>{uploading ? 'Checking...' : 'Upload'}</button>
+						<label class="field grow"><span>File</span><input type="file" accept=".jsonl,.json,.tar,.tar.gz,.tgz,application/json,application/gzip,application/x-tar" required onchange={(e) => (upFile = e.currentTarget.files?.[0] ?? null)} /></label>
+						<button class="btn primary" disabled={!upFile || uploading}>{uploading ? 'Uploading...' : 'Upload'}</button>
 					</div>
+					<p class="muted small">Archives (.tar, .tar.gz, .tgz) are uploaded as unprepared dataset sources; use Dataset sources below to Prepare them.</p>
 					{#if upError}<div class="error" role="alert">{upError}</div>{/if}
+					{#if uploadedSource}<div role="status" class="small">Uploaded source <strong>{uploadedSource}</strong>. Use Dataset sources below to Prepare it.</div>{/if}
 					{#if upload}
 						<div role="status">
 							<span class="pill {upload.errors.length ? 'failed' : 'succeeded'}">{upload.errors.length ? 'Needs fixes' : 'Valid'}</span>

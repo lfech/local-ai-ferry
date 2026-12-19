@@ -17,10 +17,11 @@ from typing import Sequence
 
 from . import accounts, assets, config, controls, insight, luntu, models, services, training, transfer
 from .engine import Engine, EngineError
-from .store import Store
+from .store import RemoteStore, Store
 
 PROJECT_LABEL, SERVICE_LABEL, VOLUME_LABEL = (f"com.docker.compose.{name}" for name in ("project", "service", "volume"))
-GROUP_TITLES = {services.CHAT: "Chat", services.RESEARCH: "Research", services.INSIGHT: "Insight", services.LUNTU: "Luntu"}
+GROUP_TITLES = {services.CHAT: "Chat (OpenWebUI)", services.RESEARCH: "Research (MS-SWIFT)",
+               services.INSIGHT: "Insight (OpenLIT)", services.LUNTU: "Luntu"}
 LABELS = {"running": "Running", "starting": "Starting", "unhealthy": "Unhealthy", "stopped": "Stopped", "off": "Off",
           "missing": "Not built", "paused": "Not available offline"}
 UP = ("running", "starting", "unhealthy")
@@ -71,7 +72,7 @@ def size_text(number: float) -> str:
 class View:
     """The deployment at this moment: its settings from the database and what Docker reports."""
     scope: object
-    store: Store
+    store: Store | RemoteStore
     engine: Engine
     texts: dict[str, str] = field(init=False)
     settings: config.Settings = field(init=False)
@@ -113,6 +114,8 @@ class View:
         image = services.IMAGE[service.image]
         if not service.enabled(self.settings):
             return "off", "Switched off under Configuration, General"
+        if service.depends and not services.SERVICE[service.depends].enabled(self.settings):
+            return "off", f"Waits for {services.SERVICE[service.depends].display_name}. Switch it on under Configuration, General."
         if not self.built(image):
             return "missing", f"The {image.name} image is not built. Build it under Images."
         if service.needs_online and not self.settings.online:
@@ -127,9 +130,11 @@ class View:
         groups: dict[str, list[dict]] = {}
         for service in services.SERVICES:
             state, reason = self.state(service)
+            if service.id == "web-search" and not self.settings.online and state not in ("off", "missing"):
+                reason = "Local network only"
             up, own = state in UP, service.group == services.LUNTU
-            groups.setdefault(GROUP_TITLES[service.group], []).append({
-                "id": service.id, "name": service.name, "info": services.IMAGE[service.image].images[0], "url": self.url(service),
+            groups.setdefault(service.group, []).append({
+                "id": service.id, "name": service.display_name, "info": services.IMAGE[service.image].images[0], "url": self.url(service),
                 "service": service.compose(self.settings.online), "state": state, "label": LABELS[state], "reason": reason,
                 "start": state == "stopped", "stop": up and not own, "recreate": up})
         every = [entry for group in groups.values() for entry in group]
@@ -140,20 +145,29 @@ class View:
                           {"label": "Images", "value": size_text(sum(sizes))},
                           {"label": "Volumes", "value": size_text(sum(entry["size"] or 0 for entry in self.volumes()))},
                           {"label": "Free disk", "value": size_text(self.free_disk())}],
-                "groups": [{"title": title, "services": entries} for title, entries in groups.items()]}
+                "groups": [{"id": group, "title": GROUP_TITLES[group], "services": entries}
+                           for group, entries in groups.items()]}
 
-    # Luntu's volume lies on the disk where Docker keeps everything.
+    # Luntu's volume lies on the disk where Docker keeps everything; the host helper has no database path.
     def free_disk(self) -> int:
-        return shutil.disk_usage(Path(self.store.path()).parent).free
+        path = getattr(self.store, "path", None)
+        if callable(path):
+            try:
+                location = Path(path()).parent
+            except (OSError, TypeError, ValueError):
+                location = None
+        else:
+            location = None
+        return shutil.disk_usage(location or Path(self.scope.project_dir)).free
 
     # --- The sidebar ---
-    def summary(self) -> dict:
+    def summary(self, command: dict | None = None) -> dict:
         def entry(service: services.Service, switch: str, page: str) -> dict:
             state, reason = self.state(service)
             if state == "off":
                 reason = f"{page} is off. Switch it on under Configuration, General."
             elif state == "stopped":
-                reason = f"{service.name} is stopped. Start it in the Overview."
+                reason = f"{service.display_name} is stopped. Start it in the Overview."
             return {"url": self.url(service), "available": state in UP, "reason": reason}
 
         research = None
@@ -167,7 +181,7 @@ class View:
                 "chat": entry(services.SERVICE["webui"], "", "Chat"),
                 "insight": entry(services.SERVICE["openlit"], "insight.openlit.enabled", "Insight"),
                 "research": {"available": research is None, "reason": research},
-                "models": {"available": True, "reason": None}, "guard": True}
+                "models": {"available": True, "reason": None}, "command": command, "guard": True}
 
     # --- Configuration ---
     # What a switch of the General section shows beside it: its service, or the image that is being built.
@@ -182,6 +196,8 @@ class View:
             return f"Building {' and '.join(busy)}", "accent"
         if not all(self.built(services.IMAGE[name]) for name in images):
             return "Image not built", "warn"
+        if key == "web_search.enabled" and not self.settings.online:
+            return "Local network only", "muted"
         if not chosen:
             return "Ready", "ok"
         states = [self.state(service)[0] for service in chosen]
@@ -197,6 +213,10 @@ class View:
                 value = self.texts.get(row.key, defaults[row.key])
                 entry = {"key": row.key, "label": row.label, "help": row.help, "kind": row.kind, "value": value,
                          "default": defaults[row.key], "applied": applied.get(row.key, value), "state": None, "tone": "muted"}
+                if row.group:
+                    entry["group"] = row.group
+                if row.depends:
+                    entry["depends"] = row.depends
                 if row.choices:
                     entry["choices"] = list(row.choices)
                 if section.id == "general":

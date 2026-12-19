@@ -322,7 +322,7 @@ Use the same `--namespace` for export and import.
 
 ```bash
 loaf --namespace v1-2-3 export
-loaf --namespace v1-2-3 import --export-dir /media/transfer
+loaf --namespace v1-2-3 import --backup-dir /media/transfer
 ```
 
 The folder name is `YYYYMMDD-HHMM_v1-2-3_local-ai-ferry`.
@@ -462,8 +462,8 @@ system deployment's `/var/lib/loaf/exports`, they are also readable by the
 directory's group.
 
 The default directory is `exports/` in the project. Set `[transfer]`
-`export_dir` in `config.ini` for a persistent choice or pass
-`--export-dir PATH` to either command. An explicit relative path resolves
+`backup_dir` in `config.ini` for a persistent choice or pass
+`--backup-dir PATH` to either command. An explicit relative path resolves
 from the shell's current directory. Export names use local time.
 Import uses the folder it is run from or the folder containing the
 executable. It can also select the latest export from the configured

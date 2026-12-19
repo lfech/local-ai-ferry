@@ -9,6 +9,20 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-19 15:38 CET — Disableable OpenWebUI, group separation and unified names
+
+- Luntu frontend `svelte-check` found 0 errors and 0 warnings and `npm run build` succeeded; 243 backend/config/docs
+  tests passed.
+
+## 2026-12-19 14:57 CET — Dataset archives, resource popup and About pages
+
+- Luntu backend tests (including new archive upload/prepare test) passed; frontend `svelte-check` found 0 errors and
+  0 warnings; `npm run build` succeeded.
+
+## 2026-12-19 14:42 CET — Backup directory naming consistency
+
+- Config, transfer and documentation tests: 140 passed after the rename.
+
 ## 2026-12-19 11:20 CET — Luntu sidebar and step dragging
 
 - `loaf test --badges`: 1178 tests, 88 skipped, none failed. New tests feed U+2028, U+2029 and U+0085 through dataset
@@ -19,6 +33,52 @@ Older entries use the current command and project names in examples.
   selector counted as a sixth setting. New checks cover the drag while it happens, Escape, release and arrow keys, and
   the sidebar at 1280 and 780 px.
 - Not tested: a question and answer evaluation against the live Ollama, and the signed-in pages of the live Luntu.
+
+## 2026-12-19 14:18 CET — Remember the most recent loaf run mode
+
+- Verified with the CLI/help tests and a direct check that an explicit `loaf run` stores its names and a plain
+  `loaf run` resolves them.
+
+## 2026-12-19 14:40 CET — Config synchronization and Export sidebar order
+
+- Config sync tests (3) and the full config/documentation tests (49) passed; the new commands print all changed
+  settings and refuse without confirmation outside a terminal unless `--yes` is given.
+
+## 2026-12-19 14:17 CET — Instant System Models shell and OpenLIT logo gate
+
+- Luntu frontend `svelte-check` found 0 errors and 0 warnings and `npm run build` succeeded; gate/docs tests passed.
+- OpenLIT `/_next/image?url=%2Fimages%2Flogo.png&w=64&q=75` now returns `200 image/png` after rebuilding and restarting.
+
+## 2026-12-19 14:20 CET — Export sidebar section and Resources Models link
+
+- Luntu frontend `svelte-check` found 0 errors and 0 warnings and `npm run build` succeeded.
+
+## 2026-12-19 14:02 CET — Unified Datasets page and bundled sample removal
+
+- Luntu frontend `svelte-check` found 0 errors and 0 warnings and `npm run build` succeeded; 170 backend/docs/browser
+  tests passed (6 skipped).
+
+## 2026-12-19 13:53 CET — Build status text and General service groups
+
+- Luntu frontend `svelte-check` found 0 errors and 0 warnings and `npm run build` succeeded; 197 affected tests passed.
+  Verified `services.build_step(...).description == "Build images"` and General row group assignments.
+
+## 2026-12-19 13:29 CET — Sidebar labels and offline WebSearch
+
+- Luntu frontend `svelte-check` found 0 errors and 0 warnings and `npm run build` succeeded; affected Python tests
+  (241) passed. Checked offline plan includes SearXNG and mode preview no longer stops it.
+
+## 2026-12-19 13:22 CET — Model download and checkpoint promotion placement
+
+- Luntu frontend `svelte-check` found 0 errors and 0 warnings and `npm run build` succeeded.
+
+## 2026-12-19 13:13 CET — Luntu Control Center implementation
+
+- Full Docker-free suite: 1137 tests OK, 88 skipped (Docker/GPU/terminal/browser groups remain opt-in). Guard/command,
+  Luntu gate/backend/runner, config/secrets/transfer/setup/model/deployment suites pass.
+- Luntu frontend `svelte-check`: 0 errors, 0 warnings; `npm run build` succeeded.
+- Luntu image test build includes `/opt/loaf/loaf` with `import loaf.guard, loaf.commands`, Docker CLI 26.1.5 and
+  Docker Compose 2.26.1. Live Docker-gated groups were not run in this verification pass.
 
 ## 2026-12-19 04:03 CET — Luntu sidebar logo
 

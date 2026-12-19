@@ -319,6 +319,8 @@ def validate_prepare(job: dict) -> list[str]:
         errors.append("source must be the name of a subfolder of the dataset sources")
     if not isinstance(job.get("dataset"), str) or not JOB_ID.fullmatch(job["dataset"]):
         errors.append("dataset must be the id of the new dataset")
+    if "source_volume" in job and not isinstance(job["source_volume"], bool):
+        errors.append("source_volume must be true or false")
     return errors
 
 

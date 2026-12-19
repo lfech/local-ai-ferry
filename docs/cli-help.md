@@ -52,7 +52,7 @@ Each command lists the shared options it uses.
 | `-a`, `--attach` | Follow new Compose logs after a successful operation. Commands that start services follow those services; others follow the selected deployment. Press Ctrl+C to leave the log view with services still running. |
 | `--wait-timeout SECONDS` | Override `[launcher] wait_timeout`, the readiness wait for service startup. `0` waits without a limit; negative values are refused. The packaged default is 300 seconds. On a terminal, Compose shows each service's elapsed time; other output gets a line every 10 seconds. |
 | `--models-file PATH` | Select a model INI for this run. It overrides `[launcher] models_file`. [Model selection](launcher.md#select-models) |
-| `--export-dir PATH` | Override `[transfer] export_dir`, where `export` writes and `import` finds export folders. The packaged default is `exports/` relative to the project. Use either `--export-dir` or `--archive`. |
+| `--backup-dir PATH` | Override `[transfer] backup_dir`, where `backup` writes and `restore` finds backup folders. The packaged default is `exports/` relative to the project. Use either `--backup-dir` or `--archive`. |
 | `--archive PATH` | Select an explicit archive or export folder, as specified by the command. `import` and `export --verify` also read `-`, standard input, or another pipe, for example `ssh host cat backup.tar.gz \| loaf import --archive -`. They read it once, while they check and stage it. |
 
 During a run, `loaf` reports the major steps and keeps the progress of Docker
@@ -231,7 +231,7 @@ Manage Bash completion for `loaf`. It completes commands, subcommands,
 archive and resource types, guide names and options. An empty word lists the candidates in the order of the help:
 subcommands or arguments, the command's options, then the global options.
 Option values complete
-as directories for `--project-dir`, `--config-dir` and `--export-dir`, and as
+as directories for `--project-dir`, `--config-dir` and `--backup-dir`, and as
 files for `--models-file` and `--archive`. Takes the global options.
 
 [Bash completion setup](launcher.md#bash-completion)
@@ -295,15 +295,12 @@ The command prints how to start offline serving after the downloads.
 
 ### run
 
-`loaf run` (the same as `loaf run offline`) or `loaf run online` starts Ollama and WebUI with the
-saved model store, and the terminal server when enabled. Starting one profile
-stops the other, because both use the same volumes. One Compose `up` starts the
-serving services; MCPO, web search and the terminal server start as Compose
-dependencies in the same pass. Insight services and Luntu, the research web UI, set to `true` start with serving.
+`loaf run` repeats the most recent `loaf run MODE` (for example `offline`, `online`, `chat`, `all`,
+`insight` or named services); on a deployment without a remembered run it starts Luntu alone.
+The first start creates the settings database, secrets and admin account.
 
-`loaf run insight` starts the insight services (OpenLIT and the telemetry collector) set to `true` or `manual`, and
-`loaf run research` starts Luntu and its sign-in gate when they are set to `true` or `manual`.
-Both keep the serving containers running.
+`loaf run offline` or `loaf run online` switches the deployment mode. Running named services starts them
+after Luntu; `all` starts every enabled service, `chat` starts Ollama and Open WebUI with their enabled tools.
 [Insight](insight.md) · [Research](research.md)
 
 - `offline` puts Ollama on an internal network and gives WebUI its offline
@@ -503,7 +500,7 @@ the project; the dry run checks this too. Exporting `chats`, `terminals`,
 the command that resumes serving. An `installers` type without NVIDIA toolkit
 packages only gets a warning that names the command that caches them.
 
-Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, `--export-dir PATH`,
+Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, `--backup-dir PATH`,
 `--yes`, and `-a` or `--attach`.
 
 - `--verify` checks an existing export without Docker or temporary copies: it
@@ -571,7 +568,7 @@ Only `source`, `installers`, `models`, `models-research`, `research-datasets` an
 
 Uses `--config-dir PATH`, `--namespace NAME`, `--dry-run`, `--yes`, and `-a` or
 `--attach`. `--archive PATH` selects an export folder or archive file.
-`--export-dir PATH` selects the newest export for the namespace in that
+`--backup-dir PATH` selects the newest export for the namespace in that
 directory; without one, import names an export of another namespace to select
 with `--archive`.
 
@@ -679,6 +676,22 @@ address, with a site for each enabled insight dashboard
 that has an https `url`. Uses `--config-dir PATH`.
 
 [Reverse proxy setup](open-webui.md#reverse-proxy-for-open-webui)
+
+### config
+
+Show or change the settings of the deployment, as Luntu's Configuration page does. Settings live in the deployment's
+settings database, created on Luntu's first start.
+
+- `list` prints every setting with its value.
+- `set KEY=VALUE …` validates and saves settings, then brings running services to them. `--save-only` keeps the settings
+  for the next apply.
+- `apply` brings the running services to the saved settings.
+
+`config ui-2-cli` copies Luntu's settings database into the local `config.local.ui` file (without secrets or accounts);
+`config cli-2-ui` copies the local config-file settings (without `config.local.ui`) into Luntu's database. Both show
+every changed setting first and ask before writing. `--yes` confirms without a terminal; `--dry-run` only shows changes.
+
+Uses `--config-dir PATH`, `--namespace NAME` and `--dry-run`.
 
 ### secrets
 

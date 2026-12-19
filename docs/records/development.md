@@ -9,6 +9,33 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-19 15:38 CET — Disableable OpenWebUI, group separation and unified names
+
+- Added `[webui] enabled` (default true): Chat (OpenWebUI) can be switched off; Terminal server (Open Terminal), MCP
+  tools (MCPO) and Web search (SearXNG) wait via dependency checks while keeping their own enablement settings, and
+  return when Chat is switched back on. Their General rows and sections grey out with a waiting state.
+- Configuration → General renders each service group (Chats, Research, Insight) as its own separate card section, like
+  Overview.
+- Unified service/program names in the UI: Chat (OpenWebUI), Terminal server (Open Terminal), MCP tools (MCPO),
+  Web search (SearXNG), Research (MS-SWIFT), Insight (OpenLIT), Chat traces (OpenTelemetry), Insight database
+  (ClickHouse), while internal CLI names stay stable. Overview groups carry stable ids.
+
+## 2026-12-19 14:57 CET — Dataset archives, resource popup and About pages
+
+- Added archive upload for unprepared dataset sources (`.tar`, `.tar.gz`, `.tgz`): safe extraction into
+  `datasets/uploads/NAME`, source listing with `Docker volume` storage, and Prepare jobs mounting uploaded sources
+  from the datasets volume. The training Data step accepts JSONL files or archives.
+- Added a clickable sidebar GPU field opening a Svelte resource popup with CPU, host memory, job queue and per-GPU
+  utilization/memory usage; the runner GPU endpoint now evaluates host memory.
+- Added the About sidebar section with Dataset file support and Licenses (Licenses last) pages.
+
+## 2026-12-19 14:42 CET — Backup directory naming consistency
+
+- Renamed `[transfer] export_dir` and `--export-dir` back to `[transfer] backup_dir` and `--backup-dir` across the
+  backend, controls, CLI help, docs, fixtures and tests; the old key is refused with a migration message.
+- Config sync (`loaf config ui-2-cli`/`cli-2-ui`) shows every changed setting and asks for confirmation; Export sidebar
+  section lists Evaluation before Export.
+
 ## 2026-12-19 11:20 CET — Luntu sidebar and step dragging, control center requirements
 
 - Dataset rows, evaluation prompts and worker result lines now end at `\n` alone. `str.splitlines()` also split at
@@ -23,6 +50,74 @@ Earlier entries use the current names for commands, paths and artifacts.
   section 4.5 (CTL-1 to CTL-13) and CFG-8 are new; SYS-4, SYS-5, CFG-1, CFG-5, CFG-7, TRM-4, RUI-3, RUI-5, RUI-8, RUI-10
   and RUI-20 changed.
 - The fixture server of the browser check got the example statistics of the recipes and the preset routes.
+
+## 2026-12-19 14:18 CET — Remember the most recent loaf run mode
+
+- Explicit `loaf run` invocations now save their mode/service names in the settings database (`last_run` fact);
+  plain `loaf run` reads that value and repeats it, falling back to Luntu alone when no mode was recorded.
+- Updated the `loaf run` help/guide and kept dry runs side-effect free.
+
+## 2026-12-19 14:40 CET — Config synchronization and Export sidebar order
+
+- Added `loaf config ui-2-cli` and `loaf config cli-2-ui`: both compare the Luntu settings database with the local
+  file configuration, print every changed setting and ask for confirmation (or require `--yes` without a terminal).
+  `ui-2-cli` writes `config.local.ui`; `cli-2-ui` saves the local settings into Luntu's database and applies them.
+- Added `config.local.ui` as the highest local config layer and reordered the Export sidebar section so Evaluation
+  appears before Export.
+
+## 2026-12-19 14:17 CET — Instant System Models shell and OpenLIT logo gate
+
+- System Models now renders its header, download form and model group shells immediately with shimmer placeholder
+  rows while the model inventory request is pending, instead of blocking on a full-page loading message.
+- The OpenLIT gate now allows `/_next/image` requests whose `url` points into `/images/`, so the login page logo loads
+  without authentication.
+
+## 2026-12-19 14:20 CET — Export sidebar section and Resources Models link
+
+- Added an Export sidebar section holding Export (the research Models/Checkpoints/OpenWebUI export page) and Evaluation.
+- Resources → Models now links to the same page as System → Models; updated docs, RUI-20 and browser checks.
+
+## 2026-12-19 14:02 CET — Unified Datasets page and bundled sample removal
+
+- Datasets page order is now Download from HF, Generate messages JSONL, then the Datasets table. The Generate fields
+  stretch across the full row.
+- The Datasets table is the single dataset listing: it includes host-folder loose JSONL files and source folders with
+  Import/Prepare actions plus a Source column showing `Host folder` or `Docker volume`; the separate Dataset sources
+  card is no longer shown on the Datasets page (it remains in the training Data stage).
+- Deleted the bundled `ferry-facts.jsonl` and `ferry-qa.jsonl` sample files and updated the browser workflow fixture,
+  backend tests and guide references.
+
+## 2026-12-19 13:53 CET — Build status text and General service groups
+
+- `loaf build` now shows the single status line `Build images` without listing every image name; the remaining output
+  is unchanged.
+- Configuration → General groups its service switches under `Chats`, `Research` and `Insight` headings; the shared
+  wait-timeout setting follows below without a group. Backend rows carry the group, the UI renders the headings, and
+  the mock fixtures/browser check match.
+
+## 2026-12-19 13:29 CET — Sidebar labels and offline WebSearch
+
+- Renamed the sidebar links to "Chat (OpenWebUI)" and "Insight (OpenLIT)" while keeping their stable test IDs.
+- Web search can now start offline too: SearXNG is no longer blocked by the online switch or stopped when going offline,
+  and both Configuration -> General and Overview show "Local network only" while offline. Updated mode preview,
+  mock fixtures, docs and RUI/CTL wording.
+
+## 2026-12-19 13:22 CET — Model download and checkpoint promotion placement
+
+- Removed the Hugging Face model download form from Resources -> Models; model downloads stay on System -> Models.
+- Moved the "Create research model from checkpoint" form and its promotion jobs into the Models page's Checkpoints
+  section, updating the browser check accordingly.
+
+## 2026-12-19 13:13 CET — Luntu Control Center implementation
+
+- Added the command guard (`loaf.guard`) and typed command catalog (`loaf.commands`) with bearer auth, account/permission
+  checks, system read models, command previews/execution, activity logging and single-worker queueing.
+- Wired Luntu's web backend and sign-in gate to the guard: guard-backed `/api/me`, account/permission and System proxy
+  routes, account-id sessions, blocked/revision checks, and research permission enforcement.
+- Packaged `loaf` plus Debian `docker-cli`/`docker-compose` into the Luntu image, wired `LOAF_LUNTU_GUARD`, updated
+  readiness and Luntu secret renewal.
+- Aligned transfer/archive v5 Luntu-account export handling and updated the tests for the settings DB/secrets model;
+  retired obsolete tests for the removed per-service profile plan and accounts-file architecture.
 
 ## 2026-12-19 04:03 CET — Luntu sidebar logo
 

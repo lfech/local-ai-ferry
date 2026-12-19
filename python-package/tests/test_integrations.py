@@ -72,7 +72,7 @@ class IntegrationTests(StockDefaultsTestCase):
     # Enabled dashboards with an https url get their own site; without one, a comment names the setting.
     def test_reverse_proxies_add_the_enabled_dashboards(self):
         (self.config / "config.ini").write_text(
-            "[insight.openlit]\nenabled = manual\nport = 3400\n", encoding="utf-8")
+            "[insight.openlit]\nenabled = true\nport = 3400\n", encoding="utf-8")
         site = self.generate("nginx")
         self.assertIn("# OpenLIT is not included: set [insight.openlit] url = https://NAME", site)
         self.assertNotIn("3400", site)

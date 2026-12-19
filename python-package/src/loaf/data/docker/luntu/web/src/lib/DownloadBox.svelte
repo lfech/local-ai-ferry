@@ -40,7 +40,7 @@
 			if (queued.id !== undefined) void watch(queued.id);
 			repository = revision = '';
 		} catch (x) {
-			err = x instanceof ApiError && x.status === 403 ? 'Downloads are off: the administrator can enable [research.ui] online.' : x instanceof Error ? x.message : String(x);
+			err = x instanceof ApiError && x.status === 403 ? 'Downloads are off: switch the deployment online in Luntu → Overview.' : x instanceof Error ? x.message : String(x);
 		} finally {
 			busy = false;
 		}
@@ -71,7 +71,7 @@
 		{/if}
 	</form>
 {:else}
-	<p class="muted small">Downloads are off: the administrator can enable <span class="mono">[research.ui] online</span>.</p>
+	<p class="muted small">Downloads are off: switch the deployment online in Luntu → Overview.</p>
 {/if}
 
 <style>

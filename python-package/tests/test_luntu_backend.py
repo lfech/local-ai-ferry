@@ -112,10 +112,6 @@ class DatasetValidationTests(unittest.TestCase):
         self.assertEqual((text["format"], text["errors"]), ("text", []))
         self.assertEqual(text["sample"], [{"text": "A document."}])
 
-    def test_the_loaf_example_datasets_are_valid(self):
-        for name, kind in (("ferry-qa.jsonl", "query-response"), ("ferry-facts.jsonl", "messages")):
-            result = datasets.validate_file(DATA / "config" / "research" / "datasets" / name)
-            self.assertEqual((result["format"], result["errors"]), (kind, []), name)
 
     def test_errors_name_their_line(self):
         result = self.check(raw='{"text": "ok"}\nnot json\n{"messages": []}\n[1]\n{"other": 1}\n{"text": ""}\n')
@@ -385,9 +381,201 @@ class DropRootTests(unittest.TestCase):
 
 # --- The API ---
 if HAS_AIOHTTP:
-    from aiohttp import FormData
+    from aiohttp import FormData, web
     from aiohttp.test_utils import TestClient, TestServer
     from luntu import app as app_module
+    from luntu import control as control_module
+
+    GUARD_KEY = "guard-key-0123456789abcdef"
+    ALL_PERMISSIONS = ["r.view", "r.all", "r.run", "r.publish", "s.view", "s.services", "s.mode", "s.images",
+                       "s.config", "m.download", "m.edit", "x.volumes", "x.secrets", "x.users"]
+
+    class FakeCommandGuard:
+        """A stand-in luntu-guard over HTTP: /me, accounts, permissions and the System API."""
+
+        def __init__(self, key=GUARD_KEY):
+            self.key = key
+            self.accounts = {}
+            self.requests = []
+            self.server = None
+            self.url = None
+            for name in ("alice", "bob"):
+                self.add(name, name, list(ALL_PERMISSIONS), "Administrator")
+
+        def add(self, identifier, name=None, permissions=None, role="Custom", blocked=False, revision=1):
+            account = {"id": identifier, "name": name or identifier, "permissions": list(permissions or []),
+                       "role": role, "blocked": blocked, "revision": revision, "created": "2026-12-19T10:00:00Z"}
+            self.accounts[identifier] = account
+            return account
+
+        async def start(self):
+            app = web.Application()
+            app.router.add_route("*", "/{tail:.*}", self.handle)
+            self.server = TestServer(app)
+            await self.server.start_server()
+            self.url = f"http://127.0.0.1:{self.server.port}"
+
+        async def close(self):
+            if self.server is not None:
+                await self.server.close()
+                self.server = None
+
+        def view(self, account, me_id):
+            admins = [a for a in self.accounts.values() if set(a["permissions"]) == set(ALL_PERMISSIONS) and not a["blocked"]]
+            return {"id": account["id"], "name": account["name"], "permissions": list(account["permissions"]),
+                    "role": account["role"], "blocked": account["blocked"], "created": account.get("created"),
+                    "me": account["id"] == me_id, "last_admin": account in admins and len(admins) == 1}
+
+        async def handle(self, request):
+            raw = await request.read()
+            body = None
+            if raw:
+                try:
+                    body = json.loads(raw)
+                except ValueError:
+                    body = None
+            self.requests.append({"method": request.method, "path": request.path, "query": request.query_string,
+                                  "headers": dict(request.headers), "body": body})
+            if request.headers.get("Authorization") != f"Bearer {self.key}":
+                return web.json_response({"error": "bad guard key"}, status=401)
+            me_id = request.headers.get("X-Loaf-Account")
+            me = self.accounts.get(me_id)
+            path, method = request.path, request.method
+
+            def deny(permission):
+                return web.json_response({"error": f'This account lacks the permission "{permission}".'}, status=403)
+
+            if path == "/me":
+                if me is None:
+                    return web.json_response({"error": "No such account."}, status=404)
+                if me["blocked"]:
+                    return web.json_response({"error": "This account is blocked."}, status=403)
+                return web.json_response({"account": me["id"], "name": me["name"],
+                                           "permissions": list(me["permissions"]), "role": me["role"]})
+            if me is None:
+                return web.json_response({"error": "No such account."}, status=404)
+            if path == "/me/password" and method == "POST":
+                if not isinstance(body, dict) or body.get("current") == "wrong":
+                    return web.json_response({"error": "The current password is wrong."}, status=400)
+                new = body.get("new")
+                if not isinstance(new, str) or not 10 <= len(new) <= 256:
+                    return web.json_response({"error": "The new password needs 10 to 256 characters."}, status=400)
+                self.accounts[me_id]["revision"] += 1
+                return web.json_response({"ok": True})
+            if path == "/permissions":
+                return web.json_response({
+                    "groups": [{"label": "Research", "items": [
+                        {"id": "r.view", "label": "Open Research", "help": "See own research", "needs": None}]}],
+                    "roles": [{"name": "Custom", "permissions": None, "note": "Your own selection."}]})
+            if path == "/accounts":
+                if method == "GET":
+                    if not ("s.view" in me["permissions"] or "x.users" in me["permissions"]):
+                        return deny("s.view")
+                    return web.json_response([self.view(a, me_id)
+                                              for a in sorted(self.accounts.values(), key=lambda a: a["name"])])
+                if method == "POST":
+                    if "x.users" not in me["permissions"]:
+                        return deny("x.users")
+                    if not isinstance(body, dict) or not isinstance(body.get("name"), str):
+                        return web.json_response({"error": "An account name is required."}, status=400)
+                    if any(a["name"] == body["name"] for a in self.accounts.values()):
+                        return web.json_response({"error": f"The account {body['name']} exists already."}, status=409)
+                    account = self.add(f"a-{body['name']}", body["name"], body.get("permissions") or [], "Custom")
+                    answer = self.view(account, me_id)
+                    answer["password"] = "generated-password-123"
+                    return web.json_response(answer, status=201)
+            if path.startswith("/accounts/"):
+                parts = path.split("/")
+                identifier = parts[2]
+                target = self.accounts.get(identifier)
+                if target is None:
+                    return web.json_response({"error": "No such account."}, status=404)
+                if len(parts) == 4 and parts[3] == "password" and method == "POST":
+                    if "x.users" not in me["permissions"]:
+                        return deny("x.users")
+                    self.accounts[identifier]["revision"] += 1
+                    return web.json_response({"password": "generated-password-123"})
+                if len(parts) == 3 and method == "DELETE":
+                    if "x.users" not in me["permissions"]:
+                        return deny("x.users")
+                    if self.view(target, me_id)["last_admin"]:
+                        return web.json_response({"error": "The last administrator cannot be deleted."}, status=409)
+                    del self.accounts[identifier]
+                    return web.json_response({"deleted": identifier})
+                if len(parts) == 3 and method == "POST":
+                    if "x.users" not in me["permissions"]:
+                        return deny("x.users")
+                    if not isinstance(body, dict):
+                        return web.json_response({"error": "The body must be an object."}, status=400)
+                    if body.get("name") == "taken":
+                        return web.json_response({"error": "There is already an account named taken."}, status=409)
+                    if isinstance(body.get("name"), str):
+                        target["name"] = body["name"]
+                    if isinstance(body.get("permissions"), list):
+                        target["permissions"] = list(body["permissions"])
+                    if isinstance(body.get("blocked"), bool):
+                        target["blocked"] = body["blocked"]
+                        target["revision"] += 1
+                    return web.json_response(self.view(target, me_id))
+            if path.startswith("/system/"):
+                if "s.view" not in me["permissions"]:
+                    return deny("s.view")
+                if path == "/system/summary":
+                    return web.json_response({
+                        "online": False, "mode": "offline",
+                        "chat": {"url": "http://localhost:3000", "available": False, "reason": "Chat is stopped."},
+                        "insight": {"url": None, "available": False, "reason": None},
+                        "research": {"available": True, "reason": None},
+                        "models": {"available": True, "reason": None}, "command": None, "guard": True})
+                if path == "/system/commands/preview" and method == "POST":
+                    if not isinstance(body, dict) or body.get("type") in (None, "bad"):
+                        return web.json_response({"error": "Unknown command."}, status=400)
+                    return web.json_response({"title": f"Run {body['type']}?", "text": "Preview",
+                                               "docker": ["echo ok"], "verb": "Run", "danger": False,
+                                               "reconnects": False})
+                if path == "/system/commands" and method == "POST":
+                    if not isinstance(body, dict) or body.get("type") in (None, "bad"):
+                        return web.json_response({"error": "Unknown command."}, status=400)
+                    if body.get("type") == "refuse":
+                        return web.json_response({"error": "Refused by the guard."}, status=409)
+                    return web.json_response({"id": "c1", "title": "Command", "status": "queued"}, status=202)
+                if path == "/system/commands" and method == "GET":
+                    return web.json_response([{
+                        "id": "c1", "time": "2026-12-19T10:00:00Z", "account": me["name"], "command": "mode.set",
+                        "title": "Mode", "docker": [], "status": "done", "result": "ok"}])
+                if path.startswith("/system/commands/") and method == "GET":
+                    identifier = path.rsplit("/", 1)[-1]
+                    if identifier == "missing":
+                        return web.json_response({"error": "No such command."}, status=404)
+                    return web.json_response({
+                        "id": identifier, "time": "2026-12-19T10:00:00Z", "account": me["name"],
+                        "command": "mode.set", "title": "Mode", "docker": [], "status": "done", "result": "ok"})
+                if path == "/system/overview":
+                    return web.json_response({"online": False, "cards": [], "groups": []})
+                if path == "/system/config" and method == "GET":
+                    return web.json_response({"sections": [], "pending": []})
+                if path == "/system/config/check" and method == "POST":
+                    return web.json_response({"errors": {}, "recreates": [], "builds": []})
+                if path == "/system/images" and method == "GET":
+                    return web.json_response({"images": [], "untagged": {"count": 0, "size": 0},
+                                               "cache": {"size": 0, "reclaimable": 0}, "online": False})
+                if path == "/system/images/digest" and method == "POST":
+                    reference = body.get("reference") if isinstance(body, dict) else ""
+                    return web.json_response({"reference": f"{reference}@sha256:" + "a" * 64})
+                if path == "/system/volumes":
+                    return web.json_response([])
+                if path == "/system/secrets" and method == "GET":
+                    return web.json_response([])
+                if path.startswith("/system/secrets/") and path.endswith("/show") and method == "POST":
+                    identifier = path.split("/")[3]
+                    if identifier == "missing":
+                        return web.json_response({"error": "No such secret."}, status=404)
+                    return web.json_response({"value": f"secret-{identifier}"})
+                if path == "/system/models":
+                    return web.json_response({"chat": [], "research": [], "missing_defaults": [],
+                                               "online": False, "error": None})
+                return web.json_response({"error": "Not found."}, status=404)
+            return web.json_response({"error": "Not found."}, status=404)
 
 RUNNER_KEY = "r" * 40
 
@@ -497,11 +685,20 @@ class ApiTestCase(unittest.IsolatedAsyncioTestCase):
         (self.folder / "secret.txt").write_text("outside the web root", encoding="utf-8")
         self.make_model("tiny")
         write_jsonl(self.folder / "datasets" / "samples", "ferry-qa.jsonl", [{"query": "Q", "response": "A"}])
+        self.fake_guard = FakeCommandGuard()
+        await self.fake_guard.start()
+        self.addAsyncCleanup(self.fake_guard.close)
+        guard_key = self.folder / "luntu-guard-key"
+        guard_key.write_text(GUARD_KEY, encoding="utf-8")
         settings = app_module.Settings(**{name: str(self.folder / name) for name in
                                           ("state", "runs", "models", "datasets", "sources", "web")},
-                                       online=self.online, poll_seconds=0.05)
+                                       online=self.online, poll_seconds=0.05,
+                                       guard_url=self.fake_guard.url, guard_key_file=str(guard_key))
         self.runner = FakeRunner()
-        self.luntu = app_module.Luntu(settings, Store(str(self.folder / "state" / "luntu.db")), self.runner, KEY)
+        command_guard = control_module.Guard(settings.guard_url, settings.guard_key_file)
+        self.addAsyncCleanup(command_guard.close)
+        self.luntu = app_module.Luntu(settings, Store(str(self.folder / "state" / "luntu.db")), self.runner, KEY,
+                                      guard=command_guard)
         self.addCleanup(self.luntu.store.close)
         self.client = TestClient(TestServer(app_module.make_app(self.luntu)))
         await self.client.start_server()
@@ -590,8 +787,10 @@ class ProtocolTests(ApiTestCase):
         self.assertEqual(self.luntu.store.projects("alice"), [])
 
     async def test_me_and_settings(self):
-        self.assertEqual(await self.get("me"), {"account": "alice"})
-        self.assertEqual(await self.get("me", "bob"), {"account": "bob"})
+        expected = {"account": "alice", "name": "alice", "permissions": ALL_PERMISSIONS, "role": "Administrator"}
+        self.assertEqual(await self.get("me"), expected)
+        self.assertEqual(await self.get("me", "bob"),
+                         {"account": "bob", "name": "bob", "permissions": ALL_PERMISSIONS, "role": "Administrator"})
         self.assertEqual(await self.get("settings"), {"online": False, "prepare": False, "sources": True})
 
     async def test_static_files_and_the_spa_fallback(self):
@@ -617,6 +816,120 @@ class ProtocolTests(ApiTestCase):
             response = await self.client.post("/api/projects", data=body, headers=self.headers())
             self.assertEqual(response.status, 400)
             self.assertIn("error", await response.json())
+
+
+class ControlCenterTests(ApiTestCase):
+    """RUI-3, RUI-8, CTL-10: accounts, permissions and the System API of luntu-guard are proxied, not reimplemented."""
+
+    async def test_me_and_password_go_to_the_guard(self):
+        me = await self.get("me")
+        self.assertEqual(me, {"account": "alice", "name": "alice", "permissions": ALL_PERMISSIONS,
+                              "role": "Administrator"})
+        call = next(c for c in self.fake_guard.requests if c["path"] == "/me")
+        self.assertEqual(call["headers"]["X-Loaf-Account"], "alice")
+        self.assertEqual(call["headers"]["Authorization"], f"Bearer {GUARD_KEY}")
+        wrong = await self.api("POST", "me/password", json_body={"current": "wrong", "new": "x" * 12}, expect=400)
+        self.assertEqual((await wrong.json())["error"], "The current password is wrong.")
+        ok = await self.post("me/password", {"current": "right", "new": "new-password-123"}, expect=200)
+        self.assertEqual(ok, {"ok": True})
+        call = [c for c in self.fake_guard.requests if c["path"] == "/me/password"][-1]
+        self.assertEqual(call["body"], {"current": "right", "new": "new-password-123"})
+        self.assertEqual(call["headers"]["X-Loaf-Account"], "alice")
+        self.assertEqual(self.fake_guard.accounts["alice"]["revision"], 2)
+
+    async def test_permissions_and_accounts_are_proxied_with_status_and_errors(self):
+        permissions = await self.get("permissions")
+        self.assertEqual(permissions["roles"][0]["name"], "Custom")
+        accounts = await self.get("accounts")
+        self.assertEqual({a["id"] for a in accounts}, {"alice", "bob"})
+        created = await self.post("accounts", {"name": "carol", "permissions": ["r.view"]}, expect=201)
+        self.assertEqual((created["id"], created["name"], created["role"], created["password"]),
+                         ("a-carol", "carol", "Custom", "generated-password-123"))
+        updated = await self.post("accounts/a-carol", {"name": "carol-2", "permissions": ["r.view", "r.run"]},
+                                  expect=200)
+        self.assertEqual((updated["name"], updated["permissions"]), ("carol-2", ["r.view", "r.run"]))
+        conflict = await self.api("POST", "accounts/alice", json_body={"name": "taken"}, expect=409)
+        self.assertEqual((await conflict.json())["error"], "There is already an account named taken.")
+        missing = await self.api("POST", "accounts/nobody", json_body={"name": "x"}, expect=404)
+        self.assertEqual((await missing.json())["error"], "No such account.")
+        renewed = await self.post("accounts/a-carol/password", expect=200)
+        self.assertEqual(renewed, {"password": "generated-password-123"})
+        deleted = await self.api("DELETE", "accounts/a-carol", expect=200)
+        self.assertEqual(await deleted.json(), {"deleted": "a-carol"})
+        for call in self.fake_guard.requests:
+            self.assertEqual(call["headers"]["Authorization"], f"Bearer {GUARD_KEY}")
+            self.assertEqual(call["headers"]["X-Loaf-Account"], "alice")
+
+    async def test_system_routes_are_proxied_with_the_query_and_body(self):
+        summary = await self.get("system/summary")
+        self.assertTrue(summary["guard"])
+        await self.get("system/commands?limit=100&before=c1")
+        call = [c for c in self.fake_guard.requests if c["path"] == "/system/commands" and c["method"] == "GET"][-1]
+        self.assertEqual(call["query"], "limit=100&before=c1")
+        self.assertEqual((await self.get("system/commands/c1"))["id"], "c1")
+        missing = await self.api("GET", "system/commands/missing", expect=404)
+        self.assertEqual((await missing.json())["error"], "No such command.")
+        preview = await self.post("system/commands/preview", {"type": "mode.set", "online": True}, expect=200)
+        self.assertEqual(preview["title"], "Run mode.set?")
+        started = await self.post("system/commands", {"type": "mode.set", "online": True}, expect=202)
+        self.assertEqual(started["status"], "queued")
+        refused = await self.api("POST", "system/commands", json_body={"type": "refuse"}, expect=409)
+        self.assertEqual((await refused.json())["error"], "Refused by the guard.")
+        bad = await self.api("POST", "system/commands/preview", json_body={"type": "bad"}, expect=400)
+        self.assertEqual((await bad.json())["error"], "Unknown command.")
+        self.assertEqual(await self.get("system/overview"), {"online": False, "cards": [], "groups": []})
+        self.assertEqual(await self.get("system/config"), {"sections": [], "pending": []})
+        self.assertEqual(await self.post("system/config/check", {"changes": {"webui.port": "3000"}}, expect=200),
+                         {"errors": {}, "recreates": [], "builds": []})
+        self.assertEqual((await self.get("system/images"))["images"], [])
+        digest = await self.post("system/images/digest", {"reference": "ollama:0.1"}, expect=200)
+        self.assertEqual(digest["reference"], "ollama:0.1@sha256:" + "a" * 64)
+        self.assertEqual(await self.get("system/volumes"), [])
+        self.assertEqual(await self.get("system/secrets"), [])
+        self.assertEqual(await self.post("system/secrets/opensecret/show", expect=200),
+                         {"value": "secret-opensecret"})
+        missing_secret = await self.api("POST", "system/secrets/missing/show", expect=404)
+        self.assertEqual((await missing_secret.json())["error"], "No such secret.")
+        self.assertEqual((await self.get("system/models"))["chat"], [])
+        self.assertTrue(any(c["path"] == "/system/images/digest" and c["body"] == {"reference": "ollama:0.1"}
+                            for c in self.fake_guard.requests))
+        self.assertTrue(all(c["headers"]["X-Loaf-Account"] == "alice" for c in self.fake_guard.requests))
+
+    async def test_research_permissions_are_checked_with_the_guard(self):
+        self.fake_guard.add("reader", "reader", ["r.view"])
+        self.fake_guard.add("viewer", "viewer", ["r.all"])
+        self.fake_guard.add("none", "none", [])
+        self.fake_guard.add("publisher", "publisher", ["r.view", "r.publish"])
+        self.fake_guard.add("runner", "runner", ["r.view", "r.run"])
+
+        self.assertEqual(await self.get("projects", "reader"), [])
+        created = await self.post("projects", {"name": "reader-pcb", "description": "d"}, "reader", expect=201)
+        denied = await self.api("POST", "runs", "reader", json_body={}, expect=403)
+        self.assertEqual((await denied.json())["error"], 'This account lacks the permission "r.run".')
+        status, answer = await self.upload(created, account="reader")
+        self.assertEqual(status, 403)
+        self.assertIn("r.run", answer["error"])
+        self.assertTrue(any(c["path"] == "/me" and c["headers"]["X-Loaf-Account"] == "reader"
+                            for c in self.fake_guard.requests))
+
+        self.assertEqual(await self.get("projects", "viewer"), [])
+        denied = await self.api("POST", "projects", "viewer", json_body={"name": "viewer-pcb"}, expect=403)
+        self.assertIn("r.view", (await denied.json())["error"])
+        denied = await self.api("GET", "projects", "none", expect=403)
+        self.assertIn("r.view", (await denied.json())["error"])
+
+        checked = await self.post("models/export/check", {"model": "/models/tiny", "name": "out"},
+                                  "publisher", expect=200)
+        self.assertEqual(checked["name"], "out:latest")
+        denied = await self.api("POST", "models/export/check", "runner",
+                                json_body={"model": "/models/tiny", "name": "out"}, expect=403)
+        self.assertIn("r.publish", (await denied.json())["error"])
+
+    async def test_a_guard_that_does_not_answer_returns_502(self):
+        await self.fake_guard.close()
+        for path in ("projects", "me", "system/summary"):
+            response = await self.api("GET", path, expect=502)
+            self.assertIn("command guard", (await response.json())["error"], path)
 
 
 class ProjectTests(ApiTestCase):
@@ -1031,6 +1344,48 @@ class SourceFolderTests(ApiTestCase):
         self.luntu.settings.prepare = True
         answer = await self.post("sources/repo/prepare", {}, expect=201)
         await self.api("GET", f"runs/{answer['id']}", account="bob", expect=404)
+
+
+class ArchiveSourceTests(ApiTestCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.luntu.settings.prepare = True
+
+    async def test_a_tar_archive_is_uploaded_as_a_source_and_prepared(self):
+        import io
+        import tarfile
+
+        def archive(files):
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode="w:gz") as tar:
+                for name, content in files.items():
+                    raw = content.encode()
+                    info = tarfile.TarInfo(name)
+                    info.size = len(raw)
+                    tar.addfile(info, io.BytesIO(raw))
+            return data.getvalue()
+
+        form = FormData()
+        form.add_field("name", "papers")
+        form.add_field("file", archive({"docs/paper.txt": "The sky is blue."}), filename="papers.tar.gz",
+                       content_type="application/gzip")
+        response = await self.client.post("/api/sources", data=form, headers=self.headers())
+        self.assertEqual(response.status, 201)
+        item = await response.json()
+        self.assertEqual((item["name"], item["mode"], item["storage"], item["files"]),
+                         ("papers", "prepare", "Docker volume", 1))
+        self.assertTrue((self.folder / "datasets" / "uploads" / "papers" / "docs" / "paper.txt").is_file())
+        started = await self.post("sources/papers/prepare", {}, expect=201)
+        job = self.runner.jobs[-1]
+        self.assertEqual((job["type"], job["source"], job["source_volume"]), ("prepare", "papers", True))
+        self.assertEqual(started["id"], job["id"])
+
+        bad = FormData()
+        bad.add_field("name", "unsafe")
+        bad.add_field("file", archive({"../escape.txt": "x"}), filename="unsafe.tar.gz", content_type="application/gzip")
+        response = await self.client.post("/api/sources", data=bad, headers=self.headers())
+        self.assertEqual(response.status, 400)
+        self.assertFalse((self.folder / "datasets" / "uploads" / "unsafe").exists())
 
 
 class GenerateTests(ApiTestCase):

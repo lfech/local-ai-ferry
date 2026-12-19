@@ -128,16 +128,18 @@ class PackageTests(ProjectCase):
     def test_verbose_dry_run_prints_copyable_compose_commands(self):
         with tempfile.TemporaryDirectory() as folder:
             root = self.project(folder)
-            result = self.invoke_project(folder, '-vv', 'run', 'offline', '--dry-run')
+            result = self.invoke_project(folder, '-vv', 'run', 'all', '--dry-run')
             self.assertEqual(result.returncode, 0, result.stderr)
             commands = [line for line in result.stdout.splitlines() if line.startswith(b'+ ')]
-            # One Compose up starts the serving, web search and other dependent services.
-            self.assertEqual(len(commands), 3)
+            # Luntu starts first; all then stops the other profiles and starts the offline pair.
+            self.assertEqual(len(commands), 5)
             self.assertTrue(all(line.startswith(b'+ ') and b'LOAF_NAMESPACE' in line for line in commands))
             self.assertIn(b'docker', commands[0])
+            self.assertIn(b'luntu-guard research-ui research-ui-gate luntu-runner', commands[0])
             self.assertTrue(any(b'searxng' in line for line in commands))
-            self.assertIn(b'--no-build', commands[-2])
-            self.assertIn(b'exec -T open-webui python3 -c ', commands[-1])
+            self.assertTrue(any(b'--profile offline up' in line for line in commands))
+            self.assertTrue(any(b'--no-build' in line for line in commands))
+            self.assertTrue(any(b'exec -T open-webui python3 -c ' in line for line in commands))
             self.assertFalse((root / '.run.lock').exists())
 
     # An explicit project directory works from another directory.

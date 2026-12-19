@@ -84,12 +84,12 @@ temporary filesystem. The archive only needs the image to recover web search.
 ## Offline and safety
 
 SearXNG itself must reach the search engines, so web search works only where
-the host has outbound access. It sends queries through the `web` network
-whenever the host has a route, also while the offline profile serves and
-while Open WebUI listens only on this host. `loaf run` and `loaf restart`
-print a note while web search is enabled. Set `enabled = false` on a host that
-must not send queries. Queries and the client's address leave the host for the
-engines SearXNG uses.
+those engines are reachable. SearXNG can run offline too, and then serves the
+local network only; General and Overview show `Local network only`. It sends
+queries through the `web` network whenever the host has a route, also while the
+offline profile serves and while Open WebUI listens only on this host. Set
+`enabled = false` on a host that must not send queries. Queries and the client's
+address leave the host for the engines SearXNG uses.
 
 Search results are untrusted text. A page can contain instructions that steer
 a model, for example to run commands in its terminal workspace and send files

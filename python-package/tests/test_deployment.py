@@ -227,13 +227,12 @@ class SystemModeTests(StockDefaultsTestCase):
     # System mode reads /etc/loaf settings and serves from /var/lib/loaf.
     def test_system_mode_uses_the_system_settings_and_state_directory(self):
         (self.system_config / "config.ini").write_text("[webui]\nport = 3111\n", encoding="utf-8")
-        status, execute, _, _ = self.run_cli("--system", "run", "offline")
-        self.assertEqual(status, 0)
+        status, execute, _, errors = self.run_cli("--system", "run", "offline", "--dry-run")
+        self.assertEqual(status, 0, errors)
         compose = execute.call_args.args[0]
         self.assertEqual(compose.project_dir, self.state)
         self.assertEqual(compose.files[0], assets.DATA_DIR / "compose.yml")
         self.assertEqual(compose.settings.port, 3111)
-        self.assertEqual(execute.call_args.kwargs["lock_path"], self.state / ".run.lock")
 
     # A Debian install defaults to system mode unless a project is named explicitly.
     def test_debian_defaults_to_system_and_accepts_explicit_project_selection(self):
@@ -248,8 +247,8 @@ class SystemModeTests(StockDefaultsTestCase):
                 (project, ("status", "--dry-run"), self.state, 3111),
                 (project, ("download", "--dry-run"), self.state, 3111),
                 (project, ("run", "offline", "--dry-run"), self.state, 3111),
-                (project, ("--system", "run", "offline"), self.state, 3111),
-                (self.root, ("--project-dir", str(project), "run", "offline"), project, 3222),
+                (project, ("--system", "run", "offline", "--dry-run"), self.state, 3111),
+                (self.root, ("--project-dir", str(project), "run", "offline", "--dry-run"), project, 3222),
                 (project, ("--config-dir", str(project / "config"), "download", "--dry-run"), project, 3222),
             ):
                 with self.subTest(arguments=arguments, cwd=cwd):
@@ -372,7 +371,7 @@ class SystemModeTests(StockDefaultsTestCase):
         # The example names a part that the system deployment accepts.
         with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
             cli.main(["--system", "setup", "--force"])
-        self.assertIn("for example: loaf setup terminal-server-key --force", errors.getvalue())
+        self.assertIn("for example: loaf setup docs --force", errors.getvalue())
         status, _, output, _ = self.run_cli("--system", "setup", "test-packages", "--dry-run")
         self.assertEqual(status, 0)
         self.assertIn("Try to install python3-aiohttp python3-httpx python3-yarl with APT.", output)
@@ -382,28 +381,24 @@ class SystemModeTests(StockDefaultsTestCase):
         self.assertEqual(status, 1)
         self.assertIn("system deployment directory", errors)
 
-    # The system terminal key is group-readable by the deployment group.
-    def test_system_setup_creates_a_group_readable_key(self):
-        group = grp.getgrgid(os.getgid()).gr_name
+    # System setup prepares the deployment without creating secret files; Luntu's first start creates secrets.
+    def test_system_setup_prepares_the_deployment_without_secret_files(self):
         (self.system_config / "config.ini").write_text(
-            "[terminal_server]\n# secret_file = config/secrets/terminal-server.secret\n", encoding="utf-8",
-        )
-        key = self.system_config / "secrets/terminal-server.secret"
-        with patch.object(setup, "SYSTEM_GROUP", group):
-            # Plain setup prepares the host and test environment; with the terminal server disabled, no key.
-            status, _, output, _ = self.run_cli("--system", "setup")
-            self.assertEqual(status, 0)
-            self.assertFalse(key.exists())
-            self.assertIn("prepared the system deployment", output)
-            self.assertIn("Create the terminal server key: [skip]", output)
-            for name in ("prepare_docker", "install_toolkit", "prepare_system_test_environment",
-                         "install_test_packages"):
-                getattr(setup, name).assert_called_once()
-            setup.install_test_packages.assert_called_once_with(self.state, system=True, allow_downloads=True)
-            status, _, output, _ = self.run_cli("--system", "setup", "terminal-server-key")
-        self.assertEqual(status, 0)
-        self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o640)
-        self.assertEqual(key.stat().st_gid, os.getgid())
+            "[terminal_server]\nenabled = true\n[transfer]\narchive_version_min = 5\n", encoding="utf-8")
+        status, _, output, errors = self.run_cli("--system", "setup")
+        self.assertEqual(status, 0, errors)
+        self.assertIn("prepared the system deployment", output)
+        for name in ("prepare_docker", "install_toolkit", "prepare_system_test_environment",
+                     "install_test_packages"):
+            getattr(setup, name).assert_called_once()
+        setup.install_test_packages.assert_called_once_with(self.state, system=True, allow_downloads=True)
+        self.assertFalse((self.system_config / "secrets").exists())
+        self.assertFalse((self.system_config / "secrets/terminal-server.secret").exists())
+        # The removed key part is refused in system mode too and changes nothing.
+        with redirect_stderr(io.StringIO()) as errors, self.assertRaises(SystemExit):
+            cli.main(["--system", "setup", "terminal-server-key"])
+        self.assertIn("setup part terminal-server-key is gone", errors.getvalue())
+        self.assertFalse((self.system_config / "secrets").exists())
 
     # A setgid directory gives its lock to the group; otherwise only docker members share it.
     def test_a_setgid_directory_shares_its_lock_with_the_group(self):

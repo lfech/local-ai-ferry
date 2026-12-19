@@ -30,11 +30,12 @@ class RestoreDestinationTests(unittest.TestCase):
         (source / "python-package/pyproject.toml").write_text("", encoding="utf-8")
         (source / "python-package/tests/requirements.txt").write_text("aiohttp==3.11.16\n", encoding="utf-8")
         (source / "config/models").mkdir(parents=True)
+        (source / "config/secrets").mkdir(parents=True)
         (source / "config/config.ini").write_text(
             "[ollama]\n[research.ui]\naccounts_file = config/accounts.model\n", encoding="utf-8")
         (source / "config/models/blue.model").write_text("FROM model\n", encoding="utf-8")
-        (source / "config/accounts.model").write_text("alice:hash\n", encoding="utf-8")
-        (source / "config/accounts.model.passwords").write_text("alice:plain\n", encoding="utf-8")
+        (source / "config/secrets/accounts.model").write_text("alice:hash\n", encoding="utf-8")
+        (source / "config/secrets/accounts.model.passwords").write_text("alice:plain\n", encoding="utf-8")
         wheels = source / "data/install-cache/wheels"
         wheels.mkdir(parents=True)
         for name in WHEELS:
@@ -58,8 +59,7 @@ class RestoreDestinationTests(unittest.TestCase):
             self.assertTrue(path.is_file(), path)
         for name in WHEELS:
             self.assertTrue(any((install_cache / "wheels").glob(f"{name}-*.whl")), name)
-        self.assertFalse((config_dir / "accounts.model").exists())
-        self.assertFalse((config_dir / "accounts.model.passwords").exists())
+        self.assertFalse((config_dir / "secrets").exists())
 
     def test_source_checkout(self):
         checkout = self.root / "checkout"

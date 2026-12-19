@@ -24,6 +24,8 @@ class Row:
     help: str = ""
     kind: str = TEXT
     choices: tuple[str, ...] = ()
+    group: str = ""
+    depends: str = ""
 
 
 @dataclass(frozen=True)
@@ -41,8 +43,8 @@ def _choice(key: str, label: str, help: str, *choices: str) -> Row:
     return Row(key, label, help, "choice", choices)
 
 
-def _switch(key: str, label: str, help: str = "") -> Row:
-    return Row(key, label, help, SWITCH)
+def _switch(key: str, label: str, help: str = "", group: str = "", depends: str = "") -> Row:
+    return Row(key, label, help, SWITCH, (), group, depends)
 
 
 def _number(key: str, label: str, help: str = "") -> Row:
@@ -50,16 +52,22 @@ def _number(key: str, label: str, help: str = "") -> Row:
 
 
 SECTIONS = (
-    Section("general", "General", "Switch services on and off. Ollama, Open WebUI and Luntu are always on. The section of a "
-            "service that is off is greyed out.", (), (
-        _switch("terminal_server.enabled", "Terminal server", "Gives each chat its own Linux container."),
-        _switch("mcpo.enabled", "MCP tools", "Tools for chat models, such as a clock or a file search."),
-        _switch("web_search.enabled", "Web search", "Lets chats search the web while the deployment is online."),
-        _switch("research.training.enabled", "Research", "Trains and evaluates models on this host."),
+    Section("general", "General", "Switch services on and off. Ollama and Luntu are always on. The section of a "
+            "service that is off is greyed out; chat tools wait while Chat (OpenWebUI) is off without losing their "
+            "settings.", (), (
+        _switch("webui.enabled", "Chat (OpenWebUI)", "The chat interface. Turn it off to keep its settings while "
+                "the chat tools wait.", "Chats"),
+        _switch("terminal_server.enabled", "Terminal server (Open Terminal)", "Gives each chat its own Linux container.",
+                "Chats", "webui.enabled"),
+        _switch("mcpo.enabled", "MCP tools (MCPO)", "Tools for chat models, such as a clock or a file search.",
+                "Chats", "webui.enabled"),
+        _switch("web_search.enabled", "Web search (SearXNG)", "Lets chats search the web. Offline, SearXNG runs on the local network only.",
+                "Chats", "webui.enabled"),
+        _switch("research.training.enabled", "Research (MS-SWIFT)", "Trains and evaluates models on this host.", "Research"),
         _switch("research.ui.prepare", "Document preparation", "Turns documents into datasets. Part of Research; its image "
-                "takes about 10 GB."),
-        _switch("insight.openlit.enabled", "Insight", "OpenLIT shows usage, speed and cost of the chats."),
-        _switch("insight.telemetry.enabled", "Chat traces", "Collects the traces that Insight shows."),
+                "takes about 10 GB.", "Research"),
+        _switch("insight.openlit.enabled", "Insight (OpenLIT)", "OpenLIT shows usage, speed and cost of the chats.", "Insight"),
+        _switch("insight.telemetry.enabled", "Chat traces (OpenTelemetry)", "Collects the traces that Insight shows.", "Insight"),
         _number("launcher.wait_timeout", "Wait for services", "Seconds until a start counts as failed. 0 waits without a limit."),
     )),
     Section("ollama", "Ollama", "A change recreates Ollama.", ("ollama",), (
@@ -72,7 +80,7 @@ SECTIONS = (
         Row("ollama.rocr_visible_devices", "Visible AMD GPUs", "Only for rocm. Blank uses all."),
         Row("ollama.rocdxg_dir", "ROCm folder", "Only for rocm in WSL2: the folder on this host with librocdxg."),
     )),
-    Section("webui", "Open WebUI", "A change recreates Open WebUI. Chats stay.", ("webui",), (
+    Section("webui", "Chat (OpenWebUI)", "A change recreates Open WebUI. Chats stay.", ("webui",), (
         Row("webui.bind_address", "Listen address", "127.0.0.1 keeps Open WebUI on this host."),
         _number("webui.port", "Port"),
         _switch("webui.auth", "Require sign-in", "Can be turned off only before the first account exists, and only on this host."),
@@ -90,8 +98,8 @@ SECTIONS = (
         Row("webui.mcpo_tools", "MCP tools in chats", "all, none, or the tool servers that every chat offers."),
         _switch("webui.disable_startup_config_sync", "Keep settings of the admin panel",
                 "On, loaf only adds settings that Open WebUI does not have yet."),
-    )),
-    Section("terminal", "Terminal server", "A change recreates the terminal server. User folders stay.", ("terminal", "webui"), (
+    ), switch="webui.enabled"),
+        Section("terminal", "Terminal server (Open Terminal)", "A change recreates the terminal server. User folders stay.", ("terminal", "webui"), (
         _choice("terminal_server.network", "Network of chat containers", "isolated: none, host: this host, local: whatever this "
                 "host reaches. loaf does not check what your network reaches.", "isolated", "host", "local"),
         _choice("terminal_server.webui_access", "Who may use it", "", "admins", "users"),
@@ -112,31 +120,31 @@ SECTIONS = (
         Row("terminal_server.volume_driver", "Driver of the user volume", "Only for a volume that does not exist yet."),
         Row("terminal_server.volume_options", "Options of the user volume", "JSON, only for a volume that does not exist yet."),
     ), switch="terminal_server.enabled"),
-    Section("mcpo", "MCP tools", "A change prepares the tools again and recreates MCPO.", ("mcpo", "webui"), (
+    Section("mcpo", "MCP tools (MCPO)", "A change prepares the tools again and recreates MCPO.", ("mcpo", "webui"), (
         Row("mcpo.config_file", "Definition of the tool servers", "A JSON file in the settings folder. mcpo.json ships with a "
             "clock, a memory and more."),
         Row("mcpo.npm_registry", "npm registry"),
     ), switch="mcpo.enabled"),
-    Section("web-search", "Web search", "A change recreates SearXNG and Open WebUI.", ("web-search", "webui"), (
+    Section("web-search", "Web search (SearXNG)", "A change recreates SearXNG and Open WebUI.", ("web-search", "webui"), (
         _switch("web_search.confirmation", "Confirm each search"),
         Row("web_search.language", "Language", "all, or a code such as en."),
         _number("web_search.result_count", "Results per query", "1 to 20."),
     ), switch="web_search.enabled"),
-    Section("research", "Research", "A change recreates Luntu and its job runner. Running jobs keep going.", ("luntu", "runner"), (
+    Section("research", "Research (MS-SWIFT)", "A change recreates Luntu and its job runner. Running jobs keep going.", ("luntu", "runner"), (
         Row("research.ui.gpus", "GPUs for jobs", "all, none, or numbers such as 0,1."),
         _choice("images.swift_mode", "Build the worker for", "Another value rebuilds the MS-SWIFT image. Only cuda can use vLLM.",
                 *config.SWIFT_MODES),
         Row("research.ui.sources_dir", "Dataset sources folder", "A folder on this host, read in place; each subfolder is one "
             "source. Blank turns it off."),
     ), switch="research.training.enabled"),
-    Section("insight", "Insight", "A change recreates OpenLIT and the collector.", ("openlit", "telemetry"), (
+    Section("insight", "Insight (OpenLIT)", "A change recreates OpenLIT and the collector.", ("openlit", "telemetry"), (
         _number("insight.openlit.port", "Port"),
         Row("insight.openlit.bind_address", "Listen address", "127.0.0.1 keeps OpenLIT on this host."),
         Row("insight.openlit.url", "Public address", "https address of your reverse proxy. Blank uses this host."),
         _number("insight.telemetry.retry_seconds", "Keep traces for", "Seconds to retry while OpenLIT does not answer."),
     ), switch="insight.openlit.enabled"),
     Section("transfer", "Export and import", "Defaults of loaf export. No service restarts.", (), (
-        Row("transfer.export_dir", "Export folder", "In the project, or an absolute path."),
+        Row("transfer.backup_dir", "Backup folder", "In the project, or an absolute path."),
         _number("transfer.compression_level", "Compression", "gzip level, 0 to 9."),
         Row("transfer.default_volumes_included", "Data", "The volumes of an export without types."),
         Row("transfer.default_images_included", "Images", "The image groups of an export without types."),
@@ -163,7 +171,8 @@ def owner(key: str) -> Section | None:
 
 
 # Further services of a setting in General that has no section of its own.
-SWITCHED = {"research.ui.prepare": ("luntu", "runner"), "insight.telemetry.enabled": ("telemetry", "webui")}
+SWITCHED = {"webui.enabled": ("webui", "terminal", "mcpo", "web-search"),
+            "research.ui.prepare": ("luntu", "runner"), "insight.telemetry.enabled": ("telemetry", "webui")}
 
 
 def recreated(changes: Sequence[str]) -> list[str]:

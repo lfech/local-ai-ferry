@@ -28,8 +28,14 @@ class Service:
     setting: str | None = None
     enabled: Callable[[config.Settings], bool] = lambda settings: True
     needs_online: bool = False
+    # Another service that must be enabled for this one to run (Open WebUI for chat tools).
+    depends: str | None = None
     # Further Compose services that belong to it.
     also: tuple[str, ...] = ()
+
+    @property
+    def display_name(self) -> str:
+        return DISPLAY_NAMES.get(self.id, self.name)
 
     # The Compose service and profile in the deployment's mode.
     def compose(self, online: bool) -> str:
@@ -43,15 +49,20 @@ class Service:
         return (self.offline, *((self.online,) if self.online else ()), *self.also)
 
 
+DISPLAY_NAMES = {"ollama": "Ollama", "webui": "Chat (OpenWebUI)", "terminal": "Terminal server (Open Terminal)",
+                 "mcpo": "MCP tools (MCPO)", "web-search": "Web search (SearXNG)", "runner": "Job runner",
+                 "openlit": "Insight (OpenLIT)", "clickhouse": "Insight database (ClickHouse)",
+                 "telemetry": "Chat traces (OpenTelemetry)", "luntu": "Luntu"}
 SERVICES = (
     Service("ollama", "Ollama", CHAT, "ollama-offline", "ollama", online="ollama-connected"),
-    Service("webui", "Open WebUI", CHAT, "open-webui", "webui", online="open-webui-online"),
+    Service("webui", "Open WebUI", CHAT, "open-webui", "webui", online="open-webui-online",
+            setting="webui.enabled", enabled=lambda settings: settings.webui_enabled),
     Service("terminal", "Terminal server", CHAT, deployment.TERMINAL_SERVICE, "terminal", profile=deployment.TERMINAL_PROFILE,
-            setting="terminal_server.enabled", enabled=lambda settings: settings.terminal_server_enabled),
+            setting="terminal_server.enabled", enabled=lambda settings: settings.terminal_server_enabled, depends="webui"),
     Service("mcpo", "MCP tools", CHAT, mcpo.SERVICE, "mcpo", profile=mcpo.PROFILE, setting="mcpo.enabled",
-            enabled=lambda settings: settings.mcpo_enabled),
+            enabled=lambda settings: settings.mcpo_enabled, depends="webui"),
     Service("web-search", "Web search", CHAT, websearch.SERVICE, "web-search", profile=websearch.PROFILE,
-            setting="web_search.enabled", enabled=lambda settings: settings.web_search_enabled, needs_online=True),
+            setting="web_search.enabled", enabled=lambda settings: settings.web_search_enabled, depends="webui"),
     Service("runner", "Job runner", RESEARCH, deployment.RUNNER_SERVICE, "luntu", profile=deployment.LUNTU_PROFILE),
     Service("openlit", "OpenLIT", INSIGHT, "insight-openlit", "openlit", profile=insight.PROFILE,
             setting="insight.openlit.enabled", enabled=lambda settings: insight.enabled(settings, "openlit")),
@@ -84,6 +95,9 @@ def blocked(service: Service, settings: config.Settings) -> str | None:
     if not service.enabled(settings):
         return f"{service.name} is off. Switch it on in Luntu under Configuration, General, or with 'loaf config set " \
                f"{service.setting}=true'."
+    if service.depends and not SERVICE[service.depends].enabled(settings):
+        parent = SERVICE[service.depends]
+        return f"{service.display_name} waits for {parent.display_name}. Switch it on under Configuration, General."
     if service.needs_online and not settings.online:
         return f"{service.name} needs the internet. Switch the deployment online first."
     return None
@@ -174,8 +188,7 @@ def needed_images(settings: config.Settings) -> tuple[Image, ...]:
 # Build, rebuild from scratch, or refresh the bases of some images (IMG-1, IMG-2).
 def build_step(images: Sequence[Image], *, pull: bool = False, no_cache: bool = False) -> Step:
     options = (*(("--pull",) if pull else ()), *(("--no-cache",) if no_cache else ()))
-    names = ", ".join(image.name for image in images)
     return Step(tuple(dict.fromkeys(profile for image in images for profile in (
                     ("download", "offline") if image.id == "ollama" else (image.profile,)))),
                 ("build", *options, *(builder for image in images for builder in image.builders)),
-                f"Refresh base images and rebuild {names}" if pull else f"Build {names}")
+                "Refresh base images and rebuild images" if pull else "Build images")

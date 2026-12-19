@@ -339,7 +339,8 @@ def _configuration(compose: Compose, report, cpu: bool, early: dict):
 
     for enabled, _, label in optional[:4]:
         print_result("OK" if enabled else "SKIP", f"Optional service {label}", "enabled" if enabled else "disabled")
-    print_result("OK" if insight.active(compose.settings) else "SKIP", "Luntu and the insight services",
+    print_result("OK", "Luntu", "always on")
+    print_result("OK" if insight.active(compose.settings) else "SKIP", "Insight services",
                  insight.describe_modes(compose.settings))
 
     return services, optional

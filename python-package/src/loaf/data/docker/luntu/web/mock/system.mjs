@@ -36,7 +36,7 @@ const NAME_TEXT = 'Names use lower-case letters, digits, dot, hyphen and undersc
 const iso = (ms = Date.now()) => new Date(ms).toISOString();
 const pass = () => `Pw-${Math.random().toString(36).slice(2, 12)}x7`;
 const trim = (s) => String(s ?? '').trim();
-const GENERAL = { 'terminal_server.enabled': 'terminal', 'mcpo.enabled': 'mcpo', 'web_search.enabled': 'web-search', 'research.enabled': 'runner', 'insight.enabled': 'openlit', 'insight.telemetry': 'telemetry' };
+const GENERAL = { 'webui.enabled': 'webui', 'terminal_server.enabled': 'terminal', 'mcpo.enabled': 'mcpo', 'web_search.enabled': 'web-search', 'research.enabled': 'runner', 'insight.enabled': 'openlit', 'insight.telemetry': 'telemetry' };
 const BUILDING = 'Building the image, step 14 of 22. Its settings can be changed meanwhile.';
 
 export function createSystem(getFx, later) {
@@ -88,7 +88,6 @@ export function createSystem(getFx, later) {
 	const serviceState = (svc) => {
 		if (svc.switch && !applied(svc.switch)) return ['off', 'Off'];
 		if (svc.needsImage && imageState(svc.image) === 'missing') return ['missing', 'Image missing'];
-		if (svc.needsOnline && !fx().online) return ['paused', 'Paused'];
 		if (sys().stopped.includes(svc.id)) return ['stopped', 'Stopped'];
 		return ['running', 'Running'];
 	};
@@ -121,6 +120,7 @@ export function createSystem(getFx, later) {
 		if (!svc) return [null, null];
 		if (!applied(s.key)) return ['Off', 'muted'];
 		if (imageState(svc.image) === 'building') return [BUILDING, 'warn'];
+		if (s.key === 'web_search.enabled' && !fx().online) return ['Local network only', 'muted'];
 		const [state, label] = serviceState(svc);
 		return state === 'missing' ? ['The worker image is not built', 'warn'] : [label, state === 'running' ? 'ok' : 'muted'];
 	};
@@ -183,7 +183,8 @@ export function createSystem(getFx, later) {
 		const groups = {};
 		for (const svc of sys().services) {
 			const [state, label] = serviceState(svc);
-			const reason = { off: 'Switched off under Configuration, General.', missing: 'The worker image is not built.', paused: 'Paused while loaf is offline.' }[state] ?? null;
+			let reason = { off: 'Switched off under Configuration, General.', missing: 'The worker image is not built.', paused: 'Paused while loaf is offline.' }[state] ?? null;
+			if (svc.id === 'web-search' && !fx().online && state !== 'off' && state !== 'missing') reason = 'Local network only';
 			(groups[svc.group] ??= []).push({
 				id: svc.id, name: svc.name, info: svc.info, url: svc.url ?? null, service: fx().online && svc.onlineService ? svc.onlineService : svc.service,
 				state, label, reason, start: state === 'stopped', stop: state === 'running' && !svc.self, recreate: state === 'running'
@@ -193,7 +194,7 @@ export function createSystem(getFx, later) {
 		return {
 			online: fx().online,
 			cards: [{ label: 'Running', value: `${running} of ${sys().services.length} services` }, { label: 'Images', value: '39.4 GB' }, { label: 'Volumes', value: '8.1 GB' }, { label: 'Free disk', value: '412 GB' }],
-			groups: Object.entries(groups).map(([title, services]) => ({ title, services }))
+			groups: Object.entries(groups).map(([title, services]) => ({ id: title.toLowerCase(), title, services }))
 		};
 	};
 
@@ -228,7 +229,7 @@ export function createSystem(getFx, later) {
 		'mode.set': { perm: 's.mode', check: (b) => (typeof b.online === 'boolean' ? null : 'online must be true or false.'),
 			preview: (b) => (b.online
 				? { title: 'Put loaf online?', text: 'Every service gets internet access and is recreated. Open chats pause for about half a minute.', docker: ['docker compose stop ollama-offline open-webui', 'docker compose up -d --wait ollama-connected open-webui-online'], verb: 'Go online' }
-				: { title: 'Put loaf offline?', text: 'Every service is recreated without internet access, and web search stops. Local routes you set stay open. Open chats pause for about half a minute.', docker: ['docker compose stop ollama-connected open-webui-online searxng', 'docker compose up -d --wait ollama-offline open-webui'], verb: 'Go offline', danger: true }),
+				: { title: 'Put loaf offline?', text: 'Every service is recreated without internet access. Web search stays on the local network only. Local routes you set stay open. Open chats pause for about half a minute.', docker: ['docker compose stop ollama-connected open-webui-online', 'docker compose up -d --wait ollama-offline open-webui'], verb: 'Go offline', danger: true }),
 			run: (b) => { fx().online = b.online; } },
 		'image.build': { perm: 's.images', check: imgCheck, preview: (b) => imgPreview(b, 'Build', 'docker compose build'), run: (b) => buildImage(b.image), seconds: 2 },
 		'image.rebuild': { perm: 's.images', check: imgCheck, preview: (b) => imgPreview(b, 'Rebuild', 'docker compose build'), run: (b) => buildImage(b.image), seconds: 2 },

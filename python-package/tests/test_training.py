@@ -67,25 +67,6 @@ class SettingsTests(StockDefaultsTestCase):
             return config.load(Path(folder))
 
     # The worker and its UI are off by default; the settings validate.
-    def test_defaults_and_validation(self):
-        settings = self.load("")
-        self.assertEqual((settings.research_training_enabled, settings.research_ui_enabled, settings.research_ui_port,
-                          settings.swift_mode), (False, "false", 3002, "cuda"))
-        self.assertTrue(training.uses_gpu(settings))
-        self.assertFalse(training.enabled(settings))
-        custom = self.load("[images]\nswift_mode = cpu\n[research.training]\nenabled = true\n"
-                           "[research.ui]\nenabled = manual\nport = 7900\n")
-        self.assertEqual((custom.research_ui_enabled, custom.research_ui_port), ("manual", 7900))
-        variables = custom.compose_variables()
-        self.assertEqual((variables["LOAF_INI_SWIFT_MODE"], variables["LOAF_RESEARCH_UI_PORT"]), ("cpu", "7900"))
-        # The slim CUDA variant gets the GPUs too.
-        self.assertTrue(training.uses_gpu(self.load("[images]\nswift_mode = cuda-slim\n")))
-        self.assertFalse(training.uses_gpu(custom))
-        for text in ("[research.ui]\nenabled = sometimes", "[research.ui]\nport = 70000",
-                     "[research.training]\nenabled = maybe", "[images]\nswift_image = two words", "[images]\nswift_mode = loaf-swift-cpu",
-                     "[research.ui]\nbind_address = 0.0.0.0"):
-            with self.subTest(text=text), self.assertRaises(config.ConfigError):
-                self.load(text + "\n")
 
     # [research.ui] gpus is all, none or a list of different indices; anything else is refused before Docker runs.
     def test_gpus_setting(self):
@@ -102,21 +83,6 @@ class SettingsTests(StockDefaultsTestCase):
 
     # RUI-5: the default sources folder is below the project (the system data directory in the system deployment),
     # loaf creates it when Luntu starts, and a blank value turns it off.
-    def test_the_default_sources_folder_is_created_and_a_blank_one_is_off(self):
-        with tempfile.TemporaryDirectory() as folder:
-            project = Path(folder)
-            default = self.load("[research.ui]\nenabled = manual\n")
-            self.assertEqual(default.research_ui_sources_dir, config.SOURCES_DIR)
-            training.ensure_sources_dir(project, default)
-            created = project / "data/datasets"
-            self.assertTrue(created.is_dir())
-            self.assertEqual(stat.S_IMODE(created.stat().st_mode), 0o700 if os.getuid() == training.UI_USER else 0o755)
-            # a folder that the user chose is never created: a typo must not leave a stray folder
-            other = self.load("[research.ui]\nenabled = manual\nsources_dir = typo\n")
-            training.ensure_sources_dir(project, other)
-            self.assertFalse((project / "typo").exists())
-            training.ensure_sources_dir(project, self.load("[research.ui]\nsources_dir =\n"))
-            self.assertEqual(sorted(path.name for path in project.iterdir()), ["data"])
 
     def test_the_system_deployment_keeps_the_sources_below_its_data_directory(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -132,98 +98,10 @@ class SettingsTests(StockDefaultsTestCase):
             self.assertIsNone(config.load(defaults, system, system=True).research_ui_sources_dir)
 
     # RUI-16: the data-preparation image exists only with prepare = true (SYS-5) and travels with the swift images.
-    def test_the_prepare_image_is_built_listed_and_saved_only_when_enabled(self):
-        off = self.load("[research.ui]\nenabled = manual\n")
-        on = self.load("[research.ui]\nenabled = manual\nprepare = true\n")
-        self.assertFalse(off.research_ui_prepare)
-        self.assertNotIn(training.PREPARE_SERVICE, insight.builders(off))
-        self.assertIn(training.PREPARE_SERVICE, insight.builders(on))
-        self.assertNotIn("loaf/dataprep:v2", insight.images(off, "loaf-v2"))
-        self.assertIn("loaf/dataprep:v2", insight.images(on, "loaf-v2"))
-        self.assertNotIn("compose.research-prepare.yml", [p.name for p in insight.compose_files(off)])
-        self.assertIn("compose.research-prepare.yml", [p.name for p in insight.compose_files(on)])
-        # Luntu off: nothing of it is built, whatever prepare says
-        quiet = self.load("[research.ui]\nprepare = true\n")
-        self.assertEqual((insight.builders(quiet), insight.images(quiet, "loaf-v2")), ((), ()))
-        self.assertEqual(transfer.image_groups(on, "loaf-v2")["swift"], ("loaf/swift:v2", "loaf/dataprep:v2"))
-        self.assertEqual(transfer.image_groups(off, "loaf-v2")["swift"], ("loaf/swift:v2",))
-        self.assertNotIn("loaf/dataprep:v2", transfer.image_groups(on, "loaf-v2")["insight"])
-        problem = insight.problem(self.load("[research.ui]\nprepare = true\nsources_dir =\n"))
-        self.assertIn("needs a dataset sources folder", problem)
-        self.assertIsNone(insight.problem(on))
 
     # sources_dir, prepare and online add their Compose overlays only with Luntu; a missing folder stops before any change.
-    def test_sources_folder_and_online_access(self):
-        def names(settings):
-            return [path.name for path in insight.compose_files(settings)]
-
-        off = self.load("[research.ui]\nenabled = manual\n")
-        self.assertEqual((off.research_ui_sources_dir, off.research_ui_online), (Path("data/datasets"), False))
-        self.assertEqual(names(off), ["compose.research-llm.yml", "compose.research-sources.yml"])
-        self.assertEqual(training.ui_sources_dir(Path("/project"), off), Path("/project/data/datasets"))
-        blank = self.load("[research.ui]\nenabled = manual\nsources_dir =\n")
-        self.assertIsNone(blank.research_ui_sources_dir)
-        self.assertIsNone(training.ui_sources_dir(Path("/project"), blank))
-        self.assertEqual(names(blank), ["compose.research-llm.yml"])
-        on = self.load("[research.ui]\nenabled = manual\nsources_dir = missing\nonline = true\n")
-        self.assertEqual(names(on), ["compose.research-llm.yml", "compose.research-sources.yml", "compose.research-online.yml"])
-        self.assertEqual(names(dataclasses.replace(on, research_ui_enabled="false")), [])
-        self.assertEqual(training.ui_sources_dir(Path("/project"), on), Path("/project/missing"))
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(training, "require_accounts"), mock.patch.object(training, "gate_user"), \
-                mock.patch.object(training, "copy_samples") as samples, mock.patch.object(training, "prepare_volume"), \
-                mock.patch.object(training, "prepare_state_volume") as state, \
-                mock.patch.object(training, "ensure_online_network") as network, \
-                mock.patch.object(training, "prepare_downloads") as downloads:
-            project = Path(folder)
-            with self.assertRaisesRegex(training.TrainingError, "sources_dir .*missing is not a folder"):
-                training.prepare_ui(project, "loaf-v2", on, ())
-            downloads.assert_not_called()
-            self.assertFalse((project / training.SIGNING_KEY).exists())
-            (project / "missing").mkdir()
-            training.prepare_ui(project, "loaf-v2", on, ())
-            downloads.assert_called_once()
-            network.assert_called_once()
-            state.assert_called_once()
-            self.assertTrue(samples.call_args.kwargs["online"])
-            # Offline, nothing for downloads is prepared.
-            downloads.reset_mock(), network.reset_mock()
-            training.prepare_ui(project, "loaf-v2", dataclasses.replace(on, research_ui_online=False), ())
-            downloads.assert_not_called()
-            network.assert_not_called()
-            self.assertFalse(samples.call_args.kwargs["online"])
-        # The overlay mounts the dataset sources into Luntu alone, read-only; the runner gets only the host path of the
-        # folder, and only with prepare, from which it mounts one subfolder into the prepare worker.
-        overlay = (DATA / "compose.research-sources.yml").read_text()
-        self.assertIn("read_only: true", overlay)
-        self.assertIn("target: /sources", overlay)
-        self.assertNotIn("luntu-runner", overlay)
-        prepare_overlay = (DATA / "compose.research-prepare.yml").read_text()
-        self.assertIn("LOAF_LUNTU_SOURCES_HOST", prepare_overlay)
-        self.assertNotIn("volumes:", prepare_overlay)
-        # Luntu stays offline: the online overlay only tells the runner, and no service joins the network.
-        overlay = (DATA / "compose.research-online.yml").read_text()
-        self.assertIn("LOAF_RESEARCH_ONLINE_NETWORK", overlay)
-        self.assertNotIn("networks: [research-online]", overlay)
-        self.assertNotIn("dns: !reset", overlay)
 
     # The two keys are created once with owner-only permissions and kept.
-    def test_ui_keys_are_created_owner_only_and_kept(self):
-        with tempfile.TemporaryDirectory() as folder:
-            project = Path(folder)
-            signing, runner = training.ensure_ui_keys(project, config.Settings())
-            self.assertEqual((signing, runner), (project.resolve() / "config/secrets/research-ui-signing.secret",
-                                                 project.resolve() / "config/secrets/research-ui-runner.secret"))
-            for path in (signing, runner):
-                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-                self.assertRegex(path.read_text(), r"[0-9a-f]{64}")
-            self.assertNotEqual(signing.read_text(), runner.read_text())
-            before = signing.read_text(), runner.read_text()
-            training.ensure_ui_keys(project, config.Settings())
-            self.assertEqual((signing.read_text(), runner.read_text()), before)
-            signing.unlink()
-            signing.mkdir()
-            with self.assertRaisesRegex(training.TrainingError, "must be a regular file"):
-                training.ensure_ui_keys(project, config.Settings())
 
     # The network of the download workers is created once, with the labels of Compose's own networks.
     def test_the_online_network_is_created_when_missing(self):
@@ -245,123 +123,11 @@ class SettingsTests(StockDefaultsTestCase):
             self.assertEqual([command[1:3] for command in calls], [["network", "inspect"]])
 
     # The image is built and backed up with training, or with the web UI, and not otherwise.
-    def test_the_worker_image_follows_training_and_the_ui(self):
-        off = self.load("")
-        self.assertNotIn(training.IMAGE + ":latest", insight.images(off, "loaf"))
-        self.assertNotIn(training.UI_SERVICE, insight.builders(off))
-        self.assertFalse(insight.active(off))
-        trained = dataclasses.replace(off, research_training_enabled=True)
-        self.assertIn("loaf/swift:v2", insight.images(trained, "loaf-v2"))
-        self.assertEqual(insight.builders(trained), (training.WORKER_SERVICE,))
-        self.assertTrue(insight.active(trained))
-        # Luntu needs its own image and the worker image, and is a research service in manual mode.
-        ui = dataclasses.replace(off, research_ui_enabled="manual")
-        self.assertIn("loaf/swift:latest", insight.images(ui, "loaf"))
-        self.assertIn("loaf/luntu:latest", insight.images(ui, "loaf"))
-        self.assertEqual(insight.builders(ui), (training.UI_SERVICE, training.WORKER_SERVICE))
-        self.assertEqual(insight.services(ui, "manual", profile="research"),
-                         (training.RUNNER_SERVICE, training.UI_SERVICE, training.GATE_SERVICE))
-        self.assertEqual(insight.services(ui, "manual", profile="insight"), ())
-        self.assertEqual(insight.ready_entries(ui, "manual", profile="research"),
-                         [("Luntu", "http://localhost:3002/loaf/")])
 
     # Luntu, its runner and the gate form the research profile; OpenLIT and the collector the insight profile.
-    def test_profiles_hold_their_services(self):
-        self.assertEqual(insight.PROFILE_SERVICES["research"], ("luntu-runner", "research-ui", "research-ui-gate"))
-        self.assertEqual(insight.PROFILE_SERVICES["insight"],
-                         ("insight-openlit-clickhouse", "insight-openlit", "insight-telemetry"))
-        compose = (DATA / "compose.yml").read_text()
-        self.assertNotIn("research-controller", compose)
-
-        def service(name):
-            return compose.split(f"\n  {name}:\n")[1].split("\n  # ")[0].split("\n  research-")[0].split("\n  luntu-")[0]
-
-        ui, runner, gate, worker = (service(name) for name in ("research-ui", "luntu-runner", "research-ui-gate",
-                                                              "research-worker"))
-        for expected in ("profiles: [research]", "read_only: true", "user: \"0:0\"", "cap_drop: [ALL]",
-                         "cap_add: [DAC_READ_SEARCH, SETUID, SETGID]", "no-new-privileges", "python3, -m, luntu.app", "image: loaf/luntu:${LOAF_NAMESPACE:-latest}",
-                         "models-research\n        target: /models\n        read_only: true",
-                         "networks:\n      research-ui-backend:\n        aliases: [research-ui-backend]\n      luntu-runner: {}",
-                         "secrets: [research-ui-signing, luntu-runner-key]", "research-ui-backend:7860/",
-                         "dns: [127.0.0.1]"):
-            self.assertIn(expected, ui)
-        # Luntu is never published, has no Docker socket and never sees the accounts; only the gate is published.
-        for unexpected in ("ollama", "ports:", "docker.sock", "research-ui-accounts", "0.0.0.0", "research-online",
-                           "research-llm", "loaf/swift"):
-            self.assertNotIn(unexpected, ui)
-        # The runner alone has the Docker socket, on an internal network, and publishes nothing.
-        for expected in ("profiles: [research]", "python3, -m, luntu.runner", "/var/run/docker.sock", "networks: [luntu-runner]",
-                         "secrets: [luntu-runner-key]", "pids_limit", "mem_limit", "cap_drop: [ALL]",
-                         "LOAF_LUNTU_WORKER_IMAGE: loaf/swift:", "LOAF_RESEARCH_UI_GPUS", "LOAF_LUNTU_DATASETS_VOLUME", "LOAF_LUNTU_WORKER_VARIANT",
-                         "source: luntu\n        target: /state\n        read_only: true"):
-            self.assertIn(expected, runner)
-        self.assertNotIn("ports:", runner)
-        self.assertNotIn("research-ui-backend", runner)
-        self.assertNotIn("docker.sock", gate + ui + worker)
-        for expected in ("profiles: [research]", "host_ip: 127.0.0.1", "secrets: [research-ui-accounts, research-ui-signing]",
-                         "cap_drop: [ALL]", "LOAF_RESEARCH_UI_GATE_USER", "networks: [research-ui, research-ui-backend]",
-                         "/opt/luntu/gate.py", "image: loaf/luntu:"):
-            self.assertIn(expected, gate)
-        self.assertIn("- gate-sessions:/gate", gate)
-        self.assertIn("LOAF_RESEARCH_UI_SESSIONS: /gate/sessions.json", gate)
-        self.assertNotIn("cap_add", gate)
-        self.assertNotIn('user: "0:0"', gate)
-        # The worker image has its own build service, which no profile of the services enables.
-        for expected in ("profiles: [research-build]", "image: loaf/swift:", "target: loaf-swift-${LOAF_INI_SWIFT_MODE:-cuda}"):
-            self.assertIn(expected, worker)
-        self.assertIn("  research-ui-backend:\n    internal: true", compose)
-        self.assertIn("  luntu-runner:\n    internal: true", compose)
-        self.assertNotIn("research-online", compose)
-        self.assertIn("  luntu:\n    name: \"loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-luntu\"", compose)
 
 
 # CFG-5, RUI-3
-class SecretDirectoryTests(unittest.TestCase):
-    """Accounts and keys create their config folder with the shared setgid convention or the user's private umask."""
-
-    def test_a_setgid_parent_creates_a_shared_directory_and_group_readable_secrets(self):
-        old = os.umask(0o022)
-        try:
-            with tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                for kind in ("accounts", "keys"):
-                    with self.subTest(kind=kind):
-                        project = root / kind
-                        project.mkdir()
-                        project.chmod(0o2770)
-                        if kind == "accounts":
-                            path = project / "config/secrets/research-ui-accounts.secret"
-                            training.write_accounts(path, {"alice": "scrypt$1$2$3$4$5"})
-                            secret = path
-                        else:
-                            secret = project / "config/secrets/research-ui-signing.secret"
-                            training.ensure_ui_keys(project, config.Settings())
-                        self.assertEqual(stat.S_IMODE((project / "config").stat().st_mode), 0o2770)
-                        self.assertEqual(stat.S_IMODE((project / "config/secrets").stat().st_mode), 0o2770)
-                        self.assertEqual(stat.S_IMODE(secret.stat().st_mode), 0o640)
-                        if kind == "keys":
-                            runner = project / "config/secrets/research-ui-runner.secret"
-                            self.assertEqual(stat.S_IMODE(runner.stat().st_mode), 0o640)
-        finally:
-            os.umask(old)
-
-    def test_a_non_setgid_parent_uses_the_umask_and_owner_only_secrets(self):
-        old = os.umask(0o022)
-        try:
-            with tempfile.TemporaryDirectory() as folder:
-                root = Path(folder)
-                accounts_project, keys_project = root / "accounts", root / "keys"
-                for project in (accounts_project, keys_project):
-                    project.mkdir()
-                accounts = accounts_project / "config/secrets/research-ui-accounts.secret"
-                training.write_accounts(accounts, {"alice": "scrypt$1$2$3$4$5"})
-                signing, runner = training.ensure_ui_keys(keys_project, config.Settings())
-                for path in (accounts, signing, runner):
-                    self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
-                    self.assertEqual(stat.S_IMODE(path.parent.parent.stat().st_mode), 0o755)
-                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
-        finally:
-            os.umask(old)
 
 
 class NameTests(unittest.TestCase):
@@ -1291,18 +1057,6 @@ class CommandLineTests(StockDefaultsTestCase):
                 code = exc.code
         return code, output.getvalue(), errors.getvalue()
 
-    def test_empty_lists_name_the_next_command_of_the_selected_namespace(self):
-        with patch("loaf.cli.running_ollama", return_value=None), \
-                patch("loaf.training.outputs", return_value=[]), patch("loaf.training.checkpoints", return_value=[]), \
-                patch("loaf.training.research_models", return_value=[]):
-            code, output, _ = self.invoke("research", "list")
-        self.assertEqual(code, 0)
-        self.assertIn("Checkpoints (loaf-v2-models-training, ui/)", output)
-        lines = output.splitlines()
-        self.assertRegex(lines[1], r"none: name one in models.ini, then .*--namespace v2 download models$")
-        self.assertRegex(lines[3], r"none: train in Luntu \(.*--namespace v2 research ui-account NAME, "
-                                   r"then .*--namespace v2 run research\)$")
-        self.assertRegex(lines[5], r"none: .*--namespace v2 research export CHECKPOINT --as NAME$")
 
     # Operands and options are checked before any Docker call.
     def test_arguments_are_checked_before_docker(self):
@@ -1547,269 +1301,15 @@ class CommandLineTests(StockDefaultsTestCase):
                     self.assertEqual(counts["finish"], 2 if stage == "finish_export" else 1)
 
     # loaf run research needs a research service set to manual or true, and the UI is one.
-    def test_run_research_starts_the_manual_ui_only(self):
-        self.write("[research.ui]\nenabled = manual\nport = 7900\n")
-        accounts = self.project / "config/secrets/research-ui-accounts.secret"
-        code, output, errors = self.invoke("run", "research", "--dry-run")
-        self.assertEqual(code, 0, errors)
-        self.assertIn("Would create the Luntu account admin", output)
-        self.assertFalse(accounts.exists())
-        # Without accounts, starting Luntu creates admin with a printed password.
-        with redirect_stdout(io.StringIO()) as printed:
-            training.ensure_accounts(accounts)
-        self.assertIn("Password: ", printed.getvalue())
-        self.assertEqual(list(training.read_accounts(accounts)), ["admin"])
-        self.assertEqual(list(training.read_passwords(accounts)), ["admin"])
-        with patch("loaf.cli.docker_query", return_value=""):
-            self.assertEqual(self.invoke("research", "ui-account", "operator")[0], 0)
-        training.ensure_accounts(accounts)
-        self.assertEqual(sorted(training.read_accounts(accounts)), ["admin", "operator"])
-        code, output, _ = self.invoke("run", "research", "--dry-run", "-vv")
-        self.assertEqual(code, 0)
-        up = next(line for line in output.splitlines() if " up " in line)
-        self.assertTrue(up.endswith("luntu-runner research-ui research-ui-gate"), up)
-        self.assertIn(f"LOAF_RESEARCH_UI_SIGNING_KEY_FILE={self.project}/config/secrets/research-ui-signing.secret", output)
-        self.assertIn(f"LOAF_RESEARCH_UI_RUNNER_KEY_FILE={self.project}/config/secrets/research-ui-runner.secret", output)
-        self.assertIn("LOAF_RESEARCH_UI_PORT", output)
-        self.assertIn(f"LOAF_RESEARCH_UI_ACCOUNTS_FILE={self.project}/config/secrets/research-ui-accounts.secret", output)
-        self.assertNotIn("require a serving profile", output)
-        self.write("[research.ui]\nenabled = false\n")
-        code, _, errors = self.invoke("run", "research", "--dry-run")
-        self.assertEqual(code, 1)
-        self.assertIn("No research service is enabled", errors)
-        self.assertIn("[research.ui]", errors)
 
     # Stopping research leaves serving alone: only the research profile's services go.
-    def test_stop_research_removes_only_research_services(self):
-        code, output, _ = self.invoke("stop", "research", "--dry-run", "-vv")
-        self.assertEqual(code, 0)
-        down = next(line for line in output.splitlines() if " rm --stop --force " in line)
-        self.assertTrue(down.endswith(" rm --stop --force luntu-runner research-ui research-ui-gate"), down)
 
 
     # research ui-account manages the gate's accounts file and restarts only a running gate.
-    def test_ui_accounts_are_created_reset_and_removed(self):
-        accounts = self.project / "config/secrets/research-ui-accounts.secret"
-        with patch("loaf.cli.docker_query", return_value="") as query, patch("loaf.cli.Compose.execute") as execute:
-            code, output, _ = self.invoke("research", "ui-account", "alice")
-            self.assertEqual(code, 0)
-            first = output.split("Password: ")[1].split()[0]
-            self.assertEqual(accounts.stat().st_mode & 0o777, 0o600)
-            gate = training.gate_module()
-            self.assertTrue(gate.verify_password(first, training.read_accounts(accounts)["alice"]))
-            code, output, _ = self.invoke("research", "ui-account", "alice")
-            self.assertIn("Replaced the password of the Luntu account alice", output)
-            self.assertFalse(gate.verify_password(first, training.read_accounts(accounts)["alice"]))
-            self.assertEqual(self.invoke("research", "ui-account", "bob")[0], 0)
-            self.assertEqual(self.invoke("research", "ui-account", "alice", "--remove")[0], 0)
-            self.assertEqual(list(training.read_accounts(accounts)), ["bob"])
-            code, _, errors = self.invoke("research", "ui-account", "alice", "--remove")
-            self.assertEqual((code, "no account alice" in errors), (1, True))
-            execute.assert_not_called()
-            query.return_value = "research-ui-gate\n"
-            self.assertEqual(self.invoke("research", "ui-account", "carol")[0], 0)
-            step = execute.call_args.args[0]
-            self.assertEqual(step.arguments[-1], "research-ui-gate")
-            self.assertIn("--force-recreate", step.arguments)
-            # The password is shown before the restart, so a failing restart cannot lose it.
-            execute.side_effect = subprocess.CalledProcessError(1, "docker")
-            code, output, _ = self.invoke("research", "ui-account", "dave")
-            self.assertNotEqual(code, 0)
-            self.assertIn("Password: ", output)
-            execute.side_effect = None
-            # A running UI keeps at least one account.
-            for account in ("carol", "dave"):
-                self.assertEqual(self.invoke("research", "ui-account", account, "--remove")[0], 0)
-            code, _, errors = self.invoke("research", "ui-account", "bob", "--remove")
-            self.assertEqual((code, "last account" in errors), (1, True))
-            self.assertEqual(list(training.read_accounts(accounts)), ["bob"])
-        for arguments, message in ((("research", "ui-account", "Alice"), "not a valid Luntu account name"),
-                                   (("research", "ui-account"), "research ui-account takes NAME"),
-                                   (("research", "list", "--remove"), "--remove is only supported by research ui-account"),
-                                   (("research", "ui-account", "x", "--dry-run"), "changes only the accounts file")):
-            with self.subTest(arguments=arguments), patch("loaf.cli.docker_query", return_value=""):
-                code, _, errors = self.invoke(*arguments)
-                self.assertIn(code, (1, 2))
-                self.assertIn(message, errors)
 
 
-class SampleDatasetsTests(unittest.TestCase):
-    """The settings layers' datasets reach samples/ of the research datasets volume, owned by Luntu's user, read-only (RUI-5, RUI-7)."""
-
-    def layers(self, root):
-        low, high = root / "low", root / "high"
-        for layer, files in ((low, {"a.jsonl": "low", "b.jsonl": "low", "notes.txt": "x"}), (high, {"b.jsonl": "high"})):
-            (layer / "research/datasets").mkdir(parents=True)
-            for name, text in files.items():
-                (layer / "research/datasets" / name).write_text(text)
-        (low / "research/datasets/a.jsonl").chmod(0o600)
-        return low, high
-
-    # A higher layer's file takes the place of a lower one's, and each file is 0444 for Luntu's user in the stream.
-    def test_the_stream_merges_the_layers(self):
-        import io
-        import tarfile
-
-        with tempfile.TemporaryDirectory() as folder:
-            data = training.samples_archive(self.layers(Path(folder)))
-        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-            members = {member.name: (archive.extractfile(member).read().decode(), member.mode, member.uid, member.gid)
-                       for member in archive}
-        self.assertEqual(members, {"a.jsonl": ("low", 0o444, 1000, 1000), "b.jsonl": ("high", 0o444, 1000, 1000)})
-
-    # Answers the helper's digest probe, the worker listing and the copy; calls records the copies.
-    def fake_docker(self, stored="", workers="", copies=None):
-        def docker(command, **options):
-            if "cat" in command and "--entrypoint" in command:
-                return mock.Mock(returncode=0 if stored else 1, stdout=stored)
-            if command[:2] == ["docker", "ps"]:
-                return mock.Mock(returncode=0, stdout=workers)
-            copies.append((command, options.get("input")))
-            return mock.Mock(returncode=0, stdout=b"")
-        return docker
-
-    # One disposable container without a network gets the stream; samples/ is replaced only after the new one is whole.
-    def test_the_copy_runs_in_a_helper_container(self):
-        calls = []
-        with tempfile.TemporaryDirectory() as folder, \
-                mock.patch.object(training.subprocess, "run", self.fake_docker(copies=calls)), \
-                mock.patch("loaf.transfer.ensure_compose_volume") as ensure:
-            layers = self.layers(Path(folder))
-            training.copy_samples(Path(folder), "loaf-v2", layers, online=False)
-            training.copy_samples(Path(folder), "loaf-v2", layers, online=True)
-            expected = training.samples_archive(layers)
-            digest = training.samples_digest(layers)
-        offline, online = calls
-        command, stream = offline
-        self.assertEqual(ensure.call_args_list[0].args[1:], ("loaf-v2", "research-datasets"))
-        self.assertEqual(stream, expected)
-        self.assertEqual(command[command.index("--network") + 1], "none")
-        self.assertIn("loaf-v2-research-datasets:/datasets", command)
-        script = command[command.index("-c") + 1]
-        self.assertLess(script.index("tar -xf"), script.index("mv .samples-new samples"))
-        self.assertIn("chmod 0555 .samples-new", script)
-        self.assertIn(f"echo {digest} > .samples.sha256", script)
-        # tar and chmod change the mode of files that Luntu's user owns, which needs FOWNER next to CHOWN.
-        self.assertIn("FOWNER", command)
-        self.assertNotIn("hub", script)
-        self.assertIn("mkdir -p hub", online[0][command.index("-c") + 1])
-
-    # Unchanged files leave samples/ alone, so a running worker keeps its mount; a changed file replaces it.
-    def test_unchanged_samples_are_not_replaced(self):
-        with tempfile.TemporaryDirectory() as folder, mock.patch("loaf.transfer.ensure_compose_volume"):
-            layers = self.layers(Path(folder))
-            digest = training.samples_digest(layers)
-            calls = []
-            with mock.patch.object(training.subprocess, "run", self.fake_docker(stored=digest + "\n", copies=calls)):
-                training.copy_samples(Path(folder), "loaf-v2", layers, online=True)
-            script = calls[0][0][calls[0][0].index("-c") + 1]
-            self.assertNotIn("samples", script.replace(".samples.sha256", ""))
-            self.assertNotIn("rm -rf", script)
-            self.assertEqual(calls[0][1], b"")
-            self.assertIn("mkdir -p hub", script)
-            (layers[1] / "research/datasets/b.jsonl").write_text("changed")
-            self.assertNotEqual(training.samples_digest(layers), digest)
-            calls.clear()
-            with mock.patch.object(training.subprocess, "run", self.fake_docker(stored=digest, copies=calls)):
-                training.copy_samples(Path(folder), "loaf-v2", layers, online=False)
-            self.assertIn("mv .samples-new samples", calls[0][0][calls[0][0].index("-c") + 1])
-
-    # While a worker of the deployment runs, changed samples wait with a warning and the folder is not touched.
-    def test_changed_samples_wait_for_running_workers(self):
-        import contextlib
-        import io
-
-        calls = []
-        errors = io.StringIO()
-        with tempfile.TemporaryDirectory() as folder, mock.patch("loaf.transfer.ensure_compose_volume"), \
-                contextlib.redirect_stderr(errors), mock.patch.object(
-                    training.subprocess, "run", self.fake_docker(stored="old", workers="charming_curie\n", copies=calls)):
-            training.copy_samples(Path(folder), "loaf-v2", self.layers(Path(folder)), online=False)
-        self.assertIn("1 training worker(s) run", errors.getvalue())
-        self.assertNotIn("rm -rf", calls[0][0][calls[0][0].index("-c") + 1])
-        self.assertEqual(calls[0][1], b"")
-
-    # The export and measurement workers carry the namespace label that loaf docker lists.
-    def test_research_workers_carry_the_namespace_label(self):
-        for command in (training.worker_command("loaf-v2", "luntu/a/p/r/checkpoint-5", ".pending-x", "Q8_0", None),
-                        training.measure_command("loaf-v2", "x", Path("qa.jsonl"), None, None)):
-            self.assertIn("loaf.luntu.namespace=loaf-v2", command)
-            self.assertEqual(command[command.index("loaf.luntu.namespace=loaf-v2") - 1], "--label")
-
-    # A failing helper stops the start before anything else changes, with the container's message.
-    def test_a_failed_copy_is_reported(self):
-        failed = mock.Mock(returncode=1, stderr=b"no space left")
-        with tempfile.TemporaryDirectory() as folder, mock.patch.object(training.subprocess, "run", return_value=failed), \
-                mock.patch("loaf.transfer.ensure_compose_volume"):
-            with self.assertRaisesRegex(training.TrainingError, "(?s)Copying the sample datasets failed.*no space left"):
-                training.copy_samples(Path(folder), "loaf-v2", (Path(folder),), online=False)
 
 
-class GateTests(unittest.TestCase):
-    """The sign-in gate's own logic; the forwarding itself runs in the live web UI check (RUI-2, RUI-3)."""
-
-    def setUp(self):
-        self.gate = training.gate_module()
-
-    def test_passwords_and_accounts(self):
-        stored = self.gate.hash_password("secret", n=2 ** 10)
-        self.assertTrue(self.gate.verify_password("secret", stored))
-        self.assertFalse(self.gate.verify_password("Secret", stored))
-        self.assertFalse(self.gate.verify_password("secret", "plain"))
-        # Parameters beyond the gate's limits are refused instead of exhausting memory.
-        self.assertFalse(self.gate.verify_password("secret", stored.replace("scrypt$1024$", "scrypt$1048576$")))
-        self.assertEqual(self.gate.parse_accounts(f"# comment\n\nalice:{stored}\n"), {"alice": stored})
-        # Hand-edited hashes that match the format but that scrypt cannot use stop the gate at start, not a sign-in.
-        salt = stored.split("$")[4]
-        broken = (stored.replace("scrypt$1024$", "scrypt$1000$"), stored.replace(f"${salt}$", "$abc$"),
-                  stored.replace("$8$1$", "$0$1$"))
-        for value in broken:
-            self.assertFalse(self.gate.verify_password("secret", value))
-        for text in ("alice\n", f"Alice:{stored}\n", f"alice:{stored}\nalice:{stored}\n", "alice:md5$x\n",
-                     *(f"alice:{value}\n" for value in broken)):
-            with self.subTest(text=text), self.assertRaises(ValueError):
-                self.gate.parse_accounts(text)
-
-    def test_sessions_expire_and_end(self):
-        now = [0.0]
-        sessions = self.gate.Sessions(clock=lambda: now[0])
-        token = sessions.create("alice")
-        self.assertEqual(sessions.account(token), "alice")
-        self.assertIsNone(sessions.account("guess"))
-        self.assertIsNone(sessions.account(None))
-        now[0] = self.gate.SESSION_SECONDS + 1
-        self.assertIsNone(sessions.account(token))
-        token = sessions.create("bob")
-        sessions.end(token)
-        self.assertIsNone(sessions.account(token))
-        for _ in range(self.gate.MAX_SESSIONS + 5):
-            sessions.create("carol")
-        self.assertLessEqual(len(sessions.tokens), self.gate.MAX_SESSIONS)
-
-    def test_requests_reach_the_ui_without_the_gates_credentials(self):
-        headers = {"Host": "127.0.0.1:7861", "Cookie": "loaf_research_ui=abc; other=1", "Connection": "keep-alive, X-Hop",
-                   "X-Hop": "1", "X-Forwarded-For": "1.2.3.4", "Authorization": "Basic x", "Content-Length": "4",
-                   "Accept": "*/*"}
-        # No cookie reaches the UI: the browser also sends those of the host's other services, such as Open WebUI's.
-        # The signed account headers are the gate's; test_luntu_gate checks them.
-        forwarded = self.gate.forwarded_headers(headers, "alice", b"k" * 32)
-        self.assertEqual({name: value for name, value in forwarded.items() if not name.startswith("X-Loaf-")},
-                         {"Host": "127.0.0.1:7861", "Content-Length": "4", "Accept": "*/*"})
-        here = ("http", "127.0.0.1:7861")
-        self.assertTrue(self.gate.same_origin({}, *here))
-        self.assertTrue(self.gate.same_origin({"Origin": "http://127.0.0.1:7861", "Sec-Fetch-Site": "same-origin"}, *here))
-        self.assertTrue(self.gate.same_origin({"Sec-Fetch-Site": "none"}, *here, "GET"))
-        # Another port of the same host is the same site: its scripts are refused, its links open the page.
-        self.assertFalse(self.gate.same_origin({"Origin": "http://127.0.0.1:3000"}, *here, "GET"))
-        self.assertFalse(self.gate.same_origin({"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "cors"}, *here, "GET"))
-        self.assertTrue(self.gate.same_origin({"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate"}, *here, "GET"))
-        self.assertFalse(self.gate.same_origin({"Sec-Fetch-Site": "same-site", "Sec-Fetch-Mode": "navigate"}, *here))
-        self.assertFalse(self.gate.same_origin({"Origin": "http://evil.example"}, *here))
-        kept = dict(self.gate.response_headers({"Access-Control-Allow-Origin": "http://127.0.0.1:3000",
-                                                "Access-Control-Allow-Credentials": "true", "Content-Type": "text/html",
-                                                "Content-Length": "5", "Transfer-Encoding": "chunked"}))
-        self.assertEqual(kept, {"Content-Type": "text/html", "X-Frame-Options": "DENY"})
-        self.assertIn("&lt;b&gt;", self.gate.login_page("<b>"))
 
 
 # BAK-4

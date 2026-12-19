@@ -1,5 +1,4 @@
-# tests/test_research.py - Research and insight services: settings, plans, the MS-SWIFT commands and the collector.
-"""Fast checks of the research and insight settings, plans and launcher integration without Docker."""
+"""Fast checks of the insight and research settings, plans and launcher integration without Docker."""
 
 from contextlib import redirect_stderr, redirect_stdout
 import dataclasses
@@ -14,7 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from loaf import cli, config, insight, transfer, training
+from loaf import cli, config, deployment, insight, luntu, services, store, training, transfer
 from tests import DATA, StockDefaultsTestCase
 
 
@@ -30,7 +29,7 @@ def load(name: str, path: Path):
 collector = load("loaf_telemetry_collector_test", DATA / "docker/telemetry/collector.py")
 
 
-# Configuration parsing, service selection and secret generation (RUI-1, RES-1, RUI-3).
+# Configuration parsing, service selection, overlays and secrets (INS-2, INS-3, RUI-1).
 class SettingsTests(StockDefaultsTestCase):
     # Write a config.ini into a temporary project and load it.
     def load(self, text: str) -> config.Settings:
@@ -38,111 +37,96 @@ class SettingsTests(StockDefaultsTestCase):
             (Path(folder) / "config.ini").write_text(text)
             return config.load(Path(folder))
 
-    # Valid settings normalize; malformed modes, ports and sections raise, also the removed research sections.
+    # Valid insight settings parse; malformed values and the removed research switches are refused.
     def test_research_settings_parse_and_reject_invalid_values(self):
-        settings = self.load("[research.ui]\nenabled = manual\n"
-                             "[insight.openlit]\nenabled = manual\nport = 3301\n")
-
-        self.assertEqual((settings.research_ui_enabled, settings.insight_openlit_enabled,
-                          settings.insight_telemetry_enabled), ("manual", "manual", "false"))
-        variables = settings.compose_variables()
-        self.assertEqual(variables["LOAF_INSIGHT_OPENLIT_PORT"], "3301")
-        self.assertNotIn("LOAF_RESEARCH_ENABLE", variables)
+        settings = self.load("[research.training]\nenabled = true\n[research.ui]\nprepare = true\nport = 3301\n"
+                             "[insight.openlit]\nenabled = true\n[insight.telemetry]\nenabled = true\n")
+        self.assertEqual((settings.research_training_enabled, settings.research_ui_prepare, settings.research_ui_port,
+                          settings.insight_openlit_enabled, settings.insight_telemetry_enabled),
+                         (True, True, 3301, True, True))
+        variables = insight.compose_variables(settings)
+        self.assertEqual(variables["LOAF_INSIGHT_TELEMETRY_OPENLIT"], "http://insight-openlit:4318")
+        self.assertEqual(variables["LOAF_INSIGHT_OPENLIT_URL"], "http://localhost:3001")
+        self.assertEqual(variables["LOAF_CHAT_TRACES"], "true")
+        self.assertEqual(settings.compose_variables()["LOAF_INSIGHT_OPENLIT_PORT"], "3001")
 
         for text in ("[research]\nenabled = true", "[research]\nrecipes = a", "[research.controller]\nenabled = true",
-                     "[research.ui]\nenabled = sometimes", "[insight.telemetry]\nretry_seconds = 2",
-                     "[insight.openlit]\nport = 70000", "[research.unknown]\nenabled = true",
-                     "[tests]\nrun_research_tests = true", "[insight.langfuse]\nenabled = false"):
+                     "[research.ui]\nenabled = sometimes", "[research.ui]\nonline = true",
+                     "[insight.openlit]\ninclude_in_backup = true", "[online]\nollama_cloud = true",
+                     "[insight.telemetry]\nretry_seconds = 2", "[insight.openlit]\nport = 70000",
+                     "[research.unknown]\nenabled = true", "[tests]\nrun_research_tests = true",
+                     "[insight.langfuse]\nenabled = false"):
             with self.subTest(text=text), self.assertRaises(config.ConfigError):
                 self.load(text + "\n")
 
-    # Each section selects its own service; the collector has its own image.
+    # Each component follows its own switch, Luntu always runs, and images and builders follow what is enabled.
     def test_each_services_mode_selects_the_services(self):
-        settings = self.load("[insight.telemetry]\nenabled = manual\n[insight.openlit]\nenabled = manual\n"
-                             "[research.ui]\nenabled = true\n")
-        self.assertEqual(insight.services(settings, "true"),
-                         (training.RUNNER_SERVICE, training.UI_SERVICE, training.GATE_SERVICE))
-        manual = insight.services(settings, "manual")
-        self.assertEqual(manual, (*insight.COMPONENT["openlit"].services, insight.COLLECTOR))
+        default = config.Settings()
+        self.assertTrue(insight.enabled(default, "ui"))
+        self.assertFalse(insight.enabled(default, "openlit"))
+        self.assertFalse(insight.active(default))
+        self.assertEqual(insight.services(default), ())
+        self.assertEqual(insight.services(default, on=False),
+                         (*insight.COMPONENT["openlit"].services, insight.COLLECTOR))
+        self.assertEqual(insight.images(default, "loaf"), ("loaf/luntu:latest",))
+        self.assertEqual(insight.builders(default), (deployment.UI_SERVICE,))
 
-        off = dataclasses.replace(settings, research_ui_enabled="false")
-        self.assertEqual(insight.services(off, "true"), ())
-        self.assertEqual(insight.services(off, "manual"), manual)
-        self.assertTrue(insight.active(off))
-        self.assertIn("loaf/telemetry:latest", insight.images(off, "loaf"))
-        self.assertNotIn("loaf/research:latest", insight.images(off, "loaf"))
-        nothing = dataclasses.replace(off, insight_telemetry_enabled="false", insight_openlit_enabled="false")
-        self.assertFalse(insight.active(nothing))
-        self.assertEqual((insight.images(nothing, "loaf"), insight.builders(nothing)), ((), ()))
-        self.assertEqual(insight.images(settings, "loaf-v2")[2], "loaf/telemetry:v2")
-        self.assertIn("loaf/insight-openlit:v2", insight.images(settings, "loaf-v2"))
-        self.assertIn("insight-openlit", insight.builders(settings))
-        self.assertIn(insight.COLLECTOR, insight.builders(settings))
-        with tempfile.TemporaryDirectory() as folder:
-            variables = insight.compose_variables(settings, Path(folder))
-        self.assertNotIn("LOAF_RESEARCH_OTLP_ENDPOINT", variables)
-        self.assertEqual(variables["LOAF_INSIGHT_TELEMETRY_OPENLIT"], "http://insight-openlit:4318")
-        self.assertEqual(Path(variables["LOAF_INSIGHT_OPENLIT_SECRET_FILE"]).name, "insight-openlit.secret")
-        self.assertEqual(variables["LOAF_INSIGHT_OPENLIT_URL"], "http://localhost:3001")
-        self.assertFalse(any("LANGFUSE" in name or "SCORES" in name for name in variables))
-        self.assertEqual(insight.describe_modes(settings), "ui true, telemetry manual, openlit manual")
+        settings = dataclasses.replace(default, insight_openlit_enabled=True, insight_telemetry_enabled=True,
+                                       research_training_enabled=True, research_ui_prepare=True)
+        self.assertTrue(insight.active(settings))
+        self.assertEqual(insight.services(settings),
+                         (*insight.COMPONENT["openlit"].services, insight.COLLECTOR))
+        self.assertEqual(insight.services(dataclasses.replace(settings, insight_openlit_enabled=False)),
+                         (insight.COLLECTOR,))
+        images = insight.images(settings, "loaf-v2")
+        for expected in ("loaf/luntu:v2", "loaf/insight-openlit-clickhouse:v2", "loaf/insight-openlit:v2",
+                         "loaf/telemetry:v2", "loaf/swift:v2", "loaf/dataprep:v2"):
+            self.assertIn(expected, images)
+        builders = insight.builders(settings)
+        for expected in ("insight-openlit", "insight-openlit-clickhouse", insight.COLLECTOR, deployment.UI_SERVICE,
+                         training.WORKER_SERVICE, training.PREPARE_SERVICE):
+            self.assertIn(expected, builders)
+        self.assertEqual(insight.describe_modes(settings), "ui on, telemetry on, openlit on")
         self.assertIsNone(insight.problem(settings))
 
-        lonely = dataclasses.replace(settings, insight_openlit_enabled="false")
-        self.assertIn("forwards to OpenLIT: enable [insight.openlit]", insight.problem(lonely))
+        lonely = dataclasses.replace(settings, insight_openlit_enabled=False)
+        self.assertIn("need Insight ([insight.openlit])", insight.problem(lonely) or "")
+        self.assertIn("Chat traces ([insight.telemetry]) need Insight ([insight.openlit])",
+                      insight.problem(config.Settings(insight_telemetry_enabled=True)) or "")
+        no_sources = dataclasses.replace(settings, research_ui_sources_dir=None)
+        self.assertIn("needs a dataset sources folder", insight.problem(no_sources) or "")
 
-    # Generated secrets are complete, random and validated on read; existing files win.
-    def test_service_secrets_are_random_complete_and_checked(self):
-        openlit = dict(line.split("=", 1) for line in insight.new_secrets("openlit").splitlines())
-        self.assertEqual(openlit.keys(), insight.SECRET_NAMES["openlit"])
-        self.assertNotEqual(openlit, dict(line.split("=", 1) for line in insight.new_secrets("openlit").splitlines()))
-        self.assertEqual(openlit["CLICKHOUSE_PASSWORD"], openlit["INIT_DB_PASSWORD"])
-        self.assertNotIn(openlit["LOAF_OPENLIT_ADMIN_PASSWORD"], (openlit["INIT_DB_PASSWORD"], openlit["NEXTAUTH_SECRET"]))
-
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "insight-openlit.secret"
-            path.write_text("".join(f"{key}={value}\n" for key, value in openlit.items()))
-            self.assertEqual(insight.read_secrets(path, "openlit"), openlit)
-            for text in ("CLICKHOUSE_PASSWORD=\n", "NEXTAUTH_SECRET=has space\n", "NODE_OPTIONS=unexpected\n"):
-                path.write_text(text)
-                with self.subTest(text=text), self.assertRaises(config.ConfigError):
-                    insight.read_secrets(path, "openlit")
-            with self.assertRaises(FileNotFoundError):
-                insight.read_secrets(Path(folder) / "missing", "openlit")
-            from loaf import setup
-            target = Path(folder) / "secrets/insight-openlit.secret"
-            with redirect_stdout(io.StringIO()):
-                setup.ensure_insight_secrets(target, "A=1\n", "OpenLIT")
-                setup.ensure_insight_secrets(target, "A=2\n", "OpenLIT")
-            # Never replaced: OpenLIT's ClickHouse keeps its first password.
-            self.assertEqual((target.read_text(), target.stat().st_mode & 0o777), ("A=1\n", 0o600))
-
-            # A file from before the OpenLIT administrator password still reads, and setup adds only that entry.
-            earlier = {key: value for key, value in openlit.items() if key != "LOAF_OPENLIT_ADMIN_PASSWORD"}
-            path.write_text("".join(f"{key}={value}\n" for key, value in earlier.items()))
-            path.chmod(0o644)
-            self.assertEqual(insight.read_secrets(path, "openlit"), earlier)
-            with redirect_stdout(io.StringIO()) as output:
-                self.assertIsNone(setup.ensure_insight_secrets(path, insight.new_secrets("openlit"), "OpenLIT",
-                                                               added=insight.ADDED_SECRETS["openlit"]))
-                self.assertEqual(setup.ensure_insight_secrets(path, insight.new_secrets("openlit"), "OpenLIT",
-                                                              added=insight.ADDED_SECRETS["openlit"]), "kept")
-            self.assertIn("Added LOAF_OPENLIT_ADMIN_PASSWORD", output.getvalue())
-            completed = insight.read_secrets(path, "openlit")
-            self.assertEqual({key: completed[key] for key in earlier}, earlier)
-            self.assertRegex(completed["LOAF_OPENLIT_ADMIN_PASSWORD"], "^[0-9a-f]{48}$")
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-
-
-    # Overlay files follow the enabled sections and exist in the data directory.
+    # Overlay files follow the enabled sections and the sources folder.
     def test_overlays_follow_the_settings(self):
-        settings = config.Settings(insight_telemetry_enabled="manual")
-        names = [path.name for path in insight.compose_files(settings)]
-        self.assertEqual(names, ["compose.insight-telemetry.yml"])
-        self.assertEqual(insight.compose_files(config.Settings()), ())
+        default = config.Settings()
+        self.assertEqual([path.name for path in insight.compose_files(default)],
+                         ["compose.research-llm.yml", "compose.research-sources.yml"])
         self.assertFalse((DATA / "compose.research.yml").exists())
-        for name in names:
-            self.assertTrue((DATA / name).is_file())
+        self.assertTrue((DATA / "compose.research-llm.yml").is_file())
+        no_sources = dataclasses.replace(default, research_ui_sources_dir=None)
+        self.assertEqual([path.name for path in insight.compose_files(no_sources)], ["compose.research-llm.yml"])
+        telemetry = dataclasses.replace(default, insight_telemetry_enabled=True, research_ui_sources_dir=None,
+                                        online=True)
+        self.assertEqual([path.name for path in insight.compose_files(telemetry)],
+                         ["compose.insight-telemetry.yml", "compose.research-llm.yml", "compose.research-online.yml"])
+        preparing = dataclasses.replace(default, research_training_enabled=True, research_ui_prepare=True)
+        self.assertIn("compose.research-prepare.yml", [path.name for path in insight.compose_files(preparing)])
+
+    # The secrets of the insight and terminal services live in Luntu's settings database.
+    def test_insight_secrets_live_in_the_settings_database(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            secret_dir = root / "secrets"
+            secret_dir.mkdir()
+            database = store.Store(root / "loaf.db")
+            self.addCleanup(database.close)
+            luntu.fill(database, {}, secret_dir)
+            values = database.secrets()
+        for name in ("openlit-password", "openlit-clickhouse", "openlit-session", "terminal-key",
+                     "luntu-signing-key", "luntu-runner-key"):
+            with self.subTest(name=name):
+                self.assertIn(name, values)
+                self.assertGreaterEqual(len(values[name]), 24)
 
     # The removed live research parts leave no trace in the deployment files.
     def test_the_removed_research_controller_has_no_deployment_files(self):
@@ -174,95 +158,55 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertNotIn("research", transfer.PORTABLE_TYPES)
 
 
-# CLI plan composition for the insight and research profiles (RUI-1, INS-2, SYS-5).
+# Compose planning for serving, insight and Luntu services (INS-2, SYS-5, CTL-1).
 class PlanTests(unittest.TestCase):
-    # Flatten every planned step's arguments.
-    def arguments(self, *args, **options):
-        return [argument for step in cli.plan(*args, **options) for argument in step.arguments]
-
-    # Compose creates the volumes of every service in an enabled profile: Luntu alone must not bring the telemetry volumes.
+    # The insight profile starts only its enabled services; Luntu has its own separate step.
     def test_a_profile_without_a_service_to_start_stays_disabled(self):
-        def profiles(start):
-            return next(step for step in cli.plan("offline", insight_server=True, insight_start=start)
-                        if step.arguments[:1] == ("up",)).profiles
+        enabled = config.Settings(insight_openlit_enabled=True)
+        steps = cli.service_plan(enabled, {"runner", "openlit", "clickhouse", "telemetry"}, timeout=0)
+        insight_step = next(step for step in steps if "insight" in step.profiles)
+        self.assertEqual(insight_step.arguments[-2:], ("insight-openlit", "insight-openlit-clickhouse"))
+        self.assertNotIn(insight.COLLECTOR, insight_step.arguments)
+        luntu_steps = [step for step in steps if "luntu" in step.profiles]
+        self.assertEqual(len(luntu_steps), 1)
+        self.assertEqual(luntu_steps[0].arguments[-1], deployment.RUNNER_SERVICE)
 
-        self.assertNotIn(insight.PROFILE, profiles(("luntu-runner",)))
-        self.assertIn("research", profiles(("luntu-runner",)))
-        self.assertNotIn("research", profiles((insight.COLLECTOR,)))
-        self.assertIn(insight.PROFILE, profiles((insight.COLLECTOR,)))
-        self.assertNotIn(insight.PROFILE, profiles(()))
+        telemetry_only = config.Settings(insight_telemetry_enabled=True)
+        self.assertEqual(insight.services(telemetry_only), (insight.COLLECTOR,))
+        self.assertEqual(insight.services(config.Settings()), ())
 
-    # Serving starts only the services set to true and stops every insight service, but not the research web UI.
-    def test_serving_starts_only_the_services_set_to_true_and_stops_every_insight_service(self):
-        started = [argument for step in cli.plan("offline", insight_server=True) if "up" in step.arguments
-                   for argument in step.arguments]
+    # Serving starts only the chat services, never Luntu, and stops the other mode and disabled optionals.
+    def test_serving_starts_only_the_serving_services_and_stops_every_other(self):
+        steps = cli.plan("offline", insight_start=())
+        stop_step, up_step, sync_step = steps
+        for luntu_service in (deployment.UI_SERVICE, deployment.GUARD_SERVICE, deployment.GATE_SERVICE,
+                              deployment.RUNNER_SERVICE):
+            self.assertNotIn(luntu_service, stop_step.arguments)
+        self.assertEqual(up_step.profiles, ("offline",))
+        self.assertEqual(up_step.arguments[-2:], ("ollama-offline", "open-webui"))
+        self.assertNotIn(deployment.UI_SERVICE, up_step.arguments)
+        self.assertEqual(sync_step.arguments[:3], ("exec", "-T", "open-webui"))
 
-        self.assertNotIn(insight.COLLECTOR, started)
-
-        automatic = cli.plan("offline", insight_server=True, insight_start=(insight.COLLECTOR,))
-        up = next(step for step in automatic if step.arguments[:1] == ("up",))
-        self.assertEqual(up.arguments[-1], insight.COLLECTOR)
-        self.assertIn(insight.PROFILE, up.profiles)
-        stop_step = next(step for step in cli.plan("offline", insight_server=True)
-                         if step.arguments[:1] == ("stop",))
+        optional = cli.plan("offline", terminal_server=True, mcpo_server=True, insight_start=(insight.COLLECTOR,))
+        up = next(step for step in optional if step.arguments[:1] == ("up",))
+        for expected in ("terminal", "mcpo", "insight"):
+            self.assertIn(expected, up.profiles)
+        self.assertTrue(set(("terminal-server", "mcpo", insight.COLLECTOR)) <= set(up.arguments))
         self.assertNotIn(insight.COLLECTOR, stop_step.arguments)
-        stopped = self.arguments("stop", serving="offline", insight_server=True)
-        self.assertTrue(set(insight.PROFILE_SERVICES["insight"]) <= set(stopped))
-        self.assertFalse(set(insight.PROFILE_SERVICES["research"]) & set(stopped))
+        self.assertNotIn("insight-openlit", stop_step.arguments)
 
-        restart = cli.plan("restart", serving="offline", insight_server=True, insight_start=(insight.COLLECTOR,))
-        self.assertIn(insight.COLLECTOR, next(step for step in restart if step.arguments[:1] == ("stop",)).arguments)
-        self.assertEqual(next(step for step in restart if step.arguments[:1] == ("up",)).arguments[-1],
-                         insight.COLLECTOR)
-
-        self.assertIn("insight-openlit", self.arguments("build", insight_server=True,
-                                                         insight_build=(insight.COLLECTOR, "insight-openlit")))
-        self.assertNotIn(insight.COLLECTOR, self.arguments("build", insight_server=False,
-                                                           insight_build=(insight.COLLECTOR,)))
-
-    # A stop, restart or switch of the serving profile leaves a running research web UI and its gate alone.
-    def test_serving_never_stops_or_recreates_the_research_web_ui(self):
-        research = set(insight.PROFILE_SERVICES["research"])
-        for mode, options in (("stop", {"serving": "offline"}), ("restart", {"serving": "offline"}),
-                              ("stop", {"serving": "offline", "remove_containers": False}),
-                              ("online", {}), ("offline", {"recreate": True})):
-            with self.subTest(mode=mode, options=options):
-                steps = cli.plan(mode, insight_server=True, insight_off=tuple(research), **options)
-                for step in steps:
-                    if step.arguments[0] in ("stop", "rm"):
-                        self.assertFalse(research & set(step.arguments), step.arguments)
-                    if "--force-recreate" in step.arguments:
-                        self.assertFalse(research & set(step.arguments), step.arguments)
-        # insight_server=False (every section turned off) stops the insight services only.
-        stopped = self.arguments("stop", serving="offline", insight_server=False)
-        self.assertFalse(research & set(stopped))
-        # loaf stop research still stops it.
-        self.assertEqual(insight.lifecycle_steps("stop", wait_timeout=0, profile="research")[0].arguments,
-                         ("rm", "--stop", "--force", *insight.PROFILE_SERVICES["research"]))
-
-    # With the web UI set to true, a serving start brings it up, and a restart starts it without recreating it.
-    def test_serving_starts_the_research_web_ui_that_is_set_to_true(self):
-        ui = insight.PROFILE_SERVICES["research"]
-        run = cli.plan("offline", insight_server=True, insight_start=ui)
-        up = next(step for step in run if step.arguments[:1] == ("up",))
-        self.assertEqual(up.arguments[-len(ui):], ui)
-        self.assertIn("research", up.profiles)
-        restart = cli.plan("restart", serving="offline", insight_server=True, insight_start=(insight.COLLECTOR, *ui))
-        serving, research = [step for step in restart if step.arguments[:1] == ("up",)]
-        self.assertIn("--force-recreate", serving.arguments)
-        self.assertEqual(serving.arguments[-1], insight.COLLECTOR)
-        self.assertNotIn("--force-recreate", research.arguments)
-        self.assertEqual(research.arguments[-len(ui):], ui)
-        self.assertIn("--no-deps", research.arguments)
-        self.assertEqual(research.profiles, ("research",))
+        stopped = cli.plan("stop", remove_containers=True)[0]
+        self.assertEqual(stopped.arguments, ("down",))
+        self.assertIn("luntu", stopped.profiles)
+        kept = cli.plan("stop", remove_containers=False)[0]
+        self.assertEqual(kept.arguments, ("stop",))
 
     # The internal Ollama network exists only while Luntu is configured, and only Ollama joins it.
     def test_the_research_network_overlay_follows_the_web_ui_setting(self):
         names = lambda **settings: [path.name for path in insight.compose_files(config.Settings(**settings))]
-        self.assertEqual(names(), [])
-        self.assertEqual(names(research_ui_enabled="manual", research_ui_sources_dir=None), ["compose.research-llm.yml"])
-        self.assertEqual(names(research_ui_enabled="manual"), ["compose.research-llm.yml", "compose.research-sources.yml"])
-        self.assertEqual(names(research_ui_enabled="true", insight_telemetry_enabled="true", research_ui_sources_dir=None),
+        self.assertEqual(names(), ["compose.research-llm.yml", "compose.research-sources.yml"])
+        self.assertEqual(names(research_ui_sources_dir=None), ["compose.research-llm.yml"])
+        self.assertEqual(names(insight_telemetry_enabled=True, research_ui_sources_dir=None),
                          ["compose.insight-telemetry.yml", "compose.research-llm.yml"])
         overlay = (DATA / "compose.research-llm.yml").read_text()
         self.assertEqual(re.findall(r"^  ([a-z-]+):$", overlay, re.M),
@@ -272,27 +216,23 @@ class PlanTests(unittest.TestCase):
         # Ollama itself is not changed by the base file: the network is not named by any base service.
         self.assertNotIn("networks: [inference, research-llm]", base)
 
-    # The insight lifecycle never touches unrelated serving containers.
-    def test_the_insight_lifecycle_never_touches_other_services(self):
-        leftover, start = insight.lifecycle_steps("run", wait_timeout=60, start=(training.UI_SERVICE,),
-                                                  profile="research")
-        self.assertEqual(leftover.arguments, ("rm", "--stop", "--force", training.RUNNER_SERVICE, training.GATE_SERVICE))
-        self.assertEqual(start.profiles, ("research",))
-        self.assertIn("--no-deps", start.arguments)
-        self.assertEqual(start.arguments[-1], training.UI_SERVICE)
-        self.assertIn("--force-recreate", insight.lifecycle_steps("restart", wait_timeout=0, profile="research",
-                                                                  start=(training.UI_SERVICE,))[-1].arguments)
-        members = insight.PROFILE_SERVICES["insight"]
-        everything, = insight.lifecycle_steps("run", wait_timeout=0, start=members)
-        self.assertEqual(everything.arguments[-len(members):], members)
-        # A stop removes every service of the profile, also those whose section was turned off meanwhile.
-        self.assertEqual(insight.lifecycle_steps("stop", wait_timeout=0)[0].arguments, ("rm", "--stop", "--force", *members))
-        self.assertEqual(insight.lifecycle_steps("stop", wait_timeout=0, remove_containers=False,
-                                                 profile="research")[0].arguments,
-                         ("stop", *insight.PROFILE_SERVICES["research"]))
+    # Service steps stop both mode names, keep Luntu in its own profile, and only remove what they started.
+    def test_service_steps_keep_each_service_in_its_profile(self):
+        default = config.Settings()
+        start = services.start_steps([services.SERVICE["openlit"], services.SERVICE["clickhouse"]], default,
+                                     wait_timeout=0, recreate=False)[0]
+        self.assertEqual(start.profiles, ("insight",))
+        self.assertEqual(start.arguments[-2:], ("insight-openlit", "insight-openlit-clickhouse"))
+        stop = services.stop_steps([services.SERVICE["openlit"]], remove_containers=False)[0]
+        self.assertEqual(stop.arguments, ("stop", "insight-openlit"))
+        luntu_stop = services.stop_steps([services.SERVICE["luntu"]], remove_containers=True)[0]
+        self.assertEqual(luntu_stop.profiles, ("luntu",))
+        self.assertEqual(luntu_stop.arguments[:4], ("rm", "--stop", "--force", "research-ui"))
+        self.assertEqual(services.expand(["all"]), ("ollama", "webui", "terminal", "mcpo", "web-search", "runner",
+                                                     "openlit", "clickhouse", "telemetry"))
 
 
-# CLI validation and dry-run output for the research commands (RUI-3, EXP-6).
+# CLI validation and dry-run output for the research and insight commands (RUI-3, EXP-6).
 class CliTests(StockDefaultsTestCase):
     # Each test gets a disposable project with the MS-SWIFT training enabled.
     def setUp(self):
@@ -332,7 +272,11 @@ class CliTests(StockDefaultsTestCase):
             (("research", "list", "extra"), "research list takes no arguments"),
             (("research", "list", "--wait"), "unrecognized arguments: --wait"),
             (("research", "list", "--dry-run"), "Omit --dry-run"),
-            (("run", "elsewhere"), "offline, online, insight or research"),
+            (("research", "ui-account", "alice", "--dry-run"), "research ui-account changes only Luntu's accounts"),
+            (("research", "export", "x", "--dry-run"), "research export requires --as CHAT"),
+            (("research", "measure", "e", "--dry-run"), "research measure requires --dataset FILE"),
+            (("run", "elsewhere"), "run knows no service elsewhere"),
+            (("stop", "research"), "stop knows no service research"),
             (("setup", "research-key"), "invalid setup part"),
             (("download", "research"), "invalid download part"),
         ):
@@ -341,78 +285,45 @@ class CliTests(StockDefaultsTestCase):
                 self.invoke(*arguments)
             self.assertIn(message, errors.getvalue())
 
-    # Without training, research list names the setting instead of asking a controller.
+    # Without training, research list names the setting.
     def test_research_list_needs_the_training_setting(self):
         (self.project / "config/config.ini").write_text("")
         with redirect_stderr(io.StringIO()) as errors:
             self.assertEqual(self.invoke("research", "list"), 1)
         self.assertIn("[research.training] enabled = true", errors.getvalue())
 
-    # Dry runs preview each profile's full stop set; loaf run research starts only the web UI.
-    def test_run_and_stop_research_preview_only_their_own_services(self):
-        (self.project / "config/config.ini").write_text("[research.ui]\nenabled = manual\n")
+    # Stop uses the new service names; research is no longer a stop name, Luntu is always included by stop all.
+    def test_stop_previews_the_new_service_names(self):
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(self.invoke("stop", "insight", "--dry-run", "-vv"), 0)
         down = next(line for line in output.getvalue().splitlines() if " rm --stop --force " in line)
-        self.assertTrue(down.endswith(" rm --stop --force " + " ".join(insight.PROFILE_SERVICES["insight"])), down)
+        self.assertTrue(down.endswith(" rm --stop --force insight-openlit insight-openlit-clickhouse insight-telemetry"),
+                        down)
         self.assertNotIn("compose.research.yml", output.getvalue())
         with redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(self.invoke("stop", "research", "--dry-run", "-vv"), 0)
-        down = next(line for line in output.getvalue().splitlines() if " rm --stop --force " in line)
-        self.assertTrue(down.endswith(" rm --stop --force " + " ".join(insight.PROFILE_SERVICES["research"])), down)
+            self.assertEqual(self.invoke("stop", "--dry-run", "-vv"), 0)
+        down = next(line for line in output.getvalue().splitlines() if " down" in line)
+        self.assertIn("--profile luntu", down)
         self.assertNotIn("research-controller", output.getvalue())
-        # The stop that the command runs still removes the idle networks afterwards (issue 23).
-        with patch.object(cli, "execute_plan") as execute, redirect_stdout(io.StringIO()):
-            self.assertEqual(self.invoke("stop", "research"), 0)
-        self.assertTrue(all(step.removes_containers for step in execute.call_args.args[1]))
 
-    # Compose creates the volumes of every service in an enabled profile: with insight off, starting research must not
-    # enable the insight profile, or the telemetry volumes appear (issue 18, seen in the author-test rehearsal).
-    # A dry run only: the accounts check is bypassed, and nothing touches Docker.
-    @patch.object(training, "require_accounts")
-    @patch.object(cli.subprocess, "run", side_effect=AssertionError("a dry run must not run Docker"))
-    def test_run_research_leaves_the_insight_profile_off_while_insight_is_off(self, _run, _accounts):
-        (self.project / "config/config.ini").write_text("[research.ui]\nenabled = manual\n")
-        with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as errors:
-            self.invoke("run", "research", "--dry-run", "-vv")
-        up = next((line for line in output.getvalue().splitlines() if " up " in line), errors.getvalue())
-        self.assertIn("--profile research", up)
-        self.assertNotIn("--profile insight", up)
-        (self.project / "config/config.ini").write_text("[research.ui]\nenabled = manual\n[insight.openlit]\nenabled = manual\n")
-        (self.project / "config/secrets").mkdir(exist_ok=True)
-        (self.project / "config/secrets/insight-openlit.secret").write_text(insight.new_secrets("openlit"))
-        with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as errors:
-            self.invoke("run", "research", "--dry-run", "-vv")
-        up = next((line for line in output.getvalue().splitlines() if " up " in line), errors.getvalue())
-        self.assertIn("--profile insight", up)
-
-    # Run insight starts every true or manual service and demands its secrets.
-    def test_run_insight_starts_every_service_set_to_true_or_manual_with_its_secrets(self):
-        (self.project / "config/config.ini").write_text(
-            "[insight.telemetry]\nenabled = manual\n[insight.openlit]\nenabled = true\n")
-        with redirect_stderr(io.StringIO()) as errors:
-            self.assertEqual(self.invoke("run", "insight", "--dry-run"), 1)
-        self.assertIn("insight-openlit.secret", errors.getvalue())
-        self.assertIn("setup insight-key", errors.getvalue())
-        (self.project / "config/secrets").mkdir(exist_ok=True)
-        (self.project / "config/secrets/insight-openlit.secret").write_text(insight.new_secrets("openlit"))
-        with redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(self.invoke("run", "insight", "--dry-run", "-vv"), 0)
-        up = next(line for line in output.getvalue().splitlines() if " up " in line)
-        self.assertTrue(up.endswith("insight-openlit-clickhouse insight-openlit insight-telemetry"), up)
-        self.assertIn("compose.insight-telemetry.yml", up)
-        (self.project / "config/config.ini").write_text("[insight.telemetry]\nenabled = manual\n")
-        with redirect_stderr(io.StringIO()) as errors:
-            self.assertEqual(self.invoke("run", "insight", "--dry-run"), 1)
-        self.assertIn("[insight.telemetry] forwards to OpenLIT", errors.getvalue())
-
-    # Without any enabled service, the run command names the settings to enable.
-    def test_a_profile_without_services_names_the_setting(self):
+    # Run insight requires an enabled service and refuses telemetry without OpenLIT; both start with Luntu.
+    def test_run_insight_starts_enabled_services_after_luntu(self):
         (self.project / "config/config.ini").write_text("")
         with redirect_stderr(io.StringIO()) as errors:
-            self.assertEqual(self.invoke("run", "research", "--dry-run"), 1)
-        self.assertIn("[research.ui]", errors.getvalue())
-        self.assertNotIn("controller", errors.getvalue())
+            self.assertEqual(self.invoke("run", "insight", "--dry-run"), 1)
+        self.assertIn("Every service of insight is off", errors.getvalue())
+        (self.project / "config/config.ini").write_text("[insight.telemetry]\nenabled = true\n")
+        with redirect_stderr(io.StringIO()) as errors:
+            self.assertEqual(self.invoke("run", "insight", "--dry-run"), 1)
+        self.assertIn("Chat traces ([insight.telemetry]) need Insight ([insight.openlit])", errors.getvalue())
+        (self.project / "config/config.ini").write_text(
+            "[insight.telemetry]\nenabled = true\n[insight.openlit]\nenabled = true\n")
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(self.invoke("run", "insight", "--dry-run", "-vv"), 0)
+        self.assertIn("--profile luntu up", output.getvalue())
+        up = [line for line in output.getvalue().splitlines() if " up " in line]
+        self.assertEqual(len(up), 2)
+        self.assertTrue(up[-1].endswith("insight-openlit insight-openlit-clickhouse insight-telemetry"), up[-1])
 
 
 # Telemetry status and collector configuration (INS-1).
@@ -446,7 +357,6 @@ class TelemetryTests(unittest.TestCase):
         self.assertEqual(insight.describe_counts({"openlit": {"sent": 3, "send_failed": 0}}),
                          ("openlit sent 3, dropped 0", False))
 
-
     # The collector forwards the chat traces to OpenLIT with bounded retries.
     def test_the_collector_forwards_to_openlit_with_bounded_retries(self):
         environ = {"LOAF_INSIGHT_TELEMETRY_OPENLIT": "http://insight-openlit:4318",
@@ -464,7 +374,6 @@ class TelemetryTests(unittest.TestCase):
                          {"traces": {"receivers": ["otlp"], "processors": ["memory_limiter", "batch"],
                                      "exporters": ["otlp_http/openlit"]}})
         self.assertNotIn("RESEARCH_KEY", json.dumps(built))
-        # The collector refuses a longest pause beyond the whole retry time.
         short = collector.configuration({**environ, "LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS": "5"})
         self.assertEqual(short["exporters"]["otlp_http/openlit"]["retry_on_failure"],
                          {"enabled": True, "initial_interval": "2s", "max_interval": "5s", "max_elapsed_time": "5s"})
@@ -474,18 +383,17 @@ class TelemetryTests(unittest.TestCase):
 
 # Notes about disabled dashboards in the insight output (INS-2).
 class DashboardNoteTests(unittest.TestCase):
-    # The note names the turned-off dashboards and how to start them.
+    # The note names the turned-off dashboards and their sections.
     def test_run_insight_names_the_turned_off_dashboards_and_how_to_start_them(self):
         settings = config.Settings()
         (note, sections), = insight.dashboards_notes(settings)
-        self.assertEqual(note, "OpenLIT is off. Set enabled = manual, then run loaf setup insight-key and loaf build.")
+        self.assertEqual(note, "OpenLIT is off. Switch Insight on in Luntu under Configuration, General.")
         self.assertEqual(sections, "[insight.openlit], [insight.telemetry]")
-        telemetry = dataclasses.replace(settings, insight_telemetry_enabled="true")
+        telemetry = dataclasses.replace(settings, insight_telemetry_enabled=True)
         self.assertEqual(insight.dashboards_notes(telemetry), [(note, "[insight.openlit]")])
-        both = dataclasses.replace(telemetry, insight_openlit_enabled="true")
+        both = dataclasses.replace(telemetry, insight_openlit_enabled=True)
         self.assertEqual(insight.dashboards_notes(both), [])
 
 
-# Allow running this module directly with unittest.
 if __name__ == "__main__":
     unittest.main()

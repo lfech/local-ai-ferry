@@ -918,13 +918,27 @@
           "recreates": [],
           "settings": [
             {
+              "key": "webui.enabled",
+              "label": "Chat (OpenWebUI)",
+              "help": "The chat interface. Turn it off to keep its settings while the chat tools wait.",
+              "kind": "switch",
+              "value": "true",
+              "default": "true",
+              "applied": "true",
+              "state": "Running",
+              "tone": "ok",
+              "group": "Chats"
+            },
+            {
               "key": "terminal_server.enabled",
               "label": "Terminal server",
               "help": "Gives each chat its own Linux container.",
               "kind": "switch",
               "value": "true",
               "default": "false",
-              "applied": "true"
+              "applied": "true",
+              "group": "Chats",
+              "depends": "webui.enabled"
             },
             {
               "key": "mcpo.enabled",
@@ -933,7 +947,9 @@
               "kind": "switch",
               "value": "false",
               "default": "false",
-              "applied": "false"
+              "applied": "false",
+              "group": "Chats",
+              "depends": "webui.enabled"
             },
             {
               "key": "web_search.enabled",
@@ -942,7 +958,9 @@
               "kind": "switch",
               "value": "true",
               "default": "false",
-              "applied": "true"
+              "applied": "true",
+              "group": "Chats",
+              "depends": "webui.enabled"
             },
             {
               "key": "research.enabled",
@@ -1410,8 +1428,7 @@
         "info": "loaf/searxng",
         "service": "searxng",
         "switch": "web_search.enabled",
-        "image": "sx",
-        "needsOnline": true
+        "image": "sx"
       },
       {
         "id": "runner",

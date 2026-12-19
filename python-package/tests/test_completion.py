@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from loaf import cli, completion
+from loaf import cli, completion, services
 
 
 BASH = shutil.which("bash")
@@ -58,7 +58,7 @@ class CompletionScriptTests(unittest.TestCase):
     def test_candidates_follow_the_help_order(self):
         _, options, _ = completion.words()
         # Subcommands or positional words first, then the command's options, then the global options.
-        self.assertEqual(self.complete("run", ""), ["offline", "online", "insight", "research", *options["run"]])
+        self.assertEqual(self.complete("run", ""), ["offline", "online", *services.NAMES, *options["run"]])
         self.assertLess(options["run"].index("--cpu"), options["run"].index("--project-dir"))
         self.assertEqual(self.complete("docker", ""), ["ps", "rm", *options["docker"]])
         self.assertEqual(self.complete(""), [*cli.COMMAND_HELP, *options["."]])
@@ -96,15 +96,15 @@ class CompletionScriptTests(unittest.TestCase):
             (("package", ""), ["binary", "debian"]),
             (("download", ""), ["models", "mcpo"]),
             (("download", "mcpo", ""), ["models"]),
-            (("model", ""), ["import", "export", "rm"]),
-            (("run", ""), ["offline", "online", "insight", "research"]),
+            (("model", ""), ["import", "export", "download", "rename", "rm"]),
+            (("run", ""), ["offline", "online", *services.NAMES]),
             (("research", ""), list(cli.RESEARCH_HELP)),
             (("setup", ""), ["all", *cli.SETUP_PARTS]),
             (("install", ""), ["all", *cli.SETUP_PARTS]),
             (("setup", "link"), []),
             (("install", "link"), []),
-            (("setup", "t"), ["toolkit", "test-packages", "terminal-server-key"]),
-            (("setup", "i"), ["insight-key"]),
+            (("setup", "t"), ["toolkit", "test-packages"]),
+            (("setup", "i"), []),
             (("export", "models", "mod"), ["models-research", "models-training"]),
             (("setup", "-do"), ["-docker", "-docs"]),
             (("setup", "tests"), []),
@@ -125,9 +125,9 @@ class CompletionScriptTests(unittest.TestCase):
         self.assertIn("--models-file", self.complete("download", "--"))
         self.assertIn("--models-file", self.complete("model", "import", "--"))
         self.assertNotIn("--models-file", self.complete("import", "--"))
-        self.assertEqual(self.positionals("run", ""), ["offline", "online", "insight", "research"])
-        self.assertEqual(self.complete("stop", "on"), ["online"])
-        self.assertEqual(self.positionals("restart", ""), ["offline", "online", "insight", "research"])
+        self.assertEqual(self.positionals("run", ""), ["offline", "online", *services.NAMES])
+        self.assertEqual(self.complete("stop", "on"), [])
+        self.assertEqual(self.positionals("restart", ""), list(services.NAMES))
         self.assertIn("--cpu", self.complete("run", "offline", "--c"))
         self.assertEqual(self.complete("--project-dir", "/tmp", "import", "mo"), ["models", "models-research", "models-training"])
         self.assertEqual(self.complete("export", "--namespace", "=", "v1", "vol"), ["volumes"])

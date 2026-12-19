@@ -224,23 +224,33 @@ class AccelerationTests(StockDefaultsTestCase):
                 "[launcher]\nsystem_config =\n[images]\nollama_image = ollama/ollama:0.40.18-rocm\nollama_mode = rocm\n"
                 "[terminal_server]\nenabled = false\n[mcpo]\nenabled = false\n[web_search]\nenabled = false\n",
                 encoding="utf-8")
-            command = ["--project-dir", folder, "run", "offline"]
+            command = ["--project-dir", folder, "run", "all"]
+            def scope_for(*args, **kwargs):
+                return args[1]
             with (patch.object(acceleration, "missing_host_files", return_value=[Path("/dev/kfd")]),
-                  patch.object(cli, "execute_plan") as execute, redirect_stderr(io.StringIO()) as errors):
+                  patch.object(cli, "execute_plan") as execute, patch.object(cli, "missing_images", return_value=[]),
+                  patch.object(cli, "prepare_tools"), patch.object(cli, "start_luntu", side_effect=scope_for),
+                  patch.object(cli.Compose, "execute"), patch.object(cli, "record_cpu"),
+                  redirect_stderr(io.StringIO()) as errors):
                 self.assertEqual(cli.main(command), 1)
             execute.assert_not_called()
             self.assertIn("needs /dev/kfd", errors.getvalue())
             for log, status in ((CPU_LOG, 1), (ROCM_LOG, 0)):
                 with (self.subTest(status=status),
                       patch.object(acceleration, "missing_host_files", return_value=[]),
-                      patch.object(cli, "execute_plan"), patch.object(cli, "docker_query", return_value=log) as query,
+                      patch.object(cli, "missing_images", return_value=[]),
+                      patch.object(cli, "start_luntu", side_effect=scope_for),
+                      patch.object(cli.Compose, "execute"), patch.object(cli, "record_cpu"),
+                      patch.object(cli, "execute_plan"), patch.object(cli, "prepare_tools"),
+                      patch.object(cli, "docker_query", return_value=log) as query,
                       redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as errors):
                     self.assertEqual(cli.main(command), status)
                 self.assertIn("logs", query.call_args.args[0])
                 if status:
                     self.assertIn("discovered no ROCm GPU (found cpu)", errors.getvalue())
                 else:
-                    self.assertIn("Offline Ollama on an AMD GPU and Open WebUI are ready", output.getvalue())
+                    self.assertIn("Ready, offline:", output.getvalue())
+                    self.assertIn("Open WebUI", output.getvalue())
 
 
 # The Docker checks are opt-in, so they run in a Docker group after the standard suite.

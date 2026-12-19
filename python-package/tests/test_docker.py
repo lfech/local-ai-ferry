@@ -385,10 +385,7 @@ class OptionalServiceContractTests(unittest.TestCase):
     # Both WebUI services get the key and access mode when the terminal is enabled.
     def test_enabled_terminal_gives_both_webui_services_the_key_for_their_connection(self):
         with tempfile.TemporaryDirectory() as folder:
-            key = Path(folder) / "terminal-server.key"
-            key.write_text("k" * 32)
-            settings = config.Settings(terminal_server_enabled=True, terminal_server_secret_file=key,
-                                       terminal_server_webui_access="users")
+            settings = config.Settings(terminal_server_enabled=True, terminal_server_webui_access="users")
             services = compose_config(profiles=(*cli.PROFILES, "terminal"), settings=settings)["services"]
         for name in ("open-webui", "open-webui-online"):
             with self.subTest(service=name):
@@ -457,7 +454,7 @@ class ShellHelperTests(unittest.TestCase):
 
     # Directory destinations are rejected.
     def test_export_rejects_directory_destinations(self):
-        self.check_script("export-directory")
+        self.check_script("backup-directory")
 
     # Names are validated before any file is written.
     def test_export_validates_all_names_before_writing(self):
@@ -592,7 +589,7 @@ class DockerTests(unittest.TestCase):
             (project / "dist").mkdir()
             (project / "dist/loaf").write_bytes(transfer.EXECUTABLE_HEADER + b"\n__LOAF_PAYLOAD__\n\x1f\x8bfixture")
             launcher = [sys.executable, "-m", "loaf"]
-            command([*launcher, "--namespace", source, "export", "models", "--export-dir", "archives", "--yes"], cwd=project)
+            command([*launcher, "--namespace", source, "export", "models", "--backup-dir", "archives", "--yes"], cwd=project)
             bundle, = (project / "archives").iterdir()
             # Models carry no namespaced resources, so they import into another deployment version.
             restore = [*launcher, "--namespace", target, "import", "models", "--archive", str(bundle), "--yes"]

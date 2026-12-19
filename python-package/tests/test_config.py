@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from loaf import assets, cli, config, setup
@@ -45,8 +46,8 @@ class ConfigTests(StockDefaultsTestCase):
         source = Path("data/install-cache/deb/test-repository/apt-test-repository.list")
         portable = self.project / "portable"
         self.assertEqual(assets.deployment_path(portable, source), (portable / source).resolve())
-        self.assertEqual(config.terminal_secret_path(self.project, Path("config/secrets/terminal-server.secret")),
-                         (self.project / "config/secrets/terminal-server.secret").resolve())
+        self.assertEqual(assets.deployment_path(portable, Path("config/models.ini")),
+                         (portable / "config/models.ini").resolve())
 
     # Checkout packages must ship the same defaults as the working config.
     def test_checkout_config_supplies_the_packaged_defaults(self):
@@ -119,7 +120,7 @@ class ConfigTests(StockDefaultsTestCase):
         self.path.write_text(
             "[launcher]\nmodels_file = lists/%demo $new.ini\nwait_timeout = 450\ndocker_env_enable = yes\n"
             "[webui]\nbind_address = ::1\nport = 3100\n"
-            "[online]\nollama_cloud = no\n"
+            "[online]\nenabled = yes\n"
             "[transfer]\ncompression_level = 0\n"
             "[terminal_server]\ncommand_wait_seconds = 0\n",
             encoding="utf-8-sig",
@@ -130,9 +131,25 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertEqual(settings.compose_variables()["LOAF_TERMINAL_COMMAND_WAIT_SECONDS"], "0")
         self.assertEqual(settings.models_file, Path("lists/%demo $new.ini"))
         self.assertEqual(settings.wait_timeout, 450)
-        self.assertFalse(settings.ollama_cloud)
+        self.assertTrue(settings.online)
         self.assertEqual(settings.compression_level, 0)
         self.assertEqual(settings.webui_url(), "http://[::1]:3100")
+
+    # CFG-1, CFG-8: the settings database overrides files for database settings only, and refuses bad stored text.
+    def test_settings_database_layers_over_files(self):
+        self.path.write_text("[launcher]\nnamespace = files\nmodels_file = files.ini\n"
+                             "[webui]\nport = 3100\n[research.ui]\nport = 3300\n")
+        stored = {"launcher.namespace": "database", "launcher.models_file": "stored.ini", "webui.port": "3200",
+                  "research.ui.port": "3400", "unknown.setting": "x", "webui.retired": "x"}
+        settings = config.load(self.config_dir, stored=stored)
+        self.assertEqual(settings.namespace_name, "files")
+        self.assertEqual(settings.models_file, Path("stored.ini"))
+        self.assertEqual(settings.port, 3200)
+        # File-only settings stay on their file values (CFG-8).
+        self.assertEqual(settings.research_ui_port, 3300)
+        self.assertNotIn("research.ui.port", config.layer_texts(self.config_dir))
+        with self.assertRaisesRegex(config.ConfigError, r"\[webui\] port in the settings database"):
+            config.load(self.config_dir, stored={"webui.port": "many"})
 
     # A sparse local file overrides only its own keys; package defaults fill the rest.
     def test_local_settings_keep_unset_package_defaults(self):
@@ -240,7 +257,7 @@ class ConfigTests(StockDefaultsTestCase):
     # The former backup names are rejected with their replacements.
     def test_retired_backup_settings_are_rejected(self):
         for source, message in (
-            ("[transfer]\nbackup_dir=old\n", "backup_dir has been removed. Use .*export_dir"),
+            ("[transfer]\nexport_dir=old\n", "export_dir has been removed. Use .*backup_dir"),
             ("[transfer]\nbackup_version_min=3\n", "backup_version_min has been removed. Use .*archive_version_min"),
         ):
             with self.subTest(ini=source), self.assertRaisesRegex(config.ConfigError, message):
@@ -507,30 +524,26 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertIn("hf.co/example/local", output.getvalue())
         self.assertNotIn("hf.co/example/example", output.getvalue())
 
-    # CFG-5: every secret file defaults into one secrets folder, and the system deployment's folder lies in its settings.
-    def test_secret_files_default_into_the_secrets_folder(self):
-        settings = config.Settings()
-        self.assertEqual(settings.terminal_server_secret_file, Path("config/secrets/terminal-server.secret"))
-        self.assertEqual(settings.research_ui_accounts_file, Path("config/secrets/research-ui-accounts.secret"))
-        self.assertEqual(settings.insight_openlit_secret_file, Path("config/secrets/insight-openlit.secret"))
-        system = self.project / "etc"
-        system.mkdir()
-        shipped = config.load(system, system=True)
-        self.assertEqual(shipped.terminal_server_secret_file, system / "secrets/terminal-server.secret")
-        self.assertEqual(shipped.research_ui_accounts_file, system / "secrets/research-ui-accounts.secret")
-        self.assertEqual(shipped.insight_openlit_secret_file, system / "secrets/insight-openlit.secret")
-        # A path that the settings name themselves wins.
-        (system / "config.ini").write_text("[research.ui]\naccounts_file = /srv/accounts\n", encoding="utf-8")
-        self.assertEqual(config.load(system, system=True).research_ui_accounts_file, Path("/srv/accounts"))
+    # CFG-5: the settings database holds every secret, so paths of an installed older layer are ignored.
+    def test_former_secret_file_settings_are_ignored(self):
+        legacy = self.project / "etc"
+        legacy.mkdir()
+        (legacy / "config.ini").write_text(
+            "[terminal_server]\nsecret_file = /srv/terminal-server.secret\n"
+            "[research.ui]\naccounts_file = /srv/accounts\n"
+            "[insight.openlit]\nsecret_file = /srv/insight-openlit.secret\n", encoding="utf-8")
+        self.assertEqual(config.load(legacy), config.Settings())
+        self.assertEqual(config.layer_texts(legacy), {})
+        for name in ("terminal_server_secret_file", "research_ui_accounts_file", "insight_openlit_secret_file"):
+            self.assertFalse(hasattr(config.Settings(), name))
 
     # edit_text updates keys in place and preserves unrelated comments and order.
     def test_edit_text_changes_single_lines_and_keeps_comments(self):
         text = "# Header\n[launcher]\n# Blank selects loaf.\nnamespace = v1\n\n[terminal_server]\n# enabled = false\n"
         edited = config.edit_text(text, {("launcher", "namespace"): "v2", ("terminal_server", "enabled"): "false",
-                                         ("terminal_server", "secret_file"): "/etc/loaf/secrets/terminal-server.secret",
                                          ("webui", "port"): "3100"})
         self.assertEqual(edited, "# Header\n[launcher]\n# Blank selects loaf.\nnamespace = v2\n\n[terminal_server]\n"
-                                 "secret_file = /etc/loaf/secrets/terminal-server.secret\nenabled = false\n\n[webui]\nport = 3100\n")
+                                 "enabled = false\n\n[webui]\nport = 3100\n")
         with self.assertRaises(ValueError):
             config.edit_text("", {("launcher", "namespace"): "a\nb"})
 
@@ -541,7 +554,10 @@ class ConfigTests(StockDefaultsTestCase):
             ("[webui]\nauth = maybe\n", "expected true or false"),
             ("[ollama]\nstartup_timeout = 0\n", "positive integer"),
             ("[transfer]\ncompression_level = -1\n", "compression level from 0 to 9"),
-            ("[online]\nwebui_downloads = maybe\n", "expected true or false"),
+            ("[online]\nenabled = maybe\n", "expected true or false"),
+            ("[online]\nollama_cloud = true\n", "ollama_cloud has been removed"),
+            ("[research.ui]\nenabled = manual\n", "enabled has been removed"),
+            ("[transfer]\nbackup_version_min = 3\n", "backup_version_min has been removed"),
             ("[webui]\nbind_address = example.org\n", "expected an IPv4 or IPv6 address"),
             ("[launcher]\nnamespace = Invalid.1\n", "expected a lowercase Compose name"),
             ("[launcher]\nwait_timeout = -1\n", "expected 0 to wait without a limit"),
@@ -605,10 +621,9 @@ class ConfigTests(StockDefaultsTestCase):
             "video_timeout = 600\nvideo_poll_interval = 2.5\ndisable_startup_config_sync = true\n",
             encoding="utf-8",
         )
-        with patch("loaf.cli.subprocess.run") as run, redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(cli.main(["--project-dir", str(self.project), "run", "online"]), 0)
-        self.assertIn("http://[::1]:3100", output.getvalue())
-        env = run.call_args.kwargs["env"]
+        settings = config.load(self.config_dir)
+        self.assertEqual(settings.webui_url(), "http://[::1]:3100")
+        env = settings.compose_variables()
         self.assertEqual(env["LOAF_WEBUI_BIND_ADDRESS"], "::1")
         self.assertEqual(env["LOAF_WEBUI_PORT"], "3100")
         self.assertEqual(env["LOAF_WEBUI_AUTH"], "false")
@@ -673,6 +688,70 @@ class ConfigTests(StockDefaultsTestCase):
                          ["1", "1", "0"])
 
 
+# CFG-1/CTL-8: explicit synchronization between the Luntu database and local config files.
+class ConfigSyncTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory(prefix="loaf sync ")
+        self.addCleanup(folder.cleanup)
+        self.project = Path(folder.name).resolve()
+        self.config_dir = self.project / "config"
+        self.config_dir.mkdir()
+        self.config_dir.joinpath("config.ini").write_text(
+            "[webui]\nport = 3000\n[online]\nenabled = false\n", encoding="utf-8")
+        self.layers = (assets.config_dir(), self.config_dir)
+        self.settings = config.load(*self.layers)
+        self.scope = cli.Scope(self.project, self.config_dir, None, self.layers, self.settings,
+                               "loaf", "loaf", False)
+        self.db = {name: value for name, value in config.layer_texts(*self.layers).items()
+                   if config.in_database(name)}
+        self.compose = cli.Compose(self.project, settings=self.settings)
+        self.args = SimpleNamespace(dry_run=False, yes=True, save_only=True, wait_timeout=300)
+
+    def make_store(self):
+        db = dict(self.db)
+        return SimpleNamespace(settings=lambda: db)
+
+    def test_ui_to_cli_writes_local_ui_file_after_showing_changes(self):
+        db = dict(self.db)
+        db["webui.port"] = "3100"
+        with (patch.object(cli.luntu, "has_store", return_value=True),
+              patch.object(cli.luntu, "open_store", return_value=SimpleNamespace(settings=lambda: db)),
+              patch.object(cli, "require_luntu"), redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(cli.config_command(self.args, self.scope, self.compose, ["ui-2-cli"], timeout=300), 0)
+        self.assertIn("webui.port: 3000 -> 3100", output.getvalue())
+        target = self.config_dir / config.LOCAL_UI_CONFIG_NAME
+        self.assertIn("port = 3100", target.read_text(encoding="utf-8"))
+        self.assertEqual(config.load(*self.layers).port, 3100)
+
+    def test_cli_to_ui_shows_database_changes_and_saves_them(self):
+        self.config_dir.joinpath("config.local.ini").write_text("[webui]\nport = 3300\n", encoding="utf-8")
+        scope = cli.Scope(self.project, self.config_dir, None, self.layers, config.load(*self.layers),
+                          "loaf", "loaf", False)
+        saved = {}
+        with (patch.object(cli.luntu, "has_store", return_value=True),
+              patch.object(cli.luntu, "open_store", return_value=self.make_store()),
+              patch.object(cli, "require_luntu"),
+              redirect_stdout(io.StringIO()) as output):
+            def capture(project, namespace, changes, **kw):
+                saved.update(changes)
+            with patch.object(cli.luntu, "save_settings", side_effect=capture):
+                self.assertEqual(cli.config_command(self.args, scope, self.compose, ["cli-2-ui"], timeout=300), 0)
+        self.assertIn("webui.port: 3000 -> 3300", output.getvalue())
+        self.assertEqual(saved.get("webui.port"), "3300")
+
+    def test_config_sync_requires_confirmation_without_yes(self):
+        db = dict(self.db)
+        db["webui.port"] = "3100"
+        args = SimpleNamespace(dry_run=False, yes=False, save_only=True, wait_timeout=300)
+        with (patch.object(cli.luntu, "has_store", return_value=True),
+              patch.object(cli.luntu, "open_store", return_value=SimpleNamespace(settings=lambda: db)),
+              patch.object(cli, "require_luntu"), patch("sys.stdin.isatty", return_value=False),
+              redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as errors):
+            self.assertEqual(cli.config_command(args, self.scope, self.compose, ["ui-2-cli"], timeout=300), 1)
+        self.assertIn("Confirm in a terminal, or add --yes", errors.getvalue())
+        self.assertFalse((self.config_dir / config.LOCAL_UI_CONFIG_NAME).exists())
+
+
 # --- CFG-1: config.local.ini beside config.ini in every layer ---
 class LocalSettingsTests(unittest.TestCase):
     def folder(self):
@@ -708,7 +787,7 @@ class LocalSettingsTests(unittest.TestCase):
         defaults = config.load(self.packaged())
         settings = config.load(self.packaged(), local)
         for name in ("terminal_server_enabled", "mcpo_enabled", "web_search_enabled", "research_training_enabled",
-                     "research_ui_enabled", "research_ui_online", "insight_telemetry_enabled", "insight_openlit_enabled"):
+                     "research_ui_prepare", "online", "insight_telemetry_enabled", "insight_openlit_enabled"):
             with self.subTest(setting=name):
                 # The research and insight services take true, manual or false.
                 self.assertIn(getattr(defaults, name), (False, "false"))

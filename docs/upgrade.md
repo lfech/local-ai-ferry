@@ -80,11 +80,9 @@ key, from the active settings. `[transfer] default_volumes_included`,
 [Default selection](transfer.md#default-selection). To move one model instead of the
 deployment, use [`loaf model export` and `loaf model import`](transfer.md#move-a-local-model).
 
-Rename `[transfer] backup_dir` to `export_dir` and `backup_version_min` to `archive_version_min`. The default
-export folder is now `exports/` in the project, and `/var/lib/loaf/exports` for the system deployment, instead of
-`backup/` and `/var/lib/loaf/backup`. Existing export folders are not found there: move them, or set `export_dir`
-to the folder that holds them.
-The `--backup-dir` option is now `--export-dir`. loaf refuses the old keys with a message that names the new one.
+Rename `[transfer] export_dir` to `backup_dir`. `backup_version_min` is `archive_version_min` in current releases.
+The default backup folder remains `exports/` in the project and `/var/lib/loaf/exports` for the system deployment.
+The option is `--backup-dir`; `--export-dir` is refused with a message that names it.
 
 ## Switch to native application accounts
 

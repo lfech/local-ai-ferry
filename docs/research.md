@@ -184,8 +184,9 @@ SSH tunnel to the port; do not publish it to a network.
 ### Projects and the workflow
 
 The sidebar has a Training section with the quick workflows of the account and New training below the last one (Luntu
-formerly called them projects; configuration keys keep `project`), a Resources section with Datasets, Models,
-Checkpoints and Jobs, and an Evaluation section with its Evaluation page. The button beside the Luntu logo hides the
+formerly called them projects; configuration keys keep `project`), a Resources section with Datasets, Models
+(pointing to the same page as System → Models), Checkpoints and Jobs, and an Export section with Evaluation and Export
+(the research models/checkpoints export page). The button beside the Luntu logo hides the
 sidebar and the menu button brings it back; a window of 800 px or less hides it by itself and opens it over the page.
 Training names can be renamed in the title or from each sidebar training's menu, which can also
 delete it (the icon-only training menu closes on an outside click); the sidebar resizes with the mouse. A training has four stages, shown in its stepper: Data, Train, Evaluate and Release; every stage
@@ -297,8 +298,8 @@ pairs; a continued pre-training (PT) dataset holds `text` or `messages` rows:
 ```
 
 The Data stage previews the rows and lists up to 20 errors: a file with mixed formats, an unreadable or non-UTF-8 file,
-or a file without rows. The project ships the sample `config/research/datasets/ferry-facts.jsonl`, 30 chat examples to
-train on, and `ferry-qa.jsonl`, the same facts as question and answer rows for [measuring](#measure-an-exported-model-through-ollama).
+or a file without rows. Bring your own JSONL dataset; the Datasets page shows each dataset's location in the Source
+column (`Host folder` or `Docker volume`).
 
 ### Training steps and recipes
 
@@ -409,7 +410,7 @@ its OpenAI-compatible API. Ollama has no sign-in of its own, so only the researc
 After the export, measure the model that Ollama serves with the same dataset and metrics:
 
 ```bash
-loaf research measure qwen-facts --dataset ferry-qa.jsonl --limit 20
+loaf research measure qwen-facts --dataset qa.jsonl --limit 20
 ```
 
 The command holds the project lock, refuses unless Ollama runs, serves exactly the export's GGUF and joins `research-llm` (`[research.ui]

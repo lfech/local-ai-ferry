@@ -1,14 +1,14 @@
-"""Sign-in gate of Luntu: only the accounts of loaf's accounts file reach Luntu, the research web UI.
+"""Sign-in gate of Luntu: only signed-in accounts of luntu-guard reach Luntu, the research web UI.
 
 usage: gate.py
 
 Luntu has no accounts of its own and is not published itself. This gate is the published service: it shows a sign-in
-form, keeps signed-in sessions in memory and forwards their requests to Luntu at LOAF_RESEARCH_UI_BACKEND, streams
-included. Every forwarded request carries the signed account headers X-Loaf-Account, X-Loaf-Account-Time and
-X-Loaf-Account-Signature (HMAC-SHA256 of "ACCOUNT\nTIME" with the signing key that only the gate and Luntu hold);
-any such header that the browser sends is dropped. The accounts file holds one `NAME:scrypt$N$r$p$SALT$HASH` line per
-account, which `loaf research ui-account` writes; the gate reads it once at start, so a changed file applies with a
-restart, which also signs everybody out.
+form, keeps signed-in sessions and forwards their requests to Luntu at LOAF_RESEARCH_UI_BACKEND, streams included.
+Sign-ins and account checks go to luntu-guard at LOAF_RESEARCH_UI_GUARD with the gate's bearer key; the guard holds the
+settings database and decides whether an account exists, its password fits and it is not blocked or changed. Every
+forwarded request carries the signed account headers X-Loaf-Account, X-Loaf-Account-Time and X-Loaf-Account-Signature
+(HMAC-SHA256 of "ACCOUNT\nTIME" with the signing key that only the gate and Luntu hold); the account is the stable
+internal id, so a renamed account keeps its data. Any such header that the browser sends is dropped.
 """
 
 import asyncio
@@ -24,12 +24,13 @@ import re
 import secrets
 import sys
 import time
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote
 
-ACCOUNTS_FILE = Path(os.environ.get("LOAF_RESEARCH_UI_ACCOUNTS", "/run/secrets/research-ui-accounts"))
 SIGNING_KEY_FILE = Path(os.environ.get("LOAF_RESEARCH_UI_SIGNING_KEY_FILE", "/run/secrets/research-ui-signing"))
 ACCOUNT_HEADER = "X-Loaf-Account"
 BACKEND = os.environ.get("LOAF_RESEARCH_UI_BACKEND", "http://research-ui-backend:7860")
+GUARD = os.environ.get("LOAF_RESEARCH_UI_GUARD", "http://luntu-guard:8091")
+GUARD_KEY_FILE = Path(os.environ.get("LOAF_RESEARCH_UI_GUARD_KEY_FILE", "/run/secrets/luntu-guard-key"))
 # Sessions outlive a gate container restart: tokens and wall-clock expiry live on this volume, owner-only.
 SESSIONS_FILE = Path(os.environ.get("LOAF_RESEARCH_UI_SESSIONS", "/gate/sessions.json"))
 LISTEN_PORT = 7860
@@ -196,12 +197,12 @@ def parse_accounts(text: str) -> dict[str, str]:
 
 # --- Sessions ---
 class Sessions:
-    """Random session tokens bound to one account until a wall-clock expiry; optionally saved across gate restarts."""
+    """Random session tokens bound to one account id and revision until a wall-clock expiry; optionally saved."""
 
     def __init__(self, clock=time.time, path: Path | None = None):
         self.clock = clock
         self.path = path
-        self.tokens: dict[str, tuple[str, float]] = {}
+        self.tokens: dict[str, tuple[str, float, int | None]] = {}
         if path is not None:
             self.load()
 
@@ -214,17 +215,20 @@ class Sessions:
             return
         now = self.clock()
         for token, entry in stored.items():
-            if (isinstance(token, str) and isinstance(entry, list) and len(entry) == 2
+            if (isinstance(token, str) and isinstance(entry, list) and len(entry) in (2, 3)
                     and isinstance(entry[0], str) and isinstance(entry[1], (int, float))
                     and not isinstance(entry[1], bool) and entry[1] > now):
-                self.tokens[token] = (entry[0], float(entry[1]))
+                revision = entry[2] if len(entry) == 3 and isinstance(entry[2], int) \
+                    and not isinstance(entry[2], bool) else None
+                self.tokens[token] = (entry[0], float(entry[1]), revision)
 
     def save(self) -> None:
         if self.path is None:
             return
         now = self.clock()
         self.tokens = {token: entry for token, entry in self.tokens.items() if entry[1] > now}
-        data = {token: [account, expires] for token, (account, expires) in self.tokens.items()}
+        data = {token: [account, expires, *([] if revision is None else [revision])]
+                for token, (account, expires, revision) in self.tokens.items()}
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile("w", dir=self.path.parent, prefix=".sessions-", delete=False,
@@ -236,26 +240,30 @@ class Sessions:
         except OSError as error:
             print(f"research-ui-gate: cannot save sessions: {error}", file=sys.stderr, flush=True)
 
-    def create(self, account: str) -> str:
+    def create(self, account: str, revision: int | None = None) -> str:
         now = self.clock()
         self.tokens = {token: entry for token, entry in self.tokens.items() if entry[1] > now}
         if len(self.tokens) >= MAX_SESSIONS:
             # The oldest session gives way, so that sign-ins cannot exhaust memory.
             del self.tokens[min(self.tokens, key=lambda token: self.tokens[token][1])]
         token = secrets.token_urlsafe(32)
-        self.tokens[token] = (account, now + SESSION_SECONDS)
+        self.tokens[token] = (account, now + SESSION_SECONDS, revision)
         self.save()
         return token
 
-    def account(self, token: str | None) -> str | None:
-        entry = self.tokens.get(token) if token else None
-        if entry is None:
+    def entry(self, token: str | None) -> tuple[str, int | None] | None:
+        stored = self.tokens.get(token) if token else None
+        if stored is None:
             return None
-        if entry[1] <= self.clock():
+        if stored[1] <= self.clock():
             self.tokens.pop(token, None)
             self.save()
             return None
-        return entry[0]
+        return stored[0], stored[2]
+
+    def account(self, token: str | None) -> str | None:
+        entry = self.entry(token)
+        return entry[0] if entry else None
 
     def end(self, token: str | None) -> None:
         if token and self.tokens.pop(token, None) is not None:
@@ -306,8 +314,66 @@ def login_page(message: str = "") -> str:
     return LOGIN_PAGE.replace("%MESSAGE%", f'<p class="error" role="alert">{html.escape(message)}</p>' if message else "")
 
 
+# --- The command guard --- (CTL-2, RUI-2)
+class GuardUnavailable(Exception):
+    """The command guard cannot be reached or its key file cannot be read."""
+
+
+class Guard:
+    """The HTTP client of luntu-guard: sign-ins and account checks use the gate's bearer key."""
+
+    def __init__(self, url: str, key_file, timeout: float = 10.0):
+        self.url = url.rstrip("/")
+        self.key_file = Path(key_file)
+        self.timeout = timeout
+        self.session = None
+
+    def bearer(self) -> str:
+        try:
+            key = self.key_file.read_bytes().rstrip(b"\r\n")
+        except OSError as exc:
+            raise GuardUnavailable(f"cannot read the guard key: {exc}") from exc
+        if not key:
+            raise GuardUnavailable(f"the guard key file {self.key_file} is empty")
+        try:
+            return key.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise GuardUnavailable("the guard key is not text") from exc
+
+    async def start(self) -> None:
+        from aiohttp import ClientSession, ClientTimeout, DummyCookieJar
+        self.session = ClientSession(cookie_jar=DummyCookieJar(), timeout=ClientTimeout(total=self.timeout))
+
+    async def close(self) -> None:
+        if self.session is not None:
+            await self.session.close()
+            self.session = None
+
+    async def call(self, method: str, path: str, body=None):
+        from aiohttp import ClientError
+        if self.session is None or self.session.closed:
+            await self.start()
+        headers = {"Authorization": f"Bearer {self.bearer()}"}
+        try:
+            async with self.session.request(method, self.url + path, json=body, headers=headers) as response:
+                if response.status == 204:
+                    return 204, {}
+                try:
+                    return response.status, await response.json(content_type=None)
+                except ValueError:
+                    return response.status, {"error": f"the guard answered {response.status}"}
+        except (ClientError, asyncio.TimeoutError, OSError) as exc:
+            raise GuardUnavailable(f"the guard is not reachable: {type(exc).__name__}") from exc
+
+    async def sign_in(self, name: str, password: str):
+        return await self.call("POST", "/auth/sign-in", {"name": name, "password": password})
+
+    async def account(self, identifier: str):
+        return await self.call("GET", f"/auth/accounts/{quote(identifier, safe='')}")
+
+
 # --- The server --- (RUI-4)
-def application(accounts: dict[str, str], key: bytes, sessions=None):
+def application(key: bytes, sessions=None, guard=None):
     from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, web
 
     from aiohttp import ClientError
@@ -315,14 +381,20 @@ def application(accounts: dict[str, str], key: bytes, sessions=None):
     sessions = sessions if sessions is not None else Sessions()
     # A few sign-ins at a time; more are refused at once instead of queueing everybody behind them.
     sign_ins = asyncio.Semaphore(MAX_SIGN_INS)
-    # Unknown accounts cost the same hashing as known ones, so the answer time does not reveal the account names.
-    dummy = hash_password(secrets.token_urlsafe(18))
 
     def page(text: str, status: int = 200):
         return web.Response(text=text, status=status, content_type="text/html",
                             headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY",
                                      "Content-Security-Policy": LOGIN_CSP, "Referrer-Policy": "same-origin",
                                      "X-Content-Type-Options": "nosniff"})
+
+    def bad_gateway(request, detail: str):
+        if "text/html" in request.headers.get("Accept", ""):
+            return page(error_page(502, "502 — The ferry lost the mainland",
+                                   "The command guard is not answering right now. The dockmaster is checking the rope.",
+                                   detail), status=502)
+        return web.Response(status=502, text="The command guard is not answering right now.",
+                            content_type="text/plain")
 
     async def favicon(request):
         return web.Response(text=FAVICON, content_type="image/svg+xml",
@@ -347,18 +419,34 @@ def application(accounts: dict[str, str], key: bytes, sessions=None):
             form = parse_qs(body.decode("utf-8", "replace"))
             account = form.get("account", [""])[0].strip().lower()
             password = form.get("password", [""])[0]
-            stored = accounts.get(account)
-            valid = await asyncio.to_thread(verify_password, password, stored or dummy) and stored is not None
-            if not valid:
-                print(f"research-ui-gate: failed sign-in for {account[:64]!r}", flush=True)
-                # The slot stays taken through the pause, so parallel guesses are limited to the slots per second.
-                await asyncio.sleep(FAILURE_DELAY)
-                return page(login_page("The account or the password is wrong."), status=401)
-        print(f"research-ui-gate: {account} signed in", flush=True)
-        response = web.Response(status=303, headers={"Location": "/loaf/", "Cache-Control": "no-store"})
-        response.set_cookie(COOKIE, sessions.create(account), max_age=SESSION_SECONDS, path=COOKIE_PATH, httponly=True,
-                            samesite="Strict")
-        return response
+            try:
+                status, answer = await guard_client.sign_in(account, password)
+            except GuardUnavailable as exc:
+                print(f"research-ui-gate: sign-in check failed: {exc}", flush=True)
+                return bad_gateway(request, str(exc))
+            if status == 200:
+                if not isinstance(answer, dict) or not isinstance(answer.get("id"), str):
+                    print("research-ui-gate: the guard answered an invalid sign-in", flush=True)
+                    return bad_gateway(request, "the guard answered an invalid sign-in")
+                if not answer.get("blocked"):
+                    account_id = answer["id"]
+                    revision = answer.get("revision")
+                    if not isinstance(revision, int) or isinstance(revision, bool):
+                        revision = None
+                    shown = answer.get("name") if isinstance(answer.get("name"), str) else account
+                    print(f"research-ui-gate: {shown} signed in", flush=True)
+                    response = web.Response(status=303, headers={"Location": "/loaf/", "Cache-Control": "no-store"})
+                    response.set_cookie(COOKIE, sessions.create(account_id, revision), max_age=SESSION_SECONDS,
+                                        path=COOKIE_PATH, httponly=True, samesite="Strict")
+                    return response
+            elif status not in (400, 401, 403):
+                print(f"research-ui-gate: the guard answered {status} at sign-in", flush=True)
+                return bad_gateway(request, f"the guard answered {status}")
+            print(f"research-ui-gate: failed sign-in for {account[:64]!r}", flush=True)
+            # The guard verifies against a dummy hash when the account does not exist; the gate keeps the same answer
+            # and pause for every refusal, and the slot stays taken through the pause, so parallel guesses are limited.
+            await asyncio.sleep(FAILURE_DELAY)
+            return page(login_page("The account or the password is wrong."), status=401)
 
     async def sign_out(request):
         sessions.end(request.cookies.get(COOKIE))
@@ -381,10 +469,29 @@ def application(accounts: dict[str, str], key: bytes, sessions=None):
         upstream = request.raw_path[len(BASE_PATH):]
         if not upstream.startswith("/") or upstream.startswith("//"):
             return web.Response(status=400)
-        account = sessions.account(request.cookies.get(COOKIE))
-        if account is not None and account not in accounts:
-            sessions.end(request.cookies.get(COOKIE))
-            account = None
+        token = request.cookies.get(COOKIE)
+        entry = sessions.entry(token)
+        account, revision = (entry[0], entry[1]) if entry else (None, None)
+        if account is not None:
+            try:
+                status, answer = await guard_client.account(account)
+            except GuardUnavailable as exc:
+                print(f"research-ui-gate: account check failed: {exc}", flush=True)
+                return bad_gateway(request, str(exc))
+            if status in (403, 404):
+                sessions.end(token)
+                account = None
+            elif status != 200 or not isinstance(answer, dict):
+                print(f"research-ui-gate: the guard answered {status} at the account check", flush=True)
+                return bad_gateway(request, f"the guard answered {status}")
+            else:
+                changed = (bool(answer.get("blocked"))
+                           or ("id" in answer and answer.get("id") != account)
+                           or (revision is not None and answer.get("revision") is not None
+                               and answer.get("revision") != revision))
+                if changed:
+                    sessions.end(token)
+                    account = None
         if account is None:
             if request.method in ("GET", "HEAD") and "text/html" in request.headers.get("Accept", ""):
                 raise web.HTTPSeeOther("/loaf/login")
@@ -422,17 +529,26 @@ def application(accounts: dict[str, str], key: bytes, sessions=None):
                 return page(error_page(502, "502 — The ferry lost the mainland",
                                        "Luntu is not answering right now. The dockmaster is checking the rope.",
                                        str(error)), status=502)
-            return web.Response(status=502)
+            return web.Response(status=502, text="Luntu is not answering right now.", content_type="text/plain")
 
     async def start_client(app):
-        nonlocal client
+        nonlocal client, guard_client
         # No cookie jar: sessions must never mix through the gate's own client.
         client = ClientSession(auto_decompress=False, cookie_jar=DummyCookieJar(),
                                timeout=ClientTimeout(total=None, sock_connect=10))
-        yield
-        await client.close()
+        guard_client = guard if guard is not None else Guard(GUARD, GUARD_KEY_FILE)
+        if hasattr(guard_client, "start"):
+            await guard_client.start()
+        try:
+            yield
+        finally:
+            await client.close()
+            if hasattr(guard_client, "close"):
+                await guard_client.close()
 
     client = None
+    guard_client = None
+
     async def root(request):
         raise web.HTTPSeeOther("/loaf/")
 
@@ -453,15 +569,6 @@ def main() -> int:
     from aiohttp import web
 
     try:
-        accounts = parse_accounts(ACCOUNTS_FILE.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as error:
-        print(f"research-ui-gate: cannot read the accounts file: {error}", file=sys.stderr)
-        return 1
-    if not accounts:
-        print("research-ui-gate: the accounts file has no accounts. Create one with "
-              "'loaf research ui-account NAME'.", file=sys.stderr)
-        return 1
-    try:
         key = SIGNING_KEY_FILE.read_bytes().rstrip(b"\r\n")
     except OSError as error:
         print(f"research-ui-gate: cannot read the signing key: {error}", file=sys.stderr)
@@ -469,9 +576,9 @@ def main() -> int:
     if len(key) < 16:
         print("research-ui-gate: the signing key is shorter than 16 bytes.", file=sys.stderr)
         return 1
-    print(f"research-ui-gate: {len(accounts)} account(s), forwarding to {BACKEND}", flush=True)
+    print(f"research-ui-gate: forwarding to {BACKEND} via {GUARD}", flush=True)
     sessions = Sessions(path=SESSIONS_FILE)
-    web.run_app(application(accounts, key, sessions), port=LISTEN_PORT, access_log=None, print=None)
+    web.run_app(application(key, sessions), port=LISTEN_PORT, access_log=None, print=None)
     return 0
 
 

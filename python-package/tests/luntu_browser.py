@@ -410,11 +410,15 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
               f"clicking the {column} header sorts runs by {column}", failures)
     page.screenshot(path=str(out / f"{theme}-runs.png"))
 
-    # The datasets page offers the dataset sources
+    # The datasets page shows all datasets and host-folder sources in one table, with a Source column.
     page.goto(url + "#/datasets")
-    page.wait_for_selector("text=Dataset sources")
-    check(page, page.get_by_test_id("dataset-sources").get_by_role("button", name="Import").count() >= 1, "the datasets page can import sources", failures)
-    bar = page.get_by_test_id("dataset-sources").get_by_role("row").filter(has_text="datasheets").get_by_test_id("prepare-progress")
+    page.wait_for_selector("[data-testid=datasets-table]")
+    check(page, page.get_by_role("row").filter(has_text="boards-qa").get_by_role("button", name="Import").count() >= 1,
+          "the datasets table can import host-folder sources", failures)
+    check(page, page.get_by_role("row").filter(has_text="Host folder").count() >= 1
+          and page.get_by_role("row").filter(has_text="Docker volume").count() >= 1,
+          "the datasets table has a Source column for host-folder and Docker-volume locations", failures)
+    bar = page.get_by_test_id("datasets-table").get_by_role("row").filter(has_text="datasheets").get_by_test_id("prepare-progress")
     check(page, bar.count() == 1 and bar.get_by_role("progressbar").get_attribute("aria-valuenow") == "48"
           and "Converting documents" in bar.inner_text() and "2 failed (10.5 % now, 5 % total)" in bar.inner_text(),
           "a source being prepared shows its progress bar, phase and failed-file percentage", failures)
@@ -433,8 +437,8 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     # Downloads exist only when online
     page.goto(url + "#/models")
     page.wait_for_selector("text=Research models")
-    has_form = page.get_by_placeholder("owner/name").count() == 1
-    check(page, has_form != offline, f"download form is {'hidden' if offline else 'shown'}", failures)
+    check(page, page.get_by_placeholder("owner/name").count() == 0,
+          "the Models page has no Hugging Face download form (it lives in System Models)", failures)
     check(page, page.get_by_test_id("ollama-skeleton").count() == 1,
           "the models page shows skeleton placeholders while Ollama models load", failures)
     page.wait_for_selector("[data-testid=ollama-models]")
@@ -510,9 +514,12 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
           and page.get_by_test_id("evaluation-open").count() >= 1,
           "the Evaluation page owns model and checkpoint evaluation", failures)
     sidebar = page.locator("nav.side").text_content() or ""
-    check(page, all(word in sidebar for word in ("Training", "Resources", "Checkpoints", "Evaluation", "Jobs"))
+    check(page, all(word in sidebar for word in ("Training", "Resources", "Checkpoints", "Jobs", "Export", "Evaluation"))
           and "GPU 93 %" in sidebar and "CPU 14 %" in sidebar,
-          "the sidebar groups Training and Resources and shows GPU and CPU figures", failures)
+          "the sidebar groups Training, Resources and Export and shows GPU and CPU figures", failures)
+    check(page, page.get_by_role("link", name="Models").first.get_attribute("href") == "#/system/models"
+          and page.get_by_role("link", name="Export", exact=True).get_attribute("href") == "#/models",
+          "Resources Models opens System Models while Export opens the research models/export page", failures)
     page.goto(url + "#/datasets")
     page.wait_for_selector("text=pcb-qa v2")
     check(page, page.get_by_test_id("dataset-rename").count() >= 1
@@ -572,7 +579,7 @@ def sidebar_and_dialogs(page, url: str, theme: str, out: pathlib.Path, failures:
     settle(page)
     check(page, "#/system/overview" in page.url, "the start page opens the Overview for an account that sees the system", failures)
     top = [page.get_by_test_id(f"side-{n}").bounding_box()["y"] for n in ("overview", "chat", "insight", "research", "system")]
-    check(page, top == sorted(top), "the sidebar lists Overview, Chat, Insight, Research and System in this order", failures)
+    check(page, top == sorted(top), "the sidebar lists Overview, Chat (OpenWebUI), Insight (OpenLIT), Research and System in this order", failures)
     check(page, "Online" in page.get_by_test_id("side-overview").inner_text(), "Overview shows the mode pill", failures)
     for name, port in (("chat", "3000"), ("insight", "3001")):
         link = page.get_by_test_id(f"side-{name}")
@@ -774,6 +781,8 @@ def configuration(page, url: str, theme: str, out: pathlib.Path, failures: list[
     confirm(page)
     # Greyed sections: a service that is switched off (also by an edit) greys its section.
     page.get_by_test_id("section-general").click()
+    check(page, [t for t in names(page, "[data-testid^=config-group-]")] == ["Chats", "Research", "Insight"],
+          "General groups its services as Chats, Research and Insight", failures)
     check(page, page.get_by_test_id("section-term").is_enabled(), "the section of a service that is on can be opened", failures)
     terminal = page.locator("[data-key='terminal_server.enabled']")
     terminal.get_by_role("button", name="Off").click()

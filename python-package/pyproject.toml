@@ -48,6 +48,7 @@ loaf = [
     "data/compose.research-sources.yml",
     "data/compose.research-prepare.yml",
     "data/compose.research-online.yml",
+    "data/compose.luntu-system.yml",
     "data/config/*.ini",
     "data/config/mcpo.json",
     "data/config/research/datasets/*.jsonl",

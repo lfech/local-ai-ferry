@@ -13,7 +13,7 @@ from urllib.parse import urlencode
 from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
-from loaf import cli, config, insight
+from loaf import cli, config, insight, luntu
 from loaf.testing import Precondition
 from tests import DATA
 from tests.docker_support import DOCKER_COMPOSE, DOCKER_TESTS, command, compose_command, local_image_precondition
@@ -128,11 +128,10 @@ class OpenLITNativeAdministratorTests(unittest.TestCase):
         port = free_port()
         settings = config.Settings(insight_openlit_enabled="true", insight_openlit_port=port)
         compose = disposable_project(self, settings, OPENLIT.images, OPENLIT_TAG, "insight")
-        secret_file = insight.secret_file(settings, compose.project_dir, "openlit")
-        secret_file.parent.mkdir(parents=True, exist_ok=True)
-        secret_file.touch(mode=0o600)
-        secret_file.write_text(insight.new_secrets("openlit"))
-        credentials = insight.parse_secrets(secret_file.read_bytes(), "openlit", secret_file)
+        secrets_map = {secret.id: secret.new() for secret in luntu.SECRETS if secret.id.startswith("openlit-")}
+        compose.deployment = luntu.Deployment(compose.project_dir, compose.project_dir / "config", compose.namespace,
+                                              secrets=secrets_map)
+        credentials = {"LOAF_OPENLIT_ADMIN_PASSWORD": secrets_map["openlit-password"]}
         step = cli.Step(("insight",), ("up", "-d", "--wait", *OPENLIT.services))
         compose_command(compose, step, timeout=240)
 

@@ -144,7 +144,8 @@ async function handle(request, response) {
 
 	// The pinned app offers public self-registration. Expose only its native password sign-in.
 	if (path === "/register" || path.startsWith("/register/")) return response.writeHead(404).end();
-	const asset = /^\/(?:_next\/static|images|fonts)\//.test(path);
+	const asset = /^\/(?:_next\/static|images|fonts)\//.test(path)
+		|| (path === "/_next/image" && (target.searchParams.get("url") ?? "").startsWith("/images/"));
 	if ((read && (publicReads.has(path) || asset)) || (request.method === "POST" && publicPosts.has(path))) {
 		return forward(request, response, target);
 	}

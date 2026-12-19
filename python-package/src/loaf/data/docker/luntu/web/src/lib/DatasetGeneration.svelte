@@ -128,9 +128,9 @@
 </div>
 <style>
 	.generate { display: grid; gap: 6px; padding: 10px 12px; }
-	.generate-row { display: flex; flex-wrap: nowrap; align-items: flex-end; gap: 8px; overflow-x: auto; }
+	.generate-row { display: flex; flex-wrap: nowrap; align-items: flex-end; gap: 8px; width: 100%; }
 	.generate-title { white-space: nowrap; align-self: center; }
-	.generate-row .field { flex: 0 0 auto; }
-	.generate-row select, .generate-row input { min-width: 105px; max-width: 200px; }
-	.generate-row .btn { white-space: nowrap; }
+	.generate-row .field { flex: 1 1 0; min-width: 0; }
+	.generate-row select, .generate-row input { width: 100%; min-width: 0; max-width: none; box-sizing: border-box; }
+	.generate-row .btn { white-space: nowrap; flex: none; }
 </style>

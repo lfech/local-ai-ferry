@@ -1,0 +1,736 @@
+"""The HTTP command guard of Luntu's control center (CTL-2, CTL-3, CTL-5..CTL-9, CTL-10, CTL-12).
+
+It runs as `python3 -m loaf.guard` in the Luntu image with LOAF_STORE, LOAF_GUARD_ARGUMENTS and LOAF_GUARD_PORT. The
+sign-in gate authenticates accounts through /auth/* with the `luntu-gate-key` secret; Luntu calls the account and System
+API with the `luntu-guard-key` secret and the acting account in `X-Loaf-Account: <account-id>`. Keys are read from the
+settings database on every request, so a renewed key takes effect without a restart. A blocked account is refused with
+403 by app endpoints (the gate sees `blocked` through /auth/accounts/{id} and ends its sessions); wrong credentials and
+unknown accounts answer 401.
+
+Commands are validated against the deployment's tables before they are queued. The guard records every accepted,
+failed and refused command in the settings database and runs accepted commands one at a time in a background worker.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import redirect_stderr, redirect_stdout
+import hmac
+import io
+import json
+import logging
+import os
+import queue
+import sys
+import threading
+import time
+from typing import Mapping
+
+from aiohttp import web
+
+from . import accounts, cli, commands, config, luntu, store as storage
+from .accounts import AccountError
+from .engine import Engine, EngineError
+
+LOG = logging.getLogger("loaf.guard")
+GATE_KEY = "luntu-gate-key"
+GUARD_KEY = "luntu-guard-key"
+PORT_ENV = "LOAF_GUARD_PORT"
+DEFAULT_PORT = 8091
+LOG_LIMIT = 65536
+
+
+class ApiError(Exception):
+    """An HTTP error with the JSON error message of the control center."""
+
+    def __init__(self, message: str, status: int = 400):
+        super().__init__(message)
+        self.message = message
+        self.status = status
+
+
+def _bearer(request) -> str | None:
+    header = request.headers.get("Authorization", "")
+    scheme, _, token = header.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    token = token.strip()
+    return token or None
+
+
+def _matches(token: str | None, expected: str | None) -> bool:
+    if not token or not expected:
+        return False
+    return hmac.compare_digest(token.encode("utf-8"), expected.encode("utf-8"))
+
+
+async def _json_body(request) -> dict:
+    raw = await request.read()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        raise ApiError("The body is not JSON.", 400) from None
+    if not isinstance(data, dict):
+        raise ApiError("The body must be an object.", 400)
+    return data
+
+
+def _auth_account(account: Mapping) -> dict:
+    return {"id": account["id"], "name": account["name"], "permissions": list(account["permissions"]),
+            "blocked": bool(account["blocked"]), "revision": int(account["revision"])}
+
+
+class Guard:
+    """The control center state: accounts, System views, the command queue and the activity log."""
+
+    def __init__(self, runtime: commands.Runtime):
+        self.runtime = runtime
+        self.store = runtime.store
+        self.lock = runtime.lock
+        self._queue: queue.Queue[int | None] = queue.Queue()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._start_lock = threading.Lock()
+
+    # --- Background worker ---
+    def start(self) -> None:
+        with self._start_lock:
+            if self._thread is not None and self._thread.is_alive():
+                return
+            self._recover()
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._work, name="loaf-guard-commands", daemon=True)
+            self._thread.start()
+
+    def close(self) -> None:
+        with self._start_lock:
+            thread, self._thread = self._thread, None
+        if thread is not None:
+            self._stop.set()
+            self._queue.put(None)
+            thread.join(timeout=5)
+
+    def _recover(self) -> None:
+        with self.lock:
+            active = self.store.active_commands()
+            for row in active:
+                self.store.update_command(row["id"], status="failed", result="interrupted by a guard restart",
+                                          finished=storage.now(), progress=None)
+
+    def _work(self) -> None:
+        while not self._stop.is_set():
+            try:
+                identifier = self._queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                if identifier is None or self._stop.is_set():
+                    break
+                self._process(identifier)
+            finally:
+                self._queue.task_done()
+
+    def _process(self, identifier: int) -> None:
+        with self.lock:
+            row = self.store.command(identifier)
+        if row is None:
+            return
+        kind = row["type"]
+        started_at = time.monotonic()
+        status, result, log_text = "failed", "The command could not run.", ""
+        reporter: commands.Reporter | None = None
+        buffer = io.StringIO()
+        previous_listener = cli.command_listener
+        try:
+            definition = commands.lookup(kind)
+            with self.lock:
+                self.store.update_command(identifier, status="running", started=storage.now(), progress="Starting")
+
+            view = self.runtime.view()
+            normalized = definition.validate(dict(row.get("arguments") or {}), view)
+
+            def progress(text: str) -> None:
+                with self.lock:
+                    self.store.update_command(identifier, progress=text)
+
+            reporter = commands.Reporter(on_progress=progress)
+            cli.command_listener = reporter.add_docker
+            with redirect_stdout(buffer), redirect_stderr(buffer):
+                commands.run(kind, normalized, self.runtime, reporter)
+            elapsed = time.monotonic() - started_at
+            status = "done"
+            result = f"done in {round(elapsed)} s"
+            log_text = ""
+        except Exception as exc:
+            LOG.info("command %s (%s) failed: %s", identifier, kind, exc)
+            status = "failed"
+            result = str(exc) or type(exc).__name__
+        finally:
+            cli.command_listener = previous_listener
+            docker = list(reporter.docker) if reporter is not None else list(row.get("docker") or [])
+            lines = [*(docker or ["no Docker command"])]
+            if reporter is not None and reporter.lines:
+                lines.extend(reporter.lines)
+            output = buffer.getvalue().strip()
+            if output:
+                lines.append(output)
+            lines.append("ok" if status == "done" else f"error: {result}")
+            log_text = "\n".join(lines)[:LOG_LIMIT]
+            with self.lock:
+                self.store.update_command(identifier, status=status, result=result, log=log_text, docker=docker,
+                                          finished=storage.now(), progress=None)
+            forget = getattr(self.runtime.engine, "forget", None)
+            if callable(forget):
+                try:
+                    forget()
+                except Exception:
+                    LOG.debug("Docker answers could not be forgotten", exc_info=True)
+
+    # --- Activity helpers ---
+    def _add_command(self, account: str, kind: str, arguments: Mapping, title: str, docker: list[str], status: str,
+                     result: str | None = None, **options) -> dict:
+        with self.lock:
+            return self.store.add_command(account, kind, arguments, title, docker, status, result, **options)
+
+    def _refused(self, account: Mapping, kind: str, body: Mapping, message: str) -> None:
+        arguments = {key: value for key, value in body.items() if key != "type"}
+        self._add_command(account["name"], kind, arguments, kind, [], "refused", message)
+
+    def _entry(self, row: Mapping) -> dict:
+        return {
+            "id": str(row["id"]), "time": row["time"], "account": row["account"], "type": row["type"],
+            "command": commands.command_text(row["type"], row.get("arguments") or {}),
+            "title": row["title"], "docker": list(row.get("docker") or []), "status": row["status"],
+            "result": row.get("result"), "finished": row.get("finished"),
+            "log": row.get("log") or "", "progress": row.get("progress"),
+        }
+
+    # --- Authentication and permissions ---
+    def _secret(self, name: str) -> str | None:
+        with self.lock:
+            return self.store.secrets().get(name)
+
+    def authenticate(self, request) -> None:
+        if request.path == "/health":
+            return
+        token = _bearer(request)
+        if request.path.startswith("/auth/"):
+            if not _matches(token, self._secret(GATE_KEY)):
+                raise ApiError("The gate key is missing or invalid.", 401)
+            return
+        if not _matches(token, self._secret(GUARD_KEY)):
+            raise ApiError("The guard key is missing or invalid.", 401)
+        identifier = request.headers.get("X-Loaf-Account", "").strip()
+        if not identifier:
+            raise ApiError("The account header is missing.", 401)
+        with self.lock:
+            account = self.store.account(identifier)
+        if account is None:
+            raise ApiError("No such account.", 401)
+        if account["blocked"]:
+            raise ApiError("This account is blocked.", 403)
+        request["account"] = account
+
+    @staticmethod
+    def _require(account: Mapping, permission: str, *alternatives: str) -> None:
+        held = set(account["permissions"])
+        if permission not in held and not any(item in held for item in alternatives):
+            raise ApiError(f'This account lacks the permission "{permission}".', 403)
+
+    @staticmethod
+    def _present(account: Mapping, viewer: Mapping, all_accounts) -> dict:
+        permissions = list(account["permissions"])
+        return {"id": account["id"], "name": account["name"], "permissions": permissions,
+                "role": accounts.role(permissions), "blocked": bool(account["blocked"]),
+                "created": account.get("created"), "me": account["id"] == viewer["id"],
+                "last_admin": accounts.last_administrator(all_accounts, account["id"])}
+
+    async def _view_call(self, action):
+        def work():
+            return action(self.runtime.view())
+        return await asyncio.to_thread(work)
+
+    # --- Health and gate authentication ---
+    async def health(self, request):
+        return web.json_response({"ok": True})
+
+    async def auth_sign_in(self, request):
+        body = await _json_body(request)
+        name, password = body.get("name"), body.get("password")
+        if not isinstance(name, str) or not isinstance(password, str):
+            raise ApiError("name and password are required.", 400)
+        with self.lock:
+            found = self.store.sign_in(name)
+        if found is None:
+            await asyncio.to_thread(accounts.verify_password, password, accounts.NO_ACCOUNT)
+            raise ApiError("The account or the password is wrong.", 401)
+        account, stored = found
+        valid = await asyncio.to_thread(accounts.verify_password, password, stored)
+        if not valid:
+            raise ApiError("The account or the password is wrong.", 401)
+        if account["blocked"]:
+            raise ApiError("This account is blocked.", 403)
+        return web.json_response(_auth_account(account))
+
+    async def auth_account(self, request):
+        identifier = request.match_info["id"]
+        with self.lock:
+            account = self.store.account(identifier)
+        if account is None:
+            raise ApiError("No such account.", 404)
+        return web.json_response(_auth_account(account))
+
+    # --- Own account and permissions ---
+    async def me(self, request):
+        account = request["account"]
+        return web.json_response({"account": account["id"], "name": account["name"],
+                                  "permissions": list(account["permissions"]),
+                                  "role": accounts.role(account["permissions"])})
+
+    async def change_password(self, request):
+        body = await _json_body(request)
+        current, new = body.get("current"), body.get("new")
+        account = request["account"]
+        if not isinstance(current, str):
+            raise ApiError("The current password is wrong.", 400)
+        with self.lock:
+            fresh = self.store.account(account["id"])
+            found = self.store.sign_in(fresh["name"]) if fresh is not None else None
+        if fresh is None or found is None:
+            raise ApiError("No such account.", 401)
+        _, stored = found
+        valid = await asyncio.to_thread(accounts.verify_password, current, stored)
+        if not valid:
+            raise ApiError("The current password is wrong.", 400)
+        try:
+            accounts.check_password(new)
+        except AccountError as exc:
+            raise ApiError(str(exc), 400) from None
+        hashed = await asyncio.to_thread(accounts.hash_password, new)
+        with self.lock:
+            self.store.change_account(account["id"], {"hash": hashed})
+            if account["id"] == accounts.FIRST_ACCOUNT:
+                self.store.set_secrets({accounts.FIRST_PASSWORD: None})
+        return web.json_response({"ok": True})
+
+    async def permissions(self, request):
+        return web.json_response(accounts.catalog())
+
+    # --- Accounts ---
+    async def list_accounts(self, request):
+        viewer = request["account"]
+        self._require(viewer, "s.view", "x.users")
+        with self.lock:
+            all_accounts = self.store.accounts()
+            current = self.store.account(viewer["id"]) or viewer
+        return web.json_response([self._present(account, current, all_accounts) for account in all_accounts])
+
+    async def create_account(self, request):
+        actor = request["account"]
+        self._require(actor, "x.users")
+        body = await _json_body(request)
+        name = body.get("name")
+        if isinstance(name, str):
+            name = name.strip()
+        try:
+            name = accounts.check_name(name)
+        except AccountError as exc:
+            raise ApiError(str(exc), 400) from None
+        permissions = body.get("permissions")
+        if permissions is None:
+            permissions = []
+        try:
+            permissions = accounts.check_permissions(permissions)
+        except AccountError as exc:
+            raise ApiError(str(exc), 400) from None
+        with self.lock:
+            existing = self.store.accounts()
+            if any(account["name"] == name for account in existing):
+                raise ApiError(f"The account {name} exists already.", 409)
+            current = self.store.account(actor["id"]) or actor
+            try:
+                accounts.check_change(current, None, {"permissions": permissions}, existing)
+            except AccountError as exc:
+                raise ApiError(str(exc), 409) from None
+        password = accounts.new_password()
+        hashed = await asyncio.to_thread(accounts.hash_password, password)
+        with self.lock:
+            try:
+                created = self.store.add_account(name, hashed, permissions)
+            except storage.StoreError as exc:
+                raise ApiError(str(exc), 409) from None
+            all_accounts = self.store.accounts()
+            current = self.store.account(actor["id"]) or actor
+        answer = self._present(created, current, all_accounts)
+        answer["password"] = password
+        return web.json_response(answer, status=201)
+
+    async def update_account(self, request):
+        actor = request["account"]
+        self._require(actor, "x.users")
+        body = await _json_body(request)
+        identifier = request.match_info["id"]
+        with self.lock:
+            target = self.store.account(identifier)
+        if target is None:
+            raise ApiError("No such account.", 404)
+        changes: dict = {}
+        if "name" in body:
+            name = body["name"]
+            if isinstance(name, str):
+                name = name.strip()
+            try:
+                changes["name"] = accounts.check_name(name)
+            except AccountError as exc:
+                raise ApiError(str(exc), 400) from None
+        if "permissions" in body and body["permissions"] is not None:
+            try:
+                changes["permissions"] = accounts.check_permissions(body["permissions"])
+            except AccountError as exc:
+                raise ApiError(str(exc), 400) from None
+        if "blocked" in body:
+            if not isinstance(body["blocked"], bool):
+                raise ApiError("blocked must be true or false.", 400)
+            changes["blocked"] = body["blocked"]
+        with self.lock:
+            all_accounts = self.store.accounts()
+            current = self.store.account(actor["id"]) or actor
+            if "name" in changes and any(account["id"] != identifier and account["name"] == changes["name"]
+                                         for account in all_accounts):
+                raise ApiError(f"The account {changes['name']} exists already.", 409)
+            try:
+                accounts.check_change(current, target, changes, all_accounts)
+            except AccountError as exc:
+                raise ApiError(str(exc), 409) from None
+            if not changes:
+                updated = target
+            else:
+                try:
+                    updated = self.store.change_account(identifier, changes)
+                except storage.StoreError as exc:
+                    status = 404 if "no such account" in str(exc).lower() else 409
+                    raise ApiError(str(exc), status) from None
+            fresh = self.store.accounts()
+            current = self.store.account(actor["id"]) or current
+        return web.json_response(self._present(updated, current, fresh))
+
+    async def renew_password(self, request):
+        actor = request["account"]
+        self._require(actor, "x.users")
+        identifier = request.match_info["id"]
+        with self.lock:
+            target = self.store.account(identifier)
+        if target is None:
+            raise ApiError("No such account.", 404)
+        with self.lock:
+            all_accounts = self.store.accounts()
+            current = self.store.account(actor["id"]) or actor
+            try:
+                accounts.check_change(current, target, {}, all_accounts)
+            except AccountError as exc:
+                raise ApiError(str(exc), 409) from None
+        password = accounts.new_password()
+        hashed = await asyncio.to_thread(accounts.hash_password, password)
+        with self.lock:
+            try:
+                self.store.change_account(identifier, {"hash": hashed})
+            except storage.StoreError as exc:
+                raise ApiError(str(exc), 404) from None
+            if identifier == accounts.FIRST_ACCOUNT:
+                self.store.set_secrets({accounts.FIRST_PASSWORD: None})
+        return web.json_response({"password": password})
+
+    async def delete_account(self, request):
+        actor = request["account"]
+        self._require(actor, "x.users")
+        identifier = request.match_info["id"]
+        with self.lock:
+            target = self.store.account(identifier)
+        if target is None:
+            raise ApiError("No such account.", 404)
+        with self.lock:
+            all_accounts = self.store.accounts()
+            current = self.store.account(actor["id"]) or actor
+            try:
+                accounts.check_change(current, target, {}, all_accounts, delete=True)
+            except AccountError as exc:
+                raise ApiError(str(exc), 409) from None
+            self.store.remove_account(identifier)
+            if identifier == accounts.FIRST_ACCOUNT:
+                self.store.set_secrets({accounts.FIRST_PASSWORD: None})
+        return web.json_response({"deleted": identifier})
+
+    # --- System views ---
+    async def summary(self, request):
+        def work():
+            view = self.runtime.view()
+            with self.lock:
+                active = self.store.active_commands()
+            running = next((row for row in active if row["status"] == "running"), None)
+            shown = running or (active[0] if active else None)
+            state = None
+            if shown is not None:
+                state = {"id": str(shown["id"]), "title": shown["title"], "status": shown["status"],
+                         "progress": shown.get("progress"),
+                         "waiting": len(active) - (1 if running is not None else 0)}
+                if shown.get("started"):
+                    state["started"] = shown["started"]
+            result = view.summary(command=state)
+            result["command"] = state
+            result["guard"] = True
+            return result
+        return web.json_response(await asyncio.to_thread(work))
+
+    async def overview(self, request):
+        self._require(request["account"], "s.view")
+        return web.json_response(await self._view_call(lambda view: view.overview()))
+
+    async def configuration(self, request):
+        self._require(request["account"], "s.view")
+        return web.json_response(await self._view_call(
+            lambda view: view.configuration(building=self.runtime.building())))
+
+    async def config_check(self, request):
+        self._require(request["account"], "s.view")
+        self._require(request["account"], "s.config")
+        body = await _json_body(request)
+        try:
+            changes = commands.parse_changes(body.get("changes"))
+        except commands.CommandError as exc:
+            raise ApiError(str(exc), 400) from None
+        return web.json_response(await self._view_call(lambda view: view.check(changes)))
+
+    async def images(self, request):
+        self._require(request["account"], "s.view")
+        return web.json_response(await self._view_call(
+            lambda view: view.images(building=self.runtime.building())))
+
+    async def image_digest(self, request):
+        account = request["account"]
+        self._require(account, "s.view")
+        self._require(account, "s.images")
+        body = await _json_body(request)
+        reference = body.get("reference")
+        reference = reference.strip() if isinstance(reference, str) else ""
+        view = await asyncio.to_thread(self.runtime.view)
+        if not view.settings.online:
+            raise ApiError("loaf is offline: looking up a version needs the internet.", 409)
+        try:
+            config.image_value(reference)
+        except ValueError as exc:
+            raise ApiError(str(exc), 400) from None
+        try:
+            digest = await asyncio.to_thread(self.runtime.engine.digest, reference)
+        except EngineError as exc:
+            raise ApiError(str(exc), 502) from None
+        resolved = f"{reference}@{digest}" if digest.startswith("sha256:") else f"{reference}@sha256:{digest}"
+        return web.json_response({"reference": resolved})
+
+    async def volumes(self, request):
+        self._require(request["account"], "s.view")
+        return web.json_response(await self._view_call(lambda view: view.volumes()))
+
+    async def secrets(self, request):
+        self._require(request["account"], "s.view", "x.secrets")
+        return web.json_response(await self._view_call(lambda view: view.secrets()))
+
+    async def show_secret(self, request):
+        self._require(request["account"], "x.secrets")
+        identifier = request.match_info["id"]
+        secret = luntu.SECRET.get(identifier)
+        with self.lock:
+            value = self.store.secrets().get(identifier) if secret is not None else None
+        if secret is None or not value:
+            raise ApiError("No such secret.", 404)
+        self._add_command(request["account"]["name"], "secret.show", {"secret": identifier},
+                          f"Show {secret.name}", [], "done", "shown, value not recorded")
+        return web.json_response({"value": value})
+
+    async def models(self, request):
+        self._require(request["account"], "s.view", "m.edit", "m.download")
+        return web.json_response(await self._view_call(lambda view: view.models()))
+
+    # --- Typed commands and activity ---
+    async def preview_command(self, request):
+        account = request["account"]
+        body = await _json_body(request)
+        kind = body.get("type")
+        if not isinstance(kind, str) or kind not in commands.COMMANDS:
+            raise ApiError("Unknown command.", 400)
+        definition = commands.COMMANDS[kind]
+        if definition.permission not in account["permissions"]:
+            raise ApiError(f'This account lacks the permission "{definition.permission}".', 403)
+
+        def work():
+            view = self.runtime.view()
+            normalized = commands.normalize(kind, body, view)
+            return commands.preview_result(kind, normalized, view)
+
+        try:
+            preview = await asyncio.to_thread(work)
+        except commands.CommandError as exc:
+            raise ApiError(str(exc), 409) from None
+        return web.json_response(preview)
+
+    async def start_command(self, request):
+        account = request["account"]
+        body = await _json_body(request)
+        kind = body.get("type")
+        if not isinstance(kind, str) or kind not in commands.COMMANDS:
+            raise ApiError("Unknown command.", 400)
+        definition = commands.COMMANDS[kind]
+        denial = f'This account lacks the permission "{definition.permission}".'
+        if definition.permission not in account["permissions"]:
+            self._refused(account, kind, body, denial)
+            raise ApiError(denial, 403)
+
+        def work():
+            view = self.runtime.view()
+            normalized = commands.normalize(kind, body, view)
+            preview = commands.preview_result(kind, normalized, view)
+            return normalized, preview
+
+        try:
+            normalized, preview = await asyncio.to_thread(work)
+        except commands.CommandError as exc:
+            self._refused(account, kind, body, str(exc))
+            raise ApiError(str(exc), 409) from None
+        title = preview["title"]
+        if title.endswith("?"):
+            title = title[:-1]
+        self.start()
+        with self.lock:
+            row = self.store.add_command(account["name"], kind, normalized, title, preview["docker"], "queued")
+        self._queue.put(row["id"])
+        return web.json_response({"id": str(row["id"]), "title": title, "status": "queued"}, status=202)
+
+    async def list_commands(self, request):
+        self._require(request["account"], "s.view")
+        try:
+            limit = int(request.query.get("limit", "100"))
+        except ValueError:
+            limit = 100
+        limit = max(1, limit)
+        before = None
+        if raw := request.query.get("before"):
+            try:
+                before = int(raw)
+            except ValueError:
+                before = None
+        with self.lock:
+            rows = self.store.commands(limit, before)
+        return web.json_response([self._entry(row) for row in rows])
+
+    async def command_detail(self, request):
+        account = request["account"]
+        identifier = request.match_info["id"]
+        try:
+            number = int(identifier)
+        except ValueError:
+            raise ApiError("No such command.", 404) from None
+        with self.lock:
+            row = self.store.command(number)
+        if row is None:
+            raise ApiError("No such command.", 404)
+        if "s.view" not in account["permissions"] and row["account"] not in (account["name"], account["id"]):
+            raise ApiError('This account lacks the permission "s.view".', 403)
+        return web.json_response(self._entry(row))
+
+
+def make_app(guard: Guard) -> web.Application:
+    @web.middleware
+    async def middleware(request, handler):
+        try:
+            guard.authenticate(request)
+            return await handler(request)
+        except ApiError as exc:
+            return web.json_response({"error": exc.message}, status=exc.status)
+        except commands.CommandError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        except AccountError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        except EngineError as exc:
+            return web.json_response({"error": str(exc)}, status=502)
+        except config.ConfigError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        except storage.StoreError as exc:
+            return web.json_response({"error": str(exc)}, status=500)
+        except web.HTTPException as exc:
+            message = "Not found." if exc.status == 404 else (exc.reason or "Request failed.")
+            return web.json_response({"error": message}, status=exc.status)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            LOG.exception("guard request failed")
+            return web.json_response({"error": str(exc) or "Internal error."}, status=500)
+
+    app = web.Application(middlewares=[middleware], client_max_size=1 << 20)
+    app.router.add_get("/health", guard.health)
+    app.router.add_post("/auth/sign-in", guard.auth_sign_in)
+    app.router.add_get("/auth/accounts/{id}", guard.auth_account)
+    app.router.add_get("/me", guard.me)
+    app.router.add_post("/me/password", guard.change_password)
+    app.router.add_get("/permissions", guard.permissions)
+    app.router.add_get("/accounts", guard.list_accounts)
+    app.router.add_post("/accounts", guard.create_account)
+    app.router.add_post("/accounts/{id}", guard.update_account)
+    app.router.add_post("/accounts/{id}/password", guard.renew_password)
+    app.router.add_delete("/accounts/{id}", guard.delete_account)
+    app.router.add_get("/system/summary", guard.summary)
+    app.router.add_get("/system/overview", guard.overview)
+    app.router.add_get("/system/config", guard.configuration)
+    app.router.add_post("/system/config/check", guard.config_check)
+    app.router.add_get("/system/images", guard.images)
+    app.router.add_post("/system/images/digest", guard.image_digest)
+    app.router.add_get("/system/volumes", guard.volumes)
+    app.router.add_get("/system/secrets", guard.secrets)
+    app.router.add_post("/system/secrets/{id}/show", guard.show_secret)
+    app.router.add_get("/system/models", guard.models)
+    app.router.add_post("/system/commands/preview", guard.preview_command)
+    app.router.add_post("/system/commands", guard.start_command)
+    app.router.add_get("/system/commands", guard.list_commands)
+    app.router.add_get("/system/commands/{id}", guard.command_detail)
+
+    async def startup(_app):
+        guard.start()
+
+    async def cleanup(_app):
+        guard.close()
+
+    app.on_startup.append(startup)
+    app.on_cleanup.append(cleanup)
+    return app
+
+
+def main() -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    raw = os.environ.get(luntu.ARGUMENTS, "[]")
+    try:
+        arguments = json.loads(raw)
+    except ValueError as exc:
+        print(f"LOAF_GUARD_ARGUMENTS is not JSON: {exc}", file=sys.stderr)
+        return 2
+    if not isinstance(arguments, list) or not all(isinstance(item, str) for item in arguments):
+        print("LOAF_GUARD_ARGUMENTS must be a JSON list of strings.", file=sys.stderr)
+        return 2
+    try:
+        port = int(os.environ.get(PORT_ENV, str(DEFAULT_PORT)))
+    except ValueError:
+        print(f"{PORT_ENV} must be a port number.", file=sys.stderr)
+        return 2
+    database = os.environ.get(storage.ENVIRONMENT, storage.DATABASE)
+    engine = Engine()
+    database_store = storage.Store(database)
+    try:
+        runtime = commands.Runtime(arguments, database_store, engine)
+        guard = Guard(runtime)
+        web.run_app(make_app(guard), host="0.0.0.0", port=port, access_log=None, print=None)
+    finally:
+        database_store.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

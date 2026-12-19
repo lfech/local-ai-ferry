@@ -22,12 +22,33 @@
 	const keys = $derived(Object.keys(edits));
 	const may = $derived(can('s.config'));
 	const value = (s: Setting) => edits[s.key] ?? s.value;
-	// A section of a service that is switched off (also by an unsaved edit) is greyed out.
+	const dependsOn = (s: Setting) => (s.depends ? all.find((x) => x.key === s.depends) : null);
+	const greyed = (s: Setting) => {
+		const parent = dependsOn(s);
+		return !!parent && value(parent) === 'false';
+	};
+	// A section of a service that is switched off, or of a chat tool whose parent is off, is greyed out.
 	const off = (s: Section) => {
 		const sw = s.switch ? all.find((x) => x.key === s.switch) : null;
-		return !!sw && value(sw) === 'false';
+		if (sw && value(sw) === 'false') return true;
+		const webui = all.find((x) => x.key === 'webui.enabled');
+		return ['terminal', 'mcpo', 'web-search'].includes(s.id) && !!webui && value(webui) === 'false';
+	};
+	const offReason = (s: Section) => {
+		const sw = s.switch ? all.find((x) => x.key === s.switch) : null;
+		return sw && value(sw) === 'false' ? 'Switch it on under General' : 'Chat (OpenWebUI) is off';
 	};
 	const section = $derived(data?.sections.find((s) => s.id === picked && !off(s)) ?? data?.sections[0]);
+	const blocks = (s: Section) => {
+		const out: { group: string; settings: Setting[] }[] = [];
+		for (const row of s.settings) {
+			const group = row.group ?? '';
+			const last = out[out.length - 1];
+			if (!last || last.group !== group) out.push({ group, settings: [row] });
+			else last.settings.push(row);
+		}
+		return out;
+	};
 	const count = (s: Section) => s.settings.filter((x) => x.key in edits).length;
 	const locked = $derived(!may || !!app.summary?.command);
 
@@ -39,6 +60,7 @@
 	function status(s: Setting): [string, string] | null {
 		if (!('state' in s)) return null; // only the General rows tell what their service does
 		if (s.key in edits) return [edits[s.key] === 'true' ? 'Starts when you apply' : 'Stops when you apply', 'accent'];
+		if (greyed(s)) return ['Waiting for Chat (OpenWebUI)', 'muted'];
 		return s.state ? [s.state, s.tone ?? 'muted'] : null;
 	}
 
@@ -62,13 +84,45 @@
 	const send = (type: 'config.save' | 'config.apply') => runCommand({ type, changes: { ...edits } });
 </script>
 
+{#snippet settingRow(s: Setting)}
+	{@const v = value(s)}
+	{@const st = status(s)}
+	{@const grey = greyed(s)}
+	<div class="row-set" class:greyed={grey} data-key={s.key}>
+		<div class="what">
+			<div class="label">{s.label}</div>
+			<div class="muted small">{s.help}</div>
+			{#if st}<div class="small tone-{st[1]}">{st[0]}</div>{/if}
+		</div>
+		<div class="how">
+			{#if s.kind === 'switch' || (s.kind === 'choice' && (s.choices?.length ?? 0) <= 4)}
+				{@const opts = s.kind === 'switch' ? ['true', 'false'] : (s.choices ?? [])}
+				<div class="seg" role="group" aria-label={s.label}>
+					{#each opts as o}<button aria-pressed={v === o} class:on={v === o} disabled={!may || grey} onclick={() => edit(s, o)}>{s.kind === 'switch' ? (o === 'true' ? 'On' : 'Off') : o}</button>{/each}
+				</div>
+			{:else if s.kind === 'choice'}
+				<select aria-label={s.label} value={v} disabled={!may || grey} onchange={(e) => edit(s, e.currentTarget.value)}>
+					{#each s.choices ?? [] as o}<option value={o}>{o}</option>{/each}
+				</select>
+			{:else}
+				<input aria-label={s.label} value={v} disabled={!may || grey} inputmode={s.kind === 'number' ? 'numeric' : undefined} autocomplete="off"
+					onchange={(e) => edit(s, e.currentTarget.value)} />
+			{/if}
+			{#if errors[s.key]}<div class="small error" role="alert">{errors[s.key]}</div>{/if}
+			{#if v !== s.default && may}
+				<button class="link small" data-testid="default-{s.key}" onclick={() => edit(s, s.default)}>Back to the default, {shownDefault(s)}</button>
+			{/if}
+		</div>
+	</div>
+{/snippet}
+
 <SystemPage id="config" title="Configuration"
 	note={may ? "Every setting lives here. loaf's shipped defaults filled this database on the first start." : 'You can look at every setting. Changing one needs the permission Change configuration.'}>
 	{#if data && section}
 		<div class="layout">
 			<div class="nav" role="group" aria-label="Sections">
 				{#each data.sections as s (s.id)}
-					<button class="item" class:on={section.id === s.id} data-testid="section-{s.id}" disabled={off(s)} title={off(s) ? 'Switch it on under General' : ''}
+					<button class="item" class:on={section.id === s.id} data-testid="section-{s.id}" disabled={off(s)} title={off(s) ? offReason(s) : ''}
 						aria-current={section.id === s.id ? 'true' : undefined} onclick={() => (picked = s.id)}>
 						<span class="grow">{s.title}</span>{#if count(s)}<span class="small count">{count(s)}</span>{/if}
 					</button>
@@ -76,38 +130,22 @@
 			</div>
 			<div class="main">
 				<div><h2>{section.title}</h2><p class="muted small">{section.help}</p></div>
-				<div class="card flush rows" data-testid="settings">
-					{#each section.settings as s (s.key)}
-						{@const v = value(s)}
-						{@const st = status(s)}
-						<div class="row-set" data-key={s.key}>
-							<div class="what">
-								<div class="label">{s.label}</div>
-								<div class="muted small">{s.help}</div>
-								{#if st}<div class="small tone-{st[1]}">{st[0]}</div>{/if}
-							</div>
-							<div class="how">
-								{#if s.kind === 'switch' || (s.kind === 'choice' && (s.choices?.length ?? 0) <= 4)}
-									{@const opts = s.kind === 'switch' ? ['true', 'false'] : (s.choices ?? [])}
-									<div class="seg" role="group" aria-label={s.label}>
-										{#each opts as o}<button aria-pressed={v === o} class:on={v === o} disabled={!may} onclick={() => edit(s, o)}>{s.kind === 'switch' ? (o === 'true' ? 'On' : 'Off') : o}</button>{/each}
-									</div>
-								{:else if s.kind === 'choice'}
-									<select aria-label={s.label} value={v} disabled={!may} onchange={(e) => edit(s, e.currentTarget.value)}>
-										{#each s.choices ?? [] as o}<option value={o}>{o}</option>{/each}
-									</select>
-								{:else}
-									<input aria-label={s.label} value={v} disabled={!may} inputmode={s.kind === 'number' ? 'numeric' : undefined} autocomplete="off"
-										onchange={(e) => edit(s, e.currentTarget.value)} />
-								{/if}
-								{#if errors[s.key]}<div class="small error" role="alert">{errors[s.key]}</div>{/if}
-								{#if v !== s.default && may}
-									<button class="link small" data-testid="default-{s.key}" onclick={() => edit(s, s.default)}>Back to the default, {shownDefault(s)}</button>
-								{/if}
-							</div>
-						</div>
-					{/each}
-				</div>
+				{#if section.id === 'general'}
+					<div class="blocks" data-testid="settings">
+						{#each blocks(section) as block (block.group)}
+							<section class="group">
+								{#if block.group}<h3 class="group-title" data-testid="config-group-{block.group.toLowerCase()}">{block.group}</h3>{/if}
+								<div class="card flush rows">
+									{#each block.settings as s (s.key)}{@render settingRow(s)}{/each}
+								</div>
+							</section>
+						{/each}
+					</div>
+				{:else}
+					<div class="card flush rows" data-testid="settings">
+						{#each section.settings as s (s.key)}{@render settingRow(s)}{/each}
+					</div>
+				{/if}
 			</div>
 		</div>
 		{#if keys.length}
@@ -140,8 +178,12 @@
 	.count { color: var(--accent); }
 	.main { flex: 99 1 420px; min-width: 0; display: grid; gap: 12px; }
 	.main p { margin: 2px 0 0; }
+	.blocks { display: grid; gap: 14px; }
+	.group { display: grid; gap: 6px; }
 	.row-set { display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: center; padding: 11px 16px; border-bottom: 1px solid var(--line); }
 	.row-set:last-child { border-bottom: 0; }
+	.row-set.greyed { opacity: 0.5; }
+	.group-title { margin: 0; padding: 0 4px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; color: var(--muted); }
 	.what { flex: 1 1 260px; }
 	.label { font-weight: 600; }
 	.how { flex: 0 1 250px; display: grid; gap: 3px; }

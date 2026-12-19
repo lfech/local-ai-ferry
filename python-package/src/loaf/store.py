@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS accounts (
 CREATE TABLE IF NOT EXISTS commands (
     id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT NOT NULL, account TEXT NOT NULL, type TEXT NOT NULL,
     arguments TEXT NOT NULL, title TEXT NOT NULL, docker TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL,
-    result TEXT, started TEXT, finished TEXT);
+    result TEXT, started TEXT, finished TEXT, log TEXT NOT NULL DEFAULT '', progress TEXT);
 CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
 ACTIVE = ("queued", "running")
@@ -64,8 +64,9 @@ class Store:
     """The open database. Every method takes and returns plain JSON values, so that RemoteStore can call it."""
 
     # The methods that RemoteStore may call.
-    REMOTE = ("snapshot", "fill", "save", "mark_applied", "set_secrets", "accounts", "add_account", "change_account",
-              "remove_account", "set_facts", "export_accounts", "imported_accounts", "write_files")
+    REMOTE = ("snapshot", "fill", "save", "mark_applied", "set_secrets", "settings", "pending", "applied", "secrets",
+              "secret_times", "facts", "accounts", "add_account", "change_account", "remove_account", "set_facts",
+              "export_accounts", "imported_accounts", "write_files")
 
     def __init__(self, path: str | os.PathLike):
         # The guard runs as the project's owner and Luntu's helpers as user 1000; both share the file through its group.
@@ -76,6 +77,12 @@ class Store:
             self.db.execute("PRAGMA foreign_keys=ON")
             self.db.execute("PRAGMA secure_delete=ON")
             self.db.executescript(SCHEMA)
+            # Add the activity columns to databases created by earlier versions.
+            columns = {row["name"] for row in self.db.execute("PRAGMA table_info(commands)")}
+            if "log" not in columns:
+                self.db.execute("ALTER TABLE commands ADD COLUMN log TEXT NOT NULL DEFAULT ''")
+            if "progress" not in columns:
+                self.db.execute("ALTER TABLE commands ADD COLUMN progress TEXT")
         except sqlite3.Error as exc:
             raise StoreError(f"Cannot open the settings database: {exc}") from exc
         finally:
@@ -216,13 +223,14 @@ class Store:
         return {**dict(row), "arguments": json.loads(row["arguments"]), "docker": json.loads(row["docker"])}
 
     def add_command(self, account: str, kind: str, arguments: Mapping, title: str, docker: list[str], status: str,
-                    result: str | None = None) -> dict:
+                    result: str | None = None, *, log: str = "", progress: str | None = None,
+                    started: str | None = None) -> dict:
         time_ = now()
         cursor = self.db.execute(
-            "INSERT INTO commands (time, account, type, arguments, title, docker, status, result, finished) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (time_, account, kind, json.dumps(arguments), title, json.dumps(docker), status, result,
-             None if status in ACTIVE else time_))
+            "INSERT INTO commands (time, account, type, arguments, title, docker, status, result, started, finished, "
+            "log, progress) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (time_, account, kind, json.dumps(arguments), title, json.dumps(docker), status, result, started,
+             None if status in ACTIVE else time_, log, progress))
         self.db.execute("DELETE FROM commands WHERE id <= ?", (cursor.lastrowid - COMMANDS_KEPT,))
         return self.command(cursor.lastrowid)
 

@@ -153,8 +153,10 @@ class CleanupTests(StockDefaultsTestCase):
         self.git("add", "-f", str(tracked.relative_to(self.project)))
         before = self.git("status", "--porcelain")
         self.assertEqual(self.invoke("--full", "--force")[0], 0)
-        for path in (key, other_secret, custom_key, source, backup, temp_backup, tracked):
+        # An old secret_file path is ignored: credentials are the kept config/secrets folder, not arbitrary paths.
+        for path in (key, other_secret, source, backup, temp_backup, tracked):
             self.assertEqual(path.read_bytes(), b"fixture")
+        self.assertFalse(custom_key.exists())
         self.assertEqual(dist_backup.read_bytes(), custom_archive)
         self.assertEqual((self.project / "config/config.ini").read_bytes(), overrides)
         self.assertEqual(self.git("status", "--porcelain"), before)
@@ -215,19 +217,20 @@ class CleanupTests(StockDefaultsTestCase):
         self.assertIn(f"Keep {notes.parent}", output)
         self.assertEqual(notes.read_bytes(), b"fixture")
 
-    # Invalid config aborts cleanup so credentials are never misclassified.
-    def test_full_refuses_to_remove_caches_with_invalid_configuration(self):
-        key = self.put(self.project / "data/install-cache/private", b"k" * 32)
+    # Credentials live in config/secrets, so an invalid config never makes cleanup remove a former secret path.
+    def test_full_keeps_credentials_whatever_the_configuration_says(self):
+        key = self.put(self.project / "config/secrets/terminal-server.secret", b"k" * 32)
+        cache = self.put(self.project / "data/install-cache/private", b"c" * 16)
         self.put(self.project / "config/config.ini",
                  b"[terminal_server]\nsecret_file = data/install-cache/private\n[webui]\nport = invalid\n")
-        for options in (("--dry-run",), ()):
-            with self.subTest(options=options):
-                status, output = self.invoke("--full", *options)
-                self.assertEqual(status, 1, output)
-                self.assertIn("[webui] port", output)
-                self.assertNotIn("Would remove", output)
-                self.assertEqual(key.read_bytes(), b"k" * 32)
-                self.assertTrue(self.runtime.is_dir())
+        status, output = self.invoke("--full", "--dry-run")
+        self.assertEqual(status, 0, output)
+        self.assertTrue(key.is_file())
+        self.assertEqual(cache.read_bytes(), b"c" * 16)
+        status, output = self.invoke("--full", "--force")
+        self.assertEqual(status, 0, output)
+        self.assertEqual(key.read_bytes(), b"k" * 32)
+        self.assertFalse(cache.exists())
 
     # An active project or runtime lock blocks cleanup until the holder exits.
     def test_busy_project_or_runtime_prevents_cleanup(self):

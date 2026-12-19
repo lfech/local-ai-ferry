@@ -14,7 +14,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from loaf import cli, setup, statusline
+from loaf import cli, luntu, setup, statusline
 from tests import ROOT, StockDefaultsTestCase
 
 
@@ -73,7 +73,8 @@ class SetupTests(StockDefaultsTestCase):
             actions["install_test_packages"].assert_called_once_with(project, system=False, allow_downloads=True)
             self.assertEqual(actions["create_test_repository"].call_args.args[1],
                              setup.data_path(project, setup.TEST_REPOSITORY_DIR))
-            self.assertEqual((project / cli.config.TERMINAL_SECRET).stat().st_mode & 0o777, 0o600)
+            # Setup creates the settings and never a secret file; Luntu's first start fills the database.
+            self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
             self.assertEqual((project / "config/models.ini").read_bytes(),
                              (cli.assets.config_dir() / "models.ini").read_bytes())
             self.assertIn("source .venv/bin/activate", output.getvalue().replace(str(project) + "/", ""))
@@ -92,14 +93,11 @@ class SetupTests(StockDefaultsTestCase):
                 self.assertEqual(cli.main(["--project-dir", directory, "setup", "-apt-repository"]), 0)
                 # Without --verbose, each part is one bare status line; the log keeps the skip reasons.
                 self.assertIn("Cache and install Docker: [skip]\n", output.getvalue())
-                self.assertIn("Create the terminal server key: [skip]\n", output.getvalue())
-                self.assertIn("Create the terminal server key: [skip]\nCreate the insight secrets: [skip]\n", output.getvalue())
                 self.assertIn("Cache and install the NVIDIA toolkit: [ok]\n", output.getvalue())
                 self.assertNotIn("Debian 12", output.getvalue())
                 self.assertIn("Skip: The Docker packages need Debian 12",
                               setup.data_path(project, cli.SETUP_LOG).read_text())
-                self.assertIn("Skipped docker, terminal-server-key, insight-key. Run loaf setup "
-                              "docker terminal-server-key insight-key after resolving the reasons "
+                self.assertIn("Skipped docker. Run loaf setup docker after resolving the reasons "
                               "that loaf --verbose setup shows.", output.getvalue())
                 actions["install_toolkit"].assert_called_once()
                 actions["create_test_repository"].assert_not_called()
@@ -116,42 +114,18 @@ class SetupTests(StockDefaultsTestCase):
                 cli.main(["setup", old])
             self.assertIn(f"setup part {old} is now {new}.", errors.getvalue())
 
-    # The key part touches only the configured path and keeps an existing key.
-    def test_key_only_uses_the_configured_path_and_preserves_existing_key(self):
+    # The removed key parts name the first start and the secrets command, and change nothing.
+    def test_removed_key_parts_point_to_the_settings_database(self):
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
-            config_dir = project / "settings"
-            config_dir.mkdir()
-            (config_dir / "config.ini").write_text("[terminal_server]\nsecret_file=private/terminal.key\n")
-            key = project / "private/terminal.key"
-            command = ["--project-dir", directory, "setup", "--config-dir", str(config_dir), "terminal-server-key"]
-
-            with (
-                host_actions() as actions,
-                patch.object(setup, "prepare_configuration") as configuration,
-                redirect_stdout(StringIO()) as log,
-            ):
-                self.assertEqual(cli.main([*command, "--dry-run"]), 0)
-                self.assertFalse(key.parent.exists())
-                self.assertEqual(cli.main(command), 0)
-                original = key.read_bytes()
-                self.assertEqual(cli.main(command), 0)
-                self.assertEqual(key.read_bytes(), original)
-                self.assertIn("Create the terminal server key: [kept]\n", log.getvalue())
-                self.assertEqual(cli.main([*command, "--force"]), 0)
-
-            self.assertNotEqual(key.read_bytes(), original)
-            self.assertIn("Create the terminal server key: [ok]\n"
-                          "  Note: The next Open WebUI start updates its terminal connection to the new key.\n",
-                          log.getvalue())
-            self.assertEqual(key.stat().st_mode & 0o777, 0o600)
-            self.assertNotIn(original.decode(), log.getvalue())
-            self.assertEqual(list(key.parent.iterdir()), [key])
+            for part in cli.NO_KEY_PARTS:
+                with self.subTest(part=part), redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit) as raised:
+                    cli.main(["--project-dir", directory, "setup", part])
+                self.assertEqual(raised.exception.code, 2)
+                self.assertIn(f"setup part {part} is gone: the first 'loaf run' creates every secret", errors.getvalue())
+                self.assertIn("loaf secrets renew NAME", errors.getvalue())
             self.assertFalse((project / "config").exists())
-
-            for action in actions.values():
-                action.assert_not_called()
-            configuration.assert_not_called()
+            self.assertFalse((project / "config/secrets").exists())
 
     # A part owned by the other installation channel is refused.
     def test_parts_that_belong_to_the_other_installation_are_refused(self):
@@ -161,7 +135,7 @@ class SetupTests(StockDefaultsTestCase):
                 (("setup", "docs"), None, "setup docs does not apply to a source checkout. It carries its own guides"),
                 (("setup", "venv"), Path(directory) / "runtime",
                  "setup venv does not apply to a standalone or wheel deployment. Its parts are docker, toolkit, "
-                 "test-packages, config, terminal-server-key, insight-key, apt-repository, signature-key."),
+                 "test-packages, config, apt-repository, signature-key."),
             ):
                 with (self.subTest(arguments=arguments), patch.object(setup, "bundled_release", return_value=bundled),
                       redirect_stderr(StringIO()) as errors, self.assertRaises(SystemExit)):
@@ -232,12 +206,12 @@ class SetupTests(StockDefaultsTestCase):
                 actions[name].assert_called_once()
             # The fixture defaults disable the terminal server, so its key and repository wait until it is enabled.
             actions["create_test_repository"].assert_not_called()
-            self.assertIn("Skipped terminal-server-key, insight-key, apt-repository.", log.getvalue())
+            self.assertIn("Skipped apt-repository.", log.getvalue())
             self.assertIn("Deployment ready", log.getvalue())
             self.assertTrue((project / "config/config.ini").is_file())
             self.assertTrue((project / "config/models.ini").is_file())
             self.assertTrue((project / "docs/README.md").is_file())
-            self.assertFalse((project / cli.config.TERMINAL_SECRET).exists())
+            self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
             self.assertFalse((project / "docker-project").exists())
 
     # Root in another user's project needs --allow-root for state-changing commands.
@@ -301,7 +275,7 @@ class SetupTests(StockDefaultsTestCase):
             for name in HOST_ACTIONS[:-2]:
                 actions[name].assert_not_called()
             self.assertIn(str(setup.data_path(project, setup.PYTHON_WHEEL_DIR)), output.getvalue())
-            self.assertFalse((project / cli.config.TERMINAL_SECRET).exists())
+            self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
 
     # Test-package setup reports unusable environments instead of guessing a fix.
     def test_setup_test_packages_reports_unusable_environments(self):
@@ -526,7 +500,7 @@ class SetupTests(StockDefaultsTestCase):
             for name in HOST_ACTIONS[1:]:
                 actions[name].assert_not_called()
             self.assertFalse((project / "config/config.ini").exists())
-            self.assertFalse((project / cli.config.TERMINAL_SECRET).exists())
+            self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
 
     # Release setup creates a project once and keeps local changes.
     def test_release_setup_creates_a_project_and_reuses_it(self):
@@ -555,7 +529,7 @@ class SetupTests(StockDefaultsTestCase):
                 # Setup copies the model list in effect; a later setup keeps the project's changes.
                 self.assertEqual((project / "config/models.ini").read_bytes(),
                                  (cli.assets.config_dir() / "models.ini").read_bytes())
-                self.assertFalse((project / cli.config.TERMINAL_SECRET).exists())
+                self.assertFalse((project / "config" / luntu.SECRETS_FOLDER).exists())
                 # The project uses this loaf's Docker project without a docker-project link.
                 self.assertFalse((project / "docker-project").exists())
 
@@ -599,7 +573,7 @@ class SetupTests(StockDefaultsTestCase):
             command = ["--project-dir", directory, "setup"]
             with patch.object(setup, "bundled_release", return_value=project / "runtime"):
                 # Without named parts, --force would replace the settings and guides of a whole deployment.
-                for parts in ((), ("all",), ("all", "terminal-server-key")):
+                for parts in ((), ("all",)):
                     with self.subTest(parts=parts), redirect_stderr(StringIO()) as errors, \
                             self.assertRaises(SystemExit) as raised:
                         cli.main([*command, *parts, "--force"])
@@ -1554,39 +1528,3 @@ class TestRepositoryTests(StockDefaultsTestCase):
         # --reinstall also downloads a requested package that the terminal image already has.
         self.assertIn('install -y --download-only --reinstall "$@"', setup.TEST_REPOSITORY_SCRIPT)
         subprocess.run(["sh", "-n", "-c", setup.TEST_REPOSITORY_SCRIPT], check=True)
-
-
-# CFG-5: the secrets folder is owner-only in a project and shared with the group in the system deployment.
-class SecretsDirectoryTests(unittest.TestCase):
-    def test_a_project_folder_is_owner_only_and_an_existing_folder_keeps_its_mode(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            old = os.umask(0o022)
-            try:
-                made = setup.make_secrets_directory(root / "config/secrets")
-                self.assertEqual((made.stat().st_mode & 0o7777, (root / "config").stat().st_mode & 0o7777),
-                                 (0o700, 0o755))
-                key = root / "config/secrets/terminal-server.secret"
-                setup.ensure_terminal_key(key)
-                self.assertEqual(key.stat().st_mode & 0o777, 0o600)
-                # A folder that exists is not changed, nor is the directory that holds a custom key.
-                (root / "own").mkdir()
-                setup.make_secrets_directory(root / "own")
-                setup.make_secrets_directory(root)
-                self.assertEqual((root / "own").stat().st_mode & 0o7777, 0o755)
-                self.assertEqual(root.stat().st_mode & 0o7777, 0o700)
-            finally:
-                os.umask(old)
-
-    def test_the_system_folder_is_setgid_for_the_group(self):
-        with tempfile.TemporaryDirectory() as folder:
-            group = grp.getgrgid(os.getgid()).gr_name
-            etc = Path(folder) / "etc"
-            etc.mkdir(mode=0o750)
-            made = setup.make_secrets_directory(etc / "secrets", group)
-            self.assertEqual((made.stat().st_mode & 0o7777, made.stat().st_gid), (0o2770, os.getgid()))
-            # Every secret below it is group-readable only.
-            insight_file = made / "insight-openlit.secret"
-            with redirect_stdout(StringIO()):
-                setup.ensure_insight_secrets(insight_file, "A=1\n", "OpenLIT", group=group)
-            self.assertEqual((insight_file.stat().st_mode & 0o777, insight_file.stat().st_gid), (0o640, os.getgid()))

@@ -639,10 +639,10 @@ class CommandTests(StockDefaultsTestCase):
         self.project = Path(folder.name).resolve()
         (self.project / "config").mkdir()
         (self.project / "config/config.ini").write_text("[launcher]\nnamespace = v2\n", encoding="utf-8")
-        # No serving profile runs unless a test says so.
-        state = patch("loaf.cli.serving_state", return_value=cli.ServingState((), False))
-        self.state = state.start()
-        self.addCleanup(state.stop)
+        # No chat service runs unless a test says so.
+        running = patch("loaf.cli.running_services", return_value=set())
+        self.running = running.start()
+        self.addCleanup(running.stop)
 
     def invoke(self, *arguments):
         output, errors = io.StringIO(), io.StringIO()
@@ -697,8 +697,8 @@ class CommandTests(StockDefaultsTestCase):
         self.assertEqual(path.read_text(encoding="utf-8"), CHAT)
         self.assertEqual(models.local_path(path).read_text(encoding="utf-8"), f"[models.chat.Mine]\npath = {gguf}\n")
         self.assertEqual([entry.ollama_name for entry in models.read(path).chat], ["small:latest", "mine:latest"])
-        self.assertIn("No serving profile ran. Next: ", output)
-        self.assertIn("run offline", output)
+        self.assertIn("The chat services do not run. Next: ", output)
+        self.assertIn("run chat", output)
 
     # A folder in Hugging Face layout becomes a research model entry.
     def test_model_import_of_a_safetensors_folder_adds_a_research_entry(self):
@@ -1005,41 +1005,58 @@ class CommandTests(StockDefaultsTestCase):
         # Without a Modelfile the same folder can still be a research model.
         self.assertEqual(read(f"[models.research.vision]\npath = {folder}\n").research[0].path, folder)
 
-    # A running serving profile stops for the import and starts again, on CPU when it served on CPU.
+    # A running chat service stops for the import and starts again, on CPU when it served on CPU.
     def test_model_import_resumes_the_serving_profile_that_ran(self):
         path = self.write(CHAT)
         for cpu in (False, True):
             gguf = self.local_gguf()
-            self.state.return_value = cli.ServingState(("online",), cpu)
-            order = []
+            order, plans = [], []
+            original = cli.service_plan
+
+            def plan_spy(settings, chosen, *, recreate=False, timeout, cpu=False, exact=False):
+                plans.append((tuple(chosen), cpu, exact))
+                result = original(settings, chosen, recreate=recreate, timeout=timeout, cpu=cpu, exact=exact)
+                order.append(("plan", [step.arguments[0] for step in result]))
+                return result
+
             with self.subTest(cpu=cpu), \
-                    patch("loaf.cli.Compose.execute", side_effect=lambda step: order.append(("stop", step.arguments[0]))), \
-                    patch.object(models, "import_models", side_effect=lambda *a, **k: order.append(("import",))), \
-                    patch("loaf.cli.execute_plan", side_effect=lambda compose, steps, **k: order.append(
-                        ("start", [step.arguments[0] for step in steps], compose.files))):
+                    patch("loaf.cli.running_services", return_value={"ollama", "webui"}), \
+                    patch("loaf.cli.connect") as connect, \
+                    patch("loaf.cli.serves_on_cpu", return_value=cpu), \
+                    patch("loaf.cli.service_plan", side_effect=plan_spy), \
+                    patch("loaf.cli.Compose.execute", side_effect=lambda step: order.append(("step", step.arguments[0]))), \
+                    patch.object(models, "import_models", side_effect=lambda *a, **k: order.append(("import",))):
                 code, output, errors = self.invoke("model", "import", str(gguf), "--as", f"mine{cpu}",
                                                    "--models-file", str(path))
-                self.assertEqual(code, 0, errors)
-                self.assertEqual([entry[0] for entry in order], ["stop", "import", "start"])
-                files = order[2][2]
-                self.assertEqual(any(file.name == "compose.cpu.yml" for file in files), cpu)
-                self.assertIn("up", order[2][1])
-                self.assertIn("The online serving profile runs again.", output)
-                self.assertNotIn("Next:", output)
+            self.assertEqual(code, 0, errors)
+            self.assertEqual(order[:2], [("step", "stop"), ("import",)])
+            self.assertEqual(plans, [(("ollama", "webui"), cpu, True)])
+            self.assertIn(("step", "up"), order)
+            self.assertLess(order.index(("import",)), order.index(("step", "up")))
+            self.assertIn("Ollama and Open WebUI run again.", output)
+            self.assertNotIn("Next:", output)
+            connect.assert_called_once()
 
     # A failing import still starts serving again and adds no entry; a failing Docker query changes nothing.
     def test_model_import_failures_resume_serving_and_leave_the_list_alone(self):
         path = self.write(CHAT)
         gguf = self.local_gguf()
-        self.state.return_value = cli.ServingState(("offline",), False)
-        with patch("loaf.cli.Compose.execute"), patch("loaf.cli.execute_plan") as started, \
+        with patch("loaf.cli.running_services", return_value={"ollama"}), patch("loaf.cli.connect"), \
+                patch("loaf.cli.serves_on_cpu", return_value=False), \
+                patch("loaf.cli.service_plan",
+                      return_value=[cli.Step(("offline",), ("up", "-d"), "start")]) as started, \
+                patch("loaf.cli.Compose.execute") as execute, \
                 patch.object(models, "import_models", side_effect=models.ModelError("import failed")):
             code, _, errors = self.invoke("model", "import", str(gguf), "--as", "mine", "--models-file", str(path))
         self.assertEqual((code, "import failed" in errors), (1, True))
         started.assert_called_once()
+        started_args = started.call_args.args
+        self.assertEqual(started_args[1], ["ollama"])
+        self.assertEqual([call.args[0].arguments for call in execute.call_args_list],
+                         [("stop", *cli.MODEL_VOLUME_SERVICES), ("up", "-d")])
         self.assertEqual(path.read_text(encoding="utf-8"), CHAT)
-        self.state.side_effect = cli.DockerQueryError("no docker")
-        with patch("loaf.cli.Compose.execute") as execute, patch("loaf.cli.execute_plan") as started, \
+        with patch("loaf.cli.running_services", side_effect=cli.DockerQueryError("no docker")), \
+                patch("loaf.cli.Compose.execute") as execute, patch("loaf.cli.service_plan") as started, \
                 patch.object(models, "import_models") as imported:
             code, _, errors = self.invoke("model", "import", str(gguf), "--as", "mine", "--models-file", str(path))
         self.assertEqual((code, "no docker" in errors), (1, True))
@@ -1048,13 +1065,16 @@ class CommandTests(StockDefaultsTestCase):
         imported.assert_not_called()
         self.assertEqual(path.read_text(encoding="utf-8"), CHAT)
 
-    # download models does not resume: it never asks which profile runs.
+    # download models does not resume: it never asks which services run.
     def test_download_models_does_not_resume_serving(self):
         path = self.write(CHAT)
-        with patch("loaf.cli.models_command") as command, patch("loaf.cli.Compose.execute"):
-            self.invoke("download", "models", "--models-file", str(path), "--dry-run")
-        self.assertFalse(command.call_args.kwargs.get("resume", False))
-        self.state.assert_not_called()
+        with patch("loaf.cli.running_services") as running, patch("loaf.cli.Compose.execute") as execute, \
+                patch("loaf.cli.subprocess.run") as run:
+            code, output, errors = self.invoke("download", "models", "--models-file", str(path), "--dry-run")
+        self.assertEqual(code, 0, errors)
+        running.assert_not_called()
+        execute.assert_not_called()
+        run.assert_not_called()
 
     # Paths that a models.ini line cannot hold are refused, and an entry that does not read back is undone.
     def test_model_import_refuses_unholdable_paths_and_undoes_a_bad_append(self):
@@ -1119,7 +1139,7 @@ class ModelRemoveMessageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             ini = Path(folder) / "models.ini"
             ini.write_text(ini_text, encoding="utf-8")
-            args = MagicMock(dry_run=False, yes=True, verbose=0)
+            args = MagicMock(dry_run=False, yes=True, verbose=0, research=False)
             scope = MagicMock(project_dir=Path(folder), namespace="t")
             output = io.StringIO()
             with patch.object(cli.training, "chat_exists", return_value=True), \

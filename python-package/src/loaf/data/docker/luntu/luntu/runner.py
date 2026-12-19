@@ -691,7 +691,15 @@ def make_app(runner: Runner) -> web.Application:
             idle = (b[3] + b[4]) - (a[3] + a[4])
             if total > 0:
                 info["cpu"] = round(100 * (1 - idle / total), 1)
-        except (OSError, ValueError, IndexError):
+            memory = {}
+            for line in Path("/proc/meminfo").read_text().splitlines():
+                name, _, value = line.partition(":")
+                if name in ("MemTotal", "MemAvailable"):
+                    memory[name] = int(value.strip().split()[0]) // 1024
+            if "MemTotal" in memory and "MemAvailable" in memory:
+                info["memory_total_mib"] = memory["MemTotal"]
+                info["memory_used_percent"] = round(100 * (1 - memory["MemAvailable"] / memory["MemTotal"]), 1)
+        except (OSError, ValueError, IndexError, ZeroDivisionError):
             pass
         return web.json_response(info)
 

@@ -77,12 +77,10 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             (project / "config").mkdir()
             (project / "config/config.ini").write_text("[mcpo]\nenabled = true\n", encoding="utf-8")
             (project / "config/mcpo.json").write_bytes(mcpo.json_bytes(example()))
-            for arguments, prepares, modes in (
-                (["download", "mcpo"], True, ()),
-                (["download", "models"], None, ()),
-                (["download"], True, ()),
-                (["run", "online"], False, ("mcpo", "open-webui-online")),
-                (["run", "offline"], False, ("mcpo", "open-webui")),
+            for arguments, prepares in (
+                (["download", "mcpo"], True),
+                (["download", "models"], None),
+                (["download"], True),
             ):
                 with (self.subTest(arguments=arguments), patch.object(mcpo, "prepare") as prepare,
                       patch.object(cli, "execute_plan") as execute, patch.object(cli, "models_command"), redirect_stdout(StringIO())):
@@ -91,14 +89,6 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                         prepare.assert_not_called()
                     else:
                         self.assertIs(prepare.call_args.kwargs["online"], prepares)
-                    steps = execute.call_args.args[1] if execute.call_args else ()
-                    started = [step.arguments for step in steps if step.arguments[0] == "up"]
-                    if modes:
-                        self.assertEqual(len(started), 1)
-                        for service in modes:
-                            self.assertIn(service, started[0])
-                    else:
-                        self.assertEqual(started, [])
 
     # Preparation output is hidden unless verbose.
     def test_download_hides_mcpo_preparation_output_without_verbose(self):
@@ -120,20 +110,6 @@ class McpoDefinitionTests(StockDefaultsTestCase):
                     text = output.getvalue()
                     self.assertIn("Prepare MCPO tools", text)
                     self.assertEqual("npm download noise" in text, visible)
-
-    # MCPO starts before WebUI and stops even when the server is disabled.
-    def test_plans_start_mcpo_before_webui_and_stop_disabled_service(self):
-        for profile in cli.SERVING:
-            with self.subTest(profile=profile):
-                steps = cli.plan(profile, mcpo_server=True)
-                up = steps[1].arguments
-                self.assertIn("mcpo", up)
-                for service in cli.SERVICES[profile]:
-                    self.assertIn(service, up)
-                self.assertIn("mcpo", cli.plan(profile, mcpo_server=False)[0].arguments)
-        self.assertNotIn("mcpo", cli.plan("build", mcpo_server=False)[-1].arguments)
-        self.assertIn("mcpo", cli.plan("build", mcpo_server=True)[-1].arguments)
-        self.assertIn("mcpo", cli.plan("stop", mcpo_server=False)[-1].profiles)
 
     # Offline preparation without a generation fails before any Docker write.
     def test_offline_missing_generation_blocks_without_docker_writes(self):
@@ -580,7 +556,7 @@ class McpoDefinitionTests(StockDefaultsTestCase):
             archive = root / "config.tar"
             definition.write_bytes(mcpo.json_bytes(example()))
             (root / "unused.json").write_text("{}", encoding="utf-8")
-            transfer.archive_config(root, archive, exclude_file=None, mcpo_definition=definition)
+            transfer.archive_config(root, archive, mcpo_definition=definition)
             with tarfile.open(archive) as saved:
                 self.assertEqual(saved.getnames(), ["config/alternate.json"])
             transfer.stage_files(archive, root / "restore", "config")

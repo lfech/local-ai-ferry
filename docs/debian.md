@@ -86,7 +86,7 @@ socket. If your account was just added to the `docker` group, log out and back
 in so the next shell inherits the membership. Check the current shell with
 `id -nG`. The group grants root-level control of the host.
 
-The system deployment writes its exports to `/var/lib/loaf/exports`, the default `[transfer] export_dir`;
+The system deployment writes its exports to `/var/lib/loaf/exports`, the default `[transfer] backup_dir`;
 `loaf --system export` and `loaf --system import` use that folder ([Debian export](transfer.md#debian-export)).
 
 loaf shares its files through the same group, as Docker shares its socket:

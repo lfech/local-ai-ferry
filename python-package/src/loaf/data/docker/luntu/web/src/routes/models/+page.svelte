@@ -3,7 +3,6 @@
 	import { api, ACTIVE, type ExportCheck, type Models, type OllamaModel, type Project, type Run } from '../../lib/api';
 	import { can, fail } from '../../lib/app.svelte';
 	import { bytes, num } from '../../lib/util';
-	import DownloadBox from '../../lib/DownloadBox.svelte';
 	import RunCard from '../../lib/RunCard.svelte';
 	import Icon from '../../lib/Icon.svelte';
 
@@ -342,11 +341,6 @@
 	{#if m === null}
 		<div class="muted">Loading...</div>
 	{:else}
-		{#if can('m.download')}
-			<h2>Download from Hugging Face</h2>
-			<DownloadBox kind="model" />
-		{/if}
-
 		<h2>Research models (Luntu)</h2>
 		{#if m.models.length}
 			<div class="card" style="padding:0;overflow-x:auto" data-testid="research-models">
@@ -381,6 +375,7 @@
 			<p class="muted">No research model yet. Import one with <span class="mono">loaf model</span> on the host.</p>
 		{/if}
 
+		<h2>Checkpoints</h2>
 		{#if can('r.run')}
 		<div class="card" data-testid="promote-model-form">
 			<h3>Create research model from checkpoint</h3>
@@ -419,7 +414,6 @@
 			</div>
 		{/if}
 
-		<h2>Checkpoints</h2>
 		{#if checkpointGroups.length}
 			<div class="stack" data-testid="model-checkpoints">
 				{#each checkpointGroups as group (group.id)}

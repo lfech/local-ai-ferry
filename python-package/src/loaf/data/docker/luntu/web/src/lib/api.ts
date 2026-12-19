@@ -103,6 +103,7 @@ export interface Source {
 	types: Record<string, number>;
 	mode: 'import' | 'prepare';
 	truncated: boolean;
+	storage?: 'Host folder' | 'Docker volume';
 	prepared: {
 		run: Id; status: RunStatus; progress?: number; phase?: string;
 		failed?: number; failed_percent?: number; failed_total_percent?: number;
@@ -238,6 +239,9 @@ export interface Gpus {
 	running: number;
 	queued: number;
 	cpu?: number | null; // host CPU usage percentage
+	memory_total_mib?: number | null;
+	memory_used_percent?: number | null;
+	error?: string | null;
 }
 export interface ExportInfo {
 	checkpoint: string; // /runs/luntu/.../checkpoint-N
@@ -312,6 +316,13 @@ export const api = {
 	importDataset: (id: Id, project?: Id, name?: string) =>
 		post<Upload>('datasets/import', { id, ...(project === undefined ? {} : { project }), ...(name ? { name } : {}) }),
 	sources: () => get<Source[]>('sources'),
+	/** Uploads a .tar/.tar.gz/.tgz archive as an unprepared source folder. */
+	uploadSource: (name: string, file: File) => {
+		const f = new FormData();
+		f.append('name', name);
+		f.append('file', file);
+		return post<Source>('sources', f);
+	},
 	/** Validates and concatenates the JSONL files of a source folder into one dataset. */
 	importSource: (name: string, project?: Id) => post<Upload>(`sources/${q(name)}/import`, project === undefined ? {} : { project }),
 	/** Queues a prepare job that turns the folder into a pt corpus; follow it as a run. */
