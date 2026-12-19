@@ -8,6 +8,8 @@ export function runTitle(run: Pick<Run, 'type' | 'title' | 'recipe' | 'kind'>): 
 			return 'Export model to ollama';
 		case 'prepare':
 			return 'Prepare dataset';
+		case 'generate':
+			return 'Generate messages';
 		case 'download':
 			return run.kind === 'dataset' ? 'Download dataset' : 'Download model';
 		case 'pt':
@@ -27,6 +29,7 @@ export function runTitle(run: Pick<Run, 'type' | 'title' | 'recipe' | 'kind'>): 
 export function runDetail(run: Run): string {
 	if (run.type === 'export') return run.name ?? run.checkpoint ?? '';
 	if (run.type === 'prepare') return run.repository ?? run.datasets?.[0]?.name ?? '';
+	if (run.type === 'generate') return [run.repository ?? run.datasets?.[0]?.name, run.model?.split('/').pop()].filter(Boolean).join(' → ');
 	if (run.type === 'download') return run.repository ?? '';
 	if (run.type === 'evaluate') return (run.model?.split('/').pop() ?? '') + (run.datasets?.length ? ` · ${run.datasets.map((d) => d.name).join(', ')}` : '');
 	if (run.type === 'promote') return run.name ?? '';
@@ -172,6 +175,7 @@ const SOURCES: Record<string, string> = {
 	samples: 'samples',
 	downloads: 'downloaded',
 	prepare: 'prepared',
+	generate: 'generated',
 	sources: 'dataset sources'
 };
 export const sourceLabel = (source: string | undefined) => (source ? (SOURCES[source] ?? source) : '');

@@ -35,7 +35,7 @@ DONE_STATUSES = ("succeeded", "failed", "cancelled")
 # What the plan shows for a raw source until the run imports it.
 IMPORTED = "dimportedcopy"
 # Runs of these types have no run folder: the runner's log is their log (RUI-17 for exports).
-NO_FOLDER = ("download", "prepare", "export", "evaluate", "promote")
+NO_FOLDER = ("download", "prepare", "generate", "export", "evaluate", "promote")
 MAX_DATASETS = jobs.MAX_DATASETS
 LOG_CHUNK = 1 << 18
 TAIL_BYTES = 1 << 16
@@ -514,6 +514,29 @@ class Luntu:
             return self.write_dataset(account, identifier, title, folder, sha256, size,
                                       {"type": "prepare", "path": f"/sources/{run['repository']}"})
         self.register_dataset(account, identifier, (run["arguments"] or {}).get("project"), title,
+                              await asyncio.to_thread(work))
+
+    async def finish_generate(self, run: dict, status: str) -> None:
+        """A generate job ended: its messages JSONL becomes a dataset when complete, otherwise its folder is removed."""
+        account = run["account"]
+        arguments = run.get("arguments") or {}
+        identifier = arguments.get("dataset")
+        if not isinstance(identifier, str):
+            return
+        folder = self.dataset_folder(account, identifier)
+        if status != "succeeded" or not (folder / "report.json").is_file():
+            await asyncio.to_thread(shutil.rmtree, folder, ignore_errors=True)
+            return
+        if self.store.dataset(account, identifier):
+            return
+        title = arguments.get("name") or f"{run.get('repository') or 'dataset'} (messages)"
+        origin = {"type": "generate", "path": arguments.get("source_path") or arguments.get("source") or "",
+                  "model": run.get("model"), "engine": arguments.get("engine"), "source": arguments.get("source")}
+
+        def work():
+            sha256, size = datasets.file_digest(folder / datasets.DATA_FILE)
+            return self.write_dataset(account, identifier, title, folder, sha256, size, origin)
+        self.register_dataset(account, identifier, arguments.get("project"), title,
                               await asyncio.to_thread(work))
 
     # --- Runs ---
@@ -1020,18 +1043,78 @@ def make_app(luntu: Luntu) -> web.Application:
             luntu.submitting.discard(run_id)
         return web.json_response(luntu.run_item(store.run(account, run_id)), status=201)
 
-    def evaluation_dataset(account: str, data: dict, folder: Path) -> str:
-        """Write the chosen dataset or user prompts as dataset.jsonl in the evaluation folder; return its name."""
+    def evaluation_row(row: dict) -> dict | None:
+        """A question/answer row from a messages or query-response training row."""
+        messages = row.get("messages") or row.get("conversations")
+        if isinstance(messages, list):
+            pairs = [(item.get("role") or item.get("from"), item.get("content") or item.get("value"))
+                     for item in messages if isinstance(item, dict)]
+            answers = [text for role, text in pairs if role in ("assistant", "gpt", "bot")
+                       and isinstance(text, str) and text.strip()]
+            questions = [text for role, text in pairs if role in ("user", "human")
+                         and isinstance(text, str) and text.strip()]
+            if answers and questions:
+                return {"question": questions[-1], "answer": answers[-1]}
+            return None
+        query = next((row[key] for key in ("query", "prompt", "input", "instruction", "question", "problem")
+                      if key in row), None)
+        response = next((row[key] for key in ("response", "answer", "output", "solution", "completion")
+                         if key in row), None)
+        if isinstance(query, str) and query.strip() and isinstance(response, str) and response.strip():
+            return {"question": query, "answer": response}
+        return None
+
+    def evaluation_dataset(account: str, data: dict, folder: Path) -> tuple[str, str]:
+        """Write normalized dataset.jsonl in the evaluation folder; return its name and mode (`qa` or `text`)."""
         dataset_id, prompts = data.get("dataset_id"), data.get("prompts")
         if isinstance(dataset_id, str) and dataset_id:
             resolved = luntu.resolve_dataset(account, dataset_id, check=False)
             if resolved["importable"]:
                 raise ApiError(f"import {resolved['item']['name']} first: evaluation runs on a dataset file")
+            item = resolved["item"]
             local = resolved["local"]
-            if not local.is_file():
-                raise ApiError(f"dataset {resolved['item']['name']} is missing: its file is gone")
-            shutil.copyfile(local, folder / "dataset.jsonl")
-            return resolved["item"]["name"]
+            if item.get("missing") or not local.is_file():
+                raise ApiError(f"dataset {item['name']} is missing: its file is gone")
+            if not item.get("valid"):
+                raise ApiError(f"dataset {item['name']} has errors: {(item.get('errors') or ['invalid data'])[0]}")
+            fmt = item.get("format")
+            if fmt == "text":
+                rows = []
+                for number, line in enumerate(local.read_text(encoding="utf-8").splitlines(), 1):
+                    if not line.strip():
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        record = None
+                    if not isinstance(record, dict) or not isinstance(record.get("text"), str) or not record["text"].strip():
+                        raise ApiError(f"dataset {item['name']} line {number} needs a non-empty text field")
+                    rows.append({"text": record["text"]})
+                if not rows:
+                    raise ApiError(f"dataset {item['name']} has no text rows to evaluate")
+                (folder / "dataset.jsonl").write_text(
+                    "\n".join(json.dumps(record, ensure_ascii=False) for record in rows) + "\n", encoding="utf-8")
+                return item["name"], "text"
+            if fmt in ("messages", "query-response"):
+                rows, skipped = [], 0
+                for line in local.read_text(encoding="utf-8").splitlines():
+                    if not line.strip():
+                        continue
+                    try:
+                        record = json.loads(line)
+                    except ValueError:
+                        record = None
+                    converted = evaluation_row(record) if isinstance(record, dict) else None
+                    if converted:
+                        rows.append(converted)
+                    else:
+                        skipped += 1
+                if not rows:
+                    raise ApiError(f"dataset {item['name']} has no rows with a question and an answer for evaluation")
+                (folder / "dataset.jsonl").write_text(
+                    "\n".join(json.dumps(record, ensure_ascii=False) for record in rows) + "\n", encoding="utf-8")
+                return item["name"], "qa"
+            raise ApiError("evaluation needs a text (PT), messages or query-response dataset")
         if isinstance(prompts, str) and prompts.strip():
             records = []
             for number, line in enumerate(prompts.splitlines(), 1):
@@ -1048,64 +1131,93 @@ def make_app(luntu: Luntu) -> web.Application:
                         record = None
                 except ValueError:
                     record = None
-                if not isinstance(record, dict) or not any(k in record for k in ("question", "query")) \
-                        or not any(k in record for k in ("answer", "response")):
+                converted = evaluation_row(record) if isinstance(record, dict) else None
+                if converted is None:
                     raise ApiError(f"prompts line {number} needs question | answer or a JSON object with both fields")
-                records.append(record)
+                records.append(converted)
             if not records:
                 raise ApiError("prompts hold no question and answer lines")
-            (folder / "dataset.jsonl").write_text("\n".join(json.dumps(item) for item in records) + "\n", encoding="utf-8")
-            return "prompts"
+            (folder / "dataset.jsonl").write_text(
+                "\n".join(json.dumps(item) for item in records) + "\n", encoding="utf-8")
+            return "prompts", "qa"
         raise ApiError("choose a dataset or provide question | answer prompts")
 
     @routes.post("/api/checkpoints/evaluate")
     async def evaluate_checkpoint(request):
         account = request["account"]
         data = await body(request)
+        target_model = data.get("model")
         run_id = data.get("run_id")
-        run = store.run(account, run_id) if isinstance(run_id, str) else None
-        if run is None:
-            fail("no such training step", 404)
-        checkpoint_path = data.get("checkpoint")
-        checkpoint = next((c for c in luntu.checkpoints(account, run) if c["path"] == checkpoint_path), None)
-        if checkpoint is None:
-            fail("checkpoint is not one of this training step's checkpoints", 404)
-        models = data.get("models", ["checkpoint", "base"])
+        if isinstance(target_model, str) and target_model:
+            if not jobs.MODEL_PATH.fullmatch(target_model):
+                fail("model must be /models/NAME or /models/hub/NAME", 400)
+            luntu.resolve_model(account, target_model)
+            target_kind, run, checkpoint = "model", None, None
+            default_models = ["model", "base"]
+        else:
+            if target_model not in (None, ""):
+                fail("model must be /models/NAME or /models/hub/NAME", 400)
+            run = store.run(account, run_id) if isinstance(run_id, str) else None
+            if run is None:
+                fail("no such training step", 404)
+            checkpoint_path = data.get("checkpoint")
+            checkpoint = next((c for c in luntu.checkpoints(account, run) if c["path"] == checkpoint_path), None)
+            if checkpoint is None:
+                fail("checkpoint is not one of this training step's checkpoints", 404)
+            target_kind, target_model = "checkpoint", None
+            default_models = ["checkpoint", "base"]
+        models = data.get("models", default_models)
+        allowed = {"checkpoint", "base"} if target_kind == "checkpoint" else {"model", "base"}
         if not isinstance(models, list) or not 1 <= len(models) <= 2 or len(set(models)) != len(models) \
-                or any(item not in ("checkpoint", "base") for item in models):
-            fail("models must list checkpoint, base or both")
+                or any(item not in allowed for item in models):
+            fail("models must list " + " or ".join(sorted(allowed)) + " (up to both)", 400)
         limit = data.get("limit")
         if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or not 0 < limit <= 10000):
-            fail("limit must be a positive number of samples up to 10000")
-        arguments = luntu.checkpoint_arguments(checkpoint)
-        model = arguments.get("model")
-        base_model = model if isinstance(model, str) and jobs.MODEL_PATH.fullmatch(model) else None
-        if base_model is None:
-            name = luntu.export_source_model(checkpoint)
-            base_model = f"/models/{name}" if name and jobs.MODEL_PATH.fullmatch(f"/models/{name}") else None
+            fail("limit must be a positive number of samples up to 10000", 400)
+        base_model = data.get("base_model") or None
+        if base_model is not None:
+            if not isinstance(base_model, str) or not jobs.MODEL_PATH.fullmatch(base_model):
+                fail("base_model must be /models/NAME or /models/hub/NAME", 400)
+            luntu.resolve_model(account, base_model)
+        elif target_kind == "checkpoint":
+            arguments = luntu.checkpoint_arguments(checkpoint)
+            model = arguments.get("model")
+            base_model = model if isinstance(model, str) and jobs.MODEL_PATH.fullmatch(model) else None
+            if base_model is None:
+                name = luntu.export_source_model(checkpoint)
+                base_model = f"/models/{name}" if name and jobs.MODEL_PATH.fullmatch(f"/models/{name}") else None
         if "base" in models and base_model is None:
-            fail("this checkpoint names no base research model to evaluate", 400)
+            fail("choose a base research model to evaluate" if target_kind == "model"
+                 else "this checkpoint names no base research model to evaluate", 400)
         eval_id = new_id("r")
         folder = luntu.evaluation_folder(eval_id)
         luntu.submitting.add(eval_id)
         try:
             try:
                 folder.mkdir(parents=True)
-                dataset_name = evaluation_dataset(account, data, folder)
+                dataset_name, mode = evaluation_dataset(account, data, folder)
             except OSError as exc:
                 shutil.rmtree(folder, ignore_errors=True)
                 fail(f"cannot prepare the evaluation folder: {exc}", 500)
-            job = {"id": eval_id, "account": account, "type": jobs.EVALUATE_TYPE,
-                   "checkpoint": checkpoint["path"].removeprefix("/runs/"), "base_model": base_model,
-                   "models": models, "dataset_name": dataset_name}
+            job = {"id": eval_id, "account": account, "type": jobs.EVALUATE_TYPE, "target_kind": target_kind,
+                   "checkpoint": checkpoint["path"].removeprefix("/runs/") if checkpoint else None,
+                   "model": target_model, "base_model": base_model, "models": models, "mode": mode,
+                   "dataset_name": dataset_name}
             if limit is not None:
                 job["limit"] = limit
+            run_arguments = {"base_model": base_model, "models": models, "mode": mode, "dataset_name": dataset_name,
+                             "limit": limit}
+            if checkpoint:
+                run_arguments.update(run_id=run["id"], checkpoint=job["checkpoint"])
+            if target_model:
+                run_arguments["model"] = target_model
+            if isinstance(data.get("dataset_id"), str):
+                run_arguments["dataset_id"] = data["dataset_id"]
             store.add_run(account, {
-                "id": eval_id, "project": run.get("project"), "type": jobs.EVALUATE_TYPE, "recipe": None,
-                "title": "Evaluate checkpoint", "model": base_model, "datasets": [], "kind": "evaluate",
-                "repository": None, "arguments": {"run_id": run["id"], "checkpoint": job["checkpoint"],
-                                                  "base_model": base_model, "models": models,
-                                                  "dataset_name": dataset_name, "limit": limit}})
+                "id": eval_id, "project": run.get("project") if run else None, "type": jobs.EVALUATE_TYPE,
+                "recipe": None, "title": "Evaluate checkpoint" if checkpoint else "Evaluate model",
+                "model": target_model or base_model, "datasets": [], "kind": "evaluate", "repository": None,
+                "arguments": run_arguments})
             try:
                 await submit(account, {"id": eval_id}, job, None)
             except BaseException:
@@ -1201,6 +1313,62 @@ def make_app(luntu: Luntu) -> web.Application:
         report = None if item["readonly"] or item["missing"] else read_record(resolved["local"].parent / "report.json")
         return web.json_response({**item, "sample": sample, **({"report": report} if report else {})})
 
+    @routes.post("/api/datasets/{id}/generate")
+    async def generate_dataset(request):
+        """Create a messages dataset from a text dataset with an Ollama chat model or a research model."""
+        account, source_id = request["account"], request.match_info["id"]
+        data = await body(request)
+        engine, model = data.get("engine"), data.get("model")
+        project, title = data.get("project") or None, data.get("name")
+        if title is not None and not (isinstance(title, str) and NAME_TEXT.fullmatch(title.strip())):
+            fail("the dataset name must be up to 80 characters")
+        if project and not store.project(account, project):
+            fail("no such training", 404)
+        if engine not in ("ollama", "swift"):
+            fail("engine must be ollama or swift")
+        resolved = luntu.resolve_dataset(account, source_id, check=False)
+        item = resolved["item"]
+        if resolved["importable"]:
+            fail(f"import {item['name']} first: generation runs on a dataset file", 400)
+        if item["missing"]:
+            fail(f"dataset {item['name']} is missing: its file is gone", 400)
+        if not item["valid"]:
+            fail(f"dataset {item['name']} has errors: {item['errors'][0]}", 400)
+        if item["format"] != "text":
+            fail("generation needs a text dataset (PT JSONL with text rows)", 400)
+        if engine == "ollama":
+            if not isinstance(model, str) or not jobs.OLLAMA_NAME.fullmatch(model):
+                fail("model must be a valid Ollama chat model name", 400)
+        else:
+            if not isinstance(model, str) or not jobs.MODEL_PATH.fullmatch(model):
+                fail("model must be /models/NAME or /models/hub/NAME", 400)
+            luntu.resolve_model(account, model)
+        if any(r["type"] == jobs.GENERATE_TYPE and r["status"] in ACTIVE
+               and (r.get("arguments") or {}).get("source") == source_id for r in store.runs(account)):
+            fail("a generation from this dataset is already running", 409)
+        run_id, dataset_id = new_id("r"), new_id("d")
+        folder = luntu.dataset_folder(account, dataset_id)
+        name = title.strip() if isinstance(title, str) and title.strip() else f"{item['name']} (messages)"
+        luntu.submitting.add(run_id)
+        store.add_run(account, {
+            "id": run_id, "project": project, "type": jobs.GENERATE_TYPE, "recipe": None,
+            "title": f"Generate messages from {item['name']}", "model": model, "datasets": [source_id],
+            "kind": "generate", "repository": item["name"],
+            "arguments": {"engine": engine, "model": model, "dataset": dataset_id, "source": source_id,
+                          "source_path": resolved["path"], "name": name, "project": project}})
+        try:
+            await asyncio.to_thread(folder.mkdir, parents=True, exist_ok=False)
+            job = {"id": run_id, "account": account, "type": jobs.GENERATE_TYPE, "source": resolved["path"],
+                   "dataset": dataset_id, "engine": engine, "model": model}
+            await submit(account, {"id": run_id}, job, folder)
+        except BaseException:
+            store.delete_run(run_id)
+            await asyncio.to_thread(shutil.rmtree, folder, ignore_errors=True)
+            raise
+        finally:
+            luntu.submitting.discard(run_id)
+        return web.json_response({"id": run_id, "dataset": dataset_id}, status=201)
+
     @routes.post("/api/datasets/{id}/rename")
     async def rename_dataset(request):
         account, identifier = request["account"], request.match_info["id"]
@@ -1232,7 +1400,9 @@ def make_app(luntu: Luntu) -> web.Application:
         account, identifier = request["account"], request.match_info["id"]
         if store.dataset(account, identifier) is None:
             fail("no such dataset", 404)
-        if any(r["status"] in ACTIVE and f"/datasets/accounts/{account}/{identifier}/" in json.dumps(r.get("arguments") or {})
+        if any(r["status"] in ACTIVE and (
+                f"/datasets/accounts/{account}/{identifier}/" in json.dumps(r.get("arguments") or {})
+                or (r["type"] == jobs.GENERATE_TYPE and (r.get("arguments") or {}).get("source") == identifier))
                for r in store.runs(account)):
             fail("a running training uses this dataset; cancel it first", 409)
         store.delete_dataset(account, identifier)
@@ -1355,6 +1525,45 @@ def make_app(luntu: Luntu) -> web.Application:
             store.db.execute("DELETE FROM datasets WHERE id = ?", (identifier,))
             raise
 
+    @routes.get("/api/presets")
+    async def get_presets(request):
+        account = request["account"]
+        command = request.query.get("command") or None
+        if command is not None and command not in jobs.TRAIN_TYPES.values():
+            fail("command must be pt, sft or rlhf", 400)
+        return web.json_response(store.presets(account, command))
+
+    @routes.post("/api/presets")
+    async def save_preset(request):
+        account = request["account"]
+        data = await body(request)
+        command, name, overrides = data.get("command"), data.get("name"), data.get("overrides")
+        if command not in jobs.TRAIN_TYPES.values():
+            fail("command must be pt, sft or rlhf", 400)
+        if not isinstance(name, str) or not NAME_TEXT.fullmatch(name.strip()):
+            fail("a preset needs a name of up to 80 characters", 400)
+        if not isinstance(overrides, dict):
+            fail("overrides must be an object", 400)
+        fields = jobs.schema_index(await luntu.schema(command))
+        typed, errors = jobs.validate_arguments(overrides, fields)
+        if errors:
+            fail("; ".join(errors[:5]), 400)
+        if len(json.dumps(typed)) > 100000:
+            fail("the preset is too large", 413)
+        return web.json_response(store.save_preset(account, command, name.strip(), typed), status=201)
+
+    @routes.delete("/api/presets")
+    async def delete_preset(request):
+        account = request["account"]
+        command, name = request.query.get("command"), request.query.get("name")
+        if command not in jobs.TRAIN_TYPES.values():
+            fail("command must be pt, sft or rlhf", 400)
+        if not isinstance(name, str) or not name.strip():
+            fail("preset name is required", 400)
+        if not store.delete_preset(account, command, name.strip()):
+            fail("no such preset", 404)
+        return web.json_response({"deleted": name.strip()})
+
     @routes.get("/api/recipes")
     async def list_recipes(request):
         return web.json_response([recipes.public(r) for r in recipes.RECIPES])
@@ -1466,6 +1675,8 @@ def make_app(luntu: Luntu) -> web.Application:
         if status == 404:
             if run["type"] == "prepare":
                 await luntu.finish_prepare(run, "cancelled")
+            elif run["type"] == jobs.GENERATE_TYPE:
+                await luntu.finish_generate(run, "cancelled")
             luntu.phases.pop(run["id"], None)
             store.update_run(run["id"], status="cancelled", finished=signing_time())
         elif status >= 400:
@@ -1727,8 +1938,9 @@ def make_app(luntu: Luntu) -> web.Application:
                 done = run["status"] in DONE_STATUSES
                 # A prepare job prints its progress as JSON lines: the bar shows them, the log does not.
                 for line in lines:
-                    stage = metrics.parse_prepare_progress(line) or metrics.parse_download_progress(line) or stage
-                lines = [line for line in lines if not line.startswith(('{"prepare_progress"', '{"download_progress"'))]
+                    stage = (metrics.parse_prepare_progress(line) or metrics.parse_generate_progress(line)
+                             or metrics.parse_download_progress(line) or stage)
+                lines = [line for line in lines if not line.startswith(('{"prepare_progress"', '{"generate_progress"', '{"download_progress"'))]
                 progress = luntu.log_state(folder)[0] if folder else stage["progress"] if stage else None
                 eta = luntu.log_eta(folder) if folder and run["status"] in ACTIVE else None
                 state = {"status": run["status"], **({"progress": progress} if progress is not None else {}),
@@ -1844,9 +2056,14 @@ async def sync_runs(luntu: Luntu):
                 code = None
             if run["type"] == "prepare":
                 code = 0 if (luntu.dataset_folder(run["account"], run["datasets"][0]) / "report.json").is_file() else 1
+            if run["type"] == jobs.GENERATE_TYPE:
+                identifier = (run.get("arguments") or {}).get("dataset")
+                code = 0 if isinstance(identifier, str) and (luntu.dataset_folder(run["account"], identifier) / "report.json").is_file() else 1
             outcome = ("succeeded", None) if code == 0 else ("failed", "the runner lost the job")
             if run["type"] == "prepare":
                 await luntu.finish_prepare(run, outcome[0])
+            elif run["type"] == jobs.GENERATE_TYPE:
+                await luntu.finish_generate(run, outcome[0])
             luntu.phases.pop(run["id"], None)
             luntu.failures.pop(run["id"], None)
             luntu.store.update_run(run["id"], status=outcome[0], error=outcome[1], finished=signing_time())
@@ -1856,7 +2073,7 @@ async def sync_runs(luntu: Luntu):
             fields = {"status": answer["status"], "attempts": answer["attempts"], "error": answer["error"]}
             if answer["autobatch"]:
                 fields["autobatch"] = answer["autobatch"]
-            if run["type"] in (jobs.PREPARE_TYPE, jobs.EXPORT_TYPE, jobs.EVALUATE_TYPE, jobs.PROMOTE_TYPE, "download"):
+            if run["type"] in (jobs.PREPARE_TYPE, jobs.GENERATE_TYPE, jobs.EXPORT_TYPE, jobs.EVALUATE_TYPE, jobs.PROMOTE_TYPE, "download"):
                 if answer["status"] in ACTIVE:
                     if isinstance(answer.get("progress"), (int, float)):
                         fields["progress"] = answer["progress"]
@@ -1877,7 +2094,9 @@ async def sync_runs(luntu: Luntu):
                 fields["finished"] = answer["finished"] or signing_time()
                 if run["type"] == "prepare":
                     await luntu.finish_prepare(run, answer["status"])
-                if run["type"] in (jobs.EXPORT_TYPE, jobs.PROMOTE_TYPE, "download"):
+                elif run["type"] == jobs.GENERATE_TYPE:
+                    await luntu.finish_generate(run, answer["status"])
+                if run["type"] in (jobs.GENERATE_TYPE, jobs.EXPORT_TYPE, jobs.PROMOTE_TYPE, "download"):
                     luntu.phases.pop(run["id"], None)
                     if answer["status"] == "succeeded":
                         fields["progress"] = 1.0

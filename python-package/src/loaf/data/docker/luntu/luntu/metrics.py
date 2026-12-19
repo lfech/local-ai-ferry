@@ -157,6 +157,28 @@ def parse_download_progress(line: str) -> dict | None:
     return {"progress": round(min(1.0, max(0.0, progress)), 4), "label": "Downloading", "done": done, "total": total}
 
 
+# The generate worker prints `{"generate_progress": {"done": n, "total": total}}` while it asks the teacher model.
+def parse_generate_progress(line: str) -> dict | None:
+    if not line.startswith('{"generate_progress"'):
+        return None
+    try:
+        raw = json.loads(line)["generate_progress"]
+        done, total = number(raw.get("done")), number(raw.get("total"))
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    if done is None or not total or total <= 0:
+        return None
+    return {"progress": round(min(1.0, max(0.0, done / total)), 4), "phase": "generate",
+            "label": "Generating messages", "done": done, "total": total}
+
+
+def generate_state(lines) -> dict | None:
+    for line in reversed(lines):
+        if (state := parse_generate_progress(line)):
+            return state
+    return None
+
+
 def download_state(lines) -> dict | None:
     for line in reversed(lines):
         if (state := parse_download_progress(line)):

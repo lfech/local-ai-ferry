@@ -10,5 +10,5 @@
 
 <div class="page">
 	<h1>Welcome to Luntu</h1>
-	<p class="muted">Create a training with <strong>+ New training</strong> in the sidebar. A training guides you from data to a chat model: Data, Train, Evaluate, Release.</p>
+	<p class="muted">Create a training with the <strong>+</strong> button next to <strong>Training</strong> in the sidebar. A training guides you from data to a chat model: Data, Train, Evaluate, Release.</p>
 </div>

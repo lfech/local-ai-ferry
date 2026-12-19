@@ -67,6 +67,8 @@ RUN pip install --no-cache-dir --no-deps --require-hashes --extra-index-url http
     && rm -r /tmp/requirements.txt /tmp/wheels \
     && python3 -c 'import swift, peft, trl, datasets, torch, aiohttp, evalscope.run'
 COPY --from=worker-files / /
+# Bake the argument schema once at build time so Luntu's advanced drawer does not import MS-SWIFT at runtime.
+RUN HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python3 -I /opt/loaf-swift/schema.py > /opt/loaf-swift/schema.tmp && mv /opt/loaf-swift/schema.tmp /opt/loaf-swift/schema.json && chmod 0644 /opt/loaf-swift/schema.json
 # Without arguments it prints its usage, which proves that it runs in this image.
 RUN python3 -c "import subprocess; r = subprocess.run(['/opt/llama.cpp/llama-quantize'], capture_output=True, text=True); \
 assert 'usage' in (r.stdout + r.stderr).lower(), r" \
@@ -92,6 +94,8 @@ RUN pip install --no-cache-dir --no-deps --require-hashes --only-binary :all: --
     && rm -r /tmp/requirements.txt /tmp/wheels \
     && python3 -c 'import swift, peft, trl, datasets, torch, aiohttp, evalscope.run, vllm, vllm_gguf_plugin'
 COPY --from=worker-files / /
+# Bake the argument schema once at build time so Luntu's advanced drawer does not import MS-SWIFT at runtime.
+RUN HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python3 -I /opt/loaf-swift/schema.py > /opt/loaf-swift/schema.tmp && mv /opt/loaf-swift/schema.tmp /opt/loaf-swift/schema.json && chmod 0644 /opt/loaf-swift/schema.json
 RUN python3 -c "import subprocess; r = subprocess.run(['/opt/llama.cpp/llama-quantize'], capture_output=True, text=True); \
 assert 'usage' in (r.stdout + r.stderr).lower(), r" \
     && NLTK_DATA=/usr/share/nltk_data python3 -c "import nltk; nltk.data.find('tokenizers/punkt_tab')"
@@ -113,6 +117,8 @@ RUN pip install --no-cache-dir --no-deps --require-hashes --requirement /tmp/req
     && rm /tmp/requirements.txt \
     && python3 -c 'import swift, peft, trl, datasets, aiohttp, evalscope.run, vllm_gguf_plugin'
 COPY --from=worker-files / /
+# Bake the argument schema once at build time so Luntu's advanced drawer does not import MS-SWIFT at runtime.
+RUN HF_HUB_OFFLINE=1 HF_DATASETS_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python3 -I /opt/loaf-swift/schema.py > /opt/loaf-swift/schema.tmp && mv /opt/loaf-swift/schema.tmp /opt/loaf-swift/schema.json && chmod 0644 /opt/loaf-swift/schema.json
 RUN python3 -c "import subprocess; r = subprocess.run(['/opt/llama.cpp/llama-quantize'], capture_output=True, text=True); \
 assert 'usage' in (r.stdout + r.stderr).lower(), r" \
     && NLTK_DATA=/usr/share/nltk_data python3 -c "import nltk; nltk.data.find('tokenizers/punkt_tab')"

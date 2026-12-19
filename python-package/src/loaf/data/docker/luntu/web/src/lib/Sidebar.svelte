@@ -5,6 +5,7 @@
 	import { api } from './api';
 	import { app, fail, refreshProjects, setTheme, type Theme } from './app.svelte';
 	import Icon from './Icon.svelte';
+	import LuntuLogo from './LuntuLogo.svelte';
 
 	let { onnew, onnavigate }: { onnew: () => void; onnavigate: () => void } = $props();
 	let menu = $state(false);
@@ -85,6 +86,7 @@
 	const resources = [
 		{ href: '#/datasets', path: '/datasets', icon: 'data', text: 'Datasets' },
 		{ href: '#/models', path: '/models', icon: 'model', text: 'Models' },
+		{ href: '#/checkpoints', path: '/checkpoints', icon: 'check', text: 'Checkpoints' },
 		{ href: '#/jobs', path: '/jobs', icon: 'run', text: 'Jobs' }
 	];
 
@@ -136,11 +138,14 @@
 
 <nav class="side" class:resizing style="width: {sideWidth}px" aria-label="Main">
 	<div class="resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" onpointerdown={startResize}></div>
-	<div class="brand">Luntu</div>
+	<div class="brand"><span class="logo"><LuntuLogo size={30} /></span><span>Luntu</span></div>
 
 	<div class="scroll">
-		<div class="head">Actions</div>
-		<button class="btn newp" data-testid="new-project" onclick={() => { onnew(); onnavigate(); }}><Icon name="plus" /> New training</button>
+		<div class="head-row">
+			<div class="head">Training</div>
+			<button class="btn ghost new-plus" aria-label="New training" title="New training" data-testid="new-project"
+				onclick={() => { onnew(); onnavigate(); }}><Icon name="plus" /></button>
+		</div>
 		{#each app.projects as p (p.id)}
 			{#if editing === String(p.id)}
 				<div class="train-edit">
@@ -174,8 +179,8 @@
 			<a class="item" class:on={here(n.path)} href={n.href} onclick={onnavigate}><Icon name={n.icon} /> {n.text}</a>
 		{/each}
 
-		<div class="head">Checkpoints</div>
-		<a class="item" class:on={here('/checkpoints')} href="#/checkpoints" onclick={onnavigate}><Icon name="check" /> Checkpoints</a>
+		<div class="head">Evaluation</div>
+		<a class="item" class:on={here('/evaluation')} href="#/evaluation" onclick={onnavigate}><Icon name="chart" /> Evaluation</a>
 	</div>
 
 	<div class="foot">
@@ -211,8 +216,12 @@
 	.side { position: relative; width: 248px; background: var(--bg-side); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 12px 10px; gap: 10px; height: 100%; }
 	.resizer { position: absolute; top: 0; right: -3px; width: 7px; height: 100%; cursor: col-resize; z-index: 5; }
 	.resizer:hover, .side.resizing .resizer { background: var(--line); }
-	.brand { font-weight: 700; font-size: 16px; padding: 2px 8px; letter-spacing: 0.2px; }
-	.newp { justify-content: flex-start; background: var(--bg-card); }
+	.brand { font-weight: 700; font-size: 19px; padding: 2px 8px; letter-spacing: 0.2px; display: flex; align-items: center; justify-content: center; gap: 9px; }
+	.logo { flex: none; display: grid; place-items: center; border-radius: 8px; box-shadow: 0 1px 2px rgb(0 0 0 / 0.18); }
+	.head-row { display: flex; align-items: center; justify-content: space-between; padding: 14px 8px 4px; }
+	.head-row .head { padding: 0; }
+	.new-plus { padding: 4px 6px; color: var(--muted); flex: none; }
+	.new-plus:hover { color: var(--text); }
 	.scroll { flex: 1; overflow-y: auto; display: grid; align-content: start; gap: 2px; }
 	.head { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); padding: 14px 8px 4px; }
 	.item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; color: var(--text); background: none; border: 0; text-align: left; cursor: pointer; width: 100%; }

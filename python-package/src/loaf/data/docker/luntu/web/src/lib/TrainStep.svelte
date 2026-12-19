@@ -4,6 +4,7 @@
 	import { label } from './util';
 	import AdvancedDrawer from './AdvancedDrawer.svelte';
 	import Icon from './Icon.svelte';
+	import { loadPresets, presetState } from './presets.svelte';
 
 	// A not-yet-started training step: at most five settings (model, datasets, evaluation, one essential and the batch).
 	let {
@@ -15,7 +16,13 @@
 		model: initialModel = '',
 		selected: initialSelected = [],
 		onstarted,
-		onremove
+		onremove,
+		onretype,
+		dragging = false,
+		ondragstart,
+		ondragover,
+		ondrop,
+		ondragend
 	}: {
 		index: number;
 		projectId: Id;
@@ -26,6 +33,12 @@
 		selected?: string[];
 		onstarted: (r: Run) => void;
 		onremove: () => void;
+		onretype: () => void;
+		dragging?: boolean;
+		ondragstart?: (event: DragEvent) => void;
+		ondragover?: (event: DragEvent) => void;
+		ondrop?: (event: DragEvent) => void;
+		ondragend?: (event: DragEvent) => void;
 	} = $props();
 
 	// Names that MS-SWIFT and the runner use for the automatic batch values.
@@ -46,6 +59,8 @@
 	let startError = $state('');
 	let batchOpen = $state(false);
 	let drawer = $state(false);
+	let selectedPreset = $state('');
+	const currentPresets = $derived(presetState.byCommand[recipe.command] ?? []);
 
 	const essentials = $derived(
 		recipe.essentials
@@ -54,6 +69,21 @@
 			.slice(0, 1)
 	);
 	const value = (name: string) => (name in overrides ? overrides[name] : plan?.arguments?.[name] ?? recipe.defaults[name]);
+	$effect(() => {
+		void loadPresets(recipe.command).catch(() => {});
+	});
+	$effect(() => {
+		if (selectedPreset && !currentPresets.some((p) => p.name === selectedPreset)) selectedPreset = '';
+	});
+	function choosePreset(name: string) {
+		selectedPreset = name;
+		if (!name) {
+			overrides = {};
+			return;
+		}
+		const preset = currentPresets.find((p) => p.name === name);
+		if (preset) overrides = structuredClone(preset.overrides);
+	}
 	function setEssential(name: string, raw: string) {
 		if (raw === '') {
 			const { [name]: _, ...rest } = overrides;
@@ -71,6 +101,23 @@
 	const FORMATS: Record<string, string[]> = { sft: ['messages', 'query-response'], pt: ['text', 'messages'], rlhf: ['preference'] };
 	const fits = (d: Dataset) => !d.format || (FORMATS[recipe.command] ?? []).includes(d.format);
 	const usable = (d: Dataset) => d.status !== 'invalid' && d.status !== 'missing' && fits(d);
+	// Changing the training type keeps the form but drops overrides and datasets that no longer fit the command.
+	let lastRecipe: string | undefined;
+	$effect(() => {
+		const id = recipe.id;
+		if (lastRecipe === id) return;
+		const first = lastRecipe === undefined;
+		lastRecipe = id;
+		if (first) return;
+		overrides = {};
+		selectedPreset = '';
+		valDataset = '';
+		const allowed = FORMATS[recipe.command] ?? [];
+		chosen = chosen.filter((item) => {
+			const d = all.find((x) => String(x.id) === item);
+			return !!d && (!d.format || allowed.includes(d.format));
+		});
+	});
 	const validation = $derived(all.filter((d) => !d.importable && !chosen.includes(String(d.id)) && d.status !== 'invalid' && d.status !== 'missing'));
 	function addDataset(ev: Event & { currentTarget: HTMLSelectElement }) {
 		const id = ev.currentTarget.value;
@@ -141,11 +188,15 @@
 	const runnable = (m: { readable: boolean }) => m.readable;
 </script>
 
-<div class="card step" data-testid="train-step">
+<div class="card step" class:dragging role="group" aria-label="Training step {index}" data-testid="train-step"
+	ondragover={(e) => ondragover?.(e)} ondrop={(e) => ondrop?.(e)} ondragend={(e) => ondragend?.(e)}>
 	<div class="row title">
+		<button class="drag" type="button" draggable="true" aria-label="Drag to reorder step" title="Drag to reorder step"
+			data-testid="step-drag" ondragstart={(e) => ondragstart?.(e)}><Icon name="grip" /></button>
 		<span class="num">{index}</span>
 		<div>
-			<strong>{recipe.title}</strong>
+			<button class="title-btn" type="button" title="Change training type" aria-label="Change training type {recipe.title}"
+				data-testid="step-retype" onclick={onretype}><strong>{recipe.title}</strong></button>
 			{#if recipe.description}<div class="muted small">{recipe.description}</div>{/if}
 		</div>
 		<span class="spacer"></span>
@@ -223,18 +274,32 @@
 
 	<div class="row actions">
 		<button class="btn" data-testid="step-advanced" onclick={() => (drawer = true)}><Icon name="gear" /> Advanced{Object.keys(overrides).length ? ` (${Object.keys(overrides).length})` : ''}</button>
+		<span class="muted small">or</span>
+		<select class="preset-select" aria-label="Preset" data-testid="step-preset" value={selectedPreset}
+			disabled={!currentPresets.length && !selectedPreset} title={currentPresets.length ? 'Apply a saved advanced preset' : 'Save an advanced preset first'}
+			onchange={(e) => choosePreset(e.currentTarget.value)}>
+			<option value="">Preset</option>
+			{#each currentPresets as p (p.name)}<option value={p.name}>{p.name}</option>{/each}
+		</select>
 		<span class="spacer"></span>
 		<button class="btn primary" data-testid="step-start" disabled={!ready} onclick={start}>Start</button>
 	</div>
 </div>
 
 {#if drawer}
-	<AdvancedDrawer command={recipe.command} title={recipe.title} {plan} bind:overrides onclose={() => (drawer = false)} />
+	<AdvancedDrawer command={recipe.command} title={recipe.title} {plan} bind:overrides {selectedPreset} onpreset={(name) => (selectedPreset = name ?? '')} onclose={() => (drawer = false)} />
 {/if}
 
 <style>
 	.step { display: grid; gap: 12px; border-style: dashed; }
+	.step.dragging { opacity: 0.55; }
 	.title { align-items: flex-start; }
+	.drag { cursor: grab; color: var(--muted); display: grid; place-items: center; flex: none; padding: 4px 2px; border: 0; background: none; }
+	.preset-select { max-width: 180px; }
+	.actions { flex-wrap: wrap; }
+	.drag:active { cursor: grabbing; }
+	.title-btn { border: 0; background: none; color: inherit; padding: 0; cursor: pointer; text-align: left; font: inherit; }
+	.title-btn:hover strong, .title-btn:focus-visible strong { text-decoration: underline; }
 	.num { width: 24px; height: 24px; border-radius: 50%; background: var(--bg-sunk); display: grid; place-items: center; font-size: 12px; font-weight: 600; flex: none; }
 	.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px 14px; }
 	.chip { text-align: left; padding: 6px 9px; border-radius: 8px; border: 1px dashed var(--accent); background: var(--bg-sunk); color: var(--text); cursor: pointer; font-size: 14px; }

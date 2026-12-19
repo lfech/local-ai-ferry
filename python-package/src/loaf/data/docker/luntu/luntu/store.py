@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS deleted_projects (
     id TEXT PRIMARY KEY, account TEXT NOT NULL, deleted TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS deleted_runs (
     id TEXT PRIMARY KEY, account TEXT NOT NULL, deleted TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS presets (
+    account TEXT NOT NULL, command TEXT NOT NULL, name TEXT NOT NULL, overrides TEXT NOT NULL, created TEXT NOT NULL,
+    PRIMARY KEY (account, command, name));
 """
 JSON_COLUMNS = {"errors", "datasets", "arguments", "autobatch", "attempts", "hidden"}
 ACTIVE = ("queued", "running", "retrying")
@@ -112,6 +115,31 @@ class Store:
             hidden[stage] = sorted(set(hidden.get(stage, [])) | {r for r in run_ids if isinstance(r, str)})
         self.db.execute("INSERT INTO project_resets (project, hidden) VALUES (?, ?) "
                         "ON CONFLICT(project) DO UPDATE SET hidden = excluded.hidden", (project, json.dumps(hidden)))
+
+    # --- Advanced setting presets ---
+    def presets(self, account: str, command: str | None = None) -> list[dict]:
+        if command:
+            rows = self.many("SELECT command, name, overrides, created FROM presets WHERE account = ? AND command = ? ORDER BY name", account, command)
+        else:
+            rows = self.many("SELECT command, name, overrides, created FROM presets WHERE account = ? ORDER BY command, name", account)
+        for row in rows:
+            row["overrides"] = json.loads(row["overrides"] or "{}")
+        return rows
+
+    def save_preset(self, account: str, command: str, name: str, overrides: dict) -> dict:
+        self.db.execute(
+            "INSERT INTO presets (account, command, name, overrides, created) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(account, command, name) DO UPDATE SET overrides = excluded.overrides, created = excluded.created",
+            (account, command, name, json.dumps(overrides), now()))
+        row = self.one("SELECT command, name, overrides, created FROM presets WHERE account = ? AND command = ? AND name = ?",
+                       account, command, name)
+        row["overrides"] = json.loads(row["overrides"] or "{}")
+        return row
+
+    def delete_preset(self, account: str, command: str, name: str) -> bool:
+        cursor = self.db.execute("DELETE FROM presets WHERE account = ? AND command = ? AND name = ?",
+                                 (account, command, name))
+        return cursor.rowcount > 0
 
     # --- Datasets ---
     def add_dataset(self, account: str, dataset: str, project: str | None, name: str, check: dict, sha256: str,

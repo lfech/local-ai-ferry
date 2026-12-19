@@ -9,6 +9,70 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-19 04:03 CET — Luntu sidebar logo
+
+- Luntu frontend `svelte-check` found 0 errors and 0 warnings and `npm run build` succeeded.
+
+## 2026-12-19 04:02 CET — Rename actions and sidebar sections
+
+- Luntu frontend `svelte-check` found 0 errors and 0 warnings and `npm run build` succeeded; requirement and
+  documentation tests passed (23 OK).
+
+## 2026-12-19 03:57 CET — Evaluation page and Checkpoints resource link
+
+- Docker-free suite: 1174 tests OK, 88 skipped. Luntu frontend `svelte-check` reported 0 errors and 0 warnings and
+  `npm run build` succeeded.
+
+## 2026-12-19 03:53 CET — One close button for selected training jobs
+
+- Luntu frontend `svelte-check` found 0 errors and 0 warnings and `npm run build` succeeded; browser check asserts one
+  Close control in the selected job.
+
+## 2026-12-19 03:48 CET — Save advanced preset on its own button
+
+- Luntu frontend `svelte-check` found 0 errors and 0 warnings and `npm run build` succeeded; backend preset API test
+  still passes.
+
+## 2026-12-19 03:46 CET — Baked schema first, dataset preview and page polish
+
+- Docker-free suite: 1174 tests OK, 88 skipped. Luntu frontend `svelte-check` reported 0 errors and 0 warnings and
+  `npm run build` succeeded.
+- Added a test that the baked frontend schema covers the classified schema fields and matches the pinned MS-SWIFT
+  version. Baked schema asset is 253315 bytes and loads without a network or worker round-trip.
+
+## 2026-12-19 03:42 CET — Fast advanced schema and saved presets
+
+- Rebuilt `loaf/swift:latest` with the baked schema: `/opt/loaf-swift/schema.json` is 337595 bytes and the `schema.py`
+  probe completed in 0.39 s (previous cold probe: 9.73 s). In the restarted live runner the first `/schema/sft` call
+  took 0.189 s; the next calls took 0.001 s.
+- Docker-free suite: 1173 tests OK, 88 skipped. Luntu frontend `svelte-check` found 0 errors/warnings and built.
+- The preset API test covers save/update/delete, account and command isolation, and invalid override rejection. `loaf
+  build` and `loaf restart` succeeded, so the running stack now serves the new Luntu frontend and preset routes.
+
+## 2026-12-19 03:36 CET — Retype and reorder Luntu training steps
+
+- Luntu frontend in the pinned Node container: `svelte-check` found 0 errors and 0 warnings; `npm run build` succeeded.
+- Docker-free suite: 1171 tests OK, 88 skipped (recipe order/stat API checks included).
+- The browser check sources cover the drag anchor, retype picker, cycle order and example stats; the Playwright walk was
+  not run in this session.
+
+## 2026-12-19 03:35 CET — Generate SFT datasets and compare evaluation models
+
+- Docker-free suite: 1171 tests OK, 88 skipped. Luntu frontend `npm run check` and `npm run build` passed in the pinned
+  Node container.
+- Generated messages datasets in `loaf/swift:latest` with both teacher engines: `/models/qwen2.5-0.5b-instruct` via
+  `swift infer --val_dataset` (2/2 rows) and `granite-4.0-h-350m:latest` via Ollama's OpenAI-compatible
+  `/v1/chat/completions` endpoint (1 generated, 1 skipped).
+- Evaluation worker text mode was exercised in `loaf/swift:latest` for research model + base, full checkpoint, LoRA
+  checkpoint and per-model failure cases. QA mode was not re-run against live Ollama; existing EvalScope flow is
+  unchanged apart from normalized question/answer input.
+
+## 2026-12-19 03:11 CET — Choose the Luntu training step explicitly
+
+- Luntu frontend in the pinned Node container: `npm run check` passed and `npm run build` succeeded.
+- Requirement, documentation and Luntu backend tests: 23 passed; the browser test sources were updated for the
+  picker-first flow and the `Training` sidebar heading but the Playwright walk was not run here.
+
 ## 2026-12-19 02:59 CET — Remove unused Gradio pins from the Swift worker
 
 - Docker-free suite: 1167 tests OK, 88 skipped. Targeted Swift, requirements and documentation tests: 126 OK.

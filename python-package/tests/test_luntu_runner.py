@@ -85,6 +85,14 @@ def promote_job(**changes):
     return job
 
 
+def generate_job(**changes):
+    job = {"id": "r0123456789ab", "account": "alice", "type": "generate",
+           "source": "/datasets/accounts/d0123456789ab/data.jsonl", "dataset": "d0123456789ac",
+           "engine": "ollama", "model": "tiny:latest"}
+    job.update(changes)
+    return job
+
+
 def problems(job, **options):
     return jobs.validate_job(job, {"sft": FIELDS, "pt": FIELDS, "rlhf": FIELDS}, **options)
 
@@ -95,6 +103,11 @@ class JobValidationTests(unittest.TestCase):
         self.assertEqual(problems(train_job()), [])
         self.assertEqual(problems(train_job(type="train-pt")), [])
         self.assertEqual(problems(train_job(type="train-rlhf")), [])
+        self.assertEqual(problems(generate_job()), [])
+        self.assertEqual(problems(generate_job(engine="swift", model="/models/tiny")), [])
+        for change in ({"engine": "other"}, {"model": "bad model"}, {"source": "/etc/passwd"},
+                       {"dataset": "not-an-id"}, {"engine": "swift", "model": "tiny:latest"}):
+            self.assertTrue(problems(generate_job(**change)), change)
 
     def test_only_listed_types_run(self):
         for kind in ("shell", "train", "train-dpo", "train-sft; ls", None, 3):
@@ -310,6 +323,30 @@ class SchemaClassificationTests(unittest.TestCase):
         self.assertEqual(sorted(set(live) - set(known)), [], "classify the new fields in tests/fixtures/luntu_schema_fields.json")
         self.assertEqual(sorted(set(known) - set(live)), [])
         self.assertEqual(dump["swift_version"], SCHEMA_FIXTURE["swift_version"])
+
+    def test_the_schema_script_prints_a_baked_dump_without_importing_swift(self):
+        import subprocess
+        folder = Path(tempfile.mkdtemp(prefix="luntu-schema-"))
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        shutil.copy(DATA / "docker" / "swift" / "schema.py", folder / "schema.py")
+        baked = {"swift_version": "baked", "commands": {}}
+        (folder / "schema.json").write_text(json.dumps(baked), encoding="utf-8")
+        result = subprocess.run([sys.executable, "-I", str(folder / "schema.py")], cwd=folder,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), baked)
+
+    def test_the_baked_frontend_schema_matches_the_fixture(self):
+        baked = json.loads((DATA / "docker" / "luntu" / "web" / "src" / "lib" / "baked-schema.json").read_text(encoding="utf-8"))
+        self.assertEqual(set(baked), {"pt", "sft", "rlhf"})
+        known = {name for name, _, cls in SCHEMA_FIXTURE["fields"] if cls not in ("refused", "managed")}
+        seen = set()
+        for command, schema in baked.items():
+            names = {field["name"] for group in schema["groups"] for field in group["fields"]}
+            self.assertTrue(names <= known, (command, sorted(names - known)))
+            seen |= names
+            self.assertEqual(schema["swift_version"], SCHEMA_FIXTURE["swift_version"])
+        self.assertEqual(seen, known)
 
     def test_no_text_value_can_become_an_option(self):
         """F1: a list item or text that starts with - and is no number would be read as an option by `swift`."""

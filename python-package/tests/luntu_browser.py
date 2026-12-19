@@ -43,6 +43,14 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
 
     page.request.post(url + "api/mock/reset")  # the fixture server forgets what the previous pass changed (Luntu itself: 404, ignored)
     page.goto(url)
+    # A new training opens the step-kind picker directly and offers no default step card.
+    page.get_by_test_id("new-project").click()
+    page.get_by_test_id("project-name").fill("fresh")
+    page.get_by_test_id("project-create").click()
+    page.get_by_test_id("stage-train").click()
+    page.get_by_test_id("recipe-picker").wait_for(timeout=30000)
+    check(page, page.locator(".step").count() == 0,
+          "a new training opens the recipe picker without a default step", failures)
     page.get_by_role("link", name="pcb-assistant").first.click()
     page.get_by_role("button", name="Train", exact=True).click()
     page.wait_for_selector("text=Add training step")
@@ -50,6 +58,8 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     page.wait_for_selector("[data-testid=selected-run] [data-testid=run-log]")
     check(page, "#/trainings/p1" in page.url and page.get_by_test_id("run-log").count() == 1,
           "selecting a previous training step stays on the training and shows its detail inline", failures)
+    check(page, page.get_by_test_id("selected-run").locator("button", has_text="Close").count() == 1,
+          "the selected training job has one close button", failures)
     page.get_by_test_id("selected-run").locator("button", has_text="Close").first.click()
     page.screenshot(path=str(out / f"{theme}-project.png"))
     check(page, page.evaluate("document.documentElement.dataset.theme") == theme, f"{theme}: theme applied before paint", failures)
@@ -141,6 +151,15 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     page.get_by_role("button", name="Add training step").click()
     page.get_by_role("button", name="Fine-tuning (SFT, LoRA)").click()
     card = page.locator(".step").last
+    check(page, card.get_by_test_id("step-drag").get_attribute("draggable") == "true",
+          "a draft step has a drag anchor", failures)
+    card.get_by_test_id("step-retype").click()
+    picker = page.get_by_test_id("recipe-picker")
+    check(page, picker.count() == 1 and picker.get_by_test_id("recipe-pt-lora").count() == 1
+          and picker.locator(".opt").first.get_attribute("data-testid") == "recipe-pt-lora"
+          and picker.locator(".stat").count() == 16,
+          "the step type name reopens the picker with cycle order and example stats", failures)
+    page.get_by_test_id("picker-close").click()
     card.locator("select").nth(0).select_option(index=1)
     # Several datasets: the project's own seeds the step, a second one is added as a chip, the validation choice excludes both
     chips = card.get_by_test_id("dataset-chip")
@@ -391,13 +410,18 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
     page.goto(url + "#/checkpoints")
     page.wait_for_selector("text=Checkpoints")
     check(page, page.get_by_test_id("evaluation-repeat").count() >= 1,
-          "evaluations list a repeat action for their training step", failures)
+          "checkpoints list a repeat action for their training step", failures)
     check(page, page.get_by_test_id("checkpoint-delete").count() >= 1,
           "the Checkpoints page offers checkpoint deletion", failures)
+    page.goto(url + "#/evaluation")
+    page.wait_for_selector("text=Evaluation")
+    check(page, page.get_by_test_id("model-evaluation").count() == 1
+          and page.get_by_test_id("evaluation-open").count() >= 1,
+          "the Evaluation page owns model and checkpoint evaluation", failures)
     sidebar = page.locator("nav.side").text_content() or ""
-    check(page, all(word in sidebar for word in ("Actions", "Resources", "Checkpoints", "Jobs"))
+    check(page, all(word in sidebar for word in ("Training", "Resources", "Checkpoints", "Evaluation", "Jobs"))
           and "GPU 93 %" in sidebar and "CPU 14 %" in sidebar,
-          "the sidebar groups Actions, Resources and Checkpoints and shows GPU and CPU figures", failures)
+          "the sidebar groups Training and Resources and shows GPU and CPU figures", failures)
     page.goto(url + "#/datasets")
     page.wait_for_selector("text=pcb-qa v2")
     check(page, page.get_by_test_id("dataset-rename").count() >= 1
@@ -436,7 +460,7 @@ def main() -> int:
         context = browser.new_context(color_scheme="dark")
         page = context.new_page()
         page.goto(args.url)
-        page.wait_for_selector("text=Actions")
+        page.wait_for_selector("text=Training")
         system = page.evaluate("getComputedStyle(document.body).backgroundColor")
         check(page, system == colors["dark"], "system theme follows prefers-color-scheme: dark", failures)
         page.get_by_role("button", name="anna").click()

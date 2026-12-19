@@ -20,6 +20,7 @@
 		pencil: 'M4 20h4L19 9l-4-4L4 16zM14 6l4 4',
 		trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6',
 		repeat: 'M4 11a8 8 0 0 1 14-5l2 2M20 4v4h-4M20 13a8 8 0 0 1-14 5l-2-2M4 20v-4h4',
+		grip: 'M8 6h2v2H8zM14 6h2v2h-2zM8 11h2v2H8zM14 11h2v2h-2zM8 16h2v2H8zM14 16h2v2h-2z',
 		stop: 'M6 6l12 12M18 6L6 18'
 	};
 </script>
@@ -33,5 +34,5 @@
 	stroke-width="1.8"
 	stroke-linecap="round"
 	stroke-linejoin="round"
-	aria-hidden="true"><path d={paths[name]} /></svg
+	aria-hidden="true"><path d={paths[name]} fill={name === 'grip' ? 'currentColor' : 'none'} stroke={name === 'grip' ? 'none' : 'currentColor'} /></svg
 >

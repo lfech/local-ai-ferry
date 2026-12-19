@@ -3,31 +3,86 @@
 	import { api, type Plan, type Schema, type SchemaField } from './api';
 	import { parseYaml, same, toYaml } from './util';
 	import Icon from './Icon.svelte';
+	import { deletePreset, loadPresets, presetState, savePreset } from './presets.svelte';
+	import baked from './baked-schema.json';
 
 	let {
 		command,
 		title,
 		plan,
 		overrides = $bindable(),
+		selectedPreset = '',
+		onpreset,
 		onclose
 	}: {
 		command: string;
 		title: string;
 		plan: Plan | null;
 		overrides: Record<string, unknown>;
+		selectedPreset?: string;
+		onpreset?: (name: string | null) => void;
 		onclose: () => void;
 	} = $props();
 
 	let dlg: HTMLDialogElement;
 	let tab = $state<'form' | 'yaml'>('form');
-	let schema = $state<Schema | null>(null);
+	const BAKED = baked as unknown as Record<string, Schema>;
+	// svelte-ignore state_referenced_locally
+	let schema = $state<Schema | null>(BAKED[command] ?? null);
 	let loadError = $state('');
 	let search = $state('');
+	let presetName = $state('');
+	let presetMessage = $state('');
+	let presetError = $state('');
+	let presetBusy = $state(false);
+	const storedPresets = $derived(presetState.byCommand[command] ?? []);
+	const existingPreset = $derived(storedPresets.some((p) => p.name === presetName.trim()));
 
 	onMount(() => {
 		dlg.showModal();
-		api.schema(command).then((s) => (schema = s)).catch((e) => (loadError = e.message));
+		presetName = selectedPreset;
+		api.schema(command).then((s) => { schema = s; loadError = ''; }).catch((e) => {
+			loadError = schema ? 'Using the baked schema; live refresh failed: ' + (e instanceof Error ? e.message : String(e)) : (e instanceof Error ? e.message : String(e));
+		});
+		loadPresets(command).catch(() => {});
 	});
+
+	async function saveCurrentPreset() {
+		const name = presetName.trim();
+		if (!name) {
+			presetError = 'A preset needs a name.';
+			return;
+		}
+		presetBusy = true;
+		presetError = '';
+		presetMessage = '';
+		try {
+			await savePreset(command, name, $state.snapshot(overrides));
+			onpreset?.(name);
+			dlg.close();
+		} catch (e) {
+			presetError = e instanceof Error ? e.message : String(e);
+		} finally {
+			presetBusy = false;
+		}
+	}
+	async function removeCurrentPreset() {
+		const name = presetName.trim();
+		if (!name || !existingPreset) return;
+		presetBusy = true;
+		presetError = '';
+		presetMessage = '';
+		try {
+			await deletePreset(command, name);
+			presetMessage = `Deleted preset "${name}".`;
+			presetName = '';
+			onpreset?.(null);
+		} catch (e) {
+			presetError = e instanceof Error ? e.message : String(e);
+		} finally {
+			presetBusy = false;
+		}
+	}
 
 	// ---- form ----
 	const refused = $derived(new Set(schema?.refused ?? []));
@@ -129,8 +184,8 @@
 		{#if tab === 'form'}
 			<div class="search"><Icon name="search" /><input type="search" placeholder="Search {schema ? schema.groups.reduce((n, g) => n + g.fields.length, 0) : ''} settings" bind:value={search} aria-label="Search settings" /></div>
 			<div class="body">
-				{#if loadError}<div class="error">{loadError}</div>
-				{:else if !schema}<div class="muted">Loading the schema...</div>
+				{#if loadError}<div class="muted small" role="status">{loadError}</div>{/if}
+				{#if !schema}{#if !loadError}<div class="muted">Loading the schema...</div>{/if}
 				{:else if !shown.length}<div class="muted">No setting matches "{search}".</div>{/if}
 				{#each shown as g (g.name)}
 					<details open={!!search.trim() || g.fields.some((f) => f.name in overrides) || undefined} class="group">
@@ -176,8 +231,19 @@
 			</div>
 		{/if}
 
+		<div class="preset-box">
+			<div class="row wrap">
+				<label class="field grow"><span>Save advanced settings as preset</span>
+					<input bind:value={presetName} placeholder="e.g. long-context" data-testid="preset-name" />
+				</label>
+				<button class="btn" type="button" onclick={saveCurrentPreset} data-testid="preset-save" disabled={presetBusy || !presetName.trim()}>{existingPreset ? 'Update preset' : 'Save preset'}</button>
+				{#if existingPreset}<button class="btn ghost" type="button" onclick={removeCurrentPreset} data-testid="preset-delete" disabled={presetBusy}>Delete</button>{/if}
+			</div>
+			{#if presetMessage}<span class="small muted" role="status">{presetMessage}</span>{/if}
+			{#if presetError}<span class="error small" role="alert">{presetError}</span>{/if}
+		</div>
 		<footer class="row">
-			<button class="btn" disabled={!count} onclick={() => (overrides = {})}>Reset all</button>
+			<button class="btn" disabled={!count} onclick={() => { overrides = {}; onpreset?.(null); }}>Reset all</button>
 			<span class="spacer"></span>
 			<button class="btn primary" data-testid="drawer-done" onclick={() => dlg.close()}>Done</button>
 		</footer>
@@ -189,6 +255,7 @@
 	dialog::backdrop { background: rgb(0 0 0 / 0.4); }
 	.drawer { display: flex; flex-direction: column; height: 100%; }
 	header, footer { padding: 14px 18px; }
+	.preset-box { padding: 10px 18px; border-top: 1px solid var(--line); display: grid; gap: 6px; }
 	footer { border-top: 1px solid var(--line); }
 	.tabs { display: flex; gap: 4px; padding: 0 18px; border-bottom: 1px solid var(--line); }
 	.tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; cursor: pointer; color: var(--muted); }
