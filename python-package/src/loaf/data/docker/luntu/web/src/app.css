@@ -68,7 +68,7 @@ label.field > :not(span) { color: var(--text); font-size: 14px; }
 .pill.failed, .pill.invalid, .pill.missing { color: var(--bad); }
 .pill.queued { color: var(--warn); }
 .error { color: var(--bad); }
-.page { padding: 28px 36px 60px; max-width: 1040px; margin: 0 auto; display: grid; gap: 18px; align-content: start; }
+.page { padding: 28px 36px 60px; width: 80%; max-width: none; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-content: start; }
 .row { display: flex; gap: 10px; align-items: center; }
 .row.wrap { flex-wrap: wrap; }
 .spacer { flex: 1; }
@@ -77,3 +77,5 @@ th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; }
 th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
 tr:last-child td { border-bottom: 0; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+@media (max-width: 800px) { .page { width: 100%; padding: 20px 16px 48px; } }

@@ -16,6 +16,15 @@ The model downloader's Compose service is now `ollama-download`; its image stays
 before upgrading so that no downloader container keeps the old name `NAMESPACE-ollama-online-1`. To remove
 one left over, run `docker stop NAMESPACE-ollama-online-1` and `docker rm NAMESPACE-ollama-online-1`.
 
+Secret files moved into one folder, `config/secrets/`, with names that follow their part and the suffix `.secret`. Move
+`config/terminal-server.key` to `config/secrets/terminal-server.secret`, `config/insight-openlit.env` to
+`config/secrets/insight-openlit.secret` and `config/research-ui.accounts` to `config/secrets/research-ui-accounts.secret`,
+with `research-ui.accounts.passwords` as `research-ui-passwords.secret`, `research-ui.signing.key` as
+`research-ui-signing.secret` and `luntu-runner.key` as `research-ui-runner.secret`. Make the folder owner-only (`chmod 700`)
+and adjust the `secret_file` and `accounts_file` settings if you set them. In the system deployment, create
+`/etc/loaf/secrets` (`sudo install -d -m 2770 -g docker /etc/loaf/secrets`) and move `/etc/loaf/terminal-server.key`
+into it as `terminal-server.secret`; the package does this for new installations only.
+
 Run `loaf setup insight-key` and `loaf restart` to replace OpenLIT's published default password in an existing
 deployment. [OpenLIT sign-in](insight.md#openlit)
 
@@ -135,7 +144,7 @@ terminal server key. Build the images while connected with
 
 OpenLIT and the telemetry collector are the insight services now: rename their sections from
 `[research.openlit]` and `[research.telemetry]` to `[insight.openlit]` and `[insight.telemetry]`, and the secret
-file from `research-openlit.env` to `insight-openlit.env`, so that OpenLIT's database keeps its passwords. Their
+file from `research-openlit.env` to `config/secrets/insight-openlit.secret`, so that OpenLIT's database keeps its passwords. Their
 sections follow only their own settings. `loaf run research` starts only Luntu, the research web UI, and the archive
 type `insight-openlit` is now `telemetry`.
 Run `loaf --system setup insight-key` and `loaf --system build` before starting the upgraded

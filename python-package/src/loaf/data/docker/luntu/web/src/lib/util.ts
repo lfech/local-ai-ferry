@@ -1,4 +1,49 @@
 // Small helpers: formatting and a minimal YAML subset for MS-SWIFT's flat argument files.
+import type { Run } from './api';
+
+// Generic run title by type; model and dataset names stay below the clickable name.
+export function runTitle(run: Pick<Run, 'type' | 'title' | 'recipe' | 'kind'>): string {
+	switch (run.type) {
+		case 'export':
+			return 'Export model to ollama';
+		case 'prepare':
+			return 'Prepare dataset';
+		case 'download':
+			return run.kind === 'dataset' ? 'Download dataset' : 'Download model';
+		case 'pt':
+			return 'Continued pre-training';
+		case 'sft':
+			return 'Fine-tuning';
+		case 'evaluate':
+			return 'Evaluate checkpoint';
+		case 'promote':
+			return 'Create research model';
+		default:
+			return run.title ?? run.recipe ?? run.type ?? 'Run';
+	}
+}
+
+// The model and dataset names shown below the clickable run title.
+export function runDetail(run: Run): string {
+	if (run.type === 'export') return run.name ?? run.checkpoint ?? '';
+	if (run.type === 'prepare') return run.repository ?? run.datasets?.[0]?.name ?? '';
+	if (run.type === 'download') return run.repository ?? '';
+	if (run.type === 'evaluate') return (run.model?.split('/').pop() ?? '') + (run.datasets?.length ? ` · ${run.datasets.map((d) => d.name).join(', ')}` : '');
+	if (run.type === 'promote') return run.name ?? '';
+	const model = run.model?.split('/').pop() ?? '';
+	const datasets = (run.datasets ?? []).map((d) => d.name).filter(Boolean).join(', ');
+	return [model, datasets].filter(Boolean).join(' · ');
+}
+
+export function etaText(seconds: number | null | undefined): string {
+	if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '';
+	if (seconds < 1) return '<1s';
+	const total = Math.round(seconds);
+	if (total < 60) return `${total}s`;
+	const minutes = Math.floor(total / 60);
+	if (minutes < 60) return `${minutes}m ${String(total % 60).padStart(2, '0')}s`;
+	return `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, '0')}m`;
+}
 
 export function bytes(n: number | undefined): string {
 	if (n === undefined) return '';
@@ -126,9 +171,11 @@ const SOURCES: Record<string, string> = {
 	import: 'imported',
 	samples: 'samples',
 	downloads: 'downloaded',
-	data: 'host folder'
+	prepare: 'prepared',
+	sources: 'dataset sources'
 };
 export const sourceLabel = (source: string | undefined) => (source ? (SOURCES[source] ?? source) : '');
 
-/** Name of an evaluation value: `loss` is the validation loss; every other key is an EvalScope score (main score, higher is better). */
-export const evalLabel = (key: string) => (key === 'loss' ? 'eval loss' : `${key} score`);
+/** Name of an evaluation value: `loss` is the validation loss, `token_acc` its token accuracy; every other key is an EvalScope score. */
+export const evalLabel = (key: string) =>
+	key === 'loss' ? 'eval loss' : key === 'token_acc' ? 'eval token acc' : `${key} score`;

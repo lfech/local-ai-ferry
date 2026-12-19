@@ -475,18 +475,23 @@ class _Timer:
             percent = min(99, 100 * seconds // int(self.estimate))
             filled = min(10, percent // 10)
             remaining = max(0, int(self.estimate) - seconds)
-            text = (f"{self.description}: [{'#' * filled}{'-' * (10 - filled)}] "
-                    f"{percent}% ETA {remaining // 60}:{remaining % 60:02d}")
+            state = f"[{'#' * filled}{'-' * (10 - filled)}] {percent}% ETA {remaining // 60}:{remaining % 60:02d}"
         else:
             elapsed = f" {seconds // 60}:{seconds % 60:02d}" if seconds >= 5 else ""
-            text = f"{self.description}: [working{elapsed}]"
+            state = f"[working{elapsed}]"
 
-        # The progress fills the rest of the terminal's width: a wrapped line could not be redrawn.
+        # The line must fit the terminal's width: a wrapped line could not be redrawn. A long description is cut
+        # first, so the state stays visible; the progress detail fills what is left.
         self.detail = self.latest() or self.detail
         try:
             columns = os.get_terminal_size(self.descriptor).columns
         except OSError:
             columns = 80
+        description = self.description
+        fits = columns - 1 - len(": ") - len(state)
+        if len(description) > fits:
+            description = description[:max(0, fits - 1)].rstrip() + "…"
+        text = f"{description}: {state}"[:max(0, columns - 1)]
         room = columns - 1 - len(text) - 1
         if self.detail and room >= 10:
             text += " " + (self.detail if len(self.detail) <= room else self.detail[:room - 1].rstrip() + "…")

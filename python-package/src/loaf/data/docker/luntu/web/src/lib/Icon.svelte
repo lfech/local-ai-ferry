@@ -16,7 +16,11 @@
 		user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0',
 		chip: 'M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4',
 		search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
-		chart: 'M4 4v16h16M8 15l3-4 3 2 4-6'
+		chart: 'M4 4v16h16M8 15l3-4 3 2 4-6',
+		pencil: 'M4 20h4L19 9l-4-4L4 16zM14 6l4 4',
+		trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6',
+		repeat: 'M4 11a8 8 0 0 1 14-5l2 2M20 4v4h-4M20 13a8 8 0 0 1-14 5l-2-2M4 20v-4h4',
+		stop: 'M6 6l12 12M18 6L6 18'
 	};
 </script>
 

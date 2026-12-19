@@ -116,7 +116,7 @@ Two limits remain, each with a fallback:
 
 ### S0.3 · Preparation containers and models (connected host)
 
-- [ ] **Executed.**
+- [ ] **Executed.** Decided and implemented as the optional `loaf/dataprep` image (`[research.ui] prepare`, RUI-16); see docs/research.md.
   1. **Docling image.**
      - Base: `python:3.12-slim`, with `docling-slim[standard,format-opendocument]` and CUDA or CPU PyTorch.
      - Add `libreoffice-core` (Debian) for DOC, XLS, PPT and RTF.
@@ -139,7 +139,7 @@ Two limits remain, each with a fallback:
      - Base and instruct safetensors of the chosen family as research models.
   5. **Transfer.** Move the images with `docker save`/`docker load` (needs G1 for a loaf archive type). Move the models
      with `loaf export` (archive types `models` and `models-research`) and `config/research/datasets` (archive type `config`).
-     `data_dir` and the replay slices have no archive type (G8) and are moved by hand.
+     `sources_dir` and the replay slices have no archive type (G8) and are moved by hand.
 - **Tools.** Docker, `loaf download`, `loaf export`.
 - **Effort.** Engineer 2–4 PD the first time, 0.5 PD for updates.
 - **Disk.**
@@ -348,7 +348,7 @@ One run of this stage serves the knowledge base, SFT generation and CPT. Repeat 
      document and SHA-256 digest (P2.4 of the [research to-do](todo.md#p24--candidate-workflow-and-release-gate)).
      Everything generated later inherits the split of its source document. Evaluation and multiple-choice files must lie
      in `config/research/datasets/` in the `general_qa` or `general_mcq` format (`measure.py:30-31`, `training.py:562-564`,
-     RUI-7), not in `data_dir`.
+     RUI-7), not in `sources_dir`.
   2. Count tokens per type with the chosen model's tokenizer, in `loaf/swift`:
      `AutoTokenizer.from_pretrained('/models/NAME')`.
 - **Effort.** Engineer 0.5 PD.
@@ -505,7 +505,7 @@ One run of this stage serves the knowledge base, SFT generation and CPT. Repeat 
 - [ ] **Executed.**
   1. Mix in general instruction data with tool-use examples, a licensed set prepared on the connected host.
      ChipNeMo used 1.4k domain examples within 128k general ones.
-  2. Write `sft.jsonl` into `[research.ui] data_dir`.
+  2. Write `sft.jsonl` into `[research.ui] sources_dir`.
   3. Record a manifest: SHA-256 of every file, source document list, teacher, judge and recipe versions.
 - **Effort.** Engineer 0.5 PD.
 

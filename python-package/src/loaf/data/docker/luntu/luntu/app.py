@@ -13,7 +13,6 @@ import logging
 import os
 from pathlib import Path
 import re
-import shlex
 import shutil
 import sqlite3
 import time
@@ -27,12 +26,17 @@ LOG = logging.getLogger("luntu.app")
 PORT = 7860
 HEALTH_PATH = "/loaf/health"
 MAX_UPLOAD = 1 << 30
+# A source folder with more files is listed with a count that stops here.
+MAX_SOURCE_FILES = 50000
 NAME_TEXT = re.compile(r"[^\x00-\x1f\x7f]{1,80}")
 CHECKPOINT = re.compile(r"checkpoint-(\d+)")
 RUN_CHECKPOINT = re.compile(r"/runs/luntu/([a-z0-9._-]+)/([a-z0-9]+)/([a-z0-9]+)/(checkpoint-\d+)")
 DONE_STATUSES = ("succeeded", "failed", "cancelled")
 # What the plan shows for a raw source until the run imports it.
 IMPORTED = "dimportedcopy"
+# Runs of these types have no run folder: the runner's log is their log (RUI-17 for exports).
+NO_FOLDER = ("download", "prepare", "export", "evaluate", "promote")
+MAX_DATASETS = jobs.MAX_DATASETS
 LOG_CHUNK = 1 << 18
 TAIL_BYTES = 1 << 16
 
@@ -43,24 +47,26 @@ class Settings:
     runs: str = "/runs"
     models: str = "/models"
     datasets: str = "/datasets"
-    data: str = "/data"
+    sources: str = "/sources"
     web: str = "/opt/luntu/web"
     signing_key_file: str = "/run/secrets/research-ui-signing"
     runner_url: str = "http://luntu-runner:8090"
     runner_key_file: str = "/run/secrets/luntu-runner-key"
     online: bool = False
+    prepare: bool = False
     poll_seconds: float = 2.0
 
     @classmethod
     def from_env(cls, env=os.environ) -> "Settings":
         return cls(state=env.get("LOAF_LUNTU_STATE", "/state"), runs=env.get("LOAF_LUNTU_RUNS", "/runs"),
                    models=env.get("LOAF_LUNTU_MODELS", "/models"), datasets=env.get("LOAF_LUNTU_DATASETS", "/datasets"),
-                   data=env.get("LOAF_LUNTU_DATA", "/data"),
+                   sources=env.get("LOAF_LUNTU_SOURCES", "/sources"),
                    web=env.get("LOAF_LUNTU_WEB", "/opt/luntu/web"),
                    signing_key_file=env.get("LOAF_LUNTU_SIGNING_KEY_FILE", "/run/secrets/research-ui-signing"),
                    runner_url=env.get("LOAF_LUNTU_RUNNER", "http://luntu-runner:8090"),
                    runner_key_file=env.get("LOAF_LUNTU_RUNNER_KEY_FILE", "/run/secrets/luntu-runner-key"),
-                   online=env.get("LOAF_RESEARCH_UI_ONLINE") == "true")
+                   online=env.get("LOAF_RESEARCH_UI_ONLINE") == "true",
+                   prepare=env.get("LOAF_RESEARCH_UI_PREPARE") == "true")
 
 
 class RunnerUnavailable(Exception):
@@ -79,7 +85,7 @@ class Runner:
             async with self.session.request(method, self.url + path, json=body, **(
                     {"timeout": ClientTimeout(total=timeout)} if timeout else {})) as response:
                 try:
-                    return response.status, await response.json()
+                    return response.status, await response.json(content_type=None)
                 except ValueError:
                     return response.status, {"error": f"the runner answered {response.status}"}
         except (ClientError, asyncio.TimeoutError, OSError) as exc:
@@ -98,6 +104,12 @@ class ApiError(Exception):
         self.status, self.extra = status, extra
 
 
+# RUI-18: the default Ollama name of a research model is its folder name, sanitized like an Ollama name.
+def default_model_export_name(path: str) -> str:
+    name = re.sub(r"[^a-z0-9._-]+", "-", str(path).rsplit("/", 1)[-1].lower()).strip("-._")
+    return (name or "model")[:128]
+
+
 @dataclass
 class Luntu:
     settings: Settings
@@ -109,6 +121,10 @@ class Luntu:
     source_cache: dict = field(default_factory=dict)
     # Runs whose POST /jobs is in flight: the runner does not know them yet, and the monitor must not call that a loss.
     submitting: set = field(default_factory=set)
+    # The phase of every running prepare job by run id, from the runner's progress; only the progress bar shows it.
+    phases: dict = field(default_factory=dict)
+    # Failed file counts of running prepare jobs, shown beside the progress bar.
+    failures: dict = field(default_factory=dict)
 
     # --- Paths ---
     def run_folder(self, account: str, project: str, run: str) -> Path:
@@ -122,12 +138,38 @@ class Luntu:
         root = Path(self.settings.models)
         found = [models.describe(folder, root) for folder in models.model_folders(root)]
         for entry in found:
+            entry["export_name"] = default_model_export_name(entry["path"])
             known = self.detection.get("types", {}).get(entry["path"])
             if known and known["error"]:
                 entry.update(readable=False, error=known["error"])
             elif known:
                 entry["model_type"] = known["model_type"]
         return found
+
+    # The research model folder that a workspace export names, or an API error.
+    def workspace_model(self, path) -> dict:
+        if not isinstance(path, str) or not jobs.MODEL_PATH.fullmatch(path):
+            raise ApiError("model must be /models/NAME or /models/hub/NAME")
+        entry = next((item for item in self.model_list() if item["path"] == path), None)
+        if entry is None:
+            raise ApiError("no such research model", 404)
+        if not entry.get("readable", True):
+            raise ApiError(f"the research model {path} is not readable", 400)
+        return entry
+
+    # The Models page shows the research folders beside the chat models Ollama currently serves.
+    async def ollama_models(self) -> tuple[list[dict], str | None]:
+        try:
+            status, answer = await self.runner.call("GET", "/ollama/models", timeout=120)
+        except RunnerUnavailable as exc:
+            return [], str(exc)
+        if status != 200:
+            error = answer.get("error") if isinstance(answer, dict) else None
+            return [], error or f"the runner answered {status}"
+        found = answer.get("models") if isinstance(answer, dict) else None
+        if not isinstance(found, list):
+            return [], "the runner returned an invalid Ollama model list"
+        return [entry for entry in found if isinstance(entry, dict) and isinstance(entry.get("name"), str)], None
 
     def fingerprint(self) -> str:
         root = Path(self.settings.models)
@@ -158,19 +200,109 @@ class Luntu:
             await asyncio.wait({task}, timeout=120)
         return self.detection.get("types", {})
 
+    def latest_checkpoint(self, account: str, run: dict) -> dict | None:
+        """The newest checkpoint of one training run, or None."""
+        if run.get("type") in NO_FOLDER:
+            return None
+        found = self.checkpoints(account, run)
+        return max(found, key=lambda entry: entry["step"]) if found else None
+
+    def evaluation_folder(self, identifier: str) -> Path:
+        return Path(self.settings.runs) / "luntu" / "evaluations" / identifier
+
+    def checkpoint_folder(self, checkpoint: dict) -> Path:
+        relative = checkpoint["path"].removeprefix("/runs/")
+        return Path(self.settings.runs) / relative
+
+    def checkpoint_arguments(self, checkpoint: dict) -> dict:
+        try:
+            saved = json.loads(files.read_text(self.checkpoint_folder(checkpoint) / "args.json"))
+        except (OSError, ValueError):
+            return {}
+        return saved if isinstance(saved, dict) else {}
+
+    def export_source_model(self, checkpoint: dict) -> str | None:
+        """The basename of the base model named by the checkpoint's args.json, or None."""
+        model = self.checkpoint_arguments(checkpoint).get("model")
+        if isinstance(model, str):
+            name = Path(model).name
+            if name not in ("", ".", ".."):
+                return name
+        return None
+
+    # RUI-17: the default chat model name is `<source model>-<project name>`, lowercased and reduced to Ollama letters.
+    def default_export_name(self, account: str, run: dict, checkpoint: dict) -> str:
+        source = self.export_source_model(checkpoint)
+        project = self.store.project(account, run["project"]) if run.get("project") else None
+        project_name = project["name"] if project else (run.get("project") or "")
+        raw = "-".join(part for part in (source, project_name) if isinstance(part, str) and part)
+        name = re.sub(r"[^a-z0-9._-]+", "-", raw.lower()).strip("-._")[:128].strip("-._")
+        return name or "luntu-model"
+
+    def export_name_for(self, account: str, run: dict, checkpoint: dict, data: dict) -> str:
+        requested = data.get("name")
+        if requested is None or (isinstance(requested, str) and not requested.strip()):
+            requested = self.default_export_name(account, run, checkpoint)
+        normalized = jobs.export_name(requested)
+        if normalized is None:
+            raise ApiError("name must be a valid Ollama chat model name, such as model:latest")
+        return normalized
+
+    # RUI-17, EXP-5: ask the runner's register check whether the name is free, replaceable or protected.
+    async def check_export(self, name: str) -> dict:
+        try:
+            status, answer = await self.runner.call("POST", "/export/check", {"name": name})
+        except RunnerUnavailable as exc:
+            raise ApiError(str(exc), 502) from exc
+        if status == 200:
+            if not isinstance(answer, dict):
+                raise ApiError("the runner answered an invalid export check", 502)
+            return answer
+        error = answer.get("error") if isinstance(answer, dict) else None
+        if status == 400:
+            raise ApiError(error or "the runner refused the export name", 400)
+        raise ApiError(error or "the export check failed", 502)
+
+    # RUI-7: where the evaluation of a run comes from: the reserved share of its training data or its own dataset.
+    def evaluation_source(self, account: str, run: dict) -> str | None:
+        arguments = run.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            return None
+        if arguments.get("eval_use_evalscope"):
+            values = arguments.get("val_dataset") or []
+            if not isinstance(values, list):
+                values = [values]
+            names = []
+            for value in values:
+                if not isinstance(value, str):
+                    continue
+                path = re.sub(r"#\d+$", "", value)
+                match = re.match(r"/datasets/accounts/([a-z0-9]{4,40})/", path)
+                names.append(self.dataset_name(account, match.group(1)) if match else Path(path).name)
+            label = "dataset " + ", ".join(names) if names else "dataset"
+            limit = arguments.get("eval_limit")
+            if isinstance(limit, int) and not isinstance(limit, bool):
+                label += f" (limit {limit})"
+            return label
+        ratio = arguments.get("split_dataset_ratio")
+        if isinstance(ratio, (int, float)) and not isinstance(ratio, bool) and ratio > 0:
+            return f"holdout {ratio * 100:g}% of training data"
+        return None
+
     def checkpoints(self, account: str, run: dict | None = None) -> list[dict]:
         found = []
         for item in ([run] if run else self.store.runs(account)):
-            if item["type"] == "download" or not item["project"]:
+            if item["type"] in NO_FOLDER or not item["project"]:
                 continue
             folder = self.run_folder(account, item["project"], item["id"])
+            source = self.evaluation_source(account, item)
             for path in sorted(folder.glob("checkpoint-*")) + sorted(folder.glob("*/checkpoint-*")):
                 match = CHECKPOINT.fullmatch(path.name)
                 # A worker writes this folder: follow no link out of it.
                 if not (match and path.is_dir() and not path.is_symlink() and path.resolve().is_relative_to(folder.resolve())):
                     continue
                 entry = {"path": f"/runs/{path.relative_to(self.settings.runs).as_posix()}", "run_id": item["id"],
-                         "step": int(match.group(1)), "train_loss": None, "eval": {}}
+                         "step": int(match.group(1)), "train_loss": None, "eval": {}, "evaluation_source": source}
                 try:
                     entry.update(metrics.checkpoint_summary(files.read_text(path / "trainer_state.json")))
                 except (OSError, ValueError):
@@ -182,18 +314,20 @@ class Luntu:
     def sources(self) -> dict[str, dict]:
         """The read-only datasets: id -> {name, source, local, path, importable}.
 
-        `samples` and `hub` of the datasets volume are what the workers can mount; files below /data are the owner's raw
-        sources, which a run can only use after Luntu imported a copy into the account's own folder."""
+        `samples` and `hub` of the datasets volume are what the workers can mount; the JSONL files directly in /sources
+        are the owner's raw files, which a run can only use after Luntu imported a copy into the account's own folder;
+        the subfolders of /sources are dataset sources (`source_folders`)."""
         found = {}
         for label, base, worker_root, importable in (
                 ("samples", Path(self.settings.datasets) / "samples", "/datasets/samples", False),
                 ("downloads", Path(self.settings.datasets) / "hub", "/datasets/hub", False),
-                ("data", Path(self.settings.data), None, True)):
+                ("sources", Path(self.settings.sources), None, True)):
             if not base.is_dir():
                 continue
             for root, folders, files in os.walk(base):
                 depth = len(Path(root).relative_to(base).parts)
-                folders[:] = sorted(f for f in folders if not f.startswith(".") and not Path(root, f).is_symlink() and depth < 3)
+                folders[:] = sorted(f for f in folders if not f.startswith(".") and not Path(root, f).is_symlink() and depth < 3
+                                 and not importable)
                 for name in sorted(files):
                     path = Path(root, name)
                     relative = path.relative_to(base).as_posix()
@@ -220,7 +354,7 @@ class Luntu:
                 "status": "missing" if missing else "ok" if valid else "invalid"}
 
     def source_item(self, identifier: str, source: dict, *, check: bool = True) -> dict:
-        """A read-only dataset as the API lists it; the raw sources of /data are checked only when asked for."""
+        """A read-only dataset as the API lists it; the raw files of /sources are checked only when asked for."""
         item = {"id": identifier, "name": source["name"], "project": None, "rows": None, "format": None,
                 "readonly": True, "importable": source["importable"], "source": source["source"], "valid": True,
                 "errors": [], "missing": False, "status": "ok"}
@@ -268,17 +402,22 @@ class Luntu:
         return {**check, "sha256": sha256, "origin": origin["type"]}
 
     def register_dataset(self, account: str, identifier: str, project: str | None, name: str, written: dict) -> dict:
+        # A new Data stage output resets the following stages' shown output; resources stay on disk.
+        if project:
+            existing = [r["id"] for r in self.store.runs(account, project)]
+            if existing:
+                self.store.hide_runs(project, ("train", "evaluate", "release"), existing)
         self.store.add_dataset(account, identifier, project, name, written, written["sha256"], written["origin"])
         return {"id": identifier, "rows": written["rows"], "format": written["format"], "errors": written["errors"],
                 "sample": written["sample"]}
 
     async def import_dataset(self, account: str, identifier: str, project: str | None, name: str | None = None) -> dict:
-        """Copy a raw source of /data into the account's datasets with its SHA-256; training reads only the copy."""
+        """Copy a raw file of /sources into the account's datasets with its SHA-256; training reads only the copy."""
         resolved = self.resolve_dataset(account, identifier, check=False)
         if not resolved["importable"]:
             raise ApiError("only files of the raw sources can be imported")
         if project and not self.store.project(account, project):
-            raise ApiError("no such project", 404)
+            raise ApiError("no such training", 404)
         source = resolved["local"]
         new = new_id("d")
         folder = self.dataset_folder(account, new)
@@ -289,13 +428,93 @@ class Luntu:
             folder.mkdir(parents=True)
             sha256, size = datasets.copy_with_digest(source, folder / datasets.DATA_FILE)
             return self.write_dataset(account, new, title, folder, sha256, size,
-                                      {"type": "import", "path": f"/data/{resolved['item']['name']}"})
+                                      {"type": "import", "path": f"/sources/{resolved['item']['name']}"})
         try:
             return self.register_dataset(account, new, project, title, await asyncio.to_thread(work))
         except BaseException:
             shutil.rmtree(folder, ignore_errors=True)
             self.store.db.execute("DELETE FROM datasets WHERE id = ?", (new,))
             raise
+
+    # --- Dataset sources: the subfolders of /sources (RUI-5, RUI-15) ---
+    def source_folders(self) -> list[dict]:
+        """`{name, files, size, types, mode, truncated}` of each plain subfolder of /sources: `import` when it holds
+        only JSONL files, else `prepare`. Links are never followed, so a folder cannot reach outside /sources."""
+        found = []
+        for folder in real_dirs(Path(self.settings.sources), jobs.SOURCE_NAME):
+            count, size, types, only_jsonl, truncated = 0, 0, {}, True, False
+            for root, folders, names in os.walk(folder, followlinks=False):
+                folders[:] = sorted(name for name in folders if not name.startswith("."))
+                for name in names:
+                    path = Path(root, name)
+                    if name.startswith(".") or path.is_symlink() or not path.is_file():
+                        continue
+                    count += 1
+                    ending = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+                    types[ending or "none"] = types.get(ending or "none", 0) + 1
+                    only_jsonl = only_jsonl and ending == "jsonl"
+                    try:
+                        size += path.stat().st_size
+                    except OSError:
+                        pass
+                if count >= MAX_SOURCE_FILES:
+                    truncated = True
+                    break
+            top = dict(sorted(types.items(), key=lambda item: (-item[1], item[0]))[:8])
+            found.append({"name": folder.name, "files": count, "size": size, "types": top, "truncated": truncated,
+                          "mode": "import" if only_jsonl and count else "prepare"})
+        return found
+
+    def source_folder(self, name: str) -> dict:
+        found = next((item for item in self.source_folders() if item["name"] == name), None)
+        if not found:
+            raise ApiError("no such dataset source", 404)
+        return found
+
+    async def import_source(self, account: str, name: str, project: str | None, title: str | None = None) -> dict:
+        """Validate and concatenate the JSONL files of a source folder into one dataset of the account, with its SHA-256."""
+        folder = await asyncio.to_thread(self.source_folder, name)
+        if folder["mode"] != "import":
+            raise ApiError("this source holds other files than JSONL: prepare it instead")
+        if project and not self.store.project(account, project):
+            raise ApiError("no such training", 404)
+        found = sorted(path for path in Path(self.settings.sources, name).rglob("*.jsonl")
+                       if not path.is_symlink() and path.is_file() and not any(part.startswith(".") for part in path.relative_to(
+                           Path(self.settings.sources, name)).parts))
+        new = new_id("d")
+        folder_path = self.dataset_folder(account, new)
+        title = title or name
+
+        def work():
+            folder_path.mkdir(parents=True)
+            sha256, size = datasets.concat_with_digest(found, folder_path / datasets.DATA_FILE)
+            return self.write_dataset(account, new, title, folder_path, sha256, size,
+                                      {"type": "import", "path": f"/sources/{name}"})
+        try:
+            return self.register_dataset(account, new, project, title, await asyncio.to_thread(work))
+        except BaseException:
+            shutil.rmtree(folder_path, ignore_errors=True)
+            self.store.db.execute("DELETE FROM datasets WHERE id = ?", (new,))
+            raise
+
+    async def finish_prepare(self, run: dict, status: str) -> None:
+        """A prepare job ended: a successful one becomes a dataset of the account (validated, with its SHA-256); any
+        other leaves no dataset folder behind. The worker writes report.json last, so it marks a complete output."""
+        account, identifier = run["account"], run["datasets"][0]
+        folder = self.dataset_folder(account, identifier)
+        if status != "succeeded" or not (folder / "report.json").is_file():
+            await asyncio.to_thread(shutil.rmtree, folder, ignore_errors=True)
+            return
+        if self.store.dataset(account, identifier):
+            return
+        title = (run["arguments"] or {}).get("name") or f"{run['repository']} (prepared)"
+
+        def work():
+            sha256, size = datasets.file_digest(folder / datasets.DATA_FILE)
+            return self.write_dataset(account, identifier, title, folder, sha256, size,
+                                      {"type": "prepare", "path": f"/sources/{run['repository']}"})
+        self.register_dataset(account, identifier, (run["arguments"] or {}).get("project"), title,
+                              await asyncio.to_thread(work))
 
     # --- Runs ---
     def log_state(self, folder: Path) -> tuple[float | None, float | None]:
@@ -316,19 +535,48 @@ class Luntu:
                     break
         return progress, loss
 
+    def log_eta(self, folder: Path) -> float | None:
+        """Seconds left in a training run from the newest metric with a step speed, or None."""
+        try:
+            with files.open_binary(folder / "train.log") as stream:
+                stream.seek(0, os.SEEK_END)
+                stream.seek(max(0, stream.tell() - TAIL_BYTES))
+                text = stream.read().decode("utf-8", "replace")
+        except OSError:
+            return None
+        return metrics.eta_from_log(text)
+
+    def dataset_name(self, account: str, identifier: str) -> str:
+        """The name that a run shows for a dataset; the id when the dataset is gone."""
+        record = self.store.dataset(account, identifier)
+        return record["name"] if record else (self.sources().get(identifier) or {}).get("name", identifier)
+
     def run_item(self, run: dict, *, detail: bool = True) -> dict:
-        item = {"id": run["id"], "project": run["project"], "type": run["type"], "recipe": run["recipe"],
-                "title": run["title"], "model": run["model"], "dataset": run["dataset"], "status": run["status"],
+        shown_project = run["project"] if run["project"] and self.store.project(run["account"], run["project"]) else None
+        item = {"id": run["id"], "project": shown_project, "type": run["type"], "recipe": run["recipe"],
+                "title": run["title"], "model": run["model"], "status": run["status"],
+                "datasets": [{"id": i, "name": self.dataset_name(run["account"], i)} for i in run["datasets"] or []],
                 "progress": run["progress"], "last_loss": run["last_loss"], "attempts": len(run["attempts"]),
                 "attempt_list": run["attempts"], "autobatch": run["autobatch"], "error": run["error"],
                 "created": run["created"], "finished": run["finished"]}
-        if run["type"] == "download":
+        if run["type"] in NO_FOLDER:
             item.update(kind=run["kind"], repository=run["repository"], checkpoints=[])
+            # RUI-17, G4: export and promotion runs show the chosen model name and checkpoint of their arguments.
+            if run["type"] in (jobs.EXPORT_TYPE, jobs.PROMOTE_TYPE):
+                arguments = run.get("arguments") or {}
+                item.update(name=arguments.get("name"), checkpoint=arguments.get("checkpoint"),
+                            source_model=arguments.get("model"))
+            if run["status"] in ACTIVE and self.phases.get(run["id"]):
+                item["phase"] = self.phases[run["id"]]
+            if run["status"] in ACTIVE and self.failures.get(run["id"]):
+                item.update(self.failures[run["id"]])
             return item
         folder = self.run_folder(run["account"], run["project"], run["id"])
         if run["status"] in ACTIVE:
             progress, loss = self.log_state(folder)
             item["progress"], item["last_loss"] = progress if progress is not None else run["progress"], loss if loss is not None else run["last_loss"]
+            if run["type"] not in NO_FOLDER:
+                item["eta"] = self.log_eta(folder)
         if run["status"] not in ACTIVE and not folder.is_dir():
             item["status"] = "missing"
         item["checkpoints"] = ([{k: v for k, v in c.items()} for c in self.checkpoints(run["account"], run)]
@@ -336,21 +584,30 @@ class Luntu:
         return item
 
     def stage(self, account: str, project: dict) -> tuple[str, str]:
-        """The project's stage and a sentence for what to do next, from its datasets, runs and checkpoints."""
+        """The training's stage and a sentence for what to do next, from its visible datasets, runs and checkpoints."""
         valid = [d for d in self.store.datasets(account, project["id"]) if d["valid"]]
-        runs = [r for r in self.store.runs(account, project["id"])]
+        hidden = self.store.hidden_runs(project["id"])
+        runs = [r for r in self.store.runs(account, project["id"]) if r["id"] not in hidden["train"]]
         if not valid:
             return "data", "Upload a dataset (JSONL with messages, query and response, or text) to start."
-        succeeded = [r for r in runs if r["status"] == "succeeded"]
+        # RUI-17: export jobs have no checkpoints and do not move the training's stage.
+        training = [r for r in runs if r["type"] not in NO_FOLDER]
+        if any(r["status"] in ACTIVE for r in training):
+            return "train", "Training is running; watch the loss on its run page."
+        succeeded = [r for r in training if r["status"] == "succeeded"]
         if not succeeded:
-            if any(r["status"] in ACTIVE for r in runs):
-                return "train", "Training is running; watch the loss on its run page."
+            last = training[-1] if training else None
+            if last and last["status"] in ("failed", "cancelled"):
+                return "train", "The last training step did not finish; repeat it or add another step."
             return "train", "Choose a base model and start a training step."
-        evaluated = [c for r in succeeded for c in self.checkpoints(account, r) if c["eval"]]
+        visible = [r for r in succeeded if r["id"] not in hidden["evaluate"]]
+        evaluated = [c for r in visible for c in self.checkpoints(account, r) if c["eval"]]
         if not evaluated:
+            if not visible:
+                return "train", "Choose a base model and start a training step."
             return "evaluate", ("Training finished without evaluation: add a validation split (split_dataset_ratio) "
                                 "in a new step, or test the checkpoint by exporting it.")
-        return "release", "Compare the checkpoints' evaluation, then copy the export command of the best run."
+        return "release", "Compare the checkpoints' evaluation, then export the best checkpoint as a chat model."
 
     def project_item(self, account: str, project: dict, *, detail: bool = True) -> dict:
         stage, nxt = self.stage(account, project)
@@ -359,6 +616,7 @@ class Luntu:
         if detail:
             item["datasets"] = [self.dataset_item(account, d) for d in self.store.datasets(account, project["id"])]
             item["runs"] = [self.run_item(r, detail=False) for r in self.store.runs(account, project["id"])]
+            item["hidden"] = self.store.hidden_runs(project["id"])
         return item
 
     # --- Planning ---
@@ -423,32 +681,44 @@ class Luntu:
         project = self.store.project(account, str(body.get("project", "")))
         recipe = recipes.get(str(body.get("recipe", "")))
         if not project:
-            raise ApiError("no such project", 404)
+            raise ApiError("no such training", 404)
         if not recipe:
             raise ApiError("no such recipe", 404)
         overrides = dict(body.get("overrides") or {})
         await self.model_types()
-        model = dataset = None
+        model = None
+        resolved, paths, ids = [], [], []
         try:
             model = self.resolve_model(account, body.get("model"))
         except ApiError as exc:
             errors.append(str(exc))
-        try:
-            resolved = self.resolve_dataset(account, str(body.get("dataset", "")), check=False)
-            item = resolved["item"]
-            if resolved["importable"]:
-                item = self.source_item(item["id"], self.sources()[item["id"]])
-            if item["missing"]:
-                errors.append(f"dataset {item['name']} is missing: its files are gone")
-            elif not item["valid"]:
-                errors.append(f"dataset {item['name']} has errors: {item['errors'][0]}")
-            elif reason := datasets.command_accepts(recipe["command"], item["format"]):
-                errors.append(reason)
-            dataset = resolved["path"] or f"/datasets/accounts/{IMPORTED}/{datasets.DATA_FILE}"
-        except ApiError as exc:
-            errors.append(str(exc))
+        chosen = body.get("datasets")
+        if not isinstance(chosen, list) or not 0 < len(chosen) <= MAX_DATASETS \
+                or not all(isinstance(i, str) for i in chosen) or len(set(chosen)) != len(chosen):
+            raise ApiError(f"datasets must list 1 to {MAX_DATASETS} different dataset ids")
+        for identifier in chosen:
+            try:
+                found = self.resolve_dataset(account, identifier, check=False)
+                item = found["item"]
+                if found["importable"]:
+                    item = self.source_item(item["id"], self.sources()[item["id"]])
+                if item["missing"]:
+                    errors.append(f"dataset {item['name']} is missing: its files are gone")
+                elif not item["valid"]:
+                    errors.append(f"dataset {item['name']} has errors: {item['errors'][0]}")
+                elif reason := datasets.command_accepts(recipe["command"], item["format"]):
+                    errors.append(f"dataset {item['name']}: {reason}")
+                resolved.append(found)
+                ids.append(identifier)
+                paths.append(found["path"] or f"/datasets/accounts/{IMPORTED}{len(paths)}/{datasets.DATA_FILE}")
+            except ApiError as exc:
+                errors.append(str(exc))
+        if len(set(paths)) != len(paths):
+            errors.append("choose each dataset only once")
         evaluation = {}
         if body.get("val_dataset"):
+            if str(body["val_dataset"]) in chosen:
+                errors.append("the validation dataset must not be one of the training datasets")
             try:
                 evaluation = jobs.eval_arguments(self.evaluation_path(account, str(body["val_dataset"])))
             except ApiError as exc:
@@ -485,30 +755,35 @@ class Luntu:
         gpus = {"mode": "cpu", "gpus": []}
         status, answer = await self.runner.call("GET", "/gpus")
         gpus = answer if status == 200 else gpus
-        plan = None
+        plan = row_tokens = None
         if model:
             try:
+                counts = [await asyncio.to_thread(datasets.row_tokens, found["local"]) for found in resolved]
+                # The longest row of any chosen dataset bounds the sample; a dataset that cannot be read gives no bound.
+                row_tokens = max(counts) if counts and None not in counts else None
                 info = autobatch.read_model_info(model["folder"])
                 plan = autobatch.plan(
                     info, method="full" if arguments.get("tuner_type") == "full" else "lora",
                     dtype=str(arguments.get("torch_dtype") or ("float32" if gpus["mode"] == "cpu" else info.dtype)),
                     max_length=int(arguments.get("max_length") or 2048),
                     checkpointing=bool(arguments.get("gradient_checkpointing", True)), global_batch=global_batch,
-                    gpus=gpus["gpus"], lora_rank=int(arguments.get("lora_rank") or 8), overrides=batch_overrides)
+                    gpus=gpus["gpus"], lora_rank=int(arguments.get("lora_rank") or 8), overrides=batch_overrides,
+                    row_tokens=row_tokens)
                 arguments.update(per_device_train_batch_size=plan["per_device_batch"],
                                  gradient_accumulation_steps=plan["grad_accum"])
             except (ValueError, OSError, TypeError) as exc:
                 errors.append(f"cannot estimate the batch size: {exc}")
         shown = {**arguments, **({"model": model["model"]} if model else {}),
-                 **({"dataset": [dataset]} if dataset else {}), "output_dir": "/out"}
+                 **({"dataset": paths} if paths else {}), "output_dir": "/out"}
         result = {"arguments": shown, "yaml": jobs.to_yaml(shown), "autobatch": plan, "errors": errors, "job": None}
         if not errors and plan:
             result["job"] = {
                 "account": account, "project": project["id"], "type": f"train-{recipe['command']}",
-                "model": model["model"], "dataset": dataset, "arguments": arguments, "gpus": None,
+                "model": model["model"], "datasets": paths, "arguments": arguments, "gpus": None,
                 "source": model["source"],
-                "autobatch": {"auto": True, "global_batch": global_batch, "model": info.to_dict(), **batch_overrides}}
-            result["recipe"], result["model_path"], result["dataset_id"] = recipe, body["model"], str(body["dataset"])
+                "autobatch": {"auto": True, "global_batch": global_batch, "model": info.to_dict(), "row_tokens": row_tokens,
+                              **batch_overrides}}
+            result["recipe"], result["model_path"], result["dataset_ids"] = recipe, body["model"], ids
         return result
 
 
@@ -569,7 +844,7 @@ def make_app(luntu: Luntu) -> web.Application:
     def own_project(request) -> dict:
         project = store.project(request["account"], request.match_info["id"])
         if not project:
-            fail("no such project", 404)
+            fail("no such training", 404)
         return project
 
     def own_run(request) -> dict:
@@ -584,7 +859,8 @@ def make_app(luntu: Luntu) -> web.Application:
 
     @routes.get("/api/settings")
     async def get_settings(request):
-        return web.json_response({"online": settings.online})
+        return web.json_response({"online": settings.online, "prepare": settings.prepare,
+                                  "sources": Path(settings.sources).is_dir()})
 
     @routes.get("/api/projects")
     async def list_projects(request):
@@ -596,9 +872,9 @@ def make_app(luntu: Luntu) -> web.Application:
         data = await body(request)
         name, description = data.get("name"), data.get("description") or ""
         if not isinstance(name, str) or not NAME_TEXT.fullmatch(name.strip()) or not isinstance(description, str) or len(description) > 2000:
-            fail("a project needs a name of up to 80 characters")
+            fail("a training needs a name of up to 80 characters")
         if store.project_by_name(request["account"], name.strip()):
-            fail("you already have a project with this name")
+            fail("you already have a training with this name")
         project = store.create_project(request["account"], name.strip(), description)
         return web.json_response(luntu.project_item(request["account"], project), status=201)
 
@@ -606,24 +882,308 @@ def make_app(luntu: Luntu) -> web.Application:
     async def get_project(request):
         return web.json_response(luntu.project_item(request["account"], own_project(request)))
 
+    @routes.post("/api/projects/{id}/rename")
+    async def rename_project(request):
+        account, project = request["account"], own_project(request)
+        data = await body(request)
+        name = data.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
+            fail("a training needs a name of up to 80 characters")
+        name = name.strip()
+        other = store.project_by_name(account, name)
+        if other and other["id"] != project["id"]:
+            fail("you already have a training with this name", 409)
+        description = data.get("description", project["description"])
+        if description is not None and not isinstance(description, str):
+            fail("the description must be text")
+        updated = store.rename_project(account, project["id"], name, description)
+        return web.json_response(luntu.project_item(account, updated))
+
     @routes.delete("/api/projects/{id}")
     async def delete_project(request):
         account = request["account"]
         project = own_project(request)
         if any(r["status"] in ACTIVE for r in store.runs(account, project["id"])):
-            fail("the project has a running job; cancel it first", 409)
-        for run in store.delete_project(account, project["id"]):
-            shutil.rmtree(luntu.run_folder(account, project["id"], run), ignore_errors=True)
-        try:
-            (Path(luntu.settings.runs) / "luntu" / account / project["id"]).rmdir()
-        except OSError:
-            pass
+            fail("the training has a running job; cancel it first", 409)
+        store.delete_project(account, project["id"])
         return web.json_response({"deleted": project["id"]})
 
     @routes.get("/api/models")
     async def list_models(request):
         luntu.start_detection()
         return web.json_response({"models": luntu.model_list(), "checkpoints": luntu.checkpoints(request["account"])})
+
+    @routes.get("/api/ollama/models")
+    async def ollama_models(request):
+        ollama, error = await luntu.ollama_models()
+        return web.json_response({"models": ollama, "error": error})
+
+    @routes.post("/api/models/rename")
+    async def rename_research_model(request):
+        data = await body(request)
+        entry = luntu.workspace_model(data.get("model"))
+        name = data.get("name")
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}", name):
+            fail("a model name must use letters, digits, dots, hyphens and underscores, up to 96 characters")
+        old = entry["path"].removeprefix("/models/")
+        new = f"hub/{name}" if old.startswith("hub/") else name
+        if new == old:
+            return web.json_response(entry)
+        if any(item["path"] == f"/models/{new}" for item in luntu.model_list()):
+            fail("a research model with this name already exists", 409)
+        status, answer = await luntu.runner.call("POST", "/models/rename", {"old": old, "new": new})
+        if status != 200:
+            error = answer.get("error") if isinstance(answer, dict) else None
+            fail(error or f"the runner answered {status}", 502 if status != 400 else 400)
+        updated = next((item for item in luntu.model_list() if item["path"] == f"/models/{new}"), None)
+        return web.json_response(updated or {"path": f"/models/{new}", "name": new})
+
+    @routes.post("/api/models/export/check")
+    async def model_export_check(request):
+        data = await body(request)
+        entry = luntu.workspace_model(data.get("model"))
+        raw = data.get("name")
+        name = entry["export_name"] if raw is None or raw == "" else raw
+        normalized = jobs.export_name(name)
+        if normalized is None:
+            fail("the model name must use lowercase letters, digits, dots, hyphens and underscores, with an optional :tag")
+        checked = await luntu.check_export(normalized)
+        return web.json_response({"model": entry["path"], **checked})
+
+    @routes.post("/api/models/export")
+    async def model_export(request):
+        data = await body(request)
+        entry = luntu.workspace_model(data.get("model"))
+        raw = data.get("name")
+        name = entry["export_name"] if raw is None or raw == "" else raw
+        normalized = jobs.export_name(name)
+        if normalized is None:
+            fail("the model name must use lowercase letters, digits, dots, hyphens and underscores, with an optional :tag")
+        checked = await luntu.check_export(normalized)
+        if checked.get("exists") and not checked.get("replaceable"):
+            if checked.get("reason") == "kept":
+                fail(f"{normalized} is a kept version and cannot be replaced: choose another name", 409)
+            fail(f"Ollama already has {normalized} from another source: choose another name", 409)
+        run_id = new_id("r")
+        luntu.submitting.add(run_id)
+        store.add_run(request["account"], {
+            "id": run_id, "project": None, "type": jobs.EXPORT_TYPE, "recipe": None,
+            "title": f"Export {normalized}", "model": entry["path"], "datasets": [], "kind": "export",
+            "repository": None,
+            "arguments": {"name": normalized, "model": entry["path"],
+                          "source_model": entry["path"].rsplit("/", 1)[-1]}})
+        try:
+            await submit(request["account"], {"id": run_id},
+                         {"id": run_id, "account": request["account"], "type": jobs.EXPORT_TYPE,
+                          "model": entry["path"], "name": normalized}, None)
+        finally:
+            luntu.submitting.discard(run_id)
+        return web.json_response(luntu.run_item(store.run(request["account"], run_id)), status=201)
+
+    @routes.post("/api/models/promote")
+    async def model_promote(request):
+        account = request["account"]
+        data = await body(request)
+        run_id = data.get("run_id")
+        run = store.run(account, run_id) if isinstance(run_id, str) else None
+        if run is None:
+            fail("no such training step", 404)
+        checkpoint_path = data.get("checkpoint")
+        checkpoint = next((c for c in luntu.checkpoints(account, run) if c["path"] == checkpoint_path), None)
+        if checkpoint is None:
+            fail("checkpoint is not one of this training step's checkpoints", 404)
+        raw = data.get("name")
+        name = raw.strip().lower() if isinstance(raw, str) else ""
+        if not jobs.RESEARCH_NAME.fullmatch(name) or name == "hub":
+            fail("the research model name must use lowercase letters, digits, dots, hyphens and underscores (up to 64 characters)")
+        models_root = Path(settings.models)
+        target = models_root / name
+        if os.path.lexists(target):
+            fail(f"research model {name} already exists: choose another name", 409)
+        active = [r for r in store.runs(account) if r["type"] == jobs.PROMOTE_TYPE and r["status"] in ACTIVE]
+        if any((r.get("arguments") or {}).get("name") == name for r in active):
+            fail(f"a job is already creating research model {name}", 409)
+        relative = checkpoint["path"].removeprefix("/runs/")
+        run_id = new_id("r")
+        luntu.submitting.add(run_id)
+        store.add_run(account, {
+            "id": run_id, "project": run.get("project"), "type": jobs.PROMOTE_TYPE, "recipe": None,
+            "title": f"Create model {name}", "model": f"/models/{name}", "datasets": [], "kind": "promote",
+            "repository": None,
+            "arguments": {"name": name, "checkpoint": relative, "source_run": run["id"],
+                          "source_model": run.get("model")}})
+        try:
+            await submit(account, {"id": run_id},
+                         {"id": run_id, "account": account, "type": jobs.PROMOTE_TYPE,
+                          "checkpoint": relative, "name": name}, None)
+        finally:
+            luntu.submitting.discard(run_id)
+        return web.json_response(luntu.run_item(store.run(account, run_id)), status=201)
+
+    def evaluation_dataset(account: str, data: dict, folder: Path) -> str:
+        """Write the chosen dataset or user prompts as dataset.jsonl in the evaluation folder; return its name."""
+        dataset_id, prompts = data.get("dataset_id"), data.get("prompts")
+        if isinstance(dataset_id, str) and dataset_id:
+            resolved = luntu.resolve_dataset(account, dataset_id, check=False)
+            if resolved["importable"]:
+                raise ApiError(f"import {resolved['item']['name']} first: evaluation runs on a dataset file")
+            local = resolved["local"]
+            if not local.is_file():
+                raise ApiError(f"dataset {resolved['item']['name']} is missing: its file is gone")
+            shutil.copyfile(local, folder / "dataset.jsonl")
+            return resolved["item"]["name"]
+        if isinstance(prompts, str) and prompts.strip():
+            records = []
+            for number, line in enumerate(prompts.splitlines(), 1):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    if line.startswith("{"):
+                        record = json.loads(line)
+                    elif "|" in line:
+                        question, answer = line.split("|", 1)
+                        record = {"question": question.strip(), "answer": answer.strip()}
+                    else:
+                        record = None
+                except ValueError:
+                    record = None
+                if not isinstance(record, dict) or not any(k in record for k in ("question", "query")) \
+                        or not any(k in record for k in ("answer", "response")):
+                    raise ApiError(f"prompts line {number} needs question | answer or a JSON object with both fields")
+                records.append(record)
+            if not records:
+                raise ApiError("prompts hold no question and answer lines")
+            (folder / "dataset.jsonl").write_text("\n".join(json.dumps(item) for item in records) + "\n", encoding="utf-8")
+            return "prompts"
+        raise ApiError("choose a dataset or provide question | answer prompts")
+
+    @routes.post("/api/checkpoints/evaluate")
+    async def evaluate_checkpoint(request):
+        account = request["account"]
+        data = await body(request)
+        run_id = data.get("run_id")
+        run = store.run(account, run_id) if isinstance(run_id, str) else None
+        if run is None:
+            fail("no such training step", 404)
+        checkpoint_path = data.get("checkpoint")
+        checkpoint = next((c for c in luntu.checkpoints(account, run) if c["path"] == checkpoint_path), None)
+        if checkpoint is None:
+            fail("checkpoint is not one of this training step's checkpoints", 404)
+        models = data.get("models", ["checkpoint", "base"])
+        if not isinstance(models, list) or not 1 <= len(models) <= 2 or len(set(models)) != len(models) \
+                or any(item not in ("checkpoint", "base") for item in models):
+            fail("models must list checkpoint, base or both")
+        limit = data.get("limit")
+        if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or not 0 < limit <= 10000):
+            fail("limit must be a positive number of samples up to 10000")
+        arguments = luntu.checkpoint_arguments(checkpoint)
+        model = arguments.get("model")
+        base_model = model if isinstance(model, str) and jobs.MODEL_PATH.fullmatch(model) else None
+        if base_model is None:
+            name = luntu.export_source_model(checkpoint)
+            base_model = f"/models/{name}" if name and jobs.MODEL_PATH.fullmatch(f"/models/{name}") else None
+        if "base" in models and base_model is None:
+            fail("this checkpoint names no base research model to evaluate", 400)
+        eval_id = new_id("r")
+        folder = luntu.evaluation_folder(eval_id)
+        luntu.submitting.add(eval_id)
+        try:
+            try:
+                folder.mkdir(parents=True)
+                dataset_name = evaluation_dataset(account, data, folder)
+            except OSError as exc:
+                shutil.rmtree(folder, ignore_errors=True)
+                fail(f"cannot prepare the evaluation folder: {exc}", 500)
+            job = {"id": eval_id, "account": account, "type": jobs.EVALUATE_TYPE,
+                   "checkpoint": checkpoint["path"].removeprefix("/runs/"), "base_model": base_model,
+                   "models": models, "dataset_name": dataset_name}
+            if limit is not None:
+                job["limit"] = limit
+            store.add_run(account, {
+                "id": eval_id, "project": run.get("project"), "type": jobs.EVALUATE_TYPE, "recipe": None,
+                "title": "Evaluate checkpoint", "model": base_model, "datasets": [], "kind": "evaluate",
+                "repository": None, "arguments": {"run_id": run["id"], "checkpoint": job["checkpoint"],
+                                                  "base_model": base_model, "models": models,
+                                                  "dataset_name": dataset_name, "limit": limit}})
+            try:
+                await submit(account, {"id": eval_id}, job, None)
+            except BaseException:
+                store.delete_run(eval_id)
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
+        finally:
+            luntu.submitting.discard(eval_id)
+        return web.json_response(luntu.run_item(store.run(account, eval_id)), status=201)
+
+    @routes.post("/api/checkpoints/delete")
+    async def delete_checkpoint(request):
+        account = request["account"]
+        data = await body(request)
+        path = data.get("path")
+        checkpoint = next((c for c in luntu.checkpoints(account) if c["path"] == path), None)
+        if checkpoint is None:
+            fail("no such checkpoint", 404)
+        relative = checkpoint["path"].removeprefix("/runs/")
+        for run in store.runs(account):
+            if run["status"] not in ACTIVE:
+                continue
+            arguments = run.get("arguments") or {}
+            if arguments.get("checkpoint") == relative or run.get("model") == checkpoint["path"]:
+                fail(f"checkpoint is in use by job {run['id']}; cancel it first", 409)
+        folder = luntu.checkpoint_folder(checkpoint)
+        runs_root = Path(luntu.settings.runs).resolve()
+        resolved = folder.resolve()
+        if folder.is_symlink() or not resolved.is_relative_to(runs_root) or not resolved.is_dir():
+            fail("no such checkpoint", 404)
+        try:
+            await asyncio.to_thread(shutil.rmtree, resolved)
+        except OSError as exc:
+            fail(f"cannot delete the checkpoint: {exc}", 500)
+        return web.json_response({"deleted": checkpoint["path"]})
+
+    @routes.get("/api/evaluations")
+    async def list_evaluations(request):
+        account = request["account"]
+        found = []
+        for run in reversed(store.runs(account)):
+            if run["type"] != jobs.EVALUATE_TYPE:
+                continue
+            result = None
+            try:
+                result = json.loads(files.read_text(luntu.evaluation_folder(run["id"]) / "result.json"))
+            except (OSError, ValueError):
+                pass
+            item = luntu.run_item(run)
+            item["result"] = result
+            item["arguments"] = run.get("arguments") or {}
+            found.append(item)
+        return web.json_response(found)
+
+    @routes.post("/api/ollama/delete")
+    async def ollama_delete(request):
+        data = await body(request)
+        name = jobs.export_name(data.get("name"))
+        if name is None:
+            fail("the model name must be a valid Ollama model name")
+        status, answer = await luntu.runner.call("POST", "/ollama/delete", {"name": name}, timeout=120)
+        if status != 200:
+            error = answer.get("error") if isinstance(answer, dict) else None
+            fail(error or f"the runner answered {status}", 502 if status != 400 else 400)
+        return web.json_response(answer)
+
+    @routes.post("/api/ollama/rename")
+    async def ollama_rename(request):
+        data = await body(request)
+        name, new_name = jobs.export_name(data.get("name")), jobs.export_name(data.get("new"))
+        if name is None or new_name is None:
+            fail("the model names must be valid Ollama model names")
+        status, answer = await luntu.runner.call("POST", "/ollama/rename",
+                                                 {"name": name, "new": new_name}, timeout=180)
+        if status != 200:
+            error = answer.get("error") if isinstance(answer, dict) else None
+            fail(error or f"the runner answered {status}", 502 if status != 400 else 400)
+        return web.json_response(answer)
 
     @routes.get("/api/datasets")
     async def list_datasets(request):
@@ -638,7 +1198,110 @@ def make_app(luntu: Luntu) -> web.Application:
         if resolved["importable"]:
             item = await asyncio.to_thread(luntu.source_item, item["id"], luntu.sources()[item["id"]])
         sample = [] if item["missing"] else await asyncio.to_thread(datasets.first_rows, resolved["local"])
-        return web.json_response({**item, "sample": sample})
+        report = None if item["readonly"] or item["missing"] else read_record(resolved["local"].parent / "report.json")
+        return web.json_response({**item, "sample": sample, **({"report": report} if report else {})})
+
+    @routes.post("/api/datasets/{id}/rename")
+    async def rename_dataset(request):
+        account, identifier = request["account"], request.match_info["id"]
+        item = store.dataset(account, identifier)
+        if item is None:
+            fail("no such dataset", 404)
+        data = await body(request)
+        name = data.get("name")
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
+            fail("a dataset needs a name of up to 80 characters")
+        name = name.strip()
+        if any(d["name"] == name and d["id"] != identifier for d in store.datasets(account)):
+            fail("you already have a dataset with this name", 409)
+        store.rename_dataset(account, identifier, name)
+        folder = luntu.dataset_folder(account, identifier)
+        record = folder / datasets.RECORD_FILE
+        try:
+            data = json.loads(files.read_text(record))
+            data["name"] = name
+            temporary = folder / f".{datasets.RECORD_FILE}.part"
+            temporary.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            os.replace(temporary, record)
+        except (OSError, ValueError):
+            pass
+        return web.json_response(luntu.dataset_item(account, store.dataset(account, identifier)))
+
+    @routes.delete("/api/datasets/{id}")
+    async def delete_dataset(request):
+        account, identifier = request["account"], request.match_info["id"]
+        if store.dataset(account, identifier) is None:
+            fail("no such dataset", 404)
+        if any(r["status"] in ACTIVE and f"/datasets/accounts/{account}/{identifier}/" in json.dumps(r.get("arguments") or {})
+               for r in store.runs(account)):
+            fail("a running training uses this dataset; cancel it first", 409)
+        store.delete_dataset(account, identifier)
+        shutil.rmtree(luntu.dataset_folder(account, identifier), ignore_errors=True)
+        return web.json_response({"deleted": identifier})
+
+    @routes.get("/api/sources")
+    async def list_sources(request):
+        items = await asyncio.to_thread(luntu.source_folders)
+        latest = {}
+        for run in store.runs(request["account"]):
+            if run["type"] == "prepare":
+                latest.setdefault(run["repository"], {
+                    "run": run["id"], "status": run["status"],
+                    **({"progress": run["progress"], "phase": luntu.phases.get(run["id"])}
+                       if run["status"] in ACTIVE and run["progress"] is not None else {}),
+                    **({"failed": luntu.failures[run["id"]]["failed"],
+                        "failed_percent": luntu.failures[run["id"]]["failed_percent"],
+                        "failed_total_percent": luntu.failures[run["id"]]["failed_total_percent"]}
+                       if run["status"] in ACTIVE and luntu.failures.get(run["id"]) else {})})
+        return web.json_response([{**item, "prepared": latest.get(item["name"])} for item in items])
+
+    @routes.post("/api/sources/{name}/import")
+    async def import_source(request):
+        data = await body(request)
+        name = data.get("name")
+        if name is not None and not (isinstance(name, str) and NAME_TEXT.fullmatch(name.strip())):
+            fail("the dataset name must be up to 80 characters")
+        answer = await luntu.import_source(request["account"], request.match_info["name"], data.get("project") or None,
+                                           name.strip() if name else None)
+        return web.json_response(answer, status=201)
+
+    @routes.post("/api/sources/{name}/prepare")
+    async def prepare_source(request):
+        account, source = request["account"], request.match_info["name"]
+        if not settings.prepare:
+            fail("data preparation is not enabled ([research.ui] prepare = false)", 403)
+        data = await body(request)
+        title, project = data.get("name"), data.get("project") or None
+        if title is not None and not (isinstance(title, str) and NAME_TEXT.fullmatch(title.strip())):
+            fail("the dataset name must be up to 80 characters")
+        if project and not store.project(account, project):
+            fail("no such training", 404)
+        folder = await asyncio.to_thread(luntu.source_folder, source)
+        if folder["mode"] != "prepare":
+            fail("this source holds only JSONL files: import it instead")
+        if any(r["type"] == "prepare" and r["repository"] == source and r["status"] in ACTIVE for r in store.runs(account)):
+            fail("this source is being prepared already", 409)
+        run_id, dataset_id = new_id("r"), new_id("d")
+        output = luntu.dataset_folder(account, dataset_id)
+        luntu.submitting.add(run_id)
+        store.add_run(account, {"id": run_id, "project": None, "type": "prepare", "recipe": None, "title": f"Prepare {source}",
+                                "model": None, "datasets": [dataset_id], "kind": "prepare", "repository": source,
+                                "arguments": {"project": project, "name": title.strip() if title else None}})
+        try:
+            try:
+                output.mkdir(parents=True)
+            except OSError as exc:
+                store.delete_run(run_id)
+                fail(f"cannot create the dataset folder: {exc}", 500)
+            try:
+                await submit(account, {"id": run_id}, {"id": run_id, "account": account, "type": jobs.PREPARE_TYPE,
+                                                       "source": source, "dataset": dataset_id}, None)
+            except BaseException:
+                shutil.rmtree(output, ignore_errors=True)
+                raise
+        finally:
+            luntu.submitting.discard(run_id)
+        return web.json_response({"id": run_id, "dataset": dataset_id}, status=201)
 
     @routes.post("/api/datasets/import")
     async def import_dataset(request):
@@ -679,7 +1342,7 @@ def make_app(luntu: Luntu) -> web.Application:
                 fail("the form has no file")
             project = fields.get("project") or None
             if project and not store.project(account, project):
-                fail("no such project", 404)
+                fail("no such training", 404)
             name = (fields.get("name") or "").strip() or Path(fields["filename"]).stem or "dataset"
             if not NAME_TEXT.fullmatch(name):
                 fail("the dataset name must have up to 80 characters")
@@ -739,10 +1402,12 @@ def make_app(luntu: Luntu) -> web.Application:
         result = await luntu.plan(account, data)
         if result["errors"] or not result["job"]:
             fail("; ".join(result["errors"]) or "no plan", 400, errors=result["errors"])
-        if (luntu.sources().get(str(data.get("dataset"))) or {}).get("importable"):
-            # The plan holds; only now is the raw file copied into the account's datasets, and the run trains on the copy.
-            imported = await luntu.import_dataset(account, data["dataset"], data["project"])
-            result = await luntu.plan(account, {**data, "dataset": imported["id"]})
+        sources = luntu.sources()
+        if any((sources.get(identifier) or {}).get("importable") for identifier in data["datasets"]):
+            # The plan holds; only now are the raw files copied into the account's datasets, and the run trains on the copies.
+            copies = [(await luntu.import_dataset(account, i, data["project"]))["id"] if (sources.get(i) or {}).get("importable")
+                      else i for i in data["datasets"]]
+            result = await luntu.plan(account, {**data, "datasets": copies})
             if result["errors"] or not result["job"]:
                 fail("; ".join(result["errors"]) or "no plan", 400, errors=result["errors"])
         recipe, job = result["recipe"], result["job"]
@@ -750,8 +1415,12 @@ def make_app(luntu: Luntu) -> web.Application:
         folder = luntu.run_folder(account, job["project"], run_id)
         job = {**job, "id": run_id}
         luntu.submitting.add(run_id)
+        # A new Train try resets the following Evaluate and Release stage output; generated resources stay.
+        existing = [r["id"] for r in store.runs(account, job["project"])]
+        if existing:
+            store.hide_runs(job["project"], ("evaluate", "release"), existing)
         store.add_run(account, {"id": run_id, "project": job["project"], "type": recipe["command"], "recipe": recipe["id"],
-                                "title": recipe["title"], "model": result["model_path"], "dataset": result["dataset_id"],
+                                "title": recipe["title"], "model": result["model_path"], "datasets": result["dataset_ids"],
                                 "arguments": result["arguments"], "autobatch": result["autobatch"]})
         try:
             try:
@@ -768,12 +1437,22 @@ def make_app(luntu: Luntu) -> web.Application:
     async def list_runs(request):
         project = request.query.get("project")
         if project and not store.project(request["account"], project):
-            fail("no such project", 404)
+            fail("no such training", 404)
         return web.json_response([luntu.run_item(r, detail=False) for r in store.runs(request["account"], project)])
 
     @routes.get("/api/runs/{id}")
     async def get_run(request):
         return web.json_response(luntu.run_item(own_run(request)))
+
+    @routes.delete("/api/runs/{id}")
+    async def delete_run(request):
+        account, run = request["account"], own_run(request)
+        if run["status"] in ACTIVE or run["id"] in luntu.submitting:
+            fail("cancel the running job first", 409)
+        store.delete_run(run["id"])
+        luntu.phases.pop(run["id"], None)
+        luntu.failures.pop(run["id"], None)
+        return web.json_response({"deleted": run["id"]})
 
     @routes.post("/api/runs/{id}/cancel")
     async def cancel_run(request):
@@ -785,24 +1464,230 @@ def make_app(luntu: Luntu) -> web.Application:
         except RunnerUnavailable:
             status = 502
         if status == 404:
+            if run["type"] == "prepare":
+                await luntu.finish_prepare(run, "cancelled")
+            luntu.phases.pop(run["id"], None)
             store.update_run(run["id"], status="cancelled", finished=signing_time())
         elif status >= 400:
             fail("the runner could not cancel the run", 502)
         return web.json_response(luntu.run_item(store.run(request["account"], run["id"])))
 
+    # RUI-17: the Release step reads the newest checkpoint's default name and checks and starts an export job.
     @routes.get("/api/runs/{id}/export")
     async def export_run(request):
-        run = own_run(request)
-        found = [c for c in luntu.checkpoints(request["account"], run)] if run["type"] != "download" else []
-        if not found:
+        account, run = request["account"], own_run(request)
+        newest = luntu.latest_checkpoint(account, run)
+        if not newest:
             fail("the run has no checkpoint yet", 404)
-        newest = max(found, key=lambda c: c["step"])
-        relative = newest["path"].removeprefix("/runs/")
-        project = store.project(request["account"], run["project"])
-        name = re.sub(r"[^a-z0-9._-]+", "-", f"{project['name'] if project else run['project']}-{run['recipe']}".lower()
-                      ).strip("-.") or "luntu-model"
-        return web.json_response({"command": f"loaf research export {shlex.quote(relative)} --as {shlex.quote(name)}",
-                                  "checkpoint": newest["path"]})
+        return web.json_response({"checkpoint": newest["path"],
+                                  "name": luntu.default_export_name(account, run, newest)})
+
+    @routes.post("/api/runs/{id}/export/check")
+    async def export_check(request):
+        account, run = request["account"], own_run(request)
+        newest = luntu.latest_checkpoint(account, run)
+        if not newest:
+            fail("the run has no checkpoint yet", 404)
+        data = await body(request)
+        name = luntu.export_name_for(account, run, newest, data)
+        return web.json_response(await luntu.check_export(name))
+
+    # RUI-17, EXP-5: an export job is created only for a free or replaceable name; it has no folder below ui/.
+    @routes.post("/api/runs/{id}/export")
+    async def start_export(request):
+        account, run = request["account"], own_run(request)
+        newest = luntu.latest_checkpoint(account, run)
+        if not newest:
+            fail("the run has no checkpoint yet", 404)
+        data = await body(request)
+        name = luntu.export_name_for(account, run, newest, data)
+        checked = await luntu.check_export(name)
+        if checked.get("exists") and not checked.get("replaceable"):
+            if checked.get("reason") == "kept":
+                fail(f"{name} is a kept version and cannot be replaced: choose another name", 409)
+            fail(f"Ollama already has {name} from another source: choose another name", 409)
+        chosen = newest
+        if data.get("checkpoint") is not None:
+            requested = data.get("checkpoint")
+            if not isinstance(requested, str):
+                fail("checkpoint must be the path of one of the run's checkpoints")
+            chosen = next((c for c in luntu.checkpoints(account, run) if c["path"] == requested), None)
+            if chosen is None:
+                fail("checkpoint is not one of this run's checkpoints", 404)
+        relative = chosen["path"].removeprefix("/runs/")
+        source = luntu.export_source_model(chosen)
+        if not source and isinstance(run.get("model"), str):
+            source = Path(run["model"]).name
+        run_id = new_id("r")
+        luntu.submitting.add(run_id)
+        # A repeated Release stage resets its shown export output; earlier export jobs stay on disk and in Runs.
+        old_exports = [r["id"] for r in store.runs(account, run["project"]) if r["type"] == jobs.EXPORT_TYPE]
+        if old_exports:
+            store.hide_runs(run["project"], ("release",), old_exports)
+        store.add_run(account, {"id": run_id, "project": run["project"], "type": jobs.EXPORT_TYPE, "recipe": None,
+                                "title": f"Export {name}", "model": run["model"], "datasets": [], "kind": "export",
+                                "repository": None,
+                                "arguments": {"name": name, "checkpoint": relative,
+                                              "source_model": source or "model"}})
+        try:
+            await submit(account, {"id": run_id}, {"id": run_id, "account": account, "project": run["project"],
+                                                    "type": jobs.EXPORT_TYPE, "checkpoint": relative, "name": name}, None)
+        finally:
+            luntu.submitting.discard(run_id)
+        return web.json_response(luntu.run_item(store.run(account, run_id)), status=201)
+
+    @routes.post("/api/runs/{id}/repeat")
+    async def repeat_run(request):
+        account = request["account"]
+        run = own_run(request)
+        if run["status"] not in ("succeeded", "failed", "cancelled"):
+            fail("only a finished, failed or cancelled step can be repeated", 409)
+        kind = run["type"]
+        if kind in ("pt", "sft"):
+            if not run.get("project") or not store.project(account, run["project"]):
+                fail("no such training", 404)
+            try:
+                resolved = luntu.resolve_model(account, run.get("model"))
+            except ApiError as exc:
+                fail(str(exc), 400)
+            shown = run.get("arguments")
+            if not isinstance(shown, dict):
+                fail("this training step has no reusable arguments", 400)
+            job_datasets = shown.get("dataset")
+            if not isinstance(job_datasets, list) or not job_datasets \
+                    or not all(isinstance(item, str) for item in job_datasets):
+                fail("this training step has no reusable dataset list", 400)
+            job_arguments = {k: v for k, v in shown.items()
+                             if k not in (*jobs.MANAGED, "NPROC_PER_NODE", "global_batch_size")}
+            batch = run.get("autobatch") if isinstance(run.get("autobatch"), dict) else {}
+            try:
+                info = autobatch.read_model_info(resolved["folder"])
+            except (ValueError, OSError, TypeError) as exc:
+                fail(f"cannot estimate the batch size: {exc}", 400)
+            request_batch = {"auto": True, "model": info.to_dict()}
+            global_batch = batch.get("global_batch")
+            if not (isinstance(global_batch, int) and not isinstance(global_batch, bool) and 0 < global_batch <= jobs.MAX_GLOBAL_BATCH):
+                global_batch = max(1, int(job_arguments.get("per_device_train_batch_size") or 1)
+                                   * int(job_arguments.get("gradient_accumulation_steps") or 1))
+            request_batch["global_batch"] = global_batch
+            for key in ("nproc", "per_device_batch", "grad_accum"):
+                if isinstance(batch.get(key), int):
+                    request_batch[key] = batch[key]
+            if isinstance(batch.get("row_tokens"), int):
+                request_batch["row_tokens"] = batch["row_tokens"]
+            existing = [r["id"] for r in store.runs(account, run["project"])]
+            if existing:
+                store.hide_runs(run["project"], ("evaluate", "release"), existing)
+            run_id = new_id("r")
+            folder = luntu.run_folder(account, run["project"], run_id)
+            job = {"id": run_id, "account": account, "project": run["project"], "type": f"train-{kind}",
+                   "model": resolved["model"], "datasets": job_datasets, "arguments": job_arguments, "gpus": None,
+                   "source": resolved["source"], "autobatch": request_batch}
+            luntu.submitting.add(run_id)
+            store.add_run(account, {"id": run_id, "project": run["project"], "type": kind, "recipe": run["recipe"],
+                                    "title": run["title"], "model": run["model"], "datasets": run["datasets"],
+                                    "arguments": shown, "autobatch": run.get("autobatch")})
+            try:
+                try:
+                    folder.mkdir(parents=True)
+                except OSError as exc:
+                    store.delete_run(run_id)
+                    fail(f"cannot create the run folder: {exc}", 500)
+                await submit(account, {"id": run_id}, job, folder)
+            finally:
+                luntu.submitting.discard(run_id)
+            return web.json_response(luntu.run_item(store.run(account, run_id)), status=201)
+        if kind == jobs.EXPORT_TYPE:
+            arguments = run.get("arguments") if isinstance(run.get("arguments"), dict) else {}
+            checkpoint, name = arguments.get("checkpoint"), arguments.get("name")
+            source_model = arguments.get("model")
+            if not isinstance(name, str) or not (isinstance(checkpoint, str) or isinstance(source_model, str)):
+                fail("this export step has no reusable arguments", 400)
+            if run.get("project"):
+                if not store.project(account, run["project"]):
+                    fail("no such training", 404)
+            else:
+                entry = luntu.workspace_model(source_model)
+                source_model = entry["path"]
+            checked = await luntu.check_export(name)
+            if checked.get("exists") and not checked.get("replaceable"):
+                if checked.get("reason") == "kept":
+                    fail(f"{name} is a kept version and cannot be replaced: choose another name", 409)
+                fail(f"Ollama already has {name} from another source: choose another name", 409)
+            if run.get("project"):
+                old_exports = [r["id"] for r in store.runs(account, run["project"]) if r["type"] == jobs.EXPORT_TYPE]
+                if old_exports:
+                    store.hide_runs(run["project"], ("release",), old_exports)
+            run_id = new_id("r")
+            luntu.submitting.add(run_id)
+            record = {"id": run_id, "project": run.get("project"), "type": jobs.EXPORT_TYPE, "recipe": None,
+                      "title": run["title"], "model": source_model if run.get("project") is None else run.get("model"),
+                      "datasets": [], "kind": "export", "repository": None, "arguments": arguments}
+            store.add_run(account, record)
+            job = {"id": run_id, "account": account, "type": jobs.EXPORT_TYPE, "name": name}
+            if run.get("project"):
+                job.update(project=run["project"], checkpoint=checkpoint)
+            else:
+                job["model"] = source_model
+            try:
+                await submit(account, {"id": run_id}, job, None)
+            finally:
+                luntu.submitting.discard(run_id)
+            return web.json_response(luntu.run_item(store.run(account, run_id)), status=201)
+        if kind == jobs.PREPARE_TYPE:
+            if not settings.prepare:
+                fail("data preparation is not enabled ([research.ui] prepare = false)", 403)
+            source = run.get("repository")
+            if not isinstance(source, str):
+                fail("this prepare step has no source", 400)
+            folder = await asyncio.to_thread(luntu.source_folder, source)
+            if folder["mode"] != "prepare":
+                fail("this source holds only JSONL files: import it instead")
+            if any(r["type"] == "prepare" and r["repository"] == source and r["status"] in ACTIVE
+                   for r in store.runs(account)):
+                fail("this source is being prepared already", 409)
+            arguments = run.get("arguments") if isinstance(run.get("arguments"), dict) else {}
+            run_id, dataset_id = new_id("r"), new_id("d")
+            output = luntu.dataset_folder(account, dataset_id)
+            luntu.submitting.add(run_id)
+            store.add_run(account, {"id": run_id, "project": None, "type": "prepare", "recipe": None,
+                                    "title": run["title"], "model": None, "datasets": [dataset_id], "kind": "prepare",
+                                    "repository": source, "arguments": arguments})
+            try:
+                try:
+                    output.mkdir(parents=True)
+                except OSError as exc:
+                    store.delete_run(run_id)
+                    fail(f"cannot create the dataset folder: {exc}", 500)
+                try:
+                    await submit(account, {"id": run_id}, {"id": run_id, "account": account,
+                                                           "type": jobs.PREPARE_TYPE, "source": source,
+                                                           "dataset": dataset_id}, None)
+                except BaseException:
+                    shutil.rmtree(output, ignore_errors=True)
+                    raise
+            finally:
+                luntu.submitting.discard(run_id)
+            return web.json_response(luntu.run_item(store.run(account, run_id)), status=201)
+        if kind == "download":
+            if not settings.online:
+                fail("downloads are not enabled ([research.ui] online = false)", 403)
+            arguments = run.get("arguments") if isinstance(run.get("arguments"), dict) else {}
+            job = {"type": "download", "kind": run.get("kind"), "repository": run.get("repository"),
+                   "revision": arguments.get("revision") or "main"}
+            if errors := jobs.validate_download(job):
+                fail("; ".join(errors), 400, errors=errors)
+            run_id = new_id("r")
+            luntu.submitting.add(run_id)
+            store.add_run(account, {"id": run_id, "project": None, "type": "download", "recipe": None,
+                                    "title": run["title"], "model": None, "datasets": None, "kind": job["kind"],
+                                    "repository": job["repository"], "arguments": {"revision": job["revision"]}})
+            try:
+                await submit(account, {"id": run_id}, {**job, "id": run_id, "account": account}, None)
+            finally:
+                luntu.submitting.discard(run_id)
+            return web.json_response(luntu.run_item(store.run(account, run_id)), status=201)
+        fail("this step cannot be repeated", 400)
 
     @routes.get("/api/runs/{id}/events")
     async def events(request):
@@ -814,8 +1699,8 @@ def make_app(luntu: Luntu) -> web.Application:
         async def send(name: str, data):
             await response.write(f"event: {name}\ndata: {json.dumps(data)}\n\n".encode())
 
-        offset, pending, shown, quiet = 0, b"", None, 0
-        folder = None if run["type"] == "download" else luntu.run_folder(run["account"], run["project"], run["id"])
+        offset, pending, shown, quiet, stage = 0, b"", None, 0, None
+        folder = None if run["type"] in NO_FOLDER else luntu.run_folder(run["account"], run["project"], run["id"])
         try:
             while True:
                 run = store.run(request["account"], run["id"])
@@ -840,8 +1725,18 @@ def make_app(luntu: Luntu) -> web.Application:
                     if run["status"] not in ACTIVE and not chunk and pending:
                         lines, pending = [pending.decode("utf-8", "replace")], b""
                 done = run["status"] in DONE_STATUSES
-                progress = luntu.log_state(folder)[0] if folder else None
-                state = {"status": run["status"], **({"progress": progress} if progress is not None else {})}
+                # A prepare job prints its progress as JSON lines: the bar shows them, the log does not.
+                for line in lines:
+                    stage = metrics.parse_prepare_progress(line) or metrics.parse_download_progress(line) or stage
+                lines = [line for line in lines if not line.startswith(('{"prepare_progress"', '{"download_progress"'))]
+                progress = luntu.log_state(folder)[0] if folder else stage["progress"] if stage else None
+                eta = luntu.log_eta(folder) if folder and run["status"] in ACTIVE else None
+                state = {"status": run["status"], **({"progress": progress} if progress is not None else {}),
+                         **({"eta": eta} if eta is not None else {}),
+                         **({"phase": stage["label"]} if stage and run["status"] in ACTIVE else {}),
+                         **({"failed": stage["failed"], "failed_percent": stage["failed_percent"],
+                             "failed_total_percent": stage["failed_total_percent"]}
+                            if stage and run["status"] in ACTIVE and stage.get("failed") else {})}
                 if run["status"] == "succeeded":
                     state["progress"] = 1.0
                 # The browser stops reading at a terminal status, so that comes last, after every line.
@@ -882,8 +1777,9 @@ def make_app(luntu: Luntu) -> web.Application:
         run_id = new_id("r")
         luntu.submitting.add(run_id)
         store.add_run(request["account"], {"id": run_id, "project": None, "type": "download", "recipe": None,
-                                           "title": f"Download {job['repository']}", "model": None, "dataset": None,
-                                           "kind": job["kind"], "repository": job["repository"]})
+                                           "title": f"Download {job['repository']}", "model": None, "datasets": None,
+                                           "kind": job["kind"], "repository": job["repository"],
+                                           "arguments": {"revision": job["revision"]}})
         try:
             await submit(request["account"], {"id": run_id}, {**job, "id": run_id, "account": request["account"]}, None)
         finally:
@@ -939,14 +1835,20 @@ async def sync_runs(luntu: Luntu):
             status, answer = await luntu.runner.call("GET", f"/jobs/{run['id']}")
         except RunnerUnavailable:
             return
-        folder = None if run["type"] == "download" else luntu.run_folder(run["account"], run["project"], run["id"])
+        folder = None if run["type"] in NO_FOLDER else luntu.run_folder(run["account"], run["project"], run["id"])
         if status == 404:
             # The runner forgot the job (it restarted): the manifest of the worker says how it ended.
             try:
                 code = json.loads(files.read_text(folder / "manifest.json"))["exit_code"] if folder else None
             except (OSError, ValueError, KeyError, TypeError):
                 code = None
+            if run["type"] == "prepare":
+                code = 0 if (luntu.dataset_folder(run["account"], run["datasets"][0]) / "report.json").is_file() else 1
             outcome = ("succeeded", None) if code == 0 else ("failed", "the runner lost the job")
+            if run["type"] == "prepare":
+                await luntu.finish_prepare(run, outcome[0])
+            luntu.phases.pop(run["id"], None)
+            luntu.failures.pop(run["id"], None)
             luntu.store.update_run(run["id"], status=outcome[0], error=outcome[1], finished=signing_time())
             if folder and outcome[0] == "failed":
                 write_failure_manifest(luntu, run, "failed", outcome[1], None)
@@ -954,8 +1856,31 @@ async def sync_runs(luntu: Luntu):
             fields = {"status": answer["status"], "attempts": answer["attempts"], "error": answer["error"]}
             if answer["autobatch"]:
                 fields["autobatch"] = answer["autobatch"]
+            if run["type"] in (jobs.PREPARE_TYPE, jobs.EXPORT_TYPE, jobs.EVALUATE_TYPE, jobs.PROMOTE_TYPE, "download"):
+                if answer["status"] in ACTIVE:
+                    if isinstance(answer.get("progress"), (int, float)):
+                        fields["progress"] = answer["progress"]
+                    if answer.get("phase"):
+                        luntu.phases[run["id"]] = answer["phase"]
+                    elif isinstance(answer.get("progress"), (int, float)):
+                        luntu.phases.pop(run["id"], None)
+                    if answer.get("failed"):
+                        luntu.failures[run["id"]] = {
+                            "failed": answer.get("failed"), "failed_percent": answer.get("failed_percent", 0.0),
+                            "failed_total_percent": answer.get("failed_total_percent", 0.0)}
+                    else:
+                        luntu.failures.pop(run["id"], None)
+                else:
+                    luntu.phases.pop(run["id"], None)
+                    luntu.failures.pop(run["id"], None)
             if answer["status"] in DONE_STATUSES:
                 fields["finished"] = answer["finished"] or signing_time()
+                if run["type"] == "prepare":
+                    await luntu.finish_prepare(run, answer["status"])
+                if run["type"] in (jobs.EXPORT_TYPE, jobs.PROMOTE_TYPE, "download"):
+                    luntu.phases.pop(run["id"], None)
+                    if answer["status"] == "succeeded":
+                        fields["progress"] = 1.0
                 if folder:
                     progress, loss = luntu.log_state(folder)
                     fields.update(progress=1.0 if answer["status"] == "succeeded" else progress, last_loss=loss)
@@ -1038,9 +1963,12 @@ def reindex_runs(luntu: Luntu) -> int:
     added, root = 0, Path(luntu.settings.runs) / "luntu"
     for account in real_dirs(root, ACCOUNT_NAME):
         for project in real_dirs(account, FOLDER_NAME):
+            if luntu.store.project_deleted(account.name, project.name):
+                continue
             for folder in real_dirs(project, FOLDER_NAME):
                 try:
-                    if luntu.store.run(account.name, folder.name) \
+                    if luntu.store.run_deleted(account.name, folder.name) \
+                            or luntu.store.run(account.name, folder.name) \
                             or luntu.store.one("SELECT id FROM runs WHERE id = ?", folder.name):
                         continue
                     manifest = read_record(folder / "manifest.json")
@@ -1055,13 +1983,12 @@ def reindex_runs(luntu: Luntu) -> int:
                         datasets_value = []
                     if not isinstance(datasets_value, list):
                         raise TypeError("datasets")
-                    dataset = None
+                    dataset_ids = []
                     for entry in datasets_value:
-                        if isinstance(entry, dict) and isinstance(entry.get("path"), str):
-                            match = DATASET_PATH.match(entry["path"])
-                            if match:
-                                dataset = match.group(1)
-                                break
+                        match = isinstance(entry, dict) and isinstance(entry.get("path"), str) \
+                            and DATASET_PATH.match(entry["path"])
+                        if match and match.group(1) not in dataset_ids:
+                            dataset_ids.append(match.group(1))
                     model_record = manifest.get("model")
                     if model_record is None:
                         model_record = {}
@@ -1096,7 +2023,7 @@ def reindex_runs(luntu: Luntu) -> int:
                                                                    "recreated from the training volume", signing_time()))
                     luntu.store.add_run(account.name, {
                         "id": folder.name, "project": project.name, "type": command, "title": f"Restored {command} run",
-                        "model": model_path, "dataset": dataset, "status": status,
+                        "model": model_path, "datasets": dataset_ids, "status": status,
                         "arguments": arguments, "autobatch": autobatch,
                         "attempts": attempts, "created": created, "error": error})
                     luntu.store.update_run(folder.name, finished=finished,

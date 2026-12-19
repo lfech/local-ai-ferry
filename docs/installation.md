@@ -183,7 +183,7 @@ current directory. It keeps its settings in
 `/var/lib/loaf/exports` are readable by that group, so any member can import
 them. The package carries the standalone executable that each export folder
 includes. The package creates the terminal server key
-`/etc/loaf/terminal-server.key`. Select a portable deployment directory with
+`/etc/loaf/secrets/terminal-server.secret`; every secret file of the system deployment lives in `/etc/loaf/secrets`, readable by the `docker` group. Select a portable deployment directory with
 `loaf --project-dir PATH`. A portable deployment reads `/etc/loaf` below its
 own `config/config.ini`. In the system deployment, `loaf setup` prepares
 Docker and the NVIDIA toolkit, the user's test virtualenv with the test
@@ -196,7 +196,7 @@ To import a copied export into the system deployment, run
 `sudo /usr/bin/loaf --system import --archive PATH` with the export folder. Settings in
 `/etc/loaf` need root. Imported settings, installers and the terminal server
 key stay readable by the `docker` group, and the key stays at
-`/etc/loaf/terminal-server.key`.
+`/etc/loaf/secrets/terminal-server.secret`.
 Start offline serving at
 boot after building or restoring the images:
 

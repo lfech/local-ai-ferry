@@ -183,6 +183,7 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
 
             # An invalid key is rejected without echoing its contents.
             invalid = "a" * 32 + " b"
+            (project / config.TERMINAL_SECRET).parent.mkdir(parents=True, exist_ok=True)
             (project / config.TERMINAL_SECRET).write_text(invalid)
             with patch.object(cli.Compose, "execute") as execute, redirect_stderr(io.StringIO()) as errors:
                 self.assertEqual(cli.main(["run", "offline", "--project-dir", folder]), 1)
@@ -208,6 +209,7 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             # A missing key fails; the maximum length passes; a second record fails.
             with self.assertRaises(FileNotFoundError):
                 config.read_terminal_secret(current)
+            current.parent.mkdir(parents=True)
             current.write_bytes(b"a" * 512 + b"\r\n")
             config.read_terminal_secret(current)
             current.write_bytes(b"a" * 512 + b"\r\n\n")
@@ -219,6 +221,7 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
         with TemporaryDirectory() as folder:
             project = Path(folder)
             (project / "config").mkdir()
+            (project / config.TERMINAL_SECRET).parent.mkdir(parents=True, exist_ok=True)
             (project / config.TERMINAL_SECRET).write_text("a" * 32)
             (project / "config/config.ini").write_text(
                 "[terminal_server]\nenabled=true\napt_source_file=config/missing.list\n",
@@ -290,6 +293,7 @@ class TerminalServerSettingsTests(StockDefaultsTestCase):
             self.assertIn(f"LOAF_TERMINAL_BUILD_APT_REPOSITORY_DIR={project / 'mirror'}", output)
             self.assertNotIn("LOAF_TERMINAL_BUILD_APT_SOURCE_FORMAT", output)
             # Serving applies the repository with its own source file, also without apt_source_file.
+            (project / config.TERMINAL_SECRET).parent.mkdir(parents=True, exist_ok=True)
             (project / config.TERMINAL_SECRET).write_text("k" * 32)
             status, output, _ = invoke("run", "offline", "--dry-run", "-vv")
             self.assertEqual(status, 0)

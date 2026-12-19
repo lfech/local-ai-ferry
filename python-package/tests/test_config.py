@@ -45,8 +45,8 @@ class ConfigTests(StockDefaultsTestCase):
         source = Path("data/install-cache/deb/test-repository/apt-test-repository.list")
         portable = self.project / "portable"
         self.assertEqual(assets.deployment_path(portable, source), (portable / source).resolve())
-        self.assertEqual(config.terminal_secret_path(self.project, Path("config/terminal-server.key")),
-                         (self.project / "config/terminal-server.key").resolve())
+        self.assertEqual(config.terminal_secret_path(self.project, Path("config/secrets/terminal-server.secret")),
+                         (self.project / "config/secrets/terminal-server.secret").resolve())
 
     # Checkout packages must ship the same defaults as the working config.
     def test_checkout_config_supplies_the_packaged_defaults(self):
@@ -507,14 +507,30 @@ class ConfigTests(StockDefaultsTestCase):
         self.assertIn("hf.co/example/local", output.getvalue())
         self.assertNotIn("hf.co/example/example", output.getvalue())
 
+    # CFG-5: every secret file defaults into one secrets folder, and the system deployment's folder lies in its settings.
+    def test_secret_files_default_into_the_secrets_folder(self):
+        settings = config.Settings()
+        self.assertEqual(settings.terminal_server_secret_file, Path("config/secrets/terminal-server.secret"))
+        self.assertEqual(settings.research_ui_accounts_file, Path("config/secrets/research-ui-accounts.secret"))
+        self.assertEqual(settings.insight_openlit_secret_file, Path("config/secrets/insight-openlit.secret"))
+        system = self.project / "etc"
+        system.mkdir()
+        shipped = config.load(system, system=True)
+        self.assertEqual(shipped.terminal_server_secret_file, system / "secrets/terminal-server.secret")
+        self.assertEqual(shipped.research_ui_accounts_file, system / "secrets/research-ui-accounts.secret")
+        self.assertEqual(shipped.insight_openlit_secret_file, system / "secrets/insight-openlit.secret")
+        # A path that the settings name themselves wins.
+        (system / "config.ini").write_text("[research.ui]\naccounts_file = /srv/accounts\n", encoding="utf-8")
+        self.assertEqual(config.load(system, system=True).research_ui_accounts_file, Path("/srv/accounts"))
+
     # edit_text updates keys in place and preserves unrelated comments and order.
     def test_edit_text_changes_single_lines_and_keeps_comments(self):
         text = "# Header\n[launcher]\n# Blank selects loaf.\nnamespace = v1\n\n[terminal_server]\n# enabled = false\n"
         edited = config.edit_text(text, {("launcher", "namespace"): "v2", ("terminal_server", "enabled"): "false",
-                                         ("terminal_server", "secret_file"): "/etc/loaf/terminal-server.key",
+                                         ("terminal_server", "secret_file"): "/etc/loaf/secrets/terminal-server.secret",
                                          ("webui", "port"): "3100"})
         self.assertEqual(edited, "# Header\n[launcher]\n# Blank selects loaf.\nnamespace = v2\n\n[terminal_server]\n"
-                                 "secret_file = /etc/loaf/terminal-server.key\nenabled = false\n\n[webui]\nport = 3100\n")
+                                 "secret_file = /etc/loaf/secrets/terminal-server.secret\nenabled = false\n\n[webui]\nport = 3100\n")
         with self.assertRaises(ValueError):
             config.edit_text("", {("launcher", "namespace"): "a\nb"})
 

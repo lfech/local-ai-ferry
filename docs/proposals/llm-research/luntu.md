@@ -202,7 +202,7 @@ repository; the second from research on prior art.
 | Train and held-out splits are enough | P2.4 | A validation split is needed for checkpoint evaluation; the held-out split is only for the final comparison. Luntu makes both |
 | Open WebUI's knowledge settings can be set in the admin panel | Open WebUI source [L] | `VECTOR_DB`, `PGVECTOR_DB_URL` and `ENABLE_KB_EXEC` are environment-only. Loaf's Compose file fixes the environment |
 | Restricted tables through MCPO; groups through knowledge grants | P0.3, P0.4, MCPO setup | MCPO tools are shared by every account. Group enforcement is unqualified until P0.4 |
-| Move datasets with `loaf export` | BAK-4, `transfer.py` [L] | No archive type carries `data_dir` or replay slices. Luntu's `research-datasets` type carries processed datasets |
+| Move datasets with `loaf export` | BAK-4, `transfer.py` [L] | No archive type carries `sources_dir` or replay slices. Luntu's `research-datasets` type carries processed datasets |
 | Requirement references in the gap table | Specification | "Only model server" is NET-2. G5 also touches NET-2, BAK-4/RST-5 and WUI-1; G7 touches RES-2; cloud GPUs touch SYS-2 |
 
 From the research for this evaluation:
@@ -923,19 +923,19 @@ The shared interfaces between the parts built in parallel. Paths are relative to
 | Service | Image | User | Networks | Mounts | Secrets |
 | --- | --- | --- | --- | --- | --- |
 | `research-ui-gate` | `loaf/luntu` | as today | `research-ui`, `research-ui-backend` | none | accounts, signing key |
-| `research-ui` (Luntu) | `loaf/luntu`, command `python3 -m luntu.app` | 1000 | `research-ui-backend` (alias `research-ui-backend`, port 7860), `luntu-runner` | `models-research` at `/models` ro; `models-training` subpath `ui` at `/runs` rw; volume `research-datasets` at `/datasets` rw; `data_dir` at `/data` ro; volume `luntu` at `/state` rw | signing key, runner key |
+| `research-ui` (Luntu) | `loaf/luntu`, command `python3 -m luntu.app` | 1000 | `research-ui-backend` (alias `research-ui-backend`, port 7860), `luntu-runner` | `models-research` at `/models` ro; `models-training` subpath `ui` at `/runs` rw; volume `research-datasets` at `/datasets` rw; `sources_dir` at `/sources` ro; volume `luntu` at `/state` rw | signing key, runner key |
 | `luntu-runner` | `loaf/luntu`, command `python3 -m luntu.runner` | root with no capabilities beyond what the socket needs, like the terminal provisioner | `luntu-runner` (internal), port 8090 | Docker socket; volume `luntu` at `/state` ro | runner key |
 
 The runner learns everything it must pass to Docker from its environment: `LOAF_NAMESPACE`, the worker image
 `loaf/swift:<namespace>`, the volume names of `models-research` and `models-training`, the volume name of `research-datasets`, the host path of
-`data_dir`, `LOAF_RESEARCH_UI_GPUS` (`all`, `none` or `0,1`), and whether the worker image is the `cpu`
+`sources_dir`, `LOAF_RESEARCH_UI_GPUS` (`all`, `none` or `0,1`), and whether the worker image is the `cpu`
 variant.
 
 The storage volumes, with what each holds and who uses it. Volume names carry the deployment prefix `loaf[-NAME]-`.
 
 | Storage | Holds | Luntu | Workers | Archive type |
 | --- | --- | --- | --- | --- |
-| Host folder `[research.ui] data_dir` (raw sources) | The owner's files in any structure and format: PDF, XLSX, DOCX, C, VHDL, JSONL … | `/data`, read-only | Future conversion workers, read-only. Training workers never mount it | None: it is the owner's data, backed up by the owner |
+| Host folder `[research.ui] sources_dir` (dataset sources, one subfolder each) | The owner's files in any structure and format: PDF, XLSX, DOCX, C, VHDL, JSONL … | `/sources`, read-only | The prepare worker (RUI-15), one subfolder, read-only. Training workers never mount it | None: it is the owner's data, backed up by the owner |
 | Volume `models-research` (unchanged) | `NAME/` from `loaf model`; `hub/` from download jobs | `/models`, read-only | Training: read-only. Model download: `hub/` writable | `models-research` |
 | Volume `research-datasets` (new) | Processed datasets, each a folder with its files and `dataset.json` (format, rows, SHA-256s, source, account): `samples/` (the settings layers' `research/datasets/`, copied in by loaf before each start), `accounts/ACCOUNT/ID/` (uploads, imports from `/data`, later conversions and generated SFT data), `hub/` (dataset downloads) | `/datasets`, read-write: it writes uploads and imports, and creates the output folder of each processing job | Training: only the job's dataset folders, read-only. Dataset download: its `hub/` folder writable | `research-datasets` (new, portable like `models-research`) |
 | Volume `models-training` (narrowed) | Training outputs only: `ui/luntu/ACCOUNT/PROJECT/RUN/` (checkpoints, `train.log`, `manifest.json`) and the exports | `/runs` = `ui/`, read-write (it creates run folders) | Training: its run folder writable at `/out`; a checkpoint it continues from, read-only | `models-training` (no longer carries Luntu's state) |
@@ -943,8 +943,9 @@ The storage volumes, with what each holds and who uses it. Volume names carry th
 
 Rules:
 
-- A training job reads datasets only from `research-datasets`. A JSONL file chosen in `/data` is first imported:
-  Luntu copies it into `accounts/ACCOUNT/ID/` with its SHA-256, so every run trains on a frozen, recorded copy.
+- A training job reads datasets only from `research-datasets`. A source chosen in `/sources` is first imported (a folder of
+  JSONL files, concatenated) or prepared (any other folder, by the `prepare` job of the `loaf/dataprep` image): Luntu
+  writes it into `accounts/ACCOUNT/ID/` with its SHA-256, so every run trains on a frozen, recorded copy.
 - The host copy folder of the settings layers' datasets and its `/datasets` bind mount go away: loaf copies those
   files into `samples/` of the volume before each start, read-only for accounts.
 - Deleting a project never deletes datasets or runs that other projects use; datasets are owned by the account.
@@ -974,8 +975,9 @@ All paths are below `/api/`. Responses are JSON. Errors are `{"error": "text"}` 
 | `GET projects/{id}` | Project with `stage` (`data`, `train`, `evaluate`, `release`), its datasets, runs in order, and `next` (a sentence that says what to do next) |
 | `DELETE projects/{id}` | Only when it has no running job |
 | `GET models` | Research models `[{name, path, model_type, size_bytes, readable, error}]` and checkpoints `[{path, run_id, step, train_loss, eval}]` |
-| `GET datasets`, `POST datasets` (multipart: `name`, `project`, `file`) | List, or upload a JSONL file. The answer is the validation `{id, rows, format, errors[], sample[]}`. The datasets of `research-datasets` at `/datasets` and the files of `/data` are listed; `/data` files are read-only and an import copies them |
-| `GET datasets/{id}` | Metadata and the first 20 rows |
+| `GET datasets`, `POST datasets` (multipart: `name`, `project`, `file`) | List, or upload a JSONL file. The answer is the validation `{id, rows, format, errors[], sample[]}`. The datasets of `research-datasets` at `/datasets` and the JSONL files directly in `/sources` are listed; they are read-only and an import copies them |
+| `GET datasets/{id}` | Metadata and the first 20 rows; for a prepared dataset also its `report` |
+| `GET sources`, `POST sources/{name}/import`, `POST sources/{name}/prepare` | The subfolders of `/sources` `[{name, files, size, types, mode (import or prepare), truncated, prepared {run, status}}]`; import a folder of only JSONL files as one dataset; queue a `prepare` job (`{project?, name?}` answers `{id, dataset}`; follow `id` as a run of type `prepare`; 403 unless `prepare` is on). `GET settings` answers `{online, prepare, sources}` |
 | `GET recipes` | `[{id, command, title, description, essentials[], defaults{}}]`: `sft-lora`, `sft-full`, `pt-lora`, `pt-full` |
 | `GET schema/{command}` | `{swift_version, groups[{name, fields[{name, type, default, choices, help}]}], refused[]}` for `pt` and `sft` |
 | `POST runs/plan {project, recipe, model, dataset, overrides{}}` | `{arguments{}, yaml, autobatch{nproc, per_device_batch, grad_accum, global_batch, reason, estimate_mib}, errors[]}` without starting anything |
@@ -1009,6 +1011,6 @@ folder that does not match this pattern. Uploaded datasets are `accounts/<accoun
 `loaf/swift:<namespace>`, `--pull never`, user 1000:1000, read-only root, `--cap-drop ALL`, `no-new-privileges`,
 `--network none`, tmpfs `/tmp` 4 GB, shm 2 GB, memory, CPU and process limits, labels `loaf.research.worker=1` and
 `loaf.luntu.job=<id>`. Mounts: `/models` ro, the run folder at `/out` rw, the job's dataset folders of `research-datasets` at `/datasets` ro,
-and a checkpoint it continues from, ro. The training workers never mount `data_dir`. Command: `swift pt|sft` with the generated configuration; arguments
+and a checkpoint it continues from, ro. The training workers never mount `sources_dir`. Command: `swift pt|sft` with the generated configuration; arguments
 go as an argument vector, never through a shell. The download worker is the only exception to `--network none`: it joins `research-online`, mounts only `hub/` of the research model volume or `hub/` of `research-datasets` rw, uses `HF_HUB_OFFLINE=0`, takes only `*.safetensors`, `*.json`, tokenizer and licence files (like `RESEARCH_FILES` in `models.py`) and writes a `loaf-download.json` manifest. `output_dir` is always `/out`, `model` must be `/models/NAME` or a downloaded snapshot below `/models/hub/`, and
 `dataset` and `val_dataset` must lie below `/datasets`.

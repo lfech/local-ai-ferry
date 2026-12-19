@@ -111,6 +111,7 @@ class TransferTests(StockDefaultsTestCase):
         (self.project / "config/models").mkdir()
         (self.project / "config/models/blue.model").write_text("FROM model\n", encoding="utf-8")
         self.key = self.project / config.TERMINAL_SECRET
+        self.key.parent.mkdir()
         self.key.write_bytes(KEY)
 
         # Fake package metadata, wheel cache and installer folders that backup archives.
@@ -467,7 +468,7 @@ class TransferTests(StockDefaultsTestCase):
 
     # Credentials are only published after the volume restore, and only once they match.
     def test_research_database_credentials_are_published_after_the_volume_restore(self):
-        path = self.destination / "config/insight-openlit.env"
+        path = self.destination / "config/secrets/insight-openlit.secret"
         content = insight.new_secrets("openlit").encode("ascii")
 
         # A failed volume restore must leave no credentials behind.
@@ -526,7 +527,7 @@ class TransferTests(StockDefaultsTestCase):
         self.received.clear()
         self.assertEqual(self.invoke("import", "terminals", "--archive", str(self.bundle), custom=False,
                                      project=self.destination), 0)
-        old_key = key.with_name("terminal-server.key.old")
+        old_key = key.with_name("terminal-server.secret.old")
         self.assertEqual(key.read_bytes(), KEY)
         self.assertEqual(old_key.read_bytes(), previous)
         self.assertEqual(stat.S_IMODE(old_key.stat().st_mode), 0o600)
@@ -740,14 +741,14 @@ class TransferTests(StockDefaultsTestCase):
     def test_telemetry_export_carries_its_credentials(self):
         self.settings.write_text("[insight.openlit]\nenabled = true\n", encoding="utf-8")
         secrets = insight.new_secrets("openlit")
-        (self.project / "config/insight-openlit.env").write_text(secrets, encoding="ascii")
+        (self.project / "config/secrets/insight-openlit.secret").write_text(secrets, encoding="ascii")
         self.assertEqual(self.invoke("export", "telemetry"), 0, self.progress.getvalue())
         member = "telemetry/openlit-secrets.env"
         self.assertIn(member, [item["path"] for entry in self.manifest()["items"] for item in entry["members"]])
         self.assertEqual(read_members(self.archive)[member], secrets.encode("ascii"))
         self.assertEqual(self.invoke("import", "telemetry", "--archive", str(self.bundle), custom=False,
                                      project=self.destination), 0, self.progress.getvalue())
-        self.assertEqual((self.destination / "config/insight-openlit.env").read_text(encoding="ascii"), secrets)
+        self.assertEqual((self.destination / "config/secrets/insight-openlit.secret").read_text(encoding="ascii"), secrets)
 
     # Archives of format 3 that hold volumes under the previous type names get a specific refusal.
     def test_renamed_types_of_format_three_are_refused_with_their_new_names(self):
@@ -1382,8 +1383,8 @@ class TransferTests(StockDefaultsTestCase):
         self.assertEqual((settings.port, settings.terminal_server_secret_file), (8818, key))
         self.assertEqual(key.read_bytes(), KEY)
         self.assertEqual(access(key), (0o640, os.getgid()))
-        self.assertEqual((system / "terminal-server.key.old").read_bytes(), previous)
-        self.assertEqual(access(system / "terminal-server.key.old"), (0o640, os.getgid()))
+        self.assertEqual((system / "terminal-server.secret.old").read_bytes(), previous)
+        self.assertEqual(access(system / "terminal-server.secret.old"), (0o640, os.getgid()))
         self.assertFalse((state / config.TERMINAL_SECRET).exists())
         self.assertIn("\nNext step\n  ", self.output.getvalue())
         self.assertIn("--system run offline", self.output.getvalue())
@@ -2407,19 +2408,42 @@ class ConfigExportSecretTests(unittest.TestCase):
             for name, content in normal.items():
                 if name != "config.ini":
                     (config_dir / name).write_text(content, encoding="utf-8")
-            secrets = ("terminal.ini", "accounts.model", "accounts.model.passwords", "openlit.list",
-                       "research-ui.signing.ini", "luntu-runner.model", "passwords.ini")
+            secrets = ("terminal.ini", "accounts.model", "research-ui-passwords.model", "openlit.list",
+                       "research-ui-signing.ini", "research-ui-runner.model")
             for name in secrets:
                 (config_dir / name).write_text("secret\n", encoding="utf-8")
             archive = root / "config.tar"
             with (
-                patch.object(training, "SIGNING_KEY", Path("config/research-ui.signing.ini")),
-                patch.object(training, "RUNNER_KEY", Path("config/luntu-runner.model")),
-                patch.object(training, "passwords_file", return_value=config_dir / "passwords.ini"),
+                patch.object(training, "SIGNING_KEY", "research-ui-signing.ini"),
+                patch.object(training, "RUNNER_KEY", "research-ui-runner.model"),
+                patch.object(training, "PASSWORDS_FILE", "research-ui-passwords.model"),
             ):
                 transfer.archive_config(config_dir, archive, exclude_file=None)
             with tarfile.open(archive) as saved:
                 self.assertEqual(saved.getnames(), [f"config/{name}" for name in sorted(normal)])
+
+    # The whole secrets folder stays out, whatever its files are called, and a secret outside it stays out too.
+    def test_config_archive_excludes_the_whole_secrets_folder(self):
+        with TemporaryDirectory(prefix="loaf-config-secrets-") as folder:
+            config_dir = Path(folder) / "config"
+            (config_dir / "secrets/nested").mkdir(parents=True)
+            (config_dir / "config.ini").write_text("[webui]\nport = 8818\n", encoding="utf-8")
+            (config_dir / "models.ini").write_text("[chat]\n", encoding="utf-8")
+            for name in ("terminal-server.secret", "anything.ini", "notes.model", "nested/other.list"):
+                (config_dir / "secrets" / name).write_text("secret\n", encoding="utf-8")
+            archive = Path(folder) / "config.tar"
+            transfer.archive_config(config_dir, archive, exclude_file=None)
+            with tarfile.open(archive) as saved:
+                self.assertEqual(saved.getnames(), ["config/config.ini", "config/models.ini"])
+
+            # The settings directory of another deployment keeps the same rule for its own folder.
+            other = Path(folder) / "etc"
+            (other / "secrets").mkdir(parents=True)
+            (other / "config.ini").write_text("[webui]\nport = 8818\n", encoding="utf-8")
+            (other / "secrets/anything.ini").write_text("secret\n", encoding="utf-8")
+            transfer.archive_config(other, archive, exclude_file=None, project=Path(folder) / "project")
+            with tarfile.open(archive) as saved:
+                self.assertEqual(saved.getnames(), ["config/config.ini"])
 
 
 # Restore requires an MCPO image that built the backup's tools for the target platform.

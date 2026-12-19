@@ -7,7 +7,7 @@
 	const at = $derived(STAGES.indexOf(current));
 </script>
 
-<ol class="stepper" aria-label="Project stages">
+<ol class="stepper" aria-label="Training stages">
 	{#each STAGES as s, i}
 		<li class:done={i < at} class:now={i === at} class:view={s === view}>
 			<button data-testid="stage-{s}" onclick={() => onselect(s)} aria-current={i === at ? 'step' : undefined}>

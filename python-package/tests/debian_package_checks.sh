@@ -65,7 +65,8 @@ loaf docs readme | head -1 | grep -q '^# Local AI Ferry' || fail "README guide"
 [ "$(stat -c %a:%U /var/lib/loaf)" = 3770:root ] || fail "/var/lib/loaf permissions"
 [ "$(stat -c %a:%U /var/lib/loaf/tests)" = 2770:root ] || fail "shared test directory permissions"
 [ "$(stat -c %a /var/lib/loaf/exports)" = 2770 ] || fail "shared export directory permissions"
-[ "$(stat -c %a /etc/loaf/terminal-server.key)" = 640 ] || fail "terminal key permissions"
+[ "$(stat -c %a:%G /etc/loaf/secrets)" = 2770:docker ] || [ "$(stat -c %a /etc/loaf/secrets)" = 2770 ] || fail "secrets folder permissions"
+[ "$(stat -c %a /etc/loaf/secrets/terminal-server.secret)" = 640 ] || fail "terminal key permissions"
 
 # The system configuration is a template with no active settings.
 python3 - <<'PY'
@@ -76,7 +77,7 @@ settings.read("/etc/loaf/config.ini")
 assert settings.sections() and all(not settings[section] for section in settings.sections())
 PY
 
-grep -qx '# secret_file = /etc/loaf/terminal-server.key' /etc/loaf/config.ini || fail "commented system key setting"
+grep -qx '# secret_file = /etc/loaf/secrets/terminal-server.secret' /etc/loaf/config.ini || fail "commented system key setting"
 
 # Packaged defaults must match the copies installed in the system deployment.
 defaults=/usr/lib/python3/dist-packages/loaf/data/config
@@ -86,7 +87,7 @@ if [ -f "$defaults/mcpo.json" ]; then
 fi
 
 # The key setup must preview the system path, not a project-local one.
-loaf --system setup terminal-server-key --dry-run | grep -q '/etc/loaf/terminal-server.key' || fail "key setup preview"
+loaf --system setup terminal-server-key --dry-run | grep -q '/etc/loaf/secrets/terminal-server.secret' || fail "key setup preview"
 # Exports of the system deployment carry the packaged standalone executable.
 standalone=/usr/lib/python3/dist-packages/loaf/data/standalone/loaf
 [ -x "$standalone" ] || fail "standalone executable"

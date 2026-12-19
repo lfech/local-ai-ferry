@@ -100,26 +100,82 @@ class SettingsTests(StockDefaultsTestCase):
             with self.subTest(text=text), self.assertRaisesRegex(config.ConfigError, r"\[research.ui\] gpus"):
                 self.load(f"[research.ui]\ngpus = {text}\n")
 
-    # data_dir and online add their Compose overlays only with Luntu; a missing folder stops before any change.
-    def test_data_folder_and_online_access(self):
+    # RUI-5: the default sources folder is below the project (the system data directory in the system deployment),
+    # loaf creates it when Luntu starts, and a blank value turns it off.
+    def test_the_default_sources_folder_is_created_and_a_blank_one_is_off(self):
+        with tempfile.TemporaryDirectory() as folder:
+            project = Path(folder)
+            default = self.load("[research.ui]\nenabled = manual\n")
+            self.assertEqual(default.research_ui_sources_dir, config.SOURCES_DIR)
+            training.ensure_sources_dir(project, default)
+            created = project / "data/datasets"
+            self.assertTrue(created.is_dir())
+            self.assertEqual(stat.S_IMODE(created.stat().st_mode), 0o700 if os.getuid() == training.UI_USER else 0o755)
+            # a folder that the user chose is never created: a typo must not leave a stray folder
+            other = self.load("[research.ui]\nenabled = manual\nsources_dir = typo\n")
+            training.ensure_sources_dir(project, other)
+            self.assertFalse((project / "typo").exists())
+            training.ensure_sources_dir(project, self.load("[research.ui]\nsources_dir =\n"))
+            self.assertEqual(sorted(path.name for path in project.iterdir()), ["data"])
+
+    def test_the_system_deployment_keeps_the_sources_below_its_data_directory(self):
+        with tempfile.TemporaryDirectory() as folder:
+            defaults, system = Path(folder, "defaults"), Path(folder, "system")
+            for path in (defaults, system):
+                path.mkdir()
+            (defaults / "config.ini").write_text("[research.ui]\nsources_dir = data/datasets\n")
+            self.assertEqual(config.load(defaults, system, system=True).research_ui_sources_dir, Path("datasets"))
+            self.assertEqual(config.load(defaults, system).research_ui_sources_dir, Path("data/datasets"))
+            (system / "config.ini").write_text("[research.ui]\nsources_dir = /srv/sources\n")
+            self.assertEqual(config.load(defaults, system, system=True).research_ui_sources_dir, Path("/srv/sources"))
+            (system / "config.ini").write_text("[research.ui]\nsources_dir =\n")
+            self.assertIsNone(config.load(defaults, system, system=True).research_ui_sources_dir)
+
+    # RUI-16: the data-preparation image exists only with prepare = true (SYS-5) and travels with the swift images.
+    def test_the_prepare_image_is_built_listed_and_saved_only_when_enabled(self):
+        off = self.load("[research.ui]\nenabled = manual\n")
+        on = self.load("[research.ui]\nenabled = manual\nprepare = true\n")
+        self.assertFalse(off.research_ui_prepare)
+        self.assertNotIn(training.PREPARE_SERVICE, insight.builders(off))
+        self.assertIn(training.PREPARE_SERVICE, insight.builders(on))
+        self.assertNotIn("loaf/dataprep:v2", insight.images(off, "loaf-v2"))
+        self.assertIn("loaf/dataprep:v2", insight.images(on, "loaf-v2"))
+        self.assertNotIn("compose.research-prepare.yml", [p.name for p in insight.compose_files(off)])
+        self.assertIn("compose.research-prepare.yml", [p.name for p in insight.compose_files(on)])
+        # Luntu off: nothing of it is built, whatever prepare says
+        quiet = self.load("[research.ui]\nprepare = true\n")
+        self.assertEqual((insight.builders(quiet), insight.images(quiet, "loaf-v2")), ((), ()))
+        self.assertEqual(transfer.image_groups(on, "loaf-v2")["swift"], ("loaf/swift:v2", "loaf/dataprep:v2"))
+        self.assertEqual(transfer.image_groups(off, "loaf-v2")["swift"], ("loaf/swift:v2",))
+        self.assertNotIn("loaf/dataprep:v2", transfer.image_groups(on, "loaf-v2")["insight"])
+        problem = insight.problem(self.load("[research.ui]\nprepare = true\nsources_dir =\n"))
+        self.assertIn("needs a dataset sources folder", problem)
+        self.assertIsNone(insight.problem(on))
+
+    # sources_dir, prepare and online add their Compose overlays only with Luntu; a missing folder stops before any change.
+    def test_sources_folder_and_online_access(self):
         def names(settings):
             return [path.name for path in insight.compose_files(settings)]
 
         off = self.load("[research.ui]\nenabled = manual\n")
-        self.assertEqual((off.research_ui_data_dir, off.research_ui_online), (None, False))
-        self.assertEqual(names(off), ["compose.research-llm.yml"])
-        self.assertIsNone(training.ui_data_dir(Path("/project"), off))
-        on = self.load("[research.ui]\nenabled = manual\ndata_dir = missing\nonline = true\n")
-        self.assertEqual(names(on), ["compose.research-llm.yml", "compose.research-data.yml", "compose.research-online.yml"])
+        self.assertEqual((off.research_ui_sources_dir, off.research_ui_online), (Path("data/datasets"), False))
+        self.assertEqual(names(off), ["compose.research-llm.yml", "compose.research-sources.yml"])
+        self.assertEqual(training.ui_sources_dir(Path("/project"), off), Path("/project/data/datasets"))
+        blank = self.load("[research.ui]\nenabled = manual\nsources_dir =\n")
+        self.assertIsNone(blank.research_ui_sources_dir)
+        self.assertIsNone(training.ui_sources_dir(Path("/project"), blank))
+        self.assertEqual(names(blank), ["compose.research-llm.yml"])
+        on = self.load("[research.ui]\nenabled = manual\nsources_dir = missing\nonline = true\n")
+        self.assertEqual(names(on), ["compose.research-llm.yml", "compose.research-sources.yml", "compose.research-online.yml"])
         self.assertEqual(names(dataclasses.replace(on, research_ui_enabled="false")), [])
-        self.assertEqual(training.ui_data_dir(Path("/project"), on), Path("/project/missing"))
+        self.assertEqual(training.ui_sources_dir(Path("/project"), on), Path("/project/missing"))
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(training, "require_accounts"), mock.patch.object(training, "gate_user"), \
                 mock.patch.object(training, "copy_samples") as samples, mock.patch.object(training, "prepare_volume"), \
                 mock.patch.object(training, "prepare_state_volume") as state, \
                 mock.patch.object(training, "ensure_online_network") as network, \
                 mock.patch.object(training, "prepare_downloads") as downloads:
             project = Path(folder)
-            with self.assertRaisesRegex(training.TrainingError, "data_dir .*missing is not a folder"):
+            with self.assertRaisesRegex(training.TrainingError, "sources_dir .*missing is not a folder"):
                 training.prepare_ui(project, "loaf-v2", on, ())
             downloads.assert_not_called()
             self.assertFalse((project / training.SIGNING_KEY).exists())
@@ -135,11 +191,15 @@ class SettingsTests(StockDefaultsTestCase):
             downloads.assert_not_called()
             network.assert_not_called()
             self.assertFalse(samples.call_args.kwargs["online"])
-        self.assertIn("read_only: true", (DATA / "compose.research-data.yml").read_text())
-        # The overlay mounts the raw sources into Luntu alone; no worker and not the runner gets them.
-        overlay = (DATA / "compose.research-data.yml").read_text()
+        # The overlay mounts the dataset sources into Luntu alone, read-only; the runner gets only the host path of the
+        # folder, and only with prepare, from which it mounts one subfolder into the prepare worker.
+        overlay = (DATA / "compose.research-sources.yml").read_text()
+        self.assertIn("read_only: true", overlay)
+        self.assertIn("target: /sources", overlay)
         self.assertNotIn("luntu-runner", overlay)
-        self.assertNotIn("LOAF_LUNTU_DATA_PATH", overlay)
+        prepare_overlay = (DATA / "compose.research-prepare.yml").read_text()
+        self.assertIn("LOAF_LUNTU_SOURCES_HOST", prepare_overlay)
+        self.assertNotIn("volumes:", prepare_overlay)
         # Luntu stays offline: the online overlay only tells the runner, and no service joins the network.
         overlay = (DATA / "compose.research-online.yml").read_text()
         self.assertIn("LOAF_RESEARCH_ONLINE_NETWORK", overlay)
@@ -150,20 +210,20 @@ class SettingsTests(StockDefaultsTestCase):
     def test_ui_keys_are_created_owner_only_and_kept(self):
         with tempfile.TemporaryDirectory() as folder:
             project = Path(folder)
-            signing, runner = training.ensure_ui_keys(project)
-            self.assertEqual((signing, runner), (project.resolve() / "config/research-ui.signing.key",
-                                                 project.resolve() / "config/luntu-runner.key"))
+            signing, runner = training.ensure_ui_keys(project, config.Settings())
+            self.assertEqual((signing, runner), (project.resolve() / "config/secrets/research-ui-signing.secret",
+                                                 project.resolve() / "config/secrets/research-ui-runner.secret"))
             for path in (signing, runner):
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
                 self.assertRegex(path.read_text(), r"[0-9a-f]{64}")
             self.assertNotEqual(signing.read_text(), runner.read_text())
             before = signing.read_text(), runner.read_text()
-            training.ensure_ui_keys(project)
+            training.ensure_ui_keys(project, config.Settings())
             self.assertEqual((signing.read_text(), runner.read_text()), before)
             signing.unlink()
             signing.mkdir()
             with self.assertRaisesRegex(training.TrainingError, "must be a regular file"):
-                training.ensure_ui_keys(project)
+                training.ensure_ui_keys(project, config.Settings())
 
     # The network of the download workers is created once, with the labels of Compose's own networks.
     def test_the_online_network_is_created_when_missing(self):
@@ -203,7 +263,7 @@ class SettingsTests(StockDefaultsTestCase):
                          (training.RUNNER_SERVICE, training.UI_SERVICE, training.GATE_SERVICE))
         self.assertEqual(insight.services(ui, "manual", profile="insight"), ())
         self.assertEqual(insight.ready_entries(ui, "manual", profile="research"),
-                         [("Luntu", "http://127.0.0.1:3002")])
+                         [("Luntu", "http://localhost:3002/loaf/")])
 
     # Luntu, its runner and the gate form the research profile; OpenLIT and the collector the insight profile.
     def test_profiles_hold_their_services(self):
@@ -242,7 +302,8 @@ class SettingsTests(StockDefaultsTestCase):
                          "cap_drop: [ALL]", "LOAF_RESEARCH_UI_GATE_USER", "networks: [research-ui, research-ui-backend]",
                          "/opt/luntu/gate.py", "image: loaf/luntu:"):
             self.assertIn(expected, gate)
-        self.assertNotIn("volumes:", gate)
+        self.assertIn("- gate-sessions:/gate", gate)
+        self.assertIn("LOAF_RESEARCH_UI_SESSIONS: /gate/sessions.json", gate)
         self.assertNotIn("cap_add", gate)
         self.assertNotIn('user: "0:0"', gate)
         # The worker image has its own build service, which no profile of the services enables.
@@ -269,16 +330,17 @@ class SecretDirectoryTests(unittest.TestCase):
                         project.mkdir()
                         project.chmod(0o2770)
                         if kind == "accounts":
-                            path = project / "config/research-ui.accounts"
+                            path = project / "config/secrets/research-ui-accounts.secret"
                             training.write_accounts(path, {"alice": "scrypt$1$2$3$4$5"})
                             secret = path
                         else:
-                            secret = project / "config/research-ui.signing.key"
-                            training.ensure_ui_keys(project)
+                            secret = project / "config/secrets/research-ui-signing.secret"
+                            training.ensure_ui_keys(project, config.Settings())
                         self.assertEqual(stat.S_IMODE((project / "config").stat().st_mode), 0o2770)
+                        self.assertEqual(stat.S_IMODE((project / "config/secrets").stat().st_mode), 0o2770)
                         self.assertEqual(stat.S_IMODE(secret.stat().st_mode), 0o640)
                         if kind == "keys":
-                            runner = project / "config/luntu-runner.key"
+                            runner = project / "config/secrets/research-ui-runner.secret"
                             self.assertEqual(stat.S_IMODE(runner.stat().st_mode), 0o640)
         finally:
             os.umask(old)
@@ -291,11 +353,12 @@ class SecretDirectoryTests(unittest.TestCase):
                 accounts_project, keys_project = root / "accounts", root / "keys"
                 for project in (accounts_project, keys_project):
                     project.mkdir()
-                accounts = accounts_project / "config/research-ui.accounts"
+                accounts = accounts_project / "config/secrets/research-ui-accounts.secret"
                 training.write_accounts(accounts, {"alice": "scrypt$1$2$3$4$5"})
-                signing, runner = training.ensure_ui_keys(keys_project)
+                signing, runner = training.ensure_ui_keys(keys_project, config.Settings())
                 for path in (accounts, signing, runner):
-                    self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o755)
+                    self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+                    self.assertEqual(stat.S_IMODE(path.parent.parent.stat().st_mode), 0o755)
                     self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
         finally:
             os.umask(old)
@@ -332,6 +395,26 @@ MANIFEST = {"checkpoint": {"path": CHECKPOINT}, "gguf": {"file": "model.gguf", "
 
 
 # EXP-1, EXP-3, EXP-5, EXP-9
+class RemoveScriptTests(unittest.TestCase):
+    # The removal script prints no Ollama terminal control codes on success and strips them from a failure.
+    def test_removal_script_hides_terminal_control_codes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bin_dir = Path(folder) / "bin"
+            bin_dir.mkdir()
+            fake = bin_dir / "ollama"
+            fake.write_text("#!/bin/sh\n[ \"$1\" = show ] && exit 0\nprintf '\\033[?2026h\\033[?25ldeleted x\\n'\n"
+                            "[ -z \"$FAIL\" ] || { echo bad >&2; exit 1; }\n", encoding="utf-8")
+            fake.chmod(0o755)
+            script = training.REMOVE_SCRIPT.replace(training.OLLAMA_CONFIG, folder)
+            for fail, code in (("", 0), ("1", 1)):
+                done = subprocess.run(["sh", "-ec", script, "sh", "x:1"], capture_output=True, text=True,
+                                      env={"PATH": f"{bin_dir}:/usr/bin:/bin", "FAIL": fail})
+                self.assertEqual(done.returncode, code)
+                self.assertEqual(done.stdout, "")
+                self.assertNotIn("\x1b", done.stderr)
+            self.assertIn("deleted x", done.stderr)
+
+
 class WorkerTests(StockDefaultsTestCase):
     def setUp(self):
         self.root = Path(".")
@@ -365,6 +448,55 @@ class WorkerTests(StockDefaultsTestCase):
         for absent in ("--gpus", "-v ", "/runs"):
             self.assertNotIn(absent, text)
         self.assertEqual(len([part for part in command if part.startswith("type=volume") and "readonly" not in part]), 1)
+
+    # The registration step joins research-llm, sees the export history read-only and may write only the pending folder.
+    def test_the_registration_command_is_isolated(self):
+        command = training.registration_command("loaf-v2", "tuned:latest", ".pending-tuned")
+        text = " ".join(command)
+        for expected in ("--network loaf-v2_research-llm", "--label loaf.luntu.namespace=loaf-v2",
+                         "-e HOME=/tmp", "--workdir /tmp",
+                         "type=volume,src=loaf-v2-models-training,dst=/history,volume-subpath=exports,readonly",
+                         "type=volume,src=loaf-v2-models-training,dst=/exports,volume-subpath=exports/.pending-tuned ",
+                         "-e LOAF_LUNTU_EXPORT_NAME=tuned:latest", "-e LOAF_EXPORT_ROOT=/history",
+                         "-e LOAF_EXPORT_PENDING=/exports", "-e LOAF_OLLAMA_URL=http://ollama-offline:11434",
+                         "loaf/swift:v2 /opt/loaf-swift/register.py"):
+            self.assertIn(expected, text)
+        for absent in ("--gpus", "-v ", "/runs", "--network none"):
+            self.assertNotIn(absent, text)
+        writable = [part for part in command if part.startswith("type=volume") and "readonly" not in part]
+        self.assertEqual(writable, ["type=volume,src=loaf-v2-models-training,dst=/exports,"
+                                    "volume-subpath=exports/.pending-tuned"])
+
+    # Registration needs a serving Ollama on the internal network and returns the JSON answer of register.py.
+    def test_register_export_requires_serving_ollama_and_the_llm_network(self):
+        with self.assertRaisesRegex(training.TrainingError, "No serving Ollama runs"):
+            training.register_export(self.root, "loaf-v2", ".pending-tuned", "tuned:latest", container=None)
+        self.docker.replies = {"NetworkSettings.Networks": json.dumps({"bridge": {}}).encode()}
+        with self.assertRaisesRegex(training.TrainingError, "not on the network loaf-v2_research-llm"):
+            training.register_export(self.root, "loaf-v2", ".pending-tuned", "tuned:latest", container="ollama-id")
+        record = {"chat": "tuned:latest", "gguf_sha256": "a" * 64, "size": 7, "ollama_digest": "d" * 64}
+        self.docker.replies = {"NetworkSettings.Networks": json.dumps({"loaf-v2_research-llm": {}}).encode(),
+                               "register.py": json.dumps(record).encode()}
+        self.docker.calls.clear()
+        self.assertEqual(training.register_export(self.root, "loaf-v2", ".pending-tuned", "tuned:latest",
+                                                  container="ollama-id"), record)
+        script, = [call for call in self.docker.scripts() if any(str(part).endswith("register.py") for part in call)]
+        self.assertEqual(script[script.index("loaf/swift:v2") + 1:], ["/opt/loaf-swift/register.py"])
+        self.docker.failing = {"register.py"}
+        with self.assertRaisesRegex(training.TrainingError, "Registering tuned:latest failed with exit status 3"):
+            training.register_export(self.root, "loaf-v2", ".pending-tuned", "tuned:latest", container="ollama-id")
+
+    # A dry run prints the registration command and the API plan and starts no Docker.
+    def test_register_export_dry_run_prints_the_command_and_api_without_docker(self):
+        before = len(self.docker.calls)
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertIsNone(training.register_export(self.root, "loaf-v2", ".pending-tuned", "tuned:latest",
+                                                       container=None, dry_run=True))
+        self.assertEqual(len(self.docker.calls), before)
+        text = output.getvalue()
+        for expected in ("register.py", "--network loaf-v2_research-llm", "LOAF_LUNTU_EXPORT_NAME=tuned:latest",
+                         "/api/blobs/sha256:", "/api/create", "chat serving keeps running"):
+            self.assertIn(expected, text)
 
     # The export checks the image, volumes, checkpoint and names, then runs the script once.
     def test_export_runs_the_worker_after_the_checks(self):
@@ -1200,15 +1332,19 @@ class CommandLineTests(StockDefaultsTestCase):
                 self.assertIn(message, errors)
                 run.assert_not_called()
 
-    # The dry run prints the worker command and the import plan and needs no Docker.
+    # The dry run prints the worker command, the registration command and the API plan, and needs no Docker.
     def test_dry_runs_print_the_commands(self):
         with patch("loaf.training.subprocess.run") as run:
             code, output, _ = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned", "--dry-run")
             self.assertEqual(code, 0)
             self.assertIn(f"export.py {CHECKPOINT} --quantization Q8_0", output)
             self.assertIn("volume-subpath=ui,readonly", output)
-            self.assertIn("import exports/.pending-tuned/model.gguf as tuned:latest with the offline import container, which "
-                          "stops the serving profile that runs and starts it again", output)
+            for expected in ("register.py", "--network loaf-v2_research-llm", "LOAF_LUNTU_EXPORT_NAME=tuned:latest",
+                             "volume-subpath=exports/.pending-tuned", "/api/blobs/sha256:", "/api/create",
+                             "chat serving keeps running"):
+                self.assertIn(expected, output)
+            self.assertNotIn("offline import", output)
+            self.assertNotIn("stops the serving profile", output)
             code, _, errors = self.invoke("research", "export", "../x", "--as", "t", "--dry-run")
             self.assertEqual(code, 1)
             self.assertIn("checkpoint path", errors)
@@ -1238,27 +1374,52 @@ class CommandLineTests(StockDefaultsTestCase):
                 self.assertIn("[research.training] enabled = true", errors)
         run.assert_not_called()
 
-    # The export goes in through the offline import container, which stops serving and starts it again.
-    def test_export_imports_through_the_offline_container_and_reports_the_resumed_profile(self):
-        for resumed, message in ((("offline",), "The offline serving profile runs again."),
-                                 ((), "No serving profile ran. Next: ")):
-            with self.subTest(resumed=resumed), \
-                    patch("loaf.cli.running_ollama", return_value=None), \
-                    patch("loaf.training.export_gguf", return_value=(".pending-tuned", [])) as export, \
-                    patch("loaf.training.finish_export", return_value="tuned") as finish, \
-                    patch("loaf.training.download_output"), patch("loaf.training.record_import") as record, \
-                    patch("loaf.cli.models_command", return_value=resumed) as imported:
-                code, output, _ = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned")
-                self.assertEqual(code, 0, output)
-                self.assertEqual(export.call_args.args[4], "tuned:latest")
-                self.assertTrue(imported.call_args.kwargs["resume"])
-                finish.assert_called_once()
-                record.assert_called_once()
-                self.assertIn(message, output)
-                self.assertFalse(hasattr(training, "register_running"))
+    # The export converts in the worker and registers through Ollama's HTTP API while chat serving keeps running.
+    def test_export_registers_through_the_api_while_serving_keeps_running(self):
+        with patch("loaf.cli.running_ollama", return_value="ollama-id"), \
+                patch("loaf.training.require_llm_network") as network, \
+                patch("loaf.training.export_gguf", return_value=(".pending-tuned", [])) as export, \
+                patch("loaf.training.register_export", return_value={"chat": "tuned:latest"}) as register, \
+                patch("loaf.training.finish_export", return_value="tuned") as finish, \
+                patch("loaf.training.download_output") as download, \
+                patch("loaf.training.record_import") as record, \
+                patch("loaf.cli.models_command") as imported:
+            code, output, errors = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned")
+        self.assertEqual(code, 0, errors)
+        self.assertEqual(network.call_args.args, (self.project, "loaf-v2", "ollama-id"))
+        self.assertEqual(export.call_args.args[4], "tuned:latest")
+        self.assertEqual(export.call_args.kwargs["container"], "ollama-id")
+        self.assertEqual(register.call_args.args, (self.project, "loaf-v2", ".pending-tuned", "tuned:latest"))
+        self.assertEqual(register.call_args.kwargs["container"], "ollama-id")
+        finish.assert_called_once()
+        imported.assert_not_called()
+        download.assert_not_called()
+        record.assert_not_called()
+        self.assertIn("tuned:latest is ready in Open WebUI", output)
+        self.assertNotIn("The offline serving profile", output)
+        self.assertNotIn("No serving profile ran", output)
+        self.assertFalse(hasattr(training, "register_running"))
 
-    # One outer lock covers the worker, the import and the rename; the import takes no lock of its own.
-    def test_export_holds_one_lock_for_the_worker_and_the_import(self):
+    # Export requires a running Ollama on the research-llm network before conversion starts.
+    def test_export_requires_running_ollama_on_the_llm_network(self):
+        with patch("loaf.cli.running_ollama", return_value=None), \
+                patch("loaf.training.export_gguf") as export:
+            code, _, errors = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned")
+        self.assertEqual(code, 1)
+        self.assertIn("No serving Ollama runs", errors)
+        self.assertIn("loaf run", errors)
+        export.assert_not_called()
+        inspect = subprocess.CompletedProcess([], 0, stdout='{"bridge": {}}')
+        with patch("loaf.cli.running_ollama", return_value="ollama-id"), \
+                patch("loaf.training.subprocess.run", return_value=inspect), \
+                patch("loaf.training.export_gguf") as export:
+            code, _, errors = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned")
+        self.assertEqual(code, 1)
+        self.assertIn("not on the network loaf-v2_research-llm", errors)
+        export.assert_not_called()
+
+    # One outer lock covers the worker, the registration and the rename; the registration takes no lock of its own.
+    def test_export_holds_one_lock_for_the_worker_registration_and_rename(self):
         events = []
 
         class Lock:
@@ -1274,16 +1435,19 @@ class CommandLineTests(StockDefaultsTestCase):
         def step(name, result=None):
             return lambda *a, **k: (events.append(name), result)[1]
 
-        with patch("loaf.cli.project_lock", Lock), patch("loaf.cli.running_ollama", return_value=None), \
+        with patch("loaf.cli.project_lock", Lock), \
+                patch("loaf.cli.running_ollama", return_value="ollama-id"), \
+                patch("loaf.training.require_llm_network", side_effect=step("network")), \
                 patch("loaf.training.export_gguf", side_effect=step("worker", (".pending-tuned", []))), \
-                patch("loaf.training.download_output"), patch("loaf.training.record_import", side_effect=step("record")), \
-                patch("loaf.training.finish_export", side_effect=step("finish", "tuned")), \
-                patch("loaf.cli.models_command", side_effect=step("import", ())) as imported:
-            code, _, _ = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned")
-        self.assertEqual(code, 0)
-        self.assertIsNone(imported.call_args.kwargs["lock_path"])
+                patch("loaf.training.register_export", side_effect=step("register", {})) as register, \
+                patch("loaf.cli.models_command") as imported, \
+                patch("loaf.training.finish_export", side_effect=step("finish", "tuned")):
+            code, _, errors = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned")
+        self.assertEqual(code, 0, errors)
+        imported.assert_not_called()
+        self.assertNotIn("lock", register.call_args.kwargs)
         self.assertEqual(events[0][0], "lock")
-        self.assertEqual(events[1:], ["enter", "worker", "import", "record", "finish", "exit"])
+        self.assertEqual(events[1:], ["enter", "network", "worker", "register", "finish", "exit"])
 
     # A dry run takes no lock; a measurement holds the lock for its worker.
     def test_measure_runs_under_the_lock_and_a_dry_run_does_not(self):
@@ -1297,36 +1461,40 @@ class CommandLineTests(StockDefaultsTestCase):
         self.assertEqual(len(locks), 1)
         self.assertFalse(measured.call_args.kwargs["dry_run"])
 
-    # A refused import records nothing and leaves no chat-import.json.
-    def test_a_failed_import_records_nothing(self):
-        with patch("loaf.cli.running_ollama", return_value=None), \
+    # A failed registration finishes nothing and keeps a finished pending export for the retry.
+    def test_a_failed_registration_finishes_nothing(self):
+        with patch("loaf.cli.running_ollama", return_value="ollama-id"), \
+                patch("loaf.training.require_llm_network"), \
                 patch("loaf.training.export_gguf", return_value=(".pending-tuned", [])), \
-                patch("loaf.training.download_output"), patch("loaf.training.discard_unfinished") as discard, \
+                patch("loaf.training.discard_unfinished") as discard, \
+                patch("loaf.training.finish_export") as finish, \
+                patch("loaf.training.register_export",
+                      side_effect=training.TrainingError("registration failed")) as register, \
                 patch("loaf.training.record_import") as record, \
-                patch("loaf.cli.models_command", side_effect=models.ModelError("import failed")):
+                patch("loaf.cli.models_command") as imported:
             code, _, errors = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned")
         self.assertEqual(code, 1)
-        self.assertIn("import failed", errors)
+        self.assertIn("registration failed", errors)
+        register.assert_called_once()
+        finish.assert_not_called()
         record.assert_not_called()
+        imported.assert_not_called()
         discard.assert_called_once()
 
     # A failure after the model was created keeps the pending export usable, and a retry with the same name succeeds.
     def test_export_retries_after_failures_once_the_model_exists(self):
-        real_record, real_finish = training.record_import, training.finish_export
-        for stage, message in (("models_command", "serving restart failed"),
-                               ("record_import", "recording failed"),
+        real_finish = training.finish_export
+        for stage, message in (("register_before_model", "registration failed"),
+                               ("register_after_model", "recording failed"),
                                ("finish_export", "saving failed")):
             with self.subTest(stage=stage):
                 docker = FakeDocker(existing={f"/runs/ui/{CHECKPOINT}/args.json", "/runs/exports"})
-                docker.replies = {
-                    "iterdir": b"[]",
-                    "import glob, hashlib": json.dumps({"tuned:latest": "d" * 64}).encode(),
-                    "api/tags": json.dumps({"tuned:latest": "d" * 64}).encode(),
-                }
+                docker.replies = {"iterdir": b"[]", "api/tags": b"{}"}
                 manifest = {"checkpoint": {"path": CHECKPOINT, "args": {"template": "qwen3"}},
                             "gguf": {"file": "model.gguf", "size": 4, "sha256": "a" * 64},
                             "quantization": "Q8_0", "template": "qwen3"}
                 pending = "/runs/exports/.pending-tuned"
+                pending_record = f"{pending}/chat-import.json"
 
                 def work(command, **options):
                     result = docker(command, **options)
@@ -1335,20 +1503,22 @@ class CommandLineTests(StockDefaultsTestCase):
                         docker.files[f"{pending}/export-manifest.json"] = json.dumps(manifest).encode()
                     return result
 
-                counts = {"model": 0, "record": 0, "finish": 0}
+                counts = {"register": 0, "finish": 0}
 
-                def model_import(*args, **kwargs):
-                    counts["model"] += 1
-                    docker.existing.add("tuned:latest")
-                    if stage == "models_command" and counts["model"] == 1:
-                        raise models.ModelError(message)
-                    return ()
-
-                def record(*args, **kwargs):
-                    counts["record"] += 1
-                    if stage == "record_import" and counts["record"] == 1:
+                def registration(*args, **kwargs):
+                    counts["register"] += 1
+                    first = counts["register"] == 1
+                    if stage == "register_before_model" and first:
                         raise training.TrainingError(message)
-                    return real_record(*args, **kwargs)
+                    docker.existing.add("tuned:latest")
+                    docker.replies["api/tags"] = json.dumps({"tuned:latest": "d" * 64}).encode()
+                    record = {"chat": "tuned:latest", "gguf_sha256": "a" * 64, "size": 4,
+                              "ollama_digest": "d" * 64}
+                    docker.files[pending_record] = json.dumps(record).encode()
+                    docker.existing.add(pending_record)
+                    if stage == "register_after_model" and first:
+                        raise training.TrainingError(message)
+                    return {"chat": "tuned:latest"}
 
                 def finish(*args, **kwargs):
                     counts["finish"] += 1
@@ -1357,11 +1527,10 @@ class CommandLineTests(StockDefaultsTestCase):
                     return real_finish(*args, **kwargs)
 
                 with patch("loaf.cli.project_lock", lambda path: nullcontext()), \
-                        patch("loaf.cli.running_ollama", return_value=None), \
+                        patch("loaf.cli.running_ollama", return_value="ollama-id"), \
+                        patch("loaf.training.require_llm_network"), \
                         patch("loaf.training.subprocess.run", work), \
-                        patch("loaf.training.download_output"), \
-                        patch("loaf.cli.models_command", side_effect=model_import), \
-                        patch("loaf.training.record_import", side_effect=record), \
+                        patch("loaf.training.register_export", side_effect=registration), \
                         patch("loaf.training.finish_export", side_effect=finish):
                     code, _, errors = self.invoke("research", "export", CHECKPOINT, "--as", "Tuned")
                     self.assertEqual(code, 1)
@@ -1374,26 +1543,35 @@ class CommandLineTests(StockDefaultsTestCase):
                     self.assertEqual(code, 0, errors)
                     self.assertIn("tuned:latest is ready in Open WebUI", output)
                     self.assertEqual(len(docker.scripts()), worker_calls)
-                    self.assertEqual(counts["model"], 2)
-                    self.assertEqual(counts["record"], 1 if stage == "models_command" else 2)
+                    self.assertEqual(counts["register"], 2)
                     self.assertEqual(counts["finish"], 2 if stage == "finish_export" else 1)
 
     # loaf run research needs a research service set to manual or true, and the UI is one.
     def test_run_research_starts_the_manual_ui_only(self):
         self.write("[research.ui]\nenabled = manual\nport = 7900\n")
-        code, _, errors = self.invoke("run", "research", "--dry-run")
-        self.assertEqual(code, 1)
-        self.assertIn("has no accounts", errors)
+        accounts = self.project / "config/secrets/research-ui-accounts.secret"
+        code, output, errors = self.invoke("run", "research", "--dry-run")
+        self.assertEqual(code, 0, errors)
+        self.assertIn("Would create the Luntu account admin", output)
+        self.assertFalse(accounts.exists())
+        # Without accounts, starting Luntu creates admin with a printed password.
+        with redirect_stdout(io.StringIO()) as printed:
+            training.ensure_accounts(accounts)
+        self.assertIn("Password: ", printed.getvalue())
+        self.assertEqual(list(training.read_accounts(accounts)), ["admin"])
+        self.assertEqual(list(training.read_passwords(accounts)), ["admin"])
         with patch("loaf.cli.docker_query", return_value=""):
             self.assertEqual(self.invoke("research", "ui-account", "operator")[0], 0)
+        training.ensure_accounts(accounts)
+        self.assertEqual(sorted(training.read_accounts(accounts)), ["admin", "operator"])
         code, output, _ = self.invoke("run", "research", "--dry-run", "-vv")
         self.assertEqual(code, 0)
         up = next(line for line in output.splitlines() if " up " in line)
         self.assertTrue(up.endswith("luntu-runner research-ui research-ui-gate"), up)
-        self.assertIn(f"LOAF_RESEARCH_UI_SIGNING_KEY_FILE={self.project}/config/research-ui.signing.key", output)
-        self.assertIn(f"LOAF_RESEARCH_UI_RUNNER_KEY_FILE={self.project}/config/luntu-runner.key", output)
+        self.assertIn(f"LOAF_RESEARCH_UI_SIGNING_KEY_FILE={self.project}/config/secrets/research-ui-signing.secret", output)
+        self.assertIn(f"LOAF_RESEARCH_UI_RUNNER_KEY_FILE={self.project}/config/secrets/research-ui-runner.secret", output)
         self.assertIn("LOAF_RESEARCH_UI_PORT", output)
-        self.assertIn(f"LOAF_RESEARCH_UI_ACCOUNTS_FILE={self.project}/config/research-ui.accounts", output)
+        self.assertIn(f"LOAF_RESEARCH_UI_ACCOUNTS_FILE={self.project}/config/secrets/research-ui-accounts.secret", output)
         self.assertNotIn("require a serving profile", output)
         self.write("[research.ui]\nenabled = false\n")
         code, _, errors = self.invoke("run", "research", "--dry-run")
@@ -1411,7 +1589,7 @@ class CommandLineTests(StockDefaultsTestCase):
 
     # research ui-account manages the gate's accounts file and restarts only a running gate.
     def test_ui_accounts_are_created_reset_and_removed(self):
-        accounts = self.project / "config/research-ui.accounts"
+        accounts = self.project / "config/secrets/research-ui-accounts.secret"
         with patch("loaf.cli.docker_query", return_value="") as query, patch("loaf.cli.Compose.execute") as execute:
             code, output, _ = self.invoke("research", "ui-account", "alice")
             self.assertEqual(code, 0)

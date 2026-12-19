@@ -16,7 +16,8 @@ RUN pip install --no-cache-dir --require-hashes --requirement /tmp/requirements.
     && rm /tmp/requirements.txt \
     && python3 -c 'import aiohttp' \
     && useradd --uid 1000 --user-group --no-create-home --home-dir /nonexistent luntu \
-    && install -d /opt/luntu
+    && install -d /opt/luntu \
+    && install -d -o 1000 -g 1000 -m 0700 /gate
 WORKDIR /opt/luntu
 COPY luntu /opt/luntu/luntu
 COPY gate.py /opt/luntu/gate.py

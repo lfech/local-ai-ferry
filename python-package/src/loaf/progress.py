@@ -145,6 +145,10 @@ class Progress:
 
         text = label + line
         if self.terminal:
+            # A wrapped line could not be redrawn in place: cut the label first, keeping the numbers.
+            if len(text) > self.columns - 1:
+                keep = max(0, self.columns - 2 - len(line))
+                text = (label[:keep].rstrip() + "… " + line)[:self.columns - 1]
             self.stream.write("\r" + text.ljust(self.width) + ("\n" if status else ""))
             self.width = len(text)
         else:

@@ -93,7 +93,7 @@ flowchart LR
   MT[(models-training)] -->|ui/: runs, checkpoints| R2
   MT -. ui/ read-only, exports/ written .- O2
   MT -. exports/NAME/measure-*/ written .- O3
-  ACC["config/research-ui.accounts (host file)"] -. read-only .- G1[research-ui-gate]
+  ACC["config/secrets/research-ui-accounts.secret (host file)"] -. read-only .- G1[research-ui-gate]
   TEL[(telemetry, telemetry-dashboard)] --- L1[OpenLIT]
 ```
 

@@ -38,7 +38,7 @@ auth = true
 
 [terminal_server]
 enabled = true
-secret_file = config/terminal-server.key
+secret_file = config/secrets/terminal-server.secret
 ```
 
 `loaf setup terminal-server-key` creates the key at the configured path with

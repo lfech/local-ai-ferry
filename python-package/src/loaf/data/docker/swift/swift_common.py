@@ -12,7 +12,7 @@ from importlib.metadata import PackageNotFoundError, version
 MODELS = Path("/models")
 # The MS-SWIFT web UI's folder of the training volume, read-only, and the folder that receives the exports.
 UI = Path("/ui")
-EXPORTS = Path("/exports")
+EXPORTS = Path(os.environ.get("LOAF_EXPORTS_DIR") or "/exports")
 # The llama.cpp commit of the converter in the image; the Dockerfile writes it next to the converter.
 LLAMA_CPP = Path("/opt/llama.cpp")
 

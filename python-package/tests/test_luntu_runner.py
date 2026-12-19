@@ -13,9 +13,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -45,6 +47,10 @@ FAKE_FIELDS = [
     field("deepspeed", "json"), field("model_type"), field("template"), field("resume_from_checkpoint"),
     field("lr_scheduler_kwargs", "json"), field("eval_use_evalscope", "bool"), field("eval_dataset", "list"),
     field("eval_dataset_args", "json"), field("eval_limit", "int"),
+    field("quant_method", "str", ["bnb", "hqq", "eetq", "quanto", "fp8", "entropack"]),
+    field("quant_bits", "str", ["1", "2", "3", "4", "8", "float8"]), field("bnb_4bit_quant_type", "str", ["fp4", "nf4"]),
+    field("bnb_4bit_use_double_quant", "bool"), field("rlhf_type", "str", ["dpo", "orpo", "simpo", "kto"]),
+    field("beta", "float"),
     # Present in MS-SWIFT's dataclasses, so they exist in the schema, and refused or managed by Luntu.
     field("model"), field("dataset", "list"), field("output_dir"), field("external_plugins", "list"),
     field("custom_register_path", "list"), field("trust_remote_plugins", "bool"), field("push_to_hub", "bool"),
@@ -58,15 +64,29 @@ MODEL_INFO = {"params": 1_200_000, "hidden_size": 64, "layers": 2, "vocab_size":
 
 def train_job(**changes):
     job = {"id": "r0123456789ab", "account": "alice", "project": "p0123456789ab", "type": "train-sft",
-           "model": "/models/tiny", "dataset": "/datasets/accounts/d0123456789ab/data.jsonl", "gpus": None,
+           "model": "/models/tiny", "datasets": ["/datasets/accounts/d0123456789ab/data.jsonl"], "gpus": None,
            "arguments": {"tuner_type": "lora", "num_train_epochs": 1, "max_length": 128},
            "autobatch": {"auto": True, "global_batch": 4, "model": MODEL_INFO}}
     job.update(changes)
     return job
 
 
+def export_job(**changes):
+    job = {"id": "r0123456789ab", "account": "alice", "project": "p0123456789ab", "type": "export",
+           "checkpoint": "luntu/alice/p0123456789ab/r0123456789ab/checkpoint-4", "name": "tiny-pcb:latest"}
+    job.update(changes)
+    return job
+
+
+def promote_job(**changes):
+    job = {"id": "r0123456789ab", "account": "alice", "type": "promote",
+           "checkpoint": "luntu/alice/p0123456789ab/r0123456789ab/checkpoint-4", "name": "tiny-pcb"}
+    job.update(changes)
+    return job
+
+
 def problems(job, **options):
-    return jobs.validate_job(job, {"sft": FIELDS, "pt": FIELDS}, **options)
+    return jobs.validate_job(job, {"sft": FIELDS, "pt": FIELDS, "rlhf": FIELDS}, **options)
 
 
 # RUI-8, RUI-10, RUI-12
@@ -74,9 +94,10 @@ class JobValidationTests(unittest.TestCase):
     def test_a_typed_job_passes(self):
         self.assertEqual(problems(train_job()), [])
         self.assertEqual(problems(train_job(type="train-pt")), [])
+        self.assertEqual(problems(train_job(type="train-rlhf")), [])
 
     def test_only_listed_types_run(self):
-        for kind in ("shell", "train", "train-rlhf", "train-sft; ls", None, 3):
+        for kind in ("shell", "train", "train-dpo", "train-sft; ls", None, 3):
             self.assertTrue(problems(train_job(type=kind)), kind)
         self.assertEqual(problems("swift sft"), ["the job must be an object"])
 
@@ -110,10 +131,10 @@ class JobValidationTests(unittest.TestCase):
                         "/datasets/accounts/d0123456789ab.jsonl", "/datasets/accounts/D1/data.jsonl", "/datasets/accounts/a/data.jsonl", "/datasets/accounts/d0123456789ab/we ird.jsonl",
                         "/datasets/accounts/d0123456789ab/../d9999999999ab/data.jsonl", None, 5]
         for dataset in bad_datasets:
-            self.assertTrue(problems(train_job(dataset=dataset)), dataset)
+            self.assertTrue(problems(train_job(datasets=[dataset])), dataset)
         for dataset in ("/datasets/accounts/d0123456789ab/data.jsonl", "/datasets/accounts/d0123456789ab/data.jsonl#100", "/datasets/samples/ferry-qa.jsonl",
                         "/datasets/hub/o--n/train.jsonl", "/datasets/hub/o--n/data/train.jsonl"):
-            self.assertEqual(problems(train_job(dataset=dataset)), [], dataset)
+            self.assertEqual(problems(train_job(datasets=[dataset])), [], dataset)
         self.assertTrue(problems(train_job(arguments={"val_dataset": ["/etc/passwd"]})))
         self.assertTrue(problems(train_job(arguments={"val_dataset": ["/data/v.jsonl"]})))
         self.assertTrue(problems(train_job(arguments={"val_dataset": ["/datasets/accounts/d1/x"]})))
@@ -127,7 +148,7 @@ class JobValidationTests(unittest.TestCase):
         self.assertEqual(jobs.dataset_mounts(job), [("/datasets/accounts/d0123456789ab", "accounts/alice/d0123456789ab"),
                                                     ("/datasets/accounts/d0000000000ab", "accounts/alice/d0000000000ab"),
                                                     ("/datasets/samples", "samples")])
-        self.assertEqual(jobs.dataset_mounts(train_job(dataset="/datasets/hub/o--n/t.jsonl")),
+        self.assertEqual(jobs.dataset_mounts(train_job(datasets=["/datasets/hub/o--n/t.jsonl"])),
                          [("/datasets/hub", "hub")])
         # The account comes from the job, never from the path: a path cannot name another account's folder.
         self.assertEqual(jobs.dataset_mounts(train_job(account="bob")), [("/datasets/accounts/d0123456789ab", "accounts/bob/d0123456789ab")])
@@ -164,9 +185,66 @@ class JobValidationTests(unittest.TestCase):
         self.assertTrue(problems(train_job(autobatch={"auto": True, "global_batch": 4})))
         self.assertEqual(problems(train_job(autobatch=None)), [])
 
+    def test_a_job_trains_on_several_datasets(self):
+        two = ["/datasets/accounts/d0123456789ab/data.jsonl", "/datasets/samples/ferry-qa.jsonl"]
+        self.assertEqual(problems(train_job(datasets=two)), [])
+        self.assertEqual(jobs.swift_arguments(train_job(datasets=two))["dataset"], two)
+        self.assertEqual(jobs.dataset_mounts(train_job(datasets=two)),
+                         [("/datasets/accounts/d0123456789ab", "accounts/alice/d0123456789ab"), ("/datasets/samples", "samples")])
+        for bad in ([], two[:1] * 2, two + ["/etc/passwd"], two * 9, "/datasets/samples/ferry-qa.jsonl", None):
+            self.assertTrue(problems(train_job(datasets=bad)), bad)
+
     def test_every_problem_is_listed_at_once(self):
-        errors = problems(train_job(model="/etc", dataset="/etc/passwd", arguments={"use_hf": True, "x": 1}))
+        errors = problems(train_job(model="/etc", datasets=["/etc/passwd"], arguments={"use_hf": True, "x": 1}))
         self.assertGreaterEqual(len(errors), 4)
+
+    # RUI-17, EXP-5
+    def test_export_jobs_need_a_checkpoint_of_their_run_and_a_normalized_name(self):
+        self.assertEqual(problems(export_job()), [])
+        self.assertEqual(problems(export_job(name="tiny-pcb:v1")), [])
+        self.assertEqual(jobs.export_name("Tiny-PCB"), "tiny-pcb:latest")
+        self.assertEqual(jobs.export_name("tuned:v1"), "tuned:v1")
+        for invalid in ("bad name", "foo:", ":v1", "-foo", "x" * 200, "", None, 5):
+            self.assertIsNone(jobs.export_name(invalid), invalid)
+        self.assertEqual(jobs.export_folder("tiny-pcb:latest"), "tiny-pcb")
+        self.assertEqual(jobs.export_folder("tiny-pcb:v1"), "tiny-pcb@v1")
+        self.assertEqual(jobs.export_pending("tiny-pcb:latest"), ".pending-tiny-pcb")
+        self.assertEqual(jobs.export_pending("tiny-pcb:v1"), ".pending-tiny-pcb@v1")
+        for checkpoint in (
+                "luntu/bob/p0123456789ab/r0123456789ab/checkpoint-4",
+                "luntu/alice/p999999999999/r0123456789ab/checkpoint-4",
+                "luntu/alice/p0123456789ab/r0123456789ab/checkpoint-x",
+                "luntu/alice/p0123456789ab/RUN/checkpoint-4",
+                "luntu/alice/p0123456789ab/r0123/checkpoint-4/../../x",
+                "/runs/luntu/alice/p0123456789ab/r0123456789ab/checkpoint-4",
+                "luntu/alice/p0123456789ab/r0123456789ab/checkpoint-4/",
+                "luntu/alice/p0123456789ab/r0123456789ab/other",
+                None, 5):
+            self.assertTrue(problems(export_job(checkpoint=checkpoint)), checkpoint)
+        for name in ("Tiny-PCB:latest", "tiny-pcb", "tiny pcb:latest", "tiny:latest:extra", "x" * 140 + ":latest",
+                     "", None, 5):
+            self.assertTrue(problems(export_job(name=name)), name)
+        self.assertIn("export", problems(train_job(type="shell"))[0])
+        self.assertTrue(problems(export_job(account="Bob")))
+        self.assertTrue(problems(export_job(project="P0123456789AB")))
+
+
+class PromotionValidationTests(unittest.TestCase):
+    """G4: promoting a checkpoint makes a new research model below /models, without an existing model overwritten."""
+
+    def test_promotion_names_the_jobs_checkpoint_and_a_new_research_model(self):
+        self.assertEqual(problems(promote_job()), [])
+        for checkpoint in (
+                "luntu/bob/p0123456789ab/r0123456789ab/checkpoint-4",
+                "luntu/alice/p0123456789ab/r0123456789ab/checkpoint-x",
+                "luntu/alice/p0123456789ab/r12/checkpoint-4",
+                "/runs/luntu/alice/p0123456789ab/r0123456789ab/checkpoint-4",
+                "luntu/alice/p0123456789ab/r0123456789ab/checkpoint-4/",
+                None, 5):
+            self.assertTrue(problems(promote_job(checkpoint=checkpoint)), checkpoint)
+        for name in ("Tiny-PCB", "hub", "bad name", "a/b", "-x", "", "x" * 65, None, 5):
+            self.assertTrue(problems(promote_job(name=name)), name)
+        self.assertTrue(problems(promote_job(account="Bob")))
 
 
 class EvaluationValidationTests(unittest.TestCase):
@@ -200,13 +278,13 @@ TYPED = {"bool": True, "int": 1, "float": 1.5, "str": "x", "list": ["x"], "json"
 class SchemaClassificationTests(unittest.TestCase):
     """Every argument of the pinned MS-SWIFT `pt` and `sft` is classified; a new one must be classified here first.
 
-    The fixture lists the 336 fields of ms-swift 4.6.2 with their type and class: `refused` (never accepted), `managed`
+    The fixture lists the 484 fields of ms-swift 4.6.2 (pt, sft and rlhf) with their type and class: `refused` (never accepted), `managed`
     (set by Luntu), `path` (a path below the job's mounts), `restricted` (a fixed form) or `safe` (a value that cannot
     reach outside the worker or load code: sizes, rates, switches, names of built-in choices)."""
     CLASSES = {"refused", "managed", "path", "restricted", "safe"}
 
     def test_every_field_has_a_class_that_matches_the_code(self):
-        self.assertEqual(len(SCHEMA_FIXTURE["fields"]), 336)
+        self.assertEqual(len(SCHEMA_FIXTURE["fields"]), 484)
         for name, kind, cls in SCHEMA_FIXTURE["fields"]:
             self.assertIn(cls, self.CLASSES, name)
             self.assertEqual(jobs.is_refused(name), cls == "refused", name)
@@ -401,7 +479,7 @@ class TemplateTests(unittest.TestCase):
             self.assertNotIn("docker.sock", mount["Source"])
 
     def test_shared_datasets_are_mounted_only_when_used(self):
-        job = train_job(dataset="/datasets/samples/ferry-qa.jsonl", arguments={"val_dataset": ["/datasets/hub/o--n/v.jsonl"]})
+        job = train_job(datasets=["/datasets/samples/ferry-qa.jsonl"], arguments={"val_dataset": ["/datasets/hub/o--n/v.jsonl"]})
         mounts = {m["Target"]: m for m in self.body(job)["HostConfig"]["Mounts"]}
         self.assertEqual(set(mounts), {"/models", "/out", "/datasets/samples", "/datasets/hub"})
         self.assertEqual((mounts["/datasets/samples"]["Source"], mounts["/datasets/samples"]["VolumeOptions"], mounts["/datasets/samples"]["ReadOnly"]),
@@ -452,6 +530,116 @@ class TemplateTests(unittest.TestCase):
                          ("loaf-rx-research-datasets", "hub", False))
         self.assertEqual(self.body()["HostConfig"]["NetworkMode"], "none")
 
+    # G4: promotion stages under a hidden folder; only the worker writes it and the root helper publishes it.
+    def test_the_promotion_helpers_stage_and_publish_a_hidden_model_folder(self):
+        job = promote_job()
+        for action in ("prepare", "discard", "finish"):
+            body = template.promote_helper_body(self.config, job, action)
+            host = body["HostConfig"]
+            self.assertEqual((body["Image"], body["User"], body["Entrypoint"]), ("loaf/swift:rx", "0:0", ["python3"]))
+            self.assertEqual(body["Cmd"][:2], ["-I", "-c"])
+            self.assertIn("def main()", body["Cmd"][2])
+            self.assertTrue(host["ReadonlyRootfs"])
+            self.assertEqual(host["CapDrop"], ["ALL"])
+            self.assertEqual(host["NetworkMode"], "none")
+            self.assertEqual([(m["Target"], m["Source"], m.get("VolumeOptions"), m["ReadOnly"]) for m in host["Mounts"]],
+                             [("/models", "loaf-rx-models-research", None, False)])
+            env = json.loads(next(e for e in body["Env"] if e.startswith("LOAF_LUNTU_PROMOTE="))[len("LOAF_LUNTU_PROMOTE="):])
+            self.assertEqual(env, {"action": action, "root": "/models", "staging": f".promote-{job['id']}",
+                                   "name": job["name"]})
+            self.assertEqual(body["Labels"]["loaf.luntu.attempt"], action)
+        body = template.promote_convert_body(self.config, job, image_id="sha256:abc")
+        host = body["HostConfig"]
+        self.assertEqual((body["Image"], body["User"]), ("sha256:abc", "1000:1000"))
+        self.assertEqual(body["Cmd"], ["/opt/loaf-swift/promote.py", job["checkpoint"], "--name", job["name"]])
+        self.assertEqual((host["NetworkMode"], body["NetworkDisabled"]), ("none", True))
+        self.assertEqual([(m["Target"], m["Source"], m.get("VolumeOptions"), m["ReadOnly"]) for m in host["Mounts"]],
+                         [("/models", "loaf-rx-models-research", None, True),
+                          ("/out", "loaf-rx-models-research", {"Subpath": f".promote-{job['id']}"}, False),
+                          ("/ui", "loaf-rx-models-training", {"Subpath": "ui"}, True)])
+        self.assertEqual(body["Labels"]["loaf.luntu.attempt"], "convert")
+
+    # RUI-17, EXP-3, EXP-5, RUI-6
+    def test_the_export_helper_workers_mount_only_their_folders(self):
+        job, folder = export_job(), "tiny-pcb"
+        prepare = template.export_prepare_body(self.config, job)
+        for body in (prepare, template.export_discard_body(self.config, job), template.export_finish_body(self.config, job)):
+            host = body["HostConfig"]
+            self.assertEqual((body["Image"], body["User"], body["Entrypoint"]), ("loaf/swift:rx", "1000:1000", ["python3"]))
+            self.assertEqual(body["Cmd"][:2], ["-I", "-c"])
+            self.assertIn("def main()", body["Cmd"][2])
+            self.assertTrue(host["ReadonlyRootfs"])
+            self.assertEqual(host["CapDrop"], ["ALL"])
+            self.assertEqual(host["SecurityOpt"], ["no-new-privileges:true"])
+            self.assertEqual(host["NetworkMode"], "none")
+            self.assertTrue(body["NetworkDisabled"])
+            self.assertNotIn("DeviceRequests", host)
+            self.assertEqual((host["Memory"], host["NanoCpus"]), (8 << 30, 3_000_000_000))
+            self.assertEqual({k: body["Labels"][k] for k in ("loaf.luntu.job", "loaf.luntu.type")},
+                             {"loaf.luntu.job": job["id"], "loaf.luntu.type": "export"})
+        mounts = prepare["HostConfig"]["Mounts"]
+        self.assertEqual([(m["Target"], m["Source"], m.get("VolumeOptions"), m["ReadOnly"]) for m in mounts],
+                         [("/runs", "loaf-rx-models-training", None, False)])
+        env = json.loads(next(e for e in prepare["Env"] if e.startswith("LOAF_LUNTU_EXPORT="))[len("LOAF_LUNTU_EXPORT="):])
+        self.assertEqual(env, {"action": "prepare", "root": "/runs/exports", "pending": f".pending-{folder}",
+                               "folder": folder, "checkpoint": job["checkpoint"], "quantization": "Q8_0"})
+        self.assertEqual(prepare["Labels"]["loaf.luntu.attempt"], "prepare")
+        discard = template.export_discard_body(self.config, job)
+        discard_env = json.loads(next(e for e in discard["Env"] if e.startswith("LOAF_LUNTU_EXPORT="))
+                                 [len("LOAF_LUNTU_EXPORT="):])
+        self.assertEqual((discard_env["action"], discard_env["root"]), ("discard", "/runs/exports"))
+        finish = template.export_finish_body(self.config, job)
+        self.assertEqual([(m["Target"], m["Source"], m["VolumeOptions"], m["ReadOnly"])
+                          for m in finish["HostConfig"]["Mounts"]],
+                         [("/exports", "loaf-rx-models-training", {"Subpath": "exports"}, False)])
+        finish_env = json.loads(next(e for e in finish["Env"] if e.startswith("LOAF_LUNTU_EXPORT="))
+                                [len("LOAF_LUNTU_EXPORT="):])
+        self.assertEqual(finish_env, {"action": "finish", "root": "/exports", "pending": f".pending-{folder}",
+                                      "folder": folder})
+        self.assertEqual(finish["Labels"]["loaf.luntu.attempt"], "finish")
+
+    def test_the_export_converter_is_networkless_and_sees_only_its_pending_folder_writeable(self):
+        job = export_job()
+        body = template.export_convert_body(self.config, job, image_id="sha256:abc")
+        host = body["HostConfig"]
+        self.assertEqual((body["Image"], body["User"], body["Entrypoint"]), ("sha256:abc", "1000:1000", ["python3"]))
+        self.assertEqual(body["Cmd"], ["/opt/loaf-swift/export.py", job["checkpoint"], "--quantization", "Q8_0"])
+        self.assertEqual(host["NetworkMode"], "none")
+        self.assertTrue(body["NetworkDisabled"])
+        self.assertNotIn("DeviceRequests", host)
+        self.assertEqual(host["CapDrop"], ["ALL"])
+        self.assertTrue(host["ReadonlyRootfs"])
+        self.assertEqual([(m["Target"], m["Source"], m.get("VolumeOptions"), m["ReadOnly"]) for m in host["Mounts"]],
+                         [("/models", "loaf-rx-models-research", None, True),
+                          ("/ui", "loaf-rx-models-training", {"Subpath": "ui"}, True),
+                          ("/exports", "loaf-rx-models-training", {"Subpath": "exports/.pending-tiny-pcb"}, False)])
+        env = dict(item.split("=", 1) for item in body["Env"])
+        self.assertEqual((env["HOME"], env["HF_HUB_OFFLINE"], env["HF_DATASETS_OFFLINE"], env["TRANSFORMERS_OFFLINE"]),
+                         ("/tmp", "1", "1", "1"))
+        self.assertEqual((body["Labels"]["loaf.luntu.job"], body["Labels"]["loaf.luntu.type"],
+                          body["Labels"]["loaf.luntu.attempt"]), (job["id"], "export", "convert"))
+
+    def test_the_export_register_worker_joins_only_the_llm_network(self):
+        job = export_job(name="tiny-pcb:v1")
+        self.config.llm_url = "http://ollama-offline:11434"
+        body = template.export_register_body(self.config, job)
+        host = body["HostConfig"]
+        self.assertEqual((host["NetworkMode"], body["NetworkDisabled"]), ("loaf-rx_research-llm", False))
+        self.assertNotIn("DeviceRequests", host)
+        self.assertEqual(host["CapDrop"], ["ALL"])
+        self.assertTrue(host["ReadonlyRootfs"])
+        self.assertEqual(body["Cmd"], ["-I", "/opt/loaf-swift/register.py"])
+        self.assertEqual([(m["Target"], m["Source"], m.get("VolumeOptions"), m["ReadOnly"]) for m in host["Mounts"]],
+                         [("/exports", "loaf-rx-models-training", {"Subpath": "exports/.pending-tiny-pcb@v1"}, False),
+                          ("/history", "loaf-rx-models-training", {"Subpath": "exports"}, True)])
+        env = dict(item.split("=", 1) for item in body["Env"])
+        self.assertEqual({k: env[k] for k in ("LOAF_LUNTU_EXPORT_NAME", "LOAF_EXPORT_ROOT", "LOAF_EXPORT_PENDING",
+                                              "LOAF_OLLAMA_URL")},
+                         {"LOAF_LUNTU_EXPORT_NAME": "tiny-pcb:v1", "LOAF_EXPORT_ROOT": "/history",
+                          "LOAF_EXPORT_PENDING": "/exports", "LOAF_OLLAMA_URL": "http://ollama-offline:11434"})
+        self.assertEqual((body["Labels"]["loaf.luntu.job"], body["Labels"]["loaf.luntu.type"],
+                          body["Labels"]["loaf.luntu.attempt"]), (job["id"], "export", "register"))
+
     def test_the_environment_names(self):
         env = {"LOAF_NAMESPACE": "loaf-rx", "LOAF_LUNTU_WORKER_VARIANT": "cpu", "LOAF_RESEARCH_UI_GPUS": "1,0",
                "LOAF_RESEARCH_UI_ONLINE": "true", "LOAF_RESEARCH_ONLINE_NETWORK": "net", "LOAF_LUNTU_WORKER_MEMORY": "123",
@@ -464,6 +652,12 @@ class TemplateTests(unittest.TestCase):
         self.assertEqual(template.Config.from_env({"LOAF_LUNTU_DATASETS_VOLUME": "mine"}).datasets_volume, "mine")
         self.assertFalse(template.Config.from_env({"LOAF_RESEARCH_UI_ONLINE": "false"}).online)
         self.assertIsNone(template.Config.from_env({}).device_ids)
+        default = template.Config.from_env({"LOAF_NAMESPACE": "loaf-rx"})
+        self.assertEqual((default.llm_network, default.llm_url), ("loaf-rx_research-llm", "http://ollama-offline:11434"))
+        custom = template.Config.from_env({"LOAF_NAMESPACE": "loaf-rx", "LOAF_LUNTU_LLM_NETWORK": "llm",
+                                           "LOAF_LUNTU_LLM_URL": "http://ollama:11434"})
+        self.assertEqual((custom.llm_network, custom.llm_url), ("llm", "http://ollama:11434"))
+        self.assertEqual(template.Config(namespace="loaf-rx").llm_network, "loaf-rx_research-llm")
 
 
 def run_worker_script(name, environment, cwd):
@@ -511,6 +705,35 @@ class TrainWorkerTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()), mock.patch.object(module, "version", return_value="4.6.2"):
             module.main()
         return exit_.exception.code
+
+    # A cancelled worker passes the signal on to the whole process tree of swift (torchrun and its ranks).
+    def test_sigterm_reaches_the_grandchildren_of_swift(self):
+        marker = self.folder / "grandchild.pid"
+        self.fake_swift("import subprocess, sys, time\n"
+                        f"child = subprocess.Popen(['sleep', '60']); open({str(marker)!r}, 'w').write(str(child.pid))\n"
+                        "print('started', flush=True)\ntime.sleep(60)\n")
+        old = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+        self.addCleanup(lambda: [signal.signal(number, handler) for number, handler in old.items()])
+
+        def term():
+            for _ in range(100):
+                if marker.is_file() and marker.read_text():
+                    break
+                time.sleep(0.1)
+            time.sleep(0.3)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        timer = threading.Thread(target=term)
+        timer.start()
+        began = time.monotonic()
+        code = self.run_main()
+        timer.join()
+        self.assertLess(time.monotonic() - began, 15)
+        self.assertNotEqual(code, 0)
+        with self.assertRaises(ProcessLookupError):
+            for _ in range(50):
+                os.kill(int(marker.read_text()), 0)
+                time.sleep(0.1)
 
     def test_a_successful_run_writes_log_and_manifest(self):
         self.fake_swift("import sys\nsys.stdout.write('run sh: swift ' + ' '.join(sys.argv[1:]) + '\\n')\n"
@@ -599,6 +822,206 @@ class TrainWorkerTests(unittest.TestCase):
         log = (self.folder / "out" / "train.log").read_text(encoding="utf-8").splitlines()
         self.assertIn("$(touch pwned)", log)
         self.assertIn(";", log)
+
+
+class ExportWorkerTests(unittest.TestCase):
+    """The prepare, discard and finish helper that manages exports/.pending-NAME (RUI-17, EXP-5)."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="luntu-export-helper-"))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.checkpoint = "luntu/alice/p0123456789ab/r0123456789ab/checkpoint-4"
+        self.folder = "tiny-pcb"
+        self.pending = ".pending-tiny-pcb"
+
+    def request(self, action, **changes):
+        value = {"action": action, "root": str(self.root), "pending": self.pending, "folder": self.folder,
+                 "checkpoint": self.checkpoint, "quantization": "Q8_0"}
+        if action == "finish":
+            value = {"action": "finish", "root": str(self.root), "pending": self.pending, "folder": self.folder}
+        value.update(changes)
+        return value
+
+    def run_export(self, request):
+        import subprocess
+        env = dict(os.environ)
+        env["LOAF_LUNTU_EXPORT"] = json.dumps(request)
+        return subprocess.run([sys.executable, "-I", "-c", workers.source("export")], env=env, capture_output=True,
+                              text=True, timeout=60)
+
+    def finished(self, folder=None, *, checkpoint=None, quantization="Q8_0", data=b"gguf-data", template=None,
+                 digest=None):
+        folder = folder or (self.root / self.pending)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "model.gguf").write_bytes(data)
+        manifest = {"checkpoint": {"path": checkpoint or self.checkpoint, "args": {"template": template}},
+                    "quantization": quantization, "template": template,
+                    "gguf": {"file": "model.gguf", "size": len(data),
+                             "sha256": digest or hashlib.sha256(data).hexdigest()}}
+        (folder / "export-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return folder
+
+    def test_prepare_removes_only_other_pending_folders_and_creates_its_own(self):
+        self.root.mkdir(exist_ok=True)
+        (self.root / ".pending-old").mkdir()
+        (self.root / ".pending-old" / "x").write_text("x")
+        (self.root / "other").mkdir()
+        (self.root / ".old-tiny-pcb").mkdir()
+        result = self.run_export(self.request("prepare"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout.strip()), {"reuse": False})
+        current = self.root / self.pending
+        self.assertTrue(current.is_dir())
+        self.assertEqual(list(current.iterdir()), [])
+        self.assertFalse((self.root / ".pending-old").exists())
+        self.assertTrue((self.root / "other").is_dir())
+        self.assertTrue((self.root / ".old-tiny-pcb").is_dir())
+
+    def test_prepare_reuses_a_valid_finished_manifest_and_gguf_only(self):
+        self.root.mkdir(exist_ok=True)
+        pending = self.finished()
+        marker = pending / "marker"
+        marker.write_text("kept")
+        (self.root / ".pending-other").mkdir()
+        result = self.run_export(self.request("prepare"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout.strip()), {"reuse": True})
+        self.assertTrue(marker.is_file())
+        self.assertFalse((self.root / ".pending-other").exists())
+        for change in ({"digest": "0" * 64}, {"checkpoint": "luntu/alice/p0123456789ab/r0123456789ab/checkpoint-6"},
+                       {"quantization": "Q4_K_M"}):
+            pending = self.root / self.pending
+            shutil.rmtree(pending)
+            self.finished(**change)
+            (pending / "stale").write_text("old")
+            result = self.run_export(self.request("prepare"))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout.strip()), {"reuse": False})
+            self.assertEqual(list(pending.iterdir()), [])
+
+    def test_discard_removes_an_unfinished_pending_folder_and_keeps_a_finished_one(self):
+        self.root.mkdir(exist_ok=True)
+        pending = self.root / self.pending
+        pending.mkdir()
+        (pending / "partial").write_text("x")
+        result = self.run_export(self.request("discard"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout.strip())["discarded"])
+        self.assertFalse(pending.exists())
+        self.finished()
+        result = self.run_export(self.request("discard"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout.strip())["kept"])
+        self.assertTrue((pending / "model.gguf").is_file())
+
+    def test_finish_replaces_the_old_export_atomically_and_removes_the_old_folder(self):
+        self.root.mkdir(exist_ok=True)
+        pending, final = self.finished(), self.root / self.folder
+        final.mkdir()
+        (final / "old").write_text("old")
+        (pending / "new").write_text("new")
+        result = self.run_export(self.request("finish"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout.strip())["saved"])
+        self.assertFalse(pending.exists())
+        self.assertEqual((final / "new").read_text(), "new")
+        self.assertFalse((self.root / f".old-{self.folder}").exists())
+
+    def test_finish_recovers_a_crash_and_accepts_an_already_finished_export(self):
+        self.root.mkdir(exist_ok=True)
+        old = self.root / f".old-{self.folder}"
+        old.mkdir()
+        (old / "old").write_text("old")
+        result = self.run_export(self.request("finish"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout.strip())["restored"])
+        self.assertEqual((self.root / self.folder / "old").read_text(), "old")
+        self.assertFalse(old.exists())
+        # A final folder without a pending folder is already saved; a stale old folder is cleared.
+        old.mkdir()
+        (old / "stale").write_text("stale")
+        result = self.run_export(self.request("finish"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout.strip())["already"])
+        self.assertFalse(old.exists())
+        self.assertTrue((self.root / self.folder / "old").is_file())
+
+    def test_errors_are_one_line_and_paths_are_refused(self):
+        self.root.mkdir(exist_ok=True)
+        result = self.run_export(self.request("finish"))
+        self.assertNotEqual(result.returncode, 0)
+        lines = result.stderr.strip().splitlines()
+        self.assertEqual(len(lines), 1, result.stderr)
+        self.assertTrue(lines[0].startswith("error: "))
+        for changes in ({"pending": "../escape"}, {"folder": "a/b"}, {"pending": ".pending-other", "folder": self.folder},
+                        {"root": "relative"}):
+            result = self.run_export(self.request("prepare", **changes))
+            self.assertNotEqual(result.returncode, 0, changes)
+            self.assertEqual(len(result.stderr.strip().splitlines()), 1, result.stderr)
+            self.assertTrue(result.stderr.strip().startswith("error: "))
+
+
+class PromoteWorkerTests(unittest.TestCase):
+    """G4: the root helper stages, discards and publishes a research model folder atomically."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix="luntu-promote-helper-"))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.staging = ".promote-r0123456789ab"
+        self.name = "tiny-pcb"
+
+    def request(self, action, **changes):
+        value = {"action": action, "root": str(self.root), "staging": self.staging, "name": self.name}
+        value.update(changes)
+        return value
+
+    def run_helper(self, request):
+        import subprocess
+        env = dict(os.environ)
+        env["LOAF_LUNTU_PROMOTE"] = json.dumps(request)
+        return subprocess.run([sys.executable, "-I", "-c", workers.source("promote")], env=env, capture_output=True,
+                              text=True, timeout=60)
+
+    def test_prepare_discard_and_finish_publish_only_a_new_model(self):
+        current = self.root / self.staging
+        result = self.run_helper(self.request("prepare"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(current.is_dir())
+        self.assertEqual(current.stat().st_mode & 0o777, 0o777)
+        (current / "config.json").write_text("{}")
+        (current / "model.safetensors").write_bytes(b"w")
+        result = self.run_helper(self.request("discard"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout.strip())["discarded"])
+        self.assertFalse(current.exists())
+        self.assertEqual(self.run_helper(self.request("prepare")).returncode, 0)
+        (current / "config.json").write_text("{}")
+        (current / "model.safetensors").write_bytes(b"w")
+        result = self.run_helper(self.request("finish"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        final = self.root / self.name
+        self.assertEqual(json.loads(result.stdout.strip()), {"name": self.name, "model": f"/models/{self.name}"})
+        self.assertTrue((final / "model.safetensors").is_file())
+        self.assertFalse(current.exists())
+        self.assertEqual(final.stat().st_mode & 0o777, 0o755)
+        # An existing research model is never overwritten: prepare and finish both refuse it.
+        refused_prepare = self.run_helper(self.request("prepare"))
+        self.assertNotEqual(refused_prepare.returncode, 0)
+        self.assertIn("already exists", refused_prepare.stderr)
+        current.mkdir()
+        (current / "x").write_text("x")
+        refused = self.run_helper(self.request("finish"))
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("already exists", refused.stderr)
+        self.assertTrue((final / "model.safetensors").is_file())
+        self.assertTrue(current.is_dir())
+
+    def test_names_and_paths_are_refused(self):
+        for changes in ({"name": "hub"}, {"name": "Bad"}, {"name": "a/b"}, {"staging": "staging"},
+                        {"staging": "../.promote-x"}, {"root": "relative"}):
+            result = self.run_helper(self.request("prepare", **changes))
+            self.assertNotEqual(result.returncode, 0, changes)
+            self.assertEqual(len(result.stderr.strip().splitlines()), 1, result.stderr)
 
 
 class DownloadWorkerTests(unittest.TestCase):
@@ -740,11 +1163,15 @@ if HAS_AIOHTTP:
 
 KEY = "k" * 40
 SCHEMA_DUMP = {"swift_version": "4.6.2", "commands": {"sft": {"groups": FAKE_SCHEMA["groups"]},
-                                                      "pt": {"groups": FAKE_SCHEMA["groups"]}}}
+                                                      "pt": {"groups": FAKE_SCHEMA["groups"]},
+                                                      "rlhf": {"groups": FAKE_SCHEMA["groups"]}}}
 
 
 class FakeDocker:
     """Docker's side of the runner: records every container body and answers from a script."""
+
+    WORKERS = ("train", "download", "export_prepare", "export_convert", "export_register", "export_finish",
+               "export_discard")
 
     def __init__(self, results=(), hold=False, gpus=()):
         self.results = list(results)
@@ -753,23 +1180,45 @@ class FakeDocker:
         self.gpus = list(gpus)
         self.release = {}
         self.finished = {}
+        self.check_code = 0
+        self.check_output = json.dumps({"name": "tiny-pcb:latest", "exists": False, "replaceable": True, "reason": "new"})
+        self.check_error = ""
+        self.ollama_models = [{"name": "granite-4.0-h-350m:latest", "digest": "22254e186227477d965814adee4db7c0ef64d2767961c25eec42adccc35d47a4",
+                               "size": 709460480, "modified_at": "2026-12-18T18:00:00Z", "family": "granite",
+                               "parameter_size": "350M", "quantization_level": "Q4_K_M"}]
+        self.ollama_code = 0
+        self.ollama_error = ""
 
     async def image_id(self, image):
         return "sha256:" + "ab" * 32
 
     def kind(self, body):
-        if any(e.startswith("LOAF_LUNTU_JOB=") for e in body["Env"]):
-            return "train"
-        if any(e.startswith("LOAF_LUNTU_DOWNLOAD=") for e in body["Env"]):
-            return "download"
+        for item in body["Env"]:
+            if item.startswith("LOAF_LUNTU_JOB="):
+                return "train"
+            if item.startswith("LOAF_LUNTU_DOWNLOAD="):
+                return "download"
+            if item.startswith("LOAF_LUNTU_EXPORT="):
+                request = json.loads(item[len("LOAF_LUNTU_EXPORT="):])
+                return f"export_{request.get('action')}"
         text = " ".join(body["Cmd"])
-        return "schema" if "schema.py" in text else "gpu" if "torch.cuda" in text else "detect"
+        if "schema.py" in text:
+            return "schema"
+        if "torch.cuda" in text:
+            return "gpu"
+        if "/export.py" in text:
+            return "export_convert"
+        if "/register.py" in text:
+            if "--list" in body["Cmd"]:
+                return "ollama_list"
+            return "export_check" if "--check" in body["Cmd"] else "export_register"
+        return "detect"
 
     async def create(self, name, body):
         identifier = f"c{len(self.created)}"
         self.created.append((identifier, name, body))
         self.release[identifier] = asyncio.Event()
-        if not self.hold or self.kind(body) != "train":
+        if not self.hold or self.kind(body) not in ("train", "export_convert"):
             self.release[identifier].set()
         return identifier
 
@@ -781,9 +1230,14 @@ class FakeDocker:
 
     async def wait(self, identifier):
         await self.release[identifier].wait()
-        if self.kind(self.body(identifier)) == "train" and identifier in self.stopped:
+        kind = self.kind(self.body(identifier))
+        if kind in ("train", "export_convert") and identifier in self.stopped:
             return 143
-        if self.kind(self.body(identifier)) in ("train", "download") and self.results:
+        if kind == "export_check":
+            return self.check_code
+        if kind == "ollama_list":
+            return self.ollama_code
+        if kind in self.WORKERS and self.results:
             code, text = self.results.pop(0)
             self.finished[identifier] = text
             return code
@@ -798,6 +1252,10 @@ class FakeDocker:
         if kind == "detect":
             return json.dumps({"/models/tiny": {"model_type": "qwen3", "explicit_type": True, "template": "qwen3",
                                                 "error": None}}) + "\n", ""
+        if kind == "export_check":
+            return ("" if self.check_code else self.check_output), self.check_error
+        if kind == "ollama_list":
+            return ("" if self.ollama_code else json.dumps({"models": self.ollama_models}) + "\n"), self.ollama_error
         return self.finished.get(identifier, "done\n"), ""
 
     async def inspect(self, identifier):
@@ -822,6 +1280,9 @@ class FakeDocker:
             spec = json.loads(next(e for e in body["Env"] if e.startswith("LOAF_LUNTU_JOB="))[len("LOAF_LUNTU_JOB="):])
             result.append((spec["batch"]["per_device_batch"], spec["batch"]["grad_accum"]))
         return result
+
+    def kinds(self):
+        return [self.kind(body) for _, _, body in self.created]
 
 
 OOM = (1, "RuntimeError: CUDA out of memory. Tried to allocate 20.00 MiB\n")
@@ -875,6 +1336,11 @@ class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
 
     async def submit(self, **changes):
         job, errors = await self.runner.submit(train_job(**changes))
+        self.assertEqual(errors, [])
+        return job
+
+    async def submit_export(self, **changes):
+        job, errors = await self.runner.submit(export_job(**changes))
         self.assertEqual(errors, [])
         return job
 
@@ -1030,7 +1496,7 @@ class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_a_refused_job_creates_nothing(self):
         await self.start(FakeDocker())
-        for changes in ({"arguments": {"use_hf": True}}, {"dataset": "/etc/passwd"}, {"type": "shell"},
+        for changes in ({"arguments": {"use_hf": True}}, {"datasets": ["/etc/passwd"]}, {"type": "shell"},
                         {"model": "/models/../x"}):
             job, errors = await self.runner.submit(train_job(**changes))
             self.assertIsNone(job)
@@ -1085,7 +1551,7 @@ class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
         await self.runner.schema("pt")
         self.assertEqual(len(self.docker.created), probes)
         with self.assertRaises(KeyError):
-            await self.runner.schema("rlhf")
+            await self.runner.schema("grpo")
         cached = list(Path(self.runner.config.state).glob("schema-*.json"))
         self.assertEqual(len(cached), 1)
 
@@ -1106,6 +1572,116 @@ class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
         job = await self.settled(await self.submit())
         self.assertEqual((job.autobatch["nproc"], job.autobatch["per_device_batch"], job.autobatch["grad_accum"]), (1, 1, 4))
         self.assertNotIn("DeviceRequests", self.docker.trainings()[0][1]["HostConfig"])
+
+
+    # RUI-17, EXP-5, RUI-6
+    async def test_an_export_converts_registers_and_finishes_in_the_training_lane(self):
+        results = [(0, '{"reuse": false}\n'), (0, "converted\n"), (0, '{"name": "tiny-pcb:latest"}\n'),
+                   (0, '{"saved": true}\n')]
+        await self.start(FakeDocker(results))
+        job = await self.settled(await self.submit_export())
+        self.assertEqual((job.status, job.progress, job.phase), ("succeeded", 1.0, None))
+        public = job.public()
+        self.assertEqual(public["progress"], 1.0)
+        self.assertNotIn("phase", public)
+        self.assertEqual(self.docker.kinds(), ["export_prepare", "export_convert", "export_register", "export_finish"])
+        bodies = {self.docker.kind(body): body for _, _, body in self.docker.created}
+        prepare = json.loads(next(e for e in bodies["export_prepare"]["Env"] if e.startswith("LOAF_LUNTU_EXPORT="))
+                             [len("LOAF_LUNTU_EXPORT="):])
+        self.assertEqual((prepare["action"], prepare["root"], prepare["pending"], prepare["folder"]),
+                         ("prepare", "/runs/exports", ".pending-tiny-pcb", "tiny-pcb"))
+        convert = bodies["export_convert"]
+        self.assertTrue(convert["HostConfig"]["ReadonlyRootfs"])
+        self.assertEqual(convert["HostConfig"]["CapDrop"], ["ALL"])
+        self.assertEqual(convert["HostConfig"]["NetworkMode"], "none")
+        self.assertNotIn("DeviceRequests", convert["HostConfig"])
+        self.assertEqual(convert["HostConfig"]["Mounts"][2]["VolumeOptions"], {"Subpath": "exports/.pending-tiny-pcb"})
+        self.assertEqual(convert["Cmd"][0], "/opt/loaf-swift/export.py")
+        self.assertEqual(convert["Labels"]["loaf.luntu.attempt"], "convert")
+        register = bodies["export_register"]
+        self.assertEqual(register["HostConfig"]["NetworkMode"], "loaf-rx_research-llm")
+        self.assertNotIn("DeviceRequests", register["HostConfig"])
+        self.assertEqual(register["HostConfig"]["Mounts"][0]["VolumeOptions"], {"Subpath": "exports/.pending-tiny-pcb"})
+        self.assertEqual(register["HostConfig"]["Mounts"][1]["VolumeOptions"], {"Subpath": "exports"})
+        env = dict(item.split("=", 1) for item in register["Env"])
+        self.assertEqual({k: env[k] for k in ("LOAF_LUNTU_EXPORT_NAME", "LOAF_EXPORT_ROOT", "LOAF_EXPORT_PENDING",
+                                              "LOAF_OLLAMA_URL")},
+                         {"LOAF_LUNTU_EXPORT_NAME": "tiny-pcb:latest", "LOAF_EXPORT_ROOT": "/history",
+                          "LOAF_EXPORT_PENDING": "/exports", "LOAF_OLLAMA_URL": "http://ollama-offline:11434"})
+        self.assertEqual(register["Cmd"], ["-I", "/opt/loaf-swift/register.py"])
+        finish = json.loads(next(e for e in bodies["export_finish"]["Env"] if e.startswith("LOAF_LUNTU_EXPORT="))
+                            [len("LOAF_LUNTU_EXPORT="):])
+        self.assertEqual((finish["action"], finish["root"]), ("finish", "/exports"))
+        self.assertEqual(sorted(self.docker.removed), sorted(i for i, _, _ in self.docker.created))
+
+    async def test_a_reused_pending_export_skips_conversion(self):
+        results = [(0, '{"reuse": true}\n'), (0, '{"name": "tiny-pcb:latest"}\n'), (0, '{"saved": true}\n')]
+        await self.start(FakeDocker(results))
+        job = await self.settled(await self.submit_export())
+        self.assertEqual(job.status, "succeeded")
+        self.assertEqual(self.docker.kinds(), ["export_prepare", "export_register", "export_finish"])
+
+    async def test_a_failed_export_discards_the_pending_folder_and_trims_its_error(self):
+        results = [(0, '{"reuse": false}\n'), (1, "merging\nerror: conversion broke\n"),
+                   (0, '{"discarded": true, "kept": false}\n')]
+        await self.start(FakeDocker(results))
+        job = await self.settled(await self.submit_export())
+        self.assertEqual((job.status, job.error), ("failed", "conversion broke"))
+        self.assertEqual(self.docker.kinds(), ["export_prepare", "export_convert", "export_discard"])
+        discard = next(body for _, _, body in self.docker.created if self.docker.kind(body) == "export_discard")
+        request = json.loads(next(e for e in discard["Env"] if e.startswith("LOAF_LUNTU_EXPORT="))
+                             [len("LOAF_LUNTU_EXPORT="):])
+        self.assertEqual((request["action"], request["root"]), ("discard", "/runs/exports"))
+        self.assertEqual(discard["HostConfig"]["Mounts"][0]["Target"], "/runs")
+        self.assertEqual(sorted(self.docker.removed), sorted(i for i, _, _ in self.docker.created))
+
+    async def test_a_refused_registration_fails_the_export_and_keeps_a_finished_pending_folder(self):
+        results = [(0, '{"reuse": true}\n'), (1, "error: tiny-pcb:latest is a kept version\n"),
+                   (0, '{"discarded": false, "kept": true}\n')]
+        await self.start(FakeDocker(results))
+        job = await self.settled(await self.submit_export())
+        self.assertEqual((job.status, job.error), ("failed", "tiny-pcb:latest is a kept version"))
+        self.assertEqual(self.docker.kinds(), ["export_prepare", "export_register", "export_discard"])
+
+    async def test_cancelling_an_export_stops_the_worker_and_discards_the_unfinished_pending_folder(self):
+        docker = FakeDocker([(0, '{"reuse": false}\n'), (0, "discarded\n")], hold=True)
+        await self.start(docker)
+        job = await self.submit_export()
+        convert = None
+        for _ in range(300):
+            await asyncio.sleep(0.01)
+            if job.container and docker.kind(docker.body(job.container)) == "export_convert":
+                convert = job.container
+                break
+        self.assertIsNotNone(convert)
+        self.assertEqual((job.public().get("phase"), job.public().get("progress")), ("Converting to GGUF", 0.3))
+        await self.runner.cancel(job)
+        await self.settled(job)
+        self.assertEqual(job.status, "cancelled")
+        self.assertEqual(docker.stopped, [convert])
+        self.assertEqual(docker.kinds()[-1], "export_discard")
+        self.assertEqual(sorted(docker.removed), sorted(i for i, _, _ in docker.created))
+
+    async def test_exports_wait_in_the_training_lane_behind_training(self):
+        results = [(0, "trained\n"), (0, '{"reuse": true}\n'), (0, "registered\n"), (0, "saved\n")]
+        docker = FakeDocker(results, hold=True)
+        await self.start(docker)
+        first = await self.submit()
+        export = await self.submit_export(id="r0000000000ee")
+        for _ in range(200):
+            await asyncio.sleep(0.01)
+            if docker.trainings():
+                break
+        await asyncio.sleep(0.05)
+        self.assertEqual((first.status, export.status), ("running", "queued"))
+        self.assertEqual(len([k for k in docker.kinds() if k == "export_prepare"]), 0)
+        for identifier, _, _ in list(docker.created):
+            docker.release[identifier].set()
+        await self.settled(first)
+        await self.settled(export)
+        self.assertEqual((first.status, export.status), ("succeeded", "succeeded"))
+        self.assertEqual([k for k in docker.kinds() if k != "schema"],
+                         ["train", "export_prepare", "export_register", "export_finish"])
 
 
 # RUI-10
@@ -1146,7 +1722,7 @@ class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status["status"], status["exit_code"], status["attempt"]), ("succeeded", 0, 1))
 
     async def test_refusals_are_400_with_all_reasons(self):
-        response = await self.client.post("/jobs", json=train_job(dataset="/etc/x", arguments={"use_hf": True}),
+        response = await self.client.post("/jobs", json=train_job(datasets=["/etc/x"], arguments={"use_hf": True}),
                                           headers=self.AUTH)
         self.assertEqual(response.status, 400)
         answer = await response.json()
@@ -1157,10 +1733,76 @@ class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get("/jobs/rnone", headers=self.AUTH)).status, 404)
         self.assertEqual(self.docker.trainings(), [])
 
+    async def test_export_check_endpoint_parses_the_probe_and_requires_authorization(self):
+        for headers in ({}, {"Authorization": "Bearer wrong"}):
+            response = await self.client.post("/export/check", json={"name": "tiny-pcb:latest"}, headers=headers)
+            self.assertEqual(response.status, 401)
+        response = await self.client.post("/export/check", json={"name": "Bad Name"}, headers=self.AUTH)
+        self.assertEqual(response.status, 400)
+        self.assertIn("error", await response.json())
+        self.assertEqual(self.docker.created, [])
+        response = await self.client.post("/export/check", json={"name": "Tiny-PCB"}, headers=self.AUTH)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.json(), {"name": "tiny-pcb:latest", "exists": False, "replaceable": True,
+                                                 "reason": "new"})
+        self.assertEqual(len(self.docker.created), 1)
+        identifier, _, body = self.docker.created[0]
+        self.assertEqual(self.docker.kind(body), "export_check")
+        self.assertEqual(body["Cmd"], ["-I", "/opt/loaf-swift/register.py", "--check"])
+        self.assertEqual(body["HostConfig"]["NetworkMode"], "loaf-rx_research-llm")
+        self.assertNotIn("DeviceRequests", body["HostConfig"])
+        self.assertEqual(body["User"], "1000:1000")
+        self.assertTrue(body["HostConfig"]["ReadonlyRootfs"])
+        self.assertEqual(body["HostConfig"]["CapDrop"], ["ALL"])
+        self.assertEqual([(m["Target"], m["Source"], m.get("VolumeOptions"), m["ReadOnly"])
+                          for m in body["HostConfig"]["Mounts"]],
+                         [("/runs", "loaf-models-training", None, True)])
+        env = dict(item.split("=", 1) for item in body["Env"])
+        self.assertEqual({k: env[k] for k in ("LOAF_LUNTU_EXPORT_NAME", "LOAF_EXPORT_ROOT", "LOAF_OLLAMA_URL")},
+                         {"LOAF_LUNTU_EXPORT_NAME": "tiny-pcb:latest", "LOAF_EXPORT_ROOT": "/runs/exports",
+                          "LOAF_OLLAMA_URL": "http://ollama-offline:11434"})
+        self.assertEqual(self.docker.removed, [identifier])
+
+    async def test_ollama_models_endpoint_lists_models_from_the_probe(self):
+        for headers in ({}, {"Authorization": "Bearer wrong"}):
+            self.assertEqual((await self.client.get("/ollama/models", headers=headers)).status, 401)
+        response = await self.client.get("/ollama/models", headers=self.AUTH)
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.json(), {"models": self.docker.ollama_models})
+        self.assertEqual(len(self.docker.created), 1)
+        identifier, _, body = self.docker.created[0]
+        self.assertEqual(self.docker.kind(body), "ollama_list")
+        self.assertEqual(body["Cmd"], ["-I", "/opt/loaf-swift/register.py", "--list"])
+        self.assertEqual(body["HostConfig"]["NetworkMode"], "loaf-rx_research-llm")
+        self.assertNotIn("DeviceRequests", body["HostConfig"])
+        self.assertEqual(body["User"], "1000:1000")
+        self.assertTrue(body["HostConfig"]["ReadonlyRootfs"])
+        self.assertEqual(body["HostConfig"]["CapDrop"], ["ALL"])
+        self.assertEqual(body["HostConfig"]["Mounts"], [])
+        env = dict(item.split("=", 1) for item in body["Env"])
+        self.assertEqual(env["LOAF_OLLAMA_URL"], "http://ollama-offline:11434")
+        self.assertNotIn("LOAF_LUNTU_EXPORT_NAME", env)
+        self.assertEqual(self.docker.removed, [identifier])
+        self.docker.ollama_code = 2
+        self.docker.ollama_error = "error: Ollama is unreachable\n"
+        failed = await self.client.get("/ollama/models", headers=self.AUTH)
+        self.assertEqual(failed.status, 502)
+        self.assertIn("Ollama is unreachable", (await failed.json())["error"])
+
+    async def test_export_check_failure_is_a_502_with_the_probes_stderr_tail(self):
+        self.docker.check_code = 2
+        self.docker.check_error = "error: Ollama is unreachable\n"
+        response = await self.client.post("/export/check", json={"name": "tiny-pcb:latest"}, headers=self.AUTH)
+        self.assertEqual(response.status, 502)
+        error = (await response.json())["error"]
+        self.assertIn("Ollama is unreachable", error)
+        self.assertNotIn("could not reach Docker", error)
+
     async def test_schema_and_fingerprint_endpoints(self):
         answer = await (await self.client.get("/schema/sft", headers=self.AUTH)).json()
         self.assertEqual(answer["swift_version"], "4.6.2")
-        self.assertEqual((await self.client.get("/schema/rlhf", headers=self.AUTH)).status, 404)
+        self.assertEqual((await self.client.get("/schema/rlhf", headers=self.AUTH)).status, 200)
+        self.assertEqual((await self.client.get("/schema/grpo", headers=self.AUTH)).status, 404)
         self.assertEqual((await self.client.get("/models?fingerprint=zz", headers=self.AUTH)).status, 400)
         models = await (await self.client.get("/models?fingerprint=ab12", headers=self.AUTH)).json()
         self.assertEqual(models["/models/tiny"]["model_type"], "qwen3")
@@ -1429,7 +2071,7 @@ class LuntuEndToEndCase:
         self.wait_for_detection()
         overrides = {"num_train_epochs": 2, "max_length": 128, "global_batch_size": 4, "torch_dtype": "float32",
                      "save_steps": 2, "eval_steps": 2, "logging_steps": 1, "split_dataset_ratio": 0.2, "learning_rate": 1e-4}
-        body = {"project": project["id"], "recipe": "sft-lora", "model": "/models/tiny", "dataset": upload["id"],
+        body = {"project": project["id"], "recipe": "sft-lora", "model": "/models/tiny", "datasets": [upload["id"]],
                 "overrides": overrides}
         plan = self.api("POST", "runs/plan", body=body)
         self.assertEqual(plan["errors"], [])
@@ -1454,9 +2096,10 @@ class LuntuEndToEndCase:
         steps = [data["step"] for name, data in events if name == "metric"]
         self.assertIn(6, steps)
         self.assertTrue(any("eval" in data for name, data in events if name == "metric"))
-        # The export command points below ui/, where loaf research export reads.
-        export = self.api("GET", f"runs/{run['id']}/export")["command"]
-        self.assertEqual(export, f"loaf research export luntu/alice/{project['id']}/{run['id']}/checkpoint-6 --as pcb-sft-lora")
+        # The Release step suggests the newest checkpoint below ui/ and the default chat model name.
+        export = self.api("GET", f"runs/{run['id']}/export")
+        self.assertEqual(export, {"checkpoint": f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-6",
+                                  "name": "tiny-pcb"})
         # The worker left a manifest (RUI-14) and the checkpoint carries MS-SWIFT's args.json.
         folder = f"/t/ui/luntu/alice/{project['id']}/{run['id']}"
         manifest = json.loads(self.docker("run", "--rm", "--entrypoint", "cat", "-v", f"{self.training_volume}:/t:ro",
@@ -1520,7 +2163,7 @@ class LuntuGpuEndToEndTests(LuntuEndToEndCase, unittest.TestCase):
         self.wait_for_detection()
         overrides = {"max_steps": 1, "max_length": 4096, "global_batch_size": 8, "torch_dtype": "float32",
                      "split_dataset_ratio": 0, "save_strategy": "no", "logging_steps": 1}
-        body = {"project": project["id"], "recipe": "sft-lora", "model": "/models/tiny", "dataset": upload["id"],
+        body = {"project": project["id"], "recipe": "sft-lora", "model": "/models/tiny", "datasets": [upload["id"]],
                 "overrides": overrides}
         # The automatic plan keeps a sample's logits within the free memory: batch 1, accumulation 8.
         plan = self.api("POST", "runs/plan", body=body)

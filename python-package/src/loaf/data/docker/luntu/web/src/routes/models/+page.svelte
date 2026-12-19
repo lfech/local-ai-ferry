@@ -1,13 +1,339 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, type Models } from '../../lib/api';
+	import { api, ACTIVE, type ExportCheck, type Models, type OllamaModel, type Project, type Run } from '../../lib/api';
 	import { fail } from '../../lib/app.svelte';
 	import { bytes, num } from '../../lib/util';
 	import DownloadBox from '../../lib/DownloadBox.svelte';
+	import RunCard from '../../lib/RunCard.svelte';
+	import Icon from '../../lib/Icon.svelte';
 
 	let m = $state<Models | null>(null);
+	let ollama = $state<OllamaModel[] | null>(null);
+	let ollamaLoadError = $state<string | null>(null);
+	let projects = $state<Project[]>([]);
+	let allRuns = $state<Run[]>([]);
+	let resourcesLoaded = $state(false);
+	let sourceKind = $state<'training' | 'model'>('training');
+	let selectedProject = $state('');
+	let selectedCheckpoint = $state('');
+	let exportModel = $state('');
+	let exportName = $state('');
+	let exportCheck = $state<ExportCheck | null>(null);
+	let exportError = $state('');
+	let checking = $state(false);
+	let exporting = $state(false);
+	let ollamaError = $state('');
+	let renaming = $state<string | null>(null);
+	let renamingModel = $state<string | null>(null);
+	let renameModelValue = $state('');
+	let renameValue = $state('');
+	let busy = $state(false);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let polling: ReturnType<typeof setInterval> | undefined;
+	let lastInfoRun = '';
+	let expandedProjects = $state<string[]>([]);
+	let deletingCheckpoint = $state<string | null>(null);
+	let promoteProject = $state('');
+	let promoteCheckpoint = $state('');
+	let promoteName = $state('');
+	let promoting = $state(false);
+	let promoteError = $state('');
+	const checkpointGroups = $derived.by(() => {
+		const groups = new Map<string, { id: string; name: string; projectId: string | null; checkpoints: any[] }>();
+		for (const cp of m?.checkpoints ?? []) {
+			const run = allRuns.find((r) => String(r.id) === String(cp.run_id));
+			const projectId = run?.project == null ? null : String(run.project);
+			const key = projectId ?? 'none';
+			const project = projects.find((p) => String(p.id) === key);
+			if (!groups.has(key)) groups.set(key, { id: key, name: project?.name ?? 'No training', projectId, checkpoints: [] });
+			groups.get(key)!.checkpoints.push(cp);
+		}
+		return [...groups.values()].map((g) => ({ ...g, checkpoints: g.checkpoints.slice().sort((a: any, b: any) => (a.step ?? 0) - (b.step ?? 0)) }))
+			.sort((a, b) => a.name.localeCompare(b.name));
+	});
+	function toggleProject(id: string) {
+		expandedProjects = expandedProjects.includes(id) ? expandedProjects.filter((x) => x !== id) : [...expandedProjects, id];
+	}
+
+	const readableModels = $derived((m?.models ?? []).filter((x) => x.readable !== false && x.export_name));
+	const exportJobs = $derived(allRuns.filter((r) => r.type === 'export'));
+	const promoteJobs = $derived(allRuns.filter((r) => r.type === 'promote'));
+	const promoteTrainingCheckpoints = $derived.by(() => {
+		if (!promoteProject) return [];
+		const runIds = new Set(allRuns.filter((r) => String(r.project) === promoteProject).map((r) => String(r.id)));
+		return (m?.checkpoints ?? []).filter((c) => runIds.has(String(c.run_id)))
+			.slice().sort((a, b) => (a.step ?? 0) - (b.step ?? 0));
+	});
+	const promoteCheckpointInfo = $derived(promoteTrainingCheckpoints.find((c) => c.path === promoteCheckpoint) ?? null);
+	const promoteRunId = $derived.by(() => {
+		const cp = promoteCheckpointInfo;
+		if (!cp?.run_id) return '';
+		const run = allRuns.find((r) => String(r.id) === String(cp.run_id));
+		return run ? String(run.id) : '';
+	});
+	const trainingCheckpoints = $derived.by(() => {
+		if (sourceKind !== 'training' || !selectedProject) return [];
+		const runIds = new Set(allRuns.filter((r) => String(r.project) === selectedProject).map((r) => String(r.id)));
+		return (m?.checkpoints ?? []).filter((c) => runIds.has(String(c.run_id)))
+			.slice().sort((a, b) => (a.step ?? 0) - (b.step ?? 0));
+	});
+	const selectedCheckpointInfo = $derived(trainingCheckpoints.find((c) => c.path === selectedCheckpoint) ?? null);
+	const exportRunId = $derived.by(() => {
+		const cp = selectedCheckpointInfo;
+		if (!cp?.run_id) return '';
+		const run = allRuns.find((r) => String(r.id) === String(cp.run_id));
+		return run ? String(run.id) : '';
+	});
+	const blocked = $derived(!!exportCheck && exportCheck.exists && !exportCheck.replaceable);
+	const missingSource = $derived(sourceKind === 'training' ? (!exportRunId || !selectedCheckpoint) : !exportModel);
+
+	async function loadModels() {
+		m = await api.models();
+		const readable = (m.models ?? []).filter((x) => x.readable !== false && x.export_name);
+		if (!exportModel && readable.length) exportModel = readable[0].path;
+	}
+	async function loadOllama() {
+		try {
+			const answer = await api.ollamaModels();
+			ollama = answer.models ?? [];
+			ollamaLoadError = answer.error ?? null;
+		} catch (e) {
+			ollama = [];
+			ollamaLoadError = e instanceof Error ? e.message : String(e);
+		}
+	}
+	async function loadRuns() {
+		const before = exportJobs.map((r) => `${r.id}:${r.status}`).join(',');
+		const hadPromoted = new Set(allRuns.filter((r) => r.type === 'promote' && r.status === 'succeeded').map((r) => String(r.id)));
+		allRuns = await api.runs();
+		const jobs = exportJobs;
+		if (before !== jobs.map((r) => `${r.id}:${r.status}`).join(',') && jobs.some((r) => r.status === 'succeeded')) {
+			api.models().then((x) => (m = x)).catch(() => {});
+			loadOllama();
+		}
+		if (allRuns.some((r) => r.type === 'promote' && r.status === 'succeeded' && !hadPromoted.has(String(r.id)))) {
+			api.models().then((x) => (m = x)).catch(() => {});
+		}
+	}
+	$effect(() => {
+		if (!resourcesLoaded || !projects.length) return;
+		if (!selectedProject || !projects.some((p) => String(p.id) === selectedProject)) {
+			selectedProject = String((projects.find((p) => allRuns.some((r) => String(r.project) === String(p.id))) ?? projects[0]).id);
+		}
+	});
+	$effect(() => {
+		if (!resourcesLoaded || !projects.length) return;
+		if (!promoteProject || !projects.some((p) => String(p.id) === promoteProject)) {
+			promoteProject = String((projects.find((p) => allRuns.some((r) => String(r.project) === String(p.id))) ?? projects[0]).id);
+		}
+	});
+	$effect(() => {
+		const paths = promoteTrainingCheckpoints.map((c) => c.path);
+		if (!paths.includes(promoteCheckpoint)) promoteCheckpoint = paths.at(-1) ?? '';
+	});
+	$effect(() => {
+		if (sourceKind !== 'training') return;
+		const paths = trainingCheckpoints.map((c) => c.path);
+		if (!paths.includes(selectedCheckpoint)) selectedCheckpoint = paths.at(-1) ?? '';
+	});
+	$effect(() => {
+		if (sourceKind !== 'training') return;
+		const rid = exportRunId;
+		if (!rid || rid === lastInfoRun) return;
+		lastInfoRun = rid;
+		exportCheck = null;
+		api.exportInfo(rid).then((info) => {
+			if (sourceKind === 'training' && exportRunId === rid) {
+				exportName = info.name;
+				checkExport();
+			}
+		}).catch((e) => {
+			exportError = e instanceof Error ? e.message : String(e);
+		});
+	});
+	async function changeSource() {
+		exportCheck = null;
+		exportError = '';
+		if (sourceKind === 'model') {
+			const picked = readableModels.find((x) => x.path === exportModel) ?? readableModels[0];
+			if (picked) exportModel = picked.path;
+			exportName = picked?.export_name ?? picked?.name ?? '';
+			checkExport();
+		} else {
+			lastInfoRun = '';
+			if (exportRunId) {
+				api.exportInfo(exportRunId).then((info) => {
+					lastInfoRun = exportRunId;
+					exportName = info.name;
+					checkExport();
+				}).catch((e) => { exportError = e instanceof Error ? e.message : String(e); });
+			}
+		}
+	}
+	function changeModel() {
+		const picked = readableModels.find((x) => x.path === exportModel);
+		exportName = picked?.export_name ?? picked?.name ?? '';
+		exportCheck = null;
+		exportError = '';
+		checkExport();
+	}
+	async function checkExport() {
+		clearTimeout(timer);
+		exportError = '';
+		if (!exportName.trim() || missingSource) {
+			exportCheck = null;
+			return;
+		}
+		checking = true;
+		try {
+			exportCheck = sourceKind === 'training'
+				? await api.exportCheck(exportRunId, exportName.trim())
+				: await api.modelExportCheck(exportModel, exportName.trim());
+		} catch (e) {
+			exportCheck = null;
+			exportError = e instanceof Error ? e.message : String(e);
+		} finally {
+			checking = false;
+		}
+	}
+	function scheduleCheck() {
+		clearTimeout(timer);
+		timer = setTimeout(() => checkExport(), 300);
+	}
+	async function startExport() {
+		exporting = true;
+		exportError = '';
+		try {
+			if (sourceKind === 'training') await api.startExport(exportRunId, exportName.trim(), selectedCheckpoint);
+			else await api.startModelExport(exportModel, exportName.trim());
+			await Promise.all([loadRuns(), loadModels()]);
+			exportCheck = null;
+		} catch (e) {
+			exportError = e instanceof Error ? e.message : String(e);
+		} finally {
+			exporting = false;
+		}
+	}
+	function checkLine() {
+		if (exportError) return exportError;
+		if (checking) return 'Checking the name...';
+		if (!exportCheck) return '';
+		if (exportCheck.reason === 'new') return 'New model name.';
+		if (exportCheck.reason === 'replace') return 'Replaces the model created by the last export of this name.';
+		if (exportCheck.reason === 'kept') return 'This is a kept version and is never replaced. Choose another name.';
+		return 'Ollama already has this model from another source. Choose another name.';
+	}
+	function beginModelRename(x: { path: string; name: string }) {
+		renamingModel = x.path;
+		renameModelValue = x.name;
+		ollamaError = '';
+	}
+	async function saveModelRename(x: { path: string; name: string }) {
+		const name = renameModelValue.trim();
+		if (busy || !name || name === x.name) { renamingModel = null; return; }
+		busy = true;
+		ollamaError = '';
+		try {
+			const updated = await api.renameResearchModel(x.path, name);
+			renamingModel = null;
+			if (exportModel === x.path) exportModel = updated.path;
+			await loadModels();
+			await checkExport();
+		} catch (e) {
+			ollamaError = e instanceof Error ? e.message : String(e);
+		} finally {
+			busy = false;
+		}
+	}
+	async function removeModel(name: string) {
+		if (!confirm(`Delete Ollama model "${name}"?`)) return;
+		busy = true;
+		ollamaError = '';
+		try {
+			await api.deleteOllamaModel(name);
+			await Promise.all([loadModels(), loadOllama()]);
+			await checkExport();
+		} catch (e) {
+			ollamaError = e instanceof Error ? e.message : String(e);
+		} finally {
+			busy = false;
+		}
+	}
+	function beginRename(name: string) {
+		renaming = name;
+		renameValue = name;
+		ollamaError = '';
+	}
+	async function saveRename(name: string) {
+		if (!renameValue.trim() || renameValue.trim() === name) {
+			renaming = null;
+			return;
+		}
+		busy = true;
+		ollamaError = '';
+		try {
+			await api.renameOllamaModel(name, renameValue.trim());
+			renaming = null;
+			await Promise.all([loadModels(), loadOllama()]);
+			await checkExport();
+		} catch (e) {
+			ollamaError = e instanceof Error ? e.message : String(e);
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function removeCheckpoint(path: string) {
+		if (!confirm(`Delete checkpoint ${path}?`)) return;
+		deletingCheckpoint = path;
+		try {
+			await api.deleteCheckpoint(path);
+			await Promise.all([loadModels(), loadRuns()]);
+			if (selectedCheckpoint === path) selectedCheckpoint = '';
+			if (promoteCheckpoint === path) promoteCheckpoint = '';
+		} catch (e) {
+			fail(e);
+		} finally {
+			deletingCheckpoint = null;
+		}
+	}
+	async function createResearchModel() {
+		const name = promoteName.trim().toLowerCase();
+		promoteError = '';
+		if (!promoteRunId || !promoteCheckpoint || !name) {
+			promoteError = 'Choose a training, a checkpoint and a name.';
+			return;
+		}
+		promoting = true;
+		try {
+			await api.promoteModel({ run_id: promoteRunId, checkpoint: promoteCheckpoint, name });
+			promoteName = '';
+			await Promise.all([loadModels(), loadRuns()]);
+		} catch (e) {
+			promoteError = e instanceof Error ? e.message : String(e);
+		} finally {
+			promoting = false;
+		}
+	}
+
 	onMount(() => {
-		api.models().then((x) => (m = x)).catch(fail);
+		loadModels().catch(fail);
+		loadOllama();
+		(async () => {
+			try {
+				const [p, r] = await Promise.all([api.projects(), api.runs()]);
+				projects = p;
+				allRuns = r;
+				resourcesLoaded = true;
+			} catch { /* the export form still works from a research model */ }
+		})();
+		polling = setInterval(() => {
+			if (exportJobs.some((r) => ACTIVE.includes(r.status)) || promoteJobs.some((r) => ACTIVE.includes(r.status))) loadRuns().catch(() => {});
+		}, 2000);
+		return () => {
+			clearInterval(polling);
+			clearTimeout(timer);
+		};
 	});
 </script>
 
@@ -16,16 +342,34 @@
 	{#if m === null}
 		<div class="muted">Loading...</div>
 	{:else}
-		<h2>Research models</h2>
+		<h2>Download from Hugging Face</h2>
+		<DownloadBox kind="model" />
+
+		<h2>Research models (Luntu)</h2>
 		{#if m.models.length}
-			<div class="card" style="padding:0;overflow-x:auto">
+			<div class="card" style="padding:0;overflow-x:auto" data-testid="research-models">
 				<table>
-					<thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Path</th></tr></thead>
+					<thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Path</th><th></th></tr></thead>
 					<tbody>
 						{#each m.models as x (x.path)}
 							<tr>
-								<td>{x.name}{#if !x.readable} <span class="pill failed" title={x.error ?? ''}>unreadable</span>{/if}</td>
+								<td>
+									{#if renamingModel === x.path}
+										<input bind:value={renameModelValue} aria-label="New research model name" data-testid="research-rename-input" disabled={busy}
+											onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void saveModelRename(x); } if (e.key === 'Escape') renamingModel = null; }} />
+									{:else}
+										{x.name}{#if !x.readable} <span class="pill failed" title={x.error ?? ''}>unreadable</span>{/if}
+									{/if}
+								</td>
 								<td>{x.model_type ?? ''}</td><td>{bytes(x.size_bytes)}</td><td class="mono">{x.path}</td>
+								<td class="actions">
+									{#if renamingModel === x.path}
+										<button class="btn icon-btn" aria-label="Save model name" data-testid="research-rename-save" disabled={busy} onclick={() => saveModelRename(x)}><Icon name="check" /></button>
+										<button class="btn ghost icon-btn" aria-label="Cancel rename" onclick={() => (renamingModel = null)}><Icon name="close" /></button>
+									{:else}
+										<button class="btn ghost icon-btn" title="Rename research model" aria-label="Rename {x.name}" data-testid="research-rename" disabled={busy} onclick={() => beginModelRename(x)}><Icon name="pencil" /></button>
+									{/if}
+								</td>
 							</tr>
 						{/each}
 					</tbody>
@@ -35,22 +379,207 @@
 			<p class="muted">No research model yet. Import one with <span class="mono">loaf model</span> on the host.</p>
 		{/if}
 
-		<DownloadBox kind="model" />
+		<div class="card" data-testid="promote-model-form">
+			<h3>Create research model from checkpoint</h3>
+			<div class="row wrap">
+				<label class="field">
+					<span>Training</span>
+					<select bind:value={promoteProject} data-testid="promote-training">
+						{#if !projects.length}<option value="">No training</option>{/if}
+						{#each projects as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}
+					</select>
+				</label>
+				<label class="field">
+					<span>Checkpoint</span>
+					<select bind:value={promoteCheckpoint} data-testid="promote-checkpoint">
+						{#if !promoteTrainingCheckpoints.length}<option value="">No checkpoint yet</option>{/if}
+						{#each promoteTrainingCheckpoints as c (c.path)}
+							<option value={c.path}>step {c.step ?? ''} · {c.path}</option>
+						{/each}
+					</select>
+				</label>
+				<label class="field">
+					<span>Research model name</span>
+					<input bind:value={promoteName} placeholder="new-model" autocomplete="off" spellcheck="false" data-testid="promote-name"
+						onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void createResearchModel(); } }} />
+				</label>
+				<button class="btn" data-testid="promote-start" disabled={promoting || !promoteRunId || !promoteCheckpoint || !promoteName.trim()}
+					onclick={createResearchModel}>{promoting ? 'Creating...' : 'Create model'}</button>
+			</div>
+			<div class="small muted">Merges a LoRA checkpoint into its base model or copies a full-parameter checkpoint to /models/&lt;name&gt;. The new model appears under Research models (Luntu) and can be used as a training base or exported.</div>
+			{#if promoteError}<div class="small error" role="alert" data-testid="promote-error">{promoteError}</div>{/if}
+		</div>
+		{#if promoteJobs.length}
+			<div class="stack" data-testid="promote-jobs">
+				{#each promoteJobs as r, i (r.id)}<RunCard run={r} index={i + 1} onchanged={() => { loadRuns().catch(fail); loadModels().catch(() => {}); }} />{/each}
+			</div>
+		{/if}
 
 		<h2>Checkpoints</h2>
-		{#if m.checkpoints.length}
-			<div class="card" style="padding:0;overflow-x:auto">
-				<table>
-					<thead><tr><th>Path</th><th>Step</th><th>Train loss</th><th>Run</th></tr></thead>
+		{#if checkpointGroups.length}
+			<div class="stack" data-testid="model-checkpoints">
+				{#each checkpointGroups as group (group.id)}
+					{@const open = expandedProjects.includes(group.id)}
+					<div class="card checkpoint-group">
+						<div class="row">
+							<button class="btn ghost icon-btn" aria-label={open ? 'Collapse checkpoints' : 'Expand checkpoints'} aria-expanded={open}
+								data-testid="checkpoint-group-toggle" onclick={() => toggleProject(group.id)}><span class="arrow" class:open>{open ? '▾' : '▸'}</span></button>
+							{#if group.projectId}
+								<a href="#/trainings/{group.projectId}" data-testid="checkpoint-group-link">{group.name}</a>
+							{:else}
+								<strong>{group.name}</strong>
+							{/if}
+							<span class="muted small">{group.checkpoints.length} checkpoint{group.checkpoints.length === 1 ? '' : 's'}</span>
+						</div>
+						{#if open}
+							<div style="padding:0;overflow-x:auto">
+								<table data-testid="checkpoint-group-table">
+									<thead><tr><th>Checkpoint</th><th>Step</th><th>Train loss</th><th>Run</th><th></th></tr></thead>
+									<tbody>
+										{#each group.checkpoints as c (c.path)}
+											<tr><td class="mono checkpoint-path">{c.path}</td><td>{c.step ?? ''}</td><td>{num(c.train_loss)}</td><td>{#if c.run_id !== undefined}<a href="#/jobs/{c.run_id}">Job</a>{/if}</td>
+												<td><button class="btn ghost icon-btn danger" title="Delete checkpoint" aria-label="Delete checkpoint {c.path}" data-testid="checkpoint-delete" disabled={deletingCheckpoint === c.path} onclick={() => removeCheckpoint(c.path)}><Icon name="trash" /></button></td></tr>
+										{/each}
+									</tbody>
+								</table>
+							</div>
+						{/if}
+					</div>
+				{/each}
+			</div>
+		{:else}
+			<p class="muted">Checkpoints appear when a training run saves them.</p>
+		{/if}
+
+		<h2>Export to OpenWebUI</h2>
+		<div class="card" data-testid="model-export-form">
+			<div class="row wrap">
+				<label class="field">
+					<span>Source</span>
+					<select bind:value={sourceKind} onchange={changeSource} data-testid="model-export-source">
+						<option value="training">Training checkpoint</option>
+						<option value="model">Research model</option>
+					</select>
+				</label>
+				{#if sourceKind === 'training'}
+					<label class="field">
+						<span>Training</span>
+						<select bind:value={selectedProject} onchange={() => { selectedCheckpoint = ''; exportCheck = null; }} data-testid="model-export-training">
+							{#if !projects.length}<option value="">No training</option>{/if}
+							{#each projects as p (p.id)}<option value={String(p.id)}>{p.name}</option>{/each}
+						</select>
+					</label>
+					<label class="field">
+						<span>Checkpoint</span>
+						<select bind:value={selectedCheckpoint} onchange={scheduleCheck} data-testid="model-export-checkpoint">
+							{#if !trainingCheckpoints.length}<option value="">No checkpoint yet</option>{/if}
+							{#each trainingCheckpoints as c (c.path)}
+								<option value={c.path}>step {c.step ?? ''} · {c.path}</option>
+							{/each}
+						</select>
+					</label>
+				{:else}
+					<label class="field">
+						<span>Research model</span>
+						<select bind:value={exportModel} onchange={changeModel} data-testid="model-export-model">
+							{#each readableModels as x (x.path)}
+								<option value={x.path}>{x.name}</option>
+							{/each}
+						</select>
+					</label>
+				{/if}
+				<label class="field">
+					<span>Ollama model name</span>
+					<input bind:value={exportName} oninput={scheduleCheck} placeholder="model:latest" data-testid="model-export-name" />
+				</label>
+				<button class="btn" data-testid="model-export-start"
+					disabled={checking || exporting || missingSource || !exportName.trim() || blocked}
+					onclick={startExport}>{exporting ? 'Exporting...' : exportCheck?.reason === 'replace' ? 'Replace and export' : 'Export'}</button>
+			</div>
+			{#if checkLine()}
+				<div class="small {blocked || exportError ? 'error' : 'muted'}" data-testid="model-export-check"
+					data-reason={exportError ? 'error' : exportCheck?.reason ?? ''}>{checkLine()}</div>
+			{/if}
+		</div>
+
+		{#if exportJobs.length}
+			<div class="stack" data-testid="model-export-jobs">
+				{#each exportJobs as r, i (r.id)}<RunCard run={r} index={i + 1} onchanged={() => { loadRuns().catch(fail); loadOllama(); }} />{/each}
+			</div>
+		{/if}
+
+		<h2>Chat models (OpenWebUI)</h2>
+		{#if ollama === null}
+			<div class="card" data-testid="ollama-skeleton" style="padding:0;overflow-x:auto">
+				<table aria-busy="true" aria-label="Loading Ollama models">
+					<thead><tr><th>Name</th><th>Size</th><th>Family</th><th>Parameters</th><th>Quantization</th><th>Digest</th><th></th></tr></thead>
 					<tbody>
-						{#each m.checkpoints as c (c.path)}
-							<tr><td class="mono">{c.path}</td><td>{c.step ?? ''}</td><td>{num(c.train_loss)}</td><td>{#if c.run_id !== undefined}<a href="#/runs/{c.run_id}">Open</a>{/if}</td></tr>
+						{#each Array(4) as _, i (i)}
+							<tr class="placeholder-row">
+								<td><span class="skeleton" style="width:{120 + i * 18}px"></span></td>
+								<td><span class="skeleton" style="width:56px"></span></td>
+								<td><span class="skeleton" style="width:48px"></span></td>
+								<td><span class="skeleton" style="width:42px"></span></td>
+								<td><span class="skeleton" style="width:50px"></span></td>
+								<td><span class="skeleton" style="width:76px"></span></td>
+								<td></td>
+							</tr>
+						{/each}
+					</tbody>
+				</table>
+			</div>
+		{:else if ollamaLoadError}
+			<p class="muted">Ollama models unavailable: {ollamaLoadError}</p>
+		{:else if ollama.length}
+			{#if ollamaError}<div class="error small" role="alert">{ollamaError}</div>{/if}
+			<div class="card" data-testid="ollama-models" style="padding:0;overflow-x:auto">
+				<table>
+					<thead><tr><th>Name</th><th>Size</th><th>Family</th><th>Parameters</th><th>Quantization</th><th>Digest</th><th></th></tr></thead>
+					<tbody>
+						{#each ollama as x (x.name)}
+							<tr>
+								<td>
+									{#if renaming === x.name}
+										<input bind:value={renameValue} aria-label="New Ollama model name" data-testid="ollama-rename-input"
+											onkeydown={(e) => { if (e.key === 'Enter') { e.preventDefault(); void saveRename(x.name); } if (e.key === 'Escape') renaming = null; }} />
+									{:else}
+										{x.name}
+									{/if}
+								</td>
+								<td>{x.size != null ? bytes(x.size) : ''}</td>
+								<td>{x.family ?? ''}</td>
+								<td>{x.parameter_size ?? ''}</td>
+								<td>{x.quantization_level ?? ''}</td>
+								<td class="mono" title={x.digest ?? ''}>{x.digest ? x.digest.slice(0, 12) : ''}</td>
+								<td class="actions">
+									{#if renaming === x.name}
+										<button class="btn icon-btn" aria-label="Save name" disabled={busy} data-testid="ollama-rename-save" onclick={() => saveRename(x.name)}><Icon name="check" /></button>
+										<button class="btn ghost icon-btn" aria-label="Cancel rename" onclick={() => (renaming = null)}><Icon name="close" /></button>
+									{:else}
+										<button class="btn ghost icon-btn" title="Rename model" aria-label="Rename {x.name}" disabled={busy} data-testid="ollama-rename" onclick={() => beginRename(x.name)}><Icon name="pencil" /></button>
+										<button class="btn ghost icon-btn danger" title="Delete model" aria-label="Delete {x.name}" disabled={busy} data-testid="ollama-delete" onclick={() => removeModel(x.name)}><Icon name="trash" /></button>
+									{/if}
+								</td>
+							</tr>
 						{/each}
 					</tbody>
 				</table>
 			</div>
 		{:else}
-			<p class="muted">Checkpoints appear when a training run saves them.</p>
+			<p class="muted">No chat models are available in Ollama.</p>
 		{/if}
+
+
 	{/if}
 </div>
+
+<style>
+	.field { flex: 1 1 200px; }
+	.actions { white-space: nowrap; display: flex; gap: 4px; justify-content: flex-end; align-items: center; }
+	.icon-btn { padding: 4px 6px; }
+	.arrow { display: inline-block; width: 12px; transition: transform .15s; }
+	.checkpoint-group { display: grid; gap: 8px; }
+	.checkpoint-path { white-space: nowrap; }
+	.skeleton { display: inline-block; height: 14px; border-radius: 7px; background: linear-gradient(90deg, var(--bg-sunk) 25%, var(--bg-hover) 50%, var(--bg-sunk) 75%); background-size: 200% 100%; animation: shimmer 1.20s linear infinite; }
+	@keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+</style>

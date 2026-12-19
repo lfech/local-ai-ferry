@@ -1113,6 +1113,30 @@ class CommandTests(StockDefaultsTestCase):
         return path
 
 
+# --- loaf model rm: the hint about models.ini appears only for models that it lists ---
+class ModelRemoveMessageTests(unittest.TestCase):
+    def remove(self, ini_text, name):
+        with tempfile.TemporaryDirectory() as folder:
+            ini = Path(folder) / "models.ini"
+            ini.write_text(ini_text, encoding="utf-8")
+            args = MagicMock(dry_run=False, yes=True, verbose=0)
+            scope = MagicMock(project_dir=Path(folder), namespace="t")
+            output = io.StringIO()
+            with patch.object(cli.training, "chat_exists", return_value=True), \
+                    patch.object(cli.training, "remove_chat"), patch.object(cli, "running_ollama", return_value="c1"), \
+                    patch.object(cli, "confirm_transfer", return_value=True), patch.object(cli, "project_lock"), \
+                    redirect_stdout(output):
+                cli.model_remove_command(args, scope, MagicMock(), ini, name)
+            return output.getvalue()
+
+    def test_the_download_hint_names_only_listed_models(self):
+        self.assertIn("would bring it back", self.remove(CHAT, "small"))
+        kept = self.remove(CHAT, "ferry-m0:v1")
+        self.assertIn("Removed ferry-m0:v1.", kept)
+        self.assertNotIn("bring it back", kept)
+        self.assertNotIn("bring it back", self.remove("not an ini [", "small"))
+
+
 # --- The models-research export type replaces vllm --- (MOD-1, BAK-4)
 class BackupTypeTests(unittest.TestCase):
     # The type is portable, backed up with the other volumes and named in the resource lists.

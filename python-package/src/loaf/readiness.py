@@ -10,7 +10,7 @@ import socket
 import subprocess
 from typing import TYPE_CHECKING
 
-from . import acceleration, assets, config, insight, mcpo, statusline, testdeps, transfer, websearch
+from . import acceleration, assets, config, insight, mcpo, statusline, testdeps, training, transfer, websearch
 from .deployment import PROFILES, SERVING_OLLAMA, SERVING_WEBUI, TERMINAL_PROFILE, Step
 
 if TYPE_CHECKING:
@@ -338,7 +338,7 @@ def _configuration(compose: Compose, report, cpu: bool, early: dict):
     # Every image of the insight and research profiles, enabled when its service needs it.
     needed = insight.images(compose.settings, compose.namespace)
     tag = config.namespace_name(compose.namespace) or "latest"
-    optional += tuple((f"{image}:{tag}" in needed, f"{image}:{tag}", "insight") for image in insight.ALL_IMAGES)
+    optional += tuple((f"{image}:{tag}" in needed, f"{image}:{tag}", "insight") for image in (*insight.ALL_IMAGES, training.PREPARE_IMAGE))
 
     for enabled, _, label in optional[:4]:
         print_result("OK" if enabled else "SKIP", f"Optional service {label}", "enabled" if enabled else "disabled")

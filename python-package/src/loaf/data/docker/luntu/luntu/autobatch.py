@@ -101,13 +101,15 @@ def divisors_descending(number: int) -> list[int]:
 
 
 def plan(info: ModelInfo, *, method: str, dtype: str, max_length: int, checkpointing: bool, global_batch: int,
-         gpus: list[dict], lora_rank: int = 8, overrides: dict | None = None) -> dict:
+         gpus: list[dict], lora_rank: int = 8, overrides: dict | None = None, row_tokens: int | None = None) -> dict:
     """The batch plan: `{nproc, per_device_batch, grad_accum, global_batch, reason, estimate_mib, gpus, fits}` (RUI-11).
 
     `gpus` are the assigned GPUs as `{index, free_mib, ...}`; an empty list is the CPU mode. `overrides` may set
-    `nproc`, `per_device_batch` and `grad_accum`, which then win over the computed values.
+    `nproc`, `per_device_batch` and `grad_accum`, which then win over the computed values. `row_tokens` is an upper
+    bound of the longest row of the dataset; the estimate then uses the shorter of it and `max_length` per sample.
     """
     overrides = overrides or {}
+    max_length = min(max_length, row_tokens) if row_tokens else max_length
     dtype = dtype if dtype in DTYPE_BYTES else info.dtype
     if method not in ("lora", "full"):
         raise ValueError(f"unknown method {method!r}")
@@ -121,6 +123,7 @@ def plan(info: ModelInfo, *, method: str, dtype: str, max_length: int, checkpoin
     per_process = max(1, global_batch // count)
     notes = []
     fits = True
+    budget = None
     if chosen:
         budget = min(gpu["free_mib"] for gpu in chosen) * BUDGET
         fitting = [b for b in divisors_descending(per_process)
@@ -134,14 +137,24 @@ def plan(info: ModelInfo, *, method: str, dtype: str, max_length: int, checkpoin
         batch = 1
         notes.append("CPU mode: batch 1")
     accum = max(1, -(-per_process // batch))
+
+    def manual_fits(value: int) -> bool:
+        """Whether a batch of yours is within the budget; a note says so when it may not be."""
+        if budget is None or estimate_mib(info, method, dtype, max_length, checkpointing, value, lora_rank) <= budget:
+            return True
+        notes.append("may not fit")
+        return False
+
     if "per_device_batch" in overrides:
         batch = overrides["per_device_batch"]
         accum = overrides.get("grad_accum") or max(1, -(-global_batch // (batch * count)))
         notes.append("batch set by you")
+        fits = manual_fits(batch)
     elif "grad_accum" in overrides:
         accum = overrides["grad_accum"]
         batch = max(1, global_batch // (accum * count))
         notes.append("accumulation set by you")
+        fits = manual_fits(batch)
     if wanted:
         notes.append("process count set by you")
     result_global = batch * accum * count

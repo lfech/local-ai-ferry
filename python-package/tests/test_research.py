@@ -82,7 +82,7 @@ class SettingsTests(StockDefaultsTestCase):
             variables = insight.compose_variables(settings, Path(folder))
         self.assertNotIn("LOAF_RESEARCH_OTLP_ENDPOINT", variables)
         self.assertEqual(variables["LOAF_INSIGHT_TELEMETRY_OPENLIT"], "http://insight-openlit:4318")
-        self.assertEqual(Path(variables["LOAF_INSIGHT_OPENLIT_SECRET_FILE"]).name, "insight-openlit.env")
+        self.assertEqual(Path(variables["LOAF_INSIGHT_OPENLIT_SECRET_FILE"]).name, "insight-openlit.secret")
         self.assertEqual(variables["LOAF_INSIGHT_OPENLIT_URL"], "http://localhost:3001")
         self.assertFalse(any("LANGFUSE" in name or "SCORES" in name for name in variables))
         self.assertEqual(insight.describe_modes(settings), "ui true, telemetry manual, openlit manual")
@@ -100,7 +100,7 @@ class SettingsTests(StockDefaultsTestCase):
         self.assertNotIn(openlit["LOAF_OPENLIT_ADMIN_PASSWORD"], (openlit["INIT_DB_PASSWORD"], openlit["NEXTAUTH_SECRET"]))
 
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "insight-openlit.env"
+            path = Path(folder) / "insight-openlit.secret"
             path.write_text("".join(f"{key}={value}\n" for key, value in openlit.items()))
             self.assertEqual(insight.read_secrets(path, "openlit"), openlit)
             for text in ("CLICKHOUSE_PASSWORD=\n", "NEXTAUTH_SECRET=has space\n", "NODE_OPTIONS=unexpected\n"):
@@ -110,7 +110,7 @@ class SettingsTests(StockDefaultsTestCase):
             with self.assertRaises(FileNotFoundError):
                 insight.read_secrets(Path(folder) / "missing", "openlit")
             from loaf import setup
-            target = Path(folder) / "secrets/insight-openlit.env"
+            target = Path(folder) / "secrets/insight-openlit.secret"
             with redirect_stdout(io.StringIO()):
                 setup.ensure_insight_secrets(target, "A=1\n", "OpenLIT")
                 setup.ensure_insight_secrets(target, "A=2\n", "OpenLIT")
@@ -260,8 +260,9 @@ class PlanTests(unittest.TestCase):
     def test_the_research_network_overlay_follows_the_web_ui_setting(self):
         names = lambda **settings: [path.name for path in insight.compose_files(config.Settings(**settings))]
         self.assertEqual(names(), [])
-        self.assertEqual(names(research_ui_enabled="manual"), ["compose.research-llm.yml"])
-        self.assertEqual(names(research_ui_enabled="true", insight_telemetry_enabled="true"),
+        self.assertEqual(names(research_ui_enabled="manual", research_ui_sources_dir=None), ["compose.research-llm.yml"])
+        self.assertEqual(names(research_ui_enabled="manual"), ["compose.research-llm.yml", "compose.research-sources.yml"])
+        self.assertEqual(names(research_ui_enabled="true", insight_telemetry_enabled="true", research_ui_sources_dir=None),
                          ["compose.insight-telemetry.yml", "compose.research-llm.yml"])
         overlay = (DATA / "compose.research-llm.yml").read_text()
         self.assertEqual(re.findall(r"^  ([a-z-]+):$", overlay, re.M),
@@ -378,7 +379,8 @@ class CliTests(StockDefaultsTestCase):
         self.assertIn("--profile research", up)
         self.assertNotIn("--profile insight", up)
         (self.project / "config/config.ini").write_text("[research.ui]\nenabled = manual\n[insight.openlit]\nenabled = manual\n")
-        (self.project / "config/insight-openlit.env").write_text(insight.new_secrets("openlit"))
+        (self.project / "config/secrets").mkdir(exist_ok=True)
+        (self.project / "config/secrets/insight-openlit.secret").write_text(insight.new_secrets("openlit"))
         with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as errors:
             self.invoke("run", "research", "--dry-run", "-vv")
         up = next((line for line in output.getvalue().splitlines() if " up " in line), errors.getvalue())
@@ -390,9 +392,10 @@ class CliTests(StockDefaultsTestCase):
             "[insight.telemetry]\nenabled = manual\n[insight.openlit]\nenabled = true\n")
         with redirect_stderr(io.StringIO()) as errors:
             self.assertEqual(self.invoke("run", "insight", "--dry-run"), 1)
-        self.assertIn("insight-openlit.env", errors.getvalue())
+        self.assertIn("insight-openlit.secret", errors.getvalue())
         self.assertIn("setup insight-key", errors.getvalue())
-        (self.project / "config/insight-openlit.env").write_text(insight.new_secrets("openlit"))
+        (self.project / "config/secrets").mkdir(exist_ok=True)
+        (self.project / "config/secrets/insight-openlit.secret").write_text(insight.new_secrets("openlit"))
         with redirect_stdout(io.StringIO()) as output:
             self.assertEqual(self.invoke("run", "insight", "--dry-run", "-vv"), 0)
         up = next(line for line in output.getvalue().splitlines() if " up " in line)

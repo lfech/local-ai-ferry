@@ -4,7 +4,7 @@
 
 **This is software not production-ready - use for testing only.**
 
-[![CLI baseline · 2026-12-16 22:35 — 559/559 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
+[![CLI baseline · 2026-12-19 02:24 — 1075/1075 passed](docs/badges/cli.svg)](docs/records/testing.md#2026-12-19-022407-0100--test-badge-run)
 [![GPU/CPU inference · 2026-12-16 22:35 — 12/12 passed](docs/badges/inference.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
 [![Core services · 2026-12-16 22:35 — 43/43 passed](docs/badges/core.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)<br>
 [![Optional services · 2026-12-16 22:35 — 12/12 passed](docs/badges/optional.svg)](docs/records/testing.md#2026-12-16-223533-0100--test-badge-run)
@@ -177,6 +177,7 @@ deployment as [the transfer guide](docs/transfer.md#debian-import) describes.
 | Guide | What you will find |
 | --- | --- |
 | [Installation](docs/installation.md) | Source checkout, standalone executable, Debian package and disconnected installation |
+| [System requirements](docs/system-requirements.md) | Disk, memory and GPU needs: default deployment, each optional part, everything enabled |
 | [Debian](docs/debian.md) | Host preparation: NVIDIA driver, Docker, Docker access and WSL2 |
 | [Serving and model selection](docs/launcher.md) | Model selection, serving modes, containers, namespaces and failure handling |
 | [Models](docs/models.md) | 16 GB VRAM/8 GB VRAM specifiers, sizes and resource guidance |

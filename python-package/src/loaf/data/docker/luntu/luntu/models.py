@@ -18,6 +18,14 @@ def folder_size(folder: Path) -> int:
     return total
 
 
+def is_download(folder: Path) -> bool:
+    """A model folder of the hub folder: one that Luntu's downloader wrote (its loaf-download.json) or that holds a
+    config.json. A Hugging Face cache layout (blobs, refs, datasets--*, snapshots) is no model and stays hidden."""
+    if folder.name.startswith(".") or folder.is_symlink() or not folder.is_dir():
+        return False
+    return (folder / "config.json").is_file() or (folder / "loaf-download.json").is_file()
+
+
 def model_folders(root: Path) -> list[Path]:
     """Every model folder: the direct subfolders of the root, and the subfolders of its hub folder."""
     if not root.is_dir():
@@ -26,8 +34,7 @@ def model_folders(root: Path) -> list[Path]:
     for entry in sorted(root.iterdir()):
         if entry.name.startswith(".") or not entry.is_dir():
             continue
-        folders.extend(sorted(p for p in entry.iterdir() if p.is_dir() and not p.name.startswith(".")) if entry.name == HUB
-                       else [entry])
+        folders.extend(sorted(p for p in entry.iterdir() if is_download(p)) if entry.name == HUB else [entry])
     return folders
 
 

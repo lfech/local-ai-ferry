@@ -1,4 +1,4 @@
-"""Dump the argument schema of the pinned MS-SWIFT `pt` and `sft` commands as JSON on standard output.
+"""Dump the argument schema of the pinned MS-SWIFT `pt`, `sft` and `rlhf` commands as JSON on standard output.
 
 usage: schema.py
 
@@ -15,9 +15,9 @@ import sys
 import typing
 from importlib.metadata import version
 
-from swift.arguments import PretrainArguments, SftArguments
+from swift.arguments import PretrainArguments, RLHFArguments, SftArguments
 
-COMMANDS = {"pt": PretrainArguments, "sft": SftArguments}
+COMMANDS = {"pt": PretrainArguments, "sft": SftArguments, "rlhf": RLHFArguments}
 CHOICES = re.compile(r"choices:\s*(\[[^\]]*\])")
 NONE_TYPE = type(None)
 

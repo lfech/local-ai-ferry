@@ -162,10 +162,25 @@ class DatasetValidationTests(unittest.TestCase):
 
 
 # RUI-12
+class DatasetPreferenceTests(unittest.TestCase):
+    def test_preference_rows_are_dpo_datasets(self):
+        from luntu import datasets
+        chosen = {"messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "good"}],
+                  "rejected_response": "bad"}
+        self.assertEqual(datasets.classify(chosen), ("preference", None))
+        self.assertEqual(datasets.classify({**chosen, "rejected_response": ""})[0], None)
+        rejected_messages = {"messages": chosen["messages"],
+                             "rejected_messages": [{"role": "user", "content": "Q"}, {"role": "assistant", "content": "bad"}]}
+        self.assertEqual(datasets.classify(rejected_messages), ("preference", None))
+        self.assertIsNone(datasets.command_accepts("rlhf", "preference"))
+        self.assertIn("preference", datasets.command_accepts("sft", "preference") or "")
+
+
 class RecipeTests(unittest.TestCase):
-    def test_the_four_recipes(self):
-        self.assertEqual([r["id"] for r in recipes.RECIPES], ["sft-lora", "sft-full", "pt-lora", "pt-full"])
-        self.assertEqual([r["command"] for r in recipes.RECIPES], ["sft", "sft", "pt", "pt"])
+    def test_the_recipes(self):
+        self.assertEqual([r["id"] for r in recipes.RECIPES],
+                         ["sft-lora", "sft-full", "pt-lora", "pt-full", "sft-qlora", "pt-qlora", "dpo-lora", "dpo-full"])
+        self.assertEqual([r["command"] for r in recipes.RECIPES], ["sft", "sft", "pt", "pt", "sft", "pt", "rlhf", "rlhf"])
 
     # RUI-12: at most five settings by default.
     def test_at_most_five_essentials_with_defaults(self):
@@ -212,7 +227,15 @@ class ModelListingTests(unittest.TestCase):
         self.model("hub", "o--n")
         (self.root / ".hidden").mkdir()
         (self.root / "file.txt").write_text("x")
+        # A Hugging Face cache layout in the hub folder is no model.
+        for cache in ("blobs", "datasets--org--set/snapshots/abc", "models--org--m/snapshots/abc"):
+            (self.root / "hub" / cache).mkdir(parents=True)
+        partial = self.model("hub", "org--partial", config=None)
+        (partial / "loaf-download.json").write_text("{}")
         entries = [models.describe(folder, self.root) for folder in models.model_folders(self.root)]
+        self.assertEqual([e["path"] for e in entries], ["/models/hub/o--n", "/models/hub/org--partial", "/models/tiny"])
+        self.assertFalse(entries[1]["readable"])
+        entries = [entries[0], entries[2]]
         self.assertEqual([e["path"] for e in entries], ["/models/hub/o--n", "/models/tiny"])
         self.assertEqual([e["name"] for e in entries], ["hub/o--n", "tiny"])
         self.assertTrue(all(e["readable"] and e["model_type"] == "qwen3" and e["size_bytes"] > 100 for e in entries))
@@ -252,9 +275,15 @@ class EvaluationMetricTests(unittest.TestCase):
         from luntu import metrics
         state = {"global_step": 4, "log_history": [
             {"loss": 3.0, "step": 2}, {"eval_loss": 2.5, "step": 2}, {"test_general_qa": 0.1, "step": 2},
-            {"loss": 2.0, "step": 4}, {"eval_loss": 2.0, "step": 4}, {"test_general_qa": 0.3, "step": 4}]}
+            {"loss": 2.0, "epoch": 0.5, "learning_rate": 1e-5, "grad_norm": 2.0, "token_acc": 0.6, "step": 4},
+            {"eval_loss": 2.0, "eval_token_acc": 0.7, "eval_runtime": 0.25, "eval_samples_per_second": 16.0,
+             "test_general_qa": 0.3, "step": 4}]}
         summary = metrics.checkpoint_summary(json.dumps(state))
-        self.assertEqual((summary["train_loss"], summary["eval"]), (2.0, {"loss": 2.0, "general_qa": 0.3}))
+        self.assertEqual((summary["train_loss"], summary["eval"]), (2.0, {"loss": 2.0, "token_acc": 0.7, "general_qa": 0.3}))
+        self.assertEqual((summary["epoch"], summary["lr"], summary["grad_norm"], summary["token_acc"]),
+                         (0.5, 1e-5, 2.0, 0.6))
+        self.assertEqual((summary["eval_step"], summary["eval_runtime"], summary["eval_samples_per_second"]),
+                         (4, 0.25, 16.0))
         only_scores = metrics.checkpoint_summary(json.dumps({"global_step": 2, "log_history": [
             {"test_general_qa": 0.2, "step": 2}]}))
         self.assertEqual(only_scores["eval"], {"general_qa": 0.2})
@@ -297,12 +326,13 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual((run["arguments"], run["attempts"], run["autobatch"]), ({"a": [1]}, [{"attempt": 1}], {"nproc": 1}))
         self.assertEqual([r["id"] for r in self.store.active_runs()], ["r1"])
 
-    def test_deleting_a_project_keeps_the_datasets_unassigned(self):
+    def test_deleting_a_project_keeps_runs_and_datasets_unassigned(self):
         project = self.store.create_project("alice", "pcb", "")
         self.store.add_dataset("alice", "d1", project["id"], "n", {"rows": 1, "format": "text", "errors": []}, "x")
         self.store.add_run("alice", {"id": "r1", "project": project["id"], "type": "pt", "title": "t"})
         self.store.delete_project("alice", project["id"])
-        self.assertIsNone(self.store.run("alice", "r1"))
+        self.assertIsNotNone(self.store.run("alice", "r1"))
+        self.assertIsNone(self.store.project("alice", project["id"]))
         self.assertIsNone(self.store.dataset("alice", "d1")["project"])
 
     def test_the_ledger_survives_a_restart(self):
@@ -367,9 +397,20 @@ class FakeRunner:
         self.jobs, self.calls, self.down, self.down_for_jobs = [], [], False, False
         self.refuse = None
         self.statuses = {}
+        self.log = ["downloading", "done"]
         self.gpus = {"mode": "cpu", "gpus": [], "running": 0, "queued": 0}
         self.schema = {"swift_version": "4.6.2", "groups": FAKE_SCHEMA["groups"], "refused": ["use_hf"]}
         self.types = {"/models/tiny": {"model_type": "qwen3", "explicit_type": True, "template": "qwen3", "error": None}}
+        self.export_check = {"name": "tiny-pcb:latest", "exists": False, "replaceable": True, "reason": "new"}
+        self.export_check_response = None
+        self.export_check_calls = []
+        self.ollama_models = [{"name": "granite-4.0-h-350m:latest",
+                               "digest": "22254e186227477d965814adee4db7c0ef64d2767961c25eec42adccc35d47a4",
+                               "size": 709460480, "modified_at": "2026-12-18T18:00:00Z", "family": "granite",
+                               "parameter_size": "350M", "quantization_level": "Q4_K_M"}]
+        self.ollama_error = None
+        self.ollama_deleted, self.ollama_renamed = [], []
+        self.model_renamed = []
 
     async def call(self, method, path, body=None, timeout=None):
         self.calls.append((method, path))
@@ -380,13 +421,34 @@ class FakeRunner:
                 return 400, {"error": self.refuse, "errors": [self.refuse]}
             self.jobs.append(body)
             return 202, {"id": body["id"], "status": "queued"}
+        if method == "GET" and path == "/ollama/models":
+            if self.ollama_error:
+                return 502, {"error": self.ollama_error}
+            return 200, {"models": self.ollama_models}
+        if method == "POST" and path == "/models/rename":
+            self.model_renamed.append((body.get("old"), body.get("new")))
+            return 200, {"renamed": body.get("old"), "to": body.get("new")}
+        if method == "POST" and path == "/ollama/delete":
+            self.ollama_deleted.append(body.get("name"))
+            return 200, {"deleted": body.get("name")}
+        if method == "POST" and path == "/ollama/rename":
+            self.ollama_renamed.append((body.get("name"), body.get("new")))
+            return 200, {"renamed": body.get("name"), "to": body.get("new")}
+        if method == "POST" and path == "/export/check":
+            self.export_check_calls.append(body.get("name") if isinstance(body, dict) else None)
+            if self.export_check_response is not None:
+                return self.export_check_response
+            answer = dict(self.export_check)
+            if isinstance(body, dict) and body.get("name"):
+                answer["name"] = body["name"]
+            return 200, answer
         if method == "POST" and path.endswith("/cancel"):
             return (200, {}) if path.split("/")[2] in self.statuses else (404, {"error": "no such job"})
         if method == "GET" and path.startswith("/jobs/"):
             name = path.split("/")[2].split("?")[0]
             if "/log?offset=" in path:
                 offset = int(path.rsplit("=", 1)[1])
-                return 200, {"lines": ["downloading", "done"][offset:], "next": 2, "status": "running"}
+                return 200, {"lines": self.log[offset:], "next": len(self.log), "status": "running"}
             return (200, self.statuses[name]) if name in self.statuses else (404, {"error": "no such job"})
         if path == "/gpus":
             return 200, self.gpus
@@ -426,7 +488,7 @@ class ApiTestCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.folder = Path(tempfile.mkdtemp(prefix="luntu-api-"))
         self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
-        for name in ("state", "runs", "models", "datasets/samples", "datasets/hub", "datasets/accounts", "data", "web", "web/_app"):
+        for name in ("state", "runs", "models", "datasets/samples", "datasets/hub", "datasets/accounts", "sources", "web", "web/_app"):
             (self.folder / name).mkdir(parents=True)
         (self.folder / "web" / "index.html").write_text("<!doctype html><title>Luntu</title>", encoding="utf-8")
         (self.folder / "web" / "_app" / "app.js").write_text("console.log(1)", encoding="utf-8")
@@ -434,7 +496,7 @@ class ApiTestCase(unittest.IsolatedAsyncioTestCase):
         self.make_model("tiny")
         write_jsonl(self.folder / "datasets" / "samples", "ferry-qa.jsonl", [{"query": "Q", "response": "A"}])
         settings = app_module.Settings(**{name: str(self.folder / name) for name in
-                                          ("state", "runs", "models", "datasets", "data", "web")},
+                                          ("state", "runs", "models", "datasets", "sources", "web")},
                                        online=self.online, poll_seconds=0.05)
         self.runner = FakeRunner()
         self.luntu = app_module.Luntu(settings, Store(str(self.folder / "state" / "luntu.db")), self.runner, KEY)
@@ -483,8 +545,8 @@ class ApiTestCase(unittest.IsolatedAsyncioTestCase):
         return response.status, await response.json()
 
     def plan_body(self, project, dataset, **changes):
-        return {"project": project["id"], "recipe": "sft-lora", "model": "/models/tiny", "dataset": dataset,
-                "overrides": {}, **changes}
+        return {"project": project["id"], "recipe": "sft-lora", "model": "/models/tiny",
+                "datasets": dataset if isinstance(dataset, list) else [dataset], "overrides": {}, **changes}
 
     def finish_run(self, run, steps=(2, 4), eval_loss=True):
         """Make a run succeed the way the worker leaves it: train.log, checkpoints and trainer_state.json."""
@@ -493,13 +555,22 @@ class ApiTestCase(unittest.IsolatedAsyncioTestCase):
         for step in steps:
             checkpoint = folder / f"checkpoint-{step}"
             checkpoint.mkdir()
-            history = [{"loss": 3.0, "step": step}] + ([{"eval_loss": 2.0, "eval_token_acc": 0.5, "step": step}]
-                                                      if eval_loss else [])
+            history = [{"loss": 3.0, "epoch": 0.5, "learning_rate": 1e-4, "grad_norm": 1.5, "token_acc": 0.6,
+                        "step": step}] + ([{"eval_loss": 2.0, "eval_token_acc": 0.5, "eval_runtime": 0.1,
+                                            "eval_samples_per_second": 20.0, "eval_steps_per_second": 20.0,
+                                            "step": step}] if eval_loss else [])
             (checkpoint / "trainer_state.json").write_text(json.dumps({"global_step": step, "log_history": history}))
             (checkpoint / "args.json").write_text(json.dumps({"model": "/models/tiny", "model_type": "qwen3",
                                                               "template": "qwen3"}))
         self.luntu.store.update_run(run["id"], status="succeeded")
         return folder
+
+    async def finished_run(self, project_name="pcb"):
+        project = await self.project(name=project_name)
+        _, upload = await self.upload(project)
+        run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+        self.finish_run(run)
+        return project, run
 
 
 class ProtocolTests(ApiTestCase):
@@ -518,7 +589,7 @@ class ProtocolTests(ApiTestCase):
     async def test_me_and_settings(self):
         self.assertEqual(await self.get("me"), {"account": "alice"})
         self.assertEqual(await self.get("me", "bob"), {"account": "bob"})
-        self.assertEqual(await self.get("settings"), {"online": False})
+        self.assertEqual(await self.get("settings"), {"online": False, "prepare": False, "sources": True})
 
     async def test_static_files_and_the_spa_fallback(self):
         index = await self.client.get("/", headers=self.headers())
@@ -572,7 +643,7 @@ class ProjectTests(ApiTestCase):
         self.assertIsNotNone(self.luntu.store.project("alice", project["id"]))
         self.assertIsNotNone(self.luntu.store.run("alice", "r1"))
 
-    async def test_deleting_a_project_removes_its_run_folders_and_reindex_does_not_restore_it(self):
+    async def test_deleting_a_project_keeps_its_run_folders_and_reindex_does_not_restore_it(self):
         project = await self.project()
         _, upload = await self.upload(project)
         run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
@@ -580,13 +651,15 @@ class ProjectTests(ApiTestCase):
         (folder / "manifest.json").write_text(json.dumps(worker_manifest(project["id"], run["id"], upload["id"])),
                                               encoding="utf-8")
         await self.api("DELETE", f"projects/{project['id']}", expect=200)
-        self.assertFalse(folder.exists())
-        self.assertFalse((self.folder / "runs" / "luntu" / "alice" / project["id"]).exists())
+        self.assertTrue(folder.is_dir())
+        self.assertTrue((self.folder / "runs" / "luntu" / "alice" / project["id"]).is_dir())
+        detail = await self.get(f"runs/{run['id']}")
+        self.assertEqual((detail["project"], detail["status"]), (None, "succeeded"))
         self.assertEqual(app_module.reindex(self.luntu), 0)
         self.assertEqual(self.luntu.store.projects("alice"), [])
-        self.assertIsNone(self.luntu.store.run("alice", run["id"]))
+        self.assertIsNotNone(self.luntu.store.run("alice", run["id"]))
 
-    async def test_deleting_a_project_keeps_a_run_another_project_continues_from(self):
+    async def test_deleting_a_project_keeps_every_run_and_folder(self):
         project = await self.project()
         _, upload = await self.upload(project)
         run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
@@ -602,13 +675,29 @@ class ProjectTests(ApiTestCase):
         await self.api("DELETE", f"projects/{project['id']}", expect=200)
         self.assertIsNone(self.luntu.store.project("alice", project["id"]))
         self.assertIsNotNone(self.luntu.store.run("alice", run["id"]))
-        self.assertIsNone(self.luntu.store.run("alice", unused["id"]))
+        self.assertIsNotNone(self.luntu.store.run("alice", unused["id"]))
         self.assertTrue(folder.is_dir())
-        self.assertFalse(unused_folder.exists())
+        self.assertTrue(unused_folder.is_dir())
         self.assertEqual(app_module.reindex(self.luntu), 0)
         self.assertIsNone(self.luntu.store.project("alice", project["id"]))
-        self.assertIsNotNone(self.luntu.store.run("alice", run["id"]))
         self.assertEqual([p["id"] for p in self.luntu.store.projects("alice")], [other["id"]])
+
+    async def test_a_deleted_run_or_old_folder_is_not_restored_by_reindexing(self):
+        project, run = await self.finished_run()
+        folder = self.luntu.run_folder("alice", project["id"], run["id"])
+        await self.api("DELETE", f"runs/{run['id']}", expect=200)
+        self.assertEqual(app_module.reindex(self.luntu), 0)
+        self.assertIsNone(self.luntu.store.run("alice", run["id"]))
+        self.assertTrue(folder.is_dir())
+        # An old folder without a ledger row also does not resurrect a training the account deleted.
+        dataset = self.luntu.store.datasets("alice", project["id"])[0]["id"]
+        started = await self.post("runs", self.plan_body(project, dataset), expect=201)
+        self.finish_run(started)
+        await self.api("DELETE", f"projects/{project['id']}", expect=200)
+        self.luntu.store.db.execute("DELETE FROM runs")
+        self.assertEqual(app_module.reindex(self.luntu), 0)
+        self.assertEqual(self.luntu.store.projects("alice"), [])
+        self.assertEqual(self.luntu.store.runs("alice"), [])
 
     async def test_stages_follow_the_artifacts(self):
         project = await self.project()
@@ -647,7 +736,7 @@ class PrivacyTests(ApiTestCase):
         await self.api("POST", f"runs/{run['id']}/cancel", "bob", expect=404)
         bob = await self.project("bob", "mine")
         self.assertEqual((await self.post("runs/plan", self.plan_body(project, upload["id"]), "bob", 404))["error"],
-                         "no such project")
+                         "no such training")
         plan = await self.post("runs/plan", self.plan_body(bob, upload["id"]), "bob", 200)
         self.assertIn("no such dataset", plan["errors"])
         status, _ = await self.upload({"id": project["id"]}, account="bob")
@@ -705,73 +794,240 @@ class DatasetApiTests(ApiTestCase):
         folder = self.luntu.dataset_folder("alice", "x").parent
         self.assertEqual(list(folder.iterdir()) if folder.exists() else [], [])
 
+    async def test_a_dataset_can_be_renamed_and_deleted_only_for_its_owner(self):
+        status, first = await self.upload(None, name="first")
+        status, second = await self.upload(None, name="second")
+        renamed = await self.post(f"datasets/{first['id']}/rename", {"name": "renamed"}, expect=200)
+        self.assertEqual(renamed["name"], "renamed")
+        record = json.loads((self.luntu.dataset_folder("alice", first["id"]) / "dataset.json").read_text())
+        self.assertEqual(record["name"], "renamed")
+        await self.api("POST", f"datasets/{first['id']}/rename", json_body={"name": "second"}, expect=409)
+        await self.api("POST", f"datasets/{first['id']}/rename", "bob", json_body={"name": "x"}, expect=404)
+        await self.api("POST", "datasets/samples:ferry-qa.jsonl/rename", json_body={"name": "x"}, expect=404)
+        await self.api("DELETE", f"datasets/{first['id']}", expect=200)
+        self.assertFalse(self.luntu.dataset_folder("alice", first["id"]).exists())
+        self.assertIsNone(self.luntu.store.dataset("alice", first["id"]))
+        self.assertIsNotNone(self.luntu.store.dataset("alice", second["id"]))
+
     async def test_the_name_defaults_to_the_file_name(self):
         status, answer = await self.upload(None, name="", filename="facts.jsonl")
         self.assertEqual(status, 201)
         self.assertEqual((await self.get(f"datasets/{answer['id']}"))["name"], "facts")
 
     async def test_read_only_sources_are_listed_and_readable(self):
-        (self.folder / "data" / "sub").mkdir()
-        write_jsonl(self.folder / "data" / "sub", "d.jsonl", [{"text": "t"}])
+        # Only JSONL files directly in /sources are loose raw files; a subfolder is a dataset source of its own.
+        (self.folder / "sources" / "sub").mkdir()
+        write_jsonl(self.folder / "sources" / "sub", "inside.jsonl", [{"text": "i"}])
+        write_jsonl(self.folder / "sources", "d.jsonl", [{"text": "t"}])
         write_jsonl(self.folder / "datasets" / "hub", "x.jsonl", [{"text": "h"}])
-        (self.folder / "data" / "skip.txt").write_text("x")
+        (self.folder / "sources" / "skip.txt").write_text("x")
         items = {d["id"]: d for d in await self.get("datasets")}
         qa = items["samples:ferry-qa.jsonl"]
         self.assertEqual((qa["readonly"], qa["source"], qa["rows"], qa["format"], qa["project"], qa["importable"]),
                          (True, "samples", 1, "query-response", None, False))
-        raw = items["data:sub:d.jsonl"]
-        self.assertEqual((raw["readonly"], raw["importable"], raw["source"]), (True, True, "data"))
-        self.assertEqual((await self.get("datasets/data:sub:d.jsonl"))["format"], "text")
+        raw = items["sources:d.jsonl"]
+        self.assertEqual((raw["readonly"], raw["importable"], raw["source"]), (True, True, "sources"))
+        self.assertEqual((await self.get("datasets/sources:d.jsonl"))["format"], "text")
         self.assertEqual(items["downloads:x.jsonl"]["source"], "downloads")
-        self.assertEqual(set(items), {"samples:ferry-qa.jsonl", "data:sub:d.jsonl", "downloads:x.jsonl"})
+        self.assertEqual(set(items), {"samples:ferry-qa.jsonl", "sources:d.jsonl", "downloads:x.jsonl"})
         self.assertEqual((await self.get("datasets/samples:ferry-qa.jsonl"))["sample"], [{"query": "Q", "response": "A"}])
         await self.api("GET", "datasets/samples:nothing.jsonl", expect=404)
 
 
 class ImportTests(ApiTestCase):
     def raw(self, rows=({"text": "t"},), name="d.jsonl"):
-        (self.folder / "data" / "sub").mkdir(exist_ok=True)
-        return write_jsonl(self.folder / "data" / "sub", name, list(rows))
+        return write_jsonl(self.folder / "sources", name, list(rows))
 
     async def test_a_raw_source_is_copied_with_its_digest(self):
         path = self.raw()
         project = await self.project()
-        answer = (await (await self.api("POST", "datasets/import", json_body={"id": "data:sub:d.jsonl", "project": project["id"],
+        answer = (await (await self.api("POST", "datasets/import", json_body={"id": "sources:d.jsonl", "project": project["id"],
                                                                               "name": "docs"}, expect=201)).json())
         folder = self.luntu.dataset_folder("alice", answer["id"])
         self.assertEqual((answer["rows"], answer["format"], answer["errors"]), (1, "text", []))
         self.assertEqual((folder / "data.jsonl").read_bytes(), Path(path).read_bytes())
         record = json.loads((folder / "dataset.json").read_text())
         self.assertEqual((record["source"]["type"], record["source"]["path"], record["name"]),
-                         ("import", "/data/sub/d.jsonl", "docs"))
+                         ("import", "/sources/d.jsonl", "docs"))
         self.assertEqual(record["files"]["data.jsonl"]["sha256"], hashlib.sha256(Path(path).read_bytes()).hexdigest())
         item = next(d for d in await self.get("datasets") if d["id"] == answer["id"])
         self.assertEqual((item["source"], item["status"], item["project"]), ("import", "ok", project["id"]))
 
     async def test_only_raw_sources_can_be_imported_and_nothing_is_left_behind(self):
         self.raw()
-        for body in ({"id": "samples:ferry-qa.jsonl"}, {"id": "data:nothing.jsonl"}, {"id": 5}, {}, {"id": "../x"},
-                     {"id": "data:sub:d.jsonl", "project": "pnone"}, {"id": "data:sub:d.jsonl", "name": "a\nb"}):
+        for body in ({"id": "samples:ferry-qa.jsonl"}, {"id": "sources:nothing.jsonl"}, {"id": 5}, {}, {"id": "../x"},
+                     {"id": "sources:d.jsonl", "project": "pnone"}, {"id": "sources:d.jsonl", "name": "a\nb"}):
             response = await self.api("POST", "datasets/import", json_body=body)
             self.assertIn(response.status, (400, 404), body)
         self.assertEqual(self.luntu.store.datasets("alice"), [])
         self.assertEqual(list((self.folder / "datasets" / "accounts").rglob("*")), [])
 
+
     async def test_a_run_on_a_raw_source_imports_it_only_after_a_clean_plan(self):
         self.raw([{"text": "doc"}])
         project = await self.project()
         # an invalid plan (sft needs messages or query-response) does not copy anything
-        await self.post("runs", self.plan_body(project, "data:sub:d.jsonl"), expect=400)
+        await self.post("runs", self.plan_body(project, "sources:d.jsonl"), expect=400)
         self.assertEqual((self.luntu.store.datasets("alice"), self.luntu.store.runs("alice"), self.runner.jobs), ([], [], []))
         self.assertEqual(list((self.folder / "datasets" / "accounts").rglob("*")), [])
-        plan = await self.post("runs/plan", self.plan_body(project, "data:sub:d.jsonl", recipe="pt-lora"), expect=200)
+        plan = await self.post("runs/plan", self.plan_body(project, "sources:d.jsonl", recipe="pt-lora"), expect=200)
         self.assertEqual(plan["errors"], [])
         self.assertEqual(self.luntu.store.datasets("alice"), [])  # a plan never imports
-        run = await self.post("runs", self.plan_body(project, "data:sub:d.jsonl", recipe="pt-lora"), expect=201)
+        run = await self.post("runs", self.plan_body(project, "sources:d.jsonl", recipe="pt-lora"), expect=201)
         copy = self.luntu.store.datasets("alice")
         self.assertEqual(len(copy), 1)
-        self.assertEqual((run["dataset"], self.runner.jobs[0]["dataset"]), (copy[0]["id"], f"/datasets/accounts/{copy[0]['id']}/data.jsonl"))
+        self.assertEqual(([d["id"] for d in run["datasets"]], self.runner.jobs[0]["datasets"]), ([copy[0]["id"]], [f"/datasets/accounts/{copy[0]['id']}/data.jsonl"]))
         self.assertTrue((self.luntu.dataset_folder("alice", copy[0]["id"]) / "data.jsonl").is_file())
+
+
+class SourceFolderTests(ApiTestCase):
+    """The subfolders of /sources: listing, import of JSONL-only folders and prepare jobs (RUI-5, RUI-15)."""
+    prepare = True
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.luntu.settings.prepare = self.prepare
+        self.sources = self.folder / "sources"
+        (self.sources / "qa").mkdir()
+        write_jsonl(self.sources / "qa", "a.jsonl", [{"text": "first"}])
+        (self.sources / "qa" / "b.jsonl").write_text('{"text": "second"}', encoding="utf-8")  # no final newline
+        (self.sources / "repo" / "src").mkdir(parents=True)
+        (self.sources / "repo" / "src" / "top.vhd").write_text("entity top is end;", encoding="utf-8")
+        (self.sources / "repo" / "manual.pdf").write_bytes(b"%PDF-1.4")
+        (self.sources / ".hidden").mkdir()
+        (self.sources / "bad name!").mkdir()
+
+    async def test_subfolders_are_listed_with_their_mode(self):
+        found = {item["name"]: item for item in await self.get("sources")}
+        self.assertEqual(set(found), {"qa", "repo"})
+        self.assertEqual((found["qa"]["mode"], found["qa"]["files"], found["qa"]["types"]), ("import", 2, {"jsonl": 2}))
+        self.assertEqual((found["repo"]["mode"], found["repo"]["files"], found["repo"]["types"]), ("prepare", 2, {"vhd": 1, "pdf": 1}))
+        self.assertIsNone(found["repo"]["prepared"])
+
+    async def test_a_link_to_a_folder_outside_the_sources_is_not_a_source(self):
+        outside = self.folder / "outside"
+        outside.mkdir()
+        (outside / "x.txt").write_text("secret", encoding="utf-8")
+        (self.sources / "link").symlink_to(outside, target_is_directory=True)
+        (self.sources / "repo" / "escape.txt").symlink_to(outside / "x.txt")
+        found = {item["name"]: item for item in await self.get("sources")}
+        self.assertNotIn("link", found)
+        self.assertEqual(found["repo"]["files"], 2)  # the linked file is not counted
+        await self.api("POST", "sources/link/prepare", json_body={}, expect=404)
+        self.assertEqual(self.runner.jobs, [])
+
+    async def test_a_jsonl_folder_is_imported_as_one_dataset(self):
+        project = await self.project()
+        answer = await self.post("sources/qa/import", {"project": project["id"], "name": "qa-set"}, expect=201)
+        folder = self.luntu.dataset_folder("alice", answer["id"])
+        data = (folder / "data.jsonl").read_bytes()
+        self.assertEqual(data, b'{"text": "first"}\n{"text": "second"}\n')
+        record = json.loads((folder / "dataset.json").read_text())
+        self.assertEqual((answer["rows"], answer["format"], record["name"], record["source"]),
+                         (2, "text", "qa-set", {"type": "import", "path": "/sources/qa"}))
+        self.assertEqual(record["files"]["data.jsonl"]["sha256"], hashlib.sha256(data).hexdigest())
+        self.assertEqual([d["id"] for d in (await self.get(f"projects/{project['id']}"))["datasets"]], [answer["id"]])
+
+    async def test_refused_imports_leave_nothing_behind(self):
+        write_jsonl(self.sources / "qa", "bad.jsonl", [{"nothing": 1}])
+        project = await self.project()
+        for path, body, status in (("sources/repo/import", {}, 400), ("sources/none/import", {}, 404),
+                                   ("sources/qa/import", {"project": "pnone"}, 404), ("sources/qa/import", {"name": "a\nb"}, 400)):
+            await self.api("POST", path, json_body=body, expect=status)
+        # a folder with an invalid file is still imported, but the dataset is marked invalid and cannot train
+        answer = await self.post("sources/qa/import", {}, expect=201)
+        self.assertTrue(answer["errors"])
+        self.assertEqual([d["status"] for d in await self.get("datasets") if d["id"] == answer["id"]], ["invalid"])
+        self.assertEqual(project["datasets"], [])
+
+    async def test_prepare_queues_a_typed_job_and_the_finished_job_becomes_a_dataset(self):
+        project = await self.project()
+        answer = await self.post("sources/repo/prepare", {"project": project["id"], "name": "repo-corpus"}, expect=201)
+        job = self.runner.jobs[0]
+        self.assertEqual({k: job[k] for k in ("type", "source", "account")}, {"type": "prepare", "source": "repo", "account": "alice"})
+        self.assertEqual((job["id"], job["dataset"]), (answer["id"], answer["dataset"]))
+        self.assertTrue(self.luntu.dataset_folder("alice", answer["dataset"]).is_dir())
+        run = await self.get(f"runs/{answer['id']}")
+        self.assertEqual((run["type"], run["repository"], run["status"], run["checkpoints"]), ("prepare", "repo", "queued", []))
+        # a second prepare of the same source waits for the first
+        await self.api("POST", "sources/repo/prepare", json_body={}, expect=409)
+        listed = {item["name"]: item for item in await self.get("sources")}
+        self.assertEqual(listed["repo"]["prepared"], {"run": answer["id"], "status": "queued"})
+        # the worker wrote its output; the runner reports success
+        folder = self.luntu.dataset_folder("alice", answer["dataset"])
+        write_jsonl(folder, "data.jsonl", [{"text": "// path: src/top.vhd\nentity top is end;", "path": "src/top.vhd",
+                                           "sha256": "0" * 64, "type": "vhd", "source": "repo"}])
+        (folder / "report.json").write_text(json.dumps({"rows": 1, "files": {"total": 2}}), encoding="utf-8")
+        self.runner.statuses[answer["id"]] = job_status("succeeded", type="prepare")
+        await app_module.sync_runs(self.luntu)
+        datasets_now = self.luntu.store.datasets("alice", project["id"])
+        self.assertEqual([(d["name"], d["rows"], d["format"], d["origin"]) for d in datasets_now],
+                         [("repo-corpus", 1, "text", "prepare")])
+        detail = await self.get(f"datasets/{answer['dataset']}")
+        self.assertEqual(detail["report"]["rows"], 1)
+        self.assertEqual((await self.get(f"runs/{answer['id']}"))["status"], "succeeded")
+
+    async def test_a_running_prepare_shows_its_progress_in_runs_sources_and_events(self):
+        answer = await self.post("sources/repo/prepare", {}, expect=201)
+        progress = {"prepare_progress": {"phase": "convert", "done": 1, "total": 2}}
+        self.runner.log = ["collected 3 entries", json.dumps(progress)]
+        self.runner.statuses[answer["id"]] = job_status("running", type="prepare", progress=0.475, phase="Converting documents")
+        await app_module.sync_runs(self.luntu)
+        run = await self.get(f"runs/{answer['id']}")
+        self.assertEqual((run["status"], run["progress"], run["phase"]), ("running", 0.475, "Converting documents"))
+        listed = {item["name"]: item for item in await self.get("sources")}
+        self.assertEqual(listed["repo"]["prepared"], {"run": answer["id"], "status": "running", "progress": 0.475,
+                                                      "phase": "Converting documents"})
+        self.assertEqual([r["progress"] for r in await self.get("runs") if r["id"] == answer["id"]], [0.475])
+        # the event stream carries the bar and keeps the machine lines out of the log
+        self.luntu.store.update_run(answer["id"], status="failed")
+        response = await self.api("GET", f"runs/{answer['id']}/events")
+        events = parse_events(await asyncio.wait_for(response.text(), 10))
+        logged = [line for name, data in events if name == "log" for line in data["lines"]]
+        self.assertEqual(logged, ["collected 3 entries"])
+        self.assertEqual(events[-1], ("status", {"status": "failed", "progress": 0.475}))
+
+    async def test_a_prepare_without_progress_lines_has_no_bar_and_a_finished_one_drops_its_phase(self):
+        answer = await self.post("sources/repo/prepare", {}, expect=201)
+        self.runner.statuses[answer["id"]] = job_status("running", type="prepare")
+        await app_module.sync_runs(self.luntu)
+        run = await self.get(f"runs/{answer['id']}")
+        self.assertIsNone(run["progress"])
+        self.assertNotIn("phase", run)
+        self.luntu.phases[answer["id"]] = "Cleaning"
+        self.runner.statuses[answer["id"]] = job_status("failed", type="prepare", error="boom")
+        await app_module.sync_runs(self.luntu)
+        self.assertNotIn(answer["id"], self.luntu.phases)
+
+    async def test_a_failed_or_cancelled_prepare_leaves_no_dataset(self):
+        answer = await self.post("sources/repo/prepare", {}, expect=201)
+        folder = self.luntu.dataset_folder("alice", answer["dataset"])
+        write_jsonl(folder, "data.jsonl", [{"text": "partial"}])  # no report.json: the worker did not finish
+        self.runner.statuses[answer["id"]] = job_status("failed", type="prepare", error="boom")
+        await app_module.sync_runs(self.luntu)
+        self.assertFalse(folder.exists())
+        self.assertEqual(self.luntu.store.datasets("alice"), [])
+        self.assertEqual((await self.get(f"runs/{answer['id']}"))["status"], "failed")
+
+    async def test_refused_prepares_leave_the_ledger_and_folders_unchanged(self):
+        def tree():  # a refused prepare may leave the empty folder of the account, never a dataset
+            return sorted(p for p in (self.folder / "datasets" / "accounts").rglob("*") if p.name != "alice")
+
+        before = tree()
+        for path, body, status in (("sources/qa/prepare", {}, 400), ("sources/none/prepare", {}, 404),
+                                   ("sources/repo/prepare", {"project": "pnone"}, 404), ("sources/repo/prepare", {"name": "a\nb"}, 400)):
+            await self.api("POST", path, json_body=body, expect=status)
+        self.runner.refuse = "the runner says no"
+        await self.api("POST", "sources/repo/prepare", json_body={}, expect=400)
+        self.assertEqual((self.runner.jobs, self.luntu.store.runs("alice"), tree()), ([], [], before))
+
+    async def test_prepare_is_refused_while_it_is_off_and_for_other_accounts_runs(self):
+        self.luntu.settings.prepare = False
+        await self.api("POST", "sources/repo/prepare", json_body={}, expect=403)
+        self.assertEqual((self.runner.jobs, self.luntu.store.runs("alice")), ([], []))
+        self.luntu.settings.prepare = True
+        answer = await self.post("sources/repo/prepare", {}, expect=201)
+        await self.api("GET", f"runs/{answer['id']}", account="bob", expect=404)
 
 
 class MissingFilesTests(ApiTestCase):
@@ -805,6 +1061,16 @@ class MissingFilesTests(ApiTestCase):
         self.assertEqual((item["project"], item["status"]), (None, "ok"))
         self.assertTrue((self.luntu.dataset_folder("alice", upload["id"]) / "data.jsonl").is_file())
 
+    async def test_a_training_can_be_renamed(self):
+        project = await self.project(name="Old")
+        renamed = await self.post(f"projects/{project['id']}/rename", {"name": "New"}, expect=200)
+        self.assertEqual((renamed["id"], renamed["name"]), (project["id"], "New"))
+        self.assertEqual([p["name"] for p in await self.get("projects")], ["New"])
+        await self.project(name="Other")
+        await self.api("POST", f"projects/{project['id']}/rename", json_body={"name": "Other"}, expect=409)
+        await self.api("POST", f"projects/{project['id']}/rename", json_body={"name": " "}, expect=400)
+        await self.api("POST", f"projects/{project['id']}/rename", "bob", json_body={"name": "Other2"}, expect=404)
+
 
 class ModelApiTests(ApiTestCase):
     async def test_models_and_checkpoints(self):
@@ -830,6 +1096,61 @@ class ModelApiTests(ApiTestCase):
         self.assertEqual(checkpoints[0]["path"], f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-2")
         self.assertEqual((checkpoints[0]["run_id"], checkpoints[0]["train_loss"], checkpoints[0]["eval"]),
                          (run["id"], 3.0, {"loss": 2.0, "token_acc": 0.5}))
+        self.assertEqual((checkpoints[0]["epoch"], checkpoints[0]["lr"], checkpoints[0]["grad_norm"],
+                          checkpoints[0]["token_acc"], checkpoints[0]["eval_step"], checkpoints[0]["eval_runtime"],
+                          checkpoints[0]["eval_samples_per_second"], checkpoints[0]["evaluation_source"]),
+                         (0.5, 1e-4, 1.5, 0.6, 2, 0.1, 20.0, "holdout 5% of training data"))
+        ollama = await self.get("ollama/models")
+        self.assertEqual((ollama["models"], ollama["error"]), (self.runner.ollama_models, None))
+        self.runner.ollama_error = "Ollama is unreachable"
+        error = await self.get("ollama/models")
+        self.assertEqual((error["models"], error["error"]), ([], "Ollama is unreachable"))
+
+    async def test_a_checkpoint_can_be_deleted_but_not_while_a_job_uses_it(self):
+        project, run = await self.finished_run()
+        path = f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-2"
+        folder = self.luntu.checkpoint_folder({"path": path})
+        self.luntu.store.add_run("alice", {"id": "ra0123456789ab", "project": project["id"], "type": "export",
+                                           "title": "t", "status": "running", "model": "/models/tiny",
+                                           "arguments": {"checkpoint": path.removeprefix("/runs/")}})
+        await self.api("POST", "checkpoints/delete", "alice", json_body={"path": path}, expect=409)
+        self.luntu.store.delete_run("ra0123456789ab")
+        await self.api("POST", "checkpoints/delete", "bob", json_body={"path": path}, expect=404)
+        deleted = await self.post("checkpoints/delete", {"path": path}, expect=200)
+        self.assertEqual(deleted, {"deleted": path})
+        self.assertFalse(folder.exists())
+        self.assertEqual([c["step"] for c in (await self.get("models"))["checkpoints"]], [4])
+        await self.post("checkpoints/delete", {"path": path}, expect=404)
+
+    async def test_a_checkpoint_can_be_promoted_to_a_new_research_model(self):
+        project, run = await self.finished_run()
+        path = f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-2"
+        created = await self.post("models/promote", {"run_id": run["id"], "checkpoint": path, "name": "Tiny-PCB"},
+                                  expect=201)
+        self.assertEqual((created["type"], created["name"], created["model"], created["checkpoint"]),
+                         ("promote", "tiny-pcb", "/models/tiny-pcb", path.replace("/runs/", "")))
+        job = self.runner.jobs[-1]
+        self.assertEqual(job, {"id": created["id"], "account": "alice", "type": "promote",
+                               "checkpoint": path.removeprefix("/runs/"), "name": "tiny-pcb"})
+        self.assertEqual([r["type"] for r in self.luntu.store.runs("alice") if r["type"] == "promote"], ["promote"])
+        # Existing models, bad names, foreign checkpoints and other accounts are refused.
+        await self.post("models/promote", {"run_id": run["id"], "checkpoint": path, "name": "tiny"}, expect=409)
+        for name in ("Bad Name", "hub", "", 5):
+            await self.post("models/promote", {"run_id": run["id"], "checkpoint": path, "name": name}, expect=400)
+        await self.post("models/promote", {"run_id": run["id"], "checkpoint": "/runs/nope", "name": "fresh"}, expect=404)
+        await self.api("POST", "models/promote", "bob", json_body={"run_id": run["id"], "checkpoint": path,
+                                                                   "name": "fresh"}, expect=404)
+        # The job's phase and success come from the runner.
+        self.runner.statuses[created["id"]] = job_status("running", type="promote", progress=0.3,
+                                                          phase="Merging into a research model")
+        await app_module.sync_runs(self.luntu)
+        active = await self.get(f"runs/{created['id']}")
+        self.assertEqual((active["status"], active["progress"], active["phase"]),
+                         ("running", 0.3, "Merging into a research model"))
+        self.runner.statuses[created["id"]] = job_status("succeeded", type="promote", progress=1.0)
+        await app_module.sync_runs(self.luntu)
+        done = await self.get(f"runs/{created['id']}")
+        self.assertEqual((done["status"], done["progress"], "phase" in done), ("succeeded", 1.0, False))
 
     async def test_the_registry_detection_replaces_the_configuration_type(self):
         self.runner.types = {"/models/tiny": {"model_type": "qwen3_emb", "explicit_type": False, "template": None,
@@ -846,16 +1167,53 @@ class ModelApiTests(ApiTestCase):
         self.assertFalse(entry["readable"])
         self.assertIn("unsupported", entry["error"])
 
+    async def test_a_research_model_can_be_renamed(self):
+        renamed = await self.post("models/rename", {"model": "/models/tiny", "name": "tiny-renamed"}, expect=200)
+        self.assertEqual(renamed["path"], "/models/tiny-renamed")
+        self.assertEqual(self.runner.model_renamed, [("tiny", "tiny-renamed")])
+        await self.api("POST", "models/rename", json_body={"model": "/models/tiny", "name": "bad name"}, expect=400)
+        await self.api("POST", "models/rename", json_body={"model": "/models/missing", "name": "x"}, expect=404)
+
     async def test_models_come_even_when_the_runner_is_down(self):
         self.runner.down = True
         answer = await self.get("models")
         self.assertEqual([m["name"] for m in answer["models"]], ["tiny"])
+        ollama = await self.get("ollama/models")
+        self.assertEqual(ollama["models"], [])
+        self.assertIn("runner is not reachable", ollama["error"])
+
+    async def test_a_research_model_can_be_exported_renamed_and_deleted_in_ollama(self):
+        models = {m["name"]: m for m in (await self.get("models"))["models"]}
+        self.assertEqual(models["tiny"]["export_name"], "tiny")
+        checked = await self.post("models/export/check", {"model": "/models/tiny"}, expect=200)
+        self.assertEqual((checked["model"], checked["name"], checked["reason"]), ("/models/tiny", "tiny:latest", "new"))
+        for body in ({"model": "/models/missing"}, {"model": "models/tiny"}):
+            await self.api("POST", "models/export/check", json_body=body, expect=404 if "missing" in body["model"] else 400)
+        self.runner.export_check = {"name": "tiny-out:latest", "exists": False, "replaceable": False, "reason": "new"}
+        run = await self.post("models/export", {"model": "/models/tiny", "name": "Tiny-Out"}, expect=201)
+        self.assertEqual((run["project"], run["type"], run["name"], run["model"], run["kind"]),
+                         (None, "export", "tiny-out:latest", "/models/tiny", "export"))
+        job = self.runner.jobs[-1]
+        self.assertEqual(job, {"id": run["id"], "account": "alice", "type": "export",
+                               "model": "/models/tiny", "name": "tiny-out:latest"})
+        self.assertEqual(jobs.validate_job(job, {}), [])
+        self.runner.export_check = {"exists": True, "replaceable": False, "reason": "other"}
+        response = await self.api("POST", "models/export", json_body={"model": "/models/tiny", "name": "blocked"}, expect=409)
+        self.assertIn("choose another name", (await response.json())["error"])
+        self.assertEqual(await self.post("ollama/delete", {"name": "Tiny-Out"}, expect=200), {"deleted": "tiny-out:latest"})
+        self.assertEqual(self.runner.ollama_deleted, ["tiny-out:latest"])
+        self.assertEqual(await self.post("ollama/rename", {"name": "Granite", "new": "granite-renamed"}, expect=200),
+                         {"renamed": "granite:latest", "to": "granite-renamed:latest"})
+        self.assertEqual(self.runner.ollama_renamed, [("granite:latest", "granite-renamed:latest")])
+        await self.api("POST", "ollama/delete", json_body={"name": "bad name"}, expect=400)
+        await self.api("POST", "ollama/rename", json_body={"name": "granite", "new": "bad name"}, expect=400)
 
 
 class SchemaApiTests(ApiTestCase):
     async def test_recipes_and_schema(self):
         listed = await self.get("recipes")
-        self.assertEqual([r["id"] for r in listed], ["sft-lora", "sft-full", "pt-lora", "pt-full"])
+        self.assertEqual([r["id"] for r in listed],
+                         ["sft-lora", "sft-full", "pt-lora", "pt-full", "sft-qlora", "pt-qlora", "dpo-lora", "dpo-full"])
         for recipe in listed:
             self.assertLessEqual(len(recipe["essentials"]), 5)
             self.assertEqual(set(recipe), {"id", "command", "title", "description", "essentials", "defaults"})
@@ -990,14 +1348,60 @@ class PlanTests(ApiTestCase):
     async def test_a_bad_evaluation_dataset_is_refused_and_nothing_is_created(self):
         project, dataset = await self.setup_project()
         write_jsonl(self.folder / "datasets" / "samples", "notes.jsonl", [{"text": "only text"}])
-        write_jsonl(self.folder / "data", "raw.jsonl", [{"query": "Q", "response": "A"}])
+        write_jsonl(self.folder / "sources", "raw.jsonl", [{"query": "Q", "response": "A"}])
         for chosen, reason in (("samples:notes.jsonl", "needs messages or query and response"),
-                               ("data:raw.jsonl", "import raw.jsonl first"), ("nope", "no such dataset")):
+                               ("sources:raw.jsonl", "import raw.jsonl first"), ("nope", "no such dataset")):
             plan = await self.post("runs/plan", self.plan_body(project, dataset, val_dataset=chosen), expect=200)
             self.assertTrue(any(reason in error for error in plan["errors"]), (chosen, plan["errors"]))
             answer = await self.post("runs", self.plan_body(project, dataset, val_dataset=chosen), expect=400)
             self.assertTrue(answer["errors"])
         self.assertEqual((self.runner.jobs, self.luntu.store.runs("alice")), ([], []))
+
+    async def test_several_datasets_train_one_run_and_the_manifest_lists_each(self):
+        project, first = await self.setup_project()
+        _, second = await self.upload(project, [{"query": "Q", "response": "A" * 900}], name="long")
+        plan = await self.post("runs/plan", self.plan_body(project, [first, second["id"]]), expect=200)
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual(plan["arguments"]["dataset"], [f"/datasets/accounts/{first}/data.jsonl",
+                                                       f"/datasets/accounts/{second['id']}/data.jsonl"])
+        run = await self.post("runs", self.plan_body(project, [first, second["id"]]), expect=201)
+        self.assertEqual(run["datasets"], [{"id": first, "name": "qa"}, {"id": second["id"], "name": "long"}])
+        job = self.runner.jobs[-1]
+        self.assertEqual(job["datasets"], plan["arguments"]["dataset"])
+        self.assertEqual({m[1] for m in jobs.dataset_mounts({**job, "account": "alice"})},
+                         {f"accounts/alice/{first}", f"accounts/alice/{second['id']}"})
+        # The longest row of any chosen dataset bounds the sample (RUI-11).
+        longest = datasets.row_tokens(self.luntu.dataset_folder("alice", second["id"]) / "data.jsonl")
+        self.assertEqual(job["autobatch"]["row_tokens"], longest)
+        self.assertGreater(longest, datasets.row_tokens(self.luntu.dataset_folder("alice", first) / "data.jsonl"))
+        self.assertEqual((await self.get(f"runs/{run['id']}"))["datasets"], run["datasets"])
+
+    async def test_a_bad_dataset_list_is_refused_and_nothing_is_created(self):
+        project, first = await self.setup_project()
+        _, text = await self.upload(project, [{"text": "document"}], name="notes")
+        for chosen, reason in (([first, text["id"]], "sft training needs"), ([first, "nope"], "no such dataset")):
+            plan = await self.post("runs/plan", self.plan_body(project, chosen), expect=200)
+            self.assertTrue(any(reason in error for error in plan["errors"]), (chosen, plan["errors"]))
+            await self.post("runs", self.plan_body(project, chosen), expect=400)
+        for chosen in ([], "d1", None, [1], [first, first], [first] * 2 + ["x"] * 20):
+            await self.post("runs/plan", {**self.plan_body(project, first), "datasets": chosen}, expect=400)
+        await self.post("runs/plan", {k: v for k, v in self.plan_body(project, first).items() if k != "datasets"}
+                        | {"dataset": first}, expect=400)
+        plan = await self.post("runs/plan", self.plan_body(project, [first], val_dataset=first), expect=200)
+        self.assertTrue(any("must not be one of the training datasets" in e for e in plan["errors"]))
+        self.assertEqual((self.runner.jobs, self.luntu.store.runs("alice")), ([], []))
+
+    async def test_raw_sources_among_several_datasets_are_imported_only_by_the_run(self):
+        project, first = await self.setup_project()
+        write_jsonl(self.folder / "sources", "raw.jsonl", [{"query": "Q", "response": "A"}])
+        plan = await self.post("runs/plan", self.plan_body(project, [first, "sources:raw.jsonl"], recipe="sft-lora"), expect=200)
+        self.assertEqual(plan["errors"], [])
+        self.assertEqual(len(self.luntu.store.datasets("alice")), 1)
+        run = await self.post("runs", self.plan_body(project, [first, "sources:raw.jsonl"]), expect=201)
+        copies = [d["id"] for d in self.luntu.store.datasets("alice")]
+        self.assertEqual(len(copies), 2)
+        ids = [d["id"] for d in run["datasets"]]
+        self.assertEqual((ids[0], ids[1] in copies, ids[1] != first), (first, True, True))
 
     async def test_a_run_reports_the_evaluation_of_each_checkpoint(self):
         project, dataset = await self.setup_project()
@@ -1095,24 +1499,63 @@ class RunTests(ApiTestCase):
         project, dataset, run = await self.start()
         folder = self.folder / "runs" / "luntu" / "alice" / project["id"] / run["id"]
         self.assertTrue(folder.is_dir())
-        self.assertEqual((run["status"], run["type"], run["recipe"], run["project"], run["dataset"], run["model"]),
-                         ("queued", "sft", "sft-lora", project["id"], dataset, "/models/tiny"))
+        self.assertEqual((run["status"], run["type"], run["recipe"], run["project"], [d["id"] for d in run["datasets"]], run["model"]),
+                         ("queued", "sft", "sft-lora", project["id"], [dataset], "/models/tiny"))
         self.assertEqual((run["attempts"], run["checkpoints"], run["title"]), (0, [], "Fine-tuning (SFT, LoRA)"))
         self.assertTrue(run["autobatch"]["reason"])
         job = self.runner.jobs[0]
-        self.assertEqual({k: job[k] for k in ("id", "account", "project", "type", "model", "dataset")},
+        self.assertEqual({k: job[k] for k in ("id", "account", "project", "type", "model", "datasets")},
                          {"id": run["id"], "account": "alice", "project": project["id"], "type": "train-sft",
-                          "model": "/models/tiny", "dataset": f"/datasets/accounts/{dataset}/data.jsonl"})
+                          "model": "/models/tiny", "datasets": [f"/datasets/accounts/{dataset}/data.jsonl"]})
         # The runner validates the same job, so what Luntu sends must pass its rules.
         self.assertEqual(jobs.validate_job(job, {"sft": jobs.schema_index(FAKE_SCHEMA), "pt": {}}), [])
         self.assertTrue(job["autobatch"]["auto"])
         self.assertEqual(job["autobatch"]["global_batch"], 16)
+        # The dataset's longest row bounds the memory estimate; a bad value is refused by the runner's rules.
+        self.assertGreater(job["autobatch"]["row_tokens"], 0)
+        bad = {**job, "autobatch": {**job["autobatch"], "row_tokens": 0}}
+        self.assertTrue(jobs.validate_job(bad, {"sft": jobs.schema_index(FAKE_SCHEMA), "pt": {}}))
         self.assertEqual(autobatch_info(job)["hidden_size"], 64)
         for name in ("model", "dataset", "output_dir", "NPROC_PER_NODE"):
             self.assertNotIn(name, job["arguments"])
         self.assertEqual([r["id"] for r in await self.get("runs")], [run["id"]])
         self.assertEqual([r["id"] for r in await self.get(f"runs?project={project['id']}")], [run["id"]])
         self.assertEqual((await self.get(f"runs/{run['id']}"))["id"], run["id"])
+
+    async def test_repeating_a_training_step_keeps_resources_and_resets_following_stages(self):
+        project, dataset, run = await self.start()
+        self.finish_run(run)
+        self.luntu.store.hide_runs(project["id"], ("evaluate", "release"), [])
+        before = self.luntu.store.hidden_runs(project["id"])
+        self.assertEqual(before, {"train": [], "evaluate": [], "release": []})
+        repeated = await self.post(f"runs/{run['id']}/repeat", expect=201)
+        self.assertNotEqual(repeated["id"], run["id"])
+        self.assertEqual((repeated["project"], repeated["status"], repeated["model"], repeated["recipe"]),
+                         (project["id"], "queued", "/models/tiny", "sft-lora"))
+        job = self.runner.jobs[-1]
+        self.assertEqual((job["type"], job["model"], job["datasets"], job["project"]),
+                         ("train-sft", "/models/tiny", [f"/datasets/accounts/{dataset}/data.jsonl"], project["id"]))
+        self.assertEqual(jobs.validate_job(job, {"sft": jobs.schema_index(FAKE_SCHEMA), "pt": {}}), [])
+        hidden = self.luntu.store.hidden_runs(project["id"])
+        self.assertIn(run["id"], hidden["evaluate"])
+        self.assertIn(run["id"], hidden["release"])
+        self.assertNotIn(repeated["id"], hidden["evaluate"])
+        self.assertEqual(hidden["train"], [])
+        detail = await self.get(f"projects/{project['id']}")
+        self.assertEqual(detail["hidden"], hidden)
+        old = await self.get(f"runs/{run['id']}")
+        self.assertEqual(old["status"], "succeeded")
+        self.assertEqual([c["step"] for c in old["checkpoints"]], [2, 4])
+        await self.api("POST", f"runs/{repeated['id']}/repeat", expect=409)
+
+    async def test_repeating_a_prepare_and_download_job_queues_a_copy(self):
+        self.luntu.settings.online = True
+        download = await self.post("downloads", {"kind": "model", "repository": "owner/name", "revision": "v1"},
+                                   expect=201)
+        self.luntu.store.update_run(download["id"], status="failed")
+        repeat = await self.post(f"runs/{download['id']}/repeat", expect=201)
+        self.assertEqual(self.runner.jobs[-1], {"id": repeat["id"], "account": "alice", "type": "download",
+                                                "kind": "model", "repository": "owner/name", "revision": "v1"})
 
     async def test_a_pretraining_run_uses_the_pt_command(self):
         project = await self.project()
@@ -1153,14 +1596,13 @@ class RunTests(ApiTestCase):
         await self.post(f"runs/{run['id']}/cancel", expect=200)
         self.assertEqual(self.luntu.store.run("alice", run["id"])["status"], "cancelled")
 
-    async def test_the_export_command(self):
+    async def test_the_export_defaults(self):
         project, _, run = await self.start()
         await self.api("GET", f"runs/{run['id']}/export", expect=404)
         self.finish_run(run)
         answer = await self.get(f"runs/{run['id']}/export")
-        self.assertEqual(answer["command"], f"loaf research export luntu/alice/{project['id']}/{run['id']}/checkpoint-4 "
-                                            "--as pcb-sft-lora")
-        self.assertTrue(answer["checkpoint"].endswith("/checkpoint-4"))
+        self.assertEqual(answer, {"checkpoint": f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-4",
+                                  "name": "tiny-pcb"})
 
     async def test_run_details(self):
         _, _, run = await self.start()
@@ -1172,6 +1614,163 @@ class RunTests(ApiTestCase):
 
 def autobatch_info(job):
     return job["autobatch"]["model"]
+
+
+# RUI-17, EXP-5
+class ExportTests(ApiTestCase):
+    async def test_the_default_export_name_is_sanitized_from_the_checkpoint_model_and_project(self):
+        project = await self.project(name="My PCB")
+        _, upload = await self.upload(project)
+        run = await self.post("runs", self.plan_body(project, upload["id"]), expect=201)
+        folder = self.finish_run(run)
+        checkpoint = folder / "checkpoint-4"
+        checkpoint.joinpath("args.json").write_text(json.dumps({"model": "/models/Tiny_Model", "template": "qwen3"}),
+                                                    encoding="utf-8")
+        answer = await self.get(f"runs/{run['id']}/export")
+        self.assertEqual((answer["name"], answer["checkpoint"]), ("tiny_model-my-pcb", f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-4"))
+        checkpoint.joinpath("args.json").unlink()
+        self.assertEqual((await self.get(f"runs/{run['id']}/export"))["name"], "my-pcb")
+
+    async def test_export_check_normalizes_the_name_and_maps_runner_errors(self):
+        project, run = await self.finished_run()
+        before_jobs = len(self.runner.jobs)
+        answer = await self.post(f"runs/{run['id']}/export/check", {}, expect=200)
+        self.assertEqual(self.runner.export_check_calls[-1], "tiny-pcb:latest")
+        self.assertEqual(answer, {"name": "tiny-pcb:latest", "exists": False, "replaceable": True, "reason": "new"})
+        await self.post(f"runs/{run['id']}/export/check", {"name": "   "}, expect=200)
+        self.assertEqual(self.runner.export_check_calls[-1], "tiny-pcb:latest")
+        await self.post(f"runs/{run['id']}/export/check", {"name": "Tiny-PCB"}, expect=200)
+        self.assertEqual(self.runner.export_check_calls[-1], "tiny-pcb:latest")
+        calls = len(self.runner.export_check_calls)
+        for invalid in ({"name": "bad name"}, {"name": 5}):
+            response = await self.api("POST", f"runs/{run['id']}/export/check", json_body=invalid, expect=400)
+            self.assertIn("name", (await response.json())["error"])
+        self.assertEqual(len(self.runner.export_check_calls), calls)
+        self.runner.export_check_response = (400, {"error": "the runner refused the name"})
+        response = await self.api("POST", f"runs/{run['id']}/export/check", json_body={"name": "tiny-pcb:latest"},
+                                  expect=400)
+        self.assertEqual((await response.json())["error"], "the runner refused the name")
+        self.runner.export_check_response = (502, {"error": "the register probe failed"})
+        response = await self.api("POST", f"runs/{run['id']}/export/check", json_body={"name": "tiny-pcb:latest"},
+                                  expect=502)
+        self.assertEqual((await response.json())["error"], "the register probe failed")
+        self.runner.export_check_response = None
+        self.runner.down = True
+        await self.api("POST", f"runs/{run['id']}/export/check", json_body={"name": "tiny-pcb:latest"}, expect=502)
+        self.runner.down = False
+        self.assertEqual(len(self.runner.jobs), before_jobs)
+        other = await self.project(name="empty")
+        _, upload = await self.upload(other)
+        unfinished = await self.post("runs", self.plan_body(other, upload["id"]), expect=201)
+        await self.api("POST", f"runs/{unfinished['id']}/export/check", json_body={}, expect=404)
+
+    async def test_starting_an_export_creates_a_folderless_job_that_the_runner_validates(self):
+        project, run = await self.finished_run()
+        answer = await self.post(f"runs/{run['id']}/export", {"name": "Tiny-PCB"}, expect=201)
+        relative = f"luntu/alice/{project['id']}/{run['id']}/checkpoint-4"
+        self.assertEqual((answer["type"], answer["status"], answer["title"], answer["model"], answer["kind"],
+                          answer["repository"], answer["recipe"], answer["datasets"], answer["name"],
+                          answer["checkpoint"]),
+                         ("export", "queued", "Export tiny-pcb:latest", "/models/tiny", "export", None, None, [],
+                          "tiny-pcb:latest", relative))
+        self.assertEqual(self.runner.export_check_calls, ["tiny-pcb:latest"])
+        job = self.runner.jobs[-1]
+        self.assertEqual(job, {"id": answer["id"], "account": "alice", "project": project["id"], "type": "export",
+                               "checkpoint": relative, "name": "tiny-pcb:latest"})
+        self.assertEqual(jobs.validate_job(job, {}, online=False, prepare=False), [])
+        stored = self.luntu.store.run("alice", answer["id"])
+        self.assertEqual(stored["arguments"], {"name": "tiny-pcb:latest", "checkpoint": relative,
+                                               "source_model": "tiny"})
+        self.assertFalse((self.folder / "runs" / "luntu" / "alice" / project["id"] / answer["id"]).exists())
+        listed = [r["id"] for r in await self.get("runs")]
+        self.assertIn(answer["id"], listed)
+        self.assertIn(run["id"], listed)
+        self.assertNotIn(answer["id"], self.luntu.submitting)
+        # Replacing the model that the last export of this name created is allowed.
+        self.runner.export_check = {"name": "tiny-pcb:latest", "exists": True, "replaceable": True, "reason": "replace"}
+        second = await self.post(f"runs/{run['id']}/export", {}, expect=201)
+        self.assertEqual(second["title"], "Export tiny-pcb:latest")
+        self.assertEqual(self.runner.export_check_calls[-1], "tiny-pcb:latest")
+        older = f"/runs/luntu/alice/{project['id']}/{run['id']}/checkpoint-2"
+        chosen = await self.post(f"runs/{run['id']}/export", {"name": "tiny-old", "checkpoint": older}, expect=201)
+        self.assertEqual(chosen["checkpoint"], older.removeprefix("/runs/"))
+        self.assertEqual(self.runner.jobs[-1]["checkpoint"], older.removeprefix("/runs/"))
+        await self.api("POST", f"runs/{run['id']}/export",
+                       json_body={"name": "tiny-x", "checkpoint": older + "-extra"}, expect=404)
+
+    async def test_an_export_refuses_a_kept_or_foreign_model_and_leaves_no_run(self):
+        project, run = await self.finished_run()
+        before_runs = len(self.luntu.store.runs("alice"))
+        before_jobs = len(self.runner.jobs)
+        for result, word in (
+                ({"name": "tiny-pcb:latest", "exists": True, "replaceable": False, "reason": "kept"}, "kept"),
+                ({"name": "other:latest", "exists": True, "replaceable": False, "reason": "other"}, "another source")):
+            self.runner.export_check = result
+            response = await self.api("POST", f"runs/{run['id']}/export", json_body={"name": result["name"]},
+                                      expect=409)
+            message = (await response.json())["error"]
+            self.assertIn(word, message)
+            self.assertIn("another name", message)
+        self.runner.export_check_response = (502, {"error": "probe failed"})
+        response = await self.api("POST", f"runs/{run['id']}/export", json_body={"name": "free"}, expect=502)
+        self.assertEqual((await response.json())["error"], "probe failed")
+        self.runner.export_check_response = None
+        self.runner.down = True
+        await self.api("POST", f"runs/{run['id']}/export", json_body={"name": "free"}, expect=502)
+        self.runner.down = False
+        self.assertEqual(len(self.luntu.store.runs("alice")), before_runs)
+        self.assertEqual(len(self.runner.jobs), before_jobs)
+
+    async def test_a_refused_or_unreachable_export_submission_leaves_no_run(self):
+        project, run = await self.finished_run()
+        before_runs = len(self.luntu.store.runs("alice"))
+        self.runner.refuse = "export refused"
+        response = await self.api("POST", f"runs/{run['id']}/export", json_body={"name": "tiny-pcb:latest"}, expect=400)
+        self.assertIn("export refused", (await response.json())["error"])
+        self.assertEqual(len(self.luntu.store.runs("alice")), before_runs)
+        self.runner.refuse = None
+        self.runner.down_for_jobs = True
+        await self.api("POST", f"runs/{run['id']}/export", json_body={"name": "tiny-pcb:latest"}, expect=502)
+        self.assertEqual(len(self.luntu.store.runs("alice")), before_runs)
+        self.assertFalse((self.folder / "runs" / "luntu" / "alice" / project["id"] / "r000000000000").exists())
+        self.runner.down_for_jobs = False
+
+    async def test_export_endpoints_are_private_to_the_account(self):
+        project, run = await self.finished_run()
+        before = len(self.runner.export_check_calls)
+        await self.api("GET", f"runs/{run['id']}/export", "bob", expect=404)
+        for path in (f"runs/{run['id']}/export/check", f"runs/{run['id']}/export"):
+            await self.api("POST", path, "bob", json_body={"name": "tiny-pcb:latest"}, expect=404)
+        self.assertEqual(len(self.runner.export_check_calls), before)
+
+    async def test_cancelling_an_active_export_handles_the_runner_and_a_forgotten_job(self):
+        project, run = await self.finished_run()
+        export = await self.post(f"runs/{run['id']}/export", {}, expect=201)
+        self.runner.statuses[export["id"]] = job_status("running", type="export", progress=0.3,
+                                                         phase="Converting to GGUF")
+        self.luntu.phases[export["id"]] = "Converting to GGUF"
+        cancelled = await self.post(f"runs/{export['id']}/cancel", expect=200)
+        self.assertIn(("POST", f"/jobs/{export['id']}/cancel"), self.runner.calls)
+        self.assertEqual(cancelled["id"], export["id"])
+        self.runner.statuses.pop(export["id"])
+        current = await self.post(f"runs/{export['id']}/cancel", expect=200)
+        self.assertEqual((current["status"], "phase" in current), ("cancelled", False))
+        self.assertNotIn(export["id"], self.luntu.phases)
+
+    async def test_stage_ignores_export_jobs_and_announces_the_new_export_step(self):
+        project, run = await self.finished_run()
+        detail = await self.get(f"projects/{project['id']}")
+        self.assertEqual(detail["stage"], "release")
+        self.assertEqual(detail["next"], "Compare the checkpoints' evaluation, then export the best checkpoint as a chat model.")
+        self.luntu.store.add_run("alice", {
+            "id": "rexport012345", "project": project["id"], "type": "export", "recipe": None, "title": "Export tiny:latest",
+            "model": "/models/tiny", "datasets": [], "kind": "export", "repository": None, "status": "succeeded",
+            "arguments": {"name": "tiny:latest", "checkpoint": f"luntu/alice/{project['id']}/{run['id']}/checkpoint-4"}})
+        again = await self.get(f"projects/{project['id']}")
+        self.assertEqual((again["stage"], again["next"]), (detail["stage"], detail["next"]))
+        listed = next(r for r in again["runs"] if r["id"] == "rexport012345")
+        self.assertEqual((listed["type"], listed["kind"], listed["name"], listed["checkpoint"]),
+                         ("export", "export", "tiny:latest", f"luntu/alice/{project['id']}/{run['id']}/checkpoint-4"))
 
 
 class SyncTests(ApiTestCase):
@@ -1219,6 +1818,44 @@ class SyncTests(ApiTestCase):
         self.assertEqual(self.luntu.store.run("alice", run["id"])["status"], "queued")
 
 
+    async def start_export(self, name="tiny-pcb:latest"):
+        project, run = await self.finished_run(project_name=f"exp{len(self.luntu.store.projects('alice'))}")
+        self.runner.export_check = {"name": name, "exists": False, "replaceable": True, "reason": "new"}
+        export = await self.post(f"runs/{run['id']}/export", {"name": name}, expect=201)
+        return project, export
+
+    async def test_export_jobs_sync_phase_progress_and_terminal_status(self):
+        project, export = await self.start_export()
+        self.runner.statuses[export["id"]] = job_status("running", type="export", progress=0.3, phase="Converting to GGUF")
+        await app_module.sync_runs(self.luntu)
+        live = await self.get(f"runs/{export['id']}")
+        self.assertEqual((live["status"], live["progress"], live["phase"], live["name"], live["checkpoint"]),
+                         ("running", 0.3, "Converting to GGUF", "tiny-pcb:latest",
+                          live["checkpoint"]))
+        self.assertTrue(live["checkpoint"].endswith("/checkpoint-4"))
+        self.runner.statuses[export["id"]] = job_status("succeeded", type="export", progress=1.0)
+        await app_module.sync_runs(self.luntu)
+        done = await self.get(f"runs/{export['id']}")
+        self.assertEqual((done["status"], done["progress"], "phase" in done), ("succeeded", 1.0, False))
+        self.assertNotIn(export["id"], self.luntu.phases)
+        _, failed = await self.start_export(name="broken:v1")
+        self.runner.statuses[failed["id"]] = job_status("failed", type="export", error="conversion broke", exit_code=1)
+        await app_module.sync_runs(self.luntu)
+        answer = await self.get(f"runs/{failed['id']}")
+        self.assertEqual((answer["status"], answer["error"], "phase" in answer), ("failed", "conversion broke", False))
+        self.assertFalse((self.folder / "runs" / "luntu" / "alice" / project["id"] / failed["id"]).exists())
+        self.assertNotIn(failed["id"], self.luntu.phases)
+
+    async def test_a_forgotten_export_job_fails_without_a_manifest_folder(self):
+        project, export = await self.start_export(name="lost:v1")
+        await app_module.sync_runs(self.luntu)
+        lost = await self.get(f"runs/{export['id']}")
+        self.assertEqual((lost["status"], lost["error"]), ("failed", "the runner lost the job"))
+        folder = self.folder / "runs" / "luntu" / "alice" / project["id"] / export["id"]
+        self.assertFalse(folder.exists())
+        self.assertNotIn(export["id"], self.luntu.phases)
+
+
 class ReindexTests(ApiTestCase):
     """RUI-8 with each store restored alone: the folders of the volumes bring back what the ledger lacks."""
 
@@ -1241,8 +1878,8 @@ class ReindexTests(ApiTestCase):
                          [(upload["id"], upload["rows"], upload["format"], 1, None)])
         self.assertIn(upload["id"], [d["id"] for d in await self.get("datasets")])
         restored = await self.get(f"runs/{run['id']}")
-        self.assertEqual((restored["status"], restored["type"], restored["project"], restored["model"], restored["dataset"]),
-                         ("succeeded", "sft", project["id"], "/models/tiny", upload["id"]))
+        self.assertEqual((restored["status"], restored["type"], restored["project"], restored["model"], [d["id"] for d in restored["datasets"]]),
+                         ("succeeded", "sft", project["id"], "/models/tiny", [upload["id"]]))
         self.assertEqual(restored["progress"], 1.0)
         self.assertTrue(restored["checkpoints"])
         self.assertEqual([p["id"] for p in await self.get("projects")], [project["id"]])
@@ -1417,7 +2054,7 @@ class OnlineDownloadTests(ApiTestCase):
     online = True
 
     async def test_settings_and_a_download_run(self):
-        self.assertEqual(await self.get("settings"), {"online": True})
+        self.assertEqual(await self.get("settings"), {"online": True, "prepare": False, "sources": True})
         answer = await self.post("downloads", {"kind": "model", "repository": "Qwen/Qwen3-0.6B", "revision": "v1"}, expect=201)
         job = self.runner.jobs[0]
         self.assertEqual(job, {"id": answer["id"], "account": "alice", "type": "download", "kind": "model",

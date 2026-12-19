@@ -95,8 +95,14 @@ def images(settings: config.Settings, namespace: str) -> tuple[str, ...]:
     tag = config.namespace_name(namespace) or "latest"
     names = [image for component in COMPONENTS if enabled(settings, component.name) for image in component.images]
     names += [training.IMAGE] if training.enabled(settings) else []
+    names += [training.PREPARE_IMAGE] if prepare_enabled(settings) else []
 
     return tuple(f"{name}:{tag}" for name in dict.fromkeys(names))
+
+
+# The data-preparation image is built and offered with Luntu only when [research.ui] prepare is true (SYS-5).
+def prepare_enabled(settings: config.Settings) -> bool:
+    return settings.research_ui_prepare and enabled(settings, "ui")
 
 
 # Select the services whose builds produce the needed images.
@@ -107,6 +113,8 @@ def builders(settings: config.Settings) -> tuple[str, ...]:
     # The worker image comes from its own build service, also when only the training commands need it.
     if training.enabled(settings) and training.WORKER_SERVICE not in builds:
         builds.append(training.WORKER_SERVICE)
+    if prepare_enabled(settings):
+        builds.append(training.PREPARE_SERVICE)
 
     return tuple(builds)
 
@@ -117,6 +125,9 @@ def problem(settings: config.Settings) -> str | None:
     if enabled(settings, "telemetry") and not any(enabled(settings, name) for name in DASHBOARDS):
         return ("[insight.telemetry] forwards to OpenLIT: enable [insight.openlit], "
                 "or set [insight.telemetry] enabled = false.")
+
+    if settings.research_ui_prepare and settings.research_ui_sources_dir is None:
+        return "[research.ui] prepare = true needs a dataset sources folder: set [research.ui] sources_dir."
 
     return None
 
@@ -159,10 +170,10 @@ def web_url(address: str, port: int) -> str:
     return f"http://{host}:{port}"
 
 
-# Luntu's gate is named by its literal loopback address: a cookie is shared by every port of one host name, so the
-# session cookie of the gate must not reach Open WebUI or OpenLIT, which are printed as localhost.
+# Luntu is served below /loaf/ so its gate session cookie, scoped to that path, is not sent to the other local
+# services that share the loopback host name on their own ports.
 def research_url(port: int) -> str:
-    return f"http://127.0.0.1:{port}"
+    return f"{web_url('127.0.0.1', port)}/loaf/"
 
 
 # The address that browsers use for a dashboard: its https url behind a reverse proxy, else its published port.
@@ -292,8 +303,10 @@ def compose_files(settings: config.Settings) -> tuple[Path, ...]:
     if enabled(settings, "ui"):
         # The measurement worker reaches the serving Ollama over an internal network.
         files += (assets.DATA_DIR / "compose.research-llm.yml",)
-        if settings.research_ui_data_dir is not None:
-            files += (assets.DATA_DIR / "compose.research-data.yml",)
+        if settings.research_ui_sources_dir is not None:
+            files += (assets.DATA_DIR / "compose.research-sources.yml",)
+            if settings.research_ui_prepare:
+                files += (assets.DATA_DIR / "compose.research-prepare.yml",)
         if settings.research_ui_online:
             files += (assets.DATA_DIR / "compose.research-online.yml",)
     return files

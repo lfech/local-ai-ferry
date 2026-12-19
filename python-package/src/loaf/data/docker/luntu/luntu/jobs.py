@@ -1,8 +1,10 @@
 """Typed jobs of Luntu's runner: validation against the MS-SWIFT schema, path rules and the worker command line.
 
-Pure and free of aiohttp. A job is a dict `{id, account, project, type, model, dataset, arguments, gpus, autobatch}`;
-a download job is `{id, account, type: "download", kind, repository, revision}`. Every refusal is a sentence in the list
-that `validate_job` returns, so one request shows all its problems at once.
+Pure and free of aiohttp. A training job is a dict `{id, account, project, type, model, datasets, arguments, gpus,
+autobatch}`; a download job is `{id, account, type: "download", kind, repository, revision}`; a prepare job is
+`{id, account, type: "prepare", source, dataset}`; an export job is `{id, account, project, type: "export", checkpoint,
+name}`. Every refusal is a sentence in the list that `validate_job` returns, so one request shows all its problems at
+once.
 """
 
 import json
@@ -11,15 +13,53 @@ import posixpath
 import re
 
 # RUI-8
-TRAIN_TYPES = {"train-pt": "pt", "train-sft": "sft"}
+TRAIN_TYPES = {"train-pt": "pt", "train-sft": "sft", "train-rlhf": "rlhf"}
 DOWNLOAD_TYPE = "download"
+# A prepare job turns one subfolder of the dataset sources into a pt corpus in a new dataset folder (RUI-15).
+PREPARE_TYPE = "prepare"
+# An export job converts one checkpoint below ui/ to GGUF and registers it with Ollama under a free chat model name
+# (RUI-17, EXP-5).
+EXPORT_TYPE = "export"
+EVALUATE_TYPE = "evaluate"
+# A promote job merges a full-parameter or LoRA checkpoint into a new research model folder below /models (G4).
+PROMOTE_TYPE = "promote"
+OLLAMA_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,127})?")
+RESEARCH_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+EXPORT_PENDING = ".pending-"
+SOURCE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._-]{0,127}")
 # Arguments that load code, reach outside or publish: never accepted (RUI-12), whatever the form or the YAML says.
 # `local_repo_path` points MS-SWIFT at a source repository to load model code from; `extra_eval_args` passes arbitrary
 # EvalScope task settings (backends, judge endpoints) that Luntu's offline evaluation never needs.
 # `model_kwargs` sets each key as an environment variable of the worker; only an upstream blocklist guards that (RUI-12).
 REFUSED = ("external_plugins", "custom_register_path", "trust_remote_plugins", "push_to_hub", "hub_token", "use_hf",
            "use_ray", "ray_exp_name", "device_groups", "local_repo_path", "extra_eval_args",
-           "model_kwargs")
+           "model_kwargs",
+           "advantage_estimator", "advantage_reweight", "async_generate", "center_rewards_coefficient", "chord_enable_phi_function", "chord_mu_decay_steps",
+           "chord_mu_peak", "chord_mu_valley", "chord_mu_warmup_steps", "chord_sft_dataset", "chord_sft_per_device_train_batch_size", "cliprange",
+           "cliprange_value", "completion_length_limit_scope", "cosine_max_len", "cosine_max_len_value_correct", "cosine_max_len_value_wrong", "cosine_min_len_value_correct",
+           "cosine_min_len_value_wrong", "cpo_alpha", "delta", "desirable_weight", "discopop_tau", "dynamic_sample",
+           "enable_flattened_weight_sync", "epsilon", "epsilon_high", "fipo_clip_high_only", "fipo_clip_range", "fipo_decay_rate",
+           "fipo_safety_threshold", "gamma", "generation_batch_size", "gkd_logits_topk", "gym_env", "importance_sampling_level",
+           "kl_coef", "kl_in_reward", "label_smoothing", "lam", "ld_alpha", "lmbda",
+           "local_rollout_forward_batch_size", "log_completions", "log_entropy", "log_rollout_offpolicy_metrics", "loss_weights", "max_completion_length",
+           "max_resample_times", "max_turns", "min_p", "missing_eos_penalty", "move_model_batches", "multi_turn_scheduler",
+           "num_generations", "num_generations_eval", "num_iterations", "num_mini_batches", "num_ppo_epochs", "num_sample_generations",
+           "off_policy_sequence_mask_delta", "offload_model", "offload_optimizer", "offload_teacher_model", "overlong_filter", "real_tau",
+           "ref_adapters", "ref_model", "ref_model_mixup_alpha", "ref_model_revision", "ref_model_sync_steps", "ref_model_type",
+           "repetition_max_penalty", "repetition_n_grams", "response_length", "reward_adapters", "reward_funcs", "reward_model",
+           "reward_model_plugin", "reward_model_revision", "reward_model_type", "reward_template", "reward_weights", "rlsd_lambda",
+           "rlsd_lambda_decay_steps", "rlsd_lambda_warmup_steps", "rlsd_negative_only", "rlsd_reweight_clip_range", "rollout_importance_sampling_mode", "rollout_importance_sampling_threshold",
+           "rpo_alpha", "scale_rewards", "sdar_gate_beta", "sdar_loss_coef", "seq_kd", "sft_alpha",
+           "simpo_gamma", "sleep_level", "soft_cache_length", "soft_max_length", "steps_per_generation", "sync_ref_model",
+           "tau_neg", "tau_pos", "teacher_adapters", "teacher_deepspeed", "teacher_kl_coef", "teacher_model",
+           "teacher_model_revision", "teacher_model_server", "teacher_model_type", "teacher_tag_key", "top_entropy_quantile", "undesirable_weight",
+           "use_gym_env", "use_vllm", "vf_coef", "vllm_data_parallel_size", "vllm_disable_cascade_attn", "vllm_disable_custom_all_reduce",
+           "vllm_enable_expert_parallel", "vllm_enable_lora", "vllm_enable_prefix_caching", "vllm_enforce_eager", "vllm_engine_kwargs", "vllm_gpu_memory_utilization",
+           "vllm_limit_mm_per_prompt", "vllm_max_lora_rank", "vllm_max_model_len", "vllm_max_num_seqs", "vllm_mm_processor_cache_gb", "vllm_mode",
+           "vllm_pipeline_parallel_size", "vllm_quantization", "vllm_reasoning_parser", "vllm_server_base_url", "vllm_server_group_port", "vllm_server_host",
+           "vllm_server_pass_dataset", "vllm_server_port", "vllm_server_timeout", "vllm_speculative_config", "vllm_tensor_parallel_size", "vllm_use_async_engine",
+           "wandb_log_unique_prompts", "whiten_rewards"
+           )
 REFUSED_PREFIXES = ("hub_", "swanlab_")
 # Arguments that the job itself sets; the form must not contain them.
 # `check_model` is off: with it MS-SWIFT asks www.modelscope.cn whether the local model is the latest (about 8 s of
@@ -30,6 +70,7 @@ MANAGED = ("model", "dataset", "output_dir", "check_model")
 # dataset folders at /datasets/accounts/ID, the settings layers' samples at /datasets/samples and the downloaded
 # datasets at /datasets/hub.
 DATA_ROOTS = ("/datasets",)
+MAX_DATASETS = 16
 DATASET_ARGUMENTS = ("val_dataset", "cached_dataset", "cached_val_dataset", "custom_dataset_info")
 PATH_ARGUMENTS = {
     "val_dataset": DATA_ROOTS, "cached_dataset": DATA_ROOTS, "cached_val_dataset": DATA_ROOTS,
@@ -68,7 +109,7 @@ def run_folder(job: dict) -> str:
 
 def dataset_mounts(job: dict) -> list[tuple[str, str]]:
     """`(target in the worker, subpath of the research datasets volume)` for every dataset path that the job uses."""
-    values = [job.get("dataset")]
+    values = list(job.get("datasets") or [])
     for name in DATASET_ARGUMENTS:
         value = (job.get("arguments") or {}).get(name)
         values.extend(value if isinstance(value, list) else [value])
@@ -93,6 +134,26 @@ def dataset_mounts(job: dict) -> list[tuple[str, str]]:
 def source_folder(job: dict) -> str:
     """The run folder of the same account that holds the checkpoint at /ckpt (a chained training step)."""
     return f"luntu/{job['account']}/{job['source']['project']}/{job['source']['run']}"
+
+
+# The normalized Ollama name of an export: lowercase, with the tag latest when none is given, or None when invalid.
+# RUI-17
+def export_name(value) -> str | None:
+    if not isinstance(value, str) or not OLLAMA_NAME.fullmatch(value):
+        return None
+    value = value.lower()
+    return value if ":" in value else f"{value}:latest"
+
+
+# The folder of exports/ that holds one chat model's export: the Ollama name, with a tag other than latest after @.
+def export_folder(name: str) -> str:
+    repository, _, tag = name.partition(":")
+    return repository if tag == "latest" else f"{repository}@{tag}"
+
+
+# The pending folder that the conversion worker writes before the registration succeeds.
+def export_pending(name: str) -> str:
+    return f"{EXPORT_PENDING}{export_folder(name)}"
 
 
 def uses_checkpoint(job: dict) -> bool:
@@ -226,7 +287,10 @@ def validate_arguments(arguments, fields: dict[str, dict]) -> tuple[dict, list[s
 
 def validate_ids(job: dict) -> list[str]:
     errors = []
-    for key, pattern in (("id", JOB_ID), ("account", NAME)) + ((("project", JOB_ID),) if job.get("type") != DOWNLOAD_TYPE else ()):
+    workspace_export = job.get("type") == EXPORT_TYPE and job.get("model") is not None and job.get("checkpoint") is None
+    needs_project = job.get("type") not in (DOWNLOAD_TYPE, PREPARE_TYPE, EVALUATE_TYPE, PROMOTE_TYPE) and not workspace_export
+    fields = (("id", JOB_ID), ("account", NAME)) + ((("project", JOB_ID),) if needs_project else ())
+    for key, pattern in fields:
         if not isinstance(job.get(key), str) or not pattern.fullmatch(job[key]):
             errors.append(f"{key} is missing or malformed")
     return errors
@@ -245,7 +309,81 @@ def validate_download(job: dict) -> list[str]:
     return errors
 
 
-def validate_job(job, schemas: dict[str, dict[str, dict]], *, online: bool = False) -> list[str]:
+def validate_prepare(job: dict) -> list[str]:
+    """A source is the plain name of a subfolder of the dataset sources, never a path; the output is a dataset id."""
+    errors = []
+    source = job.get("source")
+    if not isinstance(source, str) or not SOURCE_NAME.fullmatch(source) or source.endswith((" ", ".")) or ".." in source:
+        errors.append("source must be the name of a subfolder of the dataset sources")
+    if not isinstance(job.get("dataset"), str) or not JOB_ID.fullmatch(job["dataset"]):
+        errors.append("dataset must be the id of the new dataset")
+    return errors
+
+
+# RUI-17, RUI-18
+def validate_export(job: dict) -> list[str]:
+    """An export names either a checkpoint of the job's own training below ui/ or a research model below /models, and a
+    normalized free Ollama name."""
+    errors = []
+    account, project = job.get("account"), job.get("project")
+    checkpoint, model = job.get("checkpoint"), job.get("model")
+    if checkpoint is not None and model is not None:
+        errors.append("an export names either a checkpoint or a research model, not both")
+    elif model is not None:
+        if not isinstance(model, str) or not MODEL_PATH.fullmatch(model):
+            errors.append("model must be /models/NAME or /models/hub/NAME")
+    else:
+        pattern = None
+        if isinstance(account, str) and isinstance(project, str):
+            pattern = rf"luntu/{re.escape(account)}/{re.escape(project)}/[a-z0-9]{{4,40}}/checkpoint-\d+"
+        if not isinstance(checkpoint, str) or pattern is None or not re.fullmatch(pattern, checkpoint):
+            errors.append("checkpoint must be luntu/ACCOUNT/PROJECT/RUN/checkpoint-N of the job's account and project")
+    name = job.get("name")
+    normalized = export_name(name)
+    if normalized is None or normalized != name:
+        errors.append("name must be a normalized Ollama model name with a tag, such as model:latest")
+    return errors
+
+
+def validate_evaluate(job: dict) -> list[str]:
+    """An evaluation names a checkpoint of the job's own account and research models to score it and its base model."""
+    errors = []
+    account = job.get("account")
+    checkpoint = job.get("checkpoint")
+    pattern = (rf"luntu/{re.escape(account)}/[a-z0-9]{{4,40}}/[a-z0-9]{{4,40}}/checkpoint-\d+"
+               if isinstance(account, str) and NAME.fullmatch(account) else None)
+    if not isinstance(checkpoint, str) or pattern is None or not re.fullmatch(pattern, checkpoint):
+        errors.append("checkpoint must be luntu/ACCOUNT/PROJECT/RUN/checkpoint-N of the job's account")
+    base = job.get("base_model")
+    if base is not None and (not isinstance(base, str) or not MODEL_PATH.fullmatch(base)):
+        errors.append("base_model must be /models/NAME or /models/hub/NAME")
+    models = job.get("models")
+    if (not isinstance(models, list) or not 1 <= len(models) <= 2 or len(set(models)) != len(models)
+            or any(item not in ("checkpoint", "base") for item in models)):
+        errors.append("models must list checkpoint, base or both")
+    elif "base" in models and base is None:
+        errors.append("base_model is needed to evaluate the base model")
+    limit = job.get("limit")
+    if limit is not None and (not isinstance(limit, int) or isinstance(limit, bool) or not 0 < limit <= 10000):
+        errors.append("limit must be a positive number of samples up to 10000")
+    return errors
+
+
+def validate_promote(job: dict) -> list[str]:
+    """A promotion names a checkpoint of the job's own account and a new research model name below /models."""
+    errors = []
+    account, checkpoint = job.get("account"), job.get("checkpoint")
+    pattern = (rf"luntu/{re.escape(account)}/[a-z0-9]{{4,40}}/[a-z0-9]{{4,40}}/checkpoint-\d+"
+               if isinstance(account, str) and NAME.fullmatch(account) else None)
+    if not isinstance(checkpoint, str) or pattern is None or not re.fullmatch(pattern, checkpoint):
+        errors.append("checkpoint must be luntu/ACCOUNT/PROJECT/RUN/checkpoint-N of the job's account")
+    name = job.get("name")
+    if not isinstance(name, str) or not RESEARCH_NAME.fullmatch(name) or name == "hub":
+        errors.append("name must be a new research model name of lowercase letters, digits, dots, hyphens and underscores")
+    return errors
+
+
+def validate_job(job, schemas: dict[str, dict[str, dict]], *, online: bool = False, prepare: bool = False) -> list[str]:
     """Every reason to refuse a job; an empty list means it may be queued. `schemas` maps `pt` and `sft` to fields (RUI-8, RUI-10)."""
     if not isinstance(job, dict):
         return ["the job must be an object"]
@@ -253,9 +391,17 @@ def validate_job(job, schemas: dict[str, dict[str, dict]], *, online: bool = Fal
     kind = job.get("type")
     if kind == DOWNLOAD_TYPE:
         return errors + ([] if online else ["downloads are not enabled"]) + validate_download(job)
+    if kind == PREPARE_TYPE:
+        return errors + ([] if prepare else ["data preparation is not enabled"]) + validate_prepare(job)
+    if kind == EXPORT_TYPE:
+        return errors + validate_export(job)
+    if kind == EVALUATE_TYPE:
+        return errors + validate_evaluate(job)
+    if kind == PROMOTE_TYPE:
+        return errors + validate_promote(job)
     command = TRAIN_TYPES.get(kind)
     if command is None:
-        return errors + [f"type must be one of {', '.join([*TRAIN_TYPES, DOWNLOAD_TYPE])}"]
+        return errors + [f"type must be one of {', '.join([*TRAIN_TYPES, DOWNLOAD_TYPE, PREPARE_TYPE, EXPORT_TYPE, EVALUATE_TYPE, PROMOTE_TYPE])}"]
     model = job.get("model")
     if not isinstance(model, str) or not (MODEL_PATH.fullmatch(model) or CHECKPOINT_PATH.fullmatch(model)):
         errors.append("model must be /models/NAME, /models/hub/NAME or /ckpt/checkpoint-N")
@@ -264,7 +410,11 @@ def validate_job(job, schemas: dict[str, dict[str, dict]], *, online: bool = Fal
         if not (isinstance(source, dict) and all(isinstance(source.get(k), str) and JOB_ID.fullmatch(source[k])
                                                  for k in ("project", "run"))):
             errors.append("a checkpoint under /ckpt needs the source project and run")
-    errors += [reason] if (reason := check_dataset_path(job.get("dataset"), "dataset")) else []
+    chosen = job.get("datasets")
+    if not isinstance(chosen, list) or not 0 < len(chosen) <= MAX_DATASETS or len(set(chosen)) != len(chosen):
+        errors.append(f"datasets must list 1 to {MAX_DATASETS} different dataset files")
+    else:
+        errors += [reason for item in chosen if (reason := check_dataset_path(item, "dataset"))]
     _, argument_errors = validate_arguments(job.get("arguments"), schemas[command])
     errors += argument_errors
     gpus = job.get("gpus")
@@ -278,6 +428,10 @@ def validate_job(job, schemas: dict[str, dict[str, dict]], *, online: bool = Fal
             errors.append("autobatch.global_batch must be a whole number up to 4096")
         elif batch.get("auto") and not isinstance(batch.get("model"), dict):
             errors.append("an automatic batch needs the model's memory facts")
+        elif batch.get("row_tokens") is not None and not (isinstance(batch["row_tokens"], int)
+                                                           and not isinstance(batch["row_tokens"], bool)
+                                                           and batch["row_tokens"] > 0):
+            errors.append("autobatch.row_tokens must be a positive whole number")
     return errors
 
 
@@ -338,7 +492,7 @@ def evaluation_files(arguments: dict) -> list[str]:
 def swift_arguments(job: dict, batch: dict | None = None) -> dict:
     """The complete arguments of a training job: the user's, the job's fixed ones and the batch values."""
     arguments = dict(job.get("arguments") or {})
-    arguments.update(model=job["model"], dataset=[job["dataset"]], output_dir="/out", check_model=False)
+    arguments.update(model=job["model"], dataset=list(job["datasets"]), output_dir="/out", check_model=False)
     if batch:
         arguments.update(per_device_train_batch_size=batch["per_device_batch"],
                          gradient_accumulation_steps=batch["grad_accum"])

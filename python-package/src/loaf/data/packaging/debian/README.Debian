@@ -15,10 +15,11 @@ system deployment. Exports in @SYSTEM_DATA_DIR@/exports are readable by that gro
 so any member can import them. Each export folder includes the standalone
 executable that the package carries, so it imports on hosts without loaf. Importing settings into @SYSTEM_CONFIG_DIR@ needs root:
 'sudo /usr/bin/loaf --system import --archive PATH'. Imported settings, installers and the
-terminal server key stay readable by the docker group. The terminal server key
-is @SYSTEM_CONFIG_DIR@/terminal-server.key.
+terminal server key stay readable by the docker group; all secret files of the deployment are in
+@SYSTEM_CONFIG_DIR@/secrets. The terminal server key
+is @SYSTEM_CONFIG_DIR@/secrets/terminal-server.secret.
 When import replaces it, the previous key is kept as
-@SYSTEM_CONFIG_DIR@/terminal-server.key.old.
+@SYSTEM_CONFIG_DIR@/secrets/terminal-server.secret.old.
 
 Start the offline deployment at boot after building or importing its images:
 

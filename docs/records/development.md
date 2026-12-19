@@ -9,6 +9,148 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-19 02:30 CET — Safe processable file types in Prepare
+
+- `dataprep/route.py` now routes `.docm`, `.xlsm`, `.pptm`, `.fodt`, `.fods`, `.fodp`, `.xhtml`, Markdown variants
+  (`.markdown`, `.mdown`, `.mkd`) and `.tsv` to Docling; `.ndjson` and `.jsonlines` pass through the JSONL `text`
+  route; additional notes, captions, mail, code, template and infrastructure suffixes are read as text.
+- `convert_docling.py` maps the macro-enabled Office and flat OpenDocument formats through LibreOffice, copies
+  XHTML/Markdown aliases to extensions Docling recognizes, and converts TSV to CSV for Docling's table reader.
+- Jupyter notebooks are rendered from their Markdown/code cells instead of raw JSON, dropping outputs, metadata and
+  base64 attachments; NDJSON rows keep their actual extension as `type`.
+- Tests: dataprep unit tests 30 OK, 5 opt-in skips; Docker image rebuilt with the updated scripts.
+
+## 2026-12-19 02:25 CET — Research model promotion, checkpoint deletion and localhost URL
+
+- Research models can be created from a checkpoint on the Models page (`POST /api/models/promote`, typed `promote`
+  runner job): a root helper stages a hidden folder below `/models`, a networkless worker merges LoRA or copies a
+  full-parameter checkpoint into it, and the helper publishes `/models/NAME` with a verified `loaf-model.json`.
+  Existing models are never overwritten; failed or cancelled jobs remove the staging folder.
+- Checkpoints can be deleted from the Models page checkpoint groups, the Checkpoints page, the training Evaluate
+  stage and the run detail checkpoint table (`POST /api/checkpoints/delete`); deletion refuses while an active job
+  references the checkpoint, and removes only the checkpoint folder.
+- Deleted projects and runs are tombstoned in the Luntu ledger so the 30-second volume re-index no longer restores
+  a deleted training (`restored-p…`) from old run folders or deleted runs.
+- The Luntu gate and Svelte app live below `/loaf/` and the session cookie is scoped to `Path=/loaf`; the other local
+  services stay on `localhost`, and Luntu now prints `http://localhost:3002/loaf/`. Root paths redirect to `/loaf/`,
+  paths outside the prefix never reach Luntu, and old root paths return 404. Root-owned research models can be renamed
+  live through the root helper.
+- The training actions dropdown in the sidebar is icon-sized and closes on outside clicks and Escape.
+- Verified: targeted suites and browser mock walk pass; live rename of root-owned `qwen2.5-0.5b-instruct` works,
+  live promotion of `checkpoint-130` published a research model and was removed after the test, checkpoint deletion
+  endpoint checked, and the restored training stayed gone after the re-index interval.
+## 2026-12-19 01:50 CET — Ollama rename/delete body parsing and Enter key
+
+- Fixed the runner's `ollama_delete`/`ollama_rename` handlers to parse JSON request bodies instead of an undefined
+  `body` helper, which returned a plain 500 and surfaced as `runner is not reachable: ContentTypeError`; the Luntu
+  runner client now parses even non-JSON responses without misclassifying them as network failures.
+- Rename fields in the Models page and sidebar accept Enter (Escape cancels). Live verified: missing model returns a
+  clear `Ollama has no model` error; renaming the test export to a temporary name and back succeeds.
+
+## 2026-12-19 01:42 CET — Session persistence, inline job detail and build fix
+
+- Fixed the Luntu Dockerfile line continuation after `install -d /opt/luntu`, which broke `loaf build` on the new `/gate`
+  directory line.
+- The gate saves signed-in sessions atomically, owner-only, on the new `gate-sessions` volume (`/gate/sessions.json`)
+  with wall-clock expiry; sessions survive a container/deployment restart and disappear with their 12 h expiry or account
+  removal. Added session and compose tests.
+- Selecting a previous training step now opens its full job detail inline on the training page (selected stage also
+  survives reload); RunCard and RunDetail offer Cancel, Repeat and Delete (`DELETE /api/runs/{id}` keeps generated
+  resources), so actions are available for finished, failed, cancelled and running jobs.
+- Verified: fast suite 1153 OK, 88 skipped; frontend check/build and browser mock checks pass; live cookie still returns
+  `/api/me` after `loaf restart` and sessions.json is mode 600 owner 1000.
+
+## 2026-12-19 01:35 CET — Checkpoints/Evaluation flow, navigation polish and live evaluation
+
+- Luntu screens: Actions, Resources (Datasets, Models, Jobs) and Checkpoints sidebar sections; resignaling the former
+  Runs page as Jobs and Evaluation as the grouped Checkpoints page. Training names are inline-renamable in the title and
+  from each training's sidebar menu (rename/delete); sidebar resizes with the mouse and the 80 %-width page fits the
+  checkpoint paths without wrapping; account menu closes on an outside click.
+- Evaluation: checkpoints grouped per training run with date/model/datasets, detailed stats and evaluation runs; a new
+  disposable `evaluate` runner job converts and registers the checkpoint and base model temporarily on `research-llm`,
+  runs EvalScope on a chosen dataset or pasted question|answer prompts, stores scores/difference, and deletes the
+  temporary models. Live evaluation of checkpoint-130 with one prompt scored checkpoint 0.0172 vs base 0.0161.
+- Models/Runs: Ollama model list is a separate delayed endpoint with skeleton placeholders in the Models table;
+  workspace export chooses training then checkpoint or research model; Ollama models can be renamed/deleted; GPU
+  utilization and host CPU usage show in the footer; training ETA and prepare skipped/failed percentages show beside
+  the progress bar; prepared reports include a skipped-file list.
+- Error handling: unknown pages use a funny Svelte error page in the Luntu palette, the gate renders a matching HTML
+  502 page, and finished jobs without retained logs say the log is not available instead of waiting for output.
+- Docs/requirements updated (RUI-18–21). Fast suite 1152 OK, 88 skipped; frontend check/build and mock browser checks
+  pass.
+
+## 2026-12-19 00:55 CET — Generic run titles with model and dataset subtitles
+
+- Runs use generic type titles: `Export model to ollama`, `Continued pre-training`, `Fine-tuning`,
+  `Prepare dataset`, `Download model`/`Download dataset`; model and dataset names stay on the subtitle line below
+  the clickable name (export model name; training model and dataset names; prepare dataset name; download repository).
+- RunCard, run detail and Runs filters/sorts share the same title and detail helpers; mock and browser checks updated.
+
+## 2026-12-19 00:36 CET — Runs filters, Ollama models, evaluation stats
+
+- Runs screen shows explicit types (Training, Prepare, Download, Export), filters by type, name, project and status, and
+  sorts by column headers; the mock gained a second-project run and unique run IDs.
+- Models page lists the Ollama-served models from a fixed probe container on `research-llm` via the runner's new
+  `/ollama/models` endpoint; `/api/models` returns `ollama` and `ollama_error` and still lists research models when the
+  runner is down.
+- Evaluation shows epoch, training token accuracy, learning rate, gradient norm, every evaluation score, evaluation
+  step/time/samples-per-second and the evaluation data source (`holdout N% of training data` or `dataset NAME (limit
+  50)`). The default hold-out uses the reserved share of the training dataset; a validation dataset uses its own rows.
+- Updated `docs/research.md` for Runs, Models and Evaluation; tests and the browser mock pass.
+
+## 2026-12-18 23:25 CET — Luntu Release export job and connected run graphs
+
+- Shared Ollama API registration: new `swift/register.py` (`--check` and register; uploads blobs, `/api/create`, checks history/kept/other, resumes; HEAD skips an already stored blob); `training.registration_command` joins research-llm with pending export writable and history read-only; `loaf research export` requires a running serving profile and uses this path without stopping or restarting serving; tests add a local HTTP Ollama stand-in.
+- Luntu: typed `export` job validation, helper workers (prepare/discard/finish conversion reuse), runner check endpoint and phase/progress, Release APIs (default `<source model>-<project name>`, check new/replace/kept/other, POST export), run list and Release UI with name field/check/export jobs; requirements add RUI-17, reword EXP-5 and update RUI-6/RUI-8/RUI-10 and the RES-3 test.
+- Runs graphs: Chart.svelte renders a dot for every data point connected by the line from the first point, including newly streamed points; evaluation marks have a dashed connection.
+- Live default deployment: rebuilt images and restarted at 23:20. Export of r5a4a5a3d0814 checkpoint-10 as `qwen2.5-0.5b-instruct-test:latest` succeeded, reusing the pending GGUF; Ollama's start time was unchanged, an existing chat still answered, and Open WebUI's administrator model list shows the new model. The first attempt failed uploading an existing blob with a broken pipe; fixed with a HEAD existence check and retested.
+- Created `config/research/datasets/neorv32-qa.jsonl` (40 questions) and measured `test-pt-full` (0.0098) against the `qwen2.5-0.5b-instruct` baseline (0.0065).
+
+## 2026-12-18 23:20 CET — Dataset sources, Prepare, multiple datasets, sign-in page, admin account
+
+- Author decisions: the launcher's `data/` is the only "data dir"; `[research.ui] data_dir` became `sources_dir`
+  (default `<data dir>/datasets`, mounted read-only at `/sources`, blank turns it off). Each subfolder is one source:
+  Import when it holds only JSONL, otherwise Prepare. Prepare writes a `pt` corpus only. One CUDA image.
+- Prepare (RUI-15, RUI-16 new, unchecked; RUI-5, RUI-8, RUI-10 amended): optional `loaf/dataprep` image
+  (`[research.ui] prepare = true`, 9.9 GB) with Docling 2.159.1, LibreOffice, Data-Juicer 1.6.4 in its own venv and
+  gitleaks 8.30.1 (D32). A `prepare` job shares the training queue, mounts one subfolder read-only, has no network,
+  drops files with gitleaks findings, converts with Docling (GPU when free), cleans and deduplicates with Data-Juicer
+  and writes `data.jsonl`, `inventory.jsonl` and `report.json`.
+- Training steps take one or more datasets of one format (`datasets: [...]`, RUI-14 amended); the manifest records
+  each digest. The add-step picker closes with × or Escape. Luntu has a favicon, also served by the gate.
+- The sign-in page follows the system theme with a System/Light/Dark switch shared with Luntu and an inline SVG
+  picture; strict hash-based CSP. The sidebar shows `GPU N %` for one GPU.
+- Starting Luntu without accounts creates `admin` and prints its password (RUI-2 amended).
+- Status and transfer lines longer than the terminal wrapped, so each redraw printed a new copy; the description is
+  now cut with `…` to fit, keeping the bar and ETA visible.
+- Luntu run view: a grid of the charts MS-SWIFT logs (loss and token accuracy with evaluation markers, learning rate,
+  gradient norm, GPU memory, speed from `train_speed(s/it)`), drawn at real pixel size with rounded ticks
+  (`lib/Chart.svelte` replaces `LossChart.svelte`); metrics of the same step are merged. Prepare jobs print progress
+  lines that Luntu shows as a bar with the phase in the runs list, run page and sources box. The error banner clears
+  on navigation. The model list hides Hugging Face cache folders in `hub/`.
+- New guide `docs/system-requirements.md`; example dataset source `scripts/example-dataset.sh` (NEORV32 code,
+  setups, documentation as PDF, HTML, EPUB, CSV and LibreOffice-made office files; 34 MB).
+
+## 2026-12-18 22:40 CET — Secrets folder and issues 27–30
+
+- Author decision: every secret file that loaf manages moves to `config/secrets/` (`/etc/loaf/secrets/` in the
+  system deployment), named after its part with the suffix `.secret`: `terminal-server.secret`,
+  `insight-openlit.secret`, `research-ui-accounts.secret`, `research-ui-passwords.secret`,
+  `research-ui-signing.secret`, `research-ui-runner.secret`. Contents are unchanged. CFG-5, CFG-7 and RUI-3 were
+  amended with the author's approval. The folder is created by `setup.make_secrets_directory` (0700 in a project,
+  setgid 2770 group `docker` in the system deployment); config exports exclude the whole folder and any configured
+  secret path outside it; `loaf clean` keeps the folder; the Debian package creates and purges it. No migration
+  code: `docs/upgrade.md` lists the manual moves, and the checkout's live files were moved by hand. Archive member
+  names (`terminals/terminal-server.key`, `telemetry/*-secrets.env`) stay as they are.
+- A later step, kept as a direction only: one SQLite database `loaf.sqlite` for secrets and runtime settings. A test
+  showed that Compose 2.26.1 cannot inject environment-sourced secrets into read-only containers ("container rootfs
+  is marked read-only"), so secrets held only in memory need written files in RAM or a supervising loaf service.
+- Issue 27: `model rm` captures `ollama rm` and prints only loaf's result line. 28: the `models.ini` hint appears only
+  for names that the file lists. 29: Luntu estimates the batch from the dataset's longest row (characters / 3 + 32
+  tokens, capped at `max_length`), and a manual batch gets `fits` and "may not fit" from its estimate. 30: the
+  training worker starts `swift` in its own process group and passes SIGTERM to the group, so `docker stop` ends
+  torchrun's ranks at once; the runner's stop timeout is 10 s instead of 20 s.
+
 ## 2026-12-18 21:45 CET — Author test rehearsed and rewritten
 
 - Author request: continue and finish the development of the author test after the handoff of 2026-12-18 20:15.
@@ -855,99 +997,3 @@ Earlier entries use the current names for commands, paths and artifacts.
   invariants and non-obvious trickery; blank lines separate guard, setup, phase and return boundaries.
 - No code was changed. Code token streams for Python and comment-stripped lines for the other languages match
   the snapshot taken before the pass. Data-only model examples and test fixture INIs were left unchanged.
-
-## 2026-12-05 14:45 CET — SLOC counter
-
-- `scripts/slocs.sh` counts tracked source files by language. It reports code, comment and blank lines, SLOC
-  without comments (code only) and SLOC with comments (code plus comment lines). Unknown text files such as
-  Markdown, JSON and images are skipped, and symlinks are counted once.
-
-## 2026-12-05 14:40 CET — Quiet downloads and updated completion
-
-- `loaf download` now runs MCPO preparation and research staging behind status lines. Without `-v` it prints
-  one line per step and writes the npm, adapter-download and staging details to `dist/logs/download.log`.
-  `-v` streams that output, and `-vv` also prints the external commands. The model download steps keep their
-  existing status lines.
-- The Bash completion is generated from the command tables, so it picked up `secrets` and
-  `--allow-secrets-printing`; the installed user completion was regenerated with `loaf completion install`.
-
-## 2026-12-05 14:30 CET — Test output levels, runtime estimates and loaf secrets
-
-- `loaf test` now shows one overall counter by default. `-v` adds each suite with its own counter and ETA;
-  `-vv` adds each test name and result. [Testing](../specification/testing.md#runtime-estimates)
-- Unmeasured tests get a rough first estimate from a per-group capability score, scaled to this host by a
-  factor fitted through the origin: `H = sum(c_i * t_i) / sum(c_i^2)` and `estimate_i = c_i * H`. Before the
-  first measurement `H` is `1`; the run starts with a note counting the estimated tests when any lack a real
-  measurement.
-- `loaf secrets` lists the login secrets and where they live: the Rauthy administrator password, the Open
-  WebUI, Langfuse and OpenLIT OIDC client secrets, and the terminal server key. With `-v` it asks before
-  printing values; `--allow-secrets-printing` skips the question for non-interactive use. Certificates, CA
-  keys and service database passwords are never printed. With login off it lists the first sign-up and the
-  Langfuse and OpenLIT defaults instead. [Command reference](../cli-help.md#secrets)
-
-## 2026-12-05 14:15 CET — Command output levels and the loaf.localhost administrator
-
-- The architecture now describes the status-line output: one line per step, output logged, `Note:`/`Warning:`
-  lines always shown, and a failure's tail plus log path. [Command output](../architecture.md#launcher)
-- `-v` is a count. `-v` streams the live output of the steps, so `loaf run`, `loaf stop` and `loaf restart`
-  (including its recreate pass) show Docker Compose's output as it arrives. `-vv` additionally prints the
-  external commands loaf calls, with their environment, in live runs and dry runs. Dry runs list descriptions
-  with `-v`.
-- `[login] tls_host` defaults to `loaf.localhost`, the default namespace plus `.localhost`, so the administrator
-  is `admin@loaf.localhost`. A named namespace uses `<namespace>.localhost`, and a real domain belongs behind a
-  TLS reverse proxy. Langfuse accepts the default; an explicit `localhost` still becomes
-  `admin@localhost.localdomain`.
-
-## 2026-12-05 14:05 CET — Faster startup and the login administrator from TLS_HOST
-
-- OpenLIT's ClickHouse no longer runs its init scripts on every start. The official entrypoint starts a
-  temporary server for them, which delayed OpenLIT by about a minute; leaving
-  `CLICKHOUSE_ALWAYS_RUN_INITDB_SCRIPTS` unset runs them only on an empty volume. A 120 s `start_period` covers
-  that first run, and the healthcheck intervals dropped from 5 s to 2 s so readiness is detected sooner.
-- `[login] admin_email` became `[login] tls_host`: the certificate host and the domain of the administrator's
-  email, `admin@TLS_HOST`. The default is `localhost`; a real domain is required behind an `https` URL, where
-  loaf checks that `tls_host` matches the URL host so the applications can verify the certificate. Rauthy and
-  OpenLIT take `admin@TLS_HOST`. Langfuse's validator rejects a domain without a dot, so with `localhost` its
-  init owner is `admin@localhost.localdomain`; a real domain makes all three share the login administrator.
-- With `[login] enabled = false`, the services return to their own defaults and sign-up as before.
-
-## 2026-12-05 13:55 CET — Research startup modes, login defaults and Rauthy MFA
-
-- `[research] enabled` accepts `false`, `true` or `manual`. `true` starts the services whose own section is
-  `true` with the serving profile; `manual` keeps the research hook and dispatcher on but starts every enabled
-  service only with `loaf run research`; `false` turns research off. The per-service modes stay, and the
-  status line names the master mode. [Research](../research.md#enable-research)
-- With `[login] enabled = false`, every application returns to its own defaults: Open WebUI restores the login
-  form and sign-up that loaf turned off, Langfuse keeps its generated `research@loaf.local` password and
-  sign-up, and OpenLIT keeps its `user@openlit.io` password and sign-up. With login enabled, Langfuse sign-up
-  is disabled as well, so the login service is the only account source.
-- Rauthy's administrator needs no second factor (`ADMIN_FORCE_MFA=false`); passkeys and email OTP stay
-  optional. Rauthy 0.38.0 has no TOTP provider, so `OTP_ENABLE=true` enables its email OTP, which needs an
-  SMTP server that loaf does not configure. The `[login] admin_passkey` setting is gone.
-
-## 2026-12-05 13:45 CET — Login service over plain HTTP and behind a reverse proxy
-
-- `[login] host` became `[login] url`. Blank keeps the login service on plain HTTP at
-  `http://login.localhost:PORT`, which browsers resolve to this machine without a hosts entry and without a
-  trusted certificate; `https://NAME` puts it behind a TLS reverse proxy. Before, the service always listened
-  with TLS, so a browser request to `http://localhost:3100` read the TLS handshake as garbage characters.
-- Rauthy now runs on the URL's scheme and port: plain HTTP by default, or plain HTTP for the proxy plus HTTPS
-  for the applications behind an `https` URL. The published port stays `[login] bind_address:[login] port`.
-  `COOKIE_MODE` is `danger-insecure` for plain HTTP, whose `__Host-` cookies a browser rejects outside its
-  localhost exception, and Rauthy's default `host` behind the proxy.
-- `loaf integration nginx` and `loaf integration apache2` print a second TLS site for the login service when
-  `[login] url` is `https`, at the URL's port, forwarding to the published plain HTTP port. An `http` URL must
-  name `[login] port`, which loaf checks.
-- OpenLIT's build patch accepts exactly the login issuer, so the default `http://login.localhost:PORT/auth/v1`
-  passes its Okta check. Settings, readiness, status and the docs use the URL instead of the old host.
-
-## 2026-12-05 13:09 CET — Setup status lines
-
-- `loaf setup` shows one line per part, `DESCRIPTION: [working]`, which ends as `[ok]`, `[skipped]` with the
-  reason, or `[failed]`. The paths and hints that a part reports follow its line. The output of APT, pip,
-  Docker and openssl goes to `logs/setup.log` in the deployment's data directory, which the last line names; a
-  failed part also shows the last 20 lines of its output. `--verbose` shows everything as before.
-  [CLI reference](../cli-help.md#setup)
-- Because APT's output is now hidden, `apt-get install` runs with standard input closed and keeps locally changed
-  configuration files instead of asking; sudo asks for its password on a line of its own.
-- The author kept the parts as they are: `loaf setup` already runs every part of an enabled service.

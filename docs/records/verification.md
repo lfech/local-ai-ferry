@@ -9,6 +9,64 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-19 02:30 CET — Prepare file types, notebooks and TSV
+
+- Quick suite: 1166 tests OK, 88 skipped. Dataprep unit tests: 30 OK, 5 opt-in Docker skips. Routing covers the new document/text/JSONL suffixes;
+  tests cover LibreOffice mappings, XHTML/Markdown aliases, TSV→CSV, notebook extraction without outputs, and the
+  Prepare flow with a notebook row.
+- Rebuilt `loaf/dataprep:latest` from the updated worker scripts.
+
+## 2026-12-19 02:25 CET — Promotion, checkpoint deletion, URL prefix and tombstone checks
+
+- Fast suite: 1163 tests OK, 88 skipped (after cleaning local frontend build artifacts); browser mock walk passed in
+  light and dark including new checkpoint deletion, promotion, icon-sized dropdown and outside-click checks;
+  `npm run check` and `npm run build` passed.
+- `./.venv/bin/loaf build && ./.venv/bin/loaf restart research` succeeded; ready output prints
+  `Luntu http://localhost:3002/loaf/`. Live gate login sets cookie `Path=/loaf`, `/` redirects to `/loaf/`, old
+  `/api/me` returns 404, and the app loads.
+- Live root-owned research model rename (`qwen2.5-0.5b-instruct` to a temporary name and back) succeeded.
+- Live promotion job `promote` from `luntu/admin/p1418a421fe45/rc305da395c0b/checkpoint-130` succeeded and listed
+  `/models/restored-checkpoint-model`; the test model folder and job were removed afterward. A missing-checkpoint
+  delete request returned 404; unit tests cover successful deletion and in-use protection.
+- After the re-index interval the previously restored `p1418a421fe45` training stayed absent; deleted-run tombstone
+  recorded. Frontend build artifacts were removed from the working tree after checks.
+## 2026-12-18 23:20 CET — Dataset sources, Prepare and Luntu UI changes
+
+- Fast suite: 1095 tests OK, 88 skipped. Frontend `npm run check` 0 errors, `npm run build` OK; browser walk against
+  the mock passes in light and dark.
+- `test_dataprep` Docker tests: 25 OK on the built image, GPU run on `cuda`: secret file dropped, VHDL duplicate
+  removed, PDF and DOCX converted, `--network none` blocks a connection.
+- Prepare worker run directly with the worker template flags on a copy of the NEORV32 source: 620 files, 457 rows
+  (5.7 M characters), GPU 2 min 40 s, CPU 8 min 40 s. `riscv-spec.pdf` (1209 pages) fails Docling's 1000-page limit.
+  The runner path was not exercised live.
+- `loaf-ui` rebuilt from the working tree with `prepare = true`: `run research` created `admin`, the gate serves the
+  favicon and the themed sign-in page, Luntu sees `/sources/neorv32`.
+- Prepare started from Luntu through the runner in `loaf-ui` on the NEORV32 source (626 files): succeeded on `cuda`,
+  459 rows. The first run showed that an ODT saved from HTML failed in LibreOffice ("no export filter" for a bare
+  `docx`); the worker now names the export filter, a fast test checks it, and the second run converted it.
+- Run view: fast suite 1103 OK, 88 skipped; `npm run check` 0 errors; browser walk against the mock passes (charts,
+  no horizontal scroll at 1280 and 800 px, prepare bar, banner cleared after navigation); dataprep Docker tests 27 OK
+  on a throwaway image. Live in the default deployment: run r5a4a5a3d0814 shows six charts with steps 1, 5 and 10 and
+  the evaluation markers, no horizontal scroll at 1280 and 800 px (the reported overflow was not reproduced).
+  The first live view lost the step-10 values (a later log entry of the same step replaced them) and printed the
+  16 GiB card as "20 GiB"; both fixed and re-checked.
+- Not verified: a live GPU cancel with the rebuilt worker, the Debian package.
+
+## 2026-12-18 22:40 CET — Secrets folder and issues 27–30
+
+- Fast suite after both changes: 1052 OK, 83 skipped (`RUN_DOCKER_TESTS=0`).
+- New tests: secrets folder modes in project and system mode, defaults of the three secret keys, config export
+  without the folder, cleanup keeping it; `RemoveScriptTests` with a fake `ollama`; the `models.ini` hint for a
+  listed, an unlisted and an invalid file; shorter rows lowering the batch estimate and a manual batch judged;
+  SIGTERM reaching a grandchild of `swift` within 15 s (fails after 60 s with the old handler).
+- `LuntuGpuEndToEndTests` (`RUN_DOCKER_TESTS=1 RUN_GPU_TESTS=1`): 3 OK in 102 s after the issue fixes; no test
+  resources left.
+- Live in the checkout: `loaf secrets` lists the moved files under `config/secrets/`.
+- Not tested: a live cancel on the GPU with a rebuilt worker image, the Debian package workflow with the new folder,
+  the restore of a terminal key from an older archive into the new folder on a real host.
+- Observation: the default deployment's containers and networks were removed at 22:07 CET while two developer agents
+  and the fast suite ran; the volumes stayed. The cause was not found (Docker's event log no longer reached back).
+
 ## 2026-12-18 21:45 CET — Author test rehearsal on the GPU host
 
 - Scope: the 20 steps of the [author test](../proposals/llm-research/author-test.md) on the RTX 4070 Ti SUPER (WSL2)
@@ -52,6 +110,54 @@ Older entries use the current command and project names in examples.
   regression tests. Remaining verification gaps: live `research export` retry with an existing Ollama model and a live
   check that the OpenLIT gate strips unrelated cookies were not rerun separately; author decisions and the author test
   remain.
+
+## 2026-12-19 01:50 CET — Rename route fix
+
+- Runner/backend tests pass; frontend browser mock checks pass with Enter-key model rename. Live Luntu API: missing
+  rename returned 502 with `Ollama has no model no-such-model:latest`; rename `qwen2.5-0.5b-instruct-test` to
+  `luntu-rename-temp` and back returned 200 twice. Build and restart passed.
+
+## 2026-12-19 01:42 CET — Session persistence and inline job detail
+
+- Fast suite: 1153 OK, 88 skipped. Gate tests: 23 OK including owner-only session file load/expiry across restarts.
+- Frontend `svelte-check` and build passed; mock browser checks passed light/dark including inline selected step staying on
+  the training page and action buttons. Live check: signed-in cookie returned `{"account":"admin"}` from `/api/me` after
+  `loaf restart`; `/gate/sessions.json` is `600` owner `1000:1000`.
+- `loaf build` is OK after the Luntu Dockerfile continuation fix.
+
+## 2026-12-19 01:35 CET — Checkpoints, evaluation job and navigation polish
+
+- Fast suite: 1152 OK, 88 skipped. Frontend `svelte-check` and build passed; mock `luntu_browser.py` checks passed in
+  light/dark including Checkpoints grouping/repeat, workspace export training→checkpoint, Ollama rename/delete,
+  skeleton placeholders, sidebar resize/menu styling, outside-click menu close, GPU/CPU footer figures and the funny
+  error page.
+- Live evaluation job rbcddca302f55 succeeded on a one-prompt dataset: checkpoint score 0.0172 vs base model 0.0161
+  (difference 0.0011), with both EvalScope metric maps and temporary model cleanup; GUI error/rename templates and
+  rename endpoint tests passed.
+- Gate error-page tests passed (22 gate tests); backend training rename, model export/delete/rename and checkpoint
+  selection tests passed.
+
+## 2026-12-19 00:55 CET — Generic run titles
+
+- Frontend `svelte-check` and build passed; mock `luntu_browser.py` checks passed light and dark for generic titles,
+  model/dataset subtitles, pointer filters and header sorting. Default deployment rebuilt and restarted.
+
+## 2026-12-19 00:36 CET — Runs filters, Ollama models, evaluation stats
+
+- Fast suite: 1147 OK, 88 skipped. Frontend `svelte-check` and build passed; the mock `luntu_browser.py` run passed
+  light and dark checks for Ollama models, Runs type/filter/sort and evaluation statistics.
+- Live default deployment after rebuild/restart: `/api/models` returned the Ollama models
+  (`granite-4.0-h-350m:latest`, `qwen2.5-0.5b-instruct-test:latest`, `test-pt-full:latest`) with family, parameter and
+  quantization fields; the checkpoint report included epoch 1.0, train token accuracy 0.69, grad norm 3.56, eval loss
+  1.8447, eval token accuracy 0.6946, eval step 10, runtime 0.788 s, 24.105 samples/s and
+  `evaluation_source: "holdout 5% of training data"`.
+
+## 2026-12-18 23:25 CET — Luntu export job live verification
+
+- Fast suite: 1145 OK, 88 skipped (agent sandbox fchown shim only). Frontend `svelte-check` and build passed; the mock `luntu_browser.py` run passed light and dark checks including export forms and chart dots/lines (developer result).
+- Live default deployment: rebuilt and restarted at 23:20. Luntu returned export info for run r5a4a5a3d0814 (`checkpoint-10`, default `qwen2.5-0.5b-instruct-test`); name checks returned `new` for the default, `replace` for `test-pt-full`, `other` for `granite-4.0-h-350m`.
+- Export job rc9fea9a61223 queued, reused the finished pending GGUF (skipped conversion), showed phase `Registering in Ollama` progress 0.75, and succeeded with progress 1.0. The Ollama container start time stayed 23:22:09 before and after, an existing granite chat answered "Hello", and the Open WebUI administrator `/api/models` listed `qwen2.5-0.5b-instruct-test:latest`. The first attempt failed with a broken pipe while uploading an already stored blob; `register.py` now checks HEAD and skips the upload, retested successfully.
+- NEORV32 measurement: `test-pt-full` scored 0.0098 and the `qwen2.5-0.5b-instruct` baseline 0.0065 on the new 40-question `neorv32-qa.jsonl` dataset (general_qa); the baseline temporary model was removed.
 
 ## 2026-12-18 19:45 CET — Test output, Debian package and fixture fixes
 
@@ -819,113 +925,3 @@ Older entries use the current command and project names in examples.
   the older local `latest` image, the WebUI case failed with direct `unittest`. Under `loaf test`, its precondition
   stops the run. Cleanup removed the namespaces, volumes and test image tags. The baseline passed 485 tests with
   68 opt-in skips. [Badge run](testing.md#2026-12-06-133251-0100--test-badge-run)
-
-## 2026-12-06 12:54 +0100 — Live Rauthy grant removal and bootstrap roles
-
-- A disposable namespace started only the login service from loaf's runtime files and the local Rauthy 0.38.0
-  image, on a separate login subnet. Test-only changes added a bootstrap API key and enabled the password grant on
-  the research client. A token for an account with `user` and `researcher` passed the controller's
-  `AccountAuth`. After `researcher` was removed, the same token received `403`. After restoration, it received the
-  same opaque owner. A disabled account and a token with a changed payload received `401`. The namespace,
-  volume and test image tag were removed.
-- Before the fix, an empty database listed `user` and `admin` twice. Rauthy seeds them before applying loaf's
-  bootstrap file. Users' user-info then repeated `user`, and deleting the second `user` role removed `user` from an
-  account. A restart with reconciliation added no further copies. After the fix, a fresh database and a
-  restart each listed `admin`, `rauthy_admin`, `researcher` and `user` once, and the grant checks passed again.
-- Not covered: a `loaf backup` and restore of login data, because this checkout has no standalone executable. The
-  check also did not use a live WebUI session for in-session removal. Its grant lookup uses the same user-info call.
-- The baseline passed 485 tests with 64 opt-in skips. [Badge run](testing.md#2026-12-06-125448-0100--test-badge-run)
-
-## 2026-12-06 12:47 +0100 — Token boundaries and legacy roles
-
-- Code review compared the WebUI, OpenLIT, research API and model-routing boundaries. Each service checks the
-  issuer, its client audience or session origin, the token type and expiry. The token and current grants then
-  pass through Rauthy's user-info endpoint. Each service denies access on lookup failure. The research API and
-  the WebUI inference handoff both derive `sha256(issuer/ NUL subject)`, and focused tests pin both derivations.
-- Searching the history found prefixed roles only in proposal text. The baseline `df639c0` bootstrapped
-  `admin` and `user`. The Rauthy service sets `BOOTSTRAP_RECONCILE`. Focused tests refuse `ferry_user` for WebUI
-  and `ferry_researcher` or a non-list role claim for the research API. No live Rauthy revocation was repeated
-  in this check. The recorded 11:12 and 11:36 checks cover WebUI revocation and queued-run authorization.
-- The baseline passed 485 tests with 64 opt-in skips. [Badge run](testing.md#2026-12-06-124747-0100--test-badge-run)
-
-## 2026-12-06 12:45 +0100 — Standalone WebUI account ownership
-
-- A disposable container ran the local `loaf/open-webui:latest` image with password sign-in and without the
-  login service. The image was built at 2026-12-05 18:54 +0100 from Open WebUI 0.13.4, before Ferry's login
-  patch. That patch is inactive without the login issuer. The first sign-up became administrator, and a second sign-up was refused with `403`. The
-  administrator created a user account, which saved a private chat.
-- With `ENABLE_ADMIN_CHAT_ACCESS` and `ENABLE_ADMIN_EXPORT` set to `false`, the signed-in administrator received
-  `401` for opening and listing that chat, exporting all chats and downloading the database. The user could open
-  their own chat but not export all chats. On the same volume, upstream defaults allowed the administrator all
-  four actions with `200`. The container and volume were removed.
-- Configuration checks already reject the research account API without login, research and controller, and
-  login without WebUI authentication. A Docker contract test confirms both settings in the offline and online
-  WebUI. Single-user mode was not exercised because it has no accounts.
-- The baseline passed 485 tests with 64 opt-in skips; the added Docker contract test is opt-in.
-  [Badge run](testing.md#2026-12-06-124522-0100--test-badge-run)
-
-## 2026-12-06 12:39 +0100 — OpenLIT local password and direct routes
-
-- The patched OpenLIT 2.2.0 image was built under a test tag and seeded against disposable volumes. A
-  deployment whose secret file lacked the password kept the upstream default. After the password was added,
-  the next start replaced the default. A password changed afterwards survived another start. A new deployment
-  never kept the default. The test container, volumes and image were removed.
-- A running container without the login service rejected `openlituser` for the administrator. It accepted the
-  generated password, and its session reached a protected API. The generated password did not admit
-  another account. The account showed instance administration.
-- The static Compose inventory covered all overlays. It found published ports only for WebUI, the login
-  service, OpenLIT, legacy Langfuse and the optional loopback research account API. Each of these requires
-  its own sign-in. Ollama shares networks only with WebUI without Rauthy, the router with Rauthy and the
-  research controller and collector with research enabled. Without Rauthy, the first Open WebUI sign-up becomes
-  administrator. That case remains in the standalone-mode checklist item. Terminal chat
-  containers were not probed live.
-- Focused tests covered secret creation, reading older files, adding the missing entry with mode `0600` and
-  the `loaf secrets` listing. The baseline passed 485 tests with 63 opt-in skips.
-  [Badge run](testing.md#2026-12-06-123935-0100--test-badge-run)
-
-## 2026-12-06 11:51 +0100 — Login-enabled Ollama router
-
-- A disposable CLI deployment downloaded `stories15m-moe:latest` and streamed its output on CPU for two
-  Rauthy users with WebUI model access. The same catalogue and model worked in offline and online profiles.
-  Running `loaf restart --cpu` without a profile recovered the active profile and kept its approved aliases. `loaf stop`
-  removed the test services, and fixture cleanup removed the test-only images and volumes.
-- A separate fixture installed an unapproved alias in the simulated backend and confirmed its exclusion
-  from listings and request routing. The router rejected an invalid assertion and a signed model-management
-  request. The upstream fixture checked that Ferry's assertion and WebUI credentials were absent from the
-  forwarded request. The offline WebUI could reach neither the raw service name nor its bridge IP. Rendered
-  Compose confirmed separate WebUI and Ollama networks in both profiles with
-  research, telemetry and MCPO overlays present.
-- The baseline passed 485 tests with 63 opt-in skips. This cycle qualified shared Ollama aliases. Tests for
-  private aliases and versioned artifacts follow their implementation.
-  [Badge run](testing.md#2026-12-06-115020-0100--test-badge-run)
-
-## 2026-12-06 11:41 +0100 — Inference identity handoff
-
-- A disposable fixture used Open WebUI 0.13.4, Rauthy 0.38.0 and an internal test receiver. The native Ollama
-  model listing and streaming routes reached the receiver with valid signed assertions for two real Rauthy
-  accounts. The receiver confirmed distinct opaque accounts during streaming even with browser-supplied
-  identity headers. Anonymous listing and streaming requests failed. The fixture made its simulated model
-  available to both users via Open WebUI's test-only model-access bypass setting. Production model
-  ownership and direct backend isolation remain outside this check.
-- Focused tests denied the wrong key, audience, HTTP method and request target, expired assertions, API-key
-  identities and forwarding to a different origin. The tested client used the pinned [Ollama request code](https://github.com/open-webui/open-webui/blob/v0.13.4/backend/open_webui/routers/ollama.py).
-- The baseline passed 485 tests with 63 opt-in skips. [Badge run](testing.md#2026-12-06-114125-0100--test-badge-run)
-
-## 2026-12-06 11:36 +0100 — Research account execution and downloads
-
-- Account fixtures checked a cold runner, stale adapters, independent retry keys and authorization before a
-  queued run starts. The account dispatcher calls used discovery and runner measurements without requesting
-  a runner load or reload. A passing private conformance run left the operator's qualification intact.
-  Reopening a store with a previously recorded private qualification dropped the qualification and retained
-  the private run and result.
-- The account HTTP fixture verified scoped listing, reading, cancellation and exports. It checked operator-key
-  denial on the account listener, wrong token audience, issuer, type, authorized party and expiry, and rejection
-  by the identity provider. Account downloads excluded raw responses, symbolic and hard links, and unrelated
-  files. These checks simulated the provider and runner to exercise the controller boundary. An additional
-  network-disabled check verified both link types in the packaged controller image.
-- The isolated CPU gate passed, and a live CLI check on run `20261206-103227-932156` verified `loaf research show`
-  and `loaf research export --with-raw` with the manifest, recipe, environment, result and all 18 raw responses.
-  The extended CPU gate passed in 146.939 seconds. After restoring `20261206-103506-312058`, the operator
-  CLI showed the original run and exported matching results, provenance files and all 18 raw observations.
-  Reproduction drift was 0 nats. The baseline passed 484 cases with 63 opt-in skips.
-  [Badge run](testing.md#2026-12-06-113452-0100--test-badge-run)
