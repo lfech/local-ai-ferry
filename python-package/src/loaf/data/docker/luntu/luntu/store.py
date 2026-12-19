@@ -50,6 +50,9 @@ class Store:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.executescript(SCHEMA)
 
+    def close(self):
+        self.db.close()
+
     def row(self, row) -> dict | None:
         if row is None:
             return None
