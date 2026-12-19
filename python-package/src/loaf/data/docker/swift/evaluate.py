@@ -108,7 +108,7 @@ def research_model_folder(path_text: str) -> Path:
 def load_text_rows(path: Path, limit) -> list[str]:
     """Read the first `limit` non-empty text rows of a PT JSONL dataset."""
     rows = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
         if not line.strip():
             continue
         try:

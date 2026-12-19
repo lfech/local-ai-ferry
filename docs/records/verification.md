@@ -9,6 +9,17 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-19 11:20 CET — Luntu sidebar and step dragging
+
+- `loaf test --badges`: 1178 tests, 88 skipped, none failed. New tests feed U+2028, U+2029 and U+0085 through dataset
+  rows, prompts and the results of the generate, evaluate and measure workers; they failed before the fix.
+- Luntu frontend: `svelte-check` found 0 errors and 0 warnings and `npm run build` succeeded.
+- `luntu_browser.py` against the fixture server passed 215 checks in light and dark. On the previous commit it failed
+  three checks per theme, all from outdated test sources: recipes without statistics, no preset route, and the preset
+  selector counted as a sixth setting. New checks cover the drag while it happens, Escape, release and arrow keys, and
+  the sidebar at 1280 and 780 px.
+- Not tested: a question and answer evaluation against the live Ollama, and the signed-in pages of the live Luntu.
+
 ## 2026-12-19 04:03 CET — Luntu sidebar logo
 
 - Luntu frontend `svelte-check` found 0 errors and 0 warnings and `npm run build` succeeded.

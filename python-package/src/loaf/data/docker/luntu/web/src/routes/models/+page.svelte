@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, ACTIVE, type ExportCheck, type Models, type OllamaModel, type Project, type Run } from '../../lib/api';
-	import { fail } from '../../lib/app.svelte';
+	import { can, fail } from '../../lib/app.svelte';
 	import { bytes, num } from '../../lib/util';
 	import DownloadBox from '../../lib/DownloadBox.svelte';
 	import RunCard from '../../lib/RunCard.svelte';
@@ -342,8 +342,10 @@
 	{#if m === null}
 		<div class="muted">Loading...</div>
 	{:else}
-		<h2>Download from Hugging Face</h2>
-		<DownloadBox kind="model" />
+		{#if can('m.download')}
+			<h2>Download from Hugging Face</h2>
+			<DownloadBox kind="model" />
+		{/if}
 
 		<h2>Research models (Luntu)</h2>
 		{#if m.models.length}
@@ -366,7 +368,7 @@
 									{#if renamingModel === x.path}
 										<button class="btn icon-btn" aria-label="Save model name" data-testid="research-rename-save" disabled={busy} onclick={() => saveModelRename(x)}><Icon name="check" /></button>
 										<button class="btn ghost icon-btn" aria-label="Cancel rename" onclick={() => (renamingModel = null)}><Icon name="close" /></button>
-									{:else}
+									{:else if can('m.edit')}
 										<button class="btn ghost icon-btn" title="Rename research model" aria-label="Rename {x.name}" data-testid="research-rename" disabled={busy} onclick={() => beginModelRename(x)}><Icon name="pencil" /></button>
 									{/if}
 								</td>
@@ -379,6 +381,7 @@
 			<p class="muted">No research model yet. Import one with <span class="mono">loaf model</span> on the host.</p>
 		{/if}
 
+		{#if can('r.run')}
 		<div class="card" data-testid="promote-model-form">
 			<h3>Create research model from checkpoint</h3>
 			<div class="row wrap">
@@ -409,6 +412,7 @@
 			<div class="small muted">Merges a LoRA checkpoint into its base model or copies a full-parameter checkpoint to /models/&lt;name&gt;. The new model appears under Research models (Luntu) and can be used as a training base or exported.</div>
 			{#if promoteError}<div class="small error" role="alert" data-testid="promote-error">{promoteError}</div>{/if}
 		</div>
+		{/if}
 		{#if promoteJobs.length}
 			<div class="stack" data-testid="promote-jobs">
 				{#each promoteJobs as r, i (r.id)}<RunCard run={r} index={i + 1} onchanged={() => { loadRuns().catch(fail); loadModels().catch(() => {}); }} />{/each}
@@ -429,6 +433,7 @@
 							{:else}
 								<strong>{group.name}</strong>
 							{/if}
+							{#if group.checkpoints[0]?.owner}<span class="muted small">{group.checkpoints[0].owner.name}</span>{/if}
 							<span class="muted small">{group.checkpoints.length} checkpoint{group.checkpoints.length === 1 ? '' : 's'}</span>
 						</div>
 						{#if open}
@@ -438,7 +443,7 @@
 									<tbody>
 										{#each group.checkpoints as c (c.path)}
 											<tr><td class="mono checkpoint-path">{c.path}</td><td>{c.step ?? ''}</td><td>{num(c.train_loss)}</td><td>{#if c.run_id !== undefined}<a href="#/jobs/{c.run_id}">Job</a>{/if}</td>
-												<td><button class="btn ghost icon-btn danger" title="Delete checkpoint" aria-label="Delete checkpoint {c.path}" data-testid="checkpoint-delete" disabled={deletingCheckpoint === c.path} onclick={() => removeCheckpoint(c.path)}><Icon name="trash" /></button></td></tr>
+												<td>{#if !c.read_only && can('r.run')}<button class="btn ghost icon-btn danger" title="Delete checkpoint" aria-label="Delete checkpoint {c.path}" data-testid="checkpoint-delete" disabled={deletingCheckpoint === c.path} onclick={() => removeCheckpoint(c.path)}><Icon name="trash" /></button>{/if}</td></tr>
 										{/each}
 									</tbody>
 								</table>
@@ -451,6 +456,7 @@
 			<p class="muted">Checkpoints appear when a training run saves them.</p>
 		{/if}
 
+		{#if can('r.publish')}
 		<h2>Export to OpenWebUI</h2>
 		<div class="card" data-testid="model-export-form">
 			<div class="row wrap">
@@ -501,6 +507,7 @@
 					data-reason={exportError ? 'error' : exportCheck?.reason ?? ''}>{checkLine()}</div>
 			{/if}
 		</div>
+		{/if}
 
 		{#if exportJobs.length}
 			<div class="stack" data-testid="model-export-jobs">
@@ -555,7 +562,7 @@
 									{#if renaming === x.name}
 										<button class="btn icon-btn" aria-label="Save name" disabled={busy} data-testid="ollama-rename-save" onclick={() => saveRename(x.name)}><Icon name="check" /></button>
 										<button class="btn ghost icon-btn" aria-label="Cancel rename" onclick={() => (renaming = null)}><Icon name="close" /></button>
-									{:else}
+									{:else if can('m.edit')}
 										<button class="btn ghost icon-btn" title="Rename model" aria-label="Rename {x.name}" disabled={busy} data-testid="ollama-rename" onclick={() => beginRename(x.name)}><Icon name="pencil" /></button>
 										<button class="btn ghost icon-btn danger" title="Delete model" aria-label="Delete {x.name}" disabled={busy} data-testid="ollama-delete" onclick={() => removeModel(x.name)}><Icon name="trash" /></button>
 									{/if}

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Prepare the system deployment directories and local service credentials.
+# Prepare the system deployment directories.
 set -e
 
 if [ "$1" = configure ]; then
@@ -16,18 +16,6 @@ if [ "$1" = configure ]; then
         @SYSTEM_DATA_DIR@/dist @SYSTEM_DATA_DIR@/dist/install-cache
     # Let every member refresh the installer caches, also those that an earlier setup created private.
     find @SYSTEM_DATA_DIR@/dist/install-cache -type d -exec chgrp "$group" {} + -exec chmod 2770 {} +
-    # The secrets folder is shared like the data directory: setgid, so that the group reads the keys it holds.
-    install -d -m 2770 -o root -g "$group" @SYSTEM_CONFIG_DIR@/secrets
-    # Create the bearer key only when missing, so upgrades keep it (CFG-6).
-    if [ ! -e @SYSTEM_CONFIG_DIR@/secrets/terminal-server.secret ]; then
-        /usr/bin/loaf --system setup terminal-server-key >/dev/null
-        chgrp "$group" @SYSTEM_CONFIG_DIR@/secrets/terminal-server.secret
-        chmod 0640 @SYSTEM_CONFIG_DIR@/secrets/terminal-server.secret
-    fi
-    # Only first installs create the enabled dashboards' secrets; upgrades keep them (PKG-5).
-    if [ -z "${2:-}" ]; then
-        /usr/bin/loaf --system setup insight-key >/dev/null
-    fi
     # Compile now so that root never leaves untracked bytecode in dist-packages.
     if command -v py3compile >/dev/null 2>&1; then
         py3compile -p loaf

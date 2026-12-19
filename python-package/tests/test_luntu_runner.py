@@ -1153,6 +1153,48 @@ class DownloadWorkerTests(unittest.TestCase):
         self.assertEqual([p.name for p in folder.iterdir()], ["o--n"])
 
 
+class LineSeparatorTests(unittest.TestCase):
+    """U+2028, U+2029 and U+0085 are legal inside a JSON string: only a newline ends a row of the workers' JSONL files."""
+
+    TEXT = "one\u2028two\u2029three\x85four"
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp(prefix="luntu-separators-"))
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        sys.path.insert(0, str(DATA / "docker/swift"))
+        self.addCleanup(sys.path.remove, str(DATA / "docker/swift"))
+
+    def load(self, path):
+        spec = importlib.util.spec_from_file_location(f"luntu_separators_{path.stem}", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def write(self, *rows):
+        path = self.folder / "data.jsonl"
+        path.write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows), encoding="utf-8")
+        return path
+
+    def test_the_evaluation_worker_reads_whole_rows(self):
+        path = self.write({"text": self.TEXT}, {"text": "plain"})
+        self.assertEqual(self.load(DATA / "docker/swift/evaluate.py").load_text_rows(path, None), [self.TEXT, "plain"])
+
+    def test_the_measurement_reads_whole_rows(self):
+        path = self.write({"question": self.TEXT, "answer": "A"})
+        self.assertEqual(self.load(DATA / "docker/swift/measure.py").dataset_type(path, None), "general_qa")
+
+    def test_the_generation_worker_reads_whole_responses(self):
+        generate = self.load(LUNTU / "luntu" / "workers" / "generate.py")
+
+        def infer(command, **options):
+            result = Path(command[command.index("--result_path") + 1])
+            result.write_text(json.dumps({"response": self.TEXT}, ensure_ascii=False) + "\n", encoding="utf-8")
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(generate.subprocess, "run", infer):
+            self.assertEqual(generate.swift_responses("/models/tiny", "transformers", ["prompt"], self.folder), [self.TEXT])
+
+
 class DetectWorkerTests(unittest.TestCase):
     def setUp(self):
         spec = importlib.util.spec_from_file_location("luntu_detect_worker", LUNTU / "luntu" / "workers" / "detect.py")

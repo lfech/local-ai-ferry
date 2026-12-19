@@ -9,8 +9,6 @@ import argparse
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, replace
 from hashlib import sha256
-from ipaddress import ip_address
-import json
 import os
 from pathlib import Path
 import re
@@ -20,10 +18,12 @@ import subprocess
 import sys
 import tarfile
 from tempfile import NamedTemporaryFile, TemporaryDirectory
-from typing import Callable, Sequence
+from typing import Callable, Collection, Iterable, Mapping, Sequence
 import zlib
 
-from . import acceleration, apt, assets, cleanup, completion, config, deployment, docs, insight, integrations, mcpo, readiness, models, resources, setup, statusline, testdeps, training, transfer, websearch
+from . import (accounts, acceleration, apt, assets, cleanup, completion, config, controls, deployment, docs, insight, integrations,
+               luntu, mcpo, models, readiness, resources, services, setup, statusline, store, testdeps, training, transfer,
+               websearch)
 from .locks import AlreadyRunningError, PROJECT_LOCK, project_lock
 from .progress import wait_status
 from .selection import Selection
@@ -33,7 +33,7 @@ from .selection import Selection
 SERVICES = deployment.SERVICES
 PROFILES = deployment.PROFILES
 SERVING = deployment.SERVING
-MODES = ("build", "upgrade", "download", "online", "offline", "status", "stop", "restart")
+MODES = (*SERVING, "status", "stop")
 # The commands that run Compose; run selects a serving profile, the plan's mode.
 COMPOSE_COMMANDS = ("build", "upgrade", "run", "restart", "status", "stop")
 TRANSFER_MODES = ("export", "import")
@@ -101,122 +101,63 @@ def select_models_file(layers: Sequence[Path], override: Path | None, configured
 # --- Pure workflow planning: immutable steps, no subprocesses or file writes ---
 Step = deployment.Step
 
-STOP_ALL = Step(PROFILES, ("stop",), "Stop all deployment services")
-STOP_WITH_TERMINAL = Step((*PROFILES, deployment.TERMINAL_PROFILE), STOP_ALL.arguments, STOP_ALL.description)
-STOP_DEPLOYMENT = Step((*STOP_WITH_TERMINAL.profiles, mcpo.PROFILE, *insight.PROFILES),
-                       STOP_ALL.arguments, STOP_ALL.description)
+STOP_ALL = Step((*PROFILES, deployment.TERMINAL_PROFILE, mcpo.PROFILE, websearch.PROFILE, insight.PROFILE,
+                 deployment.LUNTU_PROFILE), ("stop",), "Stop all deployment services")
 STOP_DOWNLOADER = Step(("download",), ("stop", *SERVICES["download"]), "Stop the model downloader")
 
 
 # Build an ordered Compose plan without touching Docker or the filesystem (LCH-3).
 def plan(
-    mode: str, models: Sequence[models.ChatModel] = (), *, wait_timeout: int = config.DEFAULT_WAIT_TIMEOUT,
-    terminal_server: bool | None = None, remove_containers: bool = True, cpu: bool = False,
-    serving: str | None = None, stop_terminal: bool = True, mcpo_server: bool | None = None,
-    web_search: bool | None = None, recreate: bool = False, insight_server: bool | None = None,
-    insight_start: Sequence[str] = (), insight_build: Sequence[str] = (), insight_off: Sequence[str] = (),
+    mode: str, *, wait_timeout: int = config.DEFAULT_WAIT_TIMEOUT, terminal_server: bool = False,
+    remove_containers: bool = True, cpu: bool = False, mcpo_server: bool = False, web_search: bool = False,
+    recreate: bool = False, insight_start: Sequence[str] = (), insight_off: Sequence[str] = (),
+    only: Collection[str] | None = None,
 ) -> list[Step]:
-    """Return a deterministic plan; all validation happens before Docker runs.
+    """Return a deterministic plan for the chat services, for status and for stopping everything; all validation happens
+    before Docker runs.
 
-    stop takes the serving profile to stop, or None for every profile, and restart the profile to stop and start
-    again. stop_terminal decides whether the terminal server stops with a selected profile; the caller keeps it
-    for the other running profile. insight_server tells whether loaf manages the insight profile: an insight or
-    research service is enabled. The insight services stop with a stopped or restarted serving profile, the
-    research services never do; insight_start names those that start with a serving profile, the ones whose mode
-    is true. A restart starts stopped research services but leaves running ones as they are. insight_build names the image
-    builders and insight_off the services whose settings have turned them off.
+    insight_start names the insight services that start in the same step, insight_off those whose settings have turned them
+    off. only limits a start to these Compose services, for a switch between online and offline that starts nothing new.
+    Luntu is never part of a serving plan (CTL-1).
     """
     if mode not in MODES:
         raise ValueError(f"Unknown mode: {mode}")
     if wait_timeout < 0:
         raise ValueError("The wait timeout must be 0, for no limit, or a positive number of seconds.")
-    if mode == "download" and not models:
-        raise ValueError("Select at least one chat model for the Modelfile export.")
 
-    profiles = PROFILES if terminal_server is None else (*PROFILES, deployment.TERMINAL_PROFILE)
-    if mcpo_server is not None:
-        profiles += (mcpo.PROFILE,)
-    if web_search is not None:
-        profiles += (websearch.PROFILE,)
-    if insight_server is not None:
-        profiles += insight.PROFILES
-
-    # The first Compose command loads every selected profile, so an invalid configuration fails before any change (LCH-3).
-    steps: list[Step] = []
-    # IMG-1, IMG-2
-    if mode in ("build", "upgrade"):
-        # Only the services that own build definitions produce images.
-        options = ("--pull",) if mode == "upgrade" else ()
-        builders = (*SERVICES["download"], *SERVICES["offline"])
-        if terminal_server:
-            builders += (deployment.TERMINAL_SERVICE,)
-        if mcpo_server:
-            builders += (mcpo.SERVICE,)
-        if web_search:
-            builders += (websearch.SERVICE,)
-        if insight_server:
-            builders += tuple(insight_build)
-        description = "Refresh base images and rebuild the local images" if options else "Build the local images"
-        return steps + [Step(profiles, ("build", *options, *builders), description)]
-
-    if mode == "stop" and serving is None:
-        if remove_containers:
-            steps.append(Step(profiles, ("down",), "Stop and remove all deployment services", removes_containers=True))
-        else:
-            steps.append(Step(profiles, STOP_ALL.arguments, STOP_ALL.description))
-        return steps
-    if mode in ("stop", "restart") and serving not in SERVING:
-        raise ValueError(f"Unknown serving profile: {serving}")
-
-    if mode == "stop":
-        services = (*SERVICES[serving], *((deployment.TERMINAL_SERVICE,) if terminal_server and stop_terminal else ()))
-        if mcpo_server is False or (mcpo_server and stop_terminal):
-            services += (mcpo.SERVICE,)
-        if web_search is False or (web_search and stop_terminal):
-            services += (websearch.SERVICE,)
-        # The research services are no serving services: only loaf stop research stops them.
-        if insight_server is False or (insight_server and stop_terminal):
-            services += insight.PROFILE_SERVICES[deployment.INSIGHT_PROFILE]
-        # Compose rm --stop removes only these containers and keeps the networks that other services use: the step
-        # removes the idle ones afterwards.
-        if remove_containers:
-            steps.append(Step(profiles, ("rm", "--stop", "--force", *services), f"Stop and remove the {serving} containers",
-                              removes_containers=True))
-        else:
-            steps.append(Step(profiles, ("stop", *services), f"Stop {serving} serving"))
-        return steps
-
+    # The first Compose command loads every profile, so an invalid configuration fails before any change (LCH-3).
+    profiles = STOP_ALL.profiles
     if mode == "status":
         return [Step(profiles, ("ps", "--all"), "List all deployment containers")]
+    if mode == "stop":
+        if remove_containers:
+            return [Step(profiles, ("down",), "Stop and remove all deployment services", removes_containers=True)]
+        return [STOP_ALL]
 
-    if mode == "restart":
-        # Compose recreates the running containers and starts dependencies in one pass.
-        terminal = terminal_server if stop_terminal else None
-        return plan(serving, wait_timeout=wait_timeout, terminal_server=terminal, cpu=cpu,
-                    mcpo_server=mcpo_server, web_search=web_search, recreate=True, insight_server=insight_server,
-                    insight_start=insight_start, insight_off=insight_off)
+    targets = list(SERVICES[mode])
+    serving_profiles = (mode,)
+    others = tuple(service for name in PROFILES if name != mode for service in SERVICES[name])
+    # Web search needs the internet, so it runs only online (CTL-4).
+    for enabled, profile, service in ((mcpo_server, mcpo.PROFILE, mcpo.SERVICE),
+                                      (web_search and mode == "online", websearch.PROFILE, websearch.SERVICE),
+                                      (terminal_server, deployment.TERMINAL_PROFILE, deployment.TERMINAL_SERVICE)):
+        if enabled:
+            serving_profiles += (profile,)
+            targets.append(service)
+        else:
+            others += (service,)
+    if insight_start:
+        # A profile is enabled only with a service to start: Compose creates the volumes of every service in an
+        # enabled profile, so the telemetry volumes would exist with insight disabled.
+        serving_profiles += (insight.PROFILE,)
+        targets.extend(insight_start)
 
-    profile = mode
-    targets = SERVICES[profile]
-    others = tuple(service for name in PROFILES if name != profile for service in SERVICES[name])
-    start_terminal = terminal_server and profile in ("online", "offline")
-    if terminal_server is not None and not start_terminal:
-        others += (deployment.TERMINAL_SERVICE,)
-    start_mcpo = mcpo_server and profile in SERVING
-    if mcpo_server is not None and not start_mcpo:
-        others += (mcpo.SERVICE,)
-    start_web_search = web_search and profile in SERVING
-    if web_search is not None and not start_web_search:
-        others += (websearch.SERVICE,)
-    # A restart stops the insight services with the serving profile; a plain run keeps them, and Compose recreates
-    # Ollama only when its settings changed. Luntu, its runner and its gate keep running through all of it.
-    research = insight.PROFILE_SERVICES[deployment.RESEARCH_PROFILE]
-    if insight_server is False or (insight_server and (recreate or profile not in SERVING)):
-        others += insight.PROFILE_SERVICES[deployment.INSIGHT_PROFILE]
-    elif insight_server:
-        others += tuple(service for service in insight_off if service not in research)
     # Stop other volume writers before handing the store to a different profile (SRV-3).
-    stop = Step(profiles, ("stop", *others), "Stop services from other profiles")
+    steps = [Step(profiles, ("stop", *others, *insight_off), "Stop services of the other mode and those that are off")]
+    if only is not None:
+        targets = [service for service in targets if service in only]
+        if not targets:
+            return steps
     # Without --wait-timeout, Compose waits for readiness without a limit. --remove-orphans removes the containers
     # of services that an earlier loaf version named differently, which would otherwise keep using their volumes (LCH-6, SRV-2).
     startup = ("up", "-d", "--no-build", "--pull", "never", "--remove-orphans",
@@ -224,55 +165,35 @@ def plan(
                *(("--wait-timeout", str(wait_timeout)) if wait_timeout else ()))
     wait = f"wait up to {wait_timeout}s for readiness" if wait_timeout else "wait for readiness"
     backend = "Ollama on CPU" if cpu else "Ollama"
-    description = {
-        "download": "Start Ollama to export Modelfiles",
-        "online": f"Start {backend} and Open WebUI with internet access",
-        "offline": f"Start offline {backend} and Open WebUI",
-    }[profile]
-
-    steps.append(stop)
+    description = {"online": f"Start {backend} and Open WebUI with internet access",
+                   "offline": f"Start offline {backend} and Open WebUI"}[mode]
     # One Compose invocation starts the serving services and optional dependencies in order (SRV-2).
-    serving_profiles = (profile,)
-    serving_targets = list(targets)
-    if start_mcpo:
-        serving_profiles += (mcpo.PROFILE,)
-        serving_targets.append(mcpo.SERVICE)
-    if start_web_search:
-        serving_profiles += (websearch.PROFILE,)
-        serving_targets.append(websearch.SERVICE)
-    if start_terminal:
-        serving_profiles += (deployment.TERMINAL_PROFILE,)
-        serving_targets.append(deployment.TERMINAL_SERVICE)
-    # A restart recreates the insight services with Ollama but starts Luntu only if it is not running.
-    research_start: tuple[str, ...] = ()
-    if insight_server and insight_start and profile in SERVING:
-        # A profile is enabled only with a service to start: Compose creates the volumes of every service in an
-        # enabled profile, so the telemetry volumes would exist with insight disabled.
-        serving_profiles += tuple(name for name in insight.PROFILES
-                                  if any(service in insight.PROFILE_SERVICES[name] for service in insight_start))
-        serving_targets.extend(service for service in insight_start if not (recreate and service in research))
-        research_start = tuple(service for service in insight_start if recreate and service in research)
-    steps.append(Step(serving_profiles, startup + tuple(serving_targets), f"{description} and {wait}"))
-    if research_start:
-        steps.append(insight.start_step(research_start, deployment.RESEARCH_PROFILE, wait_timeout=wait_timeout))
+    steps.append(Step(serving_profiles, startup + tuple(targets), f"{description} and {wait}"))
 
-    if profile in SERVING:
+    if SERVICES[mode][-1] in targets:
         # Compose keeps an unchanged running WebUI, so its startup sync would not run; apply it to the live
         # database, which Open WebUI reads on each request.
-        webui = SERVICES[profile][-1]
-        steps.append(Step((profile,), ("exec", "-T", webui, "python3", "-c", WEBUI_SYNC),
-                          "Apply the loaf settings and connection keys to the running Open WebUI"))
-
-    if mode == "download":
-        exec_args = ("exec", "-T", *targets)
-        for model in models:
-            steps.append(Step((profile,), (*exec_args, "export-modelfiles", model.ollama_name),
-                              f"Export the Modelfile for {model.ollama_name}"))
+        steps.append(webui_sync_step(mode))
 
     return steps
 
 
+# Write the settings into the running WebUI's database.
+def webui_sync_step(profile: str) -> Step:
+    return Step((profile,), ("exec", "-T", SERVICES[profile][-1], "python3", "-c", WEBUI_SYNC),
+                "Apply the loaf settings and connection keys to the running Open WebUI")
+
+
 # --- Compose invocation and execution ---
+# Luntu's activity list hears of every Docker command that changes the deployment (CTL-12); guard.py sets the listener.
+command_listener: Callable[[str], None] | None = None
+
+
+def report_command(command: Sequence[str]) -> None:
+    if command_listener is not None:
+        command_listener(display_command(list(command)))
+
+
 # Compose actions whose output is what the user asked for.
 OUTPUT_ACTIONS = ("config", "ps", "logs")
 
@@ -309,6 +230,8 @@ class Compose:
         # loaf build --with-apt-repos: the [terminal_server] APT settings also serve the terminal image's build.
         self.build_apt_sources = build_apt_sources
         self.mcpo_generation = ""
+        # The settings database's secrets and what selects this deployment; None for commands that start no service.
+        self.deployment: luntu.Deployment | None = None
 
     # Assemble the Compose command line for a planned step and its profiles.
     def command(self, step: Step) -> list[str]:
@@ -329,6 +252,8 @@ class Compose:
         if self.settings.mcpo_enabled:
             files += (assets.DATA_DIR / "compose.mcpo-webui.yml",)
         files += insight.compose_files(self.settings)
+        if self.deployment is not None and self.deployment.system_dir is not None:
+            files += (assets.DATA_DIR / "compose.luntu-system.yml",)
         if self.starts_terminal(step):
             if self.settings.terminal_server_apt_source_file is not None:
                 files += (assets.DATA_DIR / "compose.terminal-apt-source.yml",)
@@ -359,20 +284,14 @@ class Compose:
         # An empty visibility variable hides every GPU, so it is passed only when configured.
         if self.settings.rocr_visible_devices and "ROCR_VISIBLE_DEVICES" not in os.environ:
             variables["ROCR_VISIBLE_DEVICES"] = self.settings.rocr_visible_devices
-        if self.settings.terminal_server_enabled:
-            variables["LOAF_TERMINAL_SECRET_FILE"] = str(self.terminal_secret_file())
+        if not self.settings.online:
+            # Open WebUI offers no web search that could not answer (CTL-4).
+            variables["LOAF_WEB_SEARCH_ENABLE"] = "false"
         if (sources_dir := training.ui_sources_dir(self.project_dir, self.settings)) is not None:
             variables["LOAF_RESEARCH_SOURCES_DIR"] = str(sources_dir)
-        # Also with Luntu turned off, while its services may still run until loaf stop research.
-        if insight.enabled(self.settings, "ui") or training.accounts_file(self.project_dir, self.settings).is_file():
-            variables["LOAF_RESEARCH_UI_ACCOUNTS_FILE"] = str(training.accounts_file(self.project_dir, self.settings))
-            signing, runner = training.ui_keys(self.project_dir, self.settings)
-            variables["LOAF_RESEARCH_UI_SIGNING_KEY_FILE"] = str(signing)
-            variables["LOAF_RESEARCH_UI_RUNNER_KEY_FILE"] = str(runner)
-            if signing.is_file() and training.accounts_file(self.project_dir, self.settings).is_file():
-                variables["LOAF_RESEARCH_UI_GATE_USER"], variables["LOAF_RESEARCH_UI_GATE_GROUP"] = training.gate_user(
-                    self.project_dir, self.settings)
-        variables.update(insight.compose_variables(self.settings, self.project_dir))
+        if self.deployment is not None:
+            variables.update(self.deployment.variables())
+        variables.update(insight.compose_variables(self.settings))
         if step is not None and deployment.TERMINAL_SERVICE in step.arguments:
             variables.update(self.terminal_apt_variables(step))
 
@@ -422,6 +341,9 @@ class Compose:
     # Resolve a step's variables and write any generated files it needs first.
     def prepare_step(self, step: Step) -> dict[str, str]:
         variables = self.variables(step)
+        if step.arguments[0] == "build" and deployment.UI_SERVICE in step.arguments:
+            # Luntu's image carries loaf itself, for the command guard.
+            variables["LOAF_PACKAGE_DIR"] = str(luntu.package_context(self.project_dir))
 
         # Replace the APT list atomically so a failed write never leaves a partial file.
         if "LOAF_TERMINAL_APT_REPOSITORY_FILE" in variables:
@@ -449,10 +371,6 @@ class Compose:
             raise OSError(f"{target} must be a regular file.")
 
         return target
-
-    # Path of the terminal server key, resolved against the project.
-    def terminal_secret_file(self) -> Path:
-        return config.terminal_secret_path(self.project_dir, self.settings.terminal_server_secret_file)
 
     # Resolve a configured APT path relative to the deployment files.
     def terminal_apt_path(self, configured: Path) -> Path:
@@ -530,6 +448,9 @@ class Compose:
 
         directory = self.terminal_apt_path(configured)
         if not directory.is_dir():
+            if not luntu.visible(self.project_dir, directory):
+                raise FileNotFoundError(f"Luntu sees only the project {self.project_dir} of this host, not the APT repository "
+                                        f"{directory}. Move it there, or use the loaf command on the host.")
             raise FileNotFoundError(f"Terminal server APT repository directory is missing: {directory}")
         if not any((directory / name).exists() for name in ("dists", *FLAT_APT_INDEXES)):
             raise FileNotFoundError(
@@ -550,7 +471,7 @@ class Compose:
         if "LOAF_TERMINAL_BUILD_APT_SOURCE" in values:
             print(f"Terminal APT source file {self.settings.terminal_server_apt_source_file}", flush=True)
         for name, value in values.items():
-            if name in APT_SOURCE_TEXT:
+            if name in APT_SOURCE_TEXT or name in luntu.SECRET_VARIABLES:
                 continue
             if value == defaults.get(name) and name not in os.environ:
                 continue
@@ -578,6 +499,7 @@ class Compose:
             self.trace(step, variables)
         env = self.environment(variables)
         wait = action == "up" and "--wait" in step.arguments
+        report_command(["docker", "compose", *step.arguments])
 
         # Keep the wait indicator alive while Compose waits for readiness.
         # Without an input, Compose answers its own questions with no, above all whether to recreate a volume and lose
@@ -599,7 +521,7 @@ class Compose:
                 # a start or a removal only the networks that a container uses stay. The online-download network
                 # belongs to Luntu's runner: it goes only when the runner is removed.
                 self.remove_idle_networks(env, online=step.removes_containers and (
-                    action == "down" or training.RUNNER_SERVICE in step.arguments))
+                    action == "down" or deployment.RUNNER_SERVICE in step.arguments))
         except subprocess.CalledProcessError:
             if action != "config":
                 note_docker_access(env, self.project_dir)
@@ -677,18 +599,6 @@ def note_docker_access(environment: dict[str, str], project: Path) -> None:
     print(DOCKER_ACCESS_HINT, file=sys.stderr)
 
 
-# compose.cpu.yml sets this in the Ollama services, which tells containers that serve on CPU apart.
-CPU_ENVIRONMENT = "NVIDIA_VISIBLE_DEVICES=void"
-
-
-# Snapshot of running serving profiles and whether Ollama uses CPU.
-@dataclass(frozen=True)
-class ServingState:
-    """The serving profiles with running containers, and whether a running Ollama service serves on CPU."""
-    profiles: tuple[str, ...]
-    cpu: bool
-
-
 # Run a read-only Docker query and surface its last error line.
 def docker_query(command: list[str], environment: dict[str, str], cwd: Path | None = None) -> str:
     result = subprocess.run(command, cwd=cwd, env=environment, capture_output=True, text=True, check=False)
@@ -697,31 +607,6 @@ def docker_query(command: list[str], environment: dict[str, str], cwd: Path | No
         raise DockerQueryError(lines[-1] if lines else f"{display_command(command[:3])} failed (exit {result.returncode}).")
 
     return result.stdout
-
-
-# Combine service state and inspect output into one consistent snapshot.
-def serving_state(compose: Compose) -> ServingState:
-    """Ask Docker which serving profiles run and whether Ollama serves on CPU; raise DockerQueryError if it cannot."""
-    step = Step(SERVING, ("ps", "--status", "running", "--format", "{{.Service}} {{.ID}}"))
-    environment = compose.environment(compose.variables(step))
-
-    try:
-        # Map service names to container IDs for the single inspect call below.
-        running = dict(line.split(maxsplit=1) for line in
-                       docker_query(compose.command(step), environment, compose.project_dir).splitlines() if line.strip())
-        backends = [running[service] for profile in SERVING for service in SERVICES[profile][:1] if service in running]
-        cpu = bool(backends) and any(
-            CPU_ENVIRONMENT in json.loads(line) for line in docker_query(
-                ["docker", "inspect", "--format", "{{json .Config.Env}}", *backends], environment).splitlines()
-            if line.strip())
-    except (OSError, ValueError, DockerQueryError) as exc:
-        detail = str(exc).rstrip()
-        detail += "" if detail.endswith((".", "?", "!")) else "."
-        raise DockerQueryError(f"Docker could not report which services of {compose.project_name} run: {detail} "
-                               f"{DOCKER_ACCESS_HINT}") from exc
-
-    return ServingState(tuple(profile for profile in SERVING if any(service in running for service in SERVICES[profile])),
-                        cpu)
 
 
 # Commands that leave no files in the project.
@@ -834,15 +719,12 @@ TRANSFER_OPTIONS = (*DEPLOYMENT_OPTIONS, "--export-dir", "--archive")
 SETUP_OPTIONS = ("--config-dir", "--dry-run", "--archive", "--force", "--repository-dir")
 # Setup parts in the order they run.
 SETUP_PARTS = ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "docs",
-               "terminal-server-key", "insight-key", "apt-repository", "signature-key")
+               "apt-repository", "signature-key")
 # The parts that apply to each installation. all, the default, selects every one of them.
 INSTALLATION_PARTS = {
-    "checkout": ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "terminal-server-key",
-                 "insight-key", "apt-repository"),
-    "standalone": ("docker", "toolkit", "test-packages", "config", "docs", "terminal-server-key",
-                   "insight-key", "apt-repository"),
-    "system": ("docker", "toolkit", "venv", "test-packages", "terminal-server-key", "insight-key",
-               "apt-repository"),
+    "checkout": ("docker", "toolkit", "venv", "wheels", "editable", "test-packages", "config", "apt-repository"),
+    "standalone": ("docker", "toolkit", "test-packages", "config", "docs", "apt-repository"),
+    "system": ("docker", "toolkit", "venv", "test-packages", "apt-repository"),
 }
 INSTALLATION_NAMES = {"checkout": "a source checkout", "standalone": "a standalone or wheel deployment",
                       "system": "the Debian system deployment"}
@@ -850,6 +732,8 @@ INSTALLATION_NAMES = {"checkout": "a source checkout", "standalone": "a standalo
 NAMED_PARTS = {"checkout": (), "standalone": ("signature-key",), "system": ("config", "docs", "signature-key")}
 # Parts that changed their names, with the new name.
 RENAMED_PARTS = {"docker-deps": "docker", "create-file-repository": "apt-repository", "tests": "test-packages"}
+# Parts that are gone: Luntu's first start creates every secret (CFG-5).
+NO_KEY_PARTS = ("terminal-server-key", "insight-key")
 # What each setup part does, as its status line names it.
 SETUP_DESCRIPTIONS = {
     "docker": "Cache and install Docker",
@@ -860,8 +744,6 @@ SETUP_DESCRIPTIONS = {
     "test-packages": "Install the test packages",
     "config": "Create the settings",
     "docs": "Write the guides",
-    "terminal-server-key": "Create the terminal server key",
-    "insight-key": "Create the insight secrets",
     "apt-repository": "Build the test APT repository",
     "signature-key": "Pin the release signing key",
 }
@@ -898,13 +780,13 @@ NO_DOCKER_PROJECT = ("loaf uses the deployment files of its own installation, so
                      "with their names.")
 # Options that became setup parts or another option, with their new form.
 RENAMED_OPTIONS = {
-    "--with-docker-deps": "loaf setup docker", "--terminal-server-key": "loaf setup terminal-server-key",
+    "--with-docker-deps": "loaf setup docker",
     "--create-file-repository": "loaf setup apt-repository",
 }
 ADOPT_NOTE = "Run inside a copied export folder to make it the project. The export moves to exports/.\n"
 SETUP_NOTES = (
     "Parts are all, docker, toolkit, venv, wheels, editable, test-packages, config, docs,\n"
-    "terminal-server-key, insight-key, apt-repository and signature-key. all is the\n"
+    "apt-repository and signature-key. all is the\n"
     "default and runs every part that applies to the installation except signature-key; setup skips a default\n"
     "part that the host cannot use yet. Use --force to replace existing files for the selected parts.\n"
     "Each part shows one status line. The full output goes to a log whose path setup prints at the end;\n"
@@ -937,13 +819,14 @@ COMMAND_HELP = {
     ),
     "completion": CommandHelp("Install, remove or print Bash completion for loaf."),
     "build": CommandHelp(
-        "Build the local deployment images.", (*COMPOSE_OPTIONS, "--with-apt-repos"),
-        "Start with 'loaf setup' in a new project. Build uses config/config.ini and includes enabled services.\n"
-        "To include the insight services, set enabled = manual or true in [insight.openlit]. Enable\n"
-        "[insight.telemetry] to send traces to it, and run 'loaf setup insight-key' before serving. After the\n"
-        "build, run 'loaf download'.",
+        "Build the local deployment images.", (*COMPOSE_OPTIONS, "--no-cache", "--with-apt-repos"),
+        "Images are " + ", ".join(services.IMAGE) + ". Without one, build\n"
+        "builds every image that an enabled service needs. 'loaf build luntu' is enough to start Luntu, which builds\n"
+        "the others. Start with 'loaf setup' in a new project.",
     ),
-    "upgrade": CommandHelp("Pull updated base images and rebuild local images.", (*COMPOSE_OPTIONS, "--with-apt-repos")),
+    "upgrade": CommandHelp(
+        "Pull updated base images and rebuild local images.", (*COMPOSE_OPTIONS, "--no-cache", "--with-apt-repos"),
+        "Takes the same images as build."),
     "download": CommandHelp(
         "Download the pinned Hugging Face models and prepare enabled MCPO tools.",
         (*DEPLOYMENT_OPTIONS, *DOWNLOAD_MODEL_OPTIONS),
@@ -951,25 +834,28 @@ COMMAND_HELP = {
         "enabled. models fetches the [models.chat.<name>] and\n"
         "[models.research.<name>] entries that name a Hugging Face commit, checks them against the checksums that\n"
         "Hugging Face publishes and imports them into the Ollama and models-research volumes. Entries with a path\n"
-        "are left to 'loaf model import'.",
+        "are left to 'loaf model import'. The chat services that run stop for the import and start again after it.",
     ),
     "run": CommandHelp(
-        "Start Ollama and WebUI: offline for disconnected use, online with internet access.",
-        (*START_OPTIONS, "--cpu"), "Profiles are offline (the default) and online. Starting one stops the other.\n"
-        "insight starts the enabled dashboards and telemetry alongside the serving profile.\n"
-        "research starts Luntu, its runner and its sign-in gate.",
+        "Start Luntu, where the deployment is operated, or other services after it.",
+        (*START_OPTIONS, "--cpu"),
+        "Without a name, run starts Luntu alone. The first start creates the settings database, the secrets and the\n"
+        "account admin, and prints its password. Open Luntu to build images, download models and start services.\n"
+        "online and offline do the same and switch the whole deployment to that mode: services that run follow.\n"
+        f"Other names start services: {', '.join(services.NAMES)}.\n"
+        "chat is Ollama and Open WebUI with the tools that are switched on, all is every service.",
     ),
     "restart": CommandHelp(
-        "Stop a serving profile and start it again with new containers.", (*START_OPTIONS, "--cpu"),
-        "Profiles are offline and online. Without one, restart restarts the profile that serves now.\n"
-        "insight recreates the enabled insight services with their current settings.",
+        "Start services again with new containers.", (*START_OPTIONS, "--cpu"),
+        f"Names are {', '.join(services.NAMES)}. Without one,\n"
+        "restart takes chat.",
     ),
+    "config": CommandHelp("Show or change the settings of the deployment, as Luntu's Configuration page does."),
     "status": CommandHelp("Check deployment readiness and list containers.", (*COMPOSE_OPTIONS, "--cpu")),
     "stop": CommandHelp(
         "Stop deployment services and remove their containers.", (*COMPOSE_OPTIONS, "--no-remove-containers"),
-        "Stopping the active offline or online profile also stops its insight services.\n"
-        "insight stops the insight services while Ollama and WebUI keep serving.\n"
-        "Without a profile, stop stops every service.",
+        "Without a name, stop stops every service and Luntu. all stops every service but Luntu. Other names are\n"
+        f"{', '.join(name for name in services.NAMES if name != 'all')}.",
     ),
     "docker": CommandHelp("List or remove the deployment's containers, images, volumes and networks."),
     "research": CommandHelp("Export MS-SWIFT checkpoints as chat models, keep versions, and manage the Luntu accounts."),
@@ -998,10 +884,12 @@ COMMAND_HELP = {
         "replays the saved model definitions.\n"
         + ADOPT_NOTE.rstrip("\n"),
     ),
-    "model": CommandHelp("Import a local model file or folder, export a model for another host, or remove one."),
+    "model": CommandHelp("Download, import, export, rename or remove one model."),
     "integration": CommandHelp("Print a host integration."),
-    "secrets": CommandHelp("Show where the service credentials are, and with -v their values.",
-                           ("--config-dir", "--allow-secrets-printing")),
+    "secrets": CommandHelp(
+        "List the secrets of the deployment, with -v their values, or renew one.",
+        ("--config-dir", "--namespace", "--allow-secrets-printing"),
+        "'renew NAME' creates a new value and starts the services that use it again."),
     "test": CommandHelp(
         "Run the verification suite from the checkout or Debian package.",
         ("--config-dir", "--cpu", "--badges", "--check-deps"),
@@ -1010,7 +898,7 @@ COMMAND_HELP = {
     ),
 }
 INTEGRATION_HELP = {
-    "systemd": CommandHelp("Print a systemd unit for offline serving.", ("--config-dir", "--namespace", "--cpu")),
+    "systemd": CommandHelp("Print a systemd unit that starts every service.", ("--config-dir", "--namespace", "--cpu")),
     "continue": CommandHelp("Print Continue YAML for the selected models.", ("--config-dir", "--models-file")),
     "kilo": CommandHelp(
         "Print Kilo Code JSONC for the selected models.", ("--config-dir", "--models-file"),
@@ -1057,8 +945,7 @@ RESEARCH_HELP = {
         "'loaf research list' shows it, such as output/qwen2.5-0.5b-instruct/v0-20261212-101010/checkpoint-50, LoRA or\n"
         "full-parameter, trained on a research model of the store.\n"
         "Without CHECKPOINT, the newest one that can be exported is taken. --as names the chat model; the same name again\n"
-        "replaces the model of the earlier export, and never another model or a kept version. The import stops the serving\n"
-        "profile that runs and starts it again afterwards (on CPU if it served on CPU). Quantizations: " + ", ".join(training.QUANTIZATIONS) + " (default Q8_0)."),
+        "replaces the model of the earlier export, and never another model or a kept version. Quantizations: " + ", ".join(training.QUANTIZATIONS) + " (default Q8_0)."),
     "measure": CommandHelp(
         "Measure an exported chat model through the running Ollama on a custom dataset.",
         (*RESEARCH_OPTIONS, "--dry-run", "--dataset", "--type", "--limit"),
@@ -1066,14 +953,15 @@ RESEARCH_HELP = {
         "research/datasets/ folder, in EvalScope's general_qa format (question and answer, scored with BLEU and Rouge)\n"
         "or general_mcq format (question, choices A to J and answer, scored by accuracy); --type overrides the format\n"
         "that loaf detects from the first record. --limit measures only the first N records. Ollama must serve the\n"
-        "export's exact GGUF and join the research-llm network ([research.ui] enabled, then loaf run). The result is\n"
+        "export's exact GGUF. The result is\n"
         "written to measure-<UTC time>/ in the export folder and shown by 'loaf research list'."),
 }
 RESEARCH_HELP["ui-account"] = CommandHelp(
     "Create a sign-in account of Luntu, or give it a new password, and print the password.",
     (*RESEARCH_OPTIONS, "--remove"),
-    "NAME is a lower-case account name. The password is generated. --remove deletes the account instead. A running\n"
-    "Luntu gate restarts, which signs every account out. The accounts are [research.ui] accounts_file.",
+    "NAME is a lower-case account name. The password is generated, and a blocked account may sign in again. A new\n"
+    f"account gets the role {accounts.HOST_ROLE}; Luntu's account panel changes it. --remove deletes the account instead and\n"
+    "keeps its trainings. The host's Docker users can always reach Luntu this way.",
 )
 RESEARCH_HELP["keep"] = CommandHelp(
     "Keep the current version of an exported chat model as NAME:VERSION.", RESEARCH_OPTIONS,
@@ -1092,8 +980,8 @@ MODEL_HELP = {
         "models-research volume. --as names it: the entry [models.chat.NAME] or [models.research.NAME] that loaf\n"
         "then adds, with PATH, to the models.local.ini beside the model list in effect. An existing entry or\n"
         "Ollama name is never replaced.\n"
-        "A chat import stops the serving profile that runs and starts it again afterwards, on CPU if it served\n"
-        "on CPU; without one running, it prints the command that starts one."),
+        "A chat import stops the chat services that run and starts them again afterwards; without one running, it\n"
+        "prints the command that starts them."),
     "export": CommandHelp(
         "Copy a model out of the volumes, so that 'loaf model import' can take it on another host.",
         (*MODEL_OPTIONS, "--to"),
@@ -1102,14 +990,36 @@ MODEL_HELP = {
         "--to DIR, copied straight from the volume, and its saved definition in the Ollama volume is written\n"
         "again from Ollama's current one. A research model leaves its files in DIR. DIR must be new or empty."),
 }
-MODEL_HELP["rm"] = CommandHelp(
-    "Remove a chat model from Ollama for good.", (*DEPLOYMENT_OPTIONS, "--yes"),
-    "NAME is a chat model such as ferry:v1; without a version it is NAME:latest. The saved definition goes too, so the\n"
-    "model does not return at the next offline start, and the export of 'loaf research export'. Ollama must run.",
+MODEL_HELP["download"] = CommandHelp(
+    "Download a chat model from Hugging Face by its current commit.", (*DEPLOYMENT_OPTIONS, "--as"),
+    "SOURCE is OWNER/REPO:QUANTIZATION, such as ibm-granite/granite-4.0-h-350m-GGUF:Q4_K_M. loaf checks the file\n"
+    "against the SHA-256 that Hugging Face lists and imports it. --as names the model; without it, the name is the\n"
+    "repository's with the quantization as its version.",
 )
-MODEL_OPERANDS = {"import": "PATH", "export": "NAME", "rm": "NAME"}
+MODEL_HELP["rename"] = CommandHelp(
+    "Rename a chat model or a research model.", (*DEPLOYMENT_OPTIONS, "--research"),
+    "A chat model needs a running Ollama. Chats and Open WebUI settings that name the old model have to select the\n"
+    "new one. --research names a folder of the research models, whose checkpoints keep the old path.",
+)
+MODEL_HELP["rm"] = CommandHelp(
+    "Remove a chat model or a research model for good.", (*DEPLOYMENT_OPTIONS, "--research", "--yes"),
+    "NAME is a chat model such as ferry:v1; without a version it is NAME:latest. The saved definition goes too, so the\n"
+    "model does not return at the next offline start, and the export of 'loaf research export'. Ollama must run.\n"
+    "--research removes a research model instead, named as 'loaf research list' shows it.",
+)
+MODEL_OPERANDS = {"download": "SOURCE", "import": "PATH", "export": "NAME", "rename": "NAME NEW", "rm": "NAME"}
+CONFIG_HELP = {
+    "list": CommandHelp("Print every setting with its value.", ("--config-dir", "--namespace")),
+    "set": CommandHelp(
+        "Change settings and bring the services that run to them.", (*DEPLOYMENT_OPTIONS, "--save-only", "--wait-timeout"),
+        "SETTING=VALUE names a setting as 'loaf config list' shows it, such as ollama.context_length=8192. loaf checks\n"
+        "the values, builds images that they need and recreates only the services that they change.\n"
+        "--save-only leaves the services as they are until 'loaf config apply'."),
+    "apply": CommandHelp("Bring the services that run to the saved settings.", (*DEPLOYMENT_OPTIONS, "--wait-timeout")),
+}
+CONFIG_OPERANDS = {"list": "", "set": "SETTING=VALUE ...", "apply": ""}
 SUBCOMMAND_HELP = {"integration": INTEGRATION_HELP, "docker": DOCKER_HELP, "completion": COMPLETION_HELP,
-                   "research": RESEARCH_HELP, "model": MODEL_HELP}
+                   "research": RESEARCH_HELP, "model": MODEL_HELP, "config": CONFIG_HELP}
 CLI_USAGE = "%(prog)s [GLOBAL OPTIONS] COMMAND [OPTIONS]"
 
 
@@ -1189,6 +1099,9 @@ def add_options(parser, selected: tuple[str, ...] | None = None) -> None:
     add("--wait-timeout", type=wait_timeout_option, metavar="SECONDS",
         help="Override the service readiness wait from config.ini. 0 waits without a limit.")
     add("-a", "--attach", action="store_true", help="Follow live Compose logs after the workflow.")
+    add("--no-cache", action="store_true", help="Build every step again instead of taking it from Docker's build cache.")
+    add("--save-only", action="store_true", help="Save the settings without applying them to the running services.")
+    add("--research", action="store_true", help="Name a research model instead of a chat model.")
     add("--with-apt-repos", action="store_true",
         help="Apply the [terminal_server] APT settings to the terminal image build.")
     add("--template", metavar="NAME", help="MS-SWIFT chat template in place of the one in the checkpoint's args.json.")
@@ -1232,8 +1145,16 @@ def command_arguments(command: str, subcommand: str | None = None) -> str:
         return f"{operand} [OPTIONS]" if operand else "[OPTIONS]"
     if command == "model" and subcommand is not None:
         return f"{MODEL_OPERANDS[subcommand]} [OPTIONS]"
-    if command in ("run", "stop", "restart"):
-        return "[OPTIONS] [PROFILE]"
+    if command == "config" and subcommand is not None:
+        return f"{CONFIG_OPERANDS[subcommand]} [OPTIONS]".strip()
+    if command == "run":
+        return "[OPTIONS] [online|offline|SERVICE ...]"
+    if command in ("stop", "restart"):
+        return "[OPTIONS] [SERVICE ...]"
+    if command in ("build", "upgrade"):
+        return "[OPTIONS] [IMAGE ...]"
+    if command == "secrets":
+        return "[OPTIONS] [renew NAME]"
     if command == "docs":
         return "[NAME]"
     if command == "integration" and subcommand is None:
@@ -1584,6 +1505,10 @@ def docker_resources(command: str, types: Sequence[str], namespace: str, lock_pa
         status = statusline.Steps(setup.data_path(lock_path.parent, Path("dist/logs/docker-rm.log")), verbose=verbose)
         removed = resources.remove(namespace, types, verbose=verbose, status=status)
 
+        if "volumes" in types:
+            # The settings went with their volume: the next first start reads the files again.
+            luntu.copy_path(lock_path.parent, namespace).unlink(missing_ok=True)
+
     print(f"Removed {resources.quantity(removed, 'Docker resource')} of deployment {namespace}.")
     return 0
 
@@ -1619,6 +1544,10 @@ class Scope:
     namespace_name: str
     system_mode: bool
 
+    # The settings of the files with those of the settings database over them.
+    def load(self, stored: Mapping[str, str] | None) -> config.Settings:
+        return config.load(*self.layer_dirs, system=self.system_mode, stored=stored)
+
 
 # Run setup parts in order, skipping inapplicable default parts (SET-1).
 def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], archive: transfer.Archive | None,
@@ -1632,7 +1561,6 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
     dry_run, force = args.dry_run, args.force
     checkout = not (system or standalone)
     lock_path = project / PROJECT_LOCK
-    key_path = config.terminal_secret_path(project, settings.terminal_server_secret_file)
     models_name = None if settings.models_file is not None else "models.ini"
     terminal_image = transfer.image_names(namespace, include_terminal=True)[-1]
     repository_dir = (args.repository_dir.expanduser().absolute() if args.repository_dir is not None
@@ -1674,38 +1602,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         for part in parts:
             if part in descriptions:
                 print(descriptions[part])
-            elif part == "insight-key":
-                for name, path in insight.secret_files(settings, project).items():
-                    print(f"Create the {insight.COMPONENT[name].label} secrets at {path} if missing.")
-            elif part == "terminal-server-key":
-                from_backup = archive is not None and "terminals" in archive.items
-                print(f"{'Replace' if force and key_path.exists() else 'Create'} the terminal server key at {key_path}"
-                      + (" if missing" if not force else "") + (f", from {archive.path}." if from_backup else "."))
         return 0
-
-    # Create or keep the terminal key, using the backup's copy when present.
-    def terminal_key():
-        if not settings.terminal_server_enabled and "terminal-server-key" not in named:
-            raise setup.PartUnavailable("The terminal server is disabled.")
-
-        # In a backup folder, the backup's key: its Open WebUI data uses it.
-        from_backup = archive is not None and "terminals" in archive.items and (force or not key_path.exists())
-        archived_key = transfer.setup_from_archive(archive, project, installers=False) if from_backup else None
-        return setup.ensure_terminal_key(key_path, archived_key, group=setup.SYSTEM_GROUP if system else None,
-                                         force=force)
-
-    # Create the secrets of each enabled dashboard once; with both disabled there is nothing to create.
-    def insight_key():
-        files = insight.secret_files(settings, project)
-        if not files:
-            print("OpenLIT is disabled; no insight secrets to create.")
-            return "skip"
-
-        results = {setup.ensure_insight_secrets(path, insight.new_secrets(name), insight.COMPONENT[name].label,
-                                                group=setup.SYSTEM_GROUP if system else None,
-                                                added=insight.ADDED_SECRETS[name])
-                   for name, path in files.items()}
-        return "kept" if results == {"kept"} else None
 
     # Build or refresh the local APT test repository.
     def apt_repository():
@@ -1725,8 +1622,6 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         "config": lambda: setup.prepare_configuration(config_dir, layer_dirs[:-1], models_name, force=force,
                                                       **({"system": True} if system else {})),
         "docs": lambda: docs.export(project, force=force),
-        "terminal-server-key": terminal_key,
-        "insight-key": insight_key,
         "apt-repository": apt_repository,
         "signature-key": lambda: setup.pin_signature_key(
             config_dir / config.CONFIG_NAME, settings.package_code_signature_key_url,
@@ -1745,7 +1640,7 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
 
         if offline and "installers" in archive.items and set(parts) & {"docker", "toolkit", "test-packages"}:
             runner.run("Recover the installers",
-                       lambda: transfer.setup_from_archive(archive, project, installers=True))
+                       lambda: transfer.setup_from_archive(archive, project))
 
         for part in parts:
             try:
@@ -1782,9 +1677,6 @@ def setup_command(args, scope: Scope, parts: Sequence[str], *, named: set[str], 
         print(docs_hint(project))
         if adopted is not None and assets.system_deployment_installed():
             print(system_restore_hint(adopted))
-    elif settings.terminal_server_enabled and not key_path.exists():
-        print("The terminal server is enabled. Create its key with: "
-              + next_command(project, override_dir, None, "setup", "terminal-server-key", system=system))
 
     return 0
 
@@ -1914,12 +1806,13 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
     # Refuse unavailable types before the executable builds or services stop, also in dry runs.
     export_dir = (args.export_dir or scope.project_dir / scope.settings.export_dir).resolve()
     destination = transfer.backup_path(export_dir, namespace=scope.namespace)
+    # Luntu writes the research volumes, and its ledger must match them.
+    stops_luntu = bool(set(transfer.RESEARCH_TYPES) & set(selected))
     stops_services = bool(set(transfer.SERVICE_TYPES) & set(selected))
     skip_mcpo = args.no_mcpo or (scope.settings.mcpo_enabled and "tools" not in selected)
     transfer.check_export(scope.project_dir, destination, selected, namespace=scope.namespace,
-                          config_dir=scope.config_dir,
-                          terminal_key=compose.terminal_secret_file(), skip_terminal_server=args.no_terminal_server,
-                          skip_mcpo=skip_mcpo, secret_settings=scope.settings)
+                          config_dir=scope.config_dir, skip_terminal_server=args.no_terminal_server,
+                          skip_mcpo=skip_mcpo)
 
     if "tools" in selected:
         mcpo.read(mcpo_path)
@@ -1930,25 +1823,22 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
                                     skip_web_search=skip_web_search) if "images" in selected else ()
     previous = transfer.previous_export(export_dir, scope.namespace, scope.settings.archive_version_min)
     print(transfer.export_review(scope.project_dir, scope.namespace, selected, images, previous=previous,
-                                 config_dir=scope.config_dir, terminal_key=compose.terminal_secret_file(),
-                                 mcpo_definition=mcpo_path, settings=scope.settings), flush=True)
+                                 config_dir=scope.config_dir, mcpo_definition=mcpo_path), flush=True)
 
     if stops_services:
-        steps.append(STOP_DEPLOYMENT)
+        steps.append(STOP_ALL)
     elif "models" in selected:
         # A model snapshot tolerates the serving backend, not the downloader.
         # Without earlier steps, the stop loads every profile, so an invalid configuration fails first.
-        steps.append(STOP_DOWNLOADER if steps else Step(PROFILES, STOP_DOWNLOADER.arguments,
-                                                        STOP_DOWNLOADER.description))
-    # The services that stop are part of what the user confirms. The research services never stop here (BAK-6).
+        steps.append(Step(PROFILES, STOP_DOWNLOADER.arguments, STOP_DOWNLOADER.description))
+    if stops_luntu and not stops_services:
+        steps += services.stop_steps([services.SERVICE["luntu"], services.SERVICE["runner"]], remove_containers=False)
+    # The services that stop are part of what the user confirms. A training job never stops here (BAK-6).
     print("\nPlanned service stops", flush=True)
     for step in steps:
         compose.preview(step)
     if not steps:
         print("  None")
-    if "luntu" in selected or ({"models-research", "research-datasets", "models-training"} & set(selected)
-                               and scope.settings.research_ui_enabled != "false"):
-        print("  Luntu: not stopped by the export, which refuses while Luntu runs ('loaf stop research').")
     # A checkout builds the executable that the folder carries; other installations need one.
     script = None if scope.system_mode else package_script(scope.project_dir)
     executable = None if script is not None else transfer.release_executable(scope.project_dir)
@@ -1996,10 +1886,9 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
         hashes = transfer.backup_bundle(
             scope.project_dir, destination, prepare_services, types=selected,
             namespace_name=scope.namespace_name, executable=executable,
-            compression_level=scope.settings.compression_level, terminal_key=compose.terminal_secret_file(),
+            compression_level=scope.settings.compression_level,
             skip_terminal_server=args.no_terminal_server, config_dir=scope.config_dir,
-            skip_mcpo=skip_mcpo, skip_web_search=skip_web_search, images=images,
-            secret_settings=scope.settings, mcpo_definition=mcpo_path,
+            skip_mcpo=skip_mcpo, skip_web_search=skip_web_search, images=images, mcpo_definition=mcpo_path,
             mcpo_registry=scope.settings.mcpo_npm_registry, system=scope.system_mode,
         )
 
@@ -2007,13 +1896,14 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
                                      ("Deployment", scope.namespace), ("Contents", ", ".join(selected))),
               flush=True)
         print("\n" + transfer.file_hashes(hashes, created=True), flush=True)
-        print("\nHandle the export folder securely\n  It contains credentials and WebUI data. "
+        print("\nHandle the export folder securely\n  It contains the accounts' chats and data, and no secret of loaf. "
               "Restrict access and use an encrypted channel when transferring it.", flush=True)
 
-        if stops_services:
-            resume = next_command(scope.project_dir, scope.override_dir, followup_name, "run", "offline",
-                                  system=scope.system_mode)
-            print(f"\nResume serving\n  The export stopped the deployment's services.\n  {resume}", flush=True)
+        if stops_services or stops_luntu:
+            resume = next_command(scope.project_dir, scope.override_dir, followup_name, "run",
+                                  *(("all",) if stops_services else ()), system=scope.system_mode)
+            print(f"\nResume serving\n  The export stopped {'every service' if stops_services else 'Luntu'}.\n  {resume}",
+                  flush=True)
 
     return 0
 
@@ -2024,15 +1914,13 @@ MODEL_VOLUME_SERVICES = tuple(service for name in PROFILES for service in SERVIC
 
 
 # Fetch or read the selected models, then copy them into their volumes with one disposable container.
-def models_command(compose: Compose, model_set: models.ModelSet, models_file: Path, *, download: bool,
-                   lock_path: Path | None, dry_run: bool, new_only: bool = False, resume: bool = False,
-                   settings: config.Settings | None = None) -> tuple[str, ...]:
+def models_command(args, scope: Scope, compose: Compose, model_set: models.ModelSet, models_file: Path | None, *,
+                   download: bool, new_only: bool = False) -> tuple[str, ...]:
     """Download the Hugging Face entries, or import the path entries that loaf model import prepared.
 
     Every file is fetched or read and checked before Docker changes anything. The import container then verifies
-    each file again while it copies it. With resume, the serving profile that runs is stopped for the import and
-    started again afterwards, on CPU when it served on CPU; the result names the profiles started again.
-    Without lock_path, the caller holds the project lock.
+    each file again while it copies it. The chat services that run stop for the import and start again afterwards; the
+    result names them.
     """
     selected = model_set.hugging_face() if download else model_set.local()
     kind = "Hugging Face" if download else "path"
@@ -2040,14 +1928,13 @@ def models_command(compose: Compose, model_set: models.ModelSet, models_file: Pa
         print(f"{models_file} has no {kind} entries to {'download' if download else 'import'}.", flush=True)
         return ()
     stop = Step(PROFILES, ("stop", *MODEL_VOLUME_SERVICES), "Stop the services that use the model volumes")
-    if dry_run:
+    if args.dry_run:
         execute_plan(compose, [stop], lock_path=None, dry_run=True)
         for line in models.describe(selected, download=download):
             print(line)
         print(f"Import them into {compose.namespace}-models and {compose.namespace}-models-research "
               f"with {models.image_name(compose.namespace)}, without a network.")
-        if resume:
-            print("Then start the serving profile again that runs now, if one does.")
+        print("Then start the chat services again that run now.")
         return ()
 
     # The status line of each model; its work returns the prepared model, which the line's state cannot carry.
@@ -2056,11 +1943,13 @@ def models_command(compose: Compose, model_set: models.ModelSet, models_file: Pa
         compose.status.run(label, lambda: result.append(work()), show_progress=True)
         return result[0]
 
-    with nullcontext() if lock_path is None else project_lock(lock_path), models.scratch_folder() as folder:
+    with project_lock(scope.project_dir / PROJECT_LOCK), models.scratch_folder() as folder:
         scratch = Path(folder)
         prepared = models.prepare(selected, scratch, download=download, step=step)
         # Asked before anything stops: a failing query changes nothing.
-        running = serving_state(compose) if resume else ServingState((), False)
+        serving = [name for name in ("ollama", "webui") if name in running_services(compose)]
+        if serving:
+            connect(compose, scope)
         try:
             compose.execute(stop)
             compose.status.run(
@@ -2069,13 +1958,12 @@ def models_command(compose: Compose, model_set: models.ModelSet, models_file: Pa
                                              prepared.research, verbose=compose.verbose,
                                              new_only=new_only))
         finally:
-            if running.profiles:
-                if running.cpu:
-                    compose.files = serving_files(settings, True)
-                for profile in running.profiles:
-                    execute_plan(compose, plan(profile, wait_timeout=settings.wait_timeout, cpu=running.cpu),
-                                 lock_path=None)
-    return running.profiles
+            if serving:
+                cpu = serves_on_cpu(args, compose)
+                compose.files = serving_files(scope.settings, cpu)
+                for start in service_plan(scope.settings, serving, timeout=scope.settings.wait_timeout, cpu=cpu, exact=True):
+                    compose.execute(start)
+    return tuple(services.SERVICE[name].name for name in serving)
 
 
 # Describe an import without opening the archive payload.
@@ -2118,8 +2006,7 @@ def import_command(args, scope: Scope, *, archive: transfer.Archive, components,
         restored = transfer.restore(
             scope.project_dir, archive, components, namespace=scope.namespace, settings=scope.settings,
             configuration=(scope.layer_dirs[:-1], scope.config_dir, scope.namespace_name), delete=args.delete,
-            system=scope.system_mode, rotate_terminal_key=scope.system_mode or assets.standalone_executable() is None,
-            sha256_hex=args.sha256,
+            system=scope.system_mode, sha256_hex=args.sha256,
         )
 
         if not scope.system_mode and not project_ready(scope.project_dir, scope.config_dir):
@@ -2139,16 +2026,7 @@ def import_command(args, scope: Scope, *, archive: transfer.Archive, components,
 
         # Name the namespace only when the project's settings would select another one.
         followup_name = None if scope.namespace_name == settings.namespace_name else scope.namespace_name
-        key = config.terminal_secret_path(scope.project_dir, settings.terminal_server_secret_file)
-        missing_keys = []
-        if settings.terminal_server_enabled and not key.exists():
-            missing_keys.append("terminal-server-key")
-        if missing_keys:
-            followup = next_command(scope.project_dir, scope.override_dir, None, "setup", *missing_keys,
-                                    system=scope.system_mode)
-        else:
-            followup = next_command(scope.project_dir, scope.override_dir, followup_name, "run", "offline",
-                                    system=scope.system_mode)
+        followup = next_command(scope.project_dir, scope.override_dir, followup_name, "run", "all", system=scope.system_mode)
 
         print(f"\nNext step\n  {followup}", flush=True)
         if adopted is not None and assets.system_deployment_installed():
@@ -2163,25 +2041,40 @@ def model_import_command(args, scope: Scope, compose: Compose, models_file: Path
     """Import PATH with the offline import container, then add [models.<store>.NAME] with its path."""
     path = Path(source).expanduser().resolve()
     model_set, section = models.local_entry(models_file, args.as_name, path)
-    lock_path = scope.project_dir / PROJECT_LOCK
-    resumed = models_command(compose, model_set, models_file, download=False, lock_path=lock_path,
-                             dry_run=args.dry_run, new_only=True, resume=True, settings=scope.settings)
+    resumed = models_command(args, scope, compose, model_set, models_file, download=False, new_only=True)
     if args.dry_run:
         print(f"Add to {models.local_path(models_file)}:\n" + "".join(f"  {line}\n" for line in section.splitlines()), end="")
         return 0
 
     target = models.local_path(models_file)
-    with project_lock(lock_path):
+    with project_lock(scope.project_dir / PROJECT_LOCK):
         models.add_entry(target, section, (model_set.chat or model_set.research)[0])
     print(f"Added [{section.splitlines()[0][1:-1]}] to {target}. " + resume_note(scope, resumed), flush=True)
     return 0
 
 
-# What follows an import: the serving profile that ran serves again, or the command that starts one.
+# Download one chat model by its current commit.
+def model_download_command(args, scope: Scope, compose: Compose, source: str) -> int:
+    require_online(scope.settings)
+    model = models.hugging_face_model(source, args.as_name)
+    resumed = models_command(args, scope, compose, models.ModelSet(chat=(model,)), None, download=True)
+    if not args.dry_run:
+        print(f"{model.ollama_name} is ready, from commit {model.revision} of {model.repository}. "
+              + resume_note(scope, resumed), flush=True)
+    return 0
+
+
+# Refuse a download while the deployment is offline (CTL-4).
+def require_online(settings: config.Settings) -> None:
+    if luntu.in_guard() and not settings.online:
+        raise config.ConfigError("The deployment is offline. Switch it online in Luntu's Overview to download.")
+
+
+# What follows an import: the chat services that ran serve again, or the command that starts them.
 def resume_note(scope: Scope, resumed: Sequence[str]) -> str:
     if resumed:
-        return f"The {' and '.join(resumed)} serving profile runs again."
-    return "No serving profile ran. Next: " + scope_command(scope, "run", "offline")
+        return f"{' and '.join(resumed)} {'runs' if len(resumed) == 1 else 'run'} again."
+    return "The chat services do not run. Next: " + scope_command(scope, "run", "chat")
 
 
 # A copyable follow-up command for the deployment of scope, with --namespace only when it is not the configured one.
@@ -2223,7 +2116,9 @@ def status_command(args, scope: Scope, *, compose: Compose, steps: Sequence[Step
     else:
         print(f"Deployment  {compose.project_name}", flush=True)
         print(f"Project     {scope.project_dir}", flush=True)
-        print(f"WebUI URL   {scope.settings.webui_url()}", flush=True)
+        print(f"Mode        {'online' if scope.settings.online else 'offline'}", flush=True)
+        print(f"Luntu       {insight.research_url(scope.settings.research_ui_port)}", flush=True)
+        print(f"Open WebUI  {scope.settings.webui_url()}", flush=True)
         report_settings(scope.layer_dirs, scope.project_dir / ".env" if scope.settings.docker_env_enable else None)
 
         ready = readiness.check(compose, cpu=args.cpu)
@@ -2242,80 +2137,25 @@ def status_command(args, scope: Scope, *, compose: Compose, steps: Sequence[Step
     return 0
 
 
-# One credential, where it lives, its value and any caveat.
-@dataclass(frozen=True)
-class ServiceCredential:
-    label: str
-    where: str
-    value: str | None
+# --- Secrets: loaf secrets (CFG-7) ---
+# The secrets that this deployment uses, as Luntu's Secrets page lists them.
+def used_secrets(settings: config.Settings) -> list[luntu.Secret]:
+    unused = set()
+    if not insight.enabled(settings, "openlit"):
+        unused |= {"openlit-password", "openlit-clickhouse", "openlit-session"}
+    if not settings.terminal_server_enabled:
+        unused.add("terminal-key")
+    return [secret for secret in luntu.SECRETS if secret.id not in unused]
 
 
-# Read a KEY=value entry, or the whole key file when key is None.
-def read_secret_value(path: Path, key: str | None) -> str | None:
-    """One value from a KEY=value secret file, or the whole file for a key file; None when it is missing."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
-        return None
-
-    if key is None:
-        return text.strip() or None
-
-    for line in text.splitlines():
-        name, separator, value = line.partition("=")
-        if separator and name.strip() == key:
-            return value.strip() or None
-
-    return None
-
-
-# Collect the credentials a person needs to sign in (CFG-7).
-def service_credentials(settings: config.Settings, project: Path) -> list[ServiceCredential]:
-    """The secrets a person needs to sign in, with the file and key that hold each one."""
-    # Paths inside the project are shown relative to it.
-    def place(path: Path) -> str:
-        return str(path.relative_to(project) if path.is_relative_to(project) else path)
-
-    entries = [ServiceCredential("Open WebUI admin", "Open WebUI at the first sign-up", None)]
-    if insight.enabled(settings, "openlit"):
-        path = insight.secret_file(settings, project, "openlit")
-        password = read_secret_value(path, "LOAF_OPENLIT_ADMIN_PASSWORD")
-        entries.append(ServiceCredential(
-            f"OpenLIT {insight.OPENLIT_ACCOUNT}", place(path) if password else "missing: loaf setup insight-key", password))
-
-    if settings.terminal_server_enabled:
-        path = config.terminal_secret_path(project, settings.terminal_server_secret_file)
-        key = read_secret_value(path, None)
-        entries.append(ServiceCredential(
-            "Terminal server key", place(path) if path.is_file() else "missing: loaf setup terminal-server-key", key))
-
-    if insight.enabled(settings, "ui"):
-        # Accounts from before loaf kept the passwords have only a hash, until ui-account gives them a new one.
-        path = training.accounts_file(project, settings)
-        for name in training.read_accounts(path):
-            password = training.stored_password(path, name)
-            entries.append(ServiceCredential(
-                f"Luntu {name}", place(training.passwords_file(path)) if password else
-                f"not stored, renew: loaf research ui-account {name}", password))
-        if not training.read_accounts(path):
-            entries.append(ServiceCredential("Luntu", "missing: loaf research ui-account NAME", None))
-        # loaf creates both keys when it starts Luntu; the gate and Luntu, and Luntu and its runner share them.
-        for label, key in zip(("Luntu signing key", "Luntu runner key"), training.ui_keys(project, settings)):
-            entries.append(ServiceCredential(label, place(key) if key.is_file() else "created when Luntu starts",
-                                             read_secret_value(key, None)))
-
-    return entries
-
-
-# Show secret locations, and values only after explicit consent (CFG-7).
-def secrets_command(args, scope: Scope) -> int:
-    """Show where the service credentials are; with -v, print their values after confirmation."""
-    settings = scope.settings
+# Show the secrets by name, and values only after explicit consent.
+def secrets_command(args, scope: Scope, compose: Compose, operands: Sequence[str]) -> int:
+    """List the deployment's secrets; with -v, print their values after confirmation. renew NAME makes a new one."""
+    if operands:
+        return renew_secret(args, scope, compose, operands[1])
     show_values = args.verbose >= 1
     if args.allow_secrets_printing and not show_values:
         raise config.ConfigError("--allow-secrets-printing needs -v to print secret values.")
-
-    entries = service_credentials(settings, scope.project_dir)
 
     if show_values and not args.allow_secrets_printing:
         if not sys.stdin.isatty():
@@ -2324,13 +2164,21 @@ def secrets_command(args, scope: Scope) -> int:
         print("Show server secrets? This prints secret values to the terminal. [y/N] ", end="", file=sys.stderr,
               flush=True)
         if sys.stdin.readline().strip().lower() not in ("y", "yes"):
-            print("Secret values not printed; showing where they are.", file=sys.stderr)
+            print("Secret values not printed; showing their names.", file=sys.stderr)
             show_values = False
 
     print(f"Deployment {scope.namespace} in {scope.project_dir}\n", flush=True)
-    rows = [("Secret", "Value", "Where"), *((entry.label, entry.value or "-", entry.where) for entry in entries)]
+    if not luntu.has_store(scope.project_dir, scope.namespace):
+        print("Luntu has not started yet. Its first start creates the secrets: "
+              + scope_command(scope, "run", "offline"), flush=True)
+        return 0
+    stored = luntu.open_store(scope.project_dir, scope.namespace).snapshot()["secrets"]
+    rows = [("Secret", "Value", "Use"), ("Open WebUI administrator", "-", "Chosen at the first sign-up"),
+            *((secret.id, stored[secret.id] if secret.id in stored else "-", f"{secret.name}. {secret.help}")
+              for secret in used_secrets(scope.settings)
+              if secret.id in stored or secret.id != accounts.FIRST_PASSWORD)]
     if not show_values:
-        rows = [(label, where) for label, _, where in rows]
+        rows = [(label, use) for label, _, use in rows]
     widths = [max(map(len, column)) for column in zip(*rows)]
     for row in rows:
         print("  ".join(f"{cell:<{width}}" for cell, width in zip(row, widths)).rstrip(), flush=True)
@@ -2338,97 +2186,415 @@ def secrets_command(args, scope: Scope) -> int:
     return 0
 
 
-# Collect every profile that the insight and research lifecycles may load.
-def insight_profiles(settings: config.Settings, own: str) -> tuple[str, ...]:
-    # Compose creates the volumes of every service in an enabled profile, so a profile without an enabled component
-    # stays off (issue 18): `run research` with insight off must not create the telemetry volumes. The profile of
-    # the step itself is always on, so a stop still finds its services.
-    profiles = (*PROFILES, *(name for name in insight.PROFILES
-                             if name == own or any(insight.enabled(settings, component.name)
-                                                   for component in insight.COMPONENTS if component.profile == name)))
-    if settings.terminal_server_enabled:
-        profiles += (deployment.TERMINAL_PROFILE,)
-    if settings.mcpo_enabled:
-        profiles += (mcpo.PROFILE,)
-    if settings.web_search_enabled:
-        profiles += (websearch.PROFILE,)
-
-    return profiles
-
-
-# Validate the secret files of the selected dashboards.
-def check_profile_files(compose: Compose, setup_hint: Callable[[str], str], *modes: str) -> None:
-    """Check the secret file of the enabled OpenLIT before Docker runs; setup_hint names the command that creates
-    a setup part's file."""
-    for name, path in insight.secret_files(compose.settings, compose.project_dir).items():
-        if modes and insight.mode(compose.settings, name) not in modes:
-            continue
-        if not path.exists():
-            raise FileNotFoundError(f"Insight secret file is missing: {path}. Create it with: "
-                                    + setup_hint("insight-key"))
-        insight.read_secrets(path, name)
-
-
-# Name the setup command that creates one setup part's files.
-def setup_hint(scope: Scope) -> Callable[[str], str]:
-    return lambda part: next_command(scope.project_dir, scope.override_dir, None, "setup", part,
-                                     system=scope.system_mode)
-
-
-# The settings that start the services of each profile manually, for the message of an empty selection.
-MANUAL_SETTINGS = {insight.PROFILE: "[insight.openlit] or [insight.telemetry]",
-                   deployment.RESEARCH_PROFILE: "[research.ui]"}
-
-
-# Start, recreate or stop the insight or the research profile without touching serving (INS-2).
-def insight_lifecycle(args, scope: Scope, compose: Compose, action: str, *, profile: str, timeout: int,
-                      remove_containers: bool) -> int:
-    """Start, recreate or stop only the insight or the research profile; the serving containers stay as they are."""
-    lock_path = scope.project_dir / PROJECT_LOCK
-    start = insight.services(scope.settings, "true", "manual", profile=profile)
-
-    if action != "stop" and not start:
-        raise config.ConfigError(f"No {profile} service is enabled. Set enabled = manual in "
-                                 f"{MANUAL_SETTINGS[profile]}.")
-
-    steps = insight.lifecycle_steps(action, wait_timeout=timeout, remove_containers=remove_containers, start=start,
-                                    profile=profile)
-    # The first step loads every profile of the deployment, so an invalid configuration fails before any change.
-    steps[0] = replace(steps[0], profiles=insight_profiles(scope.settings, profile))
-
-    if action == "stop":
-        execute_plan(compose, steps, lock_path=lock_path, dry_run=args.dry_run)
-        if not args.dry_run:
-            print(f"The {profile} services are stopped.", flush=True)
-        return 0
-
-    check_profile_files(compose, setup_hint(scope))
-    if training.UI_SERVICE in start:
-        training.ensure_accounts(training.accounts_file(scope.project_dir, scope.settings), dry_run=args.dry_run)
-
-    if args.dry_run:
-        execute_plan(compose, steps, lock_path=lock_path, dry_run=True)
-        return 0
-
-    with project_lock(lock_path):
-        if training.UI_SERVICE in start:
-            prepare_research_ui(compose, scope)
-        execute_plan(compose, steps, lock_path=None)
-
-    print_ready(f"{profile.capitalize()} is ready", insight.ready_entries(scope.settings, "true", "manual",
-                                                                       profile=profile))
-    if profile == insight.PROFILE:
-        print_notes(insight.dashboards_notes(scope.settings))
-
-    if args.attach:
-        compose.execute(Step((profile,), ("logs", "--follow", "--tail", "0", *start)))
-
+# Replace one secret and start the services that use it again.
+def renew_secret(args, scope: Scope, compose: Compose, name: str) -> int:
+    secret = luntu.SECRET.get(name)
+    if secret is None or not secret.services:
+        raise config.ConfigError("Secrets that can be renewed: "
+                                 + ", ".join(entry.id for entry in luntu.SECRETS if entry.services) + ".")
+    with project_lock(scope.project_dir / PROJECT_LOCK):
+        require_luntu(scope)
+        store = luntu.open_store(scope.project_dir, scope.namespace)
+        store.set_secrets({name: secret.new()})
+        store.write_files(luntu.SECRET_FILES)
+        connect(compose, scope)
+        running = running_services(compose)
+        if chosen := [service for service in services.expand(secret.services) if service in running]:
+            for step in service_plan(scope.settings, chosen, recreate=True, timeout=scope.settings.wait_timeout,
+                                     cpu=serves_on_cpu(args, compose), exact=True):
+                compose.execute(step)
+    print(f"Renewed the {secret.name}.", flush=True)
     return 0
 
 
-# Create what Luntu needs before it starts: its secrets, its volumes and the datasets folder.
-def prepare_research_ui(compose: Compose, scope: Scope) -> None:
-    training.prepare_ui(scope.project_dir, scope.namespace, scope.settings, scope.layer_dirs, verbose=compose.verbose)
+# --- Settings: loaf config (CTL-8) ---
+# Every setting as text: the database's over those of the files.
+def setting_texts(scope: Scope) -> dict[str, str]:
+    return {**config.layer_texts(*scope.layer_dirs, system=scope.system_mode),
+            **(luntu.stored_settings(scope.project_dir, scope.namespace) or {})}
+
+
+# Show or change the settings of the database; a change is applied to the running services unless --save-only is given.
+def config_command(args, scope: Scope, compose: Compose, operands: Sequence[str], *, timeout: int) -> int:
+    texts = setting_texts(scope)
+    action, *assignments = operands or ("list",)
+    if action == "list":
+        for name, value in sorted(texts.items()):
+            print(f"{name} = {value}".rstrip(), flush=True)
+        return 0
+
+    changes = controls.check_changes(dict(assignment.partition("=")[::2] for assignment in assignments), scope.load, texts)
+    if args.dry_run:
+        for name, value in changes.items():
+            print(f"Set {name} = {value}")
+        if not args.save_only:
+            print("Bring the running services to the saved settings.")
+        return 0
+    with project_lock(scope.project_dir / PROJECT_LOCK):
+        require_luntu(scope)
+        luntu.save_settings(scope.project_dir, scope.namespace, changes)
+        if args.save_only:
+            print("Saved. 'loaf config apply' applies it to the running services.", flush=True)
+            return 0
+        apply_settings(args, scope, compose, timeout=timeout)
+    print("The services use the saved settings.", flush=True)
+    return 0
+
+
+# Refuse a change of the database before Luntu's first start, which creates it.
+def require_luntu(scope: Scope) -> None:
+    if not luntu.has_store(scope.project_dir, scope.namespace):
+        raise luntu.LuntuError("The deployment has no settings database yet. Luntu's first start creates it: "
+                               + scope_command(scope, "run", "offline"))
+
+
+# Bring what runs to the saved settings: build missing images, start services that were switched on beside running ones,
+# stop those that were switched off, and recreate only what changed, which Compose decides.
+def apply_settings(args, scope: Scope, compose: Compose, *, timeout: int) -> None:
+    store = luntu.open_store(scope.project_dir, scope.namespace)
+    before = scope.load(store.applied())
+    scope = replace(scope, settings=scope.load(store.settings()))
+    settings = compose.settings = scope.settings
+    if problem := insight.problem(settings):
+        raise config.ConfigError(problem)
+    running = running_services(compose)
+    changed = [image for image in services.needed_images(settings)
+               if any(getattr(before, name) != getattr(settings, name) for name in image.build_fields)]
+    missing = missing_images(compose, [image for image in services.needed_images(settings) if image not in changed])
+    if changed or missing:
+        compose.execute(services.build_step([image for image in services.IMAGES if image in (*changed, *missing)]))
+
+    wanted = {name for name in running if services.blocked(services.SERVICE[name], settings) is None}
+    # A service that was switched on starts with the services it belongs to; Insight starts on its own.
+    for service in services.SERVICES:
+        if service.setting and service.enabled(settings) and not service.enabled(before) \
+                and services.blocked(service, settings) is None:
+            if service.group == services.INSIGHT or "webui" in running:
+                wanted.add(service.id)
+    if controls.changes_luntu(before, settings):
+        scope = start_luntu(args, scope, compose, timeout=timeout)
+    else:
+        connect(compose, scope)
+    off = [services.SERVICE[name] for name in running if name not in wanted]
+    if off:
+        compose.execute(services.stop_steps(off, remove_containers=True)[0])
+    prepare_services(args, scope, compose, wanted)
+    for step in service_plan(settings, wanted - {"luntu", "runner"}, timeout=timeout,
+                             cpu=serves_on_cpu(args, compose), exact=True):
+        compose.execute(step)
+    store.mark_applied()
+
+
+# --- Services: loaf run, loaf restart and loaf stop (CTL-1, CTL-3) ---
+# The options that select this deployment again, for the command guard.
+def deployment_arguments(scope: Scope) -> tuple[str, ...]:
+    project = ("--system",) if scope.system_mode else (
+        "--project-dir", str(scope.project_dir), *(("--config-dir", str(scope.config_dir)) if scope.override_dir else ()))
+    return (*project, f"--namespace={scope.namespace_name}")
+
+
+# The deployment that these options select, with the settings of the files; the guard adds those of its database.
+def deployment_scope(arguments: Sequence[str]) -> Scope:
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--system", action="store_true")
+    parser.add_argument("--project-dir", type=Path)
+    parser.add_argument("--config-dir", type=Path)
+    parser.add_argument("--namespace", required=True)
+    options = parser.parse_args(arguments)
+    if options.system:
+        config_dir, project_dir = assets.system_directories()
+        layer_dirs = (assets.config_dir(), config_dir)
+    else:
+        project_dir = options.project_dir
+        config_dir = options.config_dir or project_dir / "config"
+        layer_dirs = config.layers(assets.config_dir(), config_dir)
+    return Scope(project_dir, config_dir, options.config_dir, layer_dirs, config.load(*layer_dirs, system=options.system),
+                 config.namespace(options.namespace), options.namespace, options.system)
+
+
+# Read the secrets and host facts that a start needs.
+def connect(compose: Compose, scope: Scope) -> None:
+    stored = luntu.open_store(scope.project_dir, scope.namespace).snapshot()
+    compose.deployment = replace(guarded_deployment(scope), secrets=stored["secrets"], facts=stored["facts"])
+
+
+# The folders and options that Luntu's command guard gets. The system layer lies below a project's own settings.
+def guarded_deployment(scope: Scope) -> luntu.Deployment:
+    system = next((folder for folder in scope.layer_dirs[1:-1] if folder.is_dir()), None)
+    return luntu.Deployment(scope.project_dir, scope.config_dir, scope.namespace, deployment_arguments(scope), system)
+
+
+# Prepare Luntu's volumes and database, then start its services. Returns the scope with the settings of the database.
+def start_luntu(args, scope: Scope, compose: Compose, *, timeout: int, changes: Mapping[str, str] | None = None,
+                recreate: bool = False) -> Scope:
+    target = guarded_deployment(scope)
+    prepared = []
+    compose.status.run("Prepare Luntu's volumes and settings database", lambda: prepared.append(luntu.prepare(
+        target, scope.settings, scope.layer_dirs, setting_texts(scope),
+        reload=scope.load, changes=changes, verbose=compose.verbose)))
+    result = prepared[0]
+    compose.settings, compose.deployment = result.settings, result.deployment
+    compose.execute(luntu.start_step(wait_timeout=timeout, recreate=recreate))
+    if result.password:
+        print(f"Luntu created the account {accounts.FIRST_ACCOUNT}.\nPassword: {result.password}\n"
+              "Change it after the first sign-in. 'loaf secrets -v' shows it until then.", flush=True)
+    return replace(scope, settings=result.settings)
+
+
+# Ollama serves on the CPU when asked, with a CPU-only image, or after the last 'loaf run' of it had --cpu.
+def serves_on_cpu(args, compose: Compose) -> bool:
+    facts = compose.deployment.facts if compose.deployment else {}
+    return args.cpu or compose.settings.ollama_mode == "cpu" or facts.get("cpu") == "true"
+
+
+# Remember --cpu for Luntu, which starts Ollama again without an option; only 'loaf run' takes it back.
+def record_cpu(args, scope: Scope, compose: Compose) -> None:
+    wanted = str(args.cpu).lower()
+    if not luntu.in_guard() and (args.cpu or args.mode == "run") and compose.deployment.facts.get("cpu", "false") != wanted:
+        luntu.open_store(scope.project_dir, scope.namespace).set_facts({"cpu": wanted})
+        compose.deployment = replace(compose.deployment, facts={**compose.deployment.facts, "cpu": wanted})
+
+
+# The services that run now, by their name in services.py.
+def running_services(compose: Compose) -> set[str]:
+    step = Step(STOP_ALL.profiles, ("ps", "--status", "running", "--status", "restarting", "--format", "{{.Service}}"))
+    output = docker_query(compose.command(step), compose.environment(compose.variables(step)), compose.project_dir)
+    return {services.BY_NAME[name].id for name in output.split() if name in services.BY_NAME}
+
+
+# The images of a list that this host does not have.
+def missing_images(compose: Compose, images: Iterable[services.Image]) -> list[services.Image]:
+    present = docker_query(["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"],
+                           compose.environment({}), compose.project_dir).split()
+    return [image for image in images if not set(image.tags(compose.namespace)) <= set(present)]
+
+
+# The Compose steps that start or recreate services. Every chat service together follows the serving plan, which also
+# stops the other mode's services; exact limits it to the named ones. Insight has its own plan, and anything else is
+# started by name.
+def service_plan(settings: config.Settings, chosen: Collection[str], *, recreate: bool = False, timeout: int,
+                 cpu: bool = False, exact: bool = False) -> list[Step]:
+    steps: list[Step] = []
+    ready = [service for service in services.SERVICES if service.id in chosen and services.blocked(service, settings) is None]
+    chat = [service for service in ready if service.group == services.CHAT]
+    insights = [service for service in ready if service.group == services.INSIGHT]
+    every = [service for service in services.SERVICES if service.group == services.CHAT
+             and services.blocked(service, settings) is None]
+    profile = "online" if settings.online else "offline"
+    if chat and (exact or chat == every):
+        names = tuple(service.offline for service in insights)
+        steps += plan(profile, wait_timeout=timeout, terminal_server=settings.terminal_server_enabled, cpu=cpu,
+                      mcpo_server=settings.mcpo_enabled, web_search=settings.web_search_enabled, recreate=recreate,
+                      insight_start=names, insight_off=insight.services(settings, on=False),
+                      only={*(service.compose(settings.online) for service in chat), *names} if exact else None)
+    else:
+        if chat:
+            steps += services.start_steps(chat, settings, wait_timeout=timeout, recreate=recreate)
+            if services.SERVICE["webui"] in chat:
+                steps.append(webui_sync_step(profile))
+        if insights:
+            steps += services.start_steps(insights, settings, wait_timeout=timeout, recreate=recreate)
+    if services.SERVICE["runner"] in ready:
+        steps.append(luntu.start_step((deployment.RUNNER_SERVICE,), wait_timeout=timeout, recreate=recreate))
+    return steps
+
+
+# What the named services need before they start: valid settings, files and prepared MCP tools.
+def prepare_services(args, scope: Scope, compose: Compose, chosen: Collection[str], *, dry_run: bool = False) -> None:
+    settings = scope.settings
+    if "webui" in chosen:
+        if problem := controls.webui_problem(settings):
+            raise config.ConfigError(problem)
+    if "terminal" in chosen and settings.terminal_server_enabled:
+        # Refuse a missing or unusable APT setting before any service changes, also in dry runs.
+        source, repository = compose.terminal_apt_inputs(serving=True)
+        if repository is not None:
+            compose.repository_source(repository, source)
+            compose.terminal_repository_file()
+    cpu = serves_on_cpu(args, compose)
+    compose.files = serving_files(settings, cpu)
+    if "ollama" in chosen and acceleration.overlay(settings, cpu=cpu) and not luntu.in_guard():
+        # The device nodes and WSL libraries that ROCm serving maps; the command guard cannot see them.
+        if missing := acceleration.missing_host_files(settings):
+            raise acceleration.AccelerationError(
+                f"ROCm serving on {acceleration.platform(settings)} needs {', '.join(map(str, missing))}. "
+                "See docs/launcher.md#serve-on-amd-gpus, or serve on CPU with --cpu.")
+    if "mcpo" in chosen and settings.mcpo_enabled:
+        prepare_tools(scope, compose, online=settings.online, dry_run=dry_run)
+
+
+# Fetch or check the MCP tools that mcpo.json names; the container starts with the generation that is prepared here.
+def prepare_tools(scope: Scope, compose: Compose, *, online: bool, dry_run: bool) -> None:
+    path = config.select_file(scope.layer_dirs, scope.settings.mcpo_config_file)
+    definition = mcpo.read(path)
+    if dry_run:
+        print(f"{'Prepare missing' if online else 'Check prepared'} MCPO tools for {path}.")
+        return
+    compose.status.run(f"Prepare MCPO tools for {path}", lambda: setattr(compose, "mcpo_generation", mcpo.prepare(
+        scope.project_dir, scope.namespace, definition, scope.settings.mcpo_npm_registry, online=online,
+        verbose=compose.verbose)))
+
+
+# Switch the whole deployment between online and offline: Luntu first, then only the services that run (CTL-4).
+def switch_mode(args, scope: Scope, compose: Compose, online: bool, *, timeout: int) -> Scope:
+    running = running_services(compose) if luntu.has_store(scope.project_dir, scope.namespace) else set()
+    was_online = scope.settings.online
+    scope = start_luntu(args, scope, compose, timeout=timeout, changes={"online.enabled": str(online).lower()})
+    if not online:
+        compose.execute(services.stop_steps([services.SERVICE["web-search"]], remove_containers=True)[0])
+        compose.execute(STOP_DOWNLOADER)
+        training.close_online_network(scope.project_dir, scope.namespace)
+    chat = {name for name in running if services.SERVICE[name].group == services.CHAT}
+    if chat and was_online != online:
+        if online and scope.settings.web_search_enabled:
+            chat.add("web-search")
+        prepare_services(args, scope, compose, chat)
+        for step in service_plan(scope.settings, chat, timeout=timeout, cpu=serves_on_cpu(args, compose), exact=True):
+            compose.execute(step)
+    return scope
+
+
+# loaf run and loaf restart: the mode switch, Luntu, or the named services after Luntu.
+def start_command(args, scope: Scope, compose: Compose, names: Sequence[str], *, timeout: int) -> int:
+    recreate = args.mode == "restart"
+    switch = names[0] if names and names[0] in SERVING else None
+    chosen = services.expand(() if switch else names or ((services.CHAT,) if recreate else (services.LUNTU,)))
+    settings = scope.settings
+    # A service that is named itself must be able to start; a group leaves out what is off.
+    for name in names:
+        if name in services.SERVICE and (reason := services.blocked(services.SERVICE[name], settings)):
+            raise config.ConfigError(reason)
+    if problem := insight.problem(settings):
+        raise config.ConfigError(problem)
+    others = [name for name in chosen if name != services.LUNTU]
+    if others and not any(services.blocked(services.SERVICE[name], settings) is None for name in others):
+        raise config.ConfigError(f"Every service of {' '.join(names)} is off. Switch them on in Luntu under Configuration, General.")
+
+    if args.dry_run:
+        if switch:
+            scope = replace(scope, settings=replace(settings, online=switch == "online"))
+            compose.settings = scope.settings
+            print(f"Switch the deployment {switch}: every running service follows.")
+        luntu_step = luntu.start_step(wait_timeout=timeout, recreate=recreate and not others)
+        prepare_services(args, scope, compose, others, dry_run=True)
+        execute_plan(compose, [*(() if luntu.in_guard() and others else (luntu_step,)),
+                               *service_plan(scope.settings, others, recreate=recreate, timeout=timeout,
+                                             cpu=serves_on_cpu(args, compose))], lock_path=None, dry_run=True)
+        if others:
+            print_notes(serving_notes(scope.settings, args.mode))
+        return 0
+
+    with project_lock(scope.project_dir / PROJECT_LOCK):
+        if switch:
+            scope = switch_mode(args, scope, compose, switch == "online", timeout=timeout)
+        elif services.LUNTU in chosen or not luntu.has_store(scope.project_dir, scope.namespace) \
+                or services.LUNTU not in running_services(compose):
+            scope = start_luntu(args, scope, compose, timeout=timeout, recreate=recreate and services.LUNTU in chosen)
+        else:
+            connect(compose, scope)
+        if "ollama" in others or args.cpu:
+            record_cpu(args, scope, compose)
+        if others:
+            missing = missing_images(compose, [services.IMAGE[services.SERVICE[name].image] for name in others if
+                                               services.blocked(services.SERVICE[name], scope.settings) is None])
+            if missing:
+                raise config.ConfigError(f"{', '.join(dict.fromkeys(image.name for image in missing))} has no image yet. "
+                                         "Build it with: " + scope_command(scope, "build", *dict.fromkeys(
+                                             image.id for image in missing)))
+            prepare_services(args, scope, compose, others)
+            for step in service_plan(scope.settings, others, recreate=recreate, timeout=timeout,
+                                     cpu=serves_on_cpu(args, compose)):
+                compose.execute(step)
+
+    settings = scope.settings
+    entries = [("Luntu", insight.research_url(settings.research_ui_port))]
+    if "webui" in others or "ollama" in others:
+        cpu = serves_on_cpu(args, compose)
+        if acceleration.overlay(settings, cpu=cpu):
+            # Device nodes do not prove a working runtime: Ollama would serve on the CPU without a word.
+            serving = "online" if settings.online else "offline"
+            acceleration.require_rocm(docker_query(
+                compose.command(Step((serving,), ("logs", "--no-log-prefix", SERVICES[serving][0]))),
+                compose.environment(compose.variables())))
+        entries.insert(0, ("Open WebUI", settings.webui_url()))
+    if any(services.SERVICE[name].group == services.INSIGHT for name in others) and insight.enabled(settings, "openlit"):
+        entries.append(("OpenLIT", insight.dashboard_url(settings, "openlit")))
+    print_ready(f"Ready, {'online' if settings.online else 'offline'}", entries)
+    if not others:
+        print("Open Luntu to build images, download models and start the services, or use the same commands here: "
+              + scope_command(scope, "run", "all"), flush=True)
+    else:
+        print_notes(serving_notes(settings, args.mode))
+    if args.attach:
+        follow_logs(compose, "online" if settings.online else "offline", dry_run=False)
+    return 0
+
+
+# loaf build and loaf upgrade: the named images, or those that the enabled services need.
+def build_command(args, scope: Scope, compose: Compose, names: Sequence[str]) -> int:
+    settings = scope.settings
+    if problem := insight.problem(settings):
+        raise config.ConfigError(problem)
+    chosen = [services.IMAGE[name] for name in services.IMAGE if name in names] if names else services.needed_images(settings)
+    if args.with_apt_repos:
+        source, repository = compose.terminal_apt_inputs(serving=False)
+        if repository is not None:
+            compose.repository_source(repository, source)
+    elif services.IMAGE["terminal"] in chosen and (settings.terminal_server_apt_source_file
+                                                   or settings.terminal_server_apt_repository_dir):
+        print("Note: the terminal image builds with its base image's APT sources. Add --with-apt-repos to build "
+              "it with the [terminal_server] APT settings.", flush=True)
+    execute_plan(compose, [services.build_step(chosen, pull=args.mode == "upgrade", no_cache=args.no_cache)],
+                 lock_path=scope.project_dir / PROJECT_LOCK, dry_run=args.dry_run)
+    if not args.dry_run:
+        print("Local images are ready. Services that run keep the old ones until they start again.", flush=True)
+    return 0
+
+
+# loaf stop: every service with Luntu, or the named ones.
+def stop_command(args, scope: Scope, compose: Compose, names: Sequence[str], *, remove_containers: bool) -> int:
+    if names:
+        steps = services.stop_steps([services.SERVICE[name] for name in services.expand(names)],
+                                    remove_containers=remove_containers)
+    else:
+        steps = plan("stop", remove_containers=remove_containers)
+    execute_plan(compose, steps, lock_path=scope.project_dir / PROJECT_LOCK, dry_run=args.dry_run)
+    if not args.dry_run:
+        print((f"{', '.join(services.SERVICE[name].name for name in services.expand(names))}: stopped"
+               if names else "Every service is stopped") + (" and the containers removed." if remove_containers else "."),
+              flush=True)
+    return 0
+
+
+# --- Luntu's accounts: loaf research ui-account ---
+# Create an account, give it a new password or remove it, for a host user who cannot sign in (RUI-3).
+def research_ui_account(args, scope: Scope, name: str) -> int:
+    require_luntu(scope)
+    store = luntu.open_store(scope.project_dir, scope.namespace)
+    existing = store.accounts()
+    account = next((entry for entry in existing if entry["name"] == accounts.check_name(name)), None)
+    if args.remove:
+        if account is None:
+            raise accounts.AccountError(f"Luntu has no account {name}.")
+        accounts.check_change(None, account, {}, existing, delete=True)
+        print(f"Delete the Luntu account {name} with its trainings, datasets and checkpoints. Models that it published to "
+              "chat stay.", flush=True)
+        if not confirm_transfer(args.yes):
+            return 1
+        store.remove_account(account["id"])
+        print(f"Deleted {name}. Luntu deletes the files as soon as it runs.", flush=True)
+        return 0
+    password = accounts.new_password()
+    if account is None:
+        role = dict((entry[0], entry[1]) for entry in accounts.ROLES)[accounts.HOST_ROLE]
+        store.add_account(name, accounts.hash_password(password), list(role))
+    else:
+        store.change_account(account["id"], {"hash": accounts.hash_password(password), "blocked": False})
+        if account["id"] == accounts.FIRST_ACCOUNT:
+            store.set_secrets({accounts.FIRST_PASSWORD: password})
+    print(f"{'Replaced the password of' if account else 'Created'} the Luntu account {name}.\nPassword: {password}\n"
+          "Hand it over on a trusted channel. Permissions are set in Luntu's account panel.", flush=True)
+    return 0
 
 
 # --- Research export: loaf research export, and the export part of list ---
@@ -2449,11 +2615,6 @@ def check_training_options(parser, args, command: str | None) -> None:
         parser.error("research export requires --as CHAT, the name of the new Ollama chat model.")
     if command == "measure" and args.dataset is None and not args.help:
         parser.error("research measure requires --dataset FILE from research/datasets/ of a settings layer.")
-
-
-# Whether the research worker or Luntu is on, which are the services that own the research training types (RUI-1, RES-1).
-def research_enabled(settings: config.Settings) -> bool:
-    return training.enabled(settings) or insight.enabled(settings, "ui")
 
 
 # Run research export or research measure.
@@ -2484,33 +2645,6 @@ def measure_export(args, scope: Scope, compose: Compose, export: str) -> int:
     return 0
 
 
-# loaf research ui-account NAME [--remove]: change the gate's accounts file and restart a running gate.
-def research_ui_account(args, scope: Scope, compose: Compose, name: str) -> int:
-    path = training.accounts_file(scope.project_dir, scope.settings)
-    with project_lock(scope.project_dir / PROJECT_LOCK):
-        present = Step((deployment.RESEARCH_PROFILE,), ("ps", "--status", "running", "--status", "restarting",
-                                                        "--services", training.GATE_SERVICE))
-        gate = training.GATE_SERVICE in docker_query(compose.command(present), compose.environment(
-            compose.variables(present)), compose.project_dir).split()
-        if args.remove:
-            if gate and list(training.read_accounts(path)) == [name]:
-                raise training.TrainingError(f"{name} is Luntu's last account, and it runs. Stop it with "
-                                             "loaf stop research first.")
-            training.remove_account(path, name)
-            print(f"Removed the Luntu account {name} from {path}.", flush=True)
-        else:
-            password, existed = training.set_account(path, name)
-            # Printed before the restart, so that a failing restart cannot lose it.
-            print(f"{'Replaced the password of' if existed else 'Created'} the Luntu account {name} in {path}.\n"
-                  f"Password: {password}\nHand it over on a trusted channel. loaf secrets -v shows it again.", flush=True)
-        if gate:
-            # The gate reads the accounts once, so a new gate applies the change and ends every session.
-            compose.execute(Step((deployment.RESEARCH_PROFILE,), (
-                "up", "-d", "--no-build", "--pull", "never", "--no-deps", "--force-recreate", "--wait",
-                training.GATE_SERVICE), "Restart the Luntu gate with the changed accounts"))
-    return 0
-
-
 # loaf research list: the checkpoints of Luntu's runs, then the exports.
 def research_list(args, scope: Scope, compose: Compose) -> int:
     settings, namespace = scope.settings, scope.namespace
@@ -2524,8 +2658,7 @@ def research_list(args, scope: Scope, compose: Compose) -> int:
     volume = training.volume_name(namespace)
     print(f"Checkpoints ({volume}, {training.UI_FOLDER}/)")
     print("\n".join(training.describe_checkpoints(found, exports)) if found else
-          f"  none: train in Luntu ({scope_command(scope, 'research', 'ui-account', 'NAME')}, then "
-          f"{scope_command(scope, 'run', 'research')})")
+          f"  none: train in Luntu, {insight.research_url(settings.research_ui_port)}")
     lines = training.describe_outputs(exports)
     print(f"Exports ({volume}, {training.EXPORTS_FOLDER}/)")
     print("\n".join(lines) if lines else f"  none: {scope_command(scope, 'research', 'export', 'CHECKPOINT', '--as', 'NAME')}", flush=True)
@@ -2588,11 +2721,27 @@ def keep_command(args, scope: Scope, compose: Compose, name: str, version: str) 
     return 0
 
 
-# loaf model rm NAME: remove a chat model for good, after a confirmation (MOD-8).
+# loaf model rm NAME: remove a model for good, after a confirmation (MOD-8).
 def model_remove_command(args, scope: Scope, compose: Compose, models_file: Path, name: str) -> int:
+    project, namespace = scope.project_dir, scope.namespace
+    if args.research:
+        folder = training.research_folder(project, namespace, name)
+        print(f"Remove the research model {name} from {namespace}-models-research. Trainings that used it keep their "
+              "checkpoints.")
+        if args.dry_run:
+            return 0
+        if not confirm_transfer(args.yes):
+            return 1
+        with project_lock(project / PROJECT_LOCK):
+            training.require_idle(project, namespace)
+            training.change_research(project, namespace, 'rm -rf -- "$1"', folder, what=f"Removing {name}",
+                                     verbose=args.verbose)
+        print(f"Removed the research model {name}.", flush=True)
+        return 0
+
     ollama_name = training.chat_name(name)
     container = running_ollama(compose)
-    if not training.chat_exists(scope.project_dir, scope.namespace, ollama_name, container):
+    if not training.chat_exists(project, namespace, ollama_name, container):
         raise training.TrainingError(f"Ollama has no chat model {ollama_name}.")
     print(f"Remove the chat model {ollama_name} from Ollama, with its export if it has one. Chats stay in Open WebUI.")
     if args.dry_run:
@@ -2600,14 +2749,41 @@ def model_remove_command(args, scope: Scope, compose: Compose, models_file: Path
     training.require_ollama(container)
     if not confirm_transfer(args.yes):
         return 1
-    with project_lock(scope.project_dir / PROJECT_LOCK):
-        training.remove_chat(scope.project_dir, scope.namespace, ollama_name, container, verbose=args.verbose)
+    with project_lock(project / PROJECT_LOCK):
+        training.remove_chat(project, namespace, ollama_name, container, verbose=args.verbose)
     try:
         listed = any(model.ollama_name == ollama_name for model in models.read(models_file).chat)
     except (OSError, ValueError):
         listed = False
-    hint = f" An entry in {models_file.name} would bring it back with the next loaf download." if listed else ""
+    hint = f" It is in {models_file.name}: 'loaf download models' would bring it back." if listed else ""
     print(f"Removed {ollama_name}.{hint}", flush=True)
+    return 0
+
+
+# loaf model rename NAME NEW.
+def model_rename_command(args, scope: Scope, compose: Compose, name: str, new: str) -> int:
+    project, namespace = scope.project_dir, scope.namespace
+    if args.research:
+        folder, target = training.research_folder(project, namespace, name), training.new_research_folder(name, new)
+        if args.dry_run:
+            print(f"Rename the research model {name} to {new} in {namespace}-models-research.")
+            return 0
+        with project_lock(project / PROJECT_LOCK):
+            training.require_idle(project, namespace)
+            training.change_research(project, namespace, 'test ! -e "$2" || { echo "The name is taken." >&2; exit 1; }; '
+                                     'mv -- "$1" "$2"', folder, target, what=f"Renaming {name}", verbose=args.verbose)
+        print(f"Renamed the research model {name} to {new}. Checkpoints that were trained on it still name the old one.",
+              flush=True)
+        return 0
+
+    source, target = training.chat_name(name), training.chat_name(new)
+    if args.dry_run:
+        print(f"Rename the chat model {source} to {target} in Ollama.")
+        return 0
+    with project_lock(project / PROJECT_LOCK):
+        training.rename_chat(project, namespace, source, target, running_ollama(compose), verbose=args.verbose)
+    print(f"Renamed {source} to {target}. Open WebUI lists the new name; chats that used the old one need a new selection.",
+          flush=True)
     return 0
 
 
@@ -2644,7 +2820,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             parser.error(f"loaf {args.mode} is now loaf run {args.mode}.")
         parser.error(f"argument mode: invalid choice: {args.mode!r} (choose from {', '.join(COMMAND_HELP)})")
 
-    serving = None
+    # What run, restart, stop, build and upgrade name; nothing selects the command's default.
+    names: tuple[str, ...] = ()
+    config_operands: list[str] = []
+    secret_operands: list[str] = []
     integration = None
     docker_command = None
     docker_types = ()
@@ -2667,6 +2846,9 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
     if args.mode in INSTALL_MODES:
         for word in args.arguments:
+            if word.lstrip("+-") in NO_KEY_PARTS:
+                parser.error(f"setup part {word.lstrip('+-')} is gone: the first 'loaf run' creates every secret, and "
+                             "'loaf secrets renew NAME' replaces one.")
             if word.lstrip("+-") in RENAMED_PARTS:
                 parser.error(f"setup part {word.lstrip('+-')} is now {RENAMED_PARTS[word.lstrip('+-')]}.")
         if "link-docker-project" in args.arguments:
@@ -2697,12 +2879,34 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         if len(args.arguments) != 1 or args.arguments[0] not in COMPLETION_HELP:
             parser.error("invalid completion command. Use install, remove or print.")
         completion_command = args.arguments[0]
-    elif args.mode == "run" and not args.arguments:
-        serving = "offline"
     elif args.mode in ("run", "stop", "restart") and args.arguments:
-        if len(args.arguments) != 1 or args.arguments[0] not in (*SERVING, *insight.PROFILES):
-            parser.error(f"{args.mode} takes one profile: offline, online, insight or research.")
-        serving = args.arguments[0]
+        names = tuple(dict.fromkeys(args.arguments))
+        if set(names) & set(SERVING):
+            if args.mode != "run":
+                parser.error(f"{args.mode} takes services, not a mode. Use 'loaf {args.mode} chat', or switch the mode with "
+                             "'loaf run online' or 'loaf run offline'.")
+            if len(names) > 1:
+                parser.error(f"run takes either online or offline, or services: {', '.join(services.NAMES)}.")
+        elif unknown := [name for name in names if name not in services.NAMES]:
+            parser.error(f"{args.mode} knows no service {unknown[0]}. Choose from {', '.join(services.NAMES)}.")
+    elif args.mode in ("build", "upgrade") and args.arguments:
+        names = tuple(dict.fromkeys(args.arguments))
+        if unknown := [name for name in names if name not in services.IMAGE]:
+            parser.error(f"{args.mode} knows no image {unknown[0]}. Choose from {', '.join(services.IMAGE)}.")
+    elif args.mode == "config" and args.arguments:
+        config_operands = args.arguments
+        action, *assignments = config_operands
+        if action not in CONFIG_HELP:
+            parser.error(f"invalid config command. Use {', '.join(CONFIG_HELP)}.")
+        if not args.help and (action == "set") != bool(assignments):
+            parser.error(f"config {action} takes {CONFIG_OPERANDS[action] or 'no arguments'}. "
+                         f"See 'loaf config {action} --help'.")
+        if wrong := [assignment for assignment in assignments if "=" not in assignment]:
+            parser.error(f"{wrong[0]}: expected SETTING=VALUE, such as ollama.context_length=8192.")
+    elif args.mode == "secrets" and args.arguments:
+        secret_operands = args.arguments
+        if len(secret_operands) != 2 or secret_operands[0] != "renew":
+            parser.error("secrets takes no arguments, or renew NAME. See 'loaf secrets --help'.")
     elif args.mode == "research" and args.arguments:
         research_command, *research_operands = args.arguments
         if research_command not in RESEARCH_HELP:
@@ -2726,7 +2930,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         model_command, *model_operands = args.arguments
         if model_command not in MODEL_HELP:
             parser.error(f"invalid model command. Use {', '.join(MODEL_HELP)}.")
-        if not args.help and len(model_operands) != 1:
+        if not args.help and len(model_operands) != len(MODEL_OPERANDS[model_command].split()):
             parser.error(f"model {model_command} takes {MODEL_OPERANDS[model_command]}. "
                          f"See 'loaf model {model_command} --help'.")
     elif args.mode == "download":
@@ -2740,7 +2944,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
     if args.help:
         show_help(args.mode, integration or docker_command or completion_command or research_command
-                  or model_command)
+                  or model_command or (config_operands[0] if config_operands else None))
     if args.version:
         if args.mode is not None:
             parser.error("--version takes no command. Use loaf version for the installation details.")
@@ -2756,8 +2960,6 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
     if args.mode == "integration" and integration is None:
         parser.error(f"integration requires a name: {', '.join(INTEGRATION_HELP)}.")
-    if args.mode == "restart" and serving is None and args.dry_run:
-        parser.error("A dry run cannot ask Docker which profile serves. Name offline or online.")
     if args.mode == "docker" and docker_command is None:
         parser.error("docker requires a command: ps or rm.")
     if args.mode == "completion" and completion_command is None:
@@ -2772,17 +2974,25 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error("model export requires --to DIR, a new or empty folder.")
     if args.to is not None and model_command != "export":
         parser.error("--to is only supported by model export.")
-    if args.as_name and args.mode != "research" and model_command != "import":
-        parser.error("--as is only supported by research export and model import.")
+    if args.as_name and args.mode != "research" and model_command not in ("import", "download"):
+        parser.error("--as is only supported by research export, model import and model download.")
     if args.yes and args.mode in INSTALL_MODES:
         parser.error("--yes is only supported by export and import. Setup replaces files with --force.")
-    if args.yes and args.mode not in TRANSFER_MODES and model_command != "rm":
-        parser.error("--yes is only supported by export, import and model rm.")
+    if args.research and model_command not in ("rename", "rm"):
+        parser.error("--research is only supported by model rename and model rm.")
+    if args.save_only and config_operands[:1] != ["set"]:
+        parser.error("--save-only is only supported by config set.")
+    if args.no_cache and args.mode not in ("build", "upgrade"):
+        parser.error("--no-cache is only supported by build and upgrade.")
+    if args.mode == "secrets" and args.dry_run:
+        parser.error("secrets has no preview. Omit --dry-run.")
+    if args.yes and args.mode not in TRANSFER_MODES and model_command != "rm" and not args.remove:
+        parser.error("--yes is only supported by export, import, model rm and research ui-account --remove.")
 
     if args.remove and research_command != "ui-account":
         parser.error("--remove is only supported by research ui-account.")
     if research_command == "ui-account" and args.dry_run:
-        parser.error("research ui-account changes only the accounts file and a running gate. Omit --dry-run.")
+        parser.error("research ui-account changes only Luntu's accounts. Omit --dry-run.")
     if args.mode == "research" and args.dry_run and research_command not in training.COMMANDS:
         parser.error(f"research {research_command} has no preview. Omit --dry-run.")
     if args.mode == "research":
@@ -2900,7 +3110,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         # Replacing settings or guides needs the part named, so a plain setup never discards them.
         parser.error("--force replaces only what the parts named on the command line would keep. Name the parts "
                      "instead of all, for example: loaf setup "
-                     + ("terminal-server-key" if system_mode else "config") + " --force")
+                     + ("docs" if system_mode else "config") + " --force")
 
     adopt_backup = False
     if system_mode:
@@ -2977,7 +3187,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         settings = config.load(*layer_dirs, system=system_mode)
         namespace_name = settings.namespace_name if args.namespace_name is None else args.namespace_name
         namespace = config.namespace(namespace_name)
-        if args.mode == "import" or args.verify or standalone_setup or "terminal-server-key" in setup_parts:
+        # Once Luntu has started, its database decides; the files only supply what it does not hold (CFG-1).
+        if stored := luntu.stored_settings(project_dir, namespace):
+            settings = config.load(*layer_dirs, system=system_mode, stored=stored)
+        if args.mode == "import" or args.verify or standalone_setup:
             # An explicit archive, else the backup folder this runs in or from, else the newest backup.
             selection = args.archive if args.archive is None or transfer.stream_source(args.archive) \
                 else args.archive.resolve()
@@ -3013,12 +3226,12 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             from_defaults = not components.operations or not components.operations[0][0]
             defaults = (transfer.default_export_types(
                 project_dir, settings, terminal=terminal, mcpo_enabled=mcpo_available,
-                insight_enabled=insight_available, training_enabled=research_enabled(settings))
+                insight_enabled=insight_available, training_enabled=training.enabled(settings))
                 if from_defaults else ())
             groups = settings.default_images_included if from_defaults else config.TRANSFER_IMAGES
             selected = transfer.expand_types(components, terminal_available=terminal,
                                              mcpo_available=mcpo_available,
-                                             training_available=research_enabled(settings),
+                                             training_available=training.enabled(settings),
                                              insight_available=insight_available,
                                              defaults=defaults)
             if args.no_terminal_server and "terminals" in selected:
@@ -3052,26 +3265,20 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
 
     if args.delete and not (args.mode == "import" and "models" in selected):
         parser.error("--delete applies to the models type of import.")
-    # run and restart plan against the named serving profile.
-    workflow_mode = serving if args.mode in ("run", "restart") else args.mode
     download_parts = ()
     if args.mode == "download":
         defaults = ("models", *(("mcpo",) if settings.mcpo_enabled else ()))
         download_parts = download_selection.resolve(defaults)
         if not download_parts:
             parser.error("No enabled download parts selected.")
-        # Models are fetched on the host and imported by one container; no Compose profile starts for them.
-        workflow_mode = None
         if "mcpo" in download_parts and not settings.mcpo_enabled:
-            parser.error("The mcpo download part requires [mcpo] enabled = true in config.ini.")
+            parser.error("The mcpo download part requires the MCP tools. Switch them on in Luntu under Configuration, General.")
 
-    if args.wait_timeout is not None and workflow_mode not in SERVICES and args.mode != "restart" \
-            and not (args.mode == "run" and serving in insight.PROFILES):
+    if args.wait_timeout is not None and args.mode not in ("run", "restart", "config"):
         parser.error("--wait-timeout is only supported by commands that start services.")
 
     if args.with_apt_repos and not settings.terminal_server_enabled:
-        parser.error("--with-apt-repos applies to the terminal image, which builds only with [terminal_server] "
-                     "enabled = true.")
+        parser.error("--with-apt-repos applies to the terminal image, which builds only with the terminal server switched on.")
 
     if args.mode == "docker":
         override = args.config_dir.resolve() if args.config_dir is not None else None
@@ -3153,29 +3360,9 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
         parser.error(f"{project_dir} has no settings in {config_dir}. {project_hint(system)} "
                      "loaf setup makes a folder a project.")
 
-    # restart, and stop PROFILE with the terminal server, ask Docker what runs. A real run asks and plans under the
-    # project lock, so that a concurrent loaf command cannot change the answer before the steps run.
-    ask_docker = not args.dry_run and serving not in insight.PROFILES and (args.mode == "restart" or (
-        args.mode == "stop" and serving is not None
-        and (settings.terminal_server_enabled or settings.mcpo_enabled or settings.web_search_enabled
-             or insight.active(settings))))
-
     cpu_file = assets.DATA_DIR / "compose.cpu.yml"
-    if (args.cpu or args.mode == "restart") and not cpu_file.is_file():
+    if args.cpu and not cpu_file.is_file():
         parser.error(f"The CPU Compose override is missing: {cpu_file}.")
-    # restart also serves on CPU when Ollama serves on CPU now; it decides under the lock.
-    cpu = args.cpu
-
-    compose_files = serving_files(settings, cpu)
-
-    # Refuse ROCm serving when the host lacks required device files.
-    def check_gpu_host(on_cpu: bool) -> None:
-        """Name the device nodes and WSL libraries that ROCm serving maps and the host lacks, before any change."""
-        if args.mode in ("run", "restart") and acceleration.overlay(settings, cpu=on_cpu):
-            if missing := acceleration.missing_host_files(settings):
-                raise acceleration.AccelerationError(
-                    f"ROCm serving on {acceleration.platform(settings)} needs {', '.join(map(str, missing))}. "
-                    "See docs/launcher.md#serve-on-amd-gpus, or serve on CPU with --cpu.")
 
     if args.mode in INSTALL_MODES and args.namespace_name is not None:
         parser.error(f"{args.mode} prepares the checkout and host. Omit --namespace.")
@@ -3186,8 +3373,6 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
     steps = []
     # Dispatch the remaining modes; every earlier check only validated the inputs.
     try:
-        if args.mode == "secrets":
-            return secrets_command(args, scope)
         if integration == "systemd":
             if sys.platform != "linux":
                 parser.error("integration systemd requires Linux.")
@@ -3211,30 +3396,10 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             print(editor_config, end="")
             return 0
 
-        if settings.terminal_server_enabled and args.mode in ("run", "restart") and not settings.auth:
-            parser.error("The terminal server requires [webui] auth = true.")
-        mcpo_download = settings.mcpo_enabled and "mcpo" in download_parts
-        mcpo_serving = settings.mcpo_enabled and args.mode in ("run", "restart")
-        if mcpo_serving and not settings.auth:
-            parser.error("MCPO requires [webui] auth = true.")
-        if args.mode in ("run", "restart") and not settings.auth and not ip_address(settings.bind_address).is_loopback:
-            parser.error(f"[webui] auth = false requires a loopback [webui] bind_address, not {settings.bind_address}.")
-
         mcpo_path = config.select_file(layer_dirs, settings.mcpo_config_file)
-        mcpo_definition = mcpo.read(mcpo_path) if mcpo_download or mcpo_serving else None
         timeout = args.wait_timeout if args.wait_timeout is not None else settings.wait_timeout
-
-        terminal = settings.terminal_server_enabled
-        if workflow_mode in MODES and not ask_docker and serving not in insight.PROFILES:
-            steps = plan(
-                "restart" if args.mode == "restart" else workflow_mode, model_set.chat, wait_timeout=timeout,
-                terminal_server=terminal, remove_containers=remove_containers, cpu=cpu,
-                serving=serving if args.mode in ("stop", "restart") else None,
-                mcpo_server=settings.mcpo_enabled, web_search=settings.web_search_enabled,
-                insight_server=insight.active(settings), insight_start=insight.services(settings, "true"),
-                insight_build=insight.builders(settings),
-                insight_off=insight.services(settings, "false"),
-            )
+        if args.mode in ("status", "export"):
+            steps = plan("status") if args.mode == "status" else []
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
@@ -3245,9 +3410,7 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             if not args.dry_run:
                 transfer.check_import(project_dir, archive, components, namespace=namespace)
             print(transfer.import_review(
-                project_dir, namespace, archive, selected, config_dir=config_dir,
-                terminal_key=config.terminal_secret_path(project_dir, settings.terminal_server_secret_file),
-                settings=settings), flush=True)
+                project_dir, namespace, archive, selected, config_dir=config_dir), flush=True)
             if missing := transfer.missing_core_images(project_dir, namespace, archive, selected):
                 print(f"\nWarning: neither the archive nor this host has {', '.join(missing)}. The deployment cannot "
                       "serve before you build them with loaf build or import an export that holds them.", flush=True)
@@ -3288,50 +3451,26 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             return setup_command(args, scope, setup_parts, named=named, archive=archive, adopted=adopted,
                                  standalone=standalone_setup)
 
-        if args.mode != "stop" and (problem := insight.problem(settings)):
-            raise config.ConfigError(problem)
-
-        compose = Compose(project_dir, files=compose_files, namespace=namespace, settings=settings, verbose=args.verbose,
-                          build_apt_sources=args.with_apt_repos, log_name=args.mode)
-        # The insight profile has its own lifecycle and does not use the serving plan.
-        if serving in insight.PROFILES:
-            return insight_lifecycle(args, scope, compose, args.mode, profile=serving, timeout=timeout,
-                                     remove_containers=remove_containers)
+        compose = Compose(project_dir, files=serving_files(settings, args.cpu), namespace=namespace, settings=settings,
+                          verbose=args.verbose, build_apt_sources=args.with_apt_repos, log_name=args.mode)
+        if args.mode == "secrets":
+            return secrets_command(args, scope, compose, secret_operands)
+        if args.mode == "config":
+            return config_command(args, scope, compose, config_operands, timeout=timeout)
+        if args.mode in ("run", "restart"):
+            return start_command(args, scope, compose, names, timeout=timeout)
+        if args.mode == "stop":
+            return stop_command(args, scope, compose, names, remove_containers=remove_containers)
+        if args.mode in ("build", "upgrade"):
+            return build_command(args, scope, compose, names)
         if args.mode == "research" and research_command in training.COMMANDS:
             return training_command(args, scope, compose, research_command, research_operands)
         if args.mode == "research" and research_command == "ui-account":
-            return research_ui_account(args, scope, compose, research_operand)
+            return research_ui_account(args, scope, research_operand)
         if args.mode == "research" and research_command == "keep":
             return keep_command(args, scope, compose, *research_operands)
         if args.mode == "research" and research_command == "list":
             return research_list(args, scope, compose)
-
-        if settings.terminal_server_enabled and args.mode in ("run", "restart"):
-            if not compose.terminal_secret_file().exists():
-                raise FileNotFoundError(
-                    f"Terminal server key file is missing: {compose.terminal_secret_file()}. Create it with: "
-                    + next_command(project_dir, override_dir, None, "setup", "terminal-server-key", system=system_mode))
-            config.read_terminal_secret(compose.terminal_secret_file())
-
-        if insight.active(settings) and args.mode in ("run", "restart"):
-            # Compose mounts the key into Ollama and the secrets into the insight services; name the setup part
-            # instead of Compose's missing-file error.
-            check_profile_files(compose, setup_hint(scope), "true")
-            if training.UI_SERVICE in insight.services(settings, "true"):
-                training.ensure_accounts(training.accounts_file(project_dir, settings), dry_run=args.dry_run)
-
-        if (settings.terminal_server_enabled and args.mode in ("run", "restart")) or args.with_apt_repos:
-            # Refuse a missing or unusable APT setting before any service changes, also in dry runs.
-            source, repository = compose.terminal_apt_inputs(serving=not args.with_apt_repos)
-            if repository is not None:
-                compose.repository_source(repository, source)
-                if not args.with_apt_repos:
-                    compose.terminal_repository_file()
-
-        if args.mode in ("build", "upgrade") and not args.with_apt_repos and settings.terminal_server_enabled and (
-                settings.terminal_server_apt_source_file or settings.terminal_server_apt_repository_dir):
-            print("Note: the terminal image builds with its base image's APT sources. Add --with-apt-repos to build "
-                  "it with the [terminal_server] APT settings.", flush=True)
 
         if args.mode in TRANSFER_MODES:
             if args.verify:
@@ -3352,110 +3491,29 @@ def main(argv: Sequence[str] | None = None, *, verify_code: str | None = None) -
             models_file = select_models_file(layer_dirs, args.models_file, settings.models_file)
             if model_command == "import":
                 return model_import_command(args, scope, compose, models_file, model_operands[0])
+            if model_command == "download":
+                return model_download_command(args, scope, compose, model_operands[0])
+            if model_command == "rename":
+                return model_rename_command(args, scope, compose, *model_operands)
             if model_command == "rm":
                 return model_remove_command(args, scope, compose, models_file, model_operands[0])
             return model_export_command(args, scope, models_file, model_operands[0])
 
         if args.mode == "status":
             return status_command(args, scope, compose=compose, steps=steps)
-        # Ask Docker under the lock, then plan with one consistent serving state.
-        if ask_docker:
-            with project_lock(lock_path):
-                state = serving_state(compose)
-                if serving is None:
-                    if len(state.profiles) != 1:
-                        parser.error(("Both serving profiles have running containers. " if state.profiles else
-                                      f"No serving profile of {namespace} runs. ") + "Name the profile to start, for "
-                                     "example: " + next_command(project_dir, override_dir, args.namespace_name,
-                                                                "restart", "offline", system=system_mode))
-                    serving = workflow_mode = state.profiles[0]
-                cpu = args.cpu or (args.mode == "restart" and state.cpu)
-                compose = Compose(project_dir, files=serving_files(settings, cpu), namespace=namespace,
-                                  settings=settings, verbose=args.verbose, log_name=args.mode)
-                # The terminal server serves both profiles, so stopping one keeps it while the other one serves.
-                other = next(profile for profile in SERVING if profile != serving)
-                steps = plan(args.mode, wait_timeout=timeout, terminal_server=terminal,
-                             remove_containers=remove_containers, cpu=cpu, serving=serving,
-                             stop_terminal=other not in state.profiles, mcpo_server=settings.mcpo_enabled,
-                             web_search=settings.web_search_enabled, insight_server=insight.active(settings),
-                             insight_start=insight.services(settings, "true"),
-                             insight_off=insight.services(settings, "false"))
-                if mcpo_definition is not None:
-                    compose.mcpo_generation = mcpo.prepare(
-                        project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry, online=False,
-                        verbose=compose.verbose,
-                    )
-                check_gpu_host(cpu)
-                if args.mode in ("run", "restart") and training.UI_SERVICE in insight.services(settings, "true"):
-                    prepare_research_ui(compose, scope)
-                execute_plan(compose, steps, lock_path=None)
-        else:
-            if args.dry_run:
-                print_notes(serving_notes(settings, args.mode))
-            else:
-                check_gpu_host(cpu)
-            if not args.dry_run and args.mode == "run" and training.UI_SERVICE in insight.services(settings, "true"):
-                with project_lock(lock_path):
-                    prepare_research_ui(compose, scope)
-            if "models" in download_parts:
-                models_command(compose, model_set, models_file, download=args.mode == "download",
-                               lock_path=lock_path, dry_run=args.dry_run)
-            if mcpo_definition is not None:
-                if args.dry_run:
-                    action = "Prepare missing" if mcpo_download else "Check prepared"
-                    print(f"{action} MCPO tools for {mcpo_path}.")
-                else:
-                    with project_lock(lock_path):
-                        prepared = {}
-                        compose.status.run(
-                            f"Prepare MCPO tools for {mcpo_path}",
-                            lambda: prepared.setdefault("generation", mcpo.prepare(
-                                project_dir, namespace, mcpo_definition, settings.mcpo_npm_registry,
-                                online=mcpo_download, verbose=compose.verbose)))
-                        compose.mcpo_generation = prepared["generation"]
-                        execute_plan(compose, steps, lock_path=None)
-            if mcpo_definition is None or args.dry_run:
-                execute_plan(compose, steps, lock_path=lock_path, dry_run=args.dry_run)
-
-        if args.dry_run and args.mode in ("stop", "restart") and serving:
-            if deployment.TERMINAL_SERVICE in steps[0].arguments:
-                other = next(profile for profile in SERVING if profile != serving)
-                print(f"A real run keeps the terminal server running when the {other} profile serves.")
-            if args.mode == "restart" and not cpu:
-                print("A real run serves on CPU when Ollama serves on CPU now.")
-        # Print ready services and follow-up commands only for real runs.
+        # What remains is download.
+        require_online(settings)
+        if "models" in download_parts:
+            models_command(args, scope, compose, model_set, models_file, download=True)
+        if "mcpo" in download_parts:
+            prepare_tools(scope, compose, online=True, dry_run=args.dry_run)
         if not args.dry_run:
-            # Name the namespace in follow-up commands only when the project's settings select another one.
-            followup_name = None if namespace_name == settings.namespace_name else namespace_name
-            if args.mode in ("run", "restart"):
-                if acceleration.overlay(settings, cpu=cpu):
-                    # Device nodes do not prove a working runtime: Ollama would serve on the CPU without a word.
-                    ollama = SERVICES[serving][0]
-                    acceleration.require_rocm(docker_query(
-                        compose.command(Step((serving,), ("logs", "--no-log-prefix", ollama))),
-                        compose.environment(compose.variables())))
-                compute = " on CPU" if cpu else " on an AMD GPU" if acceleration.overlay(settings, cpu=cpu) else ""
-                print_ready(f"{serving.capitalize()} Ollama{compute} and Open WebUI are ready",
-                            [("Open WebUI", settings.webui_url()),
-                             *insight.ready_entries(settings, "true")])
-                print_notes(serving_notes(settings, args.mode))
-            elif args.mode in ("build", "upgrade"):
-                print("Local images are ready.", flush=True)
-            elif args.mode == "stop":
-                scope = f"The {serving} profile's" if serving else "Deployment"
-                message = (f"{scope} services are stopped and their containers removed." if remove_containers
-                           else f"{scope} services are stopped.")
-                print(message, flush=True)
-            elif args.mode == "download":
-                print(f"{args.mode.capitalize()}s complete. Next: " + next_command(
-                    project_dir, override_dir, followup_name, "run", "offline", system=system_mode), flush=True)
-        if args.attach:
-            follow_logs(compose, workflow_mode, dry_run=args.dry_run)
+            print("Downloads complete. Next: " + scope_command(scope, "run", "all"), flush=True)
     except subprocess.CalledProcessError as exc:
         return command_failure(exc)
     except (OSError, config.ConfigError, AlreadyRunningError, setup.SetupError, transfer.TransferError,
-            DockerQueryError, acceleration.AccelerationError, models.ModelError, training.TrainingError, tarfile.TarError, EOFError,
-            zlib.error) as exc:
+            DockerQueryError, acceleration.AccelerationError, models.ModelError, training.TrainingError, luntu.LuntuError,
+            store.StoreError, accounts.AccountError, tarfile.TarError, EOFError, zlib.error) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

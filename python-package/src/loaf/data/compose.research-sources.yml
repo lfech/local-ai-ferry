@@ -9,3 +9,10 @@ services:
         source: ${LOAF_RESEARCH_SOURCES_DIR:?}
         target: /sources
         read_only: true
+  # The guard checks that the folder exists before it starts Luntu again.
+  luntu-guard:
+    volumes:
+      - type: bind
+        source: ${LOAF_RESEARCH_SOURCES_DIR:?}
+        target: ${LOAF_RESEARCH_SOURCES_DIR:?}
+        read_only: true

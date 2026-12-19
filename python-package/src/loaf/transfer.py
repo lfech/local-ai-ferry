@@ -19,18 +19,18 @@ import stat
 import subprocess
 import sys
 import tarfile
-from tempfile import NamedTemporaryFile, TemporaryDirectory, TemporaryFile
+from tempfile import TemporaryDirectory, TemporaryFile
 from typing import Callable, Iterable, Sequence
 import zlib
 
-from . import assets, config, docs, insight, locks, mcpo, training, websearch
+from . import assets, config, docs, insight, locks, luntu, mcpo, training, websearch
 from .progress import Progress, TrackedStream, format_bytes
 from .selection import Selection
 from .setup import (
     INSTALL_CACHE, PYTHON_PACKAGE_DIR, PYTHON_RUNTIME_DIR, PYTHON_VENV_DEB_DIR, PYTHON_WHEEL_DIR, RELEASE_DIR,
-    SYSTEM_GROUP, TEST_REPOSITORY_DIR, TEST_REPOSITORY_LIST, TEST_REPOSITORY_SOURCE, TEST_REQUIREMENTS, TEST_WHEEL_RECORD,
-    TOOLKIT_DIR, TOOLKIT_PACKAGES, WHEEL_CACHE_RECORD, SetupError, data_path, docker_installer_files, file_digest,
-    make_secrets_directory, prepare_python_wheels, protect_terminal_key, toolkit_files,
+    TEST_REPOSITORY_DIR, TEST_REPOSITORY_LIST, TEST_REPOSITORY_SOURCE, TEST_REQUIREMENTS, TEST_WHEEL_RECORD, TOOLKIT_DIR,
+    TOOLKIT_PACKAGES, WHEEL_CACHE_RECORD, SetupError, data_path, docker_installer_files, file_digest,
+    prepare_python_wheels, toolkit_files,
 )
 
 
@@ -69,6 +69,8 @@ PORTABLE_TYPES = ("source", "installers", "models", "models-research", "research
 VOLUME_TYPES = tuple(kind for kind in TYPES if kind not in ("source", "config", "installers", "images"))
 # Types whose capture requires stopped services. Models use a consistent snapshot instead.
 SERVICE_TYPES = ("chats", "terminals", "tools", "telemetry")
+# The types whose volumes Luntu and its jobs write.
+RESEARCH_TYPES = ("models-research", "research-datasets", "models-training", "luntu")
 # Each volume of the research models, the MS-SWIFT worker, Luntu and the insight services, by archive type, with its
 # directory in the archive.
 MANAGED_VOLUMES = {
@@ -83,21 +85,21 @@ MANAGED_VOLUMES = {
     "luntu": {"luntu": "data"},
 }
 INSIGHT_TYPES = ("telemetry",)
-# The types that exist only with the research worker or Luntu.
-TRAINING_TYPES = ("research-datasets", "models-training", "luntu")
+# The types that exist only with Research.
+TRAINING_TYPES = ("research-datasets", "models-training")
 TERMINAL_VOLUME = "terminals/users.tar"
-TERMINAL_KEY = "terminals/terminal-server.key"
 MCPO_DEFINITION = "tools/definition.json"
-# The secret file that each managed type carries, by archive member, with the service that reads it.
-MANAGED_SECRETS = {f"telemetry/{name}-secrets.env": name for name in insight.SECRET_NAMES}
-MEMBER_NAMES = frozenset({*(f"{kind}.tar" for kind in TYPES), TERMINAL_VOLUME, TERMINAL_KEY, MCPO_DEFINITION,
-                          *MANAGED_SECRETS})
+# The settings of the database, in the config type beside the settings files (CFG-1).
+SETTINGS = "config/settings.ini"
+# What an export takes from the luntu volume: the ledger and the accounts without passwords. The settings database and the
+# secrets stay out (CFG-5).
+LUNTU_PATHS = ("data/ledger", "data/settings/accounts.json")
+MEMBER_NAMES = frozenset({*(f"{kind}.tar" for kind in TYPES), TERMINAL_VOLUME, MCPO_DEFINITION, SETTINGS})
 CHECKOUT_RESERVED_PATHS = {CHECKSUMS, "exports", "dist", LAUNCHER, ".run.lock"}
 # Preserve the exclusion for credentials left by older deployments.
 CHECKOUT_GENERATED_PATHS = tuple(map(PurePosixPath, ("data/dist", "data/install-cache", "data/tests", "data/login",
                                                       "data/logs")))
 CONFIG_SUFFIXES = {".ini", ".model", ".list", ".sources"}
-TERMINAL_KEY_STAGING = ".loaf-terminal-key-"
 # The core image repositories; the namespace name or latest tags them.
 IMAGES = ("loaf/ollama-online", "loaf/ollama-offline", "loaf/open-webui")
 TERMINAL_IMAGE = "loaf/open-terminal"
@@ -738,13 +740,12 @@ def check_member(name: str, stream):
             validate_volume_payload(stream, {"webui"}, name)
         elif name == "tools.tar":
             return validate_mcpo_payload(stream)
+        elif name == "luntu.tar":
+            validate_volume_payload(stream, {"data"}, name, allowed=luntu_path)
         elif name.removesuffix(".tar") in MANAGED_VOLUMES:
             validate_volume_payload(stream, set(MANAGED_VOLUMES[name.removesuffix(".tar")].values()), name)
-        elif name in MANAGED_SECRETS:
-            try:
-                insight.parse_secrets(stream.read(insight.SECRET_FILE_LIMIT + 1), MANAGED_SECRETS[name], name)
-            except config.ConfigError as exc:
-                raise TransferError(str(exc)) from exc
+        elif name == SETTINGS:
+            return read_settings(stream.read(SMALL_FILE + 1))
         elif name == MCPO_DEFINITION:
             try:
                 return mcpo.parse(stream.read(mcpo.LIMIT + 1))
@@ -758,11 +759,32 @@ def check_member(name: str, stream):
             check_files(stream, INSTALLER_ARCHIVE_ROOT.as_posix(), name)
         elif name == "source.tar":
             check_checkout(stream, name)
-        elif name == TERMINAL_KEY and not config.TERMINAL_KEY_PATTERN.fullmatch(stream.read(515)):
-            raise TransferError("Invalid terminal server key in the export.")
     except tarfile.TarError as exc:
         raise TransferError(f"Invalid {name} in the export: {exc}") from exc
     return None
+
+
+# Whether a path may be in the luntu type: below one of its folders, or one of their parents.
+def luntu_path(name: PurePosixPath) -> bool:
+    paths = [PurePosixPath(path) for path in LUNTU_PATHS]
+    return any(name.is_relative_to(path) or path.is_relative_to(name) for path in paths)
+
+
+# The settings of an archive, each checked like those of a settings file.
+def read_settings(data: bytes) -> dict[str, str]:
+    if len(data) > SMALL_FILE:
+        raise TransferError(f"{SETTINGS} in the export is too large.")
+    with TemporaryDirectory(prefix="loaf-settings-") as folder:
+        path = Path(folder) / "settings.ini"
+        path.write_bytes(data)
+        try:
+            settings = {f"{section}.{key}": value for (section, key), value in config.read_texts(path).items()}
+            for name, value in settings.items():
+                section, _, key = name.rpartition(".")
+                config.convert(section, key, value)
+        except ValueError as exc:
+            raise TransferError(f"Invalid settings in the export: {exc}") from exc
+    return {name: value for name, value in settings.items() if config.in_database(name)}
 
 
 # Verify and stage in one pass so an archive is read only once.
@@ -1063,39 +1085,15 @@ def tar_stats(path: Path) -> dict:
     return {"files": len(sizes), "bytes": sum(sizes)}
 
 
-# The secret paths that a config export never includes, whatever their suffix: the whole secrets folder of the
-# deployment, and any configured secret file outside it.
-def config_secret_paths(project: Path, settings: config.Settings, *, exclude_file: Path | None = None,
-                        config_dir: Path | None = None) -> set[Path]:
-    """Resolved secrets folders and the resolved paths of the configured secret files, which may lie elsewhere."""
-    paths = {
-        assets.deployment_path(project, config.SECRETS_DIR),
-        config.terminal_secret_path(project, settings.terminal_server_secret_file),
-        training.accounts_file(project, settings),
-        *training.ui_keys(project, settings),
-        training.passwords_file(training.accounts_file(project, settings)),
-        *(insight.secret_file(settings, project, name) for name in insight.DASHBOARDS),
-    }
-    if config_dir is not None:
-        paths.add(config_dir / config.SECRETS_DIR.name)
-    if exclude_file is not None:
-        paths.add(exclude_file)
-    return {path.resolve() for path in paths}
-
-
 # The configuration files that an export archives, with the links among them checked.
-def config_entries(config_dir: Path, *, exclude_file: Path | None,
-                   mcpo_definition: Path | None = None,
-                   project: Path | None = None, settings: config.Settings | None = None) -> list[tuple[Path, str]]:
-    """Settings and saved Modelfiles, without configured secrets. Links stay links and must name an archived file."""
-    if settings is None:
-        settings = config.load(config_dir)
-    excluded = config_secret_paths(project or config_dir.parent, settings, exclude_file=exclude_file, config_dir=config_dir)
+def config_entries(config_dir: Path, *, mcpo_definition: Path | None = None) -> list[tuple[Path, str]]:
+    """Settings and saved Modelfiles, without the secrets folder. Links stay links and must name an archived file."""
+    secrets = (config_dir / luntu.SECRETS_FOLDER).resolve()
     selected = Path(os.path.abspath(mcpo_definition)) if mcpo_definition is not None else None
     files = sorted(path for path in config_dir.rglob("*")
                    if (path.suffix in CONFIG_SUFFIXES or path == selected or path.name == mcpo.DEFINITION)
                    and path.is_file()
-                   and not excluded.intersection({path.resolve(), *path.resolve().parents})) if config_dir.is_dir() else []
+                   and not path.resolve().is_relative_to(secrets)) if config_dir.is_dir() else []
 
     # Links must resolve to a regular configuration file in this archive.
     regular = {path for path in files if not path.is_symlink()}
@@ -1113,12 +1111,8 @@ def config_entries(config_dir: Path, *, exclude_file: Path | None,
 
 
 # Archive only configuration files and reject links that leave the set.
-def archive_config(config_dir: Path, destination: Path, *, exclude_file: Path | None,
-                   mcpo_definition: Path | None = None,
-                   project: Path | None = None, settings: config.Settings | None = None) -> None:
-    write_tar(destination, "Archive config.tar",
-              config_entries(config_dir, exclude_file=exclude_file, mcpo_definition=mcpo_definition,
-                             project=project, settings=settings))
+def archive_config(config_dir: Path, destination: Path, *, mcpo_definition: Path | None = None) -> None:
+    write_tar(destination, "Archive config.tar", config_entries(config_dir, mcpo_definition=mcpo_definition))
 
 
 # Explain how to cache the toolkit packages that GPU inference needs.
@@ -1146,7 +1140,7 @@ def prepare_installer_wheels(project: Path) -> None:
 
 
 # Cache offline installation material, warning when the toolkit is absent.
-def installer_entries(project: Path, *, exclude_file: Path | None, prepare_wheels: bool = True,
+def installer_entries(project: Path, *, prepare_wheels: bool = True,
                       warn: bool = True) -> list[tuple[Path, str]]:
     """The cached installers: Python wheels and test requirements, the NVIDIA, Docker and Python venv
     Debian packages, the test APT repository and the standalone build's Python runtimes.
@@ -1185,9 +1179,9 @@ def installer_entries(project: Path, *, exclude_file: Path | None, prepare_wheel
                  if path.is_file() and not path.is_symlink())
 
     entries = [(package.resolve(), (INSTALLER_ARCHIVE_ROOT / TOOLKIT_DIR.relative_to(INSTALL_CACHE) / package.name).as_posix())
-               for package in packages if package.resolve() != exclude_file]
+               for package in packages]
     entries += [(path, (INSTALLER_ARCHIVE_ROOT / path.relative_to(cache)).as_posix())
-                for path in sorted(paths) if path.resolve() != exclude_file]
+                for path in sorted(paths)]
     # Keep the pinned test requirements beside the wheels so an offline setup needs no checkout.
     requirements = project / TEST_REQUIREMENTS
     if not requirements.is_file():
@@ -1211,14 +1205,14 @@ def installer_entries(project: Path, *, exclude_file: Path | None, prepare_wheel
 
 
 # Archive the cached installers.
-def archive_installers(project: Path, destination: Path, *, exclude_file: Path | None,
+def archive_installers(project: Path, destination: Path, *,
                        prepare_wheels: bool = True) -> None:
     write_tar(destination, "Archive installers.tar",
-              installer_entries(project, exclude_file=exclude_file, prepare_wheels=prepare_wheels))
+              installer_entries(project, prepare_wheels=prepare_wheels))
 
 
 # The checkout files that an export archives: the Git history and the tracked and unignored working tree.
-def source_entries(project: Path, *, exclude_file: Path | None = None) -> list[tuple[Path, str]]:
+def source_entries(project: Path) -> list[tuple[Path, str]]:
     paths = checkout_paths(project)
     if paths is None:
         raise TransferError("The source type needs a Git checkout. Omit source for this deployment.")
@@ -1241,19 +1235,18 @@ def source_entries(project: Path, *, exclude_file: Path | None = None) -> list[t
         if (relative.parts[0] in project_parts or relative.parts[0].startswith(".venv-before-install-")
                 or any(part.startswith(".loaf-") for part in relative.parts)
                 or any(relative.is_relative_to(directory) for directory in CHECKOUT_GENERATED_PATHS)
-                or path == exclude_file or path.name == config.TERMINAL_SECRET.name + ".old"
                 or any(relative.is_relative_to(bundle) for bundle in bundle_dirs)):
             continue
         if path.exists() or path.is_symlink():
             entries.append((path, relative.as_posix()))
 
-    return [entry for entry in entries if entry[0] != exclude_file]
+    return entries
 
 
 # Archive the complete checkout without generated or backup folders.
-def archive_source(project: Path, destination: Path, *, exclude_file: Path | None = None) -> None:
+def archive_source(project: Path, destination: Path) -> None:
     """Archive the Git history and working tree. Settings and installers have their own types."""
-    entries = source_entries(project, exclude_file=exclude_file)
+    entries = source_entries(project)
 
     # Restore refuses links that leave the checkout, so the backup refuses them first.
     def checked(member):
@@ -1334,14 +1327,14 @@ def publish_project_files(files: list[tuple[Path, Path]], group: int | None = No
 
 # Materialize recovered settings and pin values that the destination must keep.
 def stage_configuration(recovered: Path, lower: tuple[Path, ...], destination: Path, namespace_name: str,
-                        terminal_key: Path | None = None, *, disable_terminal: bool = False,
+                        stored: dict[str, str] | None = None, *, disable_terminal: bool = False,
                         restore_mcpo: bool = False, disable_mcpo: bool = False,
                         disable_web_search: bool = False, system: bool = False) -> config.Settings:
     """Load recovered settings as they will apply after restore and keep the backup's namespace.
 
-    Changes edit single lines, so comments stay. Renamed settings get their current names. A given terminal
-    key path stays configured: the system deployment's key does not move with its settings. A backup made
-    without the terminal server restores it disabled.
+    Changes edit single lines, so comments stay. stored holds the settings of the archived database; they apply over the
+    files, and what this function pins is changed there too. A backup made without the terminal server restores it
+    disabled.
     """
     target = recovered / config.CONFIG_NAME
     source = target if target.is_file() else destination / config.CONFIG_NAME
@@ -1356,7 +1349,7 @@ def stage_configuration(recovered: Path, lower: tuple[Path, ...], destination: P
     def load(directory: Path) -> config.Settings:
         # A recovered project can choose a different system layer than the destination did before restore.
         directories = config.layers(lower[0], directory) if lower and not system else (*lower, directory)
-        return config.load(*directories, system=system)
+        return config.load(*directories, system=system, stored=stored)
 
     # Write and reload so callers see the effective settings.
     def write(content: str, local: str | None) -> config.Settings:
@@ -1378,8 +1371,6 @@ def stage_configuration(recovered: Path, lower: tuple[Path, ...], destination: P
     pinned = {}
     if settings.namespace_name != namespace_name:
         pinned[("launcher", "namespace")] = namespace_name
-    if terminal_key is not None and settings.terminal_server_secret_file != terminal_key:
-        pinned[("terminal_server", "secret_file")] = str(terminal_key)
     if disable_terminal and settings.terminal_server_enabled:
         pinned[("terminal_server", "enabled")] = "false"
     if restore_mcpo:
@@ -1390,6 +1381,9 @@ def stage_configuration(recovered: Path, lower: tuple[Path, ...], destination: P
         pinned[("web_search", "enabled")] = "false"
     if not pinned:
         return settings
+    if stored is not None:
+        stored.update({f"{section}.{key}": value for (section, key), value in pinned.items()
+                       if config.in_database(f"{section}.{key}")})
 
     # A key that config.local.ini sets is pinned there, since the file would override a pin in config.ini.
     overriding = ConfigParser(interpolation=None)
@@ -1580,8 +1574,8 @@ def remove_volumes_on_failure(project: Path, created: Sequence[str], targets: Se
 
 # Build the helper container that streams one tar for named volumes.
 def volume_command(*, restore: bool = False, namespace: str = config.DEPLOYMENT,
-                   volumes: dict[str, str] | None = None) -> list[str]:
-    """Stream named volumes as one tar whose top-level directories name the volumes."""
+                   volumes: dict[str, str] | None = None, paths: Sequence[str] = ()) -> list[str]:
+    """Stream named volumes as one tar whose top-level directories name the volumes; paths takes only these of them."""
     volumes = volume_names(namespace) if volumes is None else volumes
     command = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only"]
     if restore:
@@ -1596,7 +1590,12 @@ def volume_command(*, restore: bool = False, namespace: str = config.DEPLOYMENT,
     if restore:
         return command + ["--entrypoint", "/bin/sh", image, "-c", RESTORE_VOLUMES,
                           "loaf-restore-volumes", *(f"/transfer/{directory}" for directory in volumes.values())]
-    return command + ["--entrypoint", "tar", image, "-cf", "-", "-C", "/transfer", *volumes.values()]
+    selected = [*volumes.values()]
+    if paths:
+        parents = dict.fromkeys(parent.as_posix() for path in paths for parent in reversed(PurePosixPath(path).parents)
+                                if parent.parts)
+        selected = ["--no-recursion", *parents, "--recursion", *paths]
+    return command + ["--entrypoint", "tar", image, "-cf", "-", "-C", "/transfer", *selected]
 
 
 # Copy a pipe block by block so progress follows the actual transfer.
@@ -1848,7 +1847,8 @@ def volume_link(name: PurePosixPath, linkname: str) -> bool:
 
 
 # Validate volume tars before extraction: paths, types, links and completeness.
-def validate_volume_payload(source, volumes: set[str], label: str | None = None, *, inspect=None) -> None:
+def validate_volume_payload(source, volumes: set[str], label: str | None = None, *, inspect=None,
+                            allowed: Callable[[PurePosixPath], bool] = lambda name: True) -> None:
     """Accept only the named volume directories, each present, with links that stay in their volume."""
     label = member_label(source, label)
 
@@ -1859,7 +1859,8 @@ def validate_volume_payload(source, volumes: set[str], label: str | None = None,
     with tar_stream(source) as archive:
         for member in archive:
             name = PurePosixPath(member.name)
-            if not name.parts or name.parts[0] not in volumes or ".." in name.parts or name in entries:
+            if (not name.parts or name.parts[0] not in volumes or ".." in name.parts or name in entries
+                    or not allowed(name)):
                 raise TransferError(f"Unexpected path in {label}: {member.name!r}")
             if (member.ischr() or member.isblk() or (len(name.parts) == 1 and not member.isdir())
                     or (inspect is not None and not (member.isfile() or member.isdir()))):
@@ -2234,111 +2235,10 @@ def check_mcpo_volume(volume: dict, namespace: str) -> None:
         raise TransferError(f"The MCPO volume {volume['Name']} does not match the deployment's ownership or storage.")
 
 
-# Accept an existing key only when it matches the archived one.
-def matching_terminal_key(path: Path, key: bytes) -> bool:
-    if not path.exists() and not path.is_symlink():
-        return False
-    existing = config.read_terminal_secret(path)
-    if existing.rstrip(b"\r\n") != key.rstrip(b"\r\n"):
-        raise TransferError(
-            f"Terminal server key at {path} differs from the export's key, which its Open WebUI data uses. "
-            "Import into a project with an unused key path, or omit the terminals and chats types.")
-    return True
-
-
-# Publish the key after staging so a failed restore leaves no new credential.
-@contextmanager
-def restore_terminal_key(path: Path, key: bytes, *, group: str | None = None, previous_path: Path | None = None):
-    # Rotation keeps the old key active until the restore commits.
-    if previous_path is not None and path.exists():
-        previous = config.read_terminal_secret(path)
-        if previous.rstrip(b"\r\n") == key.rstrip(b"\r\n"):
-            yield
-            return
-        # Keep the old key active while restoring the offline volumes.
-        with (TemporaryDirectory(dir=path.parent, prefix=TERMINAL_KEY_STAGING) as directory,
-              TemporaryDirectory(dir=previous_path.parent, prefix=TERMINAL_KEY_STAGING) as backup):
-            pending = Path(directory) / "key"
-            old = Path(backup) / "key"
-            for target, content in ((pending, key), (old, previous)):
-                target.write_bytes(content)
-                target.chmod(0o600)
-                protect_terminal_key(target, group)
-            yield
-            old.replace(previous_path)
-            pending.replace(path)
-        print(f"  Previous terminal server key saved at {previous_path}.", file=sys.stderr, flush=True)
-        return
-
-    # Without rotation, reuse a matching key or atomically create a new one.
-    if matching_terminal_key(path, key):
-        yield
-        return
-
-    make_secrets_directory(path.parent, group)
-    with NamedTemporaryFile(dir=path.parent, prefix=TERMINAL_KEY_STAGING) as pending:
-        pending.write(key)
-        pending.flush()
-        protect_terminal_key(pending.name, group)
-
-        yield
-        try:
-            # Publish a complete key file without replacing an existing credential.
-            os.link(pending.name, path)
-        except FileExistsError:
-            if not matching_terminal_key(path, key):
-                raise
-
-
-# Treat an existing credential as a conflict unless it matches the archive.
-@contextmanager
-def restore_managed_secret(path: Path, content: bytes, name: str, *, group: str | None = None):
-    """Keep matching credentials or publish the archived ones after restoring the service's volumes."""
-    # Compare parsed secrets so line endings do not create false conflicts.
-    def matches() -> bool:
-        if not path.exists() and not path.is_symlink():
-            return False
-        if path.is_symlink() or insight.read_secrets(path, name) != insight.parse_secrets(content, name, path):
-            raise TransferError(f"The credentials at {path} differ from the export. Import into a project "
-                                "with the matching credentials or an unused credential path.")
-        return True
-
-    # A matching credential needs no write; an absent one is staged below.
-    if matches():
-        yield
-        return
-
-    make_secrets_directory(path.parent, group)
-    with NamedTemporaryFile(dir=path.parent, prefix=".loaf-managed-secrets-") as pending:
-        pending.write(content)
-        pending.flush()
-        protect_terminal_key(pending.name, group)
-
-        yield
-        try:
-            os.link(pending.name, path)
-        except FileExistsError:
-            matches()
-
-
-# The archived terminal key and whether user data exists.
-@dataclass(frozen=True)
-class Terminal:
-    key: bytes
-    # Whether the backup holds the user volume; a deployment without terminal use has none yet.
-    users: bool
-
-
-# Read terminal metadata after unpack has validated the members.
-def read_terminal(item: dict, staging: Path) -> Terminal:
-    """Read the terminals type that unpack already checked."""
-    return Terminal((staging / TERMINAL_KEY).read_bytes(), TERMINAL_VOLUME in {member["path"] for member in item["members"]})
-
-
 # --- Backup ---
 
 # Fail before stopping services if the deployment cannot provide the selection.
-def check_backup_types(project: Path, config_dir: Path, types: tuple[str, ...], *, terminal_key: Path,
+def check_backup_types(project: Path, config_dir: Path, types: tuple[str, ...], *,
                        skip_terminal_server: bool = False) -> None:
     """Refuse types this deployment cannot back up, before any service stops. Dry runs use the same checks."""
     if not types or set(types) - set(TYPES):
@@ -2357,44 +2257,23 @@ def check_backup_types(project: Path, config_dir: Path, types: tuple[str, ...], 
     if "config" in types and not (config_dir.is_dir() or checkout):
         raise TransferError("Export needs a deployment prepared by loaf setup or a Git checkout.")
 
-    # A terminals backup must have a readable key.
-    if "terminals" in types:
-        config.read_terminal_secret(terminal_key)
-
 
 # Fail before the executable builds or any service stops if the export cannot be written.
 def check_export(project: Path, destination: Path, types: tuple[str, ...], *, namespace: str, config_dir: Path,
-                 terminal_key: Path,
-                 skip_terminal_server: bool = False, skip_mcpo: bool = False,
-                 secret_settings: config.Settings | None = None) -> dict[str, str]:
-    """Refuse an export that cannot succeed, without changing anything. Returns the managed credentials to archive.
+                 skip_terminal_server: bool = False, skip_mcpo: bool = False) -> None:
+    """Refuse an export that cannot succeed, without changing anything.
 
     loaf export runs this before it asks for confirmation, and the export runs it again before it writes.
     """
     # Never place an export inside the Git metadata directory.
     if destination.is_relative_to(project / ".git"):
         raise TransferError("Choose an export directory outside .git.")
-    check_backup_types(project, config_dir, types, terminal_key=terminal_key, skip_terminal_server=skip_terminal_server)
+    check_backup_types(project, config_dir, types, skip_terminal_server=skip_terminal_server)
     if "tools" in types and skip_mcpo:
         raise TransferError("--no-mcpo leaves out the tools type. Omit one of them.")
-    # The export stops no research service; the web UI of the MS-SWIFT worker must not write these volumes.
-    for kind in ("models-research", "research-datasets", "models-training", "luntu"):
-        if kind in types:
-            try:
-                require_inactive_volume(project, f"{namespace}-{kind}")
-            except TransferError as exc:
-                raise TransferError(f"{exc} Run 'loaf stop research' first.") from exc
-    if "terminals" in types:
-        config.read_terminal_secret(terminal_key)
-
-    # Managed credentials must be readable before any archive is written.
-    credentials = {}
-    for member, name in MANAGED_SECRETS.items():
-        if member.split("/")[0] in types:
-            path = insight.secret_file(secret_settings or config.Settings(), project, name)
-            values = insight.read_secrets(path, name)
-            credentials[member] = "".join(f"{key}={value}\n" for key, value in values.items())
-    return credentials
+    # A job of Luntu writes these volumes; its end is not the export's to decide.
+    if set(RESEARCH_TYPES) & set(types):
+        training.require_idle(project, namespace)
 
 
 # Build one validated archive from staged member tars (BAK-1, BAK-5, BAK-6).
@@ -2407,12 +2286,10 @@ def backup(
     namespace: str = config.DEPLOYMENT,
     namespace_name: str = "",
     compression_level: int = config.DEFAULT_COMPRESSION_LEVEL,
-    terminal_key: Path | None = None,
     skip_terminal_server: bool = False,
     skip_mcpo: bool = False,
     skip_web_search: bool = False,
     images: Sequence[str] = (),
-    secret_settings: config.Settings | None = None,
     mcpo_definition: Path | None = None,
     mcpo_registry: str = config.NPM_REGISTRY,
     config_dir: Path | None = None,
@@ -2427,13 +2304,10 @@ def backup(
     archive file.
     """
 
-    terminal_key = terminal_key or project / config.TERMINAL_SECRET
     config_dir = config_dir or project / "config"
-    managed_credentials = check_export(project, destination, types, namespace=namespace, config_dir=config_dir,
-                                       terminal_key=terminal_key,
-                                       skip_terminal_server=skip_terminal_server, skip_mcpo=skip_mcpo,
-                                       secret_settings=secret_settings)
-    key = config.read_terminal_secret(terminal_key) if "terminals" in types else None
+    check_export(project, destination, types, namespace=namespace, config_dir=config_dir,
+                 skip_terminal_server=skip_terminal_server, skip_mcpo=skip_mcpo)
+    stored = luntu.stored_settings(project, namespace)
 
     # Prepare MCPO before the image and volume sections use its definition.
     definition = None
@@ -2455,16 +2329,17 @@ def backup(
         if {"source", "config", "installers"} & set(types):
             print("\nCollect project files", file=sys.stderr, flush=True)
         if "source" in types:
-            archive_source(project, staging / "source.tar", exclude_file=terminal_key)
+            archive_source(project, staging / "source.tar")
             add("source", "source.tar", **tar_stats(staging / "source.tar"))
         if "config" in types:
-            archive_config(config_dir, staging / "config.tar", exclude_file=terminal_key,
-                           mcpo_definition=mcpo_definition, project=project, settings=secret_settings)
-            add("config", "config.tar", **tar_stats(staging / "config.tar"))
+            archive_config(config_dir, staging / "config.tar", mcpo_definition=mcpo_definition)
+            if stored is not None:
+                (staging / SETTINGS).parent.mkdir()
+                (staging / SETTINGS).write_text(luntu.copy_text(namespace, stored), encoding="utf-8")
+            add("config", "config.tar", *((SETTINGS,) if stored is not None else ()), **tar_stats(staging / "config.tar"))
         if "installers" in types:
             print("  Collecting cached installers…", file=sys.stderr, flush=True)
-            archive_installers(project, staging / "installers.tar", exclude_file=terminal_key,
-                               prepare_wheels=not system)
+            archive_installers(project, staging / "installers.tar", prepare_wheels=not system)
             add("installers", "installers.tar", **tar_stats(staging / "installers.tar"))
 
         # The archive records the exact list of saved images and what identifies each of them.
@@ -2479,7 +2354,9 @@ def backup(
                 image: info for image, info in details.items() if info is not None})
 
         # Volumes need stopped services unless the model store uses its snapshot path.
-        if {"models", *SERVICE_TYPES} & set(types):
+        if {"models", *SERVICE_TYPES, *RESEARCH_TYPES} & set(types):
+            if "luntu" in types and luntu.has_store(project, namespace):
+                luntu.open_store(project, namespace).export_accounts()
             print("\nSave Docker volumes", file=sys.stderr, flush=True)
             print("  Preparing services for the export…", file=sys.stderr, flush=True)
             prepare_services()
@@ -2504,23 +2381,17 @@ def backup(
                            staging / "chats.tar", "Save chats.tar")
             add("chats", "chats.tar", **tar_stats(staging / "chats.tar"))
 
-        # The terminal key is always archived; user data only when it exists.
+        # A deployment whose terminal server never started has no user folders to save.
         if "terminals" in types:
-            (staging / "terminals").mkdir()
-            members = []
-            stats = {"files": 0, "bytes": 0}
             if terminal_volume_exists(project, namespace):
+                (staging / "terminals").mkdir()
                 users = terminal_volume(namespace)
                 require_inactive_volume(project, users)
                 docker_archive(project, volume_command(namespace=namespace, volumes={users: "users"}),
                                staging / TERMINAL_VOLUME, f"Save {TERMINAL_VOLUME}")
-                members.append(TERMINAL_VOLUME)
-                stats = tar_stats(staging / TERMINAL_VOLUME)
-            # CodeQL py/clear-text-storage-sensitive-data (disregarded): the
-            # terminal connection is internal and the key must survive a restore.
-            # The archive is owner/group-readable only.
-            (staging / TERMINAL_KEY).write_bytes(key)
-            add("terminals", *members, TERMINAL_KEY, **stats)
+                add("terminals", TERMINAL_VOLUME, **tar_stats(staging / TERMINAL_VOLUME))
+            else:
+                print("  There are no terminal user folders yet; the export has no terminals type.", file=sys.stderr, flush=True)
         if definition is not None:
             volume = mcpo.volume_name(namespace)
             require_inactive_volume(project, volume)
@@ -2532,7 +2403,7 @@ def backup(
                 validate_mcpo_payload(payload)
             add("tools", "tools.tar", MCPO_DEFINITION, **tar_stats(staging / "tools.tar"))
 
-        # Managed volumes follow the same validation and credential rules.
+        # Managed volumes follow the same validation.
         for kind, keys in MANAGED_VOLUMES.items():
             if kind not in types:
                 continue
@@ -2541,15 +2412,10 @@ def backup(
                 # Databases and training data are saved only while no service writes them.
                 require_inactive_volume(project, volume)
                 ensure_compose_volume(project, namespace, key)
-            docker_archive(project, volume_command(namespace=namespace, volumes=volumes),
+            docker_archive(project, volume_command(namespace=namespace, volumes=volumes,
+                                                   paths=LUNTU_PATHS if kind == "luntu" else ()),
                            staging / f"{kind}.tar", f"Save {kind}.tar")
-            members = [f"{kind}.tar"]
-            for secret in MANAGED_SECRETS:
-                if secret.startswith(f"{kind}/") and secret in managed_credentials:
-                    (staging / secret).parent.mkdir(exist_ok=True)
-                    (staging / secret).write_text(managed_credentials[secret], encoding="ascii")
-                    members.append(secret)
-            add(kind, *members, **tar_stats(staging / f"{kind}.tar"))
+            add(kind, f"{kind}.tar", **tar_stats(staging / f"{kind}.tar"))
 
         # The manifest is the archive's contract; write it after all payloads pass.
         manifest = {
@@ -2635,6 +2501,8 @@ def volume_sources(namespace: str, kind: str) -> list[tuple[str, tuple[str, ...]
         return [(terminal_volume(namespace), ())]
     if kind == "tools":
         return [(mcpo.volume_name(namespace), ())]
+    if kind == "luntu":
+        return [(luntu.volume_name(namespace), ("ledger",))]
     return [(f"{namespace}-{key}", ()) for key in MANAGED_VOLUMES[kind]]
 
 
@@ -2760,8 +2628,8 @@ def previous_export(directory: Path, namespace: str, minimum: int) -> tuple[Path
 
 # Show what an export would save against the newest earlier export of the namespace (BAK-7).
 def export_review(project: Path, namespace: str, types: Sequence[str], images: Sequence[str], *,
-                  previous: tuple[Path, dict] | None, config_dir: Path, terminal_key: Path,
-                  mcpo_definition: Path | None = None, settings: config.Settings | None = None) -> str:
+                  previous: tuple[Path, dict] | None, config_dir: Path,
+                  mcpo_definition: Path | None = None) -> str:
     """The review table of an export: each selected part as the previous export recorded it and as it is now.
 
     File counts of the project parts come from the file lists that the export archives. Volumes are counted in
@@ -2780,12 +2648,9 @@ def export_review(project: Path, namespace: str, types: Sequence[str], images: S
         if kind not in types:
             continue
         try:
-            entries = {"source": lambda: source_entries(project, exclude_file=terminal_key),
-                       "config": lambda: config_entries(config_dir, exclude_file=terminal_key,
-                                                        mcpo_definition=mcpo_definition,
-                                                        project=project, settings=settings),
-                       "installers": lambda: installer_entries(project, exclude_file=terminal_key,
-                                                               prepare_wheels=False, warn=False)}[kind]()
+            entries = {"source": lambda: source_entries(project),
+                       "config": lambda: config_entries(config_dir, mcpo_definition=mcpo_definition),
+                       "installers": lambda: installer_entries(project, prepare_wheels=False, warn=False)}[kind]()
             after = files_text(entry_stats(entries))
         except (OSError, config.ConfigError, SetupError, subprocess.CalledProcessError):
             after = "unknown"
@@ -2828,7 +2693,7 @@ def missing_core_images(project: Path, namespace: str, archive: "Archive", reque
 
 # Show what an import would change against what this host holds now (BAK-7).
 def import_review(project: Path, namespace: str, archive: "Archive", requested: Sequence[str], *,
-                  config_dir: Path, terminal_key: Path, settings: config.Settings | None = None) -> str:
+                  config_dir: Path) -> str:
     """The review table of an import: each requested part as this host holds it now and as the archive records it.
 
     The archive side is read from loaf.json alone. Format 3 archives record no file counts, sizes or image
@@ -2842,11 +2707,9 @@ def import_review(project: Path, namespace: str, archive: "Archive", requested: 
         if kind not in requested:
             continue
         try:
-            entries = {"source": lambda: source_entries(project, exclude_file=terminal_key) if (project / ".git").is_dir() else [],
-                       "config": lambda: config_entries(config_dir, exclude_file=terminal_key,
-                                                        project=project, settings=settings),
-                       "installers": lambda: installer_entries(project, exclude_file=terminal_key,
-                                                               prepare_wheels=False, warn=False)}[kind]()
+            entries = {"source": lambda: source_entries(project) if (project / ".git").is_dir() else [],
+                       "config": lambda: config_entries(config_dir),
+                       "installers": lambda: installer_entries(project, prepare_wheels=False, warn=False)}[kind]()
             current = files_text(entry_stats(entries))
         except (OSError, config.ConfigError, SetupError, TransferError, subprocess.CalledProcessError):
             current = "unknown"
@@ -2925,29 +2788,17 @@ def file_hashes(hashes: dict[str, str], *, created: bool = False) -> str:
             + "\n".join(f"{digest}  {path}" for path, digest in hashes.items()))
 
 
-# Recover the key and optional installers before setup runs.
-def setup_from_archive(archive: Archive, project: Path, *, installers: bool) -> bytes | None:
-    """Recover the archived terminal key and, on request, the cached installers before setup."""
-    items = archive.items
-    if installers and "installers" not in items:
+# Recover the cached installers before setup runs.
+def setup_from_archive(archive: Archive, project: Path) -> None:
+    if "installers" not in archive.items:
         raise TransferError("The export has no installers type containing cached host installers.")
 
     with TemporaryDirectory(prefix="loaf-restore-", dir=assets.disk_temp_dir()) as folder:
         staging = Path(folder)
-        unpack(archive, staging, {TERMINAL_KEY, *(("installers.tar",) if installers else ())})
-        if installers:
-            stage_files(staging / "installers.tar", staging / "files", INSTALLER_ARCHIVE_ROOT.as_posix())
-            publish_project_files(project_file_targets(staging / "files" / INSTALLER_ARCHIVE_ROOT,
-                                                       data_path(project, INSTALL_CACHE)))
-
-        key = staging / TERMINAL_KEY
-        if key.is_file():
-            data = key.read_bytes()
-            if not config.TERMINAL_KEY_PATTERN.fullmatch(data):
-                raise TransferError("Invalid terminal server key in the export.")
-            return data
-
-    return None
+        unpack(archive, staging, {"installers.tar"})
+        stage_files(staging / "installers.tar", staging / "files", INSTALLER_ARCHIVE_ROOT.as_posix())
+        publish_project_files(project_file_targets(staging / "files" / INSTALLER_ARCHIVE_ROOT,
+                                                   data_path(project, INSTALL_CACHE)))
 
 
 # Resolve requested restore types against what the archive actually holds (RST-5).
@@ -3062,19 +2913,18 @@ def check_import(project: Path, archive: Archive, types, *, namespace: str) -> N
 def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection | None = None, *,
             namespace: str = config.DEPLOYMENT,
             settings: config.Settings | None = None, configuration: tuple[tuple[Path, ...], Path, str] | None = None,
-            delete: bool = False, system: bool = False, rotate_terminal_key: bool = False,
+            delete: bool = False, system: bool = False,
             sha256_hex: str | None = None) -> RestoredBackup:
     """Verify the whole archive, then restore the selected types in order.
 
-    The system deployment shares restored settings and installers with its directories' group,
-    keeps its terminal key path and lets that group read a restored key. A backup made with
-    --no-terminal-server restores the terminal server disabled and without loaf's saved WebUI connection.
+    The system deployment shares restored settings and installers with its directories' group. The archived settings of
+    the database go to its copy in the project, from which Luntu's next start fills a new database, and into the database
+    when there is one. A backup made with --no-terminal-server restores the terminal server disabled and without loaf's saved WebUI connection.
     With sha256_hex, restore changes nothing unless the archive file has that SHA-256.
     """
     items = archive.items
     requested = requested_types(archive, types)
     settings = settings or config.Settings()
-    active_key = config.terminal_secret_path(project, settings.terminal_server_secret_file)
     config_dir = configuration[1] if configuration else project / "config"
     project.mkdir(parents=True, exist_ok=True)
 
@@ -3102,8 +2952,6 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
             check_mcpo_image(project, namespace, mcpo_images,
                              checked["images.tar"][1] if "images" in requested else None)
 
-        # Read terminal metadata only after all archive checks pass.
-        terminal = read_terminal(items["terminals"], staging) if "terminals" in requested else None
         checkout_staging = staging
 
         # The checkout must be on the project's filesystem for atomic renames.
@@ -3114,7 +2962,7 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
             stage_checkout(staging / "source.tar", checkout_staging / "checkout")
 
         files = staging / "files"
-        restored_settings = None
+        restored_settings = stored = None
         if "config" in requested:
             stage_files(staging / "config.tar", files, "config")
 
@@ -3128,9 +2976,9 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
         # Compute effective settings before publishing any project file.
         if ("config" in requested and configuration is not None) or restores_mcpo:
             lower, _, namespace_name = configuration or ((), config_dir, archive.namespace_name)
-            system_key = config.terminal_secret_path(project, settings.terminal_server_secret_file) if system else None
+            stored = (checked.get(SETTINGS) if "config" in requested else None) or luntu.stored_settings(project, namespace)
             settings = restored_settings = stage_configuration(
-                files / "config", lower, config_dir, namespace_name, system_key,
+                files / "config", lower, config_dir, namespace_name, stored,
                 disable_terminal=archive.skip_terminal_server, restore_mcpo=restores_mcpo,
                 disable_mcpo=archive.skip_mcpo, disable_web_search=archive.skip_web_search, system=system)
 
@@ -3140,51 +2988,11 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
         config_targets = project_file_targets(files / "config", config_dir)
         cache = data_path(project, INSTALL_CACHE, checkout=(not system) if "source" in requested else None)
         installer_targets = project_file_targets(files / INSTALLER_ARCHIVE_ROOT, cache)
-        terminal_key = config.terminal_secret_path(project, settings.terminal_server_secret_file)
-        previous_key = (terminal_key.parent / (config.TERMINAL_SECRET.name + ".old")
-                        if rotate_terminal_key and terminal_key == active_key else None)
-
-        # The key keeps its own content and mode; a restored settings file never replaces it.
-        if any(path in (active_key, terminal_key, previous_key)
-               for _, path in config_targets + installer_targets + checkout_entries):
-            raise TransferError("The export uses the terminal key path for a configuration file.")
-
-        # A terminal restore must not overwrite an unrelated or rotated key.
-        if terminal is not None:
-            if previous_key is None:
-                matching_terminal_key(terminal_key, terminal.key)
-            elif terminal_key.exists():
-                current = config.read_terminal_secret(terminal_key)
-                if current.rstrip(b"\r\n") != terminal.key.rstrip(b"\r\n") and (
-                        terminal_key == previous_key or (previous_key.exists() and not previous_key.is_file())):
-                    raise TransferError(f"Cannot save the previous terminal server key at {previous_key}.")
-
         # The restored settings decide the user volume's storage.
         users_options = json.loads(settings.terminal_server_volume_options)
         if existing_users is not None:
             check_volume_settings(existing_users, terminal_volume_labels(namespace),
                                   settings.terminal_server_volume_driver, users_options)
-        if terminal is not None:
-            # Stage credential changes before publishing settings or volumes. Commit when restore succeeds.
-            stack.enter_context(restore_terminal_key(terminal_key, terminal.key, group=SYSTEM_GROUP if system else None,
-                                                     previous_path=previous_key))
-
-        # Credential paths must not collide with published files.
-        managed_credentials = {member: insight.secret_file(settings, project, name)
-                                for member, name in MANAGED_SECRETS.items() if member.split("/")[0] in requested}
-        other_files = {terminal_key, previous_key,
-                       *(target for _, target in config_targets + installer_targets + checkout_entries)}
-        for member, path in managed_credentials.items():
-            name = MANAGED_SECRETS[member]
-            if path in other_files:
-                raise TransferError(f"The export uses the credential path {path} for another file.")
-            if (staging / member).exists():
-                stack.enter_context(restore_managed_secret(path, (staging / member).read_bytes(), name,
-                                                          group=SYSTEM_GROUP if system else None))
-            else:
-                # Earlier archives carry the databases only. They need the source deployment's credentials.
-                insight.read_secrets(path, name)
-
         if checkout_entries or config_targets or installer_targets:
             print("\nImport project files", file=sys.stderr, flush=True)
             if checkout_entries:
@@ -3198,6 +3006,11 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
         publish_checkout(checkout_entries, checkout_staging / "replaced")
         publish_project_files(config_targets, config_dir.stat().st_gid if system else None)
         publish_project_files(installer_targets, project.stat().st_gid if system else None)
+        if stored is not None:
+            if luntu.has_store(project, namespace):
+                luntu.save_settings(project, namespace, stored)
+            else:
+                luntu.write_copy(project, namespace, stored)
 
         # Then load images and restore volumes in dependency order.
         if "images" in requested:
@@ -3215,12 +3028,11 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
             if drop_connection or drop_mcpo:
                 drop_webui_connections(project, namespace, webui,
                                        ("terminal",) * drop_connection + ("mcpo",) * drop_mcpo)
-        if terminal is not None:
-            if terminal.users:
-                create_labeled_volume(project, users, terminal_volume_labels(namespace),
-                                      settings.terminal_server_volume_driver, users_options)
-                docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={users: "users"}),
-                               staging / TERMINAL_VOLUME, f"Import {TERMINAL_VOLUME}", send=True)
+        if "terminals" in requested:
+            create_labeled_volume(project, users, terminal_volume_labels(namespace),
+                                  settings.terminal_server_volume_driver, users_options)
+            docker_archive(project, volume_command(restore=True, namespace=namespace, volumes={users: "users"}),
+                           staging / TERMINAL_VOLUME, f"Import {TERMINAL_VOLUME}", send=True)
         if restores_mcpo:
             ensure_compose_volume(project, namespace, "tools")
             volume, = json.loads(subprocess.check_output(["docker", "volume", "inspect", mcpo_volume], cwd=project))
@@ -3236,8 +3048,5 @@ def restore(project: Path, archive: Archive, types: tuple[str, ...] | Selection 
                     ensure_compose_volume(project, namespace, key)
                 docker_archive(project, volume_command(restore=True, namespace=namespace, volumes=volumes),
                                staging / f"{kind}.tar", f"Import {kind}.tar", send=True)
-
-    if terminal is not None:
-        print(f"  Terminal server key available at {terminal_key}.", file=sys.stderr, flush=True)
 
     return RestoredBackup(requested, restored_settings)

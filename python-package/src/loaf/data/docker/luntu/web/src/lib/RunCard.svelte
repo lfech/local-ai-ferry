@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { api, ACTIVE, type Run } from './api';
-	import { fail } from './app.svelte';
+	import { can, fail } from './app.svelte';
 	import { etaText, num, runDetail, runTitle } from './util';
 	import Icon from './Icon.svelte';
 
@@ -11,8 +11,10 @@
 	} = $props();
 	const pct = $derived(run.progress == null ? null : Math.round(run.progress * 100));
 	const detail = $derived(runDetail(run));
-	const repeatable = $derived(['succeeded', 'failed', 'cancelled'].includes(run.status));
-	const cancelable = $derived(ACTIVE.includes(run.status));
+	// Jobs of other accounts (read only) and accounts without r.run have no changing buttons.
+	const may = $derived(!run.read_only && can('r.run'));
+	const repeatable = $derived(may && ['succeeded', 'failed', 'cancelled'].includes(run.status));
+	const cancelable = $derived(may && ACTIVE.includes(run.status));
 	let repeating = $state(false);
 	let cancelling = $state(false);
 	let deleting = $state(false);
@@ -69,7 +71,7 @@
 		{#if index}<span class="num">{index}</span>{/if}
 		<div class="main">
 			<strong>{title ?? runTitle(run)}</strong>
-			<span class="muted small">{detail}{#if run.phase && run.status === 'running'}: {run.phase}{/if}</span>
+			<span class="muted small">{detail}{#if run.phase && run.status === 'running'}: {run.phase}{/if}{#if run.owner} · {run.owner.name}{/if}</span>
 		</div>
 		<span class="pill {run.status}">{run.status}{#if run.status === 'running' && pct !== null}{' '}{pct} %{/if}</span>
 		{#if run.status === 'running' && etaText(run.eta)}<span class="muted small" data-testid="run-eta">ETA {etaText(run.eta)}</span>{/if}

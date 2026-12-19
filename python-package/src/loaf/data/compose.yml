@@ -103,6 +103,16 @@ x-webui: &webui
     start_interval: 1s
   restart: unless-stopped
 
+# The secrets of one service: its own folder of Luntu's volume, which loaf fills from the settings database before each
+# start (CFG-5). Nothing else of the volume is in the mount.
+x-terminal-secrets: &terminal-secrets
+  type: volume
+  source: luntu
+  target: /run/secrets
+  read_only: true
+  volume:
+    subpath: secrets/terminal
+
 # SRV-1, SRV-4, LCH-6
 services:
   mcpo:
@@ -195,7 +205,7 @@ services:
     profiles: [online]
     environment:
       <<: *ollama-settings
-      OLLAMA_NO_CLOUD: "${LOAF_ONLINE_NO_CLOUD:-false}"
+      OLLAMA_NO_CLOUD: "false"
     networks:
       connected:
         # Reuse the same URL even if an existing WebUI database saved it.
@@ -209,8 +219,8 @@ services:
         condition: service_healthy
     environment:
       <<: *webui-settings
-      OFFLINE_MODE: "${LOAF_ONLINE_OFFLINE_MODE:-false}"
-      HF_HUB_OFFLINE: "${LOAF_ONLINE_HF_HUB_OFFLINE:-0}"
+      OFFLINE_MODE: "false"
+      HF_HUB_OFFLINE: "0"
     networks: [connected, terminal-control, search-control]
 
   terminal-server:
@@ -237,7 +247,7 @@ services:
     read_only: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    # A bind-mounted secret keeps the project user's owner-only permissions.
+    # The Docker socket belongs to root and the host's docker group.
     cap_add: [DAC_OVERRIDE]
     sysctls:
       net.ipv4.ip_forward: "0"
@@ -258,10 +268,10 @@ services:
       LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES: "${LOAF_TERMINAL_APT_KEEP_DEFAULT_SOURCES:-false}"
       # [terminal_server] apt_repository_dir, which the provisioner mounts read-only in chat containers.
       LOAF_TERMINAL_APT_REPOSITORY_DIR: ${LOAF_TERMINAL_APT_REPOSITORY_DIR:-}
-    secrets: [terminal-server-key]
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - chats:/var/lib/loaf-webui:ro
+      - *terminal-secrets
     networks: [terminal-control]
     healthcheck:
       test: [CMD, curl, --noproxy, "*", -fsS, http://terminal-server:8000/health]
@@ -304,10 +314,9 @@ services:
       start_interval: 1s
     restart: unless-stopped
 
-  # --- Research and insight profiles: Luntu with its runner and gate, and the insight services. Each one's enabled = true
-  # starts it with the serving profile, manual with loaf run research for Luntu, or loaf run insight for the
-  # others; loaf stop research or insight stop them, and a stop or restart of the serving profile also stops the
-  # insight services but never Luntu. They are defined here, also when turned off, so that a stop can remove them.
+  # --- Insight services: enabled = true starts them with the chat services, manual with loaf run insight; loaf stop
+  # insight stops them, and so does a stop or restart of the chat services. They are defined here, also when turned off,
+  # so that a stop can remove them.
   # [insight.telemetry]: forwards Open WebUI's chat traces to OpenLIT. compose.insight-telemetry.yml connects
   # Open WebUI to it.
   insight-telemetry:
@@ -349,11 +358,9 @@ services:
       context: ${LOAF_DOCKER_DIR:-./docker}/insight-openlit
       args:
         OPENLIT_CLICKHOUSE_IMAGE: ${LOAF_OPENLIT_CLICKHOUSE_BASE_IMAGE:-clickhouse/clickhouse-server:26.3.62.3@sha256:de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a}
-    env_file:
-      - path: "${LOAF_INSIGHT_OPENLIT_SECRET_FILE:-/dev/null}"
-        required: false
     environment:
       CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: "${LOAF_SECRET_OPENLIT_CLICKHOUSE:-}"
       CLICKHOUSE_DATABASE: openlit
       # The entrypoint runs the init scripts only on an empty volume. Leaving this unset skips the temporary
       # server on later starts, which otherwise delays OpenLIT by about a minute.
@@ -377,11 +384,12 @@ services:
       context: ${LOAF_DOCKER_DIR:-./docker}/insight-openlit-app
       args:
         OPENLIT_IMAGE: ${LOAF_OPENLIT_BASE_IMAGE:-ghcr.io/openlit/openlit:2.2.0@sha256:ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec3b7d4e}
-    env_file:
-      - path: "${LOAF_INSIGHT_OPENLIT_SECRET_FILE:-/dev/null}"
-        required: false
     environment:
       TELEMETRY_ENABLED: "false"
+      # loaf passes these from the settings database through its own environment, never on a command line.
+      INIT_DB_PASSWORD: "${LOAF_SECRET_OPENLIT_CLICKHOUSE:-}"
+      NEXTAUTH_SECRET: "${LOAF_SECRET_OPENLIT_SESSION:-}"
+      LOAF_OPENLIT_ADMIN_PASSWORD: "${LOAF_SECRET_OPENLIT_PASSWORD:-}"
       # The browser address: [insight.openlit] url behind a reverse proxy, else the published port.
       NEXTAUTH_URL: "${LOAF_INSIGHT_OPENLIT_URL:-http://localhost:3001}"
       INIT_DB_HOST: insight-openlit-clickhouse
@@ -413,30 +421,28 @@ services:
       start_interval: 1s
     restart: unless-stopped
 
-  # [research.ui]: Luntu, the research web UI. It has no route out, no Docker socket and no accounts, so it is not
-  # published: only research-ui-gate reaches it, over an internal network, with account headers that the gate
-  # signs. It hands typed jobs to luntu-runner over a second internal network. [research.training] and
-  # [research.ui] also build the worker image through research-worker (RUI-5, RUI-8, REL-3).
+  # Luntu, where the whole deployment is operated; it always runs (CTL-1). Four services of one image:
+  # research-ui is the web app. It has no route out and no Docker socket and is not published: only research-ui-gate
+  # reaches it, over an internal network, with account headers that the gate signs. It hands typed commands to
+  # luntu-guard and typed jobs to luntu-runner, each over its own internal network (RUI-5, RUI-8, CTL-2).
   research-ui:
     scale: 1
-    profiles: [research]
+    profiles: [luntu]
     image: loaf/luntu:${LOAF_NAMESPACE:-latest}
     pull_policy: never
     build:
       context: ${LOAF_DOCKER_DIR:-./docker}/luntu
+      # loaf itself: the guard runs the same commands as the command line.
+      additional_contexts:
+        loaf: ${LOAF_PACKAGE_DIR:-${LOAF_DOCKER_DIR:-./docker}/luntu}
     init: true
-    # Root only to read the two owner-only key files, whatever host user owns them; luntu.app then drops to
-    # 1000:1000, which also clears these capabilities, before it opens anything else.
-    user: "0:0"
     read_only: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
-    cap_add: [DAC_READ_SEARCH, SETUID, SETGID]
     pids_limit: 256
     mem_limit: 2g
     working_dir: /opt/luntu
     command: [python3, -m, luntu.app]
-    secrets: [research-ui-signing, luntu-runner-key]
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m
     volumes:
@@ -453,16 +459,27 @@ services:
       # The processed datasets: Luntu writes uploads and imports, and loaf copies the settings layers' datasets into
       # samples/ before each start.
       - research-datasets:/datasets
-      # Luntu's ledger of projects, datasets and runs.
-      - luntu:/state
+      # Luntu's ledger of projects, datasets and runs. The settings database beside it is not in the mount.
+      - type: volume
+        source: luntu
+        target: /state
+        volume:
+          subpath: ledger
+      - type: volume
+        source: luntu
+        target: /run/secrets
+        read_only: true
+        volume:
+          subpath: secrets/luntu
     # It listens on its address in the internal network alone, where only the gate connects. The alias exists only in
     # that network.
     networks:
       research-ui-backend:
         aliases: [research-ui-backend]
       luntu-runner: {}
+      luntu-guard: {}
     dns: [127.0.0.1]
-    healthcheck:
+    healthcheck: &luntu-health
       # Without the gate's signed headers, Luntu answers 401: any answer below 500 shows that it listens.
       test: [CMD, python3, -c, "import sys, urllib.request as u, urllib.error as e\ntry:\n    u.urlopen('http://research-ui-backend:7860/', timeout=4)\nexcept e.HTTPError as error:\n    sys.exit(error.code >= 500)"]
       interval: 5s
@@ -471,15 +488,59 @@ services:
       start_period: 60s
       start_interval: 2s
     restart: unless-stopped
+  # The command guard: it holds the settings database and, with the Docker socket, turns typed commands from a fixed
+  # list into loaf and Docker commands of its own making. No port is published and nothing but Luntu and the gate reaches
+  # it (CTL-2, SYS-6).
+  luntu-guard:
+    scale: 1
+    profiles: [luntu]
+    image: loaf/luntu:${LOAF_NAMESPACE:-latest}
+    pull_policy: never
+    init: true
+    # The owner of the project, so that files it writes there belong to that account; group 1000 shares Luntu's volume
+    # and the host's docker group the socket. No capability.
+    user: "${LOAF_GUARD_USER:-1000:1000}"
+    group_add: ["1000", "${LOAF_GUARD_DOCKER_GROUP:-0}"]
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    pids_limit: 512
+    mem_limit: 1g
+    working_dir: /opt/loaf
+    command: [python3, -m, loaf.guard]
+    environment:
+      LOAF_STORE: /luntu/settings/loaf.db
+      # The options that select this deployment, as a JSON list.
+      LOAF_GUARD_ARGUMENTS: "${LOAF_GUARD_ARGUMENTS:-[]}"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=256m
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - luntu:/luntu
+      # The project and its settings folder at their own paths, which Compose and the daemon resolve on the host.
+      - type: bind
+        source: ${LOAF_PROJECT_DIR:-/nonexistent}
+        target: ${LOAF_PROJECT_DIR:-/nonexistent}
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${LOAF_CONFIG_DIR:-/nonexistent/config}
+        target: ${LOAF_CONFIG_DIR:-/nonexistent/config}
+        bind: {create_host_path: false}
+    networks: [luntu-guard]
+    dns: [127.0.0.1]
+    healthcheck:
+      <<: *luntu-health
+      test: [CMD, python3, -c, "import urllib.request as u; u.urlopen('http://luntu-guard:8091/health', timeout=4)"]
+    restart: unless-stopped
   # The only research service with the Docker socket: it validates Luntu's typed jobs and starts the MS-SWIFT workers
   # from a fixed template (no network, no capabilities, read-only root). It has no published port (SYS-6, RUI-10, RES-3).
   luntu-runner:
     scale: 1
-    profiles: [research]
+    profiles: [luntu]
     image: loaf/luntu:${LOAF_NAMESPACE:-latest}
     pull_policy: never
     init: true
-    # Root with the one capability that the owner-only key file needs, like the terminal server's provisioner.
+    # Root with the one capability that the host's Docker socket needs, like the terminal server's provisioner.
     user: "0:0"
     read_only: true
     security_opt: [no-new-privileges:true]
@@ -500,7 +561,6 @@ services:
       LOAF_LUNTU_TRAINING_VOLUME: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-models-training"
       LOAF_LUNTU_DATASETS_VOLUME: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-research-datasets"
       LOAF_RESEARCH_UI_GPUS: ${LOAF_RESEARCH_UI_GPUS:-all}
-    secrets: [luntu-runner-key]
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=64m
     volumes:
@@ -509,32 +569,31 @@ services:
         source: luntu
         target: /state
         read_only: true
+        volume:
+          subpath: ledger
+      - type: volume
+        source: luntu
+        target: /run/secrets
+        read_only: true
+        volume:
+          subpath: secrets/runner
     networks: [luntu-runner]
     dns: [127.0.0.1]
     healthcheck:
+      <<: *luntu-health
       # The runner answers 401 without its bearer key: any answer below 500 shows that it listens.
       test: [CMD, python3, -c, "import sys, urllib.request as u, urllib.error as e\ntry:\n    u.urlopen('http://luntu-runner:8090/', timeout=4)\nexcept e.HTTPError as error:\n    sys.exit(error.code >= 500)"]
-      interval: 5s
-      timeout: 6s
-      retries: 40
-      start_period: 60s
-      start_interval: 2s
     stop_grace_period: 30s
     restart: unless-stopped
-  # The sign-in gate of Luntu, published on this host's loopback: the accounts of [research.ui] accounts_file,
-  # which loaf research ui-account manages, reach Luntu through it. Luntu never sees the accounts file; it trusts
-  # the account headers that only the gate can sign (SYS-6, RUI-2, NET-1).
+  # The sign-in gate, published on this host's loopback: accounts reach Luntu through it. It asks the guard whether a
+  # password fits and whether an account may still sign in; Luntu trusts the account headers that only the gate can sign
+  # (SYS-6, RUI-2, NET-1).
   research-ui-gate:
     scale: 1
-    profiles: [research]
+    profiles: [luntu]
     image: loaf/luntu:${LOAF_NAMESPACE:-latest}
     pull_policy: never
     init: true
-    # No root and no capability: loaf runs the gate as the owner of the accounts file, which owns the signing key too,
-    # or the group of the key (loaf's gate_user); the secrets are bind mounts that keep their host owner and mode.
-    # DAC_READ_SEARCH would allow open_by_handle_at, a host file read escape.
-    user: "${LOAF_RESEARCH_UI_GATE_USER:-1000:1000}"
-    group_add: ["${LOAF_RESEARCH_UI_GATE_GROUP:-1000}"]
     read_only: true
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
@@ -546,28 +605,27 @@ services:
     command: [python3, /opt/luntu/gate.py]
     environment:
       LOAF_RESEARCH_UI_BACKEND: http://research-ui-backend:7860
+      LOAF_RESEARCH_UI_GUARD: http://luntu-guard:8091
       LOAF_RESEARCH_UI_NAMESPACE: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}"
       LOAF_RESEARCH_UI_SESSIONS: /gate/sessions.json
-    secrets: [research-ui-accounts, research-ui-signing]
     volumes:
       - gate-sessions:/gate
+      - type: volume
+        source: luntu
+        target: /run/secrets
+        read_only: true
+        volume:
+          subpath: secrets/gate
     ports:
       - target: 7860
         published: "${LOAF_RESEARCH_UI_PORT:-3002}"
         host_ip: 127.0.0.1
-    networks: [research-ui, research-ui-backend]
+    networks: [research-ui, research-ui-backend, luntu-guard]
     # The published bridge must not resolve names outside the deployment; service names still resolve.
     dns: [127.0.0.1]
-    depends_on:
-      research-ui:
-        condition: service_started
     healthcheck:
+      <<: *luntu-health
       test: [CMD, python3, -c, "import urllib.request as u; u.urlopen('http://127.0.0.1:7860/loaf/health', timeout=4)"]
-      interval: 5s
-      timeout: 6s
-      retries: 40
-      start_period: 60s
-      start_interval: 2s
     restart: unless-stopped
   # Builds loaf/swift, the worker image that luntu-runner starts for every job and that loaf research export and
   # measure use. It never runs: loaf build names it, and the profile that nothing enables keeps `up` from starting it.
@@ -594,19 +652,8 @@ services:
     build:
       context: ${LOAF_DOCKER_DIR:-./docker}/dataprep
 
-# Secret files are read by Compose; /dev/null keeps optional secrets unset.
+# APT sources reach the build as secrets, so that they are not part of the image.
 secrets:
-  terminal-server-key:
-    file: ${LOAF_TERMINAL_SECRET_FILE:-./config/secrets/terminal-server.secret}
-  # One NAME:scrypt$... line per Luntu account; loaf research ui-account writes it.
-  research-ui-accounts:
-    file: ${LOAF_RESEARCH_UI_ACCOUNTS_FILE:-/dev/null}
-  # The key that signs the account headers from the gate to Luntu, and the bearer key from Luntu to the runner. loaf
-  # creates both when [research.ui] is enabled.
-  research-ui-signing:
-    file: ${LOAF_RESEARCH_UI_SIGNING_KEY_FILE:-/dev/null}
-  luntu-runner-key:
-    file: ${LOAF_RESEARCH_UI_RUNNER_KEY_FILE:-/dev/null}
   # The text of apt_source_file for loaf build --with-apt-repos. Buildx reads no file outside the build context.
   terminal-apt-source:
     environment: LOAF_TERMINAL_BUILD_APT_SOURCE
@@ -634,7 +681,8 @@ volumes:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-telemetry"
   telemetry-dashboard:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-telemetry-dashboard"
-  # Luntu's own state, its ledger of projects, datasets and runs; it has its own archive type.
+  # Luntu's own volume: the settings database in settings/, the secret files of each service in secrets/ and the ledger
+  # of projects, datasets and runs in ledger/ (CFG-1, CFG-5).
   luntu:
     name: "loaf${LOAF_NAMESPACE:+-}${LOAF_NAMESPACE:-}-luntu"
   # The gate's sign-in sessions: they survive a gate container restart so that users need not sign in again.
@@ -673,6 +721,9 @@ networks:
     internal: true
   # Between Luntu and its runner only, with no route out.
   luntu-runner:
+    internal: true
+  # Between Luntu, its gate and the command guard, with no route out.
+  luntu-guard:
     internal: true
   # Between the measurement worker and the serving Ollama, with no route out; compose.research-llm.yml joins them.
   research-llm:

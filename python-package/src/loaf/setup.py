@@ -9,14 +9,13 @@ import os
 from pathlib import Path
 from platform import freedesktop_os_release, libc_ver
 import re
-import secrets
 import shlex
 import shutil
 import stat
 import subprocess
 import sys
 import sysconfig
-from tempfile import NamedTemporaryFile, TemporaryDirectory, gettempdir, mkdtemp, mkstemp
+from tempfile import NamedTemporaryFile, TemporaryDirectory, gettempdir, mkdtemp
 from typing import Iterable, Iterator, Sequence
 from urllib.parse import urlsplit
 from urllib.request import urlopen
@@ -308,119 +307,6 @@ def pin_signature_key(config_file: Path, url: str, pinned: str, *, force: bool =
           f"Note: {fingerprint}")
 
 
-# Create the terminal server key, keeping an existing one unless force is given.
-def ensure_terminal_key(path: Path, archived_key: bytes | None = None, *, group: str | None = None,
-                        force: bool = False) -> str | None:
-    """Create the terminal server key, from an export when given.
-
-    An existing key stays unless force replaces it; then return "kept".
-    """
-    label = "terminal server key"
-    check = config.read_terminal_secret
-    if path.is_symlink() or (path.exists() and not path.is_file()):
-        raise SetupError(f"{path} must be a file.")
-
-    existed = path.exists()
-    if existed and not force:
-        check(path)
-        print(f"Kept the {label} at {path}. Add --force to replace it.")
-        return "kept"
-
-    make_secrets_directory(path.parent, group)
-    descriptor, pending = mkstemp(dir=path.parent, prefix=".loaf-terminal-key-")
-    try:
-        with os.fdopen(descriptor, "wb") as output:
-            output.write(archived_key if archived_key is not None else new_terminal_key())
-        protect_terminal_key(pending, group)
-
-        # Replace an existing key atomically; a new one is linked so a concurrent creator wins.
-        if existed:
-            os.replace(pending, path)
-        else:
-            try:
-                os.link(pending, path)
-            except FileExistsError:
-                # Another process created the key meanwhile; it stays.
-                existed = None
-    finally:
-        Path(pending).unlink(missing_ok=True)
-    check(path)
-
-    if existed:
-        print(f"Replaced the {label} at {path}.\n"
-              + "Note: The next Open WebUI start updates its terminal connection to the new key.")
-    elif existed is not None:
-        print(f"Created the {label} at {path}.")
-
-    return None if existed is not None else "kept"
-
-
-# Create an insight service's secret file once; its databases keep the first passwords (INS-3).
-def ensure_insight_secrets(path: Path, text: str, label: str, *, group: str | None = None,
-                           added: Iterable[str] = ()) -> str | None:
-    """Create the secret file of an insight service once. Its databases keep the first passwords, so existing
-    entries are never replaced; delete the file together with the service's volumes to start over. An existing
-    file only gains the independent entries in added that it lacks, with their values from text."""
-    if path.is_symlink() or (path.exists() and not path.is_file()):
-        raise SetupError(f"{path} must be a file.")
-
-    try:
-        existing = path.read_text(encoding="ascii") if path.exists() else None
-    except UnicodeDecodeError:
-        raise SetupError(f"{path}: expected an ASCII insight secret file.") from None
-    if existing is not None:
-        present = {line.partition("=")[0] for line in existing.splitlines()}
-        missing = [line for line in text.splitlines() if line.partition("=")[0] in set(added) - present]
-        if not missing:
-            print(f"Kept the {label} secrets at {path}.")
-            return "kept"
-        text = existing + ("" if existing.endswith("\n") or not existing else "\n") + "".join(
-            f"{line}\n" for line in missing)
-
-    make_secrets_directory(path.parent, group)
-    descriptor, pending = mkstemp(dir=path.parent, prefix=".loaf-insight-secrets-")
-    try:
-        with os.fdopen(descriptor, "w", encoding="ascii") as output:
-            output.write(text)
-        protect_terminal_key(pending, group)
-
-        if existing is not None:
-            os.replace(pending, path)
-            names = ", ".join(line.partition("=")[0] for line in missing)
-            print(f"Added {names} to the {label} secrets at {path}.")
-            return None
-
-        # Linking publishes the file only if no concurrent run created it first.
-        try:
-            os.link(pending, path)
-        except FileExistsError:
-            return "kept"
-    finally:
-        Path(pending).unlink(missing_ok=True)
-
-    print(f"Created the {label} secrets at {path}.")
-
-    return None
-
-
-# Make a key readable only by its owner, or by the system deployment's group (CFG-5).
-def protect_terminal_key(path: str | Path, group: str | None) -> None:
-    """Keep a new key owner-only, or let the system deployment's group read it; never others.
-
-    The key decides its own mode instead of following the directory, because Compose,
-    run by the group's members, must read the system deployment's key.
-    """
-    if group is not None:
-        with suppress(LookupError):
-            shutil.chown(path, group=group)
-            os.chmod(path, 0o640)
-
-
-# Generate the shared secret as hex so it stays printable ASCII for the INI and env files.
-def new_terminal_key() -> bytes:
-    return secrets.token_hex(32).encode("ascii")
-
-
 # Report the installed NVIDIA toolkit versions, or nothing when dpkg cannot answer.
 def installed_toolkit() -> dict[str, tuple[str, str]]:
     if not shutil.which("dpkg-query"):
@@ -500,23 +386,6 @@ def make_directory(directory: Path) -> Path:
         # A directory that this user created earlier with its umask.
         directory.chmod(0o2770)
 
-    return directory
-
-
-# Create the folder of the secret files: owner-only in a project, and in the system deployment, which passes the group,
-# or below a setgid directory, a setgid folder for that group (CFG-5). A folder that exists keeps its mode.
-def make_secrets_directory(directory: Path, group: str | None = None) -> Path:
-    existed = directory.exists()
-    make_directory(directory)
-    if existed or locks.shared_directory(directory):
-        return directory
-    if group is not None:
-        with suppress(LookupError):
-            shutil.chown(directory, group=group)
-            directory.chmod(0o2770)
-            return directory
-    if hasattr(os, "geteuid") and directory.stat().st_uid == os.geteuid():
-        directory.chmod(0o700)
     return directory
 
 

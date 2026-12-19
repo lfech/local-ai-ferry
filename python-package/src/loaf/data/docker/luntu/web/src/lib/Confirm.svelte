@@ -1,0 +1,57 @@
+<script lang="ts">
+	import { ask, errorText } from './command.svelte';
+	import Modal from './Modal.svelte';
+
+	let busy = $state(false);
+	let error = $state('');
+	const q = $derived(ask.question);
+
+	function close(ok = false) {
+		if (!ask.question) return;
+		const done = ask.question.done;
+		ask.question = null;
+		error = '';
+		done(ok);
+	}
+	async function yes() {
+		if (!q || busy) return;
+		busy = true;
+		try {
+			await q.run();
+			close(true);
+		} catch (e) {
+			error = errorText(e);
+		} finally {
+			busy = false;
+		}
+	}
+</script>
+
+{#if q}
+	<Modal label={q.title} onclose={() => close()}>
+		<div class="box" data-testid="confirm">
+			<h2>{q.title}</h2>
+			<p>{q.text}</p>
+			{#if q.docker.length}
+				<details>
+					<summary class="small muted">Docker {q.docker.length === 1 ? 'command' : 'commands'}</summary>
+					<pre class="mono">{q.docker.join('\n')}</pre>
+				</details>
+			{/if}
+			{#if error}<div class="error" role="alert" data-testid="confirm-error">{error}</div>{/if}
+			<div class="row end">
+				<button class="btn" data-testid="confirm-cancel" onclick={() => close()}>Cancel</button>
+				<button class="btn primary" class:danger={q.danger} data-testid="confirm-yes" disabled={busy} onclick={yes}>{q.verb}</button>
+			</div>
+		</div>
+	</Modal>
+{/if}
+
+<style>
+	.box { padding: 20px; display: grid; gap: 12px; }
+	p { margin: 0; }
+	pre { background: var(--bg-sunk); border-radius: 8px; padding: 8px 10px; margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+	summary { cursor: pointer; }
+	.end { justify-content: flex-end; }
+	.btn.primary.danger { background: var(--bad); border-color: var(--bad); color: var(--accent-ink); }
+</style>

@@ -75,7 +75,25 @@ label.field > :not(span) { color: var(--text); font-size: 14px; }
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; }
 th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
-tr:last-child td { border-bottom: 0; }
+tr:last-child td, tbody tr:last-child th { border-bottom: 0; }
+/* System pages: tables in a flush card, centered cells, tones of states. */
+.flush { padding: 0; overflow-x: auto; }
+.mid th, .mid td { vertical-align: middle; }
+tbody th { color: var(--text); font-size: 14px; font-weight: 600; }
+.btns { display: flex; gap: 6px; justify-content: flex-end; }
+.nowrap { white-space: nowrap; }
+.tone-ok { color: var(--ok); } .tone-warn { color: var(--warn); } .tone-bad { color: var(--bad); }
+.tone-muted { color: var(--muted); } .tone-accent { color: var(--accent); }
+.seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { flex: 1; background: none; border: 0; padding: 6px 12px; cursor: pointer; }
+.seg button.on { background: var(--accent); color: var(--accent-ink); }
+.seg button:disabled { opacity: 0.55; cursor: not-allowed; }
+.link { background: none; border: 0; padding: 0; color: var(--accent); cursor: pointer; text-align: left; }
+.link:hover { text-decoration: underline; }
+/* While a card is dragged (lib/reorder.svelte.ts). */
+.reordering, .reordering * { cursor: grabbing !important; user-select: none; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
-@media (max-width: 800px) { .page { width: 100%; padding: 20px 16px 48px; } }
+/* System pages hold wide tables. */
+.page.wide { width: 94%; }
+@media (max-width: 800px) { .page, .page.wide { width: 100%; padding: 20px 16px 48px; } }

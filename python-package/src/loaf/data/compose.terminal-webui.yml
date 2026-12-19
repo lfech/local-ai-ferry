@@ -3,10 +3,22 @@
 # Both serving profiles receive the terminal key and access preset.
 services:
   open-webui:
-    secrets: [terminal-server-key]
+    volumes:
+      - type: volume
+        source: luntu
+        target: /run/secrets
+        read_only: true
+        volume:
+          subpath: secrets/terminal
     environment:
       LOAF_TERMINAL_WEBUI_ACCESS: ${LOAF_TERMINAL_WEBUI_ACCESS:-admins}
   open-webui-online:
-    secrets: [terminal-server-key]
+    volumes:
+      - type: volume
+        source: luntu
+        target: /run/secrets
+        read_only: true
+        volume:
+          subpath: secrets/terminal
     environment:
       LOAF_TERMINAL_WEBUI_ACCESS: ${LOAF_TERMINAL_WEBUI_ACCESS:-admins}

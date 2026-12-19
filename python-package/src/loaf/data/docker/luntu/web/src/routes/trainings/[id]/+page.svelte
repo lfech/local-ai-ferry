@@ -1,10 +1,11 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, ACTIVE, STAGES, type Checkpoint, type Dataset, type DatasetDetail, type ExportCheck, type ExportInfo, type Models, type Project, type Recipe, type Run, type Stage, type Upload } from '../../../lib/api';
-	import { fail, refreshProjects } from '../../../lib/app.svelte';
+	import { can, fail, refreshProjects } from '../../../lib/app.svelte';
 	import { evalLabel, num } from '../../../lib/util';
+	import { Reorder } from '../../../lib/reorder.svelte';
 	import Stepper from '../../../lib/Stepper.svelte';
 	import TrainStep from '../../../lib/TrainStep.svelte';
 	import RunCard from '../../../lib/RunCard.svelte';
@@ -29,7 +30,12 @@
 	let drafts = $state<{ key: number; recipe: string }[]>([]);
 	let picking = $state(false);
 	let editingKey = $state<number | null>(null);
-	let dragKey = $state<number | null>(null);
+	const order = new Reorder((from, to) => {
+		const next = [...drafts];
+		next.splice(to, 0, ...next.splice(from, 1));
+		drafts = next;
+	});
+	onDestroy(() => order.destroy());
 	let key = 0;
 	let loadedFor = '';
 	let ready = $state(false); // recipes, models and datasets are loaded
@@ -118,21 +124,6 @@
 		if (editingKey !== null) drafts = drafts.map((d) => d.key === editingKey ? { ...d, recipe: id } : d);
 		else drafts = [...drafts, { key: ++key, recipe: id }];
 		closePicker();
-	}
-	function dropDraft(targetKey: number) {
-		if (dragKey === null || dragKey === targetKey) {
-			dragKey = null;
-			return;
-		}
-		const from = drafts.findIndex((d) => d.key === dragKey);
-		const to = drafts.findIndex((d) => d.key === targetKey);
-		if (from >= 0 && to >= 0) {
-			const next = [...drafts];
-			const [moved] = next.splice(from, 1);
-			next.splice(to, 0, moved);
-			drafts = next;
-		}
-		dragKey = null;
 	}
 	const recipeOf = (rid: string) => recipes.find((r) => r.id === rid)!;
 	const recipeTitle = (r: Run) => recipes.find((x) => x.id === r.recipe)?.title;
@@ -332,6 +323,10 @@
 			fail(e);
 		}
 	}
+	// Trainings of other accounts are read only; starting jobs and publishing need their own permissions.
+	const ro = $derived(!!project?.read_only);
+	const canRun = $derived(!ro && can('r.run'));
+	const canPublish = $derived(!ro && can('r.publish'));
 </script>
 
 <div class="page">
@@ -341,16 +336,17 @@
 		<div class="row">
 			<div>
 				<input class="title-input" aria-label="Training name" data-testid="training-title-input"
-					bind:value={titleValue} disabled={savingTitle}
+					bind:value={titleValue} disabled={savingTitle || ro}
 					onblur={saveTitle}
 					onkeydown={(e) => {
 						if (e.key === 'Enter') { e.preventDefault(); e.currentTarget.blur(); }
 						if (e.key === 'Escape') { titleValue = project?.name ?? ''; e.currentTarget.blur(); }
 					}} />
+				{#if project.owner}<div class="muted small">Training of {project.owner.name}, read only</div>{/if}
 				{#if project.description}<div class="muted">{project.description}</div>{/if}
 			</div>
 			<span class="spacer"></span>
-			<button class="btn ghost" onclick={remove}>Delete</button>
+			{#if !ro}<button class="btn ghost" onclick={remove}>Delete</button>{/if}
 		</div>
 
 		<Stepper current={project.stage} {view} onselect={selectStage} />
@@ -380,6 +376,7 @@
 					<p class="muted">No dataset yet. Upload an MS-SWIFT JSONL file, or choose a shared one when you add a training step.</p>
 				{/if}
 
+				{#if !ro}
 				<form class="card up" onsubmit={doUpload}>
 					<strong>Upload a JSONL file</strong>
 					<div class="row wrap">
@@ -399,8 +396,9 @@
 				</form>
 
 				<DatasetSources files={hostFiles} projectId={project.id} onchanged={refreshDatasets} />
+				{/if}
 
-				<DatasetGeneration datasets={allDatasets} projectId={project.id} onchanged={refreshDatasets} />
+				{#if canRun}<DatasetGeneration datasets={allDatasets} projectId={project.id} onchanged={refreshDatasets} />{/if}
 
 				{#if preview}
 					<div class="card">
@@ -415,20 +413,22 @@
 				<h2>Train</h2>
 				{#each trainRuns as r, i (r.id)}<RunCard run={r} index={i + 1} selected={selectedRun === String(r.id)}
 					onselect={(x) => (selectedRun = String(x.id))} onchanged={load} />{/each}
-				{#each drafts as d, i (d.key)}
-					{#if recipeOf(d.recipe)}
-						<TrainStep index={trainRuns.length + i + 1} projectId={project.id} recipe={recipeOf(d.recipe)} {models} {datasets}
-							model={defaultModel} selected={defaultDatasets}
-							dragging={dragKey === d.key}
-							onretype={() => { editingKey = d.key; picking = true; }}
-							ondragstart={(e) => { dragKey = d.key; e.dataTransfer?.setData('text/plain', String(d.key)); if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move'; }}
-							ondragover={(e) => { if (dragKey !== null) { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'; } }}
-							ondrop={(e) => { e.preventDefault(); dropDraft(d.key); }}
-							ondragend={() => (dragKey = null)}
-							onstarted={() => { drafts = drafts.filter((x) => x.key !== d.key); load(); }}
-							onremove={() => (drafts = drafts.filter((x) => x.key !== d.key))} />
-					{/if}
-				{/each}
+				{#if drafts.length}
+					<div class="stack" class:sorting={order.key !== null} data-reorder>
+						{#each drafts as d, i (d.key)}
+							<div class="slot" class:lifted={order.key === d.key} class:settling={order.settling} style:transform={order.transform(i)}>
+								{#if recipeOf(d.recipe)}
+									<TrainStep index={trainRuns.length + order.place(i) + 1} projectId={project.id} recipe={recipeOf(d.recipe)} {models} {datasets}
+										model={defaultModel} selected={defaultDatasets}
+										ongrab={(e) => order.grab(e, d.key)} onnudge={(e) => order.nudge(e, i, drafts.length)}
+										onretype={() => { editingKey = d.key; picking = true; }}
+										onstarted={() => { drafts = drafts.filter((x) => x.key !== d.key); load(); }}
+										onremove={() => (drafts = drafts.filter((x) => x.key !== d.key))} />
+								{/if}
+							</div>
+						{/each}
+					</div>
+				{/if}
 				{#if picking}
 					<div class="card pick" data-testid="recipe-picker">
 						<div class="row"><span class="muted small">{editingKey === null ? 'Choose the kind of step' : 'Change the kind of step'}</span><span class="spacer"></span>
@@ -440,7 +440,7 @@
 							</button>
 						{/each}
 					</div>
-				{:else}
+				{:else if canRun}
 					<button class="btn add" data-testid="add-step" onclick={() => { editingKey = null; picking = true; }}><Icon name="plus" /> Add training step</button>
 				{/if}
 			</section>
@@ -459,8 +459,8 @@
 										<td>{num(c.lr ?? undefined)}</td><td>{num(c.grad_norm ?? undefined)}</td>
 										<td>{#if c.eval && Object.keys(c.eval).length}{#each Object.entries(c.eval) as [k, v]}<span class="pill">{evalLabel(k)} {num(v)}</span> {/each}{:else}<span class="muted">not evaluated</span>{/if}</td>
 										<td class="small muted">{c.evaluation_source ?? ''}</td>
-										<td class="actions"><a href="#/jobs/{c.run_id}">Job</a> <button class="btn ghost" data-testid="evaluation-repeat" onclick={() => repeatCheckpoint(c)}>Repeat</button>
-											<button class="btn ghost icon-btn danger" title="Delete checkpoint" aria-label="Delete checkpoint {c.path}" data-testid="checkpoint-delete" disabled={deletingCheckpoint === c.path} onclick={() => removeCheckpoint(c)}><Icon name="trash" /></button></td>
+										<td class="actions"><a href="#/jobs/{c.run_id}">Job</a> {#if canRun}<button class="btn ghost" data-testid="evaluation-repeat" onclick={() => repeatCheckpoint(c)}>Repeat</button>
+											<button class="btn ghost icon-btn danger" title="Delete checkpoint" aria-label="Delete checkpoint {c.path}" data-testid="checkpoint-delete" disabled={deletingCheckpoint === c.path} onclick={() => removeCheckpoint(c)}><Icon name="trash" /></button>{/if}</td>
 									</tr>
 								{/each}
 							</tbody>
@@ -473,7 +473,9 @@
 		{:else}
 			<section class="stack">
 				<h2>Release</h2>
-				{#if !releasable.length}
+				{#if !canPublish}
+					<p class="muted">{ro ? 'This training belongs to another account.' : 'This account may not publish models to chat.'}</p>
+				{:else if !releasable.length}
 					<p class="muted">Nothing to release yet: a training step must finish with a checkpoint first.</p>
 				{:else}
 					<div class="row wrap">
@@ -541,6 +543,13 @@
 
 <style>
 	.stack { display: grid; gap: 12px; }
+	/* Reordering the steps: the lifted card follows the pointer without a delay, the others glide to their new place. */
+	.sorting .slot { transition: transform 0.2s ease; }
+	.sorting .slot.lifted { position: relative; z-index: 5; transition: none; }
+	.sorting .slot.lifted.settling { transition: transform 0.2s ease; }
+	.slot > :global(.step) { transition: scale 0.15s ease, box-shadow 0.15s ease, border-color 0.15s ease; }
+	.lifted:not(.settling) > :global(.step) { scale: 1.015; box-shadow: var(--shadow); border-color: var(--accent); }
+	@media (prefers-reduced-motion: reduce) { .sorting .slot, .sorting .slot.lifted.settling, .slot > :global(.step) { transition: none; } }
 	.next { background: var(--bg-sunk); }
 	.flush { padding: 0; overflow-x: auto; }
 	.up { display: grid; gap: 10px; }

@@ -20,6 +20,8 @@ __pycache__/
 !.env.example
 /config/secrets/
 login.env
+# The copy of the settings database that loaf writes
+/.loaf*-settings.ini
 
 # Deployment backups and model exports
 /exports/

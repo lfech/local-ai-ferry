@@ -37,7 +37,7 @@ def dataset_type(path, requested):
     Every record must carry the fields of that format; the first one that does not is named.
     """
     records = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
         if line.strip():
             try:
                 record = json.loads(line)

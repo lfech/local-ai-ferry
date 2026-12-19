@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { api, ACTIVE, type Checkpoint, type Dataset, type EvaluationRun, type Models, type Run } from '../../lib/api';
-	import { fail } from '../../lib/app.svelte';
+	import { can, fail } from '../../lib/app.svelte';
 	import { num, runTitle, when } from '../../lib/util';
 	import Icon from '../../lib/Icon.svelte';
 
@@ -157,6 +157,7 @@
 	{#if m === null}
 		<div class="muted">Loading...</div>
 	{:else}
+		{#if can('r.run')}
 		<form class="card eval-form" onsubmit={(e) => { e.preventDefault(); void startModelEvaluation(); }} data-testid="model-evaluation">
 			<strong>Evaluate a research / generated model</strong>
 			<div class="row wrap">
@@ -184,6 +185,7 @@
 				{#if modelError}<span class="error" role="alert">{modelError}</span>{/if}
 			</div>
 		</form>
+		{/if}
 		{#if !groups.length}
 			<p class="muted">No checkpoint yet.</p>
 		{:else}
@@ -194,11 +196,11 @@
 				<div class="row wrap headrow">
 					<div>
 						<strong>{runTitle(g.run)}{#if g.run.title && g.run.title !== runTitle(g.run)} <span class="muted">· {g.run.title}</span>{/if}</strong>
-						<div class="small muted">Job <span class="mono">{g.run.id}</span> · {meta.date} · Model <span class="mono">{meta.model}</span> · Data {meta.data}</div>
+						<div class="small muted">{#if g.run.owner}{g.run.owner.name} · {/if}Job <span class="mono">{g.run.id}</span> · {meta.date} · Model <span class="mono">{meta.model}</span> · Data {meta.data}</div>
 					</div>
 					<span class="spacer"></span>
 					<a class="btn ghost" href="#/jobs/{g.run.id}">Job</a>
-					<button class="btn" data-testid="evaluation-open" onclick={() => openForm(g.run, g.checkpoints)}>{openEval === String(g.run.id) ? 'Close evaluation' : 'Evaluate checkpoint'}</button>
+					{#if can('r.run') && !g.run.read_only}<button class="btn" data-testid="evaluation-open" onclick={() => openForm(g.run, g.checkpoints)}>{openEval === String(g.run.id) ? 'Close evaluation' : 'Evaluate checkpoint'}</button>{/if}
 				</div>
 
 				{#if openEval === String(g.run.id)}
@@ -248,7 +250,7 @@
 									{#if ev.error}<span class="error">{ev.error}</span>{/if}
 									<span class="spacer"></span>
 									<span class="small muted">{ev.arguments?.['dataset_name'] as string ?? ''}{#if ev.result?.dataset?.type} · {ev.result.dataset.type}{/if}{#if ev.result?.dataset?.limit} · limit {ev.result.dataset.limit}{/if}</span>
-									{#if ['succeeded', 'failed', 'cancelled'].includes(ev.status)}
+									{#if ['succeeded', 'failed', 'cancelled'].includes(ev.status) && !ev.read_only && can('r.run')}
 										<button class="btn ghost icon-btn danger" title="Delete evaluation" aria-label="Delete evaluation {ev.id}" data-testid="evaluation-delete" disabled={deleting === String(ev.id)} onclick={() => removeEvaluation(ev)}><Icon name="trash" /></button>
 									{/if}
 								</div>
@@ -279,14 +281,14 @@
 				{#each modelEvals as ev (ev.id)}
 					<div class="card eval-result" data-testid="evaluation-result">
 						<div class="row wrap">
-							<strong>{(ev.arguments?.['model'] as string) ?? 'Model'}</strong>
+							<strong>{(ev.arguments?.['model'] as string) ?? 'Model'}</strong>{#if ev.owner} <span class="muted small">{ev.owner.name}</span>{/if}
 							<span class="muted">vs</span>
 							<span class="mono">{(ev.arguments?.['base_model'] as string) ?? '—'}</span>
 							<span class="pill {ev.status}">{ev.status}</span>
 							{#if ev.error}<span class="error">{ev.error}</span>{/if}
 							<span class="spacer"></span>
 							<span class="small muted">{ev.arguments?.['dataset_name'] as string ?? ''}{#if ev.result?.dataset?.type} · {ev.result.dataset.type}{/if}{#if ev.result?.dataset?.limit} · limit {ev.result.dataset.limit}{/if}</span>
-							{#if ['succeeded', 'failed', 'cancelled'].includes(ev.status)}
+							{#if ['succeeded', 'failed', 'cancelled'].includes(ev.status) && !ev.read_only && can('r.run')}
 								<button class="btn ghost icon-btn danger" title="Delete evaluation" aria-label="Delete evaluation {ev.id}" disabled={deleting === String(ev.id)} onclick={() => removeEvaluation(ev)}><Icon name="trash" /></button>
 							{/if}
 						</div>

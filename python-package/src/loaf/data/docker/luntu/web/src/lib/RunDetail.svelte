@@ -2,7 +2,7 @@
 	import { tick } from 'svelte';
 	import { goto } from '$app/navigation';
 		import { api, ACTIVE, type Metric, type Run, type RunStatus } from './api';
-	import { app, fail, projectName } from './app.svelte';
+	import { app, can, fail, projectName } from './app.svelte';
 	import { etaText, evalLabel, num, payload, runTitle } from './util';
 	import Chart from './Chart.svelte';
 
@@ -31,9 +31,10 @@
 	let logEl = $state<HTMLElement>();
 	let pinned = true;
 
-	const active = $derived(ACTIVE.includes(status));
-	const repeatable = $derived(['succeeded', 'failed', 'cancelled'].includes(status));
-	const deletable = $derived(['succeeded', 'failed', 'cancelled'].includes(status));
+	const may = $derived(!run?.read_only && can('r.run')); // jobs of other accounts are read only
+	const active = $derived(may && ACTIVE.includes(status));
+	const repeatable = $derived(may && ['succeeded', 'failed', 'cancelled'].includes(status));
+	const deletable = $derived(repeatable);
 	const last = $derived(metrics.at(-1));
 	const lastEval = $derived([...metrics].reverse().find((m) => m.eval && Object.keys(m.eval).length)?.eval);
 	const isExport = $derived(run?.type === 'export');
@@ -229,7 +230,7 @@
 		<div class="row wrap">
 			<div>
 				<div class="small muted">
-					{#if run.project !== undefined}<a href="#/trainings/{run.project}">{projectName(run.project) || 'Training'}</a> /{/if} Run {run.id}
+					{#if run.project !== undefined}<a href="#/trainings/{run.project}">{projectName(run.project) || 'Training'}</a> /{/if} Run {run.id}{#if run.owner} <span class="muted small">of {run.owner.name}</span>{/if}
 				</div>
 				<h1>{runTitle(run)}</h1>
 			</div>
@@ -291,7 +292,7 @@
 							<tr>
 								<td class="mono">{c.path}</td><td>{c.step ?? ''}</td><td>{num(c.train_loss ?? undefined)}</td>
 								<td>{#if c.eval && Object.keys(c.eval).length}{#each Object.entries(c.eval) as [k, v]}<span class="pill">{evalLabel(k)} {num(v)}</span> {/each}{:else}<span class="muted">not evaluated</span>{/if}</td>
-								<td><button class="btn ghost" data-testid="checkpoint-delete" disabled={deletingCheckpoint === c.path} onclick={() => removeCheckpoint(c)}>{deletingCheckpoint === c.path ? 'Deleting...' : 'Delete'}</button></td>
+								<td>{#if may}<button class="btn ghost" data-testid="checkpoint-delete" disabled={deletingCheckpoint === c.path} onclick={() => removeCheckpoint(c)}>{deletingCheckpoint === c.path ? 'Deleting...' : 'Delete'}</button>{/if}</td>
 							</tr>
 						{/each}
 					</tbody>

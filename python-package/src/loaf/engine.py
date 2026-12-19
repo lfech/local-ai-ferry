@@ -1,0 +1,102 @@
+"""A small client of the Docker Engine API, for the questions that Luntu's pages ask every few seconds.
+
+Commands that change something go through the docker command line, so that the Activity page can show them.
+"""
+
+from __future__ import annotations
+
+from collections import defaultdict
+from contextlib import closing
+import http.client
+import json
+import socket
+from threading import Lock
+from time import monotonic
+from urllib.parse import quote, urlencode
+
+SOCKET = "/var/run/docker.sock"
+
+
+class EngineError(RuntimeError):
+    """The Docker daemon cannot be reached or refused a question."""
+
+
+class _Connection(http.client.HTTPConnection):
+    def __init__(self, path: str, timeout: float):
+        super().__init__("docker", timeout=timeout)
+        self.path = path
+
+    def connect(self) -> None:
+        self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect(self.path)
+
+
+class Engine:
+    """Answers are kept for a moment, so that several open pages cost one question."""
+
+    def __init__(self, path: str = SOCKET):
+        self.path = path
+        self.answers: dict[str, tuple[float, object]] = {}
+        # One lock for each question: a slow one, such as the sizes of the volumes, does not hold up the others.
+        self.locks: defaultdict[str, Lock] = defaultdict(Lock)
+
+    def get(self, path: str, *, keep: float = 0, timeout: float = 60, **query):
+        target = path + ("?" + urlencode({key: value if isinstance(value, str) else json.dumps(value)
+                                          for key, value in query.items()}) if query else "")
+        if not keep:
+            return self._ask(target, timeout)
+        with self.locks[target]:
+            known = self.answers.get(target)
+            if known and monotonic() - known[0] < keep:
+                return known[1]
+            answer = self._ask(target, timeout)
+            self.answers[target] = (monotonic(), answer)
+            return answer
+
+    def _ask(self, target: str, timeout: float):
+        try:
+            with closing(_Connection(self.path, timeout)) as connection:
+                connection.request("GET", target)
+                response = connection.getresponse()
+                content = response.read()
+        except (OSError, http.client.HTTPException) as exc:
+            raise EngineError(f"Docker does not answer: {exc}") from exc
+        try:
+            answer = json.loads(content or b"null")
+        except ValueError:
+            raise EngineError("Docker gave an unreadable answer.") from None
+        if response.status >= 400:
+            message = answer.get("message") if isinstance(answer, dict) else None
+            raise EngineError(str(message or f"Docker answered {response.status}."))
+        return answer
+
+    # Ask again after a command has changed something.
+    def forget(self) -> None:
+        self.answers = {}
+
+    # --- The questions ---
+    def containers(self) -> list[dict]:
+        return self.get("/containers/json", keep=1, all="true")
+
+    def image(self, name: str) -> dict | None:
+        try:
+            return self.get(f"/images/{quote(name, safe=':/@')}/json", keep=3)
+        except EngineError as exc:
+            if "no such image" in str(exc).lower():
+                return None
+            raise
+
+    def dangling_images(self, project: str) -> list[dict]:
+        return self.get("/images/json", keep=5, filters={"dangling": ["true"],
+                                                         "label": [f"com.docker.compose.project={project}"]})
+
+    def volumes(self) -> list[dict]:
+        return self.get("/system/df", keep=20, type="volume")["Volumes"] or []
+
+    def build_cache(self) -> list[dict]:
+        return self.get("/system/df", keep=20, type="build-cache")["BuildCache"] or []
+
+    # The digest that a registry serves for an image reference now.
+    def digest(self, reference: str) -> str:
+        return self.get(f"/distribution/{quote(reference, safe=':/')}/json", timeout=30)["Descriptor"]["digest"]

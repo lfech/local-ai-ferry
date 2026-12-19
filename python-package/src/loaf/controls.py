@@ -1,0 +1,262 @@
+"""The settings as Luntu's Configuration page and `loaf config` show and check them (CTL-8).
+
+Each section names the service that its settings belong to; a change of a setting recreates that service. A setting of the
+database that is missing here would be invisible in Luntu: a test compares both.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, fields
+from ipaddress import ip_address
+import re
+from typing import Callable, Mapping, Sequence
+
+from . import config, insight, services
+
+SWITCH, TEXT, NUMBER = "switch", "text", "number"
+
+
+@dataclass(frozen=True)
+class Row:
+    """One setting: its name in the database, a short label, a help text and how it is edited."""
+    key: str
+    label: str
+    help: str = ""
+    kind: str = TEXT
+    choices: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Section:
+    id: str
+    title: str
+    help: str
+    # The services that a change recreates, and the General switch that turns the section's service on.
+    services: tuple[str, ...]
+    rows: tuple[Row, ...]
+    switch: str | None = None
+
+
+def _choice(key: str, label: str, help: str, *choices: str) -> Row:
+    return Row(key, label, help, "choice", choices)
+
+
+def _switch(key: str, label: str, help: str = "") -> Row:
+    return Row(key, label, help, SWITCH)
+
+
+def _number(key: str, label: str, help: str = "") -> Row:
+    return Row(key, label, help, NUMBER)
+
+
+SECTIONS = (
+    Section("general", "General", "Switch services on and off. Ollama, Open WebUI and Luntu are always on. The section of a "
+            "service that is off is greyed out.", (), (
+        _switch("terminal_server.enabled", "Terminal server", "Gives each chat its own Linux container."),
+        _switch("mcpo.enabled", "MCP tools", "Tools for chat models, such as a clock or a file search."),
+        _switch("web_search.enabled", "Web search", "Lets chats search the web while the deployment is online."),
+        _switch("research.training.enabled", "Research", "Trains and evaluates models on this host."),
+        _switch("research.ui.prepare", "Document preparation", "Turns documents into datasets. Part of Research; its image "
+                "takes about 10 GB."),
+        _switch("insight.openlit.enabled", "Insight", "OpenLIT shows usage, speed and cost of the chats."),
+        _switch("insight.telemetry.enabled", "Chat traces", "Collects the traces that Insight shows."),
+        _number("launcher.wait_timeout", "Wait for services", "Seconds until a start counts as failed. 0 waits without a limit."),
+    )),
+    Section("ollama", "Ollama", "A change recreates Ollama.", ("ollama",), (
+        _number("ollama.context_length", "Context length", "Default number of tokens for every chat model."),
+        _number("ollama.startup_timeout", "Startup timeout", "Seconds to wait for the Ollama API before models are imported."),
+        _choice("images.ollama_mode", "Build for", "Another value rebuilds the Ollama image. rocm needs a -rocm version of it.",
+                *config.OLLAMA_MODES),
+        Row("ollama.cuda_visible_devices", "Visible NVIDIA GPUs", "Numbers or UUIDs, separated by commas. Blank uses all."),
+        _choice("ollama.gpu_platform", "AMD GPU platform", "Only for rocm.", "auto", "native", "wsl2"),
+        Row("ollama.rocr_visible_devices", "Visible AMD GPUs", "Only for rocm. Blank uses all."),
+        Row("ollama.rocdxg_dir", "ROCm folder", "Only for rocm in WSL2: the folder on this host with librocdxg."),
+    )),
+    Section("webui", "Open WebUI", "A change recreates Open WebUI. Chats stay.", ("webui",), (
+        Row("webui.bind_address", "Listen address", "127.0.0.1 keeps Open WebUI on this host."),
+        _number("webui.port", "Port"),
+        _switch("webui.auth", "Require sign-in", "Can be turned off only before the first account exists, and only on this host."),
+        _switch("webui.api_keys_enable", "Personal API keys", "For accounts that have the permission."),
+        _switch("webui.code_execution", "Code execution", "Runs Python in the browser."),
+        _switch("webui.subagents", "Subagents"),
+        _number("webui.subagents_max_concurrent", "Subagents at once"),
+        _switch("webui.subagents_background", "Background subagents"),
+        _number("webui.subagents_max_background", "Background subagents at once"),
+        _switch("webui.image_generation", "Image generation", "Choose the provider in Open WebUI's admin panel."),
+        _switch("webui.image_prompt_generation", "Improve image prompts", "The chat model rewrites the prompt first."),
+        _switch("webui.video_generation", "Video generation", "Choose the provider in Open WebUI's admin panel."),
+        _number("webui.video_timeout", "Video timeout", "Seconds."),
+        _number("webui.video_poll_interval", "Video polling", "Seconds between two questions for the result."),
+        Row("webui.mcpo_tools", "MCP tools in chats", "all, none, or the tool servers that every chat offers."),
+        _switch("webui.disable_startup_config_sync", "Keep settings of the admin panel",
+                "On, loaf only adds settings that Open WebUI does not have yet."),
+    )),
+    Section("terminal", "Terminal server", "A change recreates the terminal server. User folders stay.", ("terminal", "webui"), (
+        _choice("terminal_server.network", "Network of chat containers", "isolated: none, host: this host, local: whatever this "
+                "host reaches. loaf does not check what your network reaches.", "isolated", "host", "local"),
+        _choice("terminal_server.webui_access", "Who may use it", "", "admins", "users"),
+        _choice("terminal_server.tool_palette", "Tools for models", "", "standard", "reduced"),
+        _number("terminal_server.cpus", "CPUs per container"),
+        _number("terminal_server.memory_mib", "Memory per container", "MiB."),
+        _switch("terminal_server.root", "Run as root", "Off, commands run as the account's user with sudo for APT."),
+        _number("terminal_server.max_workspaces", "Containers at once"),
+        _number("terminal_server.max_workspaces_per_account", "Containers per account"),
+        _number("terminal_server.idle_seconds", "Stop after idle", "Seconds."),
+        _number("terminal_server.command_seconds", "Longest command", "Seconds."),
+        _number("terminal_server.command_wait_seconds", "Wait for a command", "Seconds until the model gets an answer without the "
+                "result. 0 answers at once."),
+        Row("terminal_server.subnet", "Addresses of chat containers", "An IPv4 network from /12 to /24."),
+        Row("terminal_server.apt_source_file", "APT source file", "A .list or .sources file of the project for apt in chats."),
+        Row("terminal_server.apt_repository_dir", "APT repository folder", "A folder of packages on this host."),
+        _switch("terminal_server.apt_keep_default_sources", "Keep the default APT sources"),
+        Row("terminal_server.volume_driver", "Driver of the user volume", "Only for a volume that does not exist yet."),
+        Row("terminal_server.volume_options", "Options of the user volume", "JSON, only for a volume that does not exist yet."),
+    ), switch="terminal_server.enabled"),
+    Section("mcpo", "MCP tools", "A change prepares the tools again and recreates MCPO.", ("mcpo", "webui"), (
+        Row("mcpo.config_file", "Definition of the tool servers", "A JSON file in the settings folder. mcpo.json ships with a "
+            "clock, a memory and more."),
+        Row("mcpo.npm_registry", "npm registry"),
+    ), switch="mcpo.enabled"),
+    Section("web-search", "Web search", "A change recreates SearXNG and Open WebUI.", ("web-search", "webui"), (
+        _switch("web_search.confirmation", "Confirm each search"),
+        Row("web_search.language", "Language", "all, or a code such as en."),
+        _number("web_search.result_count", "Results per query", "1 to 20."),
+    ), switch="web_search.enabled"),
+    Section("research", "Research", "A change recreates Luntu and its job runner. Running jobs keep going.", ("luntu", "runner"), (
+        Row("research.ui.gpus", "GPUs for jobs", "all, none, or numbers such as 0,1."),
+        _choice("images.swift_mode", "Build the worker for", "Another value rebuilds the MS-SWIFT image. Only cuda can use vLLM.",
+                *config.SWIFT_MODES),
+        Row("research.ui.sources_dir", "Dataset sources folder", "A folder on this host, read in place; each subfolder is one "
+            "source. Blank turns it off."),
+    ), switch="research.training.enabled"),
+    Section("insight", "Insight", "A change recreates OpenLIT and the collector.", ("openlit", "telemetry"), (
+        _number("insight.openlit.port", "Port"),
+        Row("insight.openlit.bind_address", "Listen address", "127.0.0.1 keeps OpenLIT on this host."),
+        Row("insight.openlit.url", "Public address", "https address of your reverse proxy. Blank uses this host."),
+        _number("insight.telemetry.retry_seconds", "Keep traces for", "Seconds to retry while OpenLIT does not answer."),
+    ), switch="insight.openlit.enabled"),
+    Section("transfer", "Export and import", "Defaults of loaf export. No service restarts.", (), (
+        Row("transfer.export_dir", "Export folder", "In the project, or an absolute path."),
+        _number("transfer.compression_level", "Compression", "gzip level, 0 to 9."),
+        Row("transfer.default_volumes_included", "Data", "The volumes of an export without types."),
+        Row("transfer.default_images_included", "Images", "The image groups of an export without types."),
+        Row("transfer.default_optional_parts", "Files", "source, config and installers."),
+        _number("transfer.archive_version_min", "Oldest archive format", "What an import accepts."),
+    )),
+    Section("launcher", "Launcher", "How the loaf command works. No service restarts.", (), (
+        Row("launcher.models_file", "Model list", "A file in the settings folder instead of models.ini."),
+        _switch("launcher.docker_env_enable", "Read the project's .env file", "Its variables override the settings here."),
+    )),
+)
+ROWS = {row.key: row for section in SECTIONS for row in section.rows}
+# Settings that another page changes: the Images page the versions, the Overview the mode.
+ELSEWHERE = {"online.enabled", *(f"images.{image.base}{part}" for image in services.IMAGES if image.base for part in ("", "_hash")),
+             "images.vllm_image", "images.vllm_image_hash"}
+
+
+# The section whose services a setting recreates. A switch in General belongs to the section that it turns on.
+def owner(key: str) -> Section | None:
+    switched = next((section for section in SECTIONS if section.switch == key), None)
+    if switched or key not in ROWS:
+        return switched
+    return next(section for section in SECTIONS if any(row.key == key for row in section.rows))
+
+
+# Further services of a setting in General that has no section of its own.
+SWITCHED = {"research.ui.prepare": ("luntu", "runner"), "insight.telemetry.enabled": ("telemetry", "webui")}
+
+
+def recreated(changes: Sequence[str]) -> list[str]:
+    """The names of the services that changed settings recreate, in the order of the Overview."""
+    chosen = set()
+    for key in changes:
+        section = owner(key)
+        chosen.update(SWITCHED.get(key, section.services if section else ()))
+        if key in ELSEWHERE and key != "online.enabled":
+            chosen.update(service.id for service in services.SERVICES for image in services.IMAGES
+                          if service.image == image.id and key.startswith(f"images.{image.base}"))
+    return [service.name for service in services.SERVICES if service.id in chosen]
+
+
+class SettingError(config.ConfigError):
+    """Settings that cannot be saved, with the reason for each."""
+
+    def __init__(self, errors: Mapping[str, str]):
+        super().__init__(" ".join(f"{name}: {reason}." for name, reason in errors.items()))
+        self.errors = dict(errors)
+
+
+# Check changes one by one, then together with every other setting. Returns those that differ from what is stored.
+def check_changes(changes: Mapping[str, str], load: Callable[[Mapping[str, str]], config.Settings],
+                  texts: Mapping[str, str]) -> dict[str, str]:
+    errors = {}
+    for name, value in changes.items():
+        section, _, key = name.rpartition(".")
+        if not config.in_database(name) or key not in config.SECTIONS.get(section, {}):
+            errors[name] = ("change it in config.ini; it is not in the database" if name in config.FILE_SETTINGS
+                            or section in config.FILE_SECTIONS else "there is no such setting")
+            continue
+        try:
+            config.convert(section, key, value)
+        except ValueError as exc:
+            errors[name] = str(exc).rstrip(".")
+    if errors:
+        raise SettingError(errors)
+    changed = {name: value for name, value in changes.items() if value != texts.get(name)}
+    settings = load({**texts, **changed})
+    if problem := insight.problem(settings) or webui_problem(settings):
+        raise SettingError({next(iter(changed), "settings"): problem.rstrip(".")})
+    return changed
+
+
+# Open WebUI settings that would leave its data open.
+def webui_problem(settings: config.Settings) -> str | None:
+    if settings.auth:
+        return None
+    for enabled, name in ((settings.terminal_server_enabled, "The terminal server"), (settings.mcpo_enabled, "MCPO")):
+        if enabled:
+            return f"{name} requires [webui] auth = true."
+    if not ip_address(settings.bind_address).is_loopback:
+        return f"[webui] auth = false requires a loopback [webui] bind_address, not {settings.bind_address}."
+    return None
+
+
+# Whether Luntu's own containers depend on a change: their mounts, networks and GPUs.
+LUNTU_FIELDS = ("online", "research_training_enabled", "research_ui_sources_dir", "research_ui_prepare", "research_ui_gpus",
+                "swift_mode")
+
+
+def changes_luntu(before: config.Settings, after: config.Settings) -> bool:
+    return any(getattr(before, name) != getattr(after, name) for name in LUNTU_FIELDS)
+
+
+# Every setting that differs between two states, by its name in the database.
+def differences(before: config.Settings, after: config.Settings) -> set[str]:
+    names = {field: f"{section}.{key}" for section, keys in config.SECTIONS.items() for key in keys
+             for field in (config.FIELD_NAMES.get((section, key), key),)}
+    return {names[field.name] for field in fields(config.Settings)
+            if field.name in names and getattr(before, field.name) != getattr(after, field.name)}
+
+
+# A pinned version: an image reference with a tag and a digest.
+PINNED = re.compile(r"(?P<image>[a-z0-9]+(?:[._/:-][a-z0-9]+)*:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})@sha256:(?P<digest>[0-9a-f]{64})")
+
+
+def pinned_settings(image: services.Image, settings: config.Settings, reference: str) -> dict[str, str]:
+    """The settings that pin an image's base to another version of the same repository."""
+    base = services.base_field(image, settings)
+    if base is None:
+        raise config.ConfigError(f"loaf's recipe for {image.name} names its base image itself.")
+    match = PINNED.fullmatch(reference)
+    if match is None:
+        raise config.ConfigError("A pinned version has the form NAME:TAG@sha256:DIGEST.")
+    config.convert("images", base, match["image"])
+    return {f"images.{base}": match["image"], f"images.{base}_hash": match["digest"]}
+
+
+def shipped_settings(image: services.Image, settings: config.Settings, defaults: Mapping[str, str]) -> dict[str, str]:
+    """The settings that return an image's base to the version that this release ships."""
+    base = services.base_field(image, settings)
+    if base is None:
+        return {}
+    return {name: defaults[name] for name in (f"images.{base}", f"images.{base}_hash")}

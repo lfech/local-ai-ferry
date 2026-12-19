@@ -9,6 +9,21 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-19 11:20 CET — Luntu sidebar and step dragging, control center requirements
+
+- Dataset rows, evaluation prompts and worker result lines now end at `\n` alone. `str.splitlines()` also split at
+  U+2028, U+2029 and U+0085, which JSON strings may hold, so such a row was refused or lost (`app.py`, `generate.py`,
+  `evaluate.py`, `measure.py`).
+- Training steps move like icons on a phone while one is dragged (RUI-23): `lib/reorder.svelte.ts` replaces the HTML
+  drag and drop, moves the cards by transforms and changes the list once on release.
+- The sidebar slides out and back with its new button, the menu button or a window of 800 px or less (RUI-24). The menu
+  button stays in reach on a scrolled page and no longer covers the page title.
+- New training is a small entry below the last training instead of the plus icon beside the heading.
+- Requirements for Luntu as the one place to operate a deployment, approved by the author and not implemented yet:
+  section 4.5 (CTL-1 to CTL-13) and CFG-8 are new; SYS-4, SYS-5, CFG-1, CFG-5, CFG-7, TRM-4, RUI-3, RUI-5, RUI-8, RUI-10
+  and RUI-20 changed.
+- The fixture server of the browser check got the example statistics of the recipes and the preset routes.
+
 ## 2026-12-19 04:03 CET — Luntu sidebar logo
 
 - Added `LuntuLogo.svelte`, a polished 26 px night-sky/sun/waves mark echoing the favicon, before the `Luntu` title in

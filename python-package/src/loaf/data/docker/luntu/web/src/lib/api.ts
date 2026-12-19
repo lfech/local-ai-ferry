@@ -30,7 +30,7 @@ export interface Metric {
 	memory_gib?: number; // memory that PyTorch reserved so far
 	eval?: Record<string, number>;
 }
-export interface Checkpoint {
+export interface Checkpoint extends Foreign {
 	path: string;
 	run_id?: Id;
 	step?: number;
@@ -46,7 +46,7 @@ export interface Checkpoint {
 	eval_steps_per_second?: number | null;
 	evaluation_source?: string | null; // holdout share or validation dataset used
 }
-export interface Run {
+export interface Run extends Foreign {
 	id: Id;
 	project?: Id;
 	type?: string; // 'pt' | 'sft' | 'download' | 'prepare' | 'export'
@@ -76,7 +76,7 @@ export interface Run {
 /** `upload` and `import` are the account's own datasets; `samples` and `downloads` are read-only in the datasets volume; `data` are
  *  the raw files of the host folder (read-only, `importable`, rows and format only after a preview). */
 export type DatasetSource = 'upload' | 'import' | 'prepare' | 'generate' | 'samples' | 'downloads' | 'sources';
-export interface Dataset {
+export interface Dataset extends Foreign {
 	id: Id;
 	name: string;
 	project?: Id | null;
@@ -132,7 +132,12 @@ export interface Upload {
 	errors: string[];
 	sample: unknown[];
 }
-export interface Project {
+/** Research items of other accounts come with their owner and read_only, only for accounts that may see all research. */
+export interface Foreign {
+	owner?: { id: string; name: string };
+	read_only?: boolean;
+}
+export interface Project extends Foreign {
 	id: Id;
 	name: string;
 	description?: string;
@@ -142,7 +147,7 @@ export interface Project {
 	runs: Run[];
 	hidden?: { train: Id[]; evaluate: Id[]; release: Id[] }; // runs reset from each stage by a rerun
 }
-export interface ModelInfo {
+export interface ModelInfo extends Foreign {
 	name: string;
 	path: string;
 	model_type?: string;
@@ -254,7 +259,7 @@ export class ApiError extends Error {
 	}
 }
 
-async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
+export async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
 	const init: RequestInit = { method, headers: { Accept: 'application/json' } };
 	if (body instanceof FormData) init.body = body;
 	else if (body !== undefined) {
@@ -277,12 +282,12 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 	return data as T;
 }
 
-const get = <T>(p: string) => call<T>('GET', p);
-const post = <T>(p: string, b?: unknown) => call<T>('POST', p, b);
-const q = (id: Id) => encodeURIComponent(String(id));
+export const get = <T>(p: string) => call<T>('GET', p);
+export const post = <T>(p: string, b?: unknown) => call<T>('POST', p, b);
+export const q = (id: Id) => encodeURIComponent(String(id));
 
 export const api = {
-	me: () => get<{ account: string }>('me'),
+	
 	settings: () => get<{ online: boolean; prepare: boolean; sources: boolean }>('settings'),
 	gpus: () => get<Gpus>('gpus'),
 	projects: () => get<Project[]>('projects'),

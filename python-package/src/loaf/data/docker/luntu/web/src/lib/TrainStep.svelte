@@ -18,11 +18,8 @@
 		onstarted,
 		onremove,
 		onretype,
-		dragging = false,
-		ondragstart,
-		ondragover,
-		ondrop,
-		ondragend
+		ongrab,
+		onnudge
 	}: {
 		index: number;
 		projectId: Id;
@@ -34,11 +31,8 @@
 		onstarted: (r: Run) => void;
 		onremove: () => void;
 		onretype: () => void;
-		dragging?: boolean;
-		ondragstart?: (event: DragEvent) => void;
-		ondragover?: (event: DragEvent) => void;
-		ondrop?: (event: DragEvent) => void;
-		ondragend?: (event: DragEvent) => void;
+		ongrab?: (event: PointerEvent) => void;
+		onnudge?: (event: KeyboardEvent) => void;
 	} = $props();
 
 	// Names that MS-SWIFT and the runner use for the automatic batch values.
@@ -188,11 +182,10 @@
 	const runnable = (m: { readable: boolean }) => m.readable;
 </script>
 
-<div class="card step" class:dragging role="group" aria-label="Training step {index}" data-testid="train-step"
-	ondragover={(e) => ondragover?.(e)} ondrop={(e) => ondrop?.(e)} ondragend={(e) => ondragend?.(e)}>
+<div class="card step" role="group" aria-label="Training step {index}" data-testid="train-step">
 	<div class="row title">
-		<button class="drag" type="button" draggable="true" aria-label="Drag to reorder step" title="Drag to reorder step"
-			data-testid="step-drag" ondragstart={(e) => ondragstart?.(e)}><Icon name="grip" /></button>
+		<button class="drag" type="button" aria-label="Move step" title="Drag to reorder, or use the arrow keys"
+			data-testid="step-drag" onpointerdown={ongrab} onkeydown={onnudge}><Icon name="grip" /></button>
 		<span class="num">{index}</span>
 		<div>
 			<button class="title-btn" type="button" title="Change training type" aria-label="Change training type {recipe.title}"
@@ -292,12 +285,10 @@
 
 <style>
 	.step { display: grid; gap: 12px; border-style: dashed; }
-	.step.dragging { opacity: 0.55; }
 	.title { align-items: flex-start; }
-	.drag { cursor: grab; color: var(--muted); display: grid; place-items: center; flex: none; padding: 4px 2px; border: 0; background: none; }
+	.drag { cursor: grab; touch-action: none; color: var(--muted); display: grid; place-items: center; flex: none; padding: 4px 2px; border: 0; background: none; }
 	.preset-select { max-width: 180px; }
 	.actions { flex-wrap: wrap; }
-	.drag:active { cursor: grabbing; }
 	.title-btn { border: 0; background: none; color: inherit; padding: 0; cursor: pointer; text-align: left; font: inherit; }
 	.title-btn:hover strong, .title-btn:focus-visible strong { text-decoration: underline; }
 	.num { width: 24px; height: 24px; border-radius: 50%; background: var(--bg-sunk); display: grid; place-items: center; font-size: 12px; font-weight: 600; flex: none; }

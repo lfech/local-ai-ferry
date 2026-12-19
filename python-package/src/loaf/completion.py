@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import shlex
 
-from . import assets, docs, insight, locks, resources, transfer
+from . import assets, docs, locks, resources, services, transfer
 
 
 MARKER = "# loaf Bash completion"
@@ -19,7 +19,7 @@ SYSTEM_PATH = Path("/usr/share/bash-completion/completions/loaf")
 BASH_COMPLETION = Path("/usr/share/bash-completion/bash_completion")
 DIRECTORY_OPTIONS = ("--project-dir", "--config-dir", "--export-dir", "--default-config-dir", "--repository-dir", "--to")
 TOP = "."
-SINGLE_ARGUMENT = ("docs", "run", "stop", "restart")
+SINGLE_ARGUMENT = ("docs",)
 
 
 # Where the per-user completion script lives.
@@ -44,7 +44,9 @@ def words() -> tuple[dict[str, list[str]], dict[str, list[str]], dict[str, str |
         "download": list(cli.DOWNLOAD_PARTS),
         "export": [*transfer.TYPES, *transfer.ALIASES], "import": [*transfer.TYPES, *transfer.ALIASES],
         "docs": [*docs.guides(), docs.MANUAL],
-        **{command: [*cli.SERVING, *insight.PROFILES] for command in ("run", "stop", "restart")},
+        "run": [*cli.SERVING, *services.NAMES], "stop": list(services.NAMES), "restart": list(services.NAMES),
+        **{command: list(services.IMAGE) for command in ("build", "upgrade")},
+        "secrets": ["renew"],
         "docker rm": list(resources.SELECTABLE),
     }
     arguments["download mcpo"] = arguments["download"]

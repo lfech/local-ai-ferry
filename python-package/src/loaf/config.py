@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import re
 import time
-from typing import Sequence
+from typing import Mapping, Sequence
 from urllib.parse import urlsplit
 
 from . import acceleration, assets
@@ -26,10 +26,9 @@ SYSTEM_CONFIG_DIR = assets.SYSTEM_CONFIG_DIR
 DEFAULT_WAIT_TIMEOUT = 300
 DEFAULT_COMPRESSION_LEVEL = 4
 # The archive format this release writes; [transfer] archive_version_min can raise the oldest accepted one.
-# Format 3 stores the terminal type as one user volume; format 4 adds the file counts, sizes and image identities
-# that export and import show before they change anything. Format 3 stays readable, and shows those as unknown.
-ARCHIVE_VERSION = 4
-ARCHIVE_VERSION_MIN = 3
+# Format 5 carries the settings of the settings database, and no secrets.
+ARCHIVE_VERSION = 5
+ARCHIVE_VERSION_MIN = 5
 # What an export without types takes: [transfer] default_volumes_included, default_images_included and
 # default_optional_parts. Each value is explained in config/config.ini.
 TRANSFER_VOLUMES = ("models", "models-research", "research-datasets", "chats", "terminals", "tools", "models-training",
@@ -56,21 +55,10 @@ OPENLIT_IMAGE_HASH = "ccbd488310746cd6174659435917212856f16aacc0e520e4d78235baec
 OPENLIT_CLICKHOUSE_IMAGE = "clickhouse/clickhouse-server:26.3.62.3"
 OPENLIT_CLICKHOUSE_IMAGE_HASH = "de3e47c64078aa196dae2349e048fc98ba81947f651f5c20e06e46baea8ae40a"
 WEB_SEARCH_IMAGE_HASH = "dbc1c8537d6f646625b3ac65df115ace2abf707cf2ff3dec19166cda32a8b32a"
-# Every secret file that loaf manages lives in one folder, named after the part it belongs to (CFG-5).
-SECRETS_DIR = Path("config/secrets")
-SECRET_SUFFIX = ".secret"
-TERMINAL_SECRET = SECRETS_DIR / "terminal-server.secret"
-ACCOUNTS_SECRET = SECRETS_DIR / "research-ui-accounts.secret"
-OPENLIT_SECRET = SECRETS_DIR / "insight-openlit.secret"
-# The secret keys whose default moves into the settings directory of the system deployment.
-SYSTEM_SECRET_KEYS = {"terminal_server_secret_file": TERMINAL_SECRET, "research_ui_accounts_file": ACCOUNTS_SECRET,
-                      "insight_openlit_secret_file": OPENLIT_SECRET}
 # Where the dataset sources are by default: below the project's data folder, and below the system data folder in the
 # system deployment (RUI-5).
 SOURCES_DIR = Path("data/datasets")
 SYSTEM_SOURCES_DIR = Path("datasets")
-# A service's enabled value: never, with the serving profile, or with loaf run insight or loaf run research.
-SERVICE_MODES = ("false", "true", "manual")
 # Open WebUI's terminal proxy gives a request 300 seconds; the command wait leaves time for the rest.
 COMMAND_WAIT_MAX = 240
 # The longest readiness wait, one week. Compose rejects values beyond its own duration range.
@@ -78,7 +66,6 @@ WAIT_TIMEOUT_MAX = 7 * 24 * 3600
 # Where the release's public signing key is published; loaf setup signature-key pins its SHA-256.
 SIGNING_KEY_URL = "https://github.com/lfech/local-ai-ferry/releases/latest/download/loaf-signing-key.pem"
 CODE_SIGNATURE_MODES = ("integrity", "authentication")
-TERMINAL_KEY_PATTERN = re.compile(rb"[!-~]{32,512}(?:\r?\n)?")
 TEST_FLAGS = (
     "run_docker_tests", "run_gpu_tests", "run_cpu_tests", "run_catalog_tests", "run_terminal_server_tests",
     "run_mcpo_tests", "run_browser_tests", "allow_legacy_terminal_bridge", "use_memory_tmp",
@@ -130,9 +117,17 @@ def namespace_value(value: str) -> str:
     return value
 
 
+# A number in a message that a person can act on.
+def whole_number(value: str) -> int:
+    try:
+        return int(value)
+    except ValueError:
+        raise ValueError(f"expected a whole number, not {value!r}") from None
+
+
 # Reject zero and negatives where a count or size must be positive.
 def positive_int(value: str) -> int:
-    number = int(value)
+    number = whole_number(value)
     if number < 1:
         raise ValueError("expected a positive integer")
 
@@ -141,7 +136,10 @@ def positive_int(value: str) -> int:
 
 # Reject NaN and infinity so downstream arithmetic stays meaningful.
 def positive_float(value: str) -> float:
-    number = float(value)
+    try:
+        number = float(value)
+    except ValueError:
+        number = 0.0
     if not isfinite(number) or number <= 0:
         raise ValueError("expected a finite positive number")
 
@@ -150,7 +148,7 @@ def positive_float(value: str) -> float:
 
 # Allow 0 to mean no limit, but cap the wait at Compose's duration range.
 def wait_timeout_value(value: str) -> int:
-    number = int(value)
+    number = whole_number(value)
     if not 0 <= number <= WAIT_TIMEOUT_MAX:
         raise ValueError(f"expected 0 to wait without a limit or at most {WAIT_TIMEOUT_MAX} seconds (one week)")
 
@@ -159,7 +157,7 @@ def wait_timeout_value(value: str) -> int:
 
 # Cap a command wait below the terminal proxy's own request timeout.
 def command_wait_value(value: str) -> int:
-    number = int(value)
+    number = whole_number(value)
     if not 0 <= number <= COMMAND_WAIT_MAX:
         raise ValueError(f"expected 0 to return at once or at most {COMMAND_WAIT_MAX} seconds")
 
@@ -168,7 +166,7 @@ def command_wait_value(value: str) -> int:
 
 # Restrict ports to the range that Docker and browsers accept.
 def port_value(value: str) -> int:
-    number = int(value)
+    number = whole_number(value)
     if not 1 <= number <= 65535:
         raise ValueError("expected a port from 1 to 65535")
 
@@ -177,18 +175,19 @@ def port_value(value: str) -> int:
 
 # Restrict compression to the levels that xz supports.
 def compression_value(value: str) -> int:
-    number = int(value)
+    number = whole_number(value)
     if not 0 <= number <= 9:
         raise ValueError("expected a compression level from 0 to 9")
 
     return number
 
 
-# This release reads the archive format it writes and the one before.
+# The oldest archive format that an import accepts, within those this release reads.
 def archive_version_value(value: str) -> int:
-    number = int(value)
+    number = whole_number(value)
     if not ARCHIVE_VERSION_MIN <= number <= ARCHIVE_VERSION:
-        raise ValueError(f"expected archive format {ARCHIVE_VERSION_MIN} or {ARCHIVE_VERSION}")
+        known = range(ARCHIVE_VERSION_MIN, ARCHIVE_VERSION + 1)
+        raise ValueError(f"expected archive format {' or '.join(map(str, known))}")
 
     return number
 
@@ -394,14 +393,6 @@ def web_search_result_count_value(value: str) -> int:
     return count
 
 
-# Normalize the tri-state service switch so comparisons stay case-insensitive.
-def service_mode_value(value: str) -> str:
-    if value.lower() not in SERVICE_MODES:
-        raise ValueError("expected false, true or manual")
-
-    return value.lower()
-
-
 # The GPUs that research may use: all, none or a comma-separated list of GPU indices such as 0,1.
 def gpus_value(value: str) -> str:
     text = value.strip().lower()
@@ -555,8 +546,8 @@ class Settings:
     disable_startup_config_sync: bool = setting("webui", boolean_value, False,
                                                 env="LOAF_WEBUI_DISABLE_STARTUP_CONFIG_SYNC")
 
-    ollama_cloud: bool = setting("online", boolean_value, True)
-    webui_downloads: bool = setting("online", boolean_value, True)
+    # The one switch of the whole deployment: no service has an online setting of its own (CTL-4).
+    online: bool = setting("online", boolean_value, False, key="enabled")
 
     export_dir: Path = setting("transfer", path_value, Path("exports"))
     # An export without types takes these volumes, image groups and parts, as far as the deployment has them.
@@ -569,7 +560,6 @@ class Settings:
     archive_version_min: int = setting("transfer", archive_version_value, ARCHIVE_VERSION_MIN)
 
     terminal_server_enabled: bool = setting("terminal_server", boolean_value, False)
-    terminal_server_secret_file: Path = setting("terminal_server", path_value, TERMINAL_SECRET)
     terminal_server_apt_source_file: Path | None = setting("terminal_server", apt_source_file_value, None)
     terminal_server_apt_repository_dir: Path | None = setting("terminal_server", optional_path_value, None)
     terminal_server_apt_keep_default_sources: bool = setting("terminal_server", boolean_value, False)
@@ -619,32 +609,27 @@ class Settings:
                                            env="LOAF_WEB_SEARCH_RESULT_COUNT")
 
 
-    # [research.training] enabled builds the MS-SWIFT worker image and turns on loaf research list, export and measure. [research.ui] starts Luntu, the research web UI, and its runner behind a sign-in gate on this host.
+    # Luntu always runs, behind a sign-in gate on this host; [research.training] enabled turns its Research section on,
+    # which needs the MS-SWIFT worker image (CTL-1, RES-1).
     research_training_enabled: bool = setting("research.training", boolean_value, False)
-    research_ui_enabled: str = setting("research.ui", service_mode_value, "false")
     research_ui_port: int = setting("research.ui", port_value, 3002, env="LOAF_RESEARCH_UI_PORT")
-    research_ui_accounts_file: Path = setting("research.ui", path_value, ACCOUNTS_SECRET)
     # The folder of dataset sources: each subfolder is one source, which Luntu mounts read-only at /sources. Blank turns
-    # it off. Whether the runner may prepare a source with the dataprep image, whether it may start Hugging Face
-    # download jobs (Luntu itself never has a route out), and the GPUs that the runner gives to jobs.
+    # it off. Whether the runner may prepare a source with the dataprep image, and the GPUs that it gives to jobs.
     research_ui_sources_dir: Path | None = setting("research.ui", optional_path_value, SOURCES_DIR)
     research_ui_prepare: bool = setting("research.ui", boolean_value, False)
-    research_ui_online: bool = setting("research.ui", boolean_value, False)
     research_ui_gpus: str = setting("research.ui", gpus_value, "all", env="LOAF_RESEARCH_UI_GPUS")
 
-    # Each [insight.<service>] section decides its own service alone: false, true (it starts with the serving
-    # profile) or manual (loaf run insight).
+    # Each [insight.<service>] section switches its own service.
     # The OpenTelemetry Collector that forwards Open WebUI's chat traces to OpenLIT, with a bounded queue and bounded retries.
-    insight_telemetry_enabled: str = setting("insight.telemetry", service_mode_value, "false")
+    insight_telemetry_enabled: bool = setting("insight.telemetry", boolean_value, False)
     insight_telemetry_retry_seconds: int = setting("insight.telemetry", retry_seconds_value, 120,
                                                     env="LOAF_INSIGHT_TELEMETRY_RETRY_SECONDS")
 
-    insight_openlit_enabled: str = setting("insight.openlit", service_mode_value, "false")
+    insight_openlit_enabled: bool = setting("insight.openlit", boolean_value, False)
     insight_openlit_port: int = setting("insight.openlit", port_value, 3001, env="LOAF_INSIGHT_OPENLIT_PORT")
     insight_openlit_bind_address: str = setting("insight.openlit", address_value, "127.0.0.1",
                                                  env="LOAF_INSIGHT_OPENLIT_BIND_ADDRESS")
     insight_openlit_url: str | None = setting("insight.openlit", public_url_value, None)
-    insight_openlit_secret_file: Path = setting("insight.openlit", path_value, OPENLIT_SECRET)
 
     run_docker_tests: bool = setting("tests", boolean_value, False)
     run_gpu_tests: bool = setting("tests", boolean_value, False)
@@ -692,9 +677,6 @@ class Settings:
             "LOAF_OPENLIT_BASE_IMAGE": image_reference(self.openlit_image, self.openlit_image_hash),
             "LOAF_OPENLIT_CLICKHOUSE_BASE_IMAGE": image_reference(self.openlit_clickhouse_image,
                                                                   self.openlit_clickhouse_image_hash),
-            "LOAF_ONLINE_NO_CLOUD": str(not self.ollama_cloud).lower(),
-            "LOAF_ONLINE_OFFLINE_MODE": str(not self.webui_downloads).lower(),
-            "LOAF_ONLINE_HF_HUB_OFFLINE": "0" if self.webui_downloads else "1",
             "LOAF_WEBUI_BANNERS": json.dumps([{
                 "id": "loaf-web-search-notice",
                 "type": "warning",
@@ -752,14 +734,26 @@ SECTIONS, FIELD_NAMES = setting_tables()
 # Settings that earlier releases read, with what replaces them.
 _INCLUDE_REPLACEMENT = ("An export without types takes what [transfer] default_volumes_included, "
                         "default_images_included and default_optional_parts list.")
+_ONLINE_REPLACEMENT = "One switch decides for the whole deployment: 'loaf run online' or 'loaf run offline'."
 RETIRED_SETTINGS = {
     ("transfer", "export_models"): "Save a chat model's Modelfile with 'loaf model export NAME --to DIR'.",
-    ("transfer", "import_models"): "'loaf run offline' replays the saved Modelfiles; 'loaf import' starts nothing.",
+    ("transfer", "import_models"): "Ollama's next start replays the saved Modelfiles; 'loaf import' starts nothing.",
     ("transfer", "backup_dir"): "Use [transfer] export_dir; the default folder is now exports/.",
     ("transfer", "backup_version_min"): "Use [transfer] archive_version_min.",
     **{(section, "include_in_backup"): _INCLUDE_REPLACEMENT
        for section in ("terminal_server", "mcpo", "web_search", "insight.openlit")},
+    ("online", "ollama_cloud"): _ONLINE_REPLACEMENT,
+    ("online", "webui_downloads"): _ONLINE_REPLACEMENT,
+    ("research.ui", "online"): _ONLINE_REPLACEMENT,
+    ("research.ui", "enabled"): "Luntu always runs. [research.training] enabled = true turns its Research section on.",
 }
+# The secret files of earlier releases. The settings database holds every secret now, so their paths mean nothing. They are
+# ignored instead of refused: the settings of an installed older package still name one, below every project of the host.
+SECRET_PATHS = {("terminal_server", "secret_file"), ("insight.openlit", "secret_file"), ("research.ui", "accounts_file")}
+
+# What stays in the files: loaf needs it before it can read the settings database, or it guards that database (CFG-8).
+FILE_SECTIONS = ("package", "tests")
+FILE_SETTINGS = {"launcher.namespace", "launcher.system_config", "research.ui.port"}
 
 
 SECTION_LINE = re.compile(r"\s*\[(?P<name>[^]]+)\]\s*")
@@ -827,19 +821,57 @@ def select_file(directories: Sequence[Path], name: str | Path) -> Path:
     return directories[-1] / name
 
 
+# Whether the settings database holds a setting, named like ollama.context_length (CFG-8).
+def in_database(name: str) -> bool:
+    return name not in FILE_SETTINGS and name.split(".")[0] not in FILE_SECTIONS
+
+
+# The text of every setting that belongs into the settings database, merged from the layers: its first content and the
+# defaults of later additions (CFG-1).
+def layer_texts(*directories: Path, system: bool = False) -> dict[str, str]:
+    texts = {}
+    for directory in dict.fromkeys(directories):
+        for name in (CONFIG_NAME, LOCAL_CONFIG_NAME):
+            texts.update({f"{section}.{key}": value for (section, key), value in read_texts(directory / name).items()})
+    if system and texts.get("research.ui.sources_dir") == str(SOURCES_DIR):
+        texts["research.ui.sources_dir"] = str(SYSTEM_SOURCES_DIR)
+    return {name: value for name, value in texts.items() if in_database(name)}
+
+
+# Check one setting's text and convert it to its Settings field and value.
+def convert(section: str, key: str, text: str) -> tuple[str, object]:
+    # Values must stay single-line because the Compose files and banners embed them.
+    if any(character in text for character in ("\n", "\x00")):
+        raise ValueError("expected a single line of text")
+    return FIELD_NAMES.get((section, key), key), SECTIONS[section][key](text)
+
+
+# The values of the settings database; a setting that this release no longer knows is left out.
+def _stored_values(stored: Mapping[str, str]) -> dict:
+    values = {}
+    for name, text in stored.items():
+        section, _, key = name.rpartition(".")
+        if not in_database(name) or key not in SECTIONS.get(section, {}):
+            continue
+        try:
+            field, value = convert(section, key, text)
+        except ValueError as exc:
+            raise ConfigError(f"[{section}] {key} in the settings database: {exc}. Correct it with "
+                              f"'loaf config set {name}=VALUE'.") from exc
+        values[field] = value
+    return values
+
+
 # Merge layers in order and run the cross-setting checks that need the final values (CFG-1, CFG-3).
-def load(*directories: Path, system: bool = False) -> Settings:
-    """Apply settings from each directory in order, starting with the built-ins."""
+def load(*directories: Path, system: bool = False, stored: Mapping[str, str] | None = None) -> Settings:
+    """Apply settings from each directory in order, starting with the built-ins, then those of the settings database."""
     values = {}
     for directory in dict.fromkeys(directories):
         if system and directory == directories[-1]:
-            # The system deployment keeps its secrets in the secrets folder of its settings directory.
-            for key, default in SYSTEM_SECRET_KEYS.items():
-                if values.get(key, default) == default:
-                    values[key] = directory / Path(*default.parts[1:])
             if values.get("research_ui_sources_dir", SOURCES_DIR) == SOURCES_DIR:
                 values["research_ui_sources_dir"] = SYSTEM_SOURCES_DIR
         values.update(_layer_values(directory))
+    values.update(_stored_values(stored or {}))
 
     # system_config selects a layer and is not a deployment setting.
     values.pop("system_config", None)
@@ -880,34 +912,14 @@ def layers(defaults: Path, local: Path) -> tuple[Path, ...]:
     return tuple(dict.fromkeys(directory for directory in (defaults, system, local) if directory is not None))
 
 
-# Read and validate the terminal key without exposing its contents in errors.
-def read_terminal_secret(path: Path) -> bytes:
-    if not path.is_file():
-        raise FileNotFoundError(f"Terminal server key file is missing: {path}. Create it with 'loaf setup "
-                                "terminal-server-key'. Run in an export folder, that takes the export's key.")
-    # Read only enough to detect an overlong key file, without exposing its contents.
-    with path.open("rb") as source:
-        key = source.read(515)
-
-    if not TERMINAL_KEY_PATTERN.fullmatch(key):
-        raise ConfigError(f"Invalid terminal server key in {path}: expected 32–512 printable ASCII characters without spaces.")
-
-    return key
-
-
-# Resolve a configured secret path inside the deployment directory.
-def terminal_secret_path(project: Path, configured: Path) -> Path:
-    return assets.deployment_path(project, configured)
-
-
 # One layer's values: config.ini, then the keys of config.local.ini beside it. Each file is read and checked alone, so an
 # error names the file that holds it.
 def _layer_values(directory: Path) -> dict:
     return {**_read_values(directory / CONFIG_NAME), **_read_values(directory / LOCAL_CONFIG_NAME)}
 
 
-# Read one layer's INI values and convert each key with its declared parser.
-def _read_values(path: Path) -> dict:
+# Read one file's entries as text, by section and key.
+def read_ini(path: Path) -> dict[tuple[str, str], str]:
     parser = ConfigParser(interpolation=None)
     try:
         with path.open(encoding="utf-8-sig") as source:
@@ -920,29 +932,34 @@ def _read_values(path: Path) -> dict:
     # [DEFAULT] would leak values into every section, so reject it.
     if parser.defaults():
         raise ConfigError(f"{path}: use the named sections instead of [DEFAULT].")
+    if unknown := next((section for section in parser.sections() if section not in SECTIONS and section != "login"), None):
+        raise ConfigError(f"{path}: unknown section [{unknown}].")
+    if parser.has_section("login"):
+        raise ConfigError(f"{path}: [login] has been removed. See the account migration in 'loaf docs upgrade'.")
 
+    return {(section, key): value for section in parser.sections() for key, value in parser[section].items()}
+
+
+# Read one settings file as text, refusing unknown and retired settings.
+def read_texts(path: Path) -> dict[tuple[str, str], str]:
+    texts = {name: value for name, value in read_ini(path).items() if name not in SECRET_PATHS}
+    for section, key in texts:
+        if (section, key) in RETIRED_SETTINGS:
+            raise ConfigError(f"{path}: [{section}] {key} has been removed. {RETIRED_SETTINGS[section, key]}")
+        if key not in SECTIONS[section]:
+            raise ConfigError(f"{path}: unknown setting [{section}] {key}.")
+
+    return texts
+
+
+# Read one layer's INI values and convert each key with its declared parser.
+def _read_values(path: Path) -> dict:
     values = {}
-
-    for section in parser.sections():
-        if section == "login":
-            raise ConfigError(f"{path}: [login] has been removed. See the account migration in 'loaf docs upgrade'.")
-        if section not in SECTIONS:
-            raise ConfigError(f"{path}: unknown section [{section}].")
-        for key, value in parser[section].items():
-            try:
-                convert = SECTIONS[section][key]
-            except KeyError as exc:
-                if (section, key) in RETIRED_SETTINGS:
-                    raise ConfigError(f"{path}: [{section}] {key} has been removed. "
-                                      f"{RETIRED_SETTINGS[section, key]}") from exc
-                raise ConfigError(f"{path}: unknown setting [{section}] {key}.") from exc
-
-            # Values must stay single-line because the Compose files and banners embed them.
-            try:
-                if any(character in value for character in ("\n", "\x00")):
-                    raise ValueError("expected a single line of text")
-                values[FIELD_NAMES.get((section, key), key)] = convert(value)
-            except ValueError as exc:
-                raise ConfigError(f"{path}: [{section}] {key}: {exc}.") from exc
+    for (section, key), text in read_texts(path).items():
+        try:
+            field, value = convert(section, key, text)
+        except ValueError as exc:
+            raise ConfigError(f"{path}: [{section}] {key}: {exc}.") from exc
+        values[field] = value
 
     return values

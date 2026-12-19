@@ -187,6 +187,29 @@ def chat_entry(ini: Path, name: str, values) -> ChatModel:
         raise ValueError(f"model_gguf or revision_gguf: {exc}") from exc
 
 
+# The chat model that a source names without a commit: the repository's current one is looked up and pinned.
+def hugging_face_model(source: str, name: str | None = None) -> ChatModel:
+    repository, _, quantization = source.strip().partition(":")
+    try:
+        repository = repository_value(repository if "hf.co/" in repository else f"hf.co/{repository}")
+    except ValueError as exc:
+        raise ModelError(str(exc)) from exc
+    if not QUANTIZATION.fullmatch(quantization):
+        raise ModelError("Name the model as OWNER/REPO:QUANTIZATION, such as ibm-granite/granite-4.0-h-350m-GGUF:Q4_K_M.")
+    short = re.sub(r"-gguf$", "", repository.rpartition("/")[2], flags=re.IGNORECASE)
+    try:
+        ollama = chat_name(name or f"{short}:{quantization}")
+    except ValueError as exc:
+        raise ModelError(str(exc)) from exc
+    url = f"{HUGGING_FACE}/api/models/{repository}"
+    try:
+        with open_url(url) as response:
+            revision = revision_value(json.load(response)["sha"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise fetch_error(url, exc) from exc
+    return ChatModel(section_name(ollama), ollama, repository, quantization, revision)
+
+
 # Read one [models.research.<name>] section (MOD-3, MOD-4).
 def research_entry(ini: Path, name: str, values) -> ResearchModel:
     if not FOLDER.fullmatch(name):

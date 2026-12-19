@@ -1,0 +1,113 @@
+<script lang="ts">
+	import { api } from '../../../lib/api';
+	import { can, fail, reloadOnCommand } from '../../../lib/app.svelte';
+	import { confirmAction, runCommand } from '../../../lib/command.svelte';
+	import SortHead from '../../../lib/SortHead.svelte';
+	import { Sort } from '../../../lib/sort.svelte';
+	import SystemPage from '../../../lib/SystemPage.svelte';
+	import { dateText, sizeText, system, type ModelRow, type SystemModels } from '../../../lib/system';
+
+	type Key = 'name' | 'size' | 'time';
+	type Kind = 'chat' | 'research';
+	let data = $state<SystemModels | null>(null);
+	let kind = $state<Kind>('chat');
+	let repo = $state('');
+	let renaming = $state<{ kind: Kind; name: string; to: string } | null>(null);
+	const sorts = { chat: new Sort<Key>('name', { size: -1, time: -1 }), research: new Sort<Key>('name', { size: -1, time: -1 }) };
+	reloadOnCommand(() => system.models().then((d) => (data = d)).catch(fail), 5000);
+
+	const online = $derived(data?.online ?? false);
+	const rows = (k: Kind) => sorts[k].rows(data?.[k] ?? [], (m, key) => (key === 'name' ? m.name : key === 'size' ? m.size : m.time), (m) => m.name);
+	const groups: { kind: Kind; title: string; empty: string }[] = [
+		{ kind: 'chat', title: 'Chat models', empty: 'No chat model is left. Open WebUI has nothing to chat with until you download one.' },
+		{ kind: 'research', title: 'Research models', empty: 'No research model is left. Training needs one as its base.' }
+	];
+	const valid = $derived(kind === 'chat' ? /^[\w.-]+\/[\w.-]+(:[\w.-]+)?$/.test(repo.trim()) : /^[\w.-]+\/[\w.-]+$/.test(repo.trim()));
+
+	async function download() {
+		const name = repo.trim();
+		const ok = kind === 'chat'
+			? await runCommand({ type: 'model.download', model: name })
+			: await confirmAction({
+				title: `Download ${name}?`, verb: 'Download', danger: false,
+				text: 'The download runs in the background. Jobs shows its progress. Luntu pins the current commit and checks every file against its SHA-256.',
+				run: () => api.download('model', name)
+			});
+		if (ok) repo = '';
+	}
+	async function rename() {
+		const r = renaming;
+		if (!r) return;
+		if (r.to.trim() && r.to.trim() !== r.name && (await runCommand({ type: 'model.rename', kind: r.kind, name: r.name, new: r.to.trim() }))) renaming = null;
+	}
+	const remove = (k: Kind, m: ModelRow) => runCommand({ type: 'model.delete', kind: k, name: m.name });
+</script>
+
+<SystemPage id="models" title="Models" note="Every model of this deployment, for chat and for research.">
+	{#snippet actions()}
+		<button class="btn" data-testid="restore-defaults" disabled={!data?.missing_defaults.length || !online || !can('m.download')} onclick={() => runCommand({ type: 'models.restore' })}>Restore default models</button>
+	{/snippet}
+
+	{#if data}
+		{#if data.error}<div class="card error small" role="alert">{data.error}</div>{/if}
+		<div class="card dl">
+			<h2>Download from Hugging Face</h2>
+			<div class="row wrap end">
+				<div class="seg" role="group" aria-label="Use the model for">
+					{#each ['chat', 'research'] as k}<button data-testid="model-kind" aria-pressed={kind === k} class:on={kind === k} onclick={() => (kind = k as Kind)}>{k === 'chat' ? 'Chat' : 'Research'}</button>{/each}
+				</div>
+				<label class="field grow"><span>{kind === 'chat' ? 'GGUF repository and quantization' : 'Safetensors repository'}</span>
+					<input data-testid="model-repo" bind:value={repo} placeholder={kind === 'chat' ? 'OWNER/REPO:Q4_K_M' : 'OWNER/REPO'} autocomplete="off" spellcheck="false" />
+				</label>
+				<button class="btn primary" data-testid="model-download" disabled={!online || !can('m.download') || !valid} onclick={download}>Download</button>
+			</div>
+			<p class="muted small">{online ? 'Luntu pins the current commit and checks every file against its SHA-256.' : 'loaf is offline: downloads need the internet.'}</p>
+		</div>
+		{#each groups as g (g.kind)}
+			{@const list = rows(g.kind)}
+			<section class="group">
+				<h2>{g.title}</h2>
+				{#if list.length}
+					<div class="card flush">
+						<table class="mid" data-testid="models-{g.kind}">
+							<thead><tr>
+								<SortHead sort={sorts[g.kind]} key="name" label="Name" testid="models-{g.kind}-sort-name" /><th>Origin</th>
+								<SortHead sort={sorts[g.kind]} key="size" label="Size" testid="models-{g.kind}-sort-size" />
+								<SortHead sort={sorts[g.kind]} key="time" label="Downloaded" testid="models-{g.kind}-sort-time" /><th></th>
+							</tr></thead>
+							<tbody>
+								{#each list as m (m.name)}
+									{@const editing = renaming?.kind === g.kind && renaming.name === m.name}
+									<tr data-testid="model-row" data-model={m.name}>
+										<th scope="row">
+											{#if editing && renaming}<input aria-label="New name" data-testid="model-rename-input" bind:value={renaming.to}
+												onkeydown={(e) => { if (e.key === 'Enter') rename(); if (e.key === 'Escape') renaming = null; }} />{:else}{m.name}{/if}
+										</th>
+										<td class="muted small">{m.source}</td>
+										<td class="nowrap">{sizeText(m.size)}</td>
+										<td class="muted small nowrap">{dateText(m.time)}</td>
+										<td><div class="btns">
+											<button class="btn" data-testid="model-rename" disabled={!can('m.edit')} onclick={() => (editing ? rename() : (renaming = { kind: g.kind, name: m.name, to: m.name }))}>{editing ? 'Save' : 'Rename'}</button>
+											<button class="btn danger" data-testid="model-delete" disabled={!can('m.edit')} onclick={() => remove(g.kind, m)}>Delete</button>
+										</div></td>
+									</tr>
+								{/each}
+							</tbody>
+						</table>
+					</div>
+				{:else}<p class="muted">{g.empty}</p>{/if}
+			</section>
+		{/each}
+	{:else}<div class="muted">Loading...</div>{/if}
+</SystemPage>
+
+<style>
+	table { min-width: 760px; }
+	.dl { display: grid; gap: 10px; }
+	.dl p { margin: 0; }
+	.end { align-items: flex-end; }
+	.grow { flex: 1 1 320px; }
+	.group { display: grid; gap: 8px; }
+	.group p { margin: 0; }
+	td, th { width: auto; }
+</style>

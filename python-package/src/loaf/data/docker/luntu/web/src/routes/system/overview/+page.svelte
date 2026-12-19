@@ -1,0 +1,78 @@
+<script lang="ts">
+	import { app, can, fail, reloadOnCommand } from '../../../lib/app.svelte';
+	import { runCommand } from '../../../lib/command.svelte';
+	import SystemPage from '../../../lib/SystemPage.svelte';
+	import { system, type Overview, type ServiceRow } from '../../../lib/system';
+
+	let data = $state<Overview | null>(null);
+	reloadOnCommand(() => system.overview().then((d) => (data = d)).catch(fail), 5000);
+
+	const tone = (state: string) =>
+		({ running: 'ok', starting: 'warn', unhealthy: 'bad', missing: 'warn' } as Record<string, string>)[state] ?? 'muted';
+	const online = $derived(app.summary?.online ?? data?.online ?? false);
+	const mayServices = $derived(can('s.services'));
+	const info = (r: ServiceRow) => r.reason ?? r.info;
+	const toggle = (r: ServiceRow) => runCommand({ type: r.start ? 'service.start' : 'service.stop', service: r.id });
+</script>
+
+<SystemPage id="overview" title="Overview" note="Start, stop and recreate every loaf service.">
+	{#snippet actions()}
+		<button class="btn" data-testid="start-all" disabled={!mayServices} onclick={() => runCommand({ type: 'services.start' })}>Start all</button>
+		<button class="btn danger" data-testid="stop-all" disabled={!mayServices} onclick={() => runCommand({ type: 'services.stop' })}>Stop all</button>
+	{/snippet}
+
+	{#if data}
+		{#if data.cards.length}
+			<div class="cards">
+				{#each data.cards as c}<div class="card"><div class="small muted">{c.label}</div><strong>{c.value}</strong></div>{/each}
+			</div>
+		{/if}
+		<div class="card mode">
+			<div class="seg" role="group" aria-label="Network mode">
+				<button aria-pressed={online} class:on={online} disabled={!can('s.mode')} onclick={() => !online && runCommand({ type: 'mode.set', online: true })}>Online</button>
+				<button aria-pressed={!online} class:on={!online} disabled={!can('s.mode')} onclick={() => online && runCommand({ type: 'mode.set', online: false })}>Offline</button>
+			</div>
+			<div class="text">
+				<strong>{online ? 'loaf is online' : 'loaf is offline'}</strong>
+				<div class="muted">{online
+					? 'Every service is online: downloads, web search, cloud features, image builds and upgrades work. Chats and research data still stay on this host.'
+					: 'Every service is offline. Web search, downloads, image builds and upgrades are off. Only the local routes you set stay open, and loaf does not check what your network reaches.'}</div>
+			</div>
+		</div>
+		{#each data.groups as g (g.title)}
+			<section class="group">
+				<h2>{g.title}</h2>
+				<div class="card flush">
+					<table class="mid" data-testid="services-{g.title.toLowerCase()}">
+						<tbody>
+							{#each g.services as r (r.id)}
+								<tr data-testid="service-row" data-service={r.id}>
+									<th scope="row" class="name">{r.name}</th>
+									<td class="state tone-{tone(r.state)}">{r.label}</td>
+									<td class="muted small info">{#if r.url && !r.reason}<a href={r.url} target="_blank" rel="noopener">{info(r)}</a>{:else}{info(r)}{/if}</td>
+									<td>
+										<div class="btns">
+											<button class="btn" data-testid="service-toggle" disabled={!mayServices || !(r.start || r.stop)} onclick={() => toggle(r)}>{r.start ? 'Start' : 'Stop'}</button>
+											<button class="btn" data-testid="service-recreate" disabled={!mayServices || !r.recreate} onclick={() => runCommand({ type: 'service.recreate', service: r.id })}>Recreate</button>
+										</div>
+									</td>
+								</tr>
+							{/each}
+						</tbody>
+					</table>
+				</div>
+			</section>
+		{/each}
+	{:else}<div class="muted">Loading...</div>{/if}
+</SystemPage>
+
+<style>
+	.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+	.cards strong { font-size: 18px; }
+	.mode { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }
+	.mode .seg button { padding: 8px 18px; }
+	.mode .text { flex: 1 1 360px; }
+	.group { display: grid; gap: 8px; }
+	table { min-width: 640px; }
+	.name { width: 23%; } .state { width: 14%; } .info { width: 33%; overflow-wrap: anywhere; }
+</style>

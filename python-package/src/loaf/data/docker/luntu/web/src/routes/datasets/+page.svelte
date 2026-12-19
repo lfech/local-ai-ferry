@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, type Dataset, type DatasetDetail } from '../../lib/api';
-	import { app, fail, projectName } from '../../lib/app.svelte';
+	import { app, can, fail, projectName } from '../../lib/app.svelte';
 	import { sourceLabel } from '../../lib/util';
 	import DownloadBox from '../../lib/DownloadBox.svelte';
 	import DatasetSources from '../../lib/DatasetSources.svelte';
@@ -65,7 +65,7 @@
 									<input bind:value={renameValue} aria-label="Dataset name" data-testid="dataset-rename-input" disabled={busy}
 										onkeydown={(e) => { if (e.key === 'Enter') saveRename(d); if (e.key === 'Escape') editing = null; }} />
 								{:else}
-									{d.name} {#if d.readonly}<span class="pill">read-only</span>{/if} <span class="pill">{sourceLabel(d.source)}</span>
+									{d.name}{#if d.owner} <span class="muted small">{d.owner.name}</span>{/if} {#if d.readonly}<span class="pill">read-only</span>{/if} <span class="pill">{sourceLabel(d.source)}</span>
 									{#if d.status && d.status !== 'ok'}<span class="pill {d.status}" title={d.errors?.[0] ?? ''}>{d.status}</span>{/if}
 								{/if}
 							</td>
@@ -76,7 +76,7 @@
 									<button class="btn ghost icon-btn" aria-label="Cancel" data-testid="dataset-rename-cancel" onclick={() => (editing = null)}><Icon name="close" /></button>
 								{:else}
 									<button class="btn ghost" onclick={() => api.dataset(d.id).then((x) => (preview = x)).catch(fail)}>Preview</button>
-									{#if !d.readonly}
+									{#if !d.readonly && !d.read_only}
 										<button class="btn ghost icon-btn" title="Rename dataset" aria-label="Rename {d.name}" data-testid="dataset-rename" disabled={busy} onclick={() => startRename(d)}><Icon name="pencil" /></button>
 										<button class="btn ghost icon-btn danger" title="Delete dataset" aria-label="Delete {d.name}" data-testid="dataset-delete" disabled={busy} onclick={() => removeDataset(d)}><Icon name="trash" /></button>
 									{/if}
@@ -88,9 +88,9 @@
 			</table>
 		</div>
 	{/if}
-	{#if datasets !== null}
+	{#if datasets !== null && can('r.view')}
 		<DatasetSources files={host} projects={app.projects} onchanged={load} />
-		<DatasetGeneration datasets={listed} projects={app.projects} onchanged={load} />
+		{#if can('r.run')}<DatasetGeneration datasets={listed} projects={app.projects} onchanged={load} />{/if}
 	{/if}
 	{#if preview}
 		<div class="card"><strong>{preview.name}</strong>
@@ -98,7 +98,7 @@
 			{#if preview.errors?.length}<ul class="error small">{#each preview.errors.slice(0, 5) as er}<li>{er}</li>{/each}</ul>{/if}
 			<pre class="mono" style="white-space:pre-wrap;word-break:break-word;max-height:300px;overflow:auto">{(preview.sample ?? []).slice(0, 20).map((s) => JSON.stringify(s)).join('\n')}</pre></div>
 	{/if}
-	<DownloadBox kind="dataset" />
+	{#if can('m.download')}<DownloadBox kind="dataset" />{/if}
 </div>
 
 <style>

@@ -10,8 +10,8 @@ import socket
 import subprocess
 from typing import TYPE_CHECKING
 
-from . import acceleration, assets, config, insight, mcpo, statusline, testdeps, training, transfer, websearch
-from .deployment import PROFILES, SERVING_OLLAMA, SERVING_WEBUI, TERMINAL_PROFILE, Step
+from . import acceleration, assets, config, insight, luntu, mcpo, statusline, testdeps, training, transfer, websearch
+from .deployment import LUNTU_PROFILE, PROFILES, SERVING_OLLAMA, SERVING_WEBUI, TERMINAL_PROFILE, Step
 
 if TYPE_CHECKING:
     from .cli import Compose
@@ -53,7 +53,8 @@ def compose_output(compose: Compose, *arguments: str) -> str:
     if compose.settings.web_search_enabled:
         profiles += (websearch.PROFILE,)
     if insight.active(compose.settings):
-        profiles += insight.PROFILES
+        profiles += (insight.PROFILE,)
+    profiles += (LUNTU_PROFILE,)
 
     step = Step(profiles, arguments)
     if compose.verbose >= 2:
@@ -308,14 +309,10 @@ def _configuration(compose: Compose, report, cpu: bool, early: dict):
 
     services = report("Compose configuration", lambda: json.loads(early["config"].result())["services"])
 
-    # Validate the key file without exposing its contents.
-    if compose.settings.terminal_server_enabled:
-        # Read the terminal server key to confirm it is present and valid.
-        def terminal_secret():
-            config.read_terminal_secret(compose.terminal_secret_file())
-            return "valid"
-
-        report("Terminal server key file", terminal_secret)
+    if luntu.has_store(compose.project_dir, compose.namespace):
+        print_result("OK", "Settings database", f"in the volume {luntu.volume_name(compose.namespace)}")
+    else:
+        print_result("SKIP", "Settings database", "the first 'loaf run' creates it from the settings files")
 
     # Resolve the APT source exactly as serving will, catching missing inputs now.
     if compose.settings.terminal_server_apt_source_file or compose.settings.terminal_server_apt_repository_dir:
@@ -342,7 +339,7 @@ def _configuration(compose: Compose, report, cpu: bool, early: dict):
 
     for enabled, _, label in optional[:4]:
         print_result("OK" if enabled else "SKIP", f"Optional service {label}", "enabled" if enabled else "disabled")
-    print_result("OK" if insight.active(compose.settings) else "SKIP", "Optional services research and insight",
+    print_result("OK" if insight.active(compose.settings) else "SKIP", "Luntu and the insight services",
                  insight.describe_modes(compose.settings))
 
     return services, optional
@@ -488,18 +485,18 @@ def _insight_report(compose: Compose, reporter: _Reporter, containers) -> None:
             probes["telemetry"] = pool.submit(collector)
 
         for component in insight.DISPLAY_COMPONENTS:
-            selected = insight.mode(compose.settings, component.name)
-            if selected == "false":
+            if not insight.enabled(compose.settings, component.name):
                 continue
 
-            up = [service for service in component.services if service in running]
+            members = luntu.SERVICES if component.name == "ui" else component.services
+            start = "loaf run" if component.name == "ui" else "loaf run insight"
+            up = [service for service in members if service in running]
             if not up:
-                starts = "the serving profile" if selected == "true" else f"loaf run {component.profile}"
-                print_result("SKIP", component.label, f"stopped; it starts with {starts}")
+                print_result("SKIP", component.label, f"stopped; start it with {start}")
                 continue
-            if len(up) < len(component.services):
-                missing = ", ".join(service for service in component.services if service not in up)
-                reporter.fail(component.label, f"{missing} not running; run loaf run {component.profile}")
+            if len(up) < len(members):
+                missing = ", ".join(service for service in members if service not in up)
+                reporter.fail(component.label, f"{missing} not running; run {start}")
                 continue
             if health := [f"{service} {running[service]}" for service in up
                           if running[service] not in (None, "", "healthy")]:
@@ -576,8 +573,7 @@ def _report(compose: Compose, cpu: bool, pool: ThreadPoolExecutor) -> bool:
         report(f"NVIDIA GPU access for {image}", future.result)
 
     _storage_report(reporter, late)
-    if insight.active(compose.settings):
-        _insight_report(compose, reporter, early["containers"].result)
+    _insight_report(compose, reporter, early["containers"].result)
 
     # The test-suite table reuses the results already gathered above where possible.
     testdeps.print_suites(verbose=compose.verbose, statuses=testdeps.check(

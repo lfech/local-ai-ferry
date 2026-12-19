@@ -1078,9 +1078,10 @@ def make_app(luntu: Luntu) -> web.Application:
             if not item.get("valid"):
                 raise ApiError(f"dataset {item['name']} has errors: {(item.get('errors') or ['invalid data'])[0]}")
             fmt = item.get("format")
+            # Rows end at "\n" alone: str.splitlines() would also split at U+2028, which JSON strings may hold.
             if fmt == "text":
                 rows = []
-                for number, line in enumerate(local.read_text(encoding="utf-8").splitlines(), 1):
+                for number, line in enumerate(local.read_text(encoding="utf-8").split("\n"), 1):
                     if not line.strip():
                         continue
                     try:
@@ -1097,7 +1098,7 @@ def make_app(luntu: Luntu) -> web.Application:
                 return item["name"], "text"
             if fmt in ("messages", "query-response"):
                 rows, skipped = [], 0
-                for line in local.read_text(encoding="utf-8").splitlines():
+                for line in local.read_text(encoding="utf-8").split("\n"):
                     if not line.strip():
                         continue
                     try:
@@ -1117,7 +1118,7 @@ def make_app(luntu: Luntu) -> web.Application:
             raise ApiError("evaluation needs a text (PT), messages or query-response dataset")
         if isinstance(prompts, str) and prompts.strip():
             records = []
-            for number, line in enumerate(prompts.splitlines(), 1):
+            for number, line in enumerate(prompts.split("\n"), 1):
                 line = line.strip()
                 if not line:
                     continue

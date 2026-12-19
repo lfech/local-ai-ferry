@@ -183,11 +183,15 @@ SSH tunnel to the port; do not publish it to a network.
 
 ### Projects and the workflow
 
-The sidebar has a Training section with a plus button next to its heading for a new training and the quick workflows
-of the account (Luntu formerly called them projects; configuration keys keep `project`), a Resources section with
-Datasets, Models, Checkpoints and Jobs, and an Evaluation section with its Evaluation page. Training names can be renamed in the title or from each sidebar training's menu, which can also
+The sidebar has a Training section with the quick workflows of the account and New training below the last one (Luntu
+formerly called them projects; configuration keys keep `project`), a Resources section with Datasets, Models,
+Checkpoints and Jobs, and an Evaluation section with its Evaluation page. The button beside the Luntu logo hides the
+sidebar and the menu button brings it back; a window of 800 px or less hides it by itself and opens it over the page.
+Training names can be renamed in the title or from each sidebar training's menu, which can also
 delete it (the icon-only training menu closes on an outside click); the sidebar resizes with the mouse. A training has four stages, shown in its stepper: Data, Train, Evaluate and Release; every stage
-can be done individually and every finished, failed or cancelled step can be repeated. The previous output stays
+can be done individually and every finished, failed or cancelled step can be repeated. Drag a planned training step by
+its grip to reorder the steps: the others make room while you drag, Escape cancels, and the arrow keys do the same on
+the focused grip. The previous output stays
 visible until the next try runs, and rerunning a stage clears the output shown by the following stages while keeping the
 generated resources. Deleting a training removes only its record; its datasets, run folders, checkpoints, exports and
 models stay; a deleted training or run is remembered so the volume re-index does not restore it. Jobs shows each job's type (Training, Prepare, Download, Research model or Export) and can filter and sort by type, name,
@@ -202,7 +206,7 @@ Evaluate stage and a run's checkpoint table. Creating a research model runs a ty
 checkpoint into its base model or copies a full-parameter checkpoint into a hidden staging folder and publishes it as
 `/models/NAME` with a verified `loaf-model.json`; existing models are never overwritten, and the promoted model can be
 used as a training base or exported. Checkpoints groups each training run with its date, model, datasets, every checkpoint's training and evaluation
-statistics and the evaluation data source. Evaluation is its own page under Resources: it groups checkpoints by training
+statistics and the evaluation data source. Evaluation is its own page: it groups checkpoints by training
 run, offers the per-run evaluation form and result cards, and has a top-level form for evaluating a research/generated
 model against a selectable base research model. Each evaluation can use a PT (`text`) or SFT (`messages` or
 `query-response`) JSONL dataset or pasted `question | reference answer` prompts; SFT rows are normalized to

@@ -1,50 +1,101 @@
 <script lang="ts">
 	import '../app.css';
 	import { onMount } from 'svelte';
+	import { fade } from 'svelte/transition';
 	import { afterNavigate, beforeNavigate } from '$app/navigation';
-	import { app, startApp } from '../lib/app.svelte';
+	import { page } from '$app/state';
+	import { app, mayOpen, startApp, systemPages } from '../lib/app.svelte';
 	import Sidebar from '../lib/Sidebar.svelte';
 	import NewProject from '../lib/NewProject.svelte';
 	import Icon from '../lib/Icon.svelte';
+	import CommandBar from '../lib/CommandBar.svelte';
+	import Confirm from '../lib/Confirm.svelte';
+	import AccountPanel from '../lib/AccountPanel.svelte';
 
 	let { children } = $props();
 	let np: NewProject;
-	let open = $state(false); // sidebar on narrow screens
+	let open = $state(false); // the sidebar lies over the page on narrow screens
+	let hidden = $state(false); // hidden with its button on wide screens
+	let narrow = $state(false); // the window is too narrow to show both
+	let width = $state(248);
+	const shown = $derived(narrow ? open : !hidden);
+
+	function show(value: boolean) {
+		if (narrow) return void (open = value);
+		hidden = !value;
+		try { localStorage.setItem('luntu-sidebar-hidden', hidden ? '1' : ''); } catch { /* private mode */ }
+	}
 
 	onMount(startApp);
+	// Research pages say why Research is not available, and link to the System page that fixes it.
+	const research = $derived(app.summary?.research);
+	const onResearch = $derived(/^\/(trainings|datasets|models|checkpoints|jobs|evaluation)/.test(page.route.id ?? ''));
+	const fix = $derived.by(() => {
+		const id = /Images/.test(research?.reason ?? '') ? 'images' : /Configuration/.test(research?.reason ?? '') ? 'config' : 'overview';
+		return mayOpen(id) ? systemPages.find((p) => p.id === id) : undefined;
+	});
+	onMount(() => {
+		try { hidden = localStorage.getItem('luntu-sidebar-hidden') === '1'; } catch { /* private mode */ }
+		const query = matchMedia('(max-width: 800px)');
+		const follow = () => { narrow = query.matches; open = false; };
+		follow();
+		query.addEventListener('change', follow);
+		return () => query.removeEventListener('change', follow);
+	});
 	// An error belongs to the page where it happened: leaving the page, or arriving on another, clears it.
 	beforeNavigate(() => (app.error = ''));
 	afterNavigate(() => (app.error = ''));
 </script>
 
-<div class="shell">
-	<div class="sidewrap" class:open>
-		<Sidebar onnew={() => np.open()} onnavigate={() => (open = false)} />
+<div class="shell" style:--side="{width}px">
+	<div class="sidewrap" class:shown class:over={narrow} inert={!shown}>
+		<Sidebar bind:width onnew={() => np.open()} onnavigate={() => (open = false)} onhide={() => show(false)} />
 	</div>
-	{#if open}<button class="scrim" aria-label="Close menu" onclick={() => (open = false)}></button>{/if}
-	<main>
-		<button class="btn ghost burger" aria-label="Menu" onclick={() => (open = !open)}><Icon name="menu" size={20} /></button>
+	{#if narrow && open}<button class="scrim" aria-label="Close menu" transition:fade={{ duration: 200 }} onclick={() => (open = false)}></button>{/if}
+	<button class="btn burger" class:shown={!shown} aria-label="Menu" inert={shown} data-testid="sidebar-show" onclick={() => show(true)}><Icon name="menu" size={20} /></button>
+	<main class:bare={!shown || narrow}>
+		{#if app.reconnecting}
+			<div class="banner wait" role="status" data-testid="reconnecting">Reconnecting to Luntu. This takes a few seconds.</div>
+		{/if}
 		{#if app.error}
 			<div class="banner" role="alert">
 				<span>{app.error}</span>
 				<button class="btn ghost" aria-label="Dismiss" onclick={() => (app.error = '')}><Icon name="close" /></button>
 			</div>
 		{/if}
-		{@render children()}
+		{#if research && !research.available && onResearch}
+			<div class="page" data-testid="research-locked">
+				<h1>Research is not available</h1>
+				<p class="muted">{research.reason}</p>
+				{#if fix}<p><a href="#/system/{fix.id}">Open {fix.text}</a></p>{/if}
+			</div>
+		{:else}
+			{@render children()}
+		{/if}
 	</main>
 </div>
 <NewProject bind:this={np} />
+{#if app.panel}<AccountPanel />{/if}
+<Confirm />
+<CommandBar />
 
 <style>
-	.shell { display: flex; height: 100vh; }
+	.shell { display: flex; height: 100vh; position: relative; }
 	main { flex: 1; overflow-y: auto; position: relative; min-width: 0; }
 	.banner { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 8px; padding: 8px 16px; background: var(--bg-sunk); border-bottom: 1px solid var(--bad); color: var(--bad); }
 	.banner span { flex: 1; }
-	.burger, .scrim { display: none; }
-	@media (max-width: 800px) {
-		.sidewrap { position: fixed; inset: 0 auto 0 0; z-index: 30; transform: translateX(-100%); transition: transform 0.15s; }
-		.sidewrap.open { transform: none; }
-		.scrim { display: block; position: fixed; inset: 0; z-index: 25; background: rgb(0 0 0 / 0.4); border: 0; }
-		.burger { display: inline-flex; position: absolute; top: 8px; left: 8px; z-index: 5; }
-	}
+	.banner.wait { color: var(--text); border-bottom-color: var(--warn); }
+	/* Hidden, the sidebar stays in the row behind a negative margin, so the page widens while it slides out, whether its
+	   button or a narrow window hides it. On a narrow window it slides back over the page instead of pushing it. */
+	.sidewrap { flex: none; position: relative; z-index: 30; width: var(--side); margin-left: calc(-1 * var(--side)); visibility: hidden; transition: margin-left 0.25s ease, transform 0.25s ease, visibility 0s 0.25s; }
+	.sidewrap.shown { visibility: visible; transition-delay: 0s; }
+	.sidewrap.shown:not(.over) { margin-left: 0; }
+	.sidewrap.shown.over { transform: translateX(100%); }
+	.scrim { position: fixed; inset: 0; z-index: 25; background: rgb(0 0 0 / 0.4); border: 0; }
+	/* Outside the scrolling page, so it stays in reach. */
+	.burger { position: absolute; top: 8px; left: 8px; z-index: 5; padding: 6px; opacity: 0; visibility: hidden; transition: opacity 0.2s, visibility 0s 0.2s; }
+	.burger.shown { opacity: 1; visibility: visible; transition-delay: 0s; }
+	main :global(.page) { transition: padding-top 0.25s ease; }
+	main.bare :global(.page) { padding-top: 48px; }
+	@media (prefers-reduced-motion: reduce) { .sidewrap, .burger, main :global(.page) { transition: none; } }
 </style>

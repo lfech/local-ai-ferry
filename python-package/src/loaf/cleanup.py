@@ -9,7 +9,7 @@ import subprocess
 import tarfile
 import zlib
 
-from . import assets, config, locks, setup, transfer
+from . import config, locks, luntu, setup, transfer
 
 
 STAGING_PREFIXES = (".loaf-backup-", ".loaf-restore-", ".loaf-toolkit-", ".loaf-badges-", ".loaf-bootstrap-",
@@ -19,7 +19,7 @@ FULL_PATHS = (".venv", "dist", setup.INSTALL_CACHE,
               "python-package/build", "python-package/dist")
 # Full paths that an offline host cannot download again; clean asks before removing them.
 OFFLINE_ONLY_PATHS = (setup.INSTALL_CACHE,)
-PROTECTED_NAMES = {".git", "exports", transfer.CHECKSUMS, ".env", config.TERMINAL_SECRET.name, config.TERMINAL_SECRET.name + ".old"}
+PROTECTED_NAMES = {".git", "exports", transfer.CHECKSUMS, ".env"}
 # Staged archive members inside backup and restore directories.
 STAGED_MEMBERS = {Path(name).name for name in transfer.MEMBER_NAMES}
 ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar")
@@ -117,18 +117,9 @@ def checkout_files(project: Path) -> set[Path]:
     return {project / os.fsdecode(entry) for entry in entries.split(b"\0") if entry}
 
 
-# All paths cleanup must keep: checked-out files and the deployment's secret key.
+# All paths cleanup must keep: checked-out files and the secret files that Luntu's first start imports.
 def protected_files(project: Path, system_config: Path | None = None) -> set[Path]:
-    paths = checkout_files(project)
-    # An unreadable configuration can hide a key inside a cleanup target.
-    defaults = assets.config_dir()
-    layers = (defaults, system_config) if system_config is not None else config.layers(defaults, project / "config")
-    settings = config.load(*layers, system=system_config is not None)
-    paths.add(config.terminal_secret_path(project, settings.terminal_server_secret_file))
-    # The secrets folder, whole: its files are the deployment's credentials.
-    paths.add(assets.deployment_path(project, config.SECRETS_DIR))
-
-    return paths
+    return {*checkout_files(project), (system_config or project / "config") / luntu.SECRETS_FOLDER}
 
 
 # Return the first member of a gzip tar without reading the whole archive.

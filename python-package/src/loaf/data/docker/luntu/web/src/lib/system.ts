@@ -1,0 +1,199 @@
+// Control center: accounts, permissions and the System API (the HTTP contract of the control center).
+import { call, get, post, q } from './api';
+
+export interface PermissionItem { id: string; label: string; help: string; needs: string | null }
+export interface PermissionGroup { label: string; items: PermissionItem[] }
+export interface Role { name: string; permissions: string[] | null; note: string }
+export interface Permissions { groups: PermissionGroup[]; roles: Role[] }
+export interface Me { account: string; name: string; permissions: string[]; role: string }
+export interface Account {
+	id: string;
+	name: string;
+	permissions: string[];
+	role: string;
+	blocked: boolean;
+	created?: string;
+	me?: boolean;
+	last_admin?: boolean;
+	password?: string; // only in the answer that creates the account or renews its password
+}
+
+export interface Entry { url?: string | null; available: boolean; reason: string | null }
+export interface CommandState {
+	id: string;
+	title: string;
+	status: string;
+	progress?: string | null;
+	started?: string;
+	waiting?: number;
+}
+export interface Summary {
+	online: boolean;
+	mode: string;
+	chat: Entry;
+	insight: Entry;
+	research: Entry;
+	models: Entry;
+	command: CommandState | null;
+	guard: boolean;
+}
+export type CommandBody = { type: string } & Record<string, unknown>;
+export interface Preview { title: string; text: string; docker: string[]; verb: string; danger: boolean; reconnects: boolean }
+export interface CommandEntry {
+	id: string;
+	time: string;
+	account: string;
+	command: string;
+	title: string;
+	docker: string[];
+	status: string;
+	result: string | null;
+	finished?: string | null;
+	log?: string;
+	progress?: string | null;
+}
+
+export interface ServiceRow {
+	id: string;
+	name: string;
+	info: string;
+	url: string | null;
+	service: string;
+	state: string;
+	label: string;
+	reason: string | null;
+	start: boolean;
+	stop: boolean;
+	recreate: boolean;
+}
+export interface Overview {
+	online: boolean;
+	cards: { label: string; value: string }[];
+	groups: { title: string; services: ServiceRow[] }[];
+}
+export interface Setting {
+	key: string;
+	label: string;
+	help: string;
+	kind: 'switch' | 'choice' | 'text' | 'number';
+	choices?: string[];
+	value: string;
+	default: string;
+	applied: string;
+	state?: string | null;
+	tone?: 'ok' | 'warn' | 'muted' | 'accent' | null;
+}
+export interface Section {
+	id: string;
+	title: string;
+	help: string;
+	recreates: string[];
+	enabled: boolean;
+	switch: string | null;
+	settings: Setting[];
+}
+export interface Config { sections: Section[]; pending: string[] }
+export interface ConfigCheck { errors: Record<string, string>; recreates: string[]; builds: string[] }
+export interface ImageRow {
+	id: string;
+	name: string;
+	reference: string;
+	digest: string | null;
+	pinnable: boolean;
+	changed: boolean;
+	shipped: string;
+	size: number | null;
+	time: string | null;
+	state: 'ready' | 'missing' | 'building';
+	needed: boolean;
+	delete: boolean;
+	reason: string | null;
+}
+export interface Images {
+	images: ImageRow[];
+	untagged: { count: number; size: number };
+	cache: { size: number; reclaimable: number };
+	online: boolean;
+}
+export interface VolumeRow {
+	id: string;
+	volume: string;
+	name: string;
+	size: number | null;
+	time: string | null;
+	driver: string;
+	mountpoint: string;
+	used_by: string[];
+	delete: boolean;
+	reason: string | null;
+}
+export interface SecretRow { id: string; name: string; help: string; stored: boolean; renew: boolean; time?: string | null }
+export interface ModelRow { name: string; path?: string; source: string; size: number | null; time: string | null; default: boolean }
+export interface SystemModels {
+	chat: ModelRow[];
+	research: ModelRow[];
+	missing_defaults: string[];
+	online: boolean;
+	error: string | null;
+}
+
+export const system = {
+	me: () => get<Me>('me'),
+	changePassword: (current: string, next: string) => post<{ ok: boolean }>('me/password', { current, new: next }),
+	permissions: () => get<Permissions>('permissions'),
+	accounts: () => get<Account[]>('accounts'),
+	createAccount: (name: string, permissions: string[]) => post<Account>('accounts', { name, permissions }),
+	updateAccount: (id: string, body: { name?: string; permissions?: string[]; blocked?: boolean }) =>
+		post<Account>(`accounts/${q(id)}`, body),
+	renewPassword: (id: string) => post<{ password: string }>(`accounts/${q(id)}/password`),
+	deleteAccount: (id: string) => call<{ deleted: string }>('DELETE', `accounts/${q(id)}`),
+
+	summary: () => get<Summary>('system/summary'),
+	preview: (body: CommandBody) => post<Preview>('system/commands/preview', body),
+	command: (body: CommandBody) => post<{ id: string; title: string; status: string }>('system/commands', body),
+	commands: (before?: string) => get<CommandEntry[]>(`system/commands?limit=100${before ? `&before=${q(before)}` : ''}`),
+	commandDetail: (id: string) => get<CommandEntry>(`system/commands/${q(id)}`),
+	overview: () => get<Overview>('system/overview'),
+	config: () => get<Config>('system/config'),
+	checkConfig: (changes: Record<string, string>) => post<ConfigCheck>('system/config/check', { changes }),
+	images: () => get<Images>('system/images'),
+	digest: (reference: string) => post<{ reference: string }>('system/images/digest', { reference }),
+	volumes: () => get<VolumeRow[]>('system/volumes'),
+	secrets: () => get<SecretRow[]>('system/secrets'),
+	showSecret: (id: string) => post<{ value: string }>(`system/secrets/${q(id)}/show`),
+	models: () => get<SystemModels>('system/models')
+};
+
+/** Permissions and their dependencies of the account panel: the closure that a selection needs. */
+export function withNeeds(ids: string[], items: PermissionItem[]): string[] {
+	const out = new Set(ids);
+	for (const i of items) if (out.has(i.id) && i.needs) out.add(i.needs);
+	return [...out];
+}
+export function withoutDependents(ids: string[], gone: string, items: PermissionItem[]): string[] {
+	return ids.filter((x) => x !== gone && items.find((i) => i.id === x)?.needs !== gone);
+}
+export const roleOf = (ids: string[], roles: Role[]) =>
+	roles.find((r) => r.permissions && r.permissions.length === ids.length && r.permissions.every((p) => ids.includes(p)))?.name
+	?? 'Custom';
+
+export const sizeText = (n: number | null | undefined) => {
+	if (n == null) return '';
+	if (n < 1000) return `${n} B`;
+	const u = ['kB', 'MB', 'GB', 'TB'];
+	let i = -1;
+	let v = n;
+	do { v /= 1000; i++; } while (v >= 1000 && i < u.length - 1);
+	return `${v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : Math.round(v)} ${u[i]}`;
+};
+export const dateText = (iso: string | null | undefined) => {
+	if (!iso) return '';
+	const d = new Date(iso);
+	if (isNaN(+d)) return iso;
+	const p = (n: number) => String(n).padStart(2, '0');
+	return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+};
+export const clock = (iso: string | null | undefined) => {
+	const d = iso ? new Date(iso) : null;
+	return d && !isNaN(+d) ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+};

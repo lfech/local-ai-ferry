@@ -1114,6 +1114,27 @@ class EvaluationComparisonTests(ApiTestCase):
                        json_body={"model": "/models/tiny", "models": ["model", "base"], "dataset_id": dataset["id"]},
                        expect=400)
 
+    # U+2028, U+2029 and U+0085 are legal inside a JSON string; only a newline ends a JSONL row.
+    async def test_unicode_line_separators_stay_inside_their_row(self):
+        project = await self.project()
+        text = "one\u2028two\u2029three\x85four"
+        _, corpus = await self.upload(project, rows=[{"text": text}, {"text": "plain"}], name="pt-separators")
+        answer = await self.post("checkpoints/evaluate", {
+            "model": "/models/tiny", "base_model": "/models/tiny", "dataset_id": corpus["id"]}, expect=201)
+        written = (self.luntu.evaluation_folder(answer["id"]) / "dataset.jsonl").read_text(encoding="utf-8")
+        self.assertEqual([json.loads(line)["text"] for line in written.rstrip("\n").split("\n")], [text, "plain"])
+        _, chat = await self.upload(project, name="qa-separators", rows=[
+            {"messages": [{"role": "user", "content": text}, {"role": "assistant", "content": "A"}]}])
+        answer = await self.post("checkpoints/evaluate", {
+            "model": "/models/tiny", "base_model": "/models/tiny", "dataset_id": chat["id"]}, expect=201)
+        written = (self.luntu.evaluation_folder(answer["id"]) / "dataset.jsonl").read_text(encoding="utf-8")
+        self.assertEqual(json.loads(written), {"question": text, "answer": "A"})
+        answer = await self.post("checkpoints/evaluate", {
+            "model": "/models/tiny", "base_model": "/models/tiny",
+            "prompts": json.dumps({"question": text, "answer": "A"}, ensure_ascii=False)}, expect=201)
+        written = (self.luntu.evaluation_folder(answer["id"]) / "dataset.jsonl").read_text(encoding="utf-8")
+        self.assertEqual(json.loads(written), {"question": text, "answer": "A"})
+
 
 class MissingFilesTests(ApiTestCase):
     async def test_a_deleted_dataset_folder_is_reported_not_fatal(self):

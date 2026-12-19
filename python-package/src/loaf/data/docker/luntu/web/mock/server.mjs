@@ -4,6 +4,7 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createSystem } from './system.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.join(here, '..', 'build');
@@ -18,6 +19,8 @@ const later = (fn, ms) => {
 	}, ms);
 	timers.add(timer);
 };
+// Accounts, permissions and the System API of the control center (./system.mjs).
+const system = createSystem(() => fx, later);
 const clearTimers = () => {
 	for (const timer of timers) clearTimeout(timer);
 	timers.clear();
@@ -106,6 +109,7 @@ const schedulePromote = (run) => {
 	}, ms);
 };
 if (process.env.MOCK_ONLINE === '0') fx.online = false;
+system.reset();
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json' };
 const json = (res, data, status = 200) => {
 	res.writeHead(status, { 'Content-Type': 'application/json' });
@@ -256,6 +260,9 @@ http.createServer(async (req, res) => {
 		res.writeHead(404, { 'Content-Type': 'text/plain' });
 		return res.end('not found');
 	}
+	// ?as=NAME acts as another account from now on (a cookie keeps it), for the browser walk.
+	const act = system.actor(req, url);
+	if (act.cookie) res.setHeader('Set-Cookie', act.cookie);
 	if (!signedIn) {
 		res.writeHead(303, { Location: '/loaf/login' });
 		return res.end();
@@ -275,20 +282,27 @@ http.createServer(async (req, res) => {
 	const [, , a, b, c, d] = inner.split('/');
 	const m = req.method;
 	// The browser walk starts each pass from the fixtures again.
-	if (a === 'mock' && b === 'reset') return (clearTimers(), (fx = load()), json(res, {}));
-	if (a === 'me') return json(res, { account: fx.account });
+	if (a === 'mock' && b === 'reset') return (clearTimers(), (fx = load()), process.env.MOCK_ONLINE === '0' && (fx.online = false), system.reset(), json(res, {}));
+	if (system.isDown()) {
+		res.writeHead(502, { 'Content-Type': 'text/html' });
+		return res.end('<h1>502 Bad Gateway</h1>');
+	}
+	const me = act.account;
+	const answer = system.handle(m, [a, b, c, d], url, body, me);
+	if (answer) return json(res, answer[1], answer[0]);
 	if (a === 'settings') return json(res, { online: fx.online, prepare: true, sources: true });
 	if (a === 'gpus') return json(res, { mode: 'gpu', gpus: [{ index: 0, name: 'NVIDIA RTX 4090', total_mib: 24564, free_mib: 7100, utilization: 93 }], running: 1, queued: 0, cpu: 14 });
 	if (a === 'projects') {
 		if (m === 'POST') {
 			if (fx.projects.some((x) => x.name === body.name)) return json(res, { error: 'you already have a training with this name' }, 400);
-			const pr = { id: 'p' + (fx.projects.length + 1), name: body.name, description: body.description ?? '', stage: 'data', next: 'Upload a dataset (JSONL with messages, query and response, or text) to start.' };
+			const pr = { _owner: me.id, id: 'p' + (fx.projects.length + 1), name: body.name, description: body.description ?? '', stage: 'data', next: 'Upload a dataset (JSONL with messages, query and response, or text) to start.' };
 			fx.projects.push(pr);
 			return json(res, { ...pr, datasets: [], runs: [] }, 201);
 		}
-		const withDetail = (pr) => ({ ...pr, datasets: fx.datasets.filter((d) => d.project === pr.id), runs: fx.runs.filter((r) => r.project === pr.id).map((r) => ({ ...r, checkpoints: [] })) }); // runs of a project carry no checkpoints
-		if (!b) return json(res, fx.projects.map((pr) => ({ ...pr, datasets: [], runs: [] }))); // the list carries no details
-		const pr = fx.projects.find((x) => String(x.id) === b);
+		const withDetail = (pr) => ({ ...pr, datasets: system.view(me, fx.datasets).filter((d) => d.project === pr.id), runs: system.view(me, fx.runs).filter((r) => r.project === pr.id).map((r) => ({ ...r, checkpoints: [] })) }); // runs of a project carry no checkpoints
+		const mine = system.view(me, fx.projects);
+		if (!b) return json(res, mine.map((pr) => ({ ...pr, datasets: [], runs: [] }))); // the list carries no details
+		const pr = mine.find((x) => String(x.id) === b);
 		return pr ? json(res, withDetail(pr)) : json(res, { error: 'no such training' }, 404);
 	}
 	if (a === 'ollama' && b === 'models' && !c && m === 'GET') {
@@ -304,7 +318,7 @@ http.createServer(async (req, res) => {
 		project.name = name;
 		return json(res, { ...project, stage: project.stage ?? 'train', next: '', datasets: [], runs: [], hidden: { train: [], evaluate: [], release: [] } });
 	}
-	if (a === 'evaluations' && !b && m === 'GET') return json(res, fx.evaluations ?? []);
+	if (a === 'evaluations' && !b && m === 'GET') return json(res, system.view(me, fx.evaluations ?? []));
 	if (a === 'checkpoints' && b === 'delete' && m === 'POST') {
 		const path = typeof body.path === 'string' ? body.path : '';
 		const found = (fx.checkpoints ?? []).some((c) => c.path === path)
@@ -381,7 +395,7 @@ http.createServer(async (req, res) => {
 			scheduleExport(item);
 			return json(res, item, 201);
 		}
-		return json(res, { models: fx.models, checkpoints: fx.checkpoints, ollama: fx.ollama_models ?? [], ollama_error: null });
+		return json(res, { models: fx.models, checkpoints: system.view(me, fx.checkpoints), ollama: fx.ollama_models ?? [], ollama_error: null });
 	}
 	if (a === 'ollama' && b === 'delete' && m === 'POST') {
 		const name = normalizeName(body.name);
@@ -413,7 +427,7 @@ http.createServer(async (req, res) => {
 			fx.datasets.push(n);
 			return json(res, { id: n.id, rows: 1200, format: 'messages', errors: n.errors, sample: [{ messages: [{ role: 'user', content: 'Hello' }, { role: 'assistant', content: 'Hi' }] }] }, 201);
 		}
-		if (!b) return json(res, fx.datasets);
+		if (!b) return json(res, system.view(me, fx.datasets));
 		const d = fx.datasets.find((x) => x.id === b);
 		if (!d) return json(res, { error: 'no such dataset' }, 404);
 		return json(res, { ...d, ...(d.importable ? { rows: 12, format: 'messages' } : {}), ...(d.report ? { report: d.report } : {}), sample: [{ messages: [{ role: 'user', content: 'What is the minimum trace width?' }, { role: 'assistant', content: 'It depends on the current and the copper weight.' }] }] });
@@ -435,6 +449,14 @@ http.createServer(async (req, res) => {
 		return json(res, { error: c === 'import' ? 'this source holds other files than JSONL: prepare it instead' : 'this source holds only JSONL files: import it instead' }, 400);
 	}
 	if (a === 'recipes') return json(res, fx.recipes);
+	if (a === 'presets') {
+		const [command, name] = [url.searchParams.get('command'), url.searchParams.get('name')];
+		const others = (c, n) => (fx.presets ?? []).filter((x) => x.command !== c || x.name !== n);
+		if (m === 'GET') return json(res, (fx.presets ?? []).filter((x) => !command || x.command === command));
+		if (m === 'DELETE') return (fx.presets = others(command, name)), json(res, { deleted: name });
+		const preset = { command: body.command, name: body.name, overrides: body.overrides, created: new Date().toISOString() };
+		return (fx.presets = [...others(body.command, body.name), preset]), json(res, preset, 201);
+	}
 	if (a === 'schema') return json(res, schema);
 	if (a === 'downloads') return fx.online ? json(res, { id: 'r4' }, 201) : json(res, { error: 'Downloads are off.' }, 403);
 	if (a === 'runs') {
@@ -448,7 +470,7 @@ http.createServer(async (req, res) => {
 			fx.runs.push(r);
 			return json(res, r, 201);
 		}
-		if (!b) return json(res, url.searchParams.has('project') ? fx.runs.filter((r) => String(r.project) === url.searchParams.get('project')) : fx.runs);
+		if (!b) return json(res, system.view(me, url.searchParams.has('project') ? fx.runs.filter((r) => String(r.project) === url.searchParams.get('project')) : fx.runs));
 		if (c === 'events') return events(req, res, b);
 		if (c === 'export') {
 			const r = fx.runs.find((x) => String(x.id) === b);
@@ -500,7 +522,7 @@ http.createServer(async (req, res) => {
 			r.status = 'cancelled';
 			return json(res, r);
 		}
-		const r = fx.runs.find((x) => String(x.id) === b);
+		const r = system.view(me, fx.runs).find((x) => String(x.id) === b);
 		return r ? json(res, r) : json(res, { error: 'no such run' }, 404);
 	}
 	json(res, { error: 'Not found.' }, 404);

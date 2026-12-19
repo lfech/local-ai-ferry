@@ -137,7 +137,7 @@ def swift_responses(model, backend, prompts, work):
         raise RuntimeError(tail or f"swift infer exited with {done.returncode}")
     responses = []
     try:
-        lines = result_file.read_text(encoding="utf-8").splitlines()
+        lines = result_file.read_text(encoding="utf-8").split("\n")
     except OSError as exc:
         raise RuntimeError(f"swift infer wrote no result file: {exc}") from exc
     for line in lines:

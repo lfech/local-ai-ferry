@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { ACTIVE, api, type Dataset, type Id, type Source, type Upload } from './api';
-	import { app } from './app.svelte';
+	import { app, can } from './app.svelte';
 	import { bytes } from './util';
 
 	// The subfolders of the dataset sources (`[research.ui] sources_dir`, /sources, read-only). A folder with only JSONL
@@ -108,7 +108,7 @@
 						<td>
 							{#if s.mode === 'import'}
 								<button class="btn" disabled={busy !== ''} onclick={() => importSource(s)}>{busy === s.name ? 'Importing...' : 'Import'}</button>
-							{:else}
+							{:else if can('r.run')}
 								<button class="btn" disabled={busy !== '' || running(s) || !app.prepare} title={app.prepare ? '' : 'Data preparation is off: the administrator can set [research.ui] prepare = true.'} onclick={() => prepare(s)}>{busy === s.name ? 'Starting...' : running(s) ? 'Preparing...' : 'Prepare'}</button>
 							{/if}
 						</td>

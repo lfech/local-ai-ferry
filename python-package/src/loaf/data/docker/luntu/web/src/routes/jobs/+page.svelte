@@ -1,9 +1,11 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api, ACTIVE, type Run } from '../../lib/api';
-	import { app, fail, projectName } from '../../lib/app.svelte';
+	import { app, can, fail, projectName } from '../../lib/app.svelte';
 	import { runDetail, runTitle, when } from '../../lib/util';
 	import Icon from '../../lib/Icon.svelte';
+	import SortHead from '../../lib/SortHead.svelte';
+	import { Sort } from '../../lib/sort.svelte';
 
 	type SortKey = 'type' | 'name' | 'project' | 'status' | 'created';
 
@@ -12,8 +14,7 @@
 	let nameFilter = $state('');
 	let projectFilter = $state('all');
 	let statusFilter = $state('all');
-	let sortKey = $state<SortKey>('created');
-	let sortDir = $state<'asc' | 'desc'>('desc');
+	const sort = new Sort<SortKey>('created', { created: -1 });
 
 	const load = () => api.runs().then((r) => (runs = r)).catch(fail);
 	let deleting = $state<string | null>(null);
@@ -86,12 +87,7 @@
 				&& (projectFilter === 'all' || projectKey(r) === projectFilter)
 				&& (!needle || name.includes(needle));
 		});
-		const direction = sortDir === 'asc' ? 1 : -1;
-		return [...filtered].sort((a, b) => {
-			const left = sortingText(a, sortKey).toLowerCase();
-			const right = sortingText(b, sortKey).toLowerCase();
-			return direction * left.localeCompare(right) || String(a.id).localeCompare(String(b.id));
-		});
+		return sort.rows(filtered, (r, key) => sortingText(r, key).toLowerCase(), (r) => String(r.id));
 	});
 	const filtersActive = $derived.by(() => typeFilter !== 'all' || nameFilter.trim() !== ''
 		|| projectFilter !== 'all' || statusFilter !== 'all');
@@ -101,16 +97,6 @@
 		projectFilter = 'all';
 		statusFilter = 'all';
 	}
-	function sortBy(key: SortKey) {
-		if (sortKey === key) sortDir = sortDir === 'asc' ? 'desc' : 'asc';
-		else {
-			sortKey = key;
-			sortDir = 'asc';
-		}
-	}
-	const ariaSort = (key: SortKey) =>
-		sortKey === key ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none';
-	const arrow = (key: SortKey) => (sortKey === key ? (sortDir === 'asc' ? '▲' : '▼') : '');
 </script>
 
 <div class="page">
@@ -156,18 +142,18 @@
 				<table data-testid="runs-table">
 					<thead>
 						<tr>
-							<th aria-sort={ariaSort('name')}><button class="sort" data-testid="runs-sort-name" onclick={() => sortBy('name')}>Name {arrow('name')}</button></th>
-							<th aria-sort={ariaSort('type')}><button class="sort" data-testid="runs-sort-type" onclick={() => sortBy('type')}>Type {arrow('type')}</button></th>
-							<th aria-sort={ariaSort('project')}><button class="sort" data-testid="runs-sort-project" onclick={() => sortBy('project')}>Training {arrow('project')}</button></th>
-							<th aria-sort={ariaSort('status')}><button class="sort" data-testid="runs-sort-status" onclick={() => sortBy('status')}>Status {arrow('status')}</button></th>
-							<th aria-sort={ariaSort('created')}><button class="sort" data-testid="runs-sort-created" onclick={() => sortBy('created')}>Started {arrow('created')}</button></th>
+							<SortHead {sort} key="name" label="Name" testid="runs-sort-name" />
+							<SortHead {sort} key="type" label="Type" testid="runs-sort-type" />
+							<SortHead {sort} key="project" label="Training" testid="runs-sort-project" />
+							<SortHead {sort} key="status" label="Status" testid="runs-sort-status" />
+							<SortHead {sort} key="created" label="Started" testid="runs-sort-created" />
 							<th></th>
 						</tr>
 					</thead>
 					<tbody>
 						{#each visible as r (r.id)}
 							<tr data-testid="run-row" data-run-id={r.id} data-run-type={runType(r).key}>
-								<td><a href="#/jobs/{r.id}">{runName(r)}</a>{#if runSubtitle(r)}<div class="muted small">{runSubtitle(r)}</div>{/if}</td>
+								<td><a href="#/jobs/{r.id}">{runName(r)}</a>{#if runSubtitle(r)}<div class="muted small">{runSubtitle(r)}</div>{/if}{#if r.owner}<div class="muted small">{r.owner.name}</div>{/if}</td>
 								<td><span class="pill">{runType(r).label}</span></td>
 								<td>{projectLabel(r)}</td>
 								<td>
@@ -176,9 +162,9 @@
 								</td>
 								<td class="muted">{when(r.created)}</td>
 								<td class="actions">
-									<button class="btn ghost icon-btn danger" title={ACTIVE.includes(r.status) ? 'Cancel the job before deleting it' : 'Delete job'}
+									{#if !r.read_only && can('r.run')}<button class="btn ghost icon-btn danger" title={ACTIVE.includes(r.status) ? 'Cancel the job before deleting it' : 'Delete job'}
 										aria-label="Delete job {r.id}" data-testid="job-delete" disabled={ACTIVE.includes(r.status) || deleting === String(r.id)}
-										onclick={() => removeRun(r)}><Icon name="trash" /></button>
+										onclick={() => removeRun(r)}><Icon name="trash" /></button>{/if}
 								</td>
 							</tr>
 						{/each}
@@ -193,11 +179,6 @@
 	.card.row { align-items: flex-end; padding: 12px 14px; }
 	.field { flex: 1 1 140px; }
 	.field.search { flex: 2 1 220px; }
-	.sort {
-		background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer;
-		display: inline-flex; align-items: center; gap: 4px; text-align: left;
-	}
-	.sort:hover { color: var(--text); }
 	.actions { white-space: nowrap; text-align: right; }
 	.icon-btn { padding: 4px 6px; }
 </style>

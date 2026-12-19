@@ -1,27 +1,23 @@
 """Research training: the MS-SWIFT worker image, Luntu's support and the export of checkpoints to chat models.
 
-[research.training] enabled = true builds loaf/swift and turns on loaf research export. Luntu, the research web UI,
-trains and evaluates through its runner, which starts MS-SWIFT workers; loaf only converts a checkpoint of the ui/
+[research.training] enabled = true builds loaf/swift and turns on Luntu's Research section and loaf research export.
+Luntu trains and evaluates through its runner, which starts MS-SWIFT workers; loaf only converts a checkpoint of the ui/
 folder to a GGUF file in one disposable worker container without a network, and registers that file with Ollama.
-[research.ui] starts Luntu; insight.py plans its lifecycle.
+luntu.py prepares and starts Luntu itself.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 import hashlib
-import importlib.util
 import json
 import os
-import secrets
-import stat
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
-import sys
 from typing import Sequence
 
-from . import assets, config, locks, models, setup
+from . import assets, config, models
 
 # The worker image: Luntu's runner starts it for training jobs, and the export and measurement commands use it.
 IMAGE = "loaf/swift"
@@ -30,22 +26,9 @@ UI_IMAGE = "loaf/luntu"
 # The optional data-preparation worker image (RUI-15), built by its own service while [research.ui] prepare is true.
 PREPARE_IMAGE = "loaf/dataprep"
 PREPARE_SERVICE = "research-dataprep"
-# Luntu itself, which has no route out and no Docker socket.
-UI_SERVICE = "research-ui"
-# The only research service with the Docker socket; it starts the workers.
-RUNNER_SERVICE = "luntu-runner"
-# The published sign-in gate in front of Luntu, which has no accounts of its own.
-GATE_SERVICE = "research-ui-gate"
 # Builds the worker image and never runs: a service of its own, because Luntu's service builds loaf/luntu.
 WORKER_SERVICE = "research-worker"
-GATE_SCRIPT = assets.DATA_DIR / "docker/luntu/gate.py"
-# The secrets that loaf generates when [research.ui] is enabled, beside the accounts file in the secrets folder: the key
-# that signs the gate's account headers (the gate and Luntu read it) and the bearer key of Luntu's calls to the runner
-# (Luntu and the runner read it), and the plain-text passwords that no container reads.
-SIGNING_KEY = "research-ui-signing" + config.SECRET_SUFFIX
-RUNNER_KEY = "research-ui-runner" + config.SECRET_SUFFIX
-PASSWORDS_FILE = "research-ui-passwords" + config.SECRET_SUFFIX
-# Luntu runs as this user, so it must be able to read both keys and write its volume.
+# Luntu runs as this user, which owns its volume's folders.
 UI_USER = 1000
 # Luntu's own volume, which holds its ledger of projects, datasets and runs.
 STATE_VOLUME = "luntu"
@@ -55,7 +38,7 @@ DATASETS_VOLUME = "research-datasets"
 SAMPLES_FOLDER = "samples"
 # Beside samples/: the digest of the files that it was copied from.
 SAMPLES_DIGEST = ".samples.sha256"
-# The network with a route out that only a download worker joins, while [research.ui] online is true.
+# The network with a route out that only a download worker joins, while the deployment is online.
 ONLINE_NETWORK = "research-online"
 VOLUME = "models-training"
 WORKER_USER = "1000:1000"
@@ -223,141 +206,6 @@ def download_output(project: Path, namespace: str, path: str, target: Path, *, v
         run(command, project, verbose=verbose, what=f"Copying {path}", stdout=output)
 
 
-# --- Luntu accounts: the gate's accounts file, which the loaf administrator manages with loaf research ui-account ---
-ACCOUNTS_HEADER = ("# Luntu accounts of the sign-in gate: NAME:scrypt hash. Manage them with\n"
-                   "# loaf research ui-account NAME [--remove]; the gate reads this file when it starts.\n")
-PASSWORDS_HEADER = "# Luntu passwords in plain text: NAME:password, for loaf secrets -v. Keep this file private.\n"
-
-
-# The gate script also hashes and reads the accounts on the launcher's side, so that both use one format.
-def gate_module():
-    spec = importlib.util.spec_from_file_location("loaf_research_ui_gate", GATE_SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-# The accounts file of [research.ui], resolved against the project like the other secret files.
-def accounts_file(project: Path, settings: config.Settings) -> Path:
-    return assets.deployment_path(project, settings.research_ui_accounts_file)
-
-
-# The accounts by name; a missing file has none.
-def read_accounts(path: Path) -> dict[str, str]:
-    if not path.exists():
-        return {}
-    try:
-        return gate_module().parse_accounts(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, ValueError) as exc:
-        raise TrainingError(f"Cannot read the Luntu accounts file {path}: {exc}") from exc
-
-
-# The generated passwords in plain text, beside the accounts file, for loaf secrets -v. No container mounts it.
-def passwords_file(path: Path) -> Path:
-    return path.with_name(PASSWORDS_FILE)
-
-
-# Luntu's two keys, beside the accounts file: the gate's signing key and the runner's bearer key.
-def ui_keys(project: Path, settings: config.Settings) -> tuple[Path, Path]:
-    accounts = accounts_file(project, settings)
-    return accounts.with_name(SIGNING_KEY), accounts.with_name(RUNNER_KEY)
-
-
-# The passwords by account name; empty when the file is missing.
-def read_passwords(path: Path) -> dict[str, str]:
-    try:
-        lines = passwords_file(path).read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
-        return {}
-    except (OSError, UnicodeDecodeError) as exc:
-        raise TrainingError(f"Cannot read the Luntu passwords: {exc}") from exc
-    return {name: password for name, separator, password in (line.partition(":") for line in lines)
-            if separator and not name.startswith("#")}
-
-
-# The stored password of an account, or None without one that still fits its hash.
-def stored_password(path: Path, name: str) -> str | None:
-    password, stored = read_passwords(path).get(name), read_accounts(path).get(name)
-    return password if password and stored and gate_module().verify_password(password, stored) else None
-
-
-# The mode of a file that the gate reads: owner-only, and in the system deployment (a setgid directory, as CFG-5 has
-# it) also readable by the group of the administrators, because any of them may restart the gate.
-def shared_mode(path: Path) -> int:
-    return 0o640 if locks.shared_directory(path.parent) else 0o600
-
-
-# Write an accounts or passwords file atomically, owner-only; the accounts file follows shared_mode (RUI-3).
-def write_accounts(path: Path, accounts: dict[str, str], header: str = ACCOUNTS_HEADER, *, shared: bool = True) -> None:
-    setup.make_secrets_directory(path.parent)
-    pending = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        if shared:
-            os.fchmod(descriptor, shared_mode(path))
-        with os.fdopen(descriptor, "w", encoding="utf-8") as file:
-            file.write(header + "".join(f"{name}:{stored}\n" for name, stored in sorted(accounts.items())))
-        pending.replace(path)
-    finally:
-        pending.unlink(missing_ok=True)
-
-
-# Check an account name: lower-case letters, digits, dots, hyphens and underscores.
-def account_name(value: str) -> str:
-    if not gate_module().ACCOUNT_NAME.fullmatch(value):
-        raise TrainingError(f"{value!r} is not a valid Luntu account name: use lower-case letters, digits, dots, "
-                            "hyphens and underscores, starting with a letter or digit, at most 64 characters.")
-    return value
-
-
-# Create an account or give an existing one a new password; returns the generated password and whether it existed.
-def set_account(path: Path, name: str) -> tuple[str, bool]:
-    import secrets
-
-    accounts = read_accounts(path)
-    password = secrets.token_urlsafe(18)
-    existed = account_name(name) in accounts
-    accounts[name] = gate_module().hash_password(password)
-    write_accounts(path, accounts)
-    write_accounts(passwords_file(path), {**read_passwords(path), name: password}, PASSWORDS_HEADER, shared=False)
-    return password, existed
-
-
-# Remove an account; a name that has none is an error.
-def remove_account(path: Path, name: str) -> None:
-    accounts = read_accounts(path)
-    if account_name(name) not in accounts:
-        raise TrainingError(f"Luntu has no account {name}.")
-    del accounts[name]
-    write_accounts(path, accounts)
-    passwords = read_passwords(path)
-    if passwords.pop(name, None) is not None:
-        write_accounts(passwords_file(path), passwords, PASSWORDS_HEADER, shared=False)
-
-
-# The account that starting Luntu creates when it has none (RUI-2).
-DEFAULT_ACCOUNT = "admin"
-
-
-# Luntu starts only behind its gate, and the gate only with at least one account: without any, create admin with a
-# generated password and print it once; loaf secrets -v shows it again. A dry run only says so.
-def ensure_accounts(path: Path, *, dry_run: bool = False) -> None:
-    if read_accounts(path):
-        return
-    if dry_run:
-        print(f"Would create the Luntu account {DEFAULT_ACCOUNT} in {path}: Luntu has none.", flush=True)
-        return
-    password, _ = set_account(path, DEFAULT_ACCOUNT)
-    print(f"Luntu had no accounts: created {DEFAULT_ACCOUNT} in {path}.\nPassword: {password}\n"
-          "Hand it over on a trusted channel. loaf secrets -v shows it again.", flush=True)
-
-
-def require_accounts(path: Path) -> None:
-    if not read_accounts(path):
-        raise TrainingError(f"Luntu has no accounts in {path}. Create one with "
-                            "loaf research ui-account NAME.")
-
-
 # --- Preparing the worker ---
 # Refuse the commands while training is off.
 def require_enabled(settings: config.Settings) -> None:
@@ -396,17 +244,6 @@ def ensure_sources_dir(project: Path, settings: config.Settings) -> None:
     folder.chmod(0o755 if os.getuid() != UI_USER else 0o700)
 
 
-# Create hub/ in the research models volume, where Luntu's model download workers write.
-def prepare_downloads(project: Path, namespace: str, *, verbose: int = 0) -> None:
-    from .transfer import ensure_compose_volume
-
-    ensure_compose_volume(project, namespace, "models-research")
-    command = [*base_command(user="0:0"), "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE",
-               "-v", f"{namespace}-models-research:/models", "--entrypoint", "sh", models.image_name(namespace), "-c",
-               f"mkdir -p /models/hub && chown {WORKER_USER} /models/hub"]
-    run(command, project, verbose=verbose, what="Preparing the model download folder")
-
-
 # The settings layers' dataset files as one tar stream: every file read-only (0444) and owned by Luntu's user.
 def samples_archive(layer_dirs: Sequence[Path]) -> bytes:
     import io
@@ -438,70 +275,12 @@ def running_workers(project: Path, namespace: str) -> list[str]:
     return result.stdout.split() if result.returncode == 0 else []
 
 
-# Bring samples/ of the research datasets volume to the settings layers' datasets, owned by Luntu's user and
-# read-only. A running worker mounts samples/, and replacing the folder would leave it an empty one, so the copy is
-# skipped when the files are unchanged (a digest in the volume says so), and with a warning when workers run. The new
-# folder is complete before it takes the old one's place, and online mode adds hub/ for the dataset download
-# workers. The files travel as a tar stream into a disposable container, which has no network (RUI-5, RUI-7).
-def copy_samples(project: Path, namespace: str, layer_dirs: Sequence[Path], *, online: bool, verbose: int = 0) -> None:
-    from .transfer import ensure_compose_volume
-
-    archive = samples_archive(layer_dirs)
-    digest = samples_digest(layer_dirs)
-    ensure_compose_volume(project, namespace, DATASETS_VOLUME)
-    mount = ["-v", f"{namespace}-{DATASETS_VOLUME}:/datasets"]
-    current = subprocess.run([*base_command(user="0:0"), *mount, "--entrypoint", "cat", models.image_name(namespace),
-                              f"/datasets/{SAMPLES_DIGEST}"], cwd=project, check=False, stdout=subprocess.PIPE,
-                             stderr=subprocess.DEVNULL, text=True)
-    changed = current.returncode != 0 or current.stdout.strip() != digest
-    if changed and (workers := running_workers(project, namespace)):
-        print(f"Warning: the sample datasets changed, but {len(workers)} training worker(s) run and use them. "
-              "Luntu keeps the earlier samples until they end; run loaf restart research afterwards.", file=sys.stderr,
-              flush=True)
-        changed = False
-    script = ("set -eu; cd /datasets; "
-              + ("rm -rf .samples-new .samples-old; mkdir .samples-new; tar -xf - -C .samples-new --numeric-owner; "
-                 f"chown -R {UI_USER}:{UI_USER} .samples-new; chmod 0555 .samples-new; "
-                 f"if [ -e {SAMPLES_FOLDER} ]; then mv {SAMPLES_FOLDER} .samples-old; fi; "
-                 f"mv .samples-new {SAMPLES_FOLDER}; rm -rf .samples-old; "
-                 f"echo {digest} > {SAMPLES_DIGEST}; " if changed else "cat > /dev/null; ")
-              + f"chown {UI_USER}:{UI_USER} /datasets"
-              + (f"; mkdir -p hub; chown {UI_USER}:{UI_USER} hub" if online else ""))
-    # FOWNER: chmod and tar act on files that Luntu's user owns.
-    command = [*base_command(user="0:0"), "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE", "--cap-add", "FOWNER",
-               "-i", *mount,
-               "--entrypoint", "sh", models.image_name(namespace), "-c", script]
-    run(command, project, verbose=verbose, what="Copying the sample datasets", input=archive if changed else b"",
-        stderr=subprocess.PIPE)
-
-
-# Create Luntu's two secrets when they are missing. They are bind-mounted Compose secrets that keep their host owner and
-# mode, so Luntu and the runner read them as root before Luntu drops to uid 1000, and the gate reads the signing key as
-# the accounts file's owner (see gate_user). Existing files are never
-# replaced: a new signing key would only sign everybody out, and a
-# new runner key needs a restart of both services, which loaf run does.
-def ensure_ui_keys(project: Path, settings: config.Settings) -> list[Path]:
-    paths = list(ui_keys(project, settings))
-    for path in paths:
-        if path.exists() and not path.is_file():
-            raise TrainingError(f"{path} must be a regular file.")
-        if not path.exists():
-            setup.make_secrets_directory(path.parent)
-            pending = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-            try:
-                descriptor = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                os.fchmod(descriptor, shared_mode(path))
-                with os.fdopen(descriptor, "w", encoding="ascii") as file:
-                    # 32 random bytes as hexadecimal text, without a newline, so that it stays printable ASCII.
-                    file.write(secrets.token_hex(32))
-                # Linking publishes the file only if no concurrent run created it first.
-                try:
-                    os.link(pending, path)
-                except FileExistsError:
-                    pass
-            finally:
-                pending.unlink(missing_ok=True)
-    return paths
+# The digest that samples/ of the research datasets volume has now, or None. `image` is a local image with cat.
+def stored_samples_digest(project: Path, namespace: str, image: str) -> str | None:
+    result = subprocess.run([*base_command(user="0:0"), "-v", f"{namespace}-{DATASETS_VOLUME}:/datasets:ro", "--entrypoint",
+                             "cat", image, f"/datasets/{SAMPLES_DIGEST}"], cwd=project, check=False,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    return result.stdout.strip() if result.returncode == 0 else None
 
 
 # The Compose network of the download workers: it has a route out and no service joins it. Compose creates only the
@@ -514,50 +293,15 @@ def ensure_online_network(project: Path, namespace: str) -> None:
                                  "--label", f"com.docker.compose.network={ONLINE_NETWORK}", name], cwd=project)
 
 
-# The user that the research gate runs as, with no capability: the owner of the accounts file, in that file's group.
-# The bind-mounted secrets keep their host owner and mode, so the signing key must be readable by this user: owned by
-# it, or readable by the group that the container adds. A key that the owner could not read is refused before any change.
-def gate_user(project: Path, settings: config.Settings) -> tuple[str, str]:
-    accounts, key = accounts_file(project, settings), ui_keys(project, settings)[0]
-    try:
-        owner, mode = accounts.stat(), key.stat()
-    except OSError as exc:
-        raise TrainingError(f"Cannot read the owner of the Luntu accounts file and signing key: {exc}") from exc
-    if not (mode.st_mode & 0o004 or mode.st_mode & 0o040 or (mode.st_uid == owner.st_uid and mode.st_mode & 0o400)):
-        raise TrainingError(f"The research gate runs as the owner of {accounts} (uid {owner.st_uid}) and cannot read "
-                            f"{key}: owner uid {mode.st_uid}, mode {stat.S_IMODE(mode.st_mode):04o}. Make both files "
-                            "belong to one account, or let the group read the key.")
-    return f"{owner.st_uid}:{owner.st_gid}", str(mode.st_gid)
-
-
-# Create Luntu's own volume, which holds its ledger, owned by the user that Luntu runs as.
-def prepare_state_volume(project: Path, namespace: str, *, verbose: int = 0) -> None:
-    from .transfer import ensure_compose_volume
-
-    ensure_compose_volume(project, namespace, STATE_VOLUME)
-    command = [*base_command(user="0:0"), "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE",
-               "-v", f"{namespace}-{STATE_VOLUME}:/state", "--entrypoint", "sh", models.image_name(namespace), "-c",
-               f"chown {UI_USER}:{UI_USER} /state"]
-    run(command, project, verbose=verbose, what="Preparing Luntu's volume")
-
-
-# Prepare what Luntu's containers need: an account for the gate, the two secrets, its folder in the training volume,
-# its state volume, the sample datasets and, with online downloads, their folders and network.
-def prepare_ui(project: Path, namespace: str, settings: config.Settings, layer_dirs: Sequence[Path], *,
-               verbose: int = 0) -> None:
-    require_accounts(accounts_file(project, settings))
-    ensure_sources_dir(project, settings)
-    sources_dir = ui_sources_dir(project, settings)
-    if sources_dir is not None and not sources_dir.is_dir():
-        raise TrainingError(f"[research.ui] sources_dir {sources_dir} is not a folder.")
-    ensure_ui_keys(project, settings)
-    gate_user(project, settings)
-    prepare_volume(project, namespace, verbose=verbose)
-    prepare_state_volume(project, namespace, verbose=verbose)
-    copy_samples(project, namespace, layer_dirs, online=settings.research_ui_online, verbose=verbose)
-    if settings.research_ui_online:
-        prepare_downloads(project, namespace, verbose=verbose)
-        ensure_online_network(project, namespace)
+# End the online downloads that still run and remove their network, when the deployment goes offline (CTL-4).
+def close_online_network(project: Path, namespace: str) -> None:
+    name = f"{namespace}_{ONLINE_NETWORK}"
+    workers = subprocess.run(["docker", "ps", "--quiet", "--filter", f"network={name}"], cwd=project, check=False,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout.split()
+    if workers:
+        subprocess.run(["docker", "stop", *workers], cwd=project, check=False, stdout=subprocess.DEVNULL)
+    subprocess.run(["docker", "network", "rm", name], cwd=project, check=False, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
 
 
 # --- The export ---
@@ -865,6 +609,38 @@ def keep_version(project: Path, namespace: str, name: str, version: str, contain
     return target
 
 
+# The saved definition and its entry note follow the new name; the note stays when it says where the model came from.
+RENAME_SCRIPT = f"""cd {OLLAMA_CONFIG}
+ollama cp "$1" "$2" >&2
+ollama show --modelfile "$2" > "$2.model.tmp"
+mv -- "$2.model.tmp" "$2.model"
+if [ -f "$1.loaf.json" ]; then mv -- "$1.loaf.json" "$2.loaf.json"; fi
+ollama rm "$1" >/dev/null 2>&1
+rm -f -- "$1.model"
+"""
+
+
+# Give a chat model another name in Ollama; an export of Luntu or loaf keeps its record under the new name (MOD-8).
+def rename_chat(project: Path, namespace: str, source: str, target: str, container: str | None, *,
+                verbose: int = 0) -> None:
+    require_ollama(container)
+    if not chat_exists(project, namespace, source, container):
+        raise TrainingError(f"Ollama has no chat model {source}.")
+    if source == target:
+        raise TrainingError(f"The model has the name {target} already.")
+    entries = outputs(project, namespace, container=container, verbose=verbose)
+    if find_export(entries, target) or chat_exists(project, namespace, target, container):
+        raise TrainingError(f"{target} exists already. Choose another name.")
+    change_ollama(project, container, RENAME_SCRIPT, source, target, what=f"Renaming {source}", verbose=verbose)
+    for entry in entries:
+        if entry.get(IMPORT_RECORD, {}).get("chat") == source:
+            folder = export_folder(target)
+            change_exports(project, namespace, 'mv -- "$1" "$2"', entry["name"], folder,
+                           what=f"Renaming the export {entry['name']}", verbose=verbose)
+            write_output(project, namespace, f"{EXPORTS_FOLDER}/{folder}/{IMPORT_RECORD}",
+                         (json.dumps({**entry[IMPORT_RECORD], "chat": target}, indent=2) + "\n").encode(), verbose=verbose)
+
+
 # Remove a chat model from Ollama with its saved definition and, if it came from an export, its export folder.
 def remove_chat(project: Path, namespace: str, ollama_name: str, container: str | None, *, verbose: int = 0) -> None:
     change_ollama(project, container, REMOVE_SCRIPT, ollama_name, what=f"Removing {ollama_name}", verbose=verbose)
@@ -1075,6 +851,40 @@ def research_models(project: Path, namespace: str, *, verbose: int = 0) -> list[
     command = volume_command(namespace, volume, "/models", "python3", "-c", MODELS_SCRIPT)
     return json.loads(run(command, project, verbose=verbose, what="Listing the research models",
                           stdout=subprocess.PIPE).stdout)
+
+
+# A research model's folder below /models: loaf's own, or hub/NAME for a download of Luntu.
+RESEARCH_NAME = re.compile(r"(hub/)?[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
+
+
+def research_folder(project: Path, namespace: str, name: str) -> str:
+    name = name.removeprefix("/models/")
+    if not RESEARCH_NAME.fullmatch(name) or name == "hub" or not volume_has(
+            project, namespace, f"{namespace}-models-research", "/models", f"/models/{name}"):
+        raise TrainingError(f"There is no research model {name}. 'loaf research list' names them.")
+    return name
+
+
+# A renamed model stays among its kind.
+def new_research_folder(name: str, new: str) -> str:
+    if not RESEARCH_NAME.fullmatch(new) or "/" in new or new == "hub":
+        raise TrainingError("A research model's name uses letters, digits, dots, hyphens and underscores, starts with a "
+                            "letter or digit and has at most 96 characters.")
+    return f"hub/{new}" if name.removeprefix("/models/").startswith("hub/") else new
+
+
+# Refuse to change a research model while a worker may read it.
+def require_idle(project: Path, namespace: str) -> None:
+    if running := running_workers(project, namespace):
+        raise TrainingError(f"{len(running)} training or model job{'s' if len(running) > 1 else ''} of Luntu run. Wait for "
+                            "the end or cancel under Jobs.")
+
+
+# Run a shell script in /models; loaf created its folders as root, Luntu's downloader its own below hub/.
+def change_research(project: Path, namespace: str, script: str, *names: str, what: str, verbose: int = 0) -> None:
+    run([*base_command(user="0:0"), "--cap-add", "DAC_OVERRIDE", "-v", f"{namespace}-models-research:/models", "-i",
+         "--workdir", "/models", "--entrypoint", "sh", models.image_name(namespace), "-ec", script, "sh", *names],
+        project, verbose=verbose, what=what)
 
 
 # One line per research model.

@@ -3,26 +3,32 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { api } from './api';
-	import { app, fail, refreshProjects, setTheme, type Theme } from './app.svelte';
+	import { app, can, fail, mayOpen, refreshProjects, systemPages } from './app.svelte';
+	import type { Entry } from './system';
 	import Icon from './Icon.svelte';
 	import LuntuLogo from './LuntuLogo.svelte';
 
-	let { onnew, onnavigate }: { onnew: () => void; onnavigate: () => void } = $props();
-	let menu = $state(false);
-	let accountBox = $state<HTMLElement | null>(null);
+	let { onnew, onnavigate, onhide, width: sideWidth = $bindable(248) }:
+		{ onnew: () => void; onnavigate: () => void; onhide: () => void; width?: number } = $props();
+	// Research and System fold; the choice is kept per browser.
+	let fold = $state({ research: true, system: true });
 	let trainingMenu = $state<string | null>(null);
 	let editing = $state<string | null>(null);
 	let editName = $state('');
 	let busy = $state(false);
-	let sideWidth = $state(248);
 	let resizing = $state(false);
 
 	onMount(() => {
 		try {
 			const saved = Number(localStorage.getItem('luntu-sidebar-width'));
 			if (Number.isFinite(saved)) sideWidth = Math.min(560, Math.max(180, saved));
+			for (const k of ['research', 'system'] as const) fold[k] = localStorage.getItem(`luntu-fold-${k}`) !== '0';
 		} catch { /* private mode */ }
 	});
+	function toggle(k: 'research' | 'system') {
+		fold[k] = !fold[k];
+		try { localStorage.setItem(`luntu-fold-${k}`, fold[k] ? '1' : '0'); } catch { /* private mode */ }
+	}
 	function startResize(event: PointerEvent) {
 		event.preventDefault();
 		resizing = true;
@@ -92,23 +98,16 @@
 
 	function closeMenu(event: MouseEvent | KeyboardEvent) {
 		if (event instanceof KeyboardEvent) {
-			if (event.key === 'Escape') {
-				menu = false;
-				trainingMenu = null;
-			}
+			if (event.key === 'Escape') trainingMenu = null;
 			return;
 		}
 		if (trainingMenu) trainingMenu = null;
-		if (!menu) return;
-		if (accountBox && !accountBox.contains(event.target as Node)) menu = false;
 	}
-	const themes: { id: Theme; text: string }[] = [
-		{ id: 'system', text: 'System' },
-		{ id: 'light', text: 'Light' },
-		{ id: 'dark', text: 'Dark' }
-	];
 	// The route id (for example /runs/[id]) is stable under the hash router; url.pathname is not.
 	const here = (p: string) => (page.route.id ?? '') === p || (page.route.id ?? '').startsWith(p + '/');
+
+	const research = $derived<Entry>(app.summary?.research ?? { available: true, reason: null });
+	const sub = $derived(systemPages.filter((p) => p.id !== 'overview' && p.see()));
 
 	// GPU summary for the footer: highest memory use, or CPU mode.
 	const gpuText = $derived.by(() => {
@@ -138,49 +137,97 @@
 
 <nav class="side" class:resizing style="width: {sideWidth}px" aria-label="Main">
 	<div class="resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" onpointerdown={startResize}></div>
-	<div class="brand"><span class="logo"><LuntuLogo size={30} /></span><span>Luntu</span></div>
+	<div class="brand"><span class="logo"><LuntuLogo size={30} /></span><span>Luntu</span>
+		<button class="btn ghost hide" aria-label="Hide sidebar" title="Hide sidebar" data-testid="sidebar-hide" onclick={onhide}><Icon name="sidebar" size={18} /></button></div>
 
 	<div class="scroll">
-		<div class="head-row">
-			<div class="head">Training</div>
-			<button class="btn ghost new-plus" aria-label="New training" title="New training" data-testid="new-project"
-				onclick={() => { onnew(); onnavigate(); }}><Icon name="plus" /></button>
-		</div>
-		{#each app.projects as p (p.id)}
-			{#if editing === String(p.id)}
-				<div class="train-edit">
-					<input bind:value={editName} aria-label="Training name" data-testid="training-rename-input" disabled={busy}
-						onkeydown={(e) => { if (e.key === 'Enter') saveRename(String(p.id), p.name); if (e.key === 'Escape') editing = null; }} />
-					<button class="btn ghost" data-testid="training-rename-save" disabled={busy} onclick={() => saveRename(String(p.id), p.name)}>Save</button>
-					<button class="btn ghost" onclick={() => (editing = null)}>Cancel</button>
-				</div>
+		{#snippet outside(name: string, e: Entry | undefined)}
+			{#if !e}
+				<div class="item top locked" aria-disabled="true"><span>{name}</span></div>
+			{:else if e.available && e.url}
+				<a class="item top" data-testid="side-{name.toLowerCase()}" href={e.url} target="_blank" rel="noopener"><span class="grow">{name}</span><Icon name="external" size={13} /></a>
 			{:else}
-				<div class="train-row">
-					<a class="item" data-testid="project-link" class:on={here('/trainings') && page.params.id === String(p.id)} href="#/trainings/{p.id}" onclick={onnavigate}>
-						<Icon name="folder" /> <span class="ellipsis">{p.name}</span>
-					</a>
-					<button class="item more" aria-label="Training actions" aria-haspopup="menu" aria-expanded={trainingMenu === String(p.id)}
-						data-testid="training-menu" onclick={(e) => toggleTrainingMenu(e, String(p.id))}>⋯</button>
-					{#if trainingMenu === String(p.id)}
-						<div class="tmenu card" role="menu">
-							<button class="item" role="menuitem" aria-label="Rename training" title="Rename training" data-testid="training-rename" onclick={(e) => startEdit(e, String(p.id), p.name)}><Icon name="pencil" /></button>
-							<button class="item danger" role="menuitem" aria-label="Delete training" title="Delete training" data-testid="training-delete" disabled={busy}
-								onclick={(e) => removeTraining(e, String(p.id), p.name)}><Icon name="trash" /></button>
-						</div>
-					{/if}
+				<div class="item top locked" data-testid="side-{name.toLowerCase()}" aria-disabled="true" title={e.reason ?? ''}>
+					<span>{name}</span><span class="small muted">{e.reason}</span>
 				</div>
 			{/if}
-		{:else}
-			<div class="muted small pad">No trainings yet.</div>
-		{/each}
+		{/snippet}
 
-		<div class="head">Resources</div>
-		{#each resources as n}
-			<a class="item" class:on={here(n.path)} href={n.href} onclick={onnavigate}><Icon name={n.icon} /> {n.text}</a>
-		{/each}
+		{#if mayOpen('overview')}
+			<a class="item top" class:on={here('/system/overview')} data-testid="side-overview" href="#/system/overview" onclick={onnavigate}>
+				<span class="grow">Overview</span>
+				{#if app.summary}<span class="pill mode" class:ok={app.summary.online}>{app.summary.online ? 'Online' : 'Offline'}</span>{/if}
+			</a>
+		{/if}
+		{@render outside('Chat', app.summary?.chat)}
+		{@render outside('Insight', app.summary?.insight)}
 
-		<div class="head">Evaluation</div>
-		<a class="item" class:on={here('/evaluation')} href="#/evaluation" onclick={onnavigate}><Icon name="chart" /> Evaluation</a>
+		{#if can('r.view') || can('r.all')}
+			{#if research.available}
+				<button class="item top" data-testid="side-research" aria-expanded={fold.research} aria-controls="fold-research" onclick={() => toggle('research')}>
+					<span class="grow">Research</span><span class="chev" class:open={fold.research}><Icon name="chevron" /></span>
+				</button>
+				<div class="fold" class:open={fold.research} inert={!fold.research} id="fold-research"><div class="tree">
+			<div class="head">Training</div>
+			{#each app.projects as p (p.id)}
+				{#if editing === String(p.id)}
+					<div class="train-edit">
+						<input bind:value={editName} aria-label="Training name" data-testid="training-rename-input" disabled={busy}
+							onkeydown={(e) => { if (e.key === 'Enter') saveRename(String(p.id), p.name); if (e.key === 'Escape') editing = null; }} />
+						<button class="btn ghost" data-testid="training-rename-save" disabled={busy} onclick={() => saveRename(String(p.id), p.name)}>Save</button>
+						<button class="btn ghost" onclick={() => (editing = null)}>Cancel</button>
+					</div>
+				{:else}
+					<div class="train-row">
+						<a class="item" data-testid="project-link" class:on={here('/trainings') && page.params.id === String(p.id)} href="#/trainings/{p.id}" onclick={onnavigate}>
+							<Icon name="folder" /> <span class="ellipsis">{p.name}</span>{#if p.owner}<span class="small muted ellipsis">{p.owner.name}</span>{/if}
+						</a>
+						{#if !p.read_only}
+						<button class="item more" aria-label="Training actions" aria-haspopup="menu" aria-expanded={trainingMenu === String(p.id)}
+							data-testid="training-menu" onclick={(e) => toggleTrainingMenu(e, String(p.id))}>⋯</button>
+						{#if trainingMenu === String(p.id)}
+							<div class="tmenu card" role="menu">
+								<button class="item" role="menuitem" aria-label="Rename training" title="Rename training" data-testid="training-rename" onclick={(e) => startEdit(e, String(p.id), p.name)}><Icon name="pencil" /></button>
+								<button class="item danger" role="menuitem" aria-label="Delete training" title="Delete training" data-testid="training-delete" disabled={busy}
+									onclick={(e) => removeTraining(e, String(p.id), p.name)}><Icon name="trash" /></button>
+							</div>
+						{/if}
+						{/if}
+					</div>
+				{/if}
+			{:else}
+				<div class="muted small pad">No trainings yet.</div>
+			{/each}
+			{#if can('r.view')}
+				<button class="item new" data-testid="new-project" onclick={() => { onnew(); onnavigate(); }}><Icon name="plus" size={14} /> New training</button>
+			{/if}
+
+			<div class="head">Resources</div>
+			{#each resources as n}
+				<a class="item" class:on={here(n.path)} href={n.href} onclick={onnavigate}><Icon name={n.icon} /> {n.text}</a>
+			{/each}
+
+			<div class="head">Evaluation</div>
+			<a class="item" class:on={here('/evaluation')} href="#/evaluation" onclick={onnavigate}><Icon name="chart" /> Evaluation</a>
+
+				</div></div>
+			{:else}
+				<div class="item top locked" data-testid="side-research" aria-disabled="true" title={research.reason ?? ''}>
+					<span>Research</span><span class="small muted">{research.reason}</span>
+				</div>
+			{/if}
+		{/if}
+
+		{#if sub.length}
+			<button class="item top" data-testid="side-system" aria-expanded={fold.system} aria-controls="fold-system" onclick={() => toggle('system')}>
+				<span class="grow">System</span><span class="chev" class:open={fold.system}><Icon name="chevron" /></span>
+			</button>
+			<div class="fold" class:open={fold.system} inert={!fold.system} id="fold-system"><div class="tree">
+				{#each sub as p (p.id)}
+					<a class="item" class:on={here('/system/' + p.id)} href="#/system/{p.id}" onclick={onnavigate}>{p.text}</a>
+				{/each}
+			</div></div>
+		{/if}
 	</div>
 
 	<div class="foot">
@@ -191,22 +238,11 @@
 				<div class="muted small">{queueText}</div>
 			</div>
 		</div>
-		<div class="acct" bind:this={accountBox}>
-			<button class="item who" aria-haspopup="menu" aria-expanded={menu} onclick={() => (menu = !menu)}>
-				<Icon name="user" /> <span class="ellipsis">{app.account || 'account'}</span> <span class="spacer"></span><Icon name="gear" />
-			</button>
-			{#if menu}
-				<div class="menu card" role="menu">
-					<div class="small muted">Theme</div>
-					<div class="seg" role="radiogroup" aria-label="Theme">
-						{#each themes as t}
-							<button role="radio" aria-checked={app.theme === t.id} class:on={app.theme === t.id} onclick={() => setTheme(t.id)}>{t.text}</button>
-						{/each}
-					</div>
-					<a class="btn" href="/loaf/logout" data-sveltekit-reload>Sign out</a>
-				</div>
-			{/if}
-		</div>
+		<button class="item who" aria-haspopup="dialog" data-testid="account-open" onclick={() => (app.panel = true)}>
+			<Icon name="user" />
+			<span class="grow"><span class="ellipsis name">{app.account || 'account'}</span><span class="muted small block ellipsis">{app.role}</span></span>
+			<span class="muted small">Account</span>
+		</button>
 	</div>
 </nav>
 
@@ -216,27 +252,39 @@
 	.side { position: relative; width: 248px; background: var(--bg-side); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 12px 10px; gap: 10px; height: 100%; }
 	.resizer { position: absolute; top: 0; right: -3px; width: 7px; height: 100%; cursor: col-resize; z-index: 5; }
 	.resizer:hover, .side.resizing .resizer { background: var(--line); }
+	.hide { position: absolute; right: 8px; top: 12px; padding: 6px; }
 	.brand { font-weight: 700; font-size: 19px; padding: 2px 8px; letter-spacing: 0.2px; display: flex; align-items: center; justify-content: center; gap: 9px; }
 	.logo { flex: none; display: grid; place-items: center; border-radius: 8px; box-shadow: 0 1px 2px rgb(0 0 0 / 0.18); }
-	.head-row { display: flex; align-items: center; justify-content: space-between; padding: 14px 8px 4px; }
-	.head-row .head { padding: 0; }
-	.new-plus { padding: 4px 6px; color: var(--muted); flex: none; }
-	.new-plus:hover { color: var(--text); }
 	.scroll { flex: 1; overflow-y: auto; display: grid; align-content: start; gap: 2px; }
-	.head { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); padding: 14px 8px 4px; }
+	.head { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); padding: 10px 8px 4px; }
 	.item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; color: var(--text); background: none; border: 0; text-align: left; cursor: pointer; width: 100%; }
 	.item:hover { background: var(--bg-hover); text-decoration: none; }
 	.item.on { background: var(--bg-hover); font-weight: 600; }
+	.item.top.on { font-weight: 600; }
+	.item.new { gap: 10px; padding-left: 9px; font-size: 12px; color: var(--muted); }
+	.item.new:hover { color: var(--text); }
+	@media (prefers-reduced-motion: reduce) { .fold, .chev { transition: none; } }
 	.ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 	.pad { padding: 4px 8px; }
-	.foot { border-top: 1px solid var(--line); padding-top: 8px; display: grid; gap: 4px; position: relative; }
+	.foot { border-top: 1px solid var(--line); padding-top: 8px; display: grid; gap: 4px; }
 	.gpu { display: flex; gap: 8px; align-items: center; padding: 4px 8px; line-height: 1.25; }
-	.who { padding: 8px; }
-	.menu { position: absolute; bottom: 52px; left: 0; right: 0; display: grid; gap: 8px; box-shadow: var(--shadow); z-index: 20; }
-	.seg { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-	.seg button { background: none; border: 0; padding: 5px 0; cursor: pointer; }
-	.seg button.on { background: var(--accent); color: var(--accent-ink); }
-	.menu .btn { justify-content: center; }
+	.who { padding: 6px 8px; }
+	.name { display: block; font-weight: 600; }
+	.block { display: block; }
+	.grow { flex: 1; min-width: 0; }
+	.top { font-weight: 600; margin-top: 4px; }
+	.top.locked { display: grid; gap: 1px; color: var(--muted); cursor: not-allowed; }
+	.top.locked:hover { background: none; }
+	.top.locked span:first-child { opacity: 0.8; }
+	.mode { font-weight: 400; }
+	.mode.ok { color: var(--ok); }
+	.chev { display: flex; color: var(--muted); transition: transform 0.22s ease; }
+	.chev.open { transform: rotate(90deg); }
+	/* Folding: the row height animates from 0 to its content; hidden rows leave the tab order (inert). */
+	.fold { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows 0.22s ease, visibility 0s 0.22s; }
+	.fold.open { grid-template-rows: 1fr; visibility: visible; transition-delay: 0s; }
+	.fold > div { min-height: 0; overflow: hidden; }
+	.tree { display: grid; gap: 1px; margin-left: 10px; padding-left: 8px; border-left: 1px solid var(--line); }
 	.train-row { position: relative; display: flex; align-items: center; gap: 2px; }
 	.train-row { border-radius: 8px; }
 	.train-row .item:not(.more) { flex: 1; min-width: 0; }

@@ -1,0 +1,12 @@
+# Added while the host has a system settings folder below the project's own settings (CFG-1): Luntu's command guard reads
+# the same layers as the loaf command.
+services:
+  luntu-guard:
+    environment:
+      LOAF_SYSTEM_CONFIG_DIR: ${LOAF_SYSTEM_DIR:?}
+    volumes:
+      - type: bind
+        source: ${LOAF_SYSTEM_DIR:?}
+        target: ${LOAF_SYSTEM_DIR:?}
+        read_only: true
+        bind: {create_host_path: false}

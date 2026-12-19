@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { api, type Checkpoint, type Models, type Run } from '../../lib/api';
-	import { fail } from '../../lib/app.svelte';
+	import { can, fail } from '../../lib/app.svelte';
 	import { evalLabel, num, runTitle, when } from '../../lib/util';
 	import Icon from '../../lib/Icon.svelte';
 
@@ -77,11 +77,11 @@
 				<div class="row wrap headrow">
 					<div>
 						<strong>{runTitle(g.run)}{#if g.run.title && g.run.title !== runTitle(g.run)} <span class="muted">· {g.run.title}</span>{/if}</strong>
-						<div class="small muted">Job <span class="mono">{g.run.id}</span> · {meta.date} · Model <span class="mono">{meta.model}</span> · Data {meta.data}</div>
+						<div class="small muted">{#if g.run.owner}{g.run.owner.name} · {/if}Job <span class="mono">{g.run.id}</span> · {meta.date} · Model <span class="mono">{meta.model}</span> · Data {meta.data}</div>
 					</div>
 					<span class="spacer"></span>
 					<a class="btn ghost" href="#/jobs/{g.run.id}">Job</a>
-					<a class="btn ghost" href="#/evaluation">Evaluate</a>
+					{#if can('r.run') && !g.run.read_only}<a class="btn ghost" href="#/evaluation">Evaluate</a>{/if}
 				</div>
 				<div class="card" style="padding:0;overflow-x:auto">
 					<table>
@@ -95,8 +95,8 @@
 									{#each keys as k}<td>{c.eval?.[k] !== undefined ? num(c.eval[k]) : ''}</td>{/each}
 									<td>{c.eval_step ?? ''}</td><td>{c.eval_runtime != null ? num(c.eval_runtime) + ' s' : ''}</td>
 									<td>{num(c.eval_samples_per_second ?? undefined)}</td><td>{c.evaluation_source ?? ''}</td>
-									<td class="actions">{#if c.run_id !== undefined}<a href="#/jobs/{c.run_id}">Job</a> <button class="btn ghost" disabled={repeating === c.path} data-testid="evaluation-repeat" onclick={() => repeat(c)}>{repeating === c.path ? 'Repeating...' : 'Repeat'}</button>{/if}
-										<button class="btn ghost icon-btn danger" title="Delete checkpoint" aria-label="Delete checkpoint {c.path}" data-testid="checkpoint-delete" disabled={deletingCheckpoint === c.path} onclick={() => removeCheckpoint(c)}><Icon name="trash" /></button></td>
+									<td class="actions">{#if c.run_id !== undefined}<a href="#/jobs/{c.run_id}">Job</a> {#if can('r.run') && !c.read_only}<button class="btn ghost" disabled={repeating === c.path} data-testid="evaluation-repeat" onclick={() => repeat(c)}>{repeating === c.path ? 'Repeating...' : 'Repeat'}</button>{/if}{/if}
+										{#if !c.read_only && can('r.run')}<button class="btn ghost icon-btn danger" title="Delete checkpoint" aria-label="Delete checkpoint {c.path}" data-testid="checkpoint-delete" disabled={deletingCheckpoint === c.path} onclick={() => removeCheckpoint(c)}><Icon name="trash" /></button>{/if}</td>
 								</tr>
 							{/each}
 						</tbody>

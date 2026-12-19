@@ -13,9 +13,15 @@ PROFILES = tuple(SERVICES)
 # The serving profiles that loaf run starts and loaf stop and loaf restart can select.
 SERVING = ("offline", "online")
 TERMINAL_PROFILE = "terminal"
-# The insight services, OpenLIT and the telemetry collector, and the research services: the MS-SWIFT web interface.
+# The insight services: OpenLIT and the telemetry collector.
 INSIGHT_PROFILE = "insight"
-RESEARCH_PROFILE = "research"
+# Luntu always runs: the web app, the command guard with the settings database, the sign-in gate and the runner, which
+# starts the workers of training and model jobs.
+LUNTU_PROFILE = "luntu"
+UI_SERVICE = "research-ui"
+GUARD_SERVICE = "luntu-guard"
+GATE_SERVICE = "research-ui-gate"
+RUNNER_SERVICE = "luntu-runner"
 TERMINAL_SERVICE = "terminal-server"
 SERVING_WEBUI = ("open-webui", "open-webui-online")
 SERVING_OLLAMA = ("ollama-offline", "ollama-connected")
