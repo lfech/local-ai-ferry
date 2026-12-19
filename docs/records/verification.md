@@ -9,6 +9,14 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-19 02:45 CET — GitHub verification failures
+
+- Local Docker-free suite: 1167 tests OK, 88 skipped.
+- Debian package workflow on Debian 12 and 13: 2 tests OK in 59.7 s, and the generated `/etc/loaf/config.ini` shows
+  `# secret_file = /etc/loaf/secrets/terminal-server.secret`.
+- Targeted package-data, badge and requirement tests: 17 OK. The Python 3.10 fallback and log-prefix regex were not run
+  on a local Python 3.10 interpreter.
+
 ## 2026-12-19 02:30 CET — Prepare file types, notebooks and TSV
 
 - Quick suite: 1166 tests OK, 88 skipped. Dataprep unit tests: 30 OK, 5 opt-in Docker skips. Routing covers the new document/text/JSONL suffixes;

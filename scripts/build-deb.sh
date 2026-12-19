@@ -57,7 +57,7 @@ settings = config.load(defaults)
 config_dir, data_dir = config.package_directories(settings)
 package_config = root / config_dir.relative_to("/")
 package_config.mkdir(parents=True)
-system_key = config_dir / config.TERMINAL_SECRET.name
+system_key = config_dir / Path(*config.TERMINAL_SECRET.parts[1:])
 # Show the system deployment's own paths where they differ from the packaged project defaults.
 displayed = {("terminal_server", "secret_file"): str(system_key)}
 if settings.package_system_create_test_repository:
