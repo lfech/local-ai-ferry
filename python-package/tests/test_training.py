@@ -91,6 +91,8 @@ class SettingsTests(StockDefaultsTestCase):
                 path.mkdir()
             (defaults / "config.ini").write_text("[research.ui]\nsources_dir = data/datasets\n")
             self.assertEqual(config.load(defaults, system, system=True).research_ui_sources_dir, Path("datasets"))
+            self.assertEqual(config.load(defaults, system, system=True, stored={
+                "research.ui.sources_dir": "data/datasets"}).research_ui_sources_dir, Path("datasets"))
             self.assertEqual(config.load(defaults, system).research_ui_sources_dir, Path("data/datasets"))
             (system / "config.ini").write_text("[research.ui]\nsources_dir = /srv/sources\n")
             self.assertEqual(config.load(defaults, system, system=True).research_ui_sources_dir, Path("/srv/sources"))

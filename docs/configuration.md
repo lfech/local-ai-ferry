@@ -418,7 +418,7 @@ describe what a setting does. Change a value in the system or project
 | `[package] code_signature_fail_allow` | `false` | A changed or damaged installation does not run. |
 | `[package] code_signature` | `integrity` | Works with every build, also one signed with a temporary key. `loaf setup signature-key` switches to `authentication`. |
 | `[package] code_signature_key_sha256` | blank | `loaf setup signature-key` pins it. |
-| `[package] code_signature_key_url` | `https://github.com/lfech/local-ai-ferry/releases/download/v0.12.0/loaf-signing-key.pem` | Each GitHub release publishes the public signing key of its own release there. |
+| `[package] code_signature_key_url` | `https://github.com/lfech/local-ai-ferry/releases/download/v0.12.1/loaf-signing-key.pem` | Each GitHub release publishes the public signing key of its own release there. |
 
 [Code signature checks](#code-signature-checks) ·
 [Terminal server network access](terminal-server.md#network-access) ·

@@ -918,7 +918,12 @@ def load(*directories: Path, system: bool = False, stored: Mapping[str, str] | N
             if values.get("research_ui_sources_dir", SOURCES_DIR) == SOURCES_DIR:
                 values["research_ui_sources_dir"] = SYSTEM_SOURCES_DIR
         values.update(_layer_values(directory))
-    values.update(_stored_values(stored or {}))
+    stored_values = _stored_values(stored or {})
+    if (system and stored_values.get("research_ui_sources_dir") == SOURCES_DIR
+            and values.get("research_ui_sources_dir") == SYSTEM_SOURCES_DIR):
+        # Older system databases stored the project-relative default; resolve it inside the system data directory too.
+        stored_values["research_ui_sources_dir"] = SYSTEM_SOURCES_DIR
+    values.update(stored_values)
 
     # system_config selects a layer and is not a deployment setting.
     values.pop("system_config", None)
