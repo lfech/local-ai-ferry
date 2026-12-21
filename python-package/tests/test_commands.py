@@ -472,7 +472,7 @@ class CommandTests(unittest.TestCase):
             preview = commands.build_preview("models.restore", {"type": "models.restore"}, view)
             self.assertEqual(preview["title"], "Restore the default models?")
             self.assertEqual(preview["text"],
-                             "loaf downloads granite-4.0-h-350m:latest and qwen2.5-0.5b-instruct again.")
+                             "loaf downloads granite-4.0-h-350m:latest again.")
         present = self.inventory(
             chat=[{"name": "granite-4.0-h-350m:latest", "source": "hf", "size": 10, "time": None}],
             research=[{"name": "qwen2.5-0.5b-instruct", "path": "/models/qwen2.5-0.5b-instruct", "source": "hf",
