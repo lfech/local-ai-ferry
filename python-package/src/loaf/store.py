@@ -87,7 +87,11 @@ class Store:
                 self.db.execute("ALTER TABLE commands ADD COLUMN progress TEXT")
             database = Path(path)
             if str(database) != ":memory:" and database.exists():
-                database.chmod(0o660)
+                try:
+                    database.chmod(0o660)
+                except OSError:
+                    # The guard opens the owner-created 0660 database through group 1000; it cannot chmod it.
+                    pass
         except sqlite3.Error as exc:
             raise StoreError(f"Cannot open the settings database: {exc}") from exc
         finally:

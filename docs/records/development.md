@@ -9,6 +9,12 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-21 23:58 CET — Guard ignores chmod failure on shared DB
+
+- The guard opens the existing 0660 database as a group member (non-owner) and cannot chmod it; `Store` now ignores
+  EPERM/EACCES from the permission repair so the guard starts cleanly on hosts whose project owner is not UID 1000.
+
+
 ## 2026-12-21 23:50 CET — Code scanning alert fixes
 
 - Mock server passwords/renewed secrets use `node:crypto` random bytes instead of `Math.random`.

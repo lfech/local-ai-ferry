@@ -174,6 +174,53 @@ deployment as [the transfer guide](docs/transfer.md#debian-import) describes.
 
 [Offline behavior](docs/configuration.md#networking-and-offline-operation)
 
+## Development disclosure
+
+Two AI models as agents have assisted with the implementation and verification.
+The author guided the system design and reviewed the functional behavior of the
+Docker Compose deployment and the `loaf` CLI.\
+The author has reviewed but tiny fraction of the code and thus does explicitly
+not state any claim of security, safety, the functional completeness or fitness
+for any type of usage for the software.\
+The project developed solely out of joy from creating things in a fast iterative
+approach with the AI taking the developer role and the author being the system
+engineer.
+
+- Development uses one of the following models, one of:
+  + ChatGPT 6.2 Sol with 'Extra High' reasoning effort
+  + Claude Opus 5.5 with "Extra High" reasoning effort
+  + Deepseek V4.1 Flash 1017
+
+- Final verification and testing before each release use, one of:
+  + ChatGPT 6.2 Sol with 'Max' reasoning effort
+  + Claude Opus 5.5 with "Max" reasoning effort
+  + Deepseek V4.1 Flash 1017
+
+Kimi K3.1 Pro with Kimi VS Code extension burnt all my 5-hour usage tokens in 15 Minutes,
+crashed two times and did write ~ 250 unusable code. Disregarded completely.
+
+I always enjoy getting feedback on my creations. Feel free to ask me anything,
+but also respect, that I am doing this in my free time and might need time to
+answer.
+
+## Support and licensing
+
+For help with an existing deployment, see the [troubleshooting guide](docs/troubleshooting.md).
+See [Contributing](CONTRIBUTING.md) for bug reports and changes, and the
+[security policy](SECURITY.md) for vulnerability reports.
+
+The Local AI Ferry source is distributed under the BSD 3-Clause license.
+Third-party components carry their own license terms.
+
+[Project license](LICENSE.txt) · [Third-party notices](THIRD_PARTY_NOTICES.txt) ·
+[Standalone license](docs/releases.md#standalone-license) · [Commercial use](docs/commercial-use.md)
+
+## Badges refresh
+
+Run `loaf test -v --badges` to refresh the badges whose suites run.
+
+[Test groups and GitHub Actions](docs/specification/testing.md#readme-test-badges)
+
 ## Guides
 
 | Guide | What you will find |
@@ -225,50 +272,3 @@ deployment as [the transfer guide](docs/transfer.md#debian-import) describes.
 | [LLM research author test](docs/proposals/llm-research/author-test.md) | Step-by-step M1 author test on the GPU host with expected results and a results table |
 | [Knowledge-base training evaluation](docs/proposals/llm-research/knowledge.md) | Evaluation of continued pre-training, SFT data generation and Open WebUI knowledge bases for an offline engineering knowledge base, with gaps and decisions for the author |
 | [Knowledge-base training pilot to-do](docs/proposals/llm-research/pilot.md) | Step-by-step pilot for the knowledge-base evaluation: the toolset in use, each step's tools, effort, compute and disk |
-
-## Development disclosure
-
-Two AI models as agents have assisted with the implementation and verification.
-The author guided the system design and reviewed the functional behavior of the
-Docker Compose deployment and the `loaf` CLI.\
-The author has reviewed but tiny fraction of the code and thus does explicitly
-not state any claim of security, safety, the functional completeness or fitness
-for any type of usage for the software.\
-The project developed solely out of joy from creating things in a fast iterative
-approach with the AI taking the developer role and the author being the system
-engineer.
-
-- Development uses one of the following models, one of:
-  + ChatGPT 6.2 Sol with 'Extra High' reasoning effort
-  + Claude Opus 5.5 with "Extra High" reasoning effort
-  + Deepseek V4.1 Flash 1017
-
-- Final verification and testing before each release use, one of:
-  + ChatGPT 6.2 Sol with 'Max' reasoning effort
-  + Claude Opus 5.5 with "Max" reasoning effort
-  + Deepseek V4.1 Flash 1017
-
-Kimi K3.1 Pro with Kimi VS Code extension burnt all my 5-hour usage tokens in 15 Minutes,
-crashed two times and did write ~ 250 unusable code. Disregarded completely.
-
-I always enjoy getting feedback on my creations. Feel free to ask me anything,
-but also respect, that I am doing this in my free time and might need time to
-answer.
-
-## Support and licensing
-
-For help with an existing deployment, see the [troubleshooting guide](docs/troubleshooting.md).
-See [Contributing](CONTRIBUTING.md) for bug reports and changes, and the
-[security policy](SECURITY.md) for vulnerability reports.
-
-The Local AI Ferry source is distributed under the BSD 3-Clause license.
-Third-party components carry their own license terms.
-
-[Project license](LICENSE.txt) · [Third-party notices](THIRD_PARTY_NOTICES.txt) ·
-[Standalone license](docs/releases.md#standalone-license) · [Commercial use](docs/commercial-use.md)
-
-## Badges refresh
-
-Run `loaf test -v --badges` to refresh the badges whose suites run.
-
-[Test groups and GitHub Actions](docs/specification/testing.md#readme-test-badges)
