@@ -31,14 +31,22 @@ trash can deletes a folder. Each is a typed command with its plan, shown in Acti
 
 - Saving or replacing `chats`, `terminals`, `tools`, `telemetry` or the models stops the services that use them and
   starts again those that ran; Luntu keeps running.
-- Replacing a volume empties it only after the archive checks have passed. A restore that fails after that leaves the
-  volume partly restored, so back up the current state first when you may need it.
-- While a research type or Luntu's own `luntu` volume is saved or restored, Luntu pauses: it finishes the requests in
-  flight, closes its ledger and shows only the restore's progress, then reopens, re-reads the restored volumes and
-  loads the page again. The `luntu` type replaces the ledger and the accounts file; the settings database and the
-  secrets of the running deployment stay.
-- A backup made in Luntu carries the standalone launcher only when the installation has one; otherwise the list marks
-  it *no launcher*, and an installed `loaf` imports it. `source` is not offered, as the guard has no checkout tools.
+- Replacing a volume moves its current contents aside into a hidden folder of the same volume before writing the
+  archive, which takes no extra space and is instant. A restore that fails puts the moved contents back and removes
+  what the failed restore wrote; a successful restore deletes the hidden folder. A folder that a service mounts as a
+  subpath keeps its inode.
+- Only replacing Luntu's own `luntu` volume pauses Luntu, and only for that step: it finishes the requests in flight,
+  closes its ledger and shows the restore's progress, then reopens, re-reads the restored volumes and loads the page
+  again. Saving backups and restoring the other research volumes keep Luntu serving. Restoring `config` and `luntu`
+  writes the archived settings and accounts into the live settings database under the guard's write lock: accounts
+  that keep their ID keep their password hash, new ones wait blocked for a new password, and the secrets of the
+  running deployment stay (exports carry no secrets).
+- Every backup made in Luntu carries the standalone launcher, which the Luntu image bundles; it can be imported with
+  `loaf` from the command line, and Luntu restores backups that `loaf` made. `source` is offered when the mounted
+  project is a source checkout, using the `git` in the guard's image.
+- A backup reports its stages (project files, images, volumes, export archive) with the percentage of each stage's
+  data size processed and the overall percentage; the total ETA comes from a small probe backup and extract that
+  measures this host's speed before the backup starts.
 
 
 ## Debian export
@@ -528,8 +536,8 @@ the folder only after the archive is complete. More than one export in a
 minute gets numbered suffixes such as `-2`. Archives use gzip level 4 by
 default. Set `compression_level` under `[transfer]` in `config/config.ini` to
 choose a level from 0 through 9. Export and import stage uncompressed
-members in `/var/tmp` when it is available. Set `TMPDIR` to use a different
-temporary filesystem with enough free space. Allow additional space for the
+members in `/var/tmp` when it is available; the guard stages in its backup folder because its `/tmp` is a small
+tmpfs. Set `TMPDIR` to use a different temporary filesystem with enough free space. Allow additional space for the
 compressed archive at the export destination and for new blobs in the model
 volume. Publishing files and rolling back a source import can require
 short-lived staging on the destination filesystem.

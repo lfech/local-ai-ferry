@@ -1,11 +1,12 @@
 """Progress for service startup and transfer streams on terminals and in logs."""
 
 from contextlib import contextmanager
+from math import ceil
 from shutil import get_terminal_size
 import sys
 from threading import Event, Thread
 from time import monotonic
-from typing import Iterator
+from typing import Callable, Iterator, Sequence
 
 
 # Emit periodic elapsed-time lines only for non-terminal output, where Compose is not redrawing itself.
@@ -49,13 +50,105 @@ def format_bytes(size: float) -> str:
     return f"{size:.1f} TiB"
 
 
+# Format a remaining duration for progress lines.
+def format_duration(seconds: float) -> str:
+    total = max(0, ceil(seconds))
+    if total < 60:
+        return f"{total} s"
+    minutes, remainder = divmod(total, 60)
+    if minutes < 60:
+        return f"{minutes} min {remainder:02d} s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes:02d} min"
+
+
+# Track a backup across its stages by the bytes each stage processes and report overall progress with a total ETA.
+class StageProgress:
+    def __init__(self, stages: Sequence[tuple[str, int]], rate: float, report: Callable[[str], None] | None = None,
+                 interval: float = 0.5) -> None:
+        self.stages = [{"name": name, "total": max(0, int(total)), "processed": 0, "finished": False}
+                       for name, total in stages]
+        self.rate = rate
+        self.report = report
+        self.interval = interval
+        self.current = 0
+        self.last_emit = 0.0
+        self.last_text: str | None = None
+
+    # Mark a stage as active and report its start.
+    def start(self, index: int) -> None:
+        self.current = index
+        self.stages[index]["processed"] = 0
+        self.stages[index]["finished"] = False
+        self._emit(force=True)
+
+    # Correct the expected size of a stage once it is known, for example the staged archive members.
+    def set_total(self, index: int, total: int) -> None:
+        self.stages[index]["total"] = max(0, int(total))
+        self._emit(force=True)
+
+    # Add processed bytes to the current stage.
+    def advance(self, count: int) -> None:
+        if count and self.stages:
+            self.stages[self.current]["processed"] += max(0, int(count))
+            self._emit()
+
+    # Mark a stage complete; its estimated size counts fully in the overall percentage.
+    def finish(self, index: int | None = None) -> None:
+        index = self.current if index is None else index
+        self.stages[index]["finished"] = True
+        self._emit(force=True)
+
+    # Finish all stages and report 100%.
+    def done(self) -> None:
+        for stage in self.stages:
+            stage["finished"] = True
+        self._emit(force=True)
+
+    # The overall percentage, current stage percentage, processed data and total ETA.
+    def text(self) -> str:
+        if not self.stages:
+            return ""
+        stage = self.stages[self.current]
+        total_bytes = sum(item["total"] for item in self.stages)
+        done_bytes = sum(item["total"] if item["finished"] else min(item["processed"], item["total"])
+                         for item in self.stages)
+        stage_total = stage["total"]
+        stage_processed = stage_total if stage["finished"] else min(stage["processed"], stage_total)
+        stage_percent = 100 if stage["finished"] or stage_total == 0 else \
+            min(100, stage["processed"] * 100 // stage_total)
+        overall = 100 if total_bytes == 0 and all(item["finished"] for item in self.stages) else \
+            (100 * done_bytes // total_bytes if total_bytes else 0)
+        remaining = max(0, total_bytes - done_bytes)
+        line = (f"{overall}% · Stage {self.current + 1}/{len(self.stages)} {stage['name']}: "
+                f"{stage_percent}% ({format_bytes(stage_processed)} / {format_bytes(stage_total)})")
+        if self.rate > 0 and not all(item["finished"] for item in self.stages):
+            line += f" · Total ETA {format_duration(remaining / self.rate)}"
+        return line
+
+    def _emit(self, *, force: bool = False) -> None:
+        if self.report is None:
+            return
+        now = monotonic()
+        if not force and now - self.last_emit < self.interval:
+            return
+        text = self.text()
+        if text == self.last_text:
+            return
+        self.last_emit = now
+        self.last_text = text
+        self.report(text)
+
+
 # Render transfer progress on a terminal or as periodic log lines.
 class Progress:
     # Configure the label, optional total, and terminal/log rendering interval.
-    def __init__(self, label: str, total: int | None = None, *, docker: bool = False) -> None:
+    def __init__(self, label: str, total: int | None = None, *, docker: bool = False,
+                 on_advance: Callable[[int], None] | None = None) -> None:
         self.label = label
         self.total = total
         self.docker = docker
+        self.on_advance = on_advance
         self.bytes = 0
 
         # A wide terminal gets an in-place bar; narrower or logged output gets plain lines.
@@ -99,6 +192,8 @@ class Progress:
     # Accumulate bytes and redraw when enough time has passed.
     def advance(self, count: int) -> None:
         self.bytes += count
+        if self.on_advance is not None:
+            self.on_advance(count)
         if self.docker:
             return
 

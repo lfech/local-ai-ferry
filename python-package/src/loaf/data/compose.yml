@@ -521,6 +521,8 @@ services:
       LOAF_STORE: /luntu/settings/loaf.db
       # The options that select this deployment, as a JSON list.
       LOAF_GUARD_ARGUMENTS: "${LOAF_GUARD_ARGUMENTS:-[]}"
+      # Backup staging can be as large as the saved volumes; /tmp is a small tmpfs, so stage on the host disk bind.
+      TMPDIR: "${LOAF_BACKUP_DIR:-/tmp}"
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=256m
     volumes:

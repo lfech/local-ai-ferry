@@ -7,9 +7,11 @@
 	import { system, type SecretRow } from '../../../lib/system';
 
 	let rows = $state<SecretRow[] | null>(null);
+	let copied = $state<Record<string, boolean>>({});
 	// Shown values leave the page again after 30 seconds and when the page is left.
 	let shown = $state<Record<string, string>>({});
 	const timers = new Map<string, ReturnType<typeof setTimeout>>();
+	const copyTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	const may = $derived(can('x.secrets'));
 
 	reloadOnCommand(() => system.secrets().then((r) => (rows = r)).catch(fail));
@@ -25,8 +27,25 @@
 			timers.set(r.id, setTimeout(() => hide(r.id), 30000));
 		} catch (e) { fail(e); }
 	}
-	const copy = (v: string) => navigator.clipboard?.writeText(v).catch(() => {});
-	onDestroy(() => { for (const id of Object.keys(shown)) hide(id); });
+	async function copy(r: SecretRow) {
+		try {
+			// Copying a hidden value fetches it without putting it on the page.
+			const value = r.id in shown ? shown[r.id] : (await system.showSecret(r.id)).value;
+			await navigator.clipboard?.writeText(value);
+			copied = { ...copied, [r.id]: true };
+			clearTimeout(copyTimers.get(r.id));
+			copyTimers.set(r.id, setTimeout(() => {
+				const next = { ...copied };
+				delete next[r.id];
+				copied = next;
+				copyTimers.delete(r.id);
+			}, 2000));
+		} catch (e) { fail(e); }
+	}
+	onDestroy(() => {
+		for (const id of Object.keys(shown)) hide(id);
+		for (const timer of copyTimers.values()) clearTimeout(timer);
+	});
 </script>
 
 <SystemPage id="secrets" title="Secrets"
@@ -42,16 +61,15 @@
 							<td>
 								<div class="value">
 									<span class="mono grow" data-testid="secret-value">{!r.stored ? 'Not stored by loaf' : r.id in shown ? shown[r.id] : '••••••••••••••••'}</span>
-									{#if r.stored}
-										<button class="btn" data-testid="secret-eye" aria-label="{r.id in shown ? 'Hide' : 'Show'} {r.name}" title="{r.id in shown ? 'Hide' : 'Show'} {r.name}"
-											disabled={!may} onclick={() => eye(r)}><Icon name={r.id in shown ? 'eye-off' : 'eye'} size={18} /></button>
-									{/if}
 								</div>
 							</td>
 							<td>
 								{#if r.stored}
 									<div class="btns">
-										<button class="btn" disabled={!(r.id in shown)} onclick={() => copy(shown[r.id])}>Copy</button>
+										<button class="btn icon-btn" data-testid="secret-eye" aria-label="{r.id in shown ? 'Hide' : 'Show'} {r.name}" title="{r.id in shown ? 'Hide' : 'Show'} {r.name}"
+											disabled={!may} onclick={() => eye(r)}><Icon name={r.id in shown ? 'eye-off' : 'eye'} size={18} /></button>
+										<button class="btn icon-btn" data-testid="secret-copy" aria-label="{copied[r.id] ? 'Copied' : 'Copy'} {r.name}" title="{copied[r.id] ? 'Copied' : 'Copy'} {r.name}"
+											disabled={!may} onclick={() => copy(r)}><Icon name={copied[r.id] ? 'check' : 'copy'} size={18} /></button>
 										<button class="btn" data-testid="secret-renew" disabled={!may || !r.renew} onclick={() => runCommand({ type: 'secret.renew', secret: r.id })}>Renew</button>
 									</div>
 								{/if}

@@ -1,34 +1,77 @@
 <script lang="ts">
 	import { can, fail, reloadOnCommand } from '../../../lib/app.svelte';
 	import { runCommand } from '../../../lib/command.svelte';
+	import BackupSelector from '../../../lib/BackupSelector.svelte';
 	import Icon from '../../../lib/Icon.svelte';
-	import PartTree from '../../../lib/PartTree.svelte';
+	import Modal from '../../../lib/Modal.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import { dateText, sizeText, system, type Backup, type BackupNode, type Backups } from '../../../lib/system';
+	import { progressPercent, when } from '../../../lib/util';
 
 	// Back up, restore and delete exports of this deployment (CTL-14). Every change is a typed command with its plan.
 	let data = $state<Backups | null>(null);
 	let creating = $state(false);
+	let createTree = $state<BackupNode[]>([]);
 	let createParts = $state<string[]>([]);
 	let restoring = $state<string | null>(null);
 	let restoreParts = $state<string[]>([]);
+	let info = $state<string | null>(null);
 	reloadOnCommand(() => system.backups().then((d) => (data = d)).catch(fail), 5000);
 
 	const leaves = (n: BackupNode): BackupNode[] => (n.children?.length ? n.children.flatMap(leaves) : [n]);
 	const defaults = (nodes: BackupNode[]) => nodes.flatMap(leaves).filter((l) => l.available !== false && l.default !== false).map((l) => l.id);
 	const contents = (b: Backup) => b.parts.map((g) => g.label).join(', ');
+	const partLabels = (b: Backup) => b.parts.flatMap(leaves).map((l) => l.label).join(', ');
+	const skipped = (d: NonNullable<Backup['details']>) =>
+		[d.skip_terminal_server && 'terminal server', d.skip_mcpo && 'MCPO', d.skip_web_search && 'web search']
+			.filter(Boolean).join(', ');
+	const origin = (d: NonNullable<Backup['details']>) =>
+		d.client === 'luntu' ? 'Luntu' : d.client === 'cli' ? 'CLI' : 'Unknown';
 	const busy = $derived(!!data?.running);
 	const mayChange = $derived(can('x.backups') && !busy);
 	const restoreOf = $derived(data?.backups.find((b) => b.name === restoring) ?? null);
+	const infoOf = $derived(data?.backups.find((b) => b.name === info) ?? null);
+	const infoDetails = $derived(infoOf?.details ?? null);
+	const createFacts = $derived<{ label: string; value: string; mono?: boolean }[]>(data ? [
+		{ label: 'Folder', value: data.dir + (data.writable ? '' : ' · not writable'), mono: true },
+		{ label: 'Launcher', value: data.launcher ? 'included in the folder' : 'no launcher — import with an installed loaf' },
+		{ label: 'Start', value: 'nothing is selected' },
+	] : []);
+	const restoreFacts = $derived.by(() => {
+		const b = restoreOf;
+		if (!b) return [];
+		const facts: { label: string; value: string; mono?: boolean }[] = [
+			{ label: 'Created', value: when(b.created ?? undefined) },
+			{ label: 'Deployment', value: b.namespace || '—' },
+		];
+		if (b.details) {
+			facts.push(
+				{ label: 'Created by', value: `${origin(b.details)} · loaf ${b.details.loaf ?? 'unknown'} · archive format ${b.details.version ?? '?'}` },
+				{ label: 'Data size', value: `${sizeText(b.details.bytes)} in ${b.details.files} files` },
+				{ label: 'Folder size', value: `${sizeText(b.size)}${b.details.archive ? ` · ${b.details.archive}` : ''}`, mono: !!b.details.archive },
+				{ label: 'Launcher', value: b.launcher ? 'included' : 'not included — import with an installed loaf' },
+			);
+		} else {
+			facts.push({ label: 'Launcher', value: b.launcher ? 'included' : 'not included — import with an installed loaf' });
+		}
+		return facts;
+	});
+	const runningShare = $derived(progressPercent(data?.running?.progress));
 
 	function openCreate() {
-		createParts = defaults(data?.parts ?? []);
+		createTree = data?.parts ?? [];
+		createParts = [];
 		restoring = null;
+		info = null;
 		creating = true;
+		system.backupParts().then((parts) => {
+			if (creating) createTree = parts;
+		}).catch(() => {});
 	}
 	function openRestore(b: Backup) {
 		restoreParts = defaults(b.parts);
 		creating = false;
+		info = null;
 		restoring = b.name;
 	}
 	async function create() {
@@ -40,55 +83,59 @@
 	const remove = (b: Backup) => runCommand({ type: 'backup.delete', name: b.name });
 </script>
 
-<SystemPage id="backups" title="Backups" note="Exports of this deployment, each a folder with an archive and the launcher that imports it. Creating and restoring stop the services they need and start them again afterwards.">
+<SystemPage id="backups" title="Exports" note="Exports of this deployment, each a folder with an archive and the launcher that imports it. Exporting and restoring stop the services they need and start them again afterwards.">
 	{#snippet actions()}
-		<button class="btn primary" data-testid="backup-new" disabled={!mayChange || !data?.writable || creating} onclick={openCreate}><Icon name="plus" /> New backup</button>
+		<button class="btn primary" data-testid="backup-new" disabled={!mayChange || !data?.writable || creating} onclick={openCreate}><Icon name="plus" /> New export</button>
 	{/snippet}
 	{#if data}
 		<p class="small muted">Folder <span class="mono">{data.dir}</span>{#if !data.writable} · not writable{/if}</p>
 		{#if data.running}
-			<div class="card small" role="status" data-testid="backup-running"><strong>{data.running.title}</strong>{#if data.running.progress} · {data.running.progress}{/if}</div>
+			<div class="card small" role="status" data-testid="backup-running">
+				<strong>{data.running.title}</strong>{#if data.running.progress} · {data.running.progress}{/if}
+				{#if data.running.progress}
+					<div class="bar" role="progressbar" aria-label={data.running.title} aria-valuemin="0" aria-valuemax="100" aria-valuenow={runningShare ?? undefined}>
+						<i class:wait={runningShare === null} style:width={runningShare === null ? undefined : `${runningShare}%`}></i>
+					</div>
+				{/if}
+			</div>
 		{/if}
 
-		{#if creating}
-			<div class="card detail" data-testid="backup-create">
-				<div class="row"><h2 class="grow">New backup</h2><button class="btn ghost icon-btn" title="Close" aria-label="Close" onclick={() => (creating = false)}><Icon name="close" /></button></div>
-				<p class="small muted">Choose the parts. The checked ones are this deployment's defaults.{#if !data.launcher} This installation has no standalone launcher, so the folder carries none: import it with an installed loaf.{/if}</p>
-				<PartTree nodes={data.parts} bind:selected={createParts} testid="create-part" />
-				<div class="row end">
-					<button class="btn primary" data-testid="backup-create-go" disabled={!mayChange || !createParts.length} onclick={create}>Create backup</button>
-				</div>
-			</div>
+		{#if creating && data}
+			<BackupSelector title="New export" testid="backup-create" partstestid="create-part"
+				facts={createFacts}
+				intro="Choose what the export saves. Parts that need another part take it along. Services that write the selected volumes stop for the export and start again afterwards."
+				nodes={createTree} bind:selected={createParts} confirmLabel="Export" folded
+				disabled={!mayChange || !data.writable || !createParts.length} onconfirm={create} oncancel={() => (creating = false)} />
 		{/if}
 
 		{#if restoreOf}
-			<div class="card detail" data-testid="backup-restore">
-				<div class="row"><h2 class="grow">Restore {restoreOf.name}</h2><button class="btn ghost icon-btn" title="Close" aria-label="Close" onclick={() => (restoring = null)}><Icon name="close" /></button></div>
-				<p class="small muted">The checked parts replace this deployment's: their current data is emptied once the archive has been checked, and a restore that fails after that leaves them partly restored, so create a backup of the current state first if you may need it. Restoring Luntu's own data pauses Luntu until it is done.</p>
-				<PartTree nodes={restoreOf.parts} bind:selected={restoreParts} testid="restore-part" />
-				<div class="row end">
-					<button class="btn primary danger" data-testid="backup-restore-go" disabled={!mayChange || !restoreParts.length} onclick={restore}>Restore</button>
-				</div>
-			</div>
+			<BackupSelector title="Restore {restoreOf.name}" testid="backup-restore" partstestid="restore-part"
+				facts={restoreFacts}
+				intro="The checked parts replace this deployment's: their current data is moved aside once the archive has been checked and put back if the restore fails. Restoring Luntu's own data pauses Luntu until it is done, then reloads it with the restored settings and accounts."
+				nodes={restoreOf.parts} bind:selected={restoreParts} confirmLabel="Restore"
+				disabled={!mayChange || !restoreParts.length} onconfirm={restore} oncancel={() => (restoring = null)} />
 		{/if}
 
 		{#if data.backups.length}
 			<div class="card flush">
 				<table class="mid" data-testid="backups-table">
-					<thead><tr><th>Backup</th><th>Created</th><th>Size</th><th>Contents</th><th></th></tr></thead>
+					<thead><tr><th>Export</th><th>Created</th><th>Size</th><th>Contents</th><th></th></tr></thead>
 					<tbody>
 						{#each data.backups as b (b.name)}
 							<tr data-testid="backup-row" data-backup={b.name}>
-								<th scope="row"><span class="mono">{b.name}</span>{#if b.namespace}<div class="small muted">{b.namespace}</div>{/if}</th>
+								<th scope="row"><span class="mono">{b.name}</span><div class="small muted">
+									{#if b.details}{origin(b.details)}{' · '}loaf {b.details.loaf ?? 'unknown'}{#if b.details.version != null}{' · '}format {b.details.version}{/if}{:else if b.namespace}{b.namespace}{/if}
+								</div></th>
 								<td class="muted small nowrap">{dateText(b.created)}</td>
-								<td class="nowrap">{sizeText(b.size)}</td>
+								<td class="nowrap">{sizeText(b.size)}{#if b.details}<div class="small muted">{sizeText(b.details.bytes)} data · {b.details.files} files</div>{/if}</td>
 								<td class="small">
 									{#if b.error}<span class="error" title={b.error}>Unreadable: {b.error}</span>
-									{:else}{contents(b)}{#if !b.launcher} <span class="pill muted" title="Import it with an installed loaf">no launcher</span>{/if}{/if}
+									{:else}{contents(b)}{#if b.parts.length}<div class="small muted">{partLabels(b)}</div>{/if}{#if !b.launcher} <span class="pill muted" title="Import it with an installed loaf">no launcher</span>{/if}{/if}
 								</td>
 								<td><div class="btns">
+									<button class="btn" data-testid="backup-info-open" onclick={() => (info = b.name)}>Info</button>
 									<button class="btn" data-testid="backup-restore-open" disabled={!mayChange || !!b.error} onclick={() => openRestore(b)}>Restore</button>
-									<button class="btn ghost icon-btn danger" title="Delete backup" aria-label="Delete {b.name}" data-testid="backup-delete" disabled={!mayChange} onclick={() => remove(b)}><Icon name="trash" /></button>
+									<button class="btn ghost icon-btn danger" title="Delete export" aria-label="Delete {b.name}" data-testid="backup-delete" disabled={!mayChange} onclick={() => remove(b)}><Icon name="trash" /></button>
 								</div></td>
 							</tr>
 						{/each}
@@ -96,7 +143,72 @@
 				</table>
 			</div>
 		{:else}
-			<p class="muted" data-testid="backups-empty">No backup yet.</p>
+			<p class="muted" data-testid="backups-empty">No export yet.</p>
+		{/if}
+		{#if infoOf}
+			<Modal label="Export {infoOf.name}" size={920} onclose={() => (info = null)}>
+				<div class="info" data-testid="backup-info">
+					<div class="row"><h2 class="grow mono">{infoOf.name}</h2><button class="btn ghost icon-btn" title="Close" aria-label="Close" data-testid="backup-info-close" onclick={() => (info = null)}><Icon name="close" /></button></div>
+					{#if infoOf.error}
+						<p class="error">{infoOf.error}</p>
+					{:else if infoDetails}
+						<dl class="facts">
+							<div><dt>Created</dt><dd>{when(infoOf.created ?? undefined)}</dd></div>
+							<div><dt>Deployment</dt><dd>{infoOf.namespace}{#if infoDetails.deployment}<span class="muted mono"> ({infoDetails.deployment})</span>{/if}</dd></div>
+							<div><dt>Folder size</dt><dd>{sizeText(infoOf.size)}</dd></div>
+							<div><dt>Archive</dt><dd><span class="mono">{infoDetails.archive ?? '—'}</span> · {sizeText(infoDetails.archive_size)}</dd></div>
+							<div><dt>Data size</dt><dd>{sizeText(infoDetails.bytes)} in {infoDetails.files} files</dd></div>
+							<div><dt>Created by</dt><dd>{origin(infoDetails)}{' · '}loaf {infoDetails.loaf ?? 'unknown'}{' · '}archive format {infoDetails.version ?? '?'}{#if infoDetails.format} ({infoDetails.format}){/if}</dd></div>
+							<div><dt>Launcher</dt><dd>{#if infoOf.launcher}included{#if infoDetails.launcher} · {sizeText(infoDetails.launcher.size)} · <span class="mono">{infoDetails.launcher.sha256.slice(0, 12)}…</span>{/if}{:else}not included — import with an installed loaf{/if}</dd></div>
+							{#if skipped(infoDetails)}<div><dt>Left out</dt><dd>{skipped(infoDetails)}</dd></div>{/if}
+						</dl>
+						<h3>Contents</h3>
+						<div class="info-items">
+							{#each infoDetails.items as item (item.type)}
+								<section class="info-item" data-testid="backup-info-item-{item.type}">
+									<div class="row">
+										<strong>{item.label}</strong><span class="pill mono">{item.type}</span>
+										<span class="spacer"></span>
+										<span class="nowrap">{sizeText(item.bytes)}</span>
+										<span class="small muted nowrap">{item.type === 'images' ? `${item.images?.length ?? 0} images` : `${item.files} ${item.files === 1 ? 'file' : 'files'}`}</span>
+									</div>
+									{#if item.note}<div class="small muted">{item.note}</div>{/if}
+									{#if item.images?.length}
+										<ul class="members small">
+											{#each item.images as image (image.tag)}
+												<li><span class="mono">{image.tag}</span>{#if image.id}<span class="muted"> · {image.id.replace('sha256:', '').slice(0, 12)}</span>{/if}{#if image.size != null} · {sizeText(image.size)}{/if}{#if image.layers != null} · {image.layers} layers{/if}</li>
+											{/each}
+										</ul>
+									{/if}
+									<ul class="members small muted">
+										{#each item.members as member (member.path)}<li><span class="mono">{member.path}</span> · {sizeText(member.size)}</li>{/each}
+									</ul>
+								</section>
+							{/each}
+						</div>
+					{/if}
+					<div class="row end">
+						<button class="btn" data-testid="backup-info-done" onclick={() => (info = null)}>Close</button>
+						{#if !infoOf.error}<button class="btn primary" data-testid="backup-info-restore" disabled={!mayChange} onclick={() => openRestore(infoOf)}>Restore</button>{/if}
+					</div>
+				</div>
+			</Modal>
 		{/if}
 	{:else}<div class="muted">Loading...</div>{/if}
 </SystemPage>
+
+<style>
+	.bar { height: 6px; border-radius: 99px; background: var(--bg-sunk); overflow: hidden; margin-top: 8px; }
+	.bar i { display: block; height: 100%; background: var(--accent); transition: width 0.25s ease; }
+	.bar i.wait { width: 35%; animation: wait 1.2s ease-in-out infinite alternate; }
+	@keyframes wait { from { margin-left: 0; } to { margin-left: 65%; } }
+	.info { display: grid; gap: 12px; padding: 18px 20px 20px; }
+	.info h2, .info h3, .info p { margin: 0; }
+	.facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 20px; margin: 0; }
+	.facts > div { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 8px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
+	.facts dt { color: var(--muted); font-size: 12px; }
+	.facts dd { margin: 0; overflow-wrap: anywhere; }
+	.info-items { display: grid; gap: 8px; max-height: 38vh; overflow: auto; }
+	.info-item { display: grid; gap: 4px; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+	.members { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+</style>

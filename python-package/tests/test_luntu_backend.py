@@ -852,7 +852,7 @@ class BackupPauseTests(ApiTestCase):
             response = await self.api("GET", path)
             self.assertEqual(response.status, 503, path)
             self.assertEqual(await response.json(), {
-                "error": "Luntu is paused while a backup is restored.",
+                "error": "Luntu is paused while an export is restored.",
                 "restoring": {"title": "Restoring x", "progress": "Replacing"}})
         self.assertEqual((await self.api("POST", "projects", json_body={"name": "late"})).status, 503)
         # The page itself is served from the image, not from the volumes.
@@ -890,6 +890,17 @@ class BackupPauseTests(ApiTestCase):
         self.fake_guard.pause = {"paused": False}
         await self.until(lambda: {"paused": False} in self.fake_guard.acks)
         self.luntu.busy -= 1
+        self.assertEqual(await self.get("projects"), [])
+
+    async def test_a_failing_reindex_still_reopens_the_ledger_and_ends_the_pause(self):
+        watcher = asyncio.ensure_future(app_module.watch_pause(self.luntu, interval=0.02))
+        self.addCleanup(watcher.cancel)
+        self.fake_guard.pause = {"paused": True, "title": "Restoring x", "progress": None}
+        await self.until(lambda: {"paused": True} in self.fake_guard.acks)
+        self.fake_guard.pause = {"paused": False}
+        with mock.patch.object(app_module, "reindex", side_effect=RuntimeError("bad index")):
+            await self.until(lambda: {"paused": False} in self.fake_guard.acks)
+        self.assertIsNone(self.luntu.paused)
         self.assertEqual(await self.get("projects"), [])
 
 

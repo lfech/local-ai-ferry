@@ -28,11 +28,11 @@ LABELS = {"config": "Settings", "installers": "Installers", "source": "Source ch
           "telemetry": "Telemetry"}
 NOTES = {"config": "Configuration files and the settings of the database",
          "installers": "The cached installers for an offline setup", "source": "The loaf checkout",
-         "terminals": "Needs the chats that own the accounts", "luntu": "Projects, runs and account names, no passwords"}
+         "terminals": "Needs the chats that own the accounts", "luntu": "Projects, runs and account names, no passwords",
+         "telemetry": "Insight telemetry and dashboard data"}
 GROUPS = (("project", "Project", ("config", "installers", "source")),
           ("volumes", "Volumes", ("models", "models-research", "research-datasets", "chats", "terminals", "tools",
-                                  "models-training", "luntu")),
-          ("insight", "Insight", ("telemetry",)))
+                                  "models-training", "luntu", "telemetry")))
 # The seconds that Luntu has to pause or reopen, and that it counts as absent after.
 PAUSE_WAIT = 30.0
 PAUSE_SEEN = 5.0
@@ -65,8 +65,50 @@ def services_of(settings: config.Settings) -> dict[str, bool]:
             "insight": any(insight.enabled(settings, name) for name in insight.DASHBOARDS)}
 
 
+# Measure the current size of each selectable part for the New backup selector.
+def create_part_sizes(scope) -> dict[str, int | None]:
+    sizes: dict[str, int | None] = {}
+
+    def measured(action) -> int | None:
+        try:
+            return int(action())
+        except Exception:
+            return None
+
+    try:
+        mcpo_path = config.select_file(scope.layer_dirs, scope.settings.mcpo_config_file)
+    except Exception:
+        mcpo_path = None
+    sizes["config"] = measured(lambda: transfer.entry_stats(
+        transfer.config_entries(scope.config_dir, mcpo_definition=mcpo_path))["bytes"])
+    sizes["installers"] = measured(lambda: transfer.entry_stats(
+        transfer.installer_entries(scope.project_dir, prepare_wheels=False, warn=False))["bytes"])
+    sizes["source"] = measured(lambda: transfer.entry_stats(transfer.source_entries(scope.project_dir))["bytes"])
+
+    try:
+        tags = transfer.image_groups(scope.settings, scope.namespace)
+        all_tags = tuple(dict.fromkeys(tag for group_tags in tags.values() for tag in group_tags))
+        details = transfer.image_details(scope.project_dir, all_tags)
+        for group in config.TRANSFER_IMAGES:
+            known = [info["size"] for tag in tags.get(group, ())
+                     if isinstance((info := details.get(tag)), dict) and isinstance(info.get("size"), int)]
+            sizes[IMAGE_PREFIX + group] = sum(known) if known else None
+    except Exception:
+        pass
+
+    volume_kinds = [kind for identifier, _, kinds in GROUPS if identifier == "volumes" for kind in kinds]
+    try:
+        stats = transfer.volume_stats(scope.project_dir, scope.namespace, volume_kinds)
+        for kind, stat in stats.items():
+            if isinstance(stat, Mapping) and isinstance(stat.get("bytes"), int):
+                sizes[kind] = stat["bytes"]
+    except Exception:
+        pass
+    return sizes
+
+
 # The tree of a new backup, with the defaults of BAK-5.
-def create_parts(scope) -> list[dict]:
+def create_parts(scope, *, sizes: bool = False) -> list[dict]:
     settings, has = scope.settings, services_of(scope.settings)
     checkout = (scope.project_dir / ".git").is_dir() and shutil.which("git") is not None
     # BAK-5: the volumes and parts that the [transfer] defaults list; a leaf that the deployment lacks never defaults.
@@ -91,6 +133,11 @@ def create_parts(scope) -> list[dict]:
                             note=", ".join(tags[name]))
                       for name in config.TRANSFER_IMAGES]
             groups.append(_group(IMAGES, "Images", images))
+    if sizes:
+        measured = create_part_sizes(scope)
+        for group in groups:
+            for leaf in group["children"]:
+                leaf["size"] = measured.get(leaf["id"])
     return groups
 
 
@@ -168,8 +215,9 @@ def stops_services(kinds: Iterable[str], *, restore: bool) -> bool:
     return bool(kinds & {*transfer.SERVICE_TYPES, *(("models", *transfer.RESEARCH_TYPES) if restore else ())})
 
 
-def pauses_luntu(kinds: Iterable[str]) -> bool:
-    return bool(set(kinds) & set(transfer.RESEARCH_TYPES))
+def pauses_luntu(kinds: Iterable[str], *, restore: bool = True) -> bool:
+    """Only restoring Luntu's own database needs Luntu to close it; saving and other volumes do not."""
+    return restore and "luntu" in set(kinds)
 
 
 # --- The folders ---
@@ -207,6 +255,47 @@ def _created(manifest: Mapping | None, folder: Path) -> str:
     return datetime.fromtimestamp(folder.stat().st_mtime, timezone.utc).isoformat()
 
 
+# The manifest's contents in the shape of the info popup: item sizes, files, members and image identities.
+def backup_details(manifest: Mapping, archive: Path | None) -> dict:
+    items = []
+    for item in manifest.get("items", ()):
+        kind = item["type"]
+        members = [{"path": member["path"], "size": member["size"]} for member in item.get("members", ())]
+        data_bytes = item.get("bytes")
+        if data_bytes is None:
+            data_bytes = sum(member["size"] for member in members)
+        files = item.get("files")
+        if files is None:
+            files = len(members)
+        detail = {"type": kind, "label": LABELS.get(kind, "Images"), "note": NOTES.get(kind),
+                  "files": int(files), "bytes": int(data_bytes), "members": members}
+        if kind == "images":
+            info = item.get("image_details", {})
+            detail["images"] = [
+                {"tag": tag, "id": (info.get(tag) or {}).get("id"),
+                 "size": (info.get(tag) or {}).get("size"), "layers": (info.get(tag) or {}).get("layers")}
+                for tag in item.get("images", ())
+            ]
+        items.append(detail)
+    launcher = manifest.get("launcher")
+    client = manifest.get("client")
+    return {
+        "loaf": manifest.get("loaf"), "client": client if client in ("cli", "luntu") else None,
+        "format": manifest.get("format"), "version": manifest.get("version"),
+        "deployment": manifest.get("deployment"),
+        "archive": archive.name if archive is not None else None,
+        "archive_size": archive.stat().st_size if archive is not None and archive.is_file() else None,
+        "launcher": ({"size": launcher["size"], "sha256": launcher["sha256"]}
+                     if isinstance(launcher, Mapping) else None),
+        "skip_terminal_server": bool(manifest.get("skip_terminal_server")),
+        "skip_mcpo": bool(manifest.get("skip_mcpo")),
+        "skip_web_search": bool(manifest.get("skip_web_search")),
+        "files": sum(item["files"] for item in items),
+        "bytes": sum(item["bytes"] for item in items),
+        "items": items,
+    }
+
+
 def entry(folder: Path, minimum: int) -> dict:
     """One backup folder as the page lists it. Only loaf.json, the first member, is read, and nothing is hashed."""
     manifest = error = None
@@ -220,7 +309,8 @@ def entry(folder: Path, minimum: int) -> dict:
     return {"name": folder.name, "created": _created(manifest, folder), "size": folder_size(folder),
             "namespace": config.namespace(manifest["deployment"]) if manifest else "",
             "launcher": (folder / transfer.LAUNCHER).is_file() and not (folder / transfer.LAUNCHER).is_symlink(),
-            "parts": restore_parts(manifest) if manifest else [], "error": error}
+            "parts": restore_parts(manifest) if manifest else [],
+            "details": backup_details(manifest, archive) if manifest else None, "error": error}
 
 
 def scan(directory: Path, minimum: int) -> list[dict]:
@@ -250,10 +340,10 @@ def folder_of(scope, name) -> Path:
     """The export folder that a name selects: a direct, real folder of the backup directory and nothing else."""
     directory = backup_dir(scope)
     if not isinstance(name, str) or not FOLDER.fullmatch(name):
-        raise BackupError("This is not the name of a backup folder.")
+        raise BackupError("This is not the name of an export folder.")
     folder = directory / name
     if folder.is_symlink() or not folder.is_dir() or folder.resolve().parent != directory:
-        raise BackupError("No such backup.")
+        raise BackupError("No such export.")
     return folder
 
 

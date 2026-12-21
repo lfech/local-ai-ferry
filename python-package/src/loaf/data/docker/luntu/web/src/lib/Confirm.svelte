@@ -32,7 +32,19 @@
 	<Modal label={q.title} onclose={() => close()}>
 		<div class="box" data-testid="confirm">
 			<div class="row"><h2 class="grow">{q.title}</h2><button class="btn ghost icon-btn" title="Close" aria-label="Close" data-testid="confirm-close" onclick={() => close()}><Icon name="close" /></button></div>
-			<p>{q.text}</p>
+			{#if q.replaces?.length}
+				<div class="reminder" data-testid="confirm-reminder">
+					<div class="reminder-head"><strong>Final reminder</strong><span class="small muted">These parts will be restored and replace the current data:</span></div>
+					<ul class="replaces" data-testid="confirm-replaces">
+						{#each q.replaces as part (part.label)}
+							<li><span class="grow">{part.label}</span>{#if part.size}<span class="mono size">{part.size}</span>{/if}</li>
+						{/each}
+					</ul>
+					<p class="small muted warning" data-testid="confirm-warning">{q.text}</p>
+				</div>
+			{:else}
+				<p>{q.text}</p>
+			{/if}
 			{#if q.restart}
 				<div class="small muted">Start it again on the host with</div>
 				<pre class="mono" data-testid="confirm-restart">{q.restart}</pre>
@@ -54,7 +66,13 @@
 
 <style>
 	.box { padding: 20px; display: grid; gap: 12px; }
-	p { margin: 0; }
+	p { margin: 0; white-space: pre-line; }
+	.reminder { display: grid; gap: 8px; background: var(--bg-sunk); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+	.reminder-head { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: baseline; }
+	.replaces { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+	.replaces li { display: flex; gap: 10px; align-items: baseline; background: var(--bg-card); border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; }
+	.replaces .size { color: var(--muted); flex: none; }
+	.warning { margin: 0; }
 	pre { background: var(--bg-sunk); border-radius: 8px; padding: 8px 10px; margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 	summary { cursor: pointer; }
 	.end { justify-content: flex-end; }

@@ -880,9 +880,9 @@ def make_app(luntu: Luntu) -> web.Application:
         if account is None:
             return api_error({"error": "sign in again: the account header is missing or invalid"}, 401)
         request["account"] = account
-        # CTL-14: while a backup replaces the volumes, nothing is read or written. The gate answers the status itself.
+        # CTL-14: while an export replaces the volumes, nothing is read or written. The gate answers the status itself.
         if luntu.paused is not None and request.path.startswith("/api/"):
-            return api_error({"error": "Luntu is paused while a backup is restored.",
+            return api_error({"error": "Luntu is paused while an export is restored.",
                               "restoring": {"title": luntu.paused.get("title"),
                                             "progress": luntu.paused.get("progress")}}, 503)
         luntu.busy += 1
@@ -1018,6 +1018,7 @@ def make_app(luntu: Luntu) -> web.Application:
     add_proxy("POST", "/api/system/secrets/{id}/show", "/system/secrets/{id}/show", with_body=True)
     add_proxy("GET", "/api/system/models", "/system/models")
     add_proxy("GET", "/api/system/backups", "/system/backups")
+    add_proxy("GET", "/api/system/backups/parts", "/system/backups/parts")
 
     @routes.get("/api/settings")
     async def get_settings(request):
@@ -2522,9 +2523,10 @@ async def monitor(luntu: Luntu):
         await asyncio.sleep(luntu.settings.poll_seconds)
 
 
-# CTL-14: the pause that the guard asks for while a backup saves or replaces Luntu's volumes. Luntu answers every API
-# request with 503, waits for those in flight, closes its ledger and tells the guard; when the guard ends the pause,
-# Luntu opens the ledger again, indexes what the restored volumes hold and tells the guard.
+# CTL-14: the pause that the guard asks for while it replaces Luntu's own volume. Luntu answers every API request
+# with 503, waits for those in flight, closes its ledger and tells the guard; when the guard ends the pause, Luntu
+# opens the ledger again, indexes what the restored volumes hold and tells the guard. A failure to re-index still
+# ends the pause: the ledger stays open and Luntu keeps serving.
 async def watch_pause(luntu: Luntu, interval: float = 1.0):
     closed = False
     while True:
@@ -2541,11 +2543,19 @@ async def watch_pause(luntu: Luntu, interval: float = 1.0):
                         await luntu.guard.call("POST", "/pause/ack", body={"paused": True})
                         LOG.info("paused for a backup")
                 elif luntu.paused is not None:
-                    if closed:
-                        luntu.store.open()
-                        await asyncio.to_thread(reindex, luntu)
-                        closed = False
-                    luntu.paused = None
+                    try:
+                        if closed:
+                            luntu.store.open()
+                            closed = False
+                            try:
+                                # The ledger connection belongs to this thread; sqlite3 refuses another one.
+                                reindex(luntu)
+                            except Exception:
+                                LOG.exception("re-indexing after the backup failed")
+                    except Exception:
+                        LOG.exception("reopening the ledger after the backup failed")
+                    finally:
+                        luntu.paused = None
                     await luntu.guard.call("POST", "/pause/ack", body={"paused": False})
                     LOG.info("resumed after a backup")
         except control.GuardUnavailable:

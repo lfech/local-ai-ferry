@@ -66,7 +66,7 @@ class Store:
     # The methods that RemoteStore may call.
     REMOTE = ("snapshot", "fill", "save", "mark_applied", "set_secrets", "settings", "pending", "applied", "secrets",
               "secret_times", "facts", "accounts", "add_account", "change_account", "remove_account", "set_facts",
-              "export_accounts", "imported_accounts", "write_files")
+              "export_accounts", "imported_accounts", "restore_accounts", "write_files")
 
     def __init__(self, path: str | os.PathLike):
         # The guard runs as the project's owner and Luntu's helpers as user 1000; both share the file through its group.
@@ -266,6 +266,46 @@ class Store:
         """The accounts that an import brought, until fill adds them."""
         path = self._exported_accounts()
         return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+
+    def restore_accounts(self, entries: Iterable[Mapping], blocked_hash: str) -> None:
+        """Replace the accounts with a restored passwordless list.
+
+        Accounts that keep their ID keep their password hash and blocked state; new ones are blocked with a hash that
+        matches no password; removed ones are retired like deleted accounts.
+        """
+        entries = list(entries)
+        with self.db:
+            self.db.execute("BEGIN IMMEDIATE")
+            current = {row["id"]: row for row in self.db.execute("SELECT * FROM accounts")}
+            wanted = {entry["id"] for entry in entries}
+            row = self.db.execute("SELECT value FROM facts WHERE name = 'retired_accounts'").fetchone()
+            retired = set(json.loads(row["value"])) if row else set()
+            for identifier in current:
+                if identifier not in wanted:
+                    self.db.execute("DELETE FROM accounts WHERE id = ?", (identifier,))
+                    retired.add(identifier)
+
+            # Rename in two passes so two accounts that swap names do not collide.
+            for entry in entries:
+                existing = current.get(entry["id"])
+                if existing is not None and existing["name"] != entry["name"]:
+                    self.db.execute("UPDATE accounts SET name = ? WHERE id = ?",
+                                    (f".restore-{entry['id']}-{time.time_ns()}", entry["id"]))
+            for entry in entries:
+                permissions = json.dumps(sorted(entry["permissions"]))
+                existing = current.get(entry["id"])
+                if existing is None:
+                    self.db.execute("INSERT INTO accounts (id, name, hash, permissions, blocked, created) "
+                                    "VALUES (?, ?, ?, ?, ?, ?)",
+                                    (entry["id"], entry["name"], blocked_hash, permissions, 1, now()))
+                else:
+                    changed = existing["name"] != entry["name"] or existing["permissions"] != permissions
+                    self.db.execute("UPDATE accounts SET name = ?, permissions = ?" +
+                                    (", revision = revision + 1" if changed else "") + " WHERE id = ?",
+                                    (entry["name"], permissions, entry["id"]))
+            self.db.execute("INSERT OR REPLACE INTO facts VALUES (?, ?)",
+                            ("retired_accounts", json.dumps(sorted(retired))))
+            self.db.execute("COMMIT")
 
     def write_files(self, files: Mapping[str, Mapping[str, str]]) -> None:
         """Write the secrets that services read as files: one folder of Luntu's volume per service, which mounts only

@@ -18,7 +18,7 @@ export interface Account {
 	password?: string; // only in the answer that creates the account or renews its password
 }
 
-export interface Entry { url?: string | null; available: boolean; reason: string | null }
+export interface Entry { url?: string | null; available: boolean; reason: string | null; status?: string | null }
 export interface CommandState {
 	id: string;
 	title: string;
@@ -42,6 +42,7 @@ export interface Preview {
 	title: string; text: string; docker: string[]; verb: string; danger: boolean; reconnects: boolean;
 	stops_luntu?: boolean; // the command stops Luntu itself: the page stays unavailable until restart runs on the host
 	restart?: string;
+	replaces?: { label: string; size: string | null }[]; // the parts that a restore will replace
 }
 export interface CommandEntry {
 	id: string;
@@ -164,7 +165,21 @@ export interface BackupNode {
 	size?: number | null;
 	requires?: string[];
 }
-export interface Backup { name: string; created: string | null; size: number | null; namespace: string; launcher: boolean; parts: BackupNode[]; error: string | null }
+export interface BackupImage { tag: string; id: string | null; size: number | null; layers: number | null }
+export interface BackupItem {
+	type: string; label: string; note?: string | null; files: number; bytes: number;
+	members: { path: string; size: number }[]; images?: BackupImage[];
+}
+export interface BackupDetails {
+	loaf: string | null; client: 'cli' | 'luntu' | null; format: string | null; version: number | null; deployment: string | null;
+	archive: string | null; archive_size: number | null; launcher: { size: number; sha256: string } | null;
+	skip_terminal_server: boolean; skip_mcpo: boolean; skip_web_search: boolean;
+	files: number; bytes: number; items: BackupItem[];
+}
+export interface Backup {
+	name: string; created: string | null; size: number | null; namespace: string; launcher: boolean;
+	parts: BackupNode[]; details: BackupDetails | null; error: string | null;
+}
 export interface Backups {
 	dir: string;
 	writable: boolean;
@@ -200,7 +215,8 @@ export const system = {
 	secrets: () => get<SecretRow[]>('system/secrets'),
 	showSecret: (id: string) => post<{ value: string }>(`system/secrets/${q(id)}/show`),
 	models: () => get<SystemModels>('system/models'),
-	backups: () => get<Backups>('system/backups')
+	backups: () => get<Backups>('system/backups'),
+	backupParts: () => get<BackupNode[]>('system/backups/parts')
 };
 
 /** Permissions and their dependencies of the account panel: the closure that a selection needs. */

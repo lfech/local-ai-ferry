@@ -6,6 +6,7 @@
 	import { page } from '$app/state';
 	import { app, mayOpen, startApp, systemPages } from '../lib/app.svelte';
 	import Sidebar from '../lib/Sidebar.svelte';
+	import LuntuLogo from '../lib/LuntuLogo.svelte';
 	import NewProject from '../lib/NewProject.svelte';
 	import Icon from '../lib/Icon.svelte';
 	import CommandBar from '../lib/CommandBar.svelte';
@@ -48,8 +49,12 @@
 </script>
 
 <div class="shell" style:--side="{width}px">
+	<div class="brand-bar" class:compact={!shown} title="Luntu: Loaf Unified Training UI" data-testid="luntu-brand">
+		<div class="brand-inner"><span class="logo"><LuntuLogo size={30} /></span><span class="brand-name">Luntu</span></div>
+		{#if shown}<button class="btn ghost hide" aria-label="Hide sidebar" title="Hide sidebar" data-testid="sidebar-hide" onclick={() => show(false)}><Icon name="sidebar" size={18} /></button>{/if}
+	</div>
 	<div class="sidewrap" class:shown class:over={narrow} inert={!shown}>
-		<Sidebar bind:width onnew={() => np.open()} onnavigate={() => (open = false)} onhide={() => show(false)} />
+		<Sidebar bind:width onnew={() => np.open()} onnavigate={() => (open = false)} />
 	</div>
 	{#if narrow && open}<button class="scrim" aria-label="Close menu" transition:fade={{ duration: 200 }} onclick={() => (open = false)}></button>{/if}
 	<button class="btn burger" class:shown={!shown} aria-label="Menu" inert={shown} data-testid="sidebar-show" onclick={() => show(true)}><Icon name="menu" size={20} /></button>
@@ -73,7 +78,7 @@
 		{:else if app.restoring}
 			<div class="page restoring" role="status" aria-live="polite" data-testid="restoring">
 				<h1>Restoring a backup</h1>
-				<p>{app.restoring.title ?? 'A backup is restored.'}</p>
+				<p>{app.restoring.title ?? 'An export is restored.'}</p>
 				<div class="bar indeterminate" role="progressbar" aria-label="Restore"><i></i></div>
 				<p class="muted" data-testid="restoring-progress">{app.restoring.progress ?? 'Working...'}</p>
 				<p class="small muted">Luntu neither reads nor writes its own volume until the restore ends, then it loads again by itself.</p>
@@ -103,6 +108,13 @@
 	@keyframes restore-slide { from { margin-left: 0; } to { margin-left: 65%; } }
 	@media (prefers-reduced-motion: reduce) { .restoring .bar i { animation: none; width: 100%; } }
 	.shell { display: flex; height: 100vh; position: relative; }
+	/* The brand stays in front while the sidebar retracts, then settles next to the menu button. */
+	.brand-bar { position: fixed; top: 0; left: 0; width: var(--side); height: 48px; padding: 8px 10px; display: flex; align-items: center; justify-content: center; z-index: 40; pointer-events: none; }
+	.brand-inner { display: flex; align-items: center; justify-content: center; gap: 9px; pointer-events: auto; transition: transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1); }
+	.brand-bar.compact .brand-inner { transform: translateX(calc(97px - var(--side) / 2)); }
+	.brand-name { font-weight: 700; font-size: 19px; letter-spacing: 0.2px; }
+	.logo { flex: none; display: grid; place-items: center; border-radius: 8px; box-shadow: 0 1px 2px rgb(0 0 0 / 0.18); }
+	.hide { position: absolute; right: 8px; top: 8px; padding: 6px; pointer-events: auto; }
 	main { flex: 1; overflow-y: auto; position: relative; min-width: 0; }
 	.banner { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 8px; padding: 8px 16px; background: var(--bg-sunk); border-bottom: 1px solid var(--bad); color: var(--bad); }
 	.banner span { flex: 1; }
@@ -119,5 +131,5 @@
 	.burger.shown { opacity: 1; visibility: visible; transition-delay: 0s; }
 	main :global(.page) { transition: padding-top 0.25s ease; }
 	main.bare :global(.page) { padding-top: 48px; }
-	@media (prefers-reduced-motion: reduce) { .sidewrap, .burger, main :global(.page) { transition: none; } }
+	@media (prefers-reduced-motion: reduce) { .sidewrap, .burger, .brand-inner, main :global(.page) { transition: none; } }
 </style>

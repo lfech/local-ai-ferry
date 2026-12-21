@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { app, can } from './app.svelte';
 	import Icon from './Icon.svelte';
+	import { progressPercent } from './util';
 
 	// The running command and the last failure, on every page.
 	const cmd = $derived(app.summary?.command ?? null);
@@ -14,8 +15,7 @@
 		const s = cmd?.started ? Math.max(0, Math.round((now - Date.parse(cmd.started)) / 1000)) : 0;
 		return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${String(s % 60).padStart(2, '0')} s`;
 	});
-	const steps = $derived(/(\d+)\D+(\d+)/.exec(cmd?.progress ?? ''));
-	const share = $derived(steps && +steps[2] ? Math.min(100, Math.round((+steps[1] / +steps[2]) * 100)) : null);
+	const share = $derived(progressPercent(cmd?.progress));
 </script>
 
 {#if cmd || app.failure}

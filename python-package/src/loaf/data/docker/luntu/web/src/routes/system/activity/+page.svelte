@@ -3,6 +3,7 @@
 	import { page } from '$app/state';
 	import { fail, reloadOnCommand } from '../../../lib/app.svelte';
 	import Modal from '../../../lib/Modal.svelte';
+	import ResultText from '../../../lib/ResultText.svelte';
 	import SystemPage from '../../../lib/SystemPage.svelte';
 	import { clock, system, type CommandEntry } from '../../../lib/system';
 
@@ -37,6 +38,7 @@
 	});
 	const closeDetail = () => { if (location.hash.includes('?c=')) location.hash = '#/system/activity'; };
 	const tone = (s: string) => (s === 'done' ? 'ok' : s === 'failed' || s === 'refused' || s === 'interrupted' ? 'bad' : s === 'running' ? 'accent' : 'muted');
+	const resultText = (r: CommandEntry) => r.status === 'done' ? (r.result ?? 'done') : `${r.status}${r.result ? `: ${r.result}` : ''}`;
 </script>
 
 <SystemPage id="activity" title="Activity" note="Every typed command with the account, the Docker command it became and its result. Refused ones are listed too.">
@@ -65,7 +67,9 @@
 								<td class="nowrap">{clock(r.time)}</td><td>{r.account}</td>
 								<td><a href="#/system/activity?c={r.id}" data-testid="activity-title">{r.title}</a><div class="small muted mono cut" title={r.command}>{r.command}</div></td>
 								<td class="mono muted small"><div class="cut" title={r.docker.join('\n')}>{r.docker.length ? r.docker.join('; ') : 'none'}</div></td>
-								<td class="tone-{tone(r.status)}">{r.status === 'done' ? (r.result ?? 'done') : `${r.status}${r.result ? `: ${r.result}` : ''}`}</td>
+								<td class="tone-{tone(r.status)}">
+									<ResultText text={resultText(r)} href="#/system/activity?c={r.id}" />
+								</td>
 								<td><a class="btn ghost small nowrap" href="#/system/activity?c={r.id}" data-testid="activity-open">Full command</a></td>
 							</tr>
 						{/each}

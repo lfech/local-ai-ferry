@@ -24,7 +24,7 @@ import unittest
 from unittest.mock import patch
 
 from loaf import assets, cli, config, docs, insight, luntu, setup, training, transfer
-from loaf.progress import Progress, wait_status
+from loaf.progress import Progress, StageProgress, wait_status
 from tests import DATA, ROOT, StockDefaultsTestCase, git_fixture_environment
 
 
@@ -2533,6 +2533,45 @@ wait_for("measured")
             self.assertEqual(archive.read_bytes(), b"x" * 4096)
             self.assertTrue(measured.exists())
             self.assertTrue(output.getvalue().rstrip().endswith("done"))
+
+    # Backup progress has stages, each stage's processed data percentage and the total ETA.
+    def test_stage_progress_reports_stages_data_percentages_and_total_eta(self):
+        lines = []
+        tracker = StageProgress([("Collect project files", 1000), ("Write export archive", 2000)], 1000.0,
+                                lines.append, interval=0)
+        tracker.start(0)
+        tracker.advance(250)
+        tracker.finish(0)
+        tracker.start(1)
+        tracker.advance(1000)
+        tracker.finish(1)
+        tracker.done()
+        self.assertIn("0% · Stage 1/2 Collect project files: 0% (0 B / 1000 B) · Total ETA 3 s", lines)
+        self.assertIn("8% · Stage 1/2 Collect project files: 25% (250 B / 1000 B) · Total ETA 3 s", lines)
+        self.assertIn("33% · Stage 1/2 Collect project files: 100% (1000 B / 1000 B) · Total ETA 2 s", lines)
+        self.assertIn("66% · Stage 2/2 Write export archive: 50% (1000 B / 2.0 KiB) · Total ETA 1 s", lines)
+        self.assertEqual(lines[-1], "100% · Stage 2/2 Write export archive: 100% (2.0 KiB / 2.0 KiB)")
+
+    # A backup with a progress callback uses the probe speed and reports real stage percentages.
+    def test_backup_reports_completed_stage_progress_with_a_probe_eta(self):
+        lines = []
+        with TemporaryDirectory() as folder, \
+                patch.object(transfer, "probe_backup_rate", return_value=1_000_000) as probe, \
+                patch.object(transfer.luntu, "stored_settings", return_value=None):
+            root = Path(folder)
+            project = root / "project"
+            (project / "config").mkdir(parents=True)
+            (project / "config/config.ini").write_text("[webui]\nport = 8818\n", encoding="utf-8")
+            (project / "compose.yml").write_text("services: {}\n", encoding="utf-8")
+            transfer.backup(project, root / "out" / "progress.tar.gz", lambda: None, types=("config",),
+                            namespace=config.DEPLOYMENT, config_dir=project / "config",
+                            on_progress=lines.append)
+        probe.assert_called_once()
+        self.assertEqual(lines[0].split(" · ")[0], "0%")
+        self.assertIn("Stage 1/2 Collect project files:", lines[0])
+        self.assertIn("Total ETA", lines[0])
+        self.assertEqual(lines[-1].split(" · ")[0], "100%")
+        self.assertIn("Stage 2/2 Write export archive: 100%", lines[-1])
 
     # A terminal gets in-place bar redraws and a final newline.
     def test_terminal_redraws_bar_and_finishes_with_a_newline(self):

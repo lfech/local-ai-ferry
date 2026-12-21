@@ -595,6 +595,18 @@ class Guard:
             return backups.listing(self.runtime.scope(), running)
         return web.json_response(await asyncio.to_thread(work))
 
+    async def backup_parts(self, request):
+        self._require(request["account"], "s.view")
+
+        def parts():
+            try:
+                return backups.create_parts(self.runtime.scope(), sizes=True)
+            except Exception:
+                LOG.exception("measuring export parts failed")
+                return backups.create_parts(self.runtime.scope())
+
+        return web.json_response(await asyncio.to_thread(parts))
+
     # --- Luntu's pause during a backup that saves or replaces its volumes ---
     async def pause_state(self, request):
         return web.json_response(self.runtime.pause.poll())
@@ -660,8 +672,8 @@ class Guard:
         with self.lock:
             # One backup command at a time: a second one waits for the page to show the first one's end.
             if kind.startswith("backup.") and any(row["type"].startswith("backup.") for row in self.store.active_commands()):
-                self._refused(account, kind, body, "Another backup command is running.")
-                raise ApiError("Another backup command is running.", 409)
+                self._refused(account, kind, body, "Another export command is running.")
+                raise ApiError("Another export command is running.", 409)
             row = self.store.add_command(account["name"], kind, normalized, title, preview["docker"], "queued")
         self._queue.put(row["id"])
         return web.json_response({"id": str(row["id"]), "title": title, "status": "queued"}, status=202)
@@ -750,6 +762,7 @@ def make_app(guard: Guard) -> web.Application:
     app.router.add_post("/system/secrets/{id}/show", guard.show_secret)
     app.router.add_get("/system/models", guard.models)
     app.router.add_get("/system/backups", guard.backups)
+    app.router.add_get("/system/backups/parts", guard.backup_parts)
     app.router.add_get("/pause", guard.pause_state)
     app.router.add_post("/pause/ack", guard.pause_ack)
     app.router.add_get("/auth/restore-status", guard.restore_status)

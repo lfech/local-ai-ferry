@@ -186,8 +186,13 @@ def write_copy(project: Path, namespace: str, settings: Mapping[str, str]) -> No
 # Save settings in the database and renew the copy. With applied, the running services already use them.
 def save_settings(project: Path, namespace: str, changes: Mapping[str, str], *, applied: bool = False) -> None:
     target = open_store(project, namespace)
-    target.save(changes, applied=applied)
-    write_copy(project, namespace, target.snapshot()["settings"])
+    try:
+        target.save(changes, applied=applied)
+        write_copy(project, namespace, target.snapshot()["settings"])
+    finally:
+        close = getattr(target, "close", None)
+        if callable(close):
+            close()
 
 
 def image_exists(namespace: str, project: Path) -> bool:
@@ -277,6 +282,39 @@ def imported_accounts(target, folder: Path) -> tuple[list[dict], str | None]:
              for name, stored in sorted(entries("research-ui-accounts").items())
              if accounts.NAME.fullmatch(name) and accounts.HASH.fullmatch(stored)]
     return found, entries("research-ui-passwords").get(accounts.FIRST_ACCOUNT)
+
+
+# Apply the passwordless accounts that a restored luntu volume carries to the live settings database. Without a
+# database yet, the first start imports them through fill().
+def restore_accounts(project: Path, namespace: str) -> None:
+    target = open_store(project, namespace)
+    try:
+        if not target.accounts():
+            return
+        try:
+            entries = target.imported_accounts()
+        except (OSError, ValueError) as exc:
+            raise LuntuError(f"The restored account list cannot be read: {exc}") from None
+        if not isinstance(entries, list) or not entries:
+            raise LuntuError("The restored account list is empty or invalid.")
+        cleaned, seen = [], set()
+        for entry in entries:
+            if (not isinstance(entry, dict) or not isinstance(entry.get("id"), str)
+                    or not accounts.NAME.fullmatch(entry["id"]) or entry["id"] in seen
+                    or not isinstance(entry.get("name"), str) or not isinstance(entry.get("permissions"), list)):
+                raise LuntuError("The restored account list is invalid.")
+            try:
+                name = accounts.check_name(entry["name"])
+                permissions = accounts.check_permissions(entry["permissions"])
+            except AccountError as exc:
+                raise LuntuError(f"The restored account list is invalid: {exc}") from None
+            seen.add(entry["id"])
+            cleaned.append({"id": entry["id"], "name": name, "permissions": permissions})
+        target.restore_accounts(cleaned, accounts.NO_ACCOUNT)
+    finally:
+        close = getattr(target, "close", None)
+        if callable(close):
+            close()
 
 
 # Fill what the database lacks: settings from the files, imported or new secrets and the first account. Returns the
@@ -403,7 +441,24 @@ def package_context(project: Path) -> Path:
     def unwanted(folder: str, names: list[str]) -> set[str]:
         top = Path(folder) == assets.DATA_DIR
         return {name for name in names if name in ("__pycache__", "node_modules", "build", ".svelte-kit")
-                or name.endswith(".pyc") or (top and name in ("docs", "packaging", "standalone", "README.md"))}
+                or name.endswith(".pyc") or (top and name in ("docs", "packaging", "README.md"))}
 
     shutil.copytree(root, target, ignore=unwanted)
+    # The guard image has no package metadata: carry the release version for its archive manifests and reports.
+    version = assets.release_version()
+    if version != "unknown":
+        (target / "data" / "version").write_text(version + "\n", encoding="utf-8")
+    # The guard runs from the image: it carries the standalone launcher so Luntu's backups include one (CTL-14).
+    from . import transfer
+
+    launcher = target / "data/standalone/loaf"
+    if not transfer.standalone_executable(launcher):
+        try:
+            source = transfer.release_executable(project)
+        except transfer.TransferError:
+            source = None
+        if source is not None:
+            launcher.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, launcher)
+            launcher.chmod(0o755)
     return target

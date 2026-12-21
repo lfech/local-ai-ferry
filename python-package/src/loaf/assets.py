@@ -98,6 +98,12 @@ def release_version() -> str:
     try:
         return importlib.metadata.version(DISTRIBUTION)
     except importlib.metadata.PackageNotFoundError:
+        # The Luntu image carries only the package tree, not its metadata: the build writes this version file.
+        version_file = DATA_DIR / "version"
+        if version_file.is_file():
+            version = version_file.read_text(encoding="utf-8").strip()
+            if version:
+                return version
         return "unknown"
 
 

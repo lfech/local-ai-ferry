@@ -1821,7 +1821,8 @@ def confirm_transfer(yes: bool) -> bool:
 
 # Write or preview an export, stopping services only when types require it.
 def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[str], steps: list[Step],
-                   mcpo_path: Path, groups: Sequence[str]) -> int:
+                   mcpo_path: Path, groups: Sequence[str],
+                   on_progress: Callable[[str], None] | None = None, client: str = "cli") -> int:
     """Show what the export would save, ask, then write an export folder. Types that save volumes stop the
     deployment's services first."""
     # Refuse unavailable types before the executable builds or services stop, also in dry runs.
@@ -1880,6 +1881,7 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
     if args.dry_run:
         print("\n" + transfer.report("Export preview", ("Project", scope.project_dir), ("Deployment", scope.namespace),
                                       ("Folder", destination), ("Contents", ", ".join(selected))))
+        print(f"  Loaf version  {assets.release_version()}")
         print("\nPlanned actions")
         print(f"  Build the standalone executable at {scope.project_dir / DIST_DIR / 'loaf'}" if script
               else f"  Include the standalone executable {executable}")
@@ -1922,6 +1924,7 @@ def export_command(args, scope: Scope, *, compose: Compose, selected: Sequence[s
             skip_terminal_server=args.no_terminal_server, config_dir=scope.config_dir,
             skip_mcpo=skip_mcpo, skip_web_search=skip_web_search, images=images, mcpo_definition=mcpo_path,
             mcpo_registry=scope.settings.mcpo_npm_registry, system=scope.system_mode,
+            on_progress=on_progress, client=client,
         )
 
         print("\n" + transfer.report("Export complete", ("Folder", destination),
@@ -2004,6 +2007,8 @@ def import_preview(args, scope: Scope, *, archive: transfer.Archive, selected: S
     """Name what import would check and change, without reading the archive's payload."""
     print("\n" + transfer.report("Import preview", ("Archive", archive.location), ("Project", scope.project_dir),
                                  ("Deployment", scope.namespace), ("Contents", ", ".join(selected))))
+    print(f"  Created       {archive.manifest.get('created', 'unknown')}")
+    print(f"  Loaf version  {archive.manifest.get('loaf', 'unknown')}")
 
     actions = []
     if adopt_backup:

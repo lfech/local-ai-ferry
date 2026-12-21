@@ -44,7 +44,7 @@ export const systemPages: { id: string; text: string; see: () => boolean }[] = [
 	{ id: 'secrets', text: 'Secrets', see: () => can('s.view') || can('x.secrets') },
 	{ id: 'images', text: 'Images', see: () => can('s.view') },
 	{ id: 'volumes', text: 'Volumes', see: () => can('s.view') },
-	{ id: 'backups', text: 'Backups', see: () => can('s.view') },
+	{ id: 'backups', text: 'Exports / Backups', see: () => can('s.view') },
 	{ id: 'activity', text: 'Activity', see: () => can('s.view') }
 ];
 export const mayOpen = (id: string) => !!systemPages.find((p) => p.id === id)?.see();
@@ -127,6 +127,12 @@ export function startApp(): () => void {
 				else {
 					// The restored volume may hold other accounts, settings and trainings: start again from the server.
 					if (s.result === 'failed') sessionStorage.setItem('luntu-restore-failed', s.error ?? 'The restore failed.');
+					// Wait until Luntu itself is no longer paused, or the reload would land on a stale 503 and loop.
+					try {
+						await api.settings();
+					} catch (e) {
+						if (pausing(e)) return;
+					}
 					location.reload();
 					return;
 				}

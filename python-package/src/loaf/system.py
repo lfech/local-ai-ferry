@@ -177,19 +177,20 @@ class View:
                 reason = f"{page} is off. Switch it on under Configuration, General."
             elif state == "stopped":
                 reason = f"{service.display_name} is stopped. Start it in the Overview."
-            return {"url": self.url(service), "available": state in UP, "reason": reason}
+            status = {"stopped": "Stopped", "off": "Off", "missing": "Not built", "paused": "Offline"}.get(state)
+            return {"url": self.url(service), "available": state in UP, "reason": reason, "status": status}
 
-        research = None
+        research, status = None, None
         if not training.enabled(self.settings):
-            research = "Research is off. Switch it on under Configuration, General."
+            research, status = "Research is off. Switch it on under Configuration, General.", "Off"
         elif not self.built(services.IMAGE["swift"]):
-            research = "The worker image is not built. Build it under Images."
+            research, status = "The worker image is not built. Build it under Images.", "Not built"
         elif not self.running(services.SERVICE["runner"]):
-            research = "The job runner is stopped. Start it in the Overview."
+            research, status = "The job runner is stopped. Start it in the Overview.", "Stopped"
         return {"online": self.settings.online, "mode": "online" if self.settings.online else "offline",
                 "chat": entry(services.SERVICE["webui"], "", "Chat"),
                 "insight": entry(services.SERVICE["openlit"], "insight.openlit.enabled", "Insight"),
-                "research": {"available": research is None, "reason": research},
+                "research": {"available": research is None, "reason": research, "status": status},
                 "models": {"available": True, "reason": None}, "command": command, "guard": True}
 
     # --- Configuration ---

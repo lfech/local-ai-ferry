@@ -565,12 +565,12 @@ def walk(browser, url: str, theme: str, out: pathlib.Path, offline: bool, failur
           and page.get_by_test_id("evaluation-open").count() >= 1,
           "the Evaluation page owns model and checkpoint evaluation", failures)
     sidebar = page.locator("nav.side").text_content() or ""
-    check(page, all(word in sidebar for word in ("Training", "Resources", "Checkpoints", "Jobs", "Export", "Evaluation"))
+    check(page, all(word in sidebar for word in ("Training", "Resources", "Checkpoints", "Jobs", "Publish", "Evaluation", "Publish to Chat"))
           and "GPU 93 %" in sidebar and "CPU 14 %" in sidebar,
-          "the sidebar groups Training, Resources and Export and shows GPU and CPU figures", failures)
+          "the sidebar groups Training, Resources and Publish and shows GPU and CPU figures", failures)
     check(page, page.get_by_role("link", name="Models").first.get_attribute("href") == "#/system/models"
-          and page.get_by_role("link", name="Export", exact=True).get_attribute("href") == "#/models",
-          "Resources Models opens System Models while Export opens the research models/export page", failures)
+          and page.get_by_role("link", name="Publish to Chat", exact=True).get_attribute("href") == "#/models",
+          "Resources Models opens System Models while Publish to Chat opens the research models/export page", failures)
     page.goto(url + "#/datasets")
     page.wait_for_selector("text=pcb-qa v2")
     check(page, page.get_by_test_id("dataset-rename").count() >= 1
@@ -681,8 +681,8 @@ def sidebar_and_dialogs(page, url: str, theme: str, out: pathlib.Path, failures:
     system = page.get_by_test_id("side-system")
     check(page, system.get_attribute("aria-expanded") == "true" and system.inner_text().strip() == "System"
           and page.get_by_role("link", name="Configuration").is_visible(), "System is unfolded and its button has no hide text", failures)
-    check(page, [t for t in names(page, "#fold-system a")] == ["Configuration", "Models", "Secrets", "Images", "Volumes", "Backups", "Activity"],
-          "System holds Configuration, Models, Secrets, Images, Volumes, Backups and Activity", failures)
+    check(page, [t for t in names(page, "#fold-system a")] == ["Configuration", "Models", "Secrets", "Images", "Volumes", "Exports / Backups", "Activity"],
+          "System holds Configuration, Models, Secrets, Images, Volumes, Exports / Backups and Activity", failures)
     system.click()
     settle(page)
     check(page, system.get_attribute("aria-expanded") == "false" and not page.get_by_role("link", name="Configuration").is_visible(),
@@ -817,8 +817,8 @@ def locked_research(page, url: str, theme: str, out: pathlib.Path, failures: lis
     settle(page, 600)
     locked = page.get_by_test_id("side-research")
     check(page, locked.get_attribute("aria-disabled") == "true" and "worker image" in (locked.get_attribute("title") or "")
-          and "worker image" in locked.inner_text() and locked.evaluate("e => e.tagName") == "DIV",
-          "a missing image locks Research, with its reason as title and small text", failures)
+          and "Not built" in locked.inner_text() and locked.evaluate("e => e.tagName") == "DIV",
+          "a missing image locks Research, with its reason as title and a short status on the row", failures)
     check(page, page.get_by_test_id("new-project").count() == 0, "the locked Research section has no training list", failures)
     page.goto(url + "#/jobs")
     page.wait_for_selector("[data-testid=research-locked]")
@@ -912,9 +912,14 @@ def secrets(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     check(page, "•" in row.get_by_test_id("secret-value").inner_text() and "mock" not in row.inner_text(), "a secret is listed redacted", failures)
     check(page, "Not stored" in page.locator("[data-secret=owui-admin]").inner_text() and page.locator("[data-secret=owui-admin]").get_by_test_id("secret-eye").count() == 0,
           "a secret that loaf does not store has no eye", failures)
+    eye_box, copy_box = row.get_by_test_id("secret-eye").bounding_box(), row.get_by_test_id("secret-copy").bounding_box()
+    check(page, eye_box["x"] < copy_box["x"] and row.get_by_test_id("secret-copy").locator("svg").count() == 1
+          and row.get_by_test_id("secret-copy").inner_text().strip() == "" and row.get_by_test_id("secret-copy").is_enabled(),
+          "the eye sits directly left of the icon-only copy button, which works without showing the value", failures)
     row.get_by_test_id("secret-eye").click()
     page.wait_for_selector("text=mock-openlit-password")
-    check(page, row.get_by_test_id("secret-eye").get_attribute("aria-label") == "Hide OpenLIT password", "the eye shows the value and turns into Hide", failures)
+    check(page, row.get_by_test_id("secret-eye").get_attribute("aria-label") == "Hide OpenLIT password",
+          "the eye shows the value and turns into Hide", failures)
     page.screenshot(path=str(out / f"{theme}-secrets.png"))
     row.get_by_test_id("secret-eye").click()
     check(page, "mock" not in row.inner_text(), "the eye hides the value again", failures)
@@ -1188,19 +1193,54 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     page.get_by_test_id("backups-table").wait_for()
     rows = page.get_by_test_id("backup-row")
     check(page, rows.count() == 3 and "Unreadable" in rows.nth(2).inner_text() and rows.nth(2).get_by_test_id("backup-restore-open").is_disabled()
-          and "no launcher" in rows.nth(1).inner_text(), "Backups lists the export folders, an unreadable one and one without launcher", failures)
+          and "no launcher" in rows.nth(1).inner_text() and "files" in rows.nth(0).inner_text()
+          and "data" in rows.nth(0).inner_text() and "Luntu · loaf 0.10.0 · format 3" in rows.nth(0).inner_text(),
+          "Backups lists the export folders, an unreadable one and one without launcher", failures)
+    rows.nth(0).get_by_test_id("backup-info-open").click()
+    info = page.get_by_test_id("backup-info")
+    info.wait_for()
+    check(page, "Data size" in info.inner_text() and "Launcher" in info.inner_text()
+          and info.get_by_test_id("backup-info-item-images").count() == 1
+          and "loaf/ollama-offline:latest" in info.inner_text(),
+          "backup info popup shows the manifest summary and item contents", failures)
+    page.screenshot(path=str(out / f"{theme}-backup-info.png"))
+    info.get_by_test_id("backup-info-restore").click()
+    restore = page.get_by_test_id("backup-restore")
+    restore.wait_for()
+    check(page, "Created by" in restore.inner_text() and restore.get_by_test_id("restore-part-luntu").is_checked()
+          and "Projects, runs and account names" in restore.inner_text() and "Selected" in restore.inner_text(),
+          "the info popup's restore button opens the restore parts selector with the backup details", failures)
+    page.screenshot(path=str(out / f"{theme}-backup-restore-select.png"))
+    restore.get_by_test_id("backup-restore-cancel").click()
+    page.wait_for_timeout(200)
+    check(page, page.locator("dialog[open]").count() == 0, "the restore parts selector closes with Cancel", failures)
     page.get_by_test_id("backup-new").click()
     form = page.get_by_test_id("backup-create")
     form.wait_for()
+    check(page, "Folder" in form.inner_text() and "Launcher" in form.inner_text() and "Selected" in form.inner_text(),
+          "the new backup popup shows the destination, launcher and selected summary", failures)
     part = lambda key: form.get_by_test_id(f"create-part-{key}")
-    check(page, part("config").is_checked() and not part("installers").is_checked()
-          and part("project").evaluate("b => b.indeterminate") and part("telemetry").is_disabled(),
-          "the new backup starts with the default parts, a group shows a partial choice and an unavailable part is off", failures)
+    fold = lambda key: form.get_by_test_id(f"create-part-fold-{key}")
+    check(page, part("config").count() == 0 and fold("project").get_attribute("aria-expanded") == "false"
+          and "Selected 0 parts" in form.inner_text() and not part("project").is_checked() and fold("images").is_visible(),
+          "the new export groups start folded with nothing selected", failures)
+    fold("project").click()
+    fold("volumes").click()
+    check(page, not part("config").is_checked() and not part("installers").is_checked() and part("telemetry").is_disabled(),
+          "the new export starts with the parts unselected and an unavailable part is off", failures)
+    form.get_by_test_id("create-part-project-all").click()
+    check(page, part("config").is_checked() and part("installers").is_checked() and part("source").is_checked(),
+          "a meta section's all selects every part in it", failures)
+    form.get_by_test_id("create-part-project-none").click()
+    check(page, not part("config").is_checked() and not part("source").is_checked(), "a meta section's none clears its parts", failures)
+    part("config").check()
+    form.get_by_test_id("create-part-volumes-all").click()
     part("terminals").check()
     part("chats").uncheck()
     check(page, not part("terminals").is_checked(), "clearing a part clears the parts that need it", failures)
     part("terminals").check()
     check(page, part("chats").is_checked(), "a part checks the part that it needs", failures)
+    fold("images").click()
     part("images").click()
     check(page, part("image:research").is_checked() and part("images").is_checked(), "a partly chosen group checks all its parts", failures)
     part("images").click()
@@ -1221,7 +1261,14 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     check(page, restore.get_by_test_id("restore-part-luntu").is_checked() and restore.get_by_test_id("restore-part-installers").count() == 0,
           "restoring offers every part that the backup holds, checked", failures)
     page.get_by_test_id("backup-restore-go").click()
-    page.get_by_test_id("confirm-yes").click()
+    page.get_by_test_id("confirm").wait_for()
+    reminder = page.get_by_test_id("confirm-reminder").inner_text()
+    replaces = page.get_by_test_id("confirm-replaces").inner_text()
+    warning = page.get_by_test_id("confirm-warning").inner_text()
+    check(page, "Final reminder" in reminder and "Luntu's settings, accounts and ledger" in replaces
+          and "Luntu's settings, accounts and ledger" not in warning and "moved aside" in warning
+          and not page.get_by_test_id("confirm-yes").evaluate("b => b.classList.contains('danger')"),
+          "the final restore reminder separates the parts to restore from the warning and uses the normal blue button", failures)
     page.get_by_test_id("restoring").wait_for(timeout=15000)
     check(page, page.locator("main [data-testid=backups-table]").count() == 0
           and "Restoring" in page.get_by_test_id("restoring").inner_text(), "a restore of Luntu's volume shows only its progress", failures)

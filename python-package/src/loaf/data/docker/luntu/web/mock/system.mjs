@@ -21,7 +21,7 @@ const GROUPS = [
 		['x.volumes', 'Delete volumes', 'Chats, models or trainings are lost', 's.view'],
 		['x.secrets', 'Show and renew secrets', '', null],
 		['x.users', 'Manage accounts', 'Can give only permissions they have', 's.view'],
-		['x.backups', 'Back up and restore', 'Restoring replaces data', 's.view']]]];
+		['x.backups', 'Export and restore', 'Restoring replaces data', 's.view']]]];
 const ITEMS = GROUPS.flatMap(([, items]) => items);
 const ALL = ITEMS.map((i) => i[0]);
 const ROLES = [
@@ -73,11 +73,40 @@ export function createSystem(getFx, later) {
 	const PART_TREE = [
 		['project', 'Project files', [['config', 'Settings and configuration', 120000, true], ['installers', 'Cached installers', 850000000, false], ['source', 'Source checkout', 42000000, false]]],
 		['images', 'Images', [['image:ollama', 'Ollama', 5100000000, true], ['image:open-webui', 'Open WebUI', 610000000, true], ['image:luntu', 'Luntu', 380000000, true], ['image:research', 'Research workers', 9800000000, false]]],
-		['volumes', 'Volumes', [['models', 'Chat models', 4100000000, true], ['models-research', 'Research models', 988000000, true], ['research-datasets', 'Research datasets', 31000000, true], ['chats', 'Chats', 52000000, true], ['terminals', 'Terminal home folders', 8000000, false, ['chats']], ['tools', 'MCPO tools', 1000000, false], ['models-training', 'Training runs and checkpoints', 2300000000, false], ['luntu', "Luntu's settings, accounts and ledger", 2000000, true]]],
-		['insight', 'Insight', [['telemetry', 'Traces and metrics', null, false]]]];
+		['volumes', 'Volumes', [['models', 'Chat models', 4100000000, true], ['models-research', 'Research models', 988000000, true], ['research-datasets', 'Research datasets', 31000000, true], ['chats', 'Chats', 52000000, true], ['terminals', 'Terminal home folders', 8000000, false, ['chats']], ['tools', 'MCPO tools', 1000000, false], ['models-training', 'Training runs and checkpoints', 2300000000, false], ['luntu', "Luntu's settings, accounts and ledger", 2000000, true], ['telemetry', 'Traces and metrics', null, false]]]];
 	const node = ([id, label, size, def, requires]) => ({ id, label, size, default: def, available: true, ...(requires ? { requires } : {}) });
+	const partLabel = (id) => {
+		for (const [gid, glabel, kids] of PART_TREE) {
+			if (id === gid) return glabel;
+			const k = kids.find((k) => k[0] === id);
+			if (k) return k[1];
+		}
+		return id;
+	};
 	const createParts = () => PART_TREE.map(([id, label, kids]) => ({ id, label, children: kids.map((k) => (k[0] === 'telemetry' ? { ...node(k), available: false, reason: 'Insight is off' } : node(k))) }));
 	const holding = (ids) => PART_TREE.map(([id, label, kids]) => ({ id, label, children: kids.filter((k) => ids.includes(k[0])).map((k) => ({ ...node(k), default: true })) })).filter((g) => g.children.length);
+	const IMAGE_TAGS = { 'image:ollama': 'loaf/ollama-offline:latest', 'image:open-webui': 'loaf/open-webui:latest', 'image:luntu': 'loaf/luntu:latest', 'image:research': 'loaf/swift:latest' };
+	const backupDetails = (b) => {
+		const chosen = PART_TREE.flatMap(([, , kids]) => kids).filter((k) => b.ids.includes(k[0]));
+		const items = [];
+		const images = chosen.filter((k) => k[0].startsWith('image:'));
+		if (images.length) {
+			const tags = images.map((k) => IMAGE_TAGS[k[0]] ?? k[0].slice(6));
+			const imageDetails = images.map((k, i) => ({ tag: tags[i], id: 'sha256:' + String(i + 1).repeat(64), size: k[2] ?? 0, layers: 8 + i }));
+			const bytes = images.reduce((n, k) => n + (k[2] ?? 0), 0);
+			items.push({ type: 'images', label: 'Images', files: 1, bytes, members: [{ path: 'images.tar', size: bytes }], images: imageDetails });
+		}
+		for (const k of chosen.filter((k) => !k[0].startsWith('image:')))
+			items.push({ type: k[0], label: k[1], note: k[0] === 'luntu' ? 'Projects, runs and account names, no passwords' : undefined, files: k[0] === 'config' ? 2 : 1, bytes: k[2] ?? 0, members: [{ path: `${k[0]}.tar`, size: k[2] ?? 0 }] });
+		const bytes = items.reduce((n, i) => n + i.bytes, 0);
+		const files = items.reduce((n, i) => n + i.files, 0);
+		return {
+			loaf: '0.10.0', client: 'luntu', format: 'loaf-archive', version: 3, deployment: b.namespace || 'loaf',
+			archive: `${b.name}.tar.gz`, archive_size: bytes + 18000000,
+			launcher: b.launcher ? { size: 17800000, sha256: 'c'.repeat(64) } : null,
+			skip_terminal_server: false, skip_mcpo: false, skip_web_search: false, files, bytes, items
+		};
+	};
 	const backups = () => {
 		sys().backups ??= [
 			{ name: '20261220-1830_local-ai-ferry', created: '2026-12-20T18:30:00Z', namespace: 'loaf', launcher: true, ids: ['config', 'image:ollama', 'image:open-webui', 'image:luntu', 'models', 'chats', 'luntu'] },
@@ -87,11 +116,11 @@ export function createSystem(getFx, later) {
 		const running = sys().commands.find((c) => c.type?.startsWith('backup.') && (c.status === 'queued' || c.status === 'running'));
 		return {
 			dir: '/srv/ferry/exports', writable: true, launcher: true, parts: createParts(),
-			backups: sys().backups.map((b) => ({ name: b.name, created: b.created, size: b.error ? null : size(b.ids), namespace: b.namespace, launcher: b.launcher, parts: holding(b.ids), error: b.error ?? null })),
+			backups: sys().backups.map((b) => ({ name: b.name, created: b.created, size: b.error ? null : size(b.ids), namespace: b.namespace, launcher: b.launcher, parts: holding(b.ids), details: b.error ? null : backupDetails(b), error: b.error ?? null })),
 			running: running ? { id: running.id, type: running.type, title: running.title, progress: running.progress ?? null } : null
 		};
 	};
-	const backupBusy = () => (sys().commands.some((c) => c.type?.startsWith('backup.') && (c.status === 'queued' || c.status === 'running')) ? 'A backup command runs already.' : null);
+	const backupBusy = () => (sys().commands.some((c) => c.type?.startsWith('backup.') && (c.status === 'queued' || c.status === 'running')) ? 'An export command runs already.' : null);
 	const backupOf = (b) => backups().backups.find((x) => x.name === b.name);
 	const find = (name) => accounts().find((a) => a.name === name);
 	const actor = (req, url) => {
@@ -137,15 +166,17 @@ export function createSystem(getFx, later) {
 			stopped: `${name} is stopped. Start it on the Overview.`,
 			paused: `${name} is paused while loaf is offline.`
 		};
-		return state === 'running' ? { url, available: true, reason: null } : { url, available: false, reason: reasons[state] };
+		const status = { off: 'Off', missing: 'Not built', stopped: 'Stopped', paused: 'Offline' }[state] ?? null;
+		return state === 'running' ? { url, available: true, reason: null, status: null }
+			: { url, available: false, reason: reasons[state], status };
 	};
 	const summary = () => {
-		const { available, reason } = entry('runner');
+		const { available, reason, status } = entry('runner');
 		const shown = current ?? queue[0];
 		return {
 			online: fx().online, mode: fx().online ? 'online' : 'offline',
 			chat: entry('webui', 'http://localhost:3000'), insight: entry('openlit', 'http://localhost:3001'),
-			research: { available, reason }, models: { available: true, reason: null },
+			research: { available, reason, status }, models: { available: true, reason: null },
 			command: shown && { id: shown.id, title: shown.title, status: shown.status, progress: shown.progress ?? null, started: shown.started, waiting: queue.length },
 			guard: true
 		};
@@ -308,12 +339,18 @@ export function createSystem(getFx, later) {
 				sys().models.chat.push([b.model.split('/').pop().toLowerCase(), 'Downloaded from Hugging Face', 400000000, iso(), false]);
 			}, seconds: 2 },
 		'backup.create': { perm: 'x.backups', check: (b) => backupBusy() ?? (Array.isArray(b.parts) && b.parts.length ? null : 'Choose at least one part.'),
-			preview: (b) => ({ title: 'Create a backup?', text: `loaf exports ${b.parts.join(', ')} to /srv/ferry/exports.${b.parts.some((p) => ['chats', 'terminals', 'tools'].includes(p)) ? ' Chat stops for the export and starts again afterwards.' : ''}`, docker: ['loaf export --yes (the chosen parts)'], verb: 'Create backup' }),
+			preview: (b) => ({ title: 'Export?', text: `loaf exports ${b.parts.join(', ')} to /srv/ferry/exports.${b.parts.some((p) => ['chats', 'terminals', 'tools'].includes(p)) ? ' Chat stops for the export and starts again afterwards.' : ''}`, docker: ['loaf export --yes (the chosen parts)'], verb: 'Export' }),
 			run: (b) => { backups(); sys().backups.unshift({ name: '20261221-1200_local-ai-ferry', created: iso(), namespace: 'loaf', launcher: true, ids: b.parts }); }, seconds: 2 },
-		'backup.restore': { perm: 'x.backups', check: (b) => backupBusy() ?? (!backupOf(b) ? 'No such backup.' : Array.isArray(b.parts) && b.parts.length ? null : 'Choose at least one part.'),
-			preview: (b) => ({ title: `Restore ${b.name}?`, text: `The restored parts replace this deployment's: ${b.parts.join(', ')}.${b.parts.includes('luntu') ? ' Luntu pauses while its own data is restored.' : ''}`, docker: ['loaf import --yes (the chosen parts)'], verb: 'Restore', danger: true }),
+		'backup.restore': { perm: 'x.backups', check: (b) => backupBusy() ?? (!backupOf(b) ? 'No such export.' : Array.isArray(b.parts) && b.parts.length ? null : 'Choose at least one part.'),
+			preview: (b) => {
+				const replaces = b.parts.map((id) => {
+					const leaf = PART_TREE.flatMap(([, , kids]) => kids).find((k) => k[0] === id);
+					return { label: partLabel(id), size: leaf?.[2] == null ? null : `${Math.round(leaf[2] / 1e6 * 10) / 10} MB` };
+				});
+				return { title: `Restore ${b.name}?`, text: `Restoring ${b.name} replaces the current data of the selected parts. The current data is moved aside once the archive has been checked and put back if the restore fails.${b.parts.includes('luntu') ? ' The secrets of this deployment stay. Luntu pauses while its own data is restored.' : ''}`, replaces, docker: ['loaf import --yes (the chosen parts)'], verb: 'Restore', danger: false };
+			},
 			run: (b) => { if (b.parts.includes('luntu')) pause = { title: `Restoring ${b.name}`, until: Date.now() + 3000 }; }, seconds: 1 },
-		'backup.delete': { perm: 'x.backups', check: (b) => backupBusy() ?? (!backupOf(b) ? 'No such backup.' : null),
+		'backup.delete': { perm: 'x.backups', check: (b) => backupBusy() ?? (!backupOf(b) ? 'No such export.' : null),
 			preview: (b) => ({ title: `Delete ${b.name}?`, text: 'The export folder with its archive and launcher is deleted. It cannot be undone.', docker: [], verb: 'Delete', danger: true }),
 			run: (b) => { sys().backups = sys().backups.filter((x) => x.name !== b.name); }, seconds: 1 },
 		'model.delete': { perm: 'm.edit', check: (b) => (modelRow(b) ? null : 'No such model.'),
@@ -336,7 +373,11 @@ export function createSystem(getFx, later) {
 		cmd.started = iso();
 		const steps = 4;
 		const total = (types[cmd.type].seconds ?? 2.2) * 1000;
-		for (let i = 1; i <= steps; i++) later(() => { cmd.progress = `step ${i} of ${steps}`; }, (total * i) / steps - 100);
+		for (let i = 1; i <= steps; i++) later(() => {
+			cmd.progress = cmd.type === 'backup.create' || cmd.type === 'backup.restore'
+				? `${Math.round((i / steps) * 100)}% · Stage ${i}/${steps} ${cmd.type === 'backup.restore' ? 'Import volumes and data' : 'Save Docker volumes'}: ${Math.round((i / steps) * 100)}% (${i * 250} MiB / 1.0 GiB) · Total ETA ${(steps - i) * 12} s`
+				: `step ${i} of ${steps}`;
+		}, (total * i) / steps - 100);
 		later(() => {
 			try {
 				types[cmd.type].run(cmd.body);
@@ -465,6 +506,7 @@ export function createSystem(getFx, later) {
 		}
 		if (b === 'images') return [200, images()];
 		if (b === 'volumes') return [200, volumes()];
+		if (b === 'backups' && c === 'parts') return can(me, 's.view') ? [200, createParts()] : deny('s.view');
 		if (b === 'backups') return can(me, 's.view') ? [200, backups()] : deny('s.view');
 		return [404, { error: 'Not found.' }];
 	}

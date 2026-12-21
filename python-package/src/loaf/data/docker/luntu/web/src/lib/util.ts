@@ -38,6 +38,15 @@ export function runDetail(run: Run): string {
 	return [model, datasets].filter(Boolean).join(' · ');
 }
 
+export function progressPercent(text: string | null | undefined): number | null {
+	if (!text) return null;
+	const direct = /^\s*(\d+)\s*%/.exec(text);
+	if (direct) return Math.min(100, Number(direct[1]));
+	const steps = /(\d+)\D+(\d+)/.exec(text);
+	if (!steps || !+steps[2]) return null;
+	return Math.min(100, Math.round((+steps[1] / +steps[2]) * 100));
+}
+
 export function etaText(seconds: number | null | undefined): string {
 	if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '';
 	if (seconds < 1) return '<1s';

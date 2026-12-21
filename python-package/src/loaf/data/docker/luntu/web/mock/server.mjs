@@ -285,7 +285,7 @@ http.createServer(async (req, res) => {
 	if (a === 'mock' && b === 'reset') return (clearTimers(), (fx = load()), process.env.MOCK_ONLINE === '0' && (fx.online = false), system.reset(), json(res, {}));
 	if (a === 'restore-status') return json(res, system.restoreStatus());
 	const paused = system.paused();
-	if (paused) return json(res, { error: 'Luntu is paused while a backup is restored.', restoring: paused }, 503);
+	if (paused) return json(res, { error: 'Luntu is paused while an export is restored.', restoring: paused }, 503);
 	if (system.isDown()) {
 		res.writeHead(502, { 'Content-Type': 'text/html' });
 		return res.end('<h1>502 Bad Gateway</h1>');

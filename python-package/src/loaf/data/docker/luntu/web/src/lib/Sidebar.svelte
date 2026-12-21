@@ -6,11 +6,10 @@
 	import { app, can, fail, mayOpen, refreshProjects, systemPages } from './app.svelte';
 	import type { Entry } from './system';
 	import Icon from './Icon.svelte';
-	import LuntuLogo from './LuntuLogo.svelte';
 	import ResourcePopup from './ResourcePopup.svelte';
 
-	let { onnew, onnavigate, onhide, width: sideWidth = $bindable(248) }:
-		{ onnew: () => void; onnavigate: () => void; onhide: () => void; width?: number } = $props();
+	let { onnew, onnavigate, width: sideWidth = $bindable(248) }:
+		{ onnew: () => void; onnavigate: () => void; width?: number } = $props();
 	// Research and System fold; the choice is kept per browser. About starts folded at every start, unless one of its
 	// pages is open.
 	let fold = $state({ research: true, system: true, about: false });
@@ -112,6 +111,15 @@
 
 	const research = $derived<Entry>(app.summary?.research ?? { available: true, reason: null });
 	const sub = $derived(systemPages.filter((p) => p.id !== 'overview' && p.see()));
+	function shortStatus(entry: Entry): string {
+		if (entry.status) return entry.status;
+		const reason = entry.reason ?? '';
+		if (/is stopped/i.test(reason)) return 'Stopped';
+		if (/is off/i.test(reason)) return 'Off';
+		if (/not built/i.test(reason)) return 'Not built';
+		if (/offline|paused/i.test(reason)) return 'Offline';
+		return 'Unavailable';
+	}
 
 	// GPU summary for the footer: highest memory use, or CPU mode.
 	const gpuText = $derived.by(() => {
@@ -141,8 +149,6 @@
 
 <nav class="side" class:resizing style="width: {sideWidth}px" aria-label="Main">
 	<div class="resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" onpointerdown={startResize}></div>
-	<div class="brand" title="Luntu: Loaf Unified Training UI"><span class="logo"><LuntuLogo size={30} /></span><span>Luntu</span>
-		<button class="btn ghost hide" aria-label="Hide sidebar" title="Hide sidebar" data-testid="sidebar-hide" onclick={onhide}><Icon name="sidebar" size={18} /></button></div>
 
 	<div class="scroll">
 		{#snippet outside(id: string, name: string, e: Entry | undefined)}
@@ -152,7 +158,7 @@
 				<a class="item top" data-testid="side-{id}" href={e.url} target="_blank" rel="noopener"><span class="grow">{name}</span><Icon name="external" size={13} /></a>
 			{:else}
 				<div class="item top locked" data-testid="side-{id}" aria-disabled="true" title={e.reason ?? ''}>
-					<span>{name}</span><span class="small muted">{e.reason}</span>
+					<span class="grow ellipsis">{name}</span><span class="small muted status">{shortStatus(e)}</span>
 				</div>
 			{/if}
 		{/snippet}
@@ -211,14 +217,14 @@
 				<a class="item" class:on={here(n.path)} href={n.href} onclick={onnavigate}><Icon name={n.icon} /> {n.text}</a>
 			{/each}
 
-			<div class="head">Export</div>
+			<div class="head">Publish</div>
 			<a class="item" class:on={here('/evaluation')} href="#/evaluation" onclick={onnavigate}><Icon name="chart" /> Evaluation</a>
-			<a class="item" class:on={here('/models')} href="#/models" onclick={onnavigate}><Icon name="model" /> Export</a>
+			<a class="item" class:on={here('/models')} href="#/models" onclick={onnavigate}><Icon name="model" /> Publish to Chat</a>
 
 				</div></div>
 			{:else}
 				<div class="item top locked" data-testid="side-research" aria-disabled="true" title={research.reason ?? ''}>
-					<span>Research</span><span class="small muted">{research.reason}</span>
+					<span class="grow ellipsis">Research</span><span class="small muted status">{shortStatus(research)}</span>
 				</div>
 			{/if}
 		{/if}
@@ -263,12 +269,9 @@
 <svelte:window onclick={closeMenu} onkeydown={closeMenu} />
 
 <style>
-	.side { position: relative; width: 248px; background: var(--bg-side); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 12px 10px; gap: 10px; height: 100%; }
+	.side { position: relative; width: 248px; background: var(--bg-side); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 54px 10px 12px; gap: 10px; height: 100%; }
 	.resizer { position: absolute; top: 0; right: -3px; width: 7px; height: 100%; cursor: col-resize; z-index: 5; }
 	.resizer:hover, .side.resizing .resizer { background: var(--line); }
-	.hide { position: absolute; right: 8px; top: 12px; padding: 6px; }
-	.brand { font-weight: 700; font-size: 19px; padding: 2px 8px; letter-spacing: 0.2px; display: flex; align-items: center; justify-content: center; gap: 9px; }
-	.logo { flex: none; display: grid; place-items: center; border-radius: 8px; box-shadow: 0 1px 2px rgb(0 0 0 / 0.18); }
 	.scroll { flex: 1; overflow-y: auto; display: grid; align-content: start; gap: 2px; }
 	.head { font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); padding: 10px 8px 4px; }
 	.item { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 8px; color: var(--text); background: none; border: 0; text-align: left; cursor: pointer; width: 100%; }
@@ -288,9 +291,10 @@
 	.block { display: block; }
 	.grow { flex: 1; min-width: 0; }
 	.top { font-weight: 600; margin-top: 4px; }
-	.top.locked { display: grid; gap: 1px; color: var(--muted); cursor: not-allowed; }
+	.top.locked { display: flex; align-items: center; gap: 8px; color: var(--muted); cursor: not-allowed; }
 	.top.locked:hover { background: none; }
 	.top.locked span:first-child { opacity: 0.8; }
+	.top.locked .status { flex: none; white-space: nowrap; text-align: right; }
 	.mode { font-weight: 400; }
 	.mode.ok { color: var(--ok); }
 	.chev { display: flex; color: var(--muted); transition: transform 0.22s ease; }

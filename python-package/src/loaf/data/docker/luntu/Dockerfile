@@ -13,10 +13,11 @@ RUN npm run build
 FROM python:3.12-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 COPY requirements.txt /tmp/requirements.txt
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends docker-cli docker-compose \
+    && apt-get install -y --no-install-recommends docker-cli docker-compose docker-buildx git \
     && rm -rf /var/lib/apt/lists/* \
     && docker --version \
     && docker compose version \
+    && docker buildx version \
     && pip install --no-cache-dir --require-hashes --requirement /tmp/requirements.txt \
     && rm /tmp/requirements.txt \
     && python3 -c 'import aiohttp' \

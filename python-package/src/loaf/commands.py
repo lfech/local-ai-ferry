@@ -804,7 +804,7 @@ def _check_backup_create(body: Mapping, view) -> dict:
         raise CommandError(str(exc)) from None
     directory = backups.backup_dir(scope)
     if not backups.writable(directory):
-        raise CommandError(f"Luntu cannot write to {directory}. Choose a backup folder it can write.")
+        raise CommandError(f"Luntu cannot write to {directory}. Choose an export folder it can write.")
     names = [*(name for name in kinds if name != "images"), *(backups.IMAGE_PREFIX + name for name in groups)]
     return {"parts": names}
 
@@ -818,7 +818,7 @@ def _check_backup_restore(body: Mapping, view) -> dict:
     except (backups.BackupError, transfer.TransferError, OSError) as exc:
         raise CommandError(str(exc)) from None
     if archive.namespace_name != scope.namespace_name and not set(kinds) <= set(transfer.PORTABLE_TYPES):
-        raise CommandError(f"The backup is of namespace {config.namespace(archive.namespace_name)}, this deployment is "
+        raise CommandError(f"The export is of namespace {config.namespace(archive.namespace_name)}, this deployment is "
                            f"{scope.namespace}. Restore only {', '.join(transfer.PORTABLE_TYPES)} from it.")
     return {"name": folder.name, "parts": list(kinds)}
 
@@ -846,8 +846,8 @@ def _plan_text(kinds, view, *, restore: bool) -> tuple[str, list[str]]:
             text.append("No service needs to stop.")
     else:
         text.append("No service needs to stop.")
-    if backups.pauses_luntu(kinds):
-        text.append("Luntu pauses its pages while it works, and reloads them afterwards.")
+    if backups.pauses_luntu(kinds, restore=restore):
+        text.append("Luntu pauses its pages while its own data is restored, and reloads them afterwards.")
     return " ".join(text), docker
 
 
@@ -857,22 +857,34 @@ def _preview_backup_create(body: dict, view) -> dict:
     plan, docker = _plan_text(kinds, view, restore=False)
     carries = "It carries the standalone launcher." if backups.launcher_available(scope) else \
         "This installation has no standalone launcher, so the folder has none."
-    return {"title": "Create a backup?",
-            "text": f"loaf saves {backups.labels(kinds, groups)} in a new folder of {backups.backup_dir(scope)}. "
+    return {"title": "Export?",
+            "text": f"loaf exports {backups.labels(kinds, groups)} in a new folder of {backups.backup_dir(scope)}. "
                     f"{plan} {carries}",
-            "docker": [*docker, "docker run --rm (tar of each saved volume, read only)"], "verb": "Create backup"}
+            "docker": [*docker, "docker run --rm (tar of each saved volume, read only)"], "verb": "Export"}
 
 
 def _preview_backup_restore(body: dict, view) -> dict:
+    scope = _scope_of(view)
     kinds = tuple(body["parts"])
+    folder = backups.folder_of(scope, body["name"])
+    archive = backups.archive_of(folder, scope.settings.archive_version_min)
+    leafs = backups.leaves(backups.restore_parts(archive.manifest))
+    replaced = []
+    for kind in kinds:
+        leaf = leafs.get(kind)
+        label = leaf["label"] if leaf else backups.LABELS.get(kind, "Images")
+        size = leaf.get("size") if leaf else None
+        replaced.append({"label": label, "size": transfer.format_bytes(size) if isinstance(size, int) else None})
     plan, docker = _plan_text(kinds, view, restore=True)
-    return {"title": f"Restore {body['name']}?",
-            "text": f"This replaces {backups.labels(kinds)} with the backup's data. The current data is lost. {plan}",
-            "docker": [*docker, "docker run --rm (replace each restored volume)"], "verb": "Restore", "danger": True}
+    kept = " The secrets of this deployment stay." if "luntu" in kinds else ""
+    text = (f"Restoring {body['name']} replaces the current data of the selected parts. The current data is moved aside "
+            f"once the archive has been checked and put back if the restore fails.{kept} {plan}")
+    return {"title": f"Restore {body['name']}?", "text": text, "replaces": replaced,
+            "docker": [*docker, "docker run --rm (replace each restored volume)"], "verb": "Restore"}
 
 
 def _preview_backup_delete(body: dict, view) -> dict:
-    return {"title": f"Delete {body['name']}?", "text": "This deletes the backup folder with its archive. It cannot be undone.",
+    return {"title": f"Delete {body['name']}?", "text": "This deletes the export folder with its archive. It cannot be undone.",
             "docker": [], "verb": "Delete", "danger": True}
 
 
@@ -906,16 +918,14 @@ def _run_backup_create(body: dict, runtime: Runtime, reporter: Reporter) -> None
                  no_web_search=False)
     mcpo_path = config.select_file(scope.layer_dirs, scope.settings.mcpo_config_file)
     with ExitStack() as stack:
-        if backups.pauses_luntu(kinds):
-            stack.enter_context(runtime.pause.hold("Creating a backup"))
         stack.enter_context(transfer.paused_services(LUNTU_SERVICES))
         # The export stops the services itself, and the stop and start around it are the guard's: the stop of Luntu is not.
         stack.enter_context(_services_stopped(runtime, reporter, scope, compose,
                                               backups.stops_services(kinds, restore=False)))
-        _note(runtime, reporter, "Saving " + backups.labels(kinds, groups))
+        _note(runtime, reporter, "Exporting " + backups.labels(kinds, groups))
         if cli.export_command(args, scope, compose=compose, selected=kinds, steps=[], mcpo_path=mcpo_path,
-                              groups=groups):
-            raise CommandError("The backup failed.")
+                              groups=groups, on_progress=reporter.set_progress, client="luntu"):
+            raise CommandError("The export failed.")
 
 
 def _run_backup_restore(body: dict, runtime: Runtime, reporter: Reporter) -> None:
@@ -924,9 +934,9 @@ def _run_backup_restore(body: dict, runtime: Runtime, reporter: Reporter) -> Non
     archive = backups.archive_of(folder, scope.settings.archive_version_min)
     kinds = backups.restore_selection(archive.manifest, body["parts"])
     compose = runtime.compose(scope)
+    # Only the replacement of Luntu's own database holds Luntu back, and only while it is written.
+    luntu_lock = (lambda: runtime.pause.hold(f"Restoring {folder.name}")) if backups.pauses_luntu(kinds) else None
     with ExitStack() as stack:
-        if backups.pauses_luntu(kinds):
-            stack.enter_context(runtime.pause.hold(f"Restoring {folder.name}"))
         stack.enter_context(transfer.paused_services(LUNTU_SERVICES))
         stack.enter_context(_services_stopped(runtime, reporter, scope, compose,
                                               backups.stops_services(kinds, restore=True)))
@@ -934,7 +944,8 @@ def _run_backup_restore(body: dict, runtime: Runtime, reporter: Reporter) -> Non
         with cli.project_lock(scope.project_dir / cli.PROJECT_LOCK):
             transfer.restore(scope.project_dir, archive, kinds, namespace=scope.namespace, settings=scope.settings,
                              configuration=(scope.layer_dirs[:-1], scope.config_dir, scope.namespace_name),
-                             replace=True, system=scope.system_mode)
+                             replace=True, system=scope.system_mode, luntu_lock=luntu_lock,
+                             database_lock=runtime.lock, on_progress=reporter.set_progress)
 
 
 def _run_backup_delete(body: dict, runtime: Runtime, reporter: Reporter) -> None:

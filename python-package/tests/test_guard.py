@@ -562,6 +562,7 @@ class GeneralSwitchTests(unittest.TestCase):
             self.assertTrue(all(name in services.SERVICE for name in names), key)
 
 
+@unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to run the guard tests.")
 class NewPermissionTests(unittest.TestCase):
     def test_administrators_get_permissions_that_a_newer_release_added(self):
         with tempfile.TemporaryDirectory(prefix="loaf-guard-") as temp:

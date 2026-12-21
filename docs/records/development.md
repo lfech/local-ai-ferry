@@ -9,6 +9,63 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-21 14:17 CET — Backup info popup and richer backup list
+
+- From the first-member manifest, each backup listing entry now carries `details`: loaf/format version, deployment,
+  archive name and size, launcher record, omitted options, total files and data bytes, and per-type items with file
+  counts, sizes, archive members and saved image tags/IDs/sizes/layers.
+- System → Backups rows show loaf/format version, data size/file count beneath the folder size, and the individual
+  part labels beneath the groups. An Info button opens a Svelte Modal with the full summary and item breakdown
+  (including images and tar members); the popup offers Restore and Close.
+- Mock data supplies matching details for the browser fixtures.
+
+## 2026-12-21 14:09 CET — Backup progress bar, stages and probe-based total ETA
+
+- Backup progress reports overall percentage, stage number and name, the current stage's percentage of processed data
+  size (bytes processed of the stage's expected size) and a total ETA. Stages are Collect project files, Save Docker
+  images, Save Docker volumes and Write export archive; the archive stage size is corrected from the staged member
+  files before compression.
+- The total ETA uses a small probe data set (2 MiB) that is backed up as tar+gzip and extracted before the backup;
+  its combined throughput estimates the remaining time. The export command passes progress to the guard command's
+  progress field, so the Luntu command bar and the running card on Backups show the bar and text.
+- The command bar parses an explicit leading `NN%` (falling back to `step X of N`) and the Backups running card gained
+  a matching progress bar.
+
+## 2026-12-21 13:58 CET — Backup no-space and stuck pause; lock only Luntu's database restore
+
+- Guard staging: `/tmp` in the guard is a 256 MiB tmpfs, so a backup ran out of space while staging. The guard now gets
+  `TMPDIR` at the mounted backup directory, which is on the host disk.
+- Stuck pause and flicker: on the pause ending, `watch_pause` ran `reindex` in a worker thread with the ledger's SQLite
+  connection, which raised `sqlite3.ProgrammingError`; it never cleared `luntu.paused` or acknowledged, leaving the API
+  at 503. The reload then polled guard status `failed` and reloaded immediately in a loop. `reindex` now runs on the
+  event-loop thread, the store reopens and the pause always clears and acknowledges; `reindex` failure is logged and
+  kept. The frontend waits for Luntu's own API to stop answering 503 before reloading.
+- Lock scope: `pauses_luntu` is true only for restoring the `luntu` type. Backups no longer pause Luntu, restoring other
+  research volumes keeps Luntu serving, and `transfer.restore` enters the Luntu pause only around stashing, replacing
+  and rolling back the `luntu` volume and its accounts. `luntu.save_settings` and `luntu.restore_accounts` run under the
+  guard's store write lock (`database_lock`), so no guard request reads the settings database mid-restore.
+- Rebuilt the checkout launcher (`loaf package binary`), rebuilt and restarted `loaf/luntu`; its guard now has
+  `TMPDIR=/prj/local-ai-ferry/exports`, git, buildx and the standalone launcher in `/opt/loaf/loaf/data/standalone/loaf`.
+
+## 2026-12-21 13:47 CET — Backup limits: rollback, settings database, launcher, git and Buildx
+
+Author requests on the limits of Luntu backups: roll back a failed restore without extra space, restore the settings
+database, carry a launcher in every Luntu backup so CLI and Luntu restore each other's folders, add git to the guard,
+and add BuildKit for MCPO re-locks (CTL-14).
+
+- Rollback: a replacing restore moves each existing volume's contents into a hidden folder of the same volume by
+  rename, which costs no space; success deletes the folder, failure puts the contents back and removes partial writes.
+  Subpath-mounted folders (`ui`, Luntu's ledger/settings paths) keep their directory identity; `RESTORE_VOLUMES`
+  ignores the hidden folder and cleans partial extracts without removing keep folders or the handover.
+- Settings database: restoring `config` and `luntu` still updates the live settings through the store; restored
+  `accounts.json` now replaces the live accounts list: matching IDs keep their password hash and blocked state, new
+  accounts wait blocked with a no-password hash, removed accounts are retired. Secrets remain untouched (CFG-5).
+- Launcher: `luntu.package_context` ships the standalone launcher in the Luntu image (from the installation or the
+  checkout's `data/dist/loaf`), so guard-made backups carry it and import with CLI `loaf`; Luntu restores CLI backups.
+- Guard image: installs `git` (source checkout backups are offered) and `docker-buildx` (verified with
+  `docker buildx version`), enabling MCPO re-lock builds from Luntu.
+- UI/guides: restore form and preview explain the handover rollback; `docs/transfer.md` updated.
+
 ## 2026-12-21 13:27 CET — Dataprep releases, Activity popup, real leftover sizes and stopping Luntu
 
 Author requests: configurable dataprep versions, Chat's state in General, short Activity entries with the full command

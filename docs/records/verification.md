@@ -9,6 +9,43 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-21 14:17 CET — Backup info popup and richer backup list
+
+- Unit: `ListingTests` checks the new `details` summary, item list and image tags without hashing; relevant Python
+  suites passed 162 tests (6 skipped).
+- Frontend/image: rebuilt `loaf/luntu` and restarted Luntu; browser test extended for the Info popup and richer rows.
+- Not run live: the browser screenshot test (no browser harness run here).
+
+## 2026-12-21 14:09 CET — Backup progress bar, stages and probe-based total ETA
+
+- Unit: `test_transfer.ProgressTests` covers stage/text percentages, total ETA and a config backup reporting stages
+  through the callback with a mocked probe; combined relevant suites passed 164 tests (6 skipped without aiohttp).
+- Shell probe check: `probe_backup_rate(4)` ran the 2 MiB tar+gzip backup and extract on this host.
+- Live: rebuilt and restarted `loaf/luntu` with the progress changes.
+
+## 2026-12-21 13:58 CET — Backup no-space and stuck pause; lock only Luntu's database restore
+
+- Unit: `test_backups`, `test_transfer`, `test_commands`, `test_restore_secrets` passed (162 tests, 6 skipped without
+  aiohttp); added coverage for the Luntu-only lock scope, rollback inside that lock, no pause on backup creation,
+  and the re-index failure clearing the pause.
+- Live: rebuilt and restarted `loaf/luntu`; a `backup.create` of config and luntu from the guard succeeded in 1 s
+  (folder created, then deleted), the backup preview reports that it carries the standalone launcher, and the guard
+  has `TMPDIR=/prj/local-ai-ferry/exports`. The stuck WebUI recovered after restarting the app before the fix.
+- Not verified live: a full restore of the `luntu` type with the new lock and an actual failed-backup UI recovery
+  (unit-tested only).
+
+## 2026-12-21 13:47 CET — Backup limits: rollback, settings database, launcher, git and Buildx
+
+- Unit: `tests.test_backups` (42, 6 skipped without aiohttp), `test_transfer` (94, including volume restore script
+  tests), and `test_commands`, `test_guard`, `test_restore_secrets` (34, 9 skipped) passed. A combined run of
+  `test_backups`, `test_transfer`, `test_commands` and `test_restore_secrets` passed 160 tests with 6 skips.
+- Shell checks: stash/rollback/commit scripts against temporary volume folders for all/paths modes, subpath inode
+  preservation, restore cleanup keeping the hidden handover and `ui`.
+- Package check: `python:3.12-slim-trixie` apt cache offers `docker-buildx` 0.13.1+ds1-3, `docker-cli`,
+  `docker-compose` and `git` 2.47.3.
+- Not verified live: rebuilding `loaf/luntu` with the launcher/git/buildx packages, a full Luntu restore with live
+  guard, and an MCPO re-lock from inside the rebuilt guard.
+
 ## 2026-12-21 13:27 CET — Dataprep releases, Activity popup, leftovers and stopping Luntu
 
 - Unit: `test_packagelocks`, `test_commands`, `test_guard` (incl. `GeneralSwitchTests`, `NewPermissionTests`),
