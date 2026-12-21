@@ -9,6 +9,13 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-22 00:10 CET — Cold handoff nested Docker uses host cgroup namespace
+
+- The release handoff destination container now runs with `--cgroupns=host`: its nested Docker had a private cgroup
+  namespace in threaded mode and runc could not apply Luntu's `mem_limit`/`pids_limit` cgroups, failing the release
+  workflow on GitHub and WSL after the earlier `loaf run offline` fix.
+
+
 ## 2026-12-21 23:58 CET — Guard ignores chmod failure on shared DB
 
 - The guard opens the existing 0660 database as a group member (non-owner) and cannot chmod it; `Store` now ignores

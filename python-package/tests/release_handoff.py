@@ -53,7 +53,10 @@ def cold_handoff(bundle, name, namespace, port, fixture, deb=None):
     media = name + "-media"
     try:
         copy_to_media(bundle, media, deb)
-        run("docker", "run", "-d", "--name", name, "--privileged", "--network", "none", "--pull", "never",
+        # A host cgroup namespace gives the nested daemon a domain cgroup root; with limits on the cold-test containers
+        # the private namespace can be in threaded mode, where runc cannot apply them.
+        run("docker", "run", "-d", "--name", name, "--privileged", "--cgroupns=host", "--network", "none",
+            "--pull", "never",
             "--mount", f"type=volume,source={media},target=/handoff,readonly",
             "--mount", "type=volume,destination=/var/lib/docker",
             COLD_IMAGE, capture=True)
