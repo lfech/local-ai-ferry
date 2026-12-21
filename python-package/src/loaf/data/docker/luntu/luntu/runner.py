@@ -18,9 +18,11 @@ import time
 
 from aiohttp import web
 
+from loaf import actor
+
 from . import autobatch, jobs, metrics
 from .dockerapi import Docker, DockerError
-from .template import (LABEL_JOB, LABEL_NAMESPACE, LABEL_TYPE, Config, container_body, download_body,
+from .template import (LABEL_ACCOUNT, LABEL_JOB, LABEL_NAMESPACE, LABEL_TYPE, Config, container_body, download_body,
                        evaluate_body, export_convert_body, export_discard_body, export_finish_body,
                        export_prepare_body, export_register_body, generate_body, prepare_body,
                        promote_convert_body, promote_helper_body, train_body, volume_mount)
@@ -36,6 +38,7 @@ STOP_SECONDS = 10
 GPU_CACHE_SECONDS = 5
 FINGERPRINT = re.compile(r"[0-9a-f]{1,64}")
 KEEP_FINISHED_SECONDS = 3600
+RESEARCH_MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,95}")
 
 
 class Cancelled(Exception):
@@ -98,8 +101,8 @@ def last_json_line(text: str):
 
 # RUI-10
 class Runner:
-    def __init__(self, config: Config, docker: Docker, key: str):
-        self.config, self.docker, self.key = config, docker, key
+    def __init__(self, config: Config, docker: Docker, key: str, actor_key: bytes = b""):
+        self.config, self.docker, self.key, self.actor_key = config, docker, key, actor_key
         self.jobs: dict[str, Job] = {}
         self.queues = {"train": asyncio.Queue(), "download": asyncio.Queue()}
         self.schemas: dict[str, dict] = {}
@@ -201,11 +204,10 @@ class Runner:
         return [model for model in models if isinstance(model, dict)]
 
     async def rename_research_model(self, old: str, new: str) -> dict:
-        # The research model folders were created by loaf as root; this fixed volume helper has no network or capabilities.
+        # The models volume is owned by the worker user; this fixed volume helper has no network or capabilities.
         out = await self.probe(["-I", "-c", source("models")],
                                mounts=[volume_mount(self.config.models_volume, "/models")],
-                               env={"LOAF_LUNTU_MODELS": json.dumps({"old": old, "new": new})}, timeout=60,
-                               user="0:0")
+                               env={"LOAF_LUNTU_MODELS": json.dumps({"old": old, "new": new})}, timeout=60)
         try:
             result = last_json_line(out)
         except ValueError as exc:
@@ -324,6 +326,9 @@ class Runner:
         """
         if respect_cancel and job.cancelled:
             raise Cancelled()
+        account = job.spec.get("account")
+        if isinstance(account, str) and account:
+            body = {**body, "Labels": {**body.get("Labels", {}), LABEL_ACCOUNT: account}}
         container = await self.docker.create(name, body)
         if respect_cancel:
             job.container = container
@@ -665,7 +670,10 @@ class Runner:
             if item["State"] != "running":
                 await self.docker.remove(item["Id"])
                 continue
-            job = Job({"id": labels[LABEL_JOB], "type": labels.get(LABEL_TYPE)}, status="running", started=now())
+            spec = {"id": labels[LABEL_JOB], "type": labels.get(LABEL_TYPE)}
+            if labels.get(LABEL_ACCOUNT):
+                spec["account"] = labels[LABEL_ACCOUNT]
+            job = Job(spec, status="running", started=now())
             job.container = item["Id"]
             self.jobs[job.id] = job
             self.tasks.append(asyncio.ensure_future(self.watch(job)))
@@ -691,6 +699,23 @@ def make_app(runner: Runner) -> web.Application:
                 return web.json_response({"error": "unauthorized"}, status=401)
         return await handler(request)
 
+    def require_actor(request, *allowed_permissions):
+        claims = actor.verify(runner.actor_key, request.headers.get(actor.ACTOR_HEADER))
+        if claims is None:
+            return web.json_response({"error": "unauthorized"}, status=401)
+        if any(permission not in claims["permissions"] for permission in allowed_permissions):
+            return web.json_response({"error": "forbidden"}, status=403)
+        return claims
+
+    def research_model_path(value):
+        if not isinstance(value, str):
+            return None
+        hub = value.startswith("hub/")
+        name = value[4:] if hub else value
+        if not RESEARCH_MODEL_NAME.fullmatch(name) or name == "hub":
+            return None
+        return hub, name
+
     def find(request) -> Job:
         job = runner.jobs.get(request.match_info["id"])
         if job is None:
@@ -705,6 +730,16 @@ def make_app(runner: Runner) -> web.Application:
             spec = await request.json()
         except ValueError:
             return web.json_response({"error": "the body is not JSON", "errors": ["the body is not JSON"]}, status=400)
+        if not isinstance(spec, dict):
+            errors = ["the job must be an object"]
+            return web.json_response({"error": "; ".join(errors), "errors": errors}, status=400)
+        kind = spec.get("type")
+        required = "m.download" if kind == jobs.DOWNLOAD_TYPE else "r.publish" if kind == jobs.EXPORT_TYPE else "r.run"
+        claims = require_actor(request, required)
+        if not isinstance(claims, dict):
+            return claims
+        if spec.get("account") != claims["account"]:
+            return web.json_response({"error": "not your account"}, status=403)
         job, errors = await runner.submit(spec)
         if errors:
             return web.json_response({"error": "; ".join(errors), "errors": errors}, status=400)
@@ -714,7 +749,12 @@ def make_app(runner: Runner) -> web.Application:
         return web.json_response(find(request).public())
 
     async def cancel_job(request):
+        claims = require_actor(request, "r.run")
+        if not isinstance(claims, dict):
+            return claims
         job = find(request)
+        if job.spec.get("account") != claims["account"]:
+            return web.json_response({"error": "not your account"}, status=403)
         await runner.cancel(job)
         return web.json_response(job.public())
 
@@ -768,20 +808,31 @@ def make_app(runner: Runner) -> web.Application:
         return web.json_response({"models": answer})
 
     async def rename_research_model(request):
+        claims = require_actor(request, "m.edit")
+        if not isinstance(claims, dict):
+            return claims
         try:
             data = await request.json()
         except ValueError:
             return web.json_response({"error": "the body is not JSON"}, status=400)
-        if not isinstance(data, dict) or not isinstance(data.get("old"), str) or not isinstance(data.get("new"), str):
-            return web.json_response({"error": "old and new model paths are required"}, status=400)
+        if not isinstance(data, dict):
+            return web.json_response({"error": "the body must be an object"}, status=400)
+        old, new = research_model_path(data.get("old")), research_model_path(data.get("new"))
+        if old is None or new is None or old[0] != new[0]:
+            return web.json_response({"error": "old and new must be NAME or hub/NAME within the same folder"}, status=400)
+        old_path = f"hub/{old[1]}" if old[0] else old[1]
+        new_path = f"hub/{new[1]}" if new[0] else new[1]
         try:
-            answer = await runner.rename_research_model(data["old"], data["new"])
+            answer = await runner.rename_research_model(old_path, new_path)
         except Exception as exc:
             LOG.warning("Research model rename failed: %s", exc)
             return web.json_response({"error": str(exc)[:400] or "the rename failed"}, status=502)
         return web.json_response(answer)
 
     async def ollama_delete(request):
+        claims = require_actor(request, "m.edit")
+        if not isinstance(claims, dict):
+            return claims
         try:
             data = await request.json()
         except ValueError:
@@ -799,6 +850,9 @@ def make_app(runner: Runner) -> web.Application:
         return web.json_response(answer)
 
     async def ollama_rename(request):
+        claims = require_actor(request, "m.edit")
+        if not isinstance(claims, dict):
+            return claims
         try:
             data = await request.json()
         except ValueError:
@@ -816,6 +870,9 @@ def make_app(runner: Runner) -> web.Application:
         return web.json_response(answer)
 
     async def export_check(request):
+        claims = require_actor(request, "r.publish")
+        if not isinstance(claims, dict):
+            return claims
         try:
             data = await request.json()
         except ValueError:
@@ -856,8 +913,14 @@ async def serve(config: Config):
     key = Path(config.key_file).read_text(encoding="utf-8").strip()
     if len(key) < 16:
         raise SystemExit(f"{config.key_file} holds no runner key")
+    try:
+        actor_key = Path(config.actor_key_file).read_bytes().strip()
+    except OSError as exc:
+        raise SystemExit(f"{config.actor_key_file} cannot be read: {exc}") from exc
+    if len(actor_key) < 16:
+        raise SystemExit(f"{config.actor_key_file} holds no actor key")
     docker = Docker(config.socket)
-    runner = Runner(config, docker, key)
+    runner = Runner(config, docker, key, actor_key)
     await runner.adopt()
     runner.tasks += [asyncio.ensure_future(runner.lane(name)) for name in runner.queues]
     app_runner = web.AppRunner(make_app(runner))

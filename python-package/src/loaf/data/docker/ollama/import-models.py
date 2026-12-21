@@ -212,6 +212,11 @@ def import_research(item: dict) -> None:
         (staging / MANIFEST).chmod(0o644)
         staging.chmod(0o755)
         staging.rename(target)
+        # Luntu's runner renames and deletes research models without root; keep its volume owned by user 1000.
+        if os.geteuid() == 0:
+            os.chown(target, 1000, 1000)
+            for child in target.rglob("*"):
+                os.chown(child, 1000, 1000)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 

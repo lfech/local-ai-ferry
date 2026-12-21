@@ -388,6 +388,8 @@ class ImportTests(unittest.TestCase):
         self.assertIn("loaf-v2-models-research:/research-models", command)
         self.assertIn("/data/own.gguf:/local/chat/1.gguf:ro", command)
         self.assertIn("/data/mine:/local/research/mine:ro", command)
+        self.assertIn("DAC_OVERRIDE", command)
+        self.assertIn("CHOWN", command)
         self.assertIn(f"{scratch}:/import:ro", command)
         self.assertEqual(command[-3:], ["loaf/ollama-offline:v2", models.IMPORT_SCRIPT, "/import/plan.json"])
         self.assertEqual([(item["name"], item["path"]) for item in plan["chat"]],

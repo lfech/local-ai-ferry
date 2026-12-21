@@ -2,10 +2,11 @@
 
 It runs as `python3 -m loaf.guard` in the Luntu image with LOAF_STORE, LOAF_GUARD_ARGUMENTS and LOAF_GUARD_PORT. The
 sign-in gate authenticates accounts through /auth/* with the `luntu-gate-key` secret; Luntu calls the account and System
-API with the `luntu-guard-key` secret and the acting account in `X-Loaf-Account: <account-id>`. Keys are read from the
-settings database on every request, so a renewed key takes effect without a restart. A blocked account is refused with
-403 by app endpoints (the gate sees `blocked` through /auth/accounts/{id} and ends its sessions); wrong credentials and
-unknown accounts answer 401.
+API with the `luntu-guard-key` secret, the acting account in `X-Loaf-Account: <account-id>` and its signed token in
+`X-Loaf-Actor` verified with the `luntu-actor-key` secret. Keys are read from the settings database on every request, so
+a renewed key takes effect without a restart. A blocked account is refused with 403 by app endpoints (the gate sees
+`blocked` through /auth/accounts/{id} and ends its sessions); wrong credentials, unknown accounts and invalid actor
+tokens answer 401.
 
 Commands are validated against the deployment's tables before they are queued. The guard records every accepted,
 failed and refused command in the settings database and runs accepted commands one at a time in a background worker.
@@ -24,7 +25,6 @@ from pathlib import Path
 import queue
 import secrets
 import shutil
-import subprocess
 import sys
 import threading
 import time
@@ -32,13 +32,14 @@ from typing import Mapping
 
 from aiohttp import web
 
-from . import accounts, backups, cli, commands, config, luntu, store as storage, transfer
+from . import accounts, actor, backups, cli, commands, config, luntu, store as storage, training, transfer
 from .accounts import AccountError
 from .engine import Engine, EngineError
 
 LOG = logging.getLogger("loaf.guard")
 GATE_KEY = "luntu-gate-key"
 GUARD_KEY = "luntu-guard-key"
+ACTOR_KEY = "luntu-actor-key"
 PORT_ENV = "LOAF_GUARD_PORT"
 DEFAULT_PORT = 8091
 LOG_LIMIT = 65536
@@ -236,6 +237,14 @@ class Guard:
         with self.lock:
             return self.store.secrets().get(name)
 
+    def _audit(self, kind: str, account: str | None = None, **detail) -> None:
+        """Record an audit event; a failure of the trail never breaks the request."""
+        try:
+            with self.lock:
+                self.store.add_audit(kind, account, detail)
+        except Exception:
+            LOG.exception("could not record audit event %s", kind)
+
     def authenticate(self, request) -> None:
         if request.path == "/health":
             return
@@ -254,6 +263,12 @@ class Guard:
         identifier = request.headers.get("X-Loaf-Account", "").strip()
         if not identifier:
             raise ApiError("The account header is missing.", 401)
+        key = self._secret(ACTOR_KEY)
+        claims = actor.verify(key.encode("utf-8"), request.headers.get(actor.ACTOR_HEADER)) if key else None
+        if claims is None:
+            raise ApiError("The actor token is missing or invalid.", 401)
+        if claims["account"] != identifier:
+            raise ApiError("The actor token does not match the account.", 401)
         with self.lock:
             account = self.store.account(identifier)
         if account is None:
@@ -294,13 +309,17 @@ class Guard:
             found = self.store.sign_in(name)
         if found is None:
             await asyncio.to_thread(accounts.verify_password, password, accounts.NO_ACCOUNT)
+            self._audit("sign-in", name, name=name, result="failed")
             raise ApiError("The account or the password is wrong.", 401)
         account, stored = found
         valid = await asyncio.to_thread(accounts.verify_password, password, stored)
         if not valid:
+            self._audit("sign-in", account["id"], name=name, result="failed")
             raise ApiError("The account or the password is wrong.", 401)
         if account["blocked"]:
+            self._audit("sign-in", account["id"], name=name, result="blocked")
             raise ApiError("This account is blocked.", 403)
+        self._audit("sign-in", account["id"], name=name, result="ok")
         return web.json_response(_auth_account(account))
 
     async def auth_account(self, request):
@@ -342,6 +361,7 @@ class Guard:
             self.store.change_account(account["id"], {"hash": hashed})
             if account["id"] == accounts.FIRST_ACCOUNT:
                 self.store.set_secrets({accounts.FIRST_PASSWORD: None})
+        self._audit("password.change", account["id"])
         return web.json_response({"ok": True})
 
     async def permissions(self, request):
@@ -392,6 +412,8 @@ class Guard:
                 raise ApiError(str(exc), 409) from None
             all_accounts = self.store.accounts()
             current = self.store.account(actor["id"]) or actor
+        self._audit("account.create", actor["id"], id=created["id"], name=created["name"],
+                    permissions=list(created["permissions"]))
         answer = self._present(created, current, all_accounts)
         answer["password"] = password
         return web.json_response(answer, status=201)
@@ -443,6 +465,8 @@ class Guard:
                     raise ApiError(str(exc), status) from None
             fresh = self.store.accounts()
             current = self.store.account(actor["id"]) or current
+        recorded = {key: value for key, value in changes.items() if target.get(key) != value}
+        self._audit("account.update", actor["id"], id=identifier, **recorded)
         return web.json_response(self._present(updated, current, fresh))
 
     async def renew_password(self, request):
@@ -469,6 +493,7 @@ class Guard:
                 raise ApiError(str(exc), 404) from None
             if identifier == accounts.FIRST_ACCOUNT:
                 self.store.set_secrets({accounts.FIRST_PASSWORD: None})
+        self._audit("account.password", actor["id"], id=target["id"], name=target["name"])
         return web.json_response({"password": password})
 
     async def delete_account(self, request):
@@ -489,6 +514,7 @@ class Guard:
             self.store.remove_account(identifier)
             if identifier == accounts.FIRST_ACCOUNT:
                 self.store.set_secrets({accounts.FIRST_PASSWORD: None})
+        self._audit("account.delete", actor["id"], id=target["id"], name=target["name"])
         return web.json_response({"deleted": identifier})
 
     # --- System views ---
@@ -622,7 +648,11 @@ class Guard:
 
         def work():
             scope = self.runtime.scope()
-            return backups.inspect_host_path(path, scope.settings.archive_version_min, namespace=scope.namespace)
+            root = backups.backup_dir(scope).resolve()
+            resolved = path.resolve()
+            if not resolved.is_relative_to(root):
+                raise ApiError("path must be inside the backup folder.", 403)
+            return backups.inspect_host_path(resolved, scope.settings.archive_version_min)
 
         try:
             info = await asyncio.to_thread(work)
@@ -633,15 +663,15 @@ class Guard:
         return web.json_response(info)
 
     async def host_file(self, request):
-        """Stage a host file into Luntu's state volume read-only from the guard; Luntu copies and removes it."""
-        self._require(request["account"], "r.run", "r.all")
+        """Stage a dataset file from the sources folder into Luntu's state volume read-only; Luntu copies and removes it."""
+        self._require(request["account"], "r.run")
         body = await _json_body(request)
         raw = body.get("path")
         if not isinstance(raw, str) or not raw.strip():
             raise ApiError("path is required.", 400)
-        path = Path(raw)
-        if not path.is_absolute():
-            raise ApiError("path must be an absolute host path.", 400)
+        requested = Path(raw)
+        if not requested.is_absolute():
+            raise ApiError("path must be an absolute path.", 400)
         token = secrets.token_hex(16)
         database = Path(self.store.path())
         # Luntu's /state is the ledger subfolder of the volume mounted at /luntu in the guard.
@@ -650,50 +680,25 @@ class Guard:
         staged = state_root / relative
 
         def work():
+            scope = self.runtime.scope()
+            root = training.ui_sources_dir(scope.project_dir, scope.settings)
+            if root is None:
+                raise ApiError("the dataset sources folder is not configured.", 400)
+            root = root.resolve()
+            path = requested.resolve()
+            if not path.is_relative_to(root):
+                raise ApiError("path must be inside the dataset sources folder.", 403)
+            if not path.exists():
+                raise ApiError("no such host path.", 404)
+            if not path.is_file():
+                raise ApiError("path must name a file.", 400)
+            if path.stat().st_size > 1 << 30:
+                raise ApiError("the file is larger than 1 GiB.", 413)
             staged.parent.mkdir(parents=True, exist_ok=True)
             staged.parent.chmod(0o2770)
-            if path.exists():
-                if not path.is_file():
-                    raise ApiError("path must name a file.", 400)
-                if path.stat().st_size > 1 << 30:
-                    raise ApiError("the file is larger than 1 GiB.", 413)
-                shutil.copyfile(path, staged)
-                staged.chmod(0o660)
-                return {"key": relative, "name": path.name, "size": staged.stat().st_size, "source_path": str(path)}
-            if not luntu.in_guard():
-                raise ApiError("no such host path.", 404)
-            scope = self.runtime.scope()
-            image = luntu.image_name(scope.namespace or config.DEPLOYMENT)
-            volume = luntu.volume_name(scope.namespace or config.DEPLOYMENT)
-            script = (
-                "import os, shutil, sys\n"
-                "source = sys.argv[1]\n"
-                "if not os.path.isfile(source):\n"
-                "    raise SystemExit('path must name a regular file')\n"
-                "os.makedirs('/luntu/ledger/host-uploads', exist_ok=True)\n"
-                "os.chmod('/luntu/ledger/host-uploads', 0o2770)\n"
-                "target = '/luntu/ledger/' + sys.argv[2]\n"
-                "shutil.copyfile(source, target)\n"
-                "os.chmod(target, 0o660)\n"
-                "print(os.path.getsize(target))\n"
-            )
-            command = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--tmpfs", "/tmp",
-                       "--user", f"{os.getuid()}:{os.getgid()}",
-                       "--mount", f"type=bind,source={path},target=/host-file,readonly",
-                       "--mount", f"type=volume,source={volume},target=/luntu",
-                       "--entrypoint", "python3", image, "-c", script, "/host-file", relative]
-            try:
-                result = subprocess.run(command, capture_output=True, text=True)
-            except OSError as exc:
-                raise ApiError(f"cannot read the host path: {exc}", 502) from None
-            if result.returncode:
-                lines = (result.stderr or result.stdout or "").strip().splitlines()
-                detail = lines[-1] if lines else "cannot read the host path"
-                raise ApiError(detail, 404 if "No such" in detail or "not found" in detail else 400)
-            if not staged.is_file():
-                raise ApiError("the host file was not staged.", 500)
-            return {"key": relative, "name": path.name, "size": int(result.stdout.strip() or 0),
-                    "source_path": str(path)}
+            shutil.copyfile(path, staged)
+            staged.chmod(0o660)
+            return {"key": relative, "name": path.name, "size": staged.stat().st_size, "source_path": str(path)}
 
         try:
             answer = await asyncio.to_thread(work)
@@ -793,6 +798,19 @@ class Guard:
             rows = self.store.commands(limit, before)
         return web.json_response([self._entry(row) for row in rows])
 
+    async def audit(self, request):
+        self._require(request["account"], "s.view")
+        raw = request.query.get("limit", "200")
+        try:
+            limit = int(raw)
+        except (TypeError, ValueError):
+            raise ApiError("limit must be a whole number between 1 and 500.", 400) from None
+        if not 1 <= limit <= 500:
+            raise ApiError("limit must be a whole number between 1 and 500.", 400)
+        with self.lock:
+            events = self.store.audit_events(limit)
+        return web.json_response(events)
+
     async def command_detail(self, request):
         account = request["account"]
         identifier = request.match_info["id"]
@@ -862,6 +880,7 @@ def make_app(guard: Guard) -> web.Application:
     app.router.add_get("/system/backups", guard.backups)
     app.router.add_get("/system/backups/parts", guard.backup_parts)
     app.router.add_get("/system/backups/inspect", guard.backup_inspect)
+    app.router.add_get("/system/audit", guard.audit)
     app.router.add_post("/host/file", guard.host_file)
     app.router.add_get("/pause", guard.pause_state)
     app.router.add_post("/pause/ack", guard.pause_ack)

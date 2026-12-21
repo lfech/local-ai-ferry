@@ -9,6 +9,37 @@ Earlier entries use the current names for commands, paths and artifacts.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-22 00:50 CET — Guard/runner security mitigations
+
+- Added a gate-signed actor token (`X-Loaf-Actor`, new secret `luntu-actor-key` held by the gate, guard and runner, never
+  Luntu): the gate mints it from the guard account check with the account id and permissions; Luntu forwards it on guard
+  and runner calls; the guard requires a valid token matching `X-Loaf-Account` on every account request, and the runner
+  requires it for job submission, cancel, model rename/delete, Ollama rename/delete and export check with the matching
+  account and permission. Adopted jobs carry their account label; read-only runner endpoints keep the bearer key.
+- Restricted guard `POST /host/file` to `r.run` and paths resolving inside `training.ui_sources_dir` (no arbitrary host
+  bind-mount helper), and restricted `GET /system/backups/inspect` to the configured backup folder; removed the
+  disposable Docker helper from `backups.inspect_host_path`. Dataset previews skip invalid JSON lines instead of showing
+  raw text.
+- Hardened sign-in: per-account lockout after five failures for 60 seconds before the guard is called (generic 401),
+  stronger password policy (12–256 characters, at least three character classes) and matching UI/mock text.
+- Added a settings-database audit trail (last 5000 events) with guard endpoint `GET /system/audit` (requires `s.view`,
+  optional `limit` 1–500) recording sign-in results, password changes and account create/update/delete/renew without
+  secrets or password hashes.
+- Removed the root research-model helpers: Luntu volume preparation chowns `/models` to 1000:1000, the offline model
+  import container chowns imported research models to 1000:1000 (with `CHOWN` capability beside `DAC_OVERRIDE`), and the
+  model rename probe and promotion helper run as 1000:1000. Runner rename API now accepts only `NAME` or `hub/NAME` in
+  the same root.
+- Not changed by author decision: API keys and service credentials stay plaintext in the settings database and service
+  secret files/environment, as in normal production deployments where apps read API keys from their environment.
+
+## 2026-12-22 00:25 CET — Legacy system sources_dir database value resolves under system data
+
+- A system deployment whose existing Luntu settings database still held the old default
+  `research.ui.sources_dir = data/datasets` resolved it to `/var/lib/loaf/data/datasets` even though the system default
+  folder is `/var/lib/loaf/datasets`, failing prepare with "sources_dir ... is not a folder". `config.load` now maps
+  that stored legacy default to `datasets` when the system files resolve it there.
+
+
 ## 2026-12-22 00:10 CET — Cold handoff nested Docker uses host cgroup namespace
 
 - The release handoff destination container now runs with `--cgroupns=host`: its nested Docker had a private cgroup

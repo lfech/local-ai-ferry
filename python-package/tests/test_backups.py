@@ -19,7 +19,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from loaf import accounts, assets, backups, cli, commands, luntu, store, system, transfer
+from loaf import accounts, actor, assets, backups, cli, commands, luntu, store, system, transfer
 from tests.test_commands import FakeEngine as CommandEngine, Recorder
 
 HAS_AIOHTTP = importlib.util.find_spec("aiohttp") is not None
@@ -165,30 +165,22 @@ class InspectionTests(BackupFixture):
         self.assertEqual([item["type"] for item in info["details"]["items"]], ["config", "luntu"])
         self.assertEqual(info["details"]["archive_size"], archive.stat().st_size)
 
-    def test_inspect_refuses_missing_paths_broken_folders_and_relative_guard_paths(self):
+    def test_inspect_refuses_missing_paths_broken_folders_and_unseen_host_paths(self):
         with self.assertRaises(backups.BackupError, msg="missing"):
             backups.inspect_path(self.dir / "missing", 5)
         empty = self.dir / "empty"
         empty.mkdir()
         with self.assertRaises(backups.BackupError, msg="empty"):
             backups.inspect_path(empty, 5)
-        with mock.patch.object(backups.luntu, "in_guard", return_value=True):
-            with self.assertRaises(backups.BackupError, msg="relative"):
-                backups.inspect_host_path(Path("relative"), 5)
+        for selection in (Path("relative"), Path("/media/usb/export")):
+            with self.assertRaises(backups.BackupError, msg=str(selection)) as caught:
+                backups.inspect_host_path(selection, 5)
+            self.assertEqual(str(caught.exception), f"No such export or backup: {selection}.")
 
-    def test_inspect_in_the_guard_mounts_an_unseen_host_path_read_only(self):
+    def test_inspect_host_path_reads_a_visible_path_without_a_helper(self):
         folder = write_backup(self.dir)
-        answer = {"path": "/inspect", "kind": "folder"}
-        with mock.patch.object(backups.luntu, "in_guard", return_value=True), \
-                mock.patch.object(backups.luntu, "image_name", return_value="loaf/luntu:loaf"), \
-                mock.patch.object(backups.subprocess, "run",
-                                  return_value=subprocess.CompletedProcess([], 0, json.dumps(answer), "")) as run:
-            result = backups.inspect_host_path(Path("/media/usb/export"), 5, namespace="loaf")
-        self.assertEqual(result, answer)
-        command = run.call_args.args[0]
-        self.assertIn("type=bind,source=/media/usb/export,target=/inspect,readonly", command)
-        self.assertIn("--network", command)
-        self.assertIn("none", command)
+        info = backups.inspect_host_path(folder, 5)
+        self.assertEqual((info["kind"], info["name"], info["namespace"]), ("folder", NAME, "loaf"))
 
     def test_cli_inspect_prints_the_report_without_a_project(self):
         folder = write_backup(self.dir)
@@ -841,7 +833,8 @@ class GuardBackupTests(unittest.IsolatedAsyncioTestCase):
         self.project.mkdir()
         self.store = store.Store(str(Path(self.temp.name) / "loaf.db"))
         self.addCleanup(self.store.close)
-        self.store.set_secrets({guard.GATE_KEY: "gate-secret", guard.GUARD_KEY: "guard-secret"})
+        self.store.set_secrets({guard.GATE_KEY: "gate-secret", guard.GUARD_KEY: "guard-secret",
+                                guard.ACTOR_KEY: "actor-secret"})
         for name, permissions in {"admin": list(accounts.ALL), "viewer": ["s.view", "r.all"],
                                   "operator": ["s.view", "s.services"], "nobody": []}.items():
             self.store.add_account(name, accounts.hash_password(f"{name}-pass-123", n=1024), permissions)
@@ -855,7 +848,13 @@ class GuardBackupTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.client.close)
 
     def headers(self, account=None, key="guard-secret"):
-        return {"Authorization": f"Bearer {key}", **({"X-Loaf-Account": account} if account else {})}
+        headers = {"Authorization": f"Bearer {key}"}
+        if account:
+            found = self.store.account(account)
+            headers["X-Loaf-Account"] = account
+            headers[actor.ACTOR_HEADER] = actor.issue(
+                b"actor-secret", account, found["permissions"] if found is not None else [])
+        return headers
 
     async def call(self, method, path, *, account="admin", key="guard-secret", body=None):
         return await self.client.request(method, path, headers=self.headers(account, key), json=body)
@@ -873,24 +872,36 @@ class GuardBackupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.call("GET", "/system/backups", key="wrong")).status, 401)
 
     async def test_the_host_file_route_stages_a_file_through_the_guard(self):
-        source = Path(self.temp.name) / "upload.jsonl"
+        sources = self.project / "data" / "datasets"
+        sources.mkdir(parents=True)
+        source = sources / "upload.jsonl"
         source.write_text('{"text": "hello"}\n', encoding="utf-8")
         answer = await self.call("POST", "/host/file", body={"path": str(source)})
         self.assertEqual(answer.status, 200)
         data = await answer.json()
-        self.assertEqual((data["name"], data["size"]), ("upload.jsonl", source.stat().st_size))
+        self.assertEqual((data["name"], data["size"], data["source_path"]),
+                         ("upload.jsonl", source.stat().st_size, str(source.resolve())))
         staged = Path(self.temp.name) / data["key"]
         self.assertEqual(staged.read_text(encoding="utf-8"), '{"text": "hello"}\n')
+        denied = await self.call("POST", "/host/file", body={"path": str(source)}, account="viewer")
+        self.assertEqual(denied.status, 403)
+        self.assertIn("r.run", (await denied.json())["error"])
         self.assertEqual((await self.call("POST", "/host/file", body={"path": str(source)}, account="nobody")).status, 403)
+        outside = self.project / "outside.jsonl"
+        outside.write_text("not a dataset\n", encoding="utf-8")
+        refused = await self.call("POST", "/host/file", body={"path": str(outside)})
+        self.assertEqual(refused.status, 403)
+        self.assertEqual((await refused.json())["error"], "path must be inside the dataset sources folder.")
+        escaped = sources / "escape.jsonl"
+        escaped.symlink_to(outside)
+        self.assertEqual((await self.call("POST", "/host/file", body={"path": str(escaped)})).status, 403)
         self.assertEqual((await self.call("POST", "/host/file", body={"path": "relative"})).status, 400)
-        self.assertEqual((await self.call("POST", "/host/file", body={"path": str(Path(self.temp.name))})).status, 400)
-        self.assertEqual((await self.call("POST", "/host/file", body={"path": str(Path(self.temp.name) / "missing")})).status, 404)
+        self.assertEqual((await self.call("POST", "/host/file", body={"path": str(sources)})).status, 400)
+        self.assertEqual((await self.call("POST", "/host/file", body={"path": str(sources / "missing")})).status, 404)
         self.assertEqual((await self.call("POST", "/host/file", body={})).status, 400)
 
-    async def test_the_inspect_route_reads_any_host_path_and_needs_s_view(self):
-        outside = Path(self.temp.name) / "outside"
-        outside.mkdir()
-        folder = write_backup(outside)
+    async def test_the_inspect_route_reads_backups_in_the_backup_folder_and_needs_s_view(self):
+        folder = self.dir / NAME
         answer = await self.call("GET", f"/system/backups/inspect?path={folder}")
         self.assertEqual(answer.status, 200)
         data = await answer.json()
@@ -898,7 +909,15 @@ class GuardBackupTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["type"] for item in data["details"]["items"]], ["config", "luntu"])
         self.assertEqual((await self.call("GET", f"/system/backups/inspect?path={folder}", account="viewer")).status, 200)
         self.assertEqual((await self.call("GET", f"/system/backups/inspect?path={folder}", account="nobody")).status, 403)
-        for path, expected in (("relative", 400), ("/does/not/exist", 404)):
+        outside = Path(self.temp.name) / "outside"
+        outside.mkdir()
+        outside_folder = write_backup(outside)
+        refused = await self.call("GET", f"/system/backups/inspect?path={outside_folder}")
+        self.assertEqual(refused.status, 403)
+        self.assertEqual((await refused.json())["error"], "path must be inside the backup folder.")
+        self.assertEqual((await self.call("GET", f"/system/backups/inspect?path={outside_folder}",
+                                          account="viewer")).status, 403)
+        for path, expected in (("relative", 400), (str(self.dir / "missing"), 404)):
             answer = await self.call("GET", f"/system/backups/inspect?path={path}")
             self.assertEqual(answer.status, expected, path)
         self.assertEqual((await self.call("GET", "/system/backups/inspect")).status, 400)

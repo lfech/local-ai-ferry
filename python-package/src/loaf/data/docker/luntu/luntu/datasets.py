@@ -121,13 +121,15 @@ def first_rows(path: str | Path, count: int = 20) -> list:
     try:
         with open(path, encoding="utf-8") as stream:
             for line in stream:
-                if line.strip():
-                    try:
-                        rows.append(json.loads(line))
-                    except ValueError:
-                        rows.append(line.rstrip("\n")[:500])
-                    if len(rows) >= count:
-                        break
+                if not line.strip():
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                rows.append(row)
+                if len(rows) >= count:
+                    break
     except (OSError, UnicodeDecodeError):
         pass
     return rows

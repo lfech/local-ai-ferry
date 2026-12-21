@@ -36,10 +36,15 @@ CREATE TABLE IF NOT EXISTS commands (
     arguments TEXT NOT NULL, title TEXT NOT NULL, docker TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL,
     result TEXT, started TEXT, finished TEXT, log TEXT NOT NULL DEFAULT '', progress TEXT);
 CREATE TABLE IF NOT EXISTS facts (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, time TEXT NOT NULL, kind TEXT NOT NULL, account TEXT,
+    detail TEXT NOT NULL DEFAULT '{}');
 """
 ACTIVE = ("queued", "running")
 # The activity list keeps this many commands.
 COMMANDS_KEPT = 2000
+# The audit trail keeps this many events.
+AUDIT_KEPT = 5000
 
 
 class StoreError(RuntimeError):
@@ -260,6 +265,22 @@ class Store:
         values = {name: json.dumps(value) if name == "docker" else value for name, value in fields.items()}
         self.db.execute("UPDATE commands SET " + ", ".join(f"{name} = ?" for name in values) + " WHERE id = ?",
                         (*values.values(), identifier))
+
+    # --- Audit trail ---
+    def add_audit(self, kind: str, account: str | None = None, detail: Mapping | None = None) -> int:
+        """Record an audit event without secrets, keeping the latest AUDIT_KEPT events."""
+        cursor = self.db.execute(
+            "INSERT INTO audit (time, kind, account, detail) VALUES (?, ?, ?, ?)",
+            (now(), kind, account, json.dumps(dict(detail or {}), sort_keys=True)))
+        self.db.execute("DELETE FROM audit WHERE id <= ?", (cursor.lastrowid - AUDIT_KEPT,))
+        return cursor.lastrowid
+
+    def audit_events(self, limit: int = 200) -> list[dict]:
+        """The newest audit events first."""
+        rows = self.db.execute(
+            "SELECT id, time, kind, account, detail FROM audit ORDER BY id DESC LIMIT ?", (limit,))
+        return [{"id": row["id"], "time": row["time"], "kind": row["kind"], "account": row["account"],
+                 "detail": json.loads(row["detail"] or "{}")} for row in rows]
 
     # --- Export and secret files ---
     def _exported_accounts(self) -> Path:

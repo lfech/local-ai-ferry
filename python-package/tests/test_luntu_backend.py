@@ -20,6 +20,8 @@ from unittest import mock
 from tests import DATA
 from tests.test_luntu_runner import FAKE_SCHEMA, MODEL_INFO  # noqa: F401
 
+import loaf.actor  # noqa: E402
+
 LUNTU = DATA / "docker" / "luntu"
 sys.path.insert(0, str(LUNTU))
 from luntu import datasets, jobs, models, privileges, recipes, signing  # noqa: E402
@@ -27,6 +29,7 @@ from luntu.store import Store  # noqa: E402
 
 HAS_AIOHTTP = importlib.util.find_spec("aiohttp") is not None
 KEY = b"0123456789abcdef" * 2
+ACTOR_KEY = b"fedcba9876543210" * 2
 
 
 # RUI-2
@@ -146,6 +149,11 @@ class DatasetValidationTests(unittest.TestCase):
         path = write_jsonl(self.folder, "r.jsonl", [{"text": str(i)} for i in range(30)])
         self.assertEqual(len(datasets.first_rows(path)), 20)
         self.assertEqual(datasets.first_rows(self.folder / "none.jsonl"), [])
+        mixed = write_jsonl(self.folder, "mixed.jsonl", (), raw='{"text": "ok"}\nnot json\n{"text": "two"}\n')
+        self.assertEqual(datasets.first_rows(mixed), [{"text": "ok"}, {"text": "two"}])
+        self.assertEqual(datasets.first_rows(mixed, 1), [{"text": "ok"}])
+        invalid = write_jsonl(self.folder, "invalid.jsonl", (), raw="not json\nstill not json\n")
+        self.assertEqual(datasets.first_rows(invalid), [])
 
     def test_commands_and_formats(self):
         self.assertIsNone(datasets.command_accepts("sft", "messages"))
@@ -468,8 +476,11 @@ if HAS_AIOHTTP:
                 raw_path = body.get("path") if isinstance(body, dict) else None
                 if not isinstance(raw_path, str) or not Path(raw_path).is_absolute():
                     return web.json_response({"error": "path must be an absolute host path."}, status=400)
-                source = Path(self.upload_root) / Path(raw_path).name
-                if str(source) != raw_path or not source.is_file():
+                root = Path(self.upload_root).resolve()
+                source = Path(raw_path).resolve()
+                if not source.is_relative_to(root):
+                    return web.json_response({"error": "path must be inside the dataset sources folder."}, status=403)
+                if not source.is_file():
                     return web.json_response({"error": "no such host path."}, status=404)
                 token = "s" + str(len(self.requests))
                 relative = f"host-uploads/{token}"
@@ -482,8 +493,14 @@ if HAS_AIOHTTP:
                 if not isinstance(body, dict) or body.get("current") == "wrong":
                     return web.json_response({"error": "The current password is wrong."}, status=400)
                 new = body.get("new")
-                if not isinstance(new, str) or not 10 <= len(new) <= 256:
-                    return web.json_response({"error": "The new password needs 10 to 256 characters."}, status=400)
+                if not isinstance(new, str) or not 12 <= len(new) <= 256:
+                    return web.json_response({"error": "The new password needs 12 to 256 characters."}, status=400)
+                classes = sum((any(char.islower() for char in new), any(char.isupper() for char in new),
+                               any(char.isdigit() for char in new), any(not char.isalnum() for char in new)))
+                if classes < 3:
+                    return web.json_response({
+                        "error": "A password needs at least three of lower-case letters, upper-case letters, digits and symbols."},
+                        status=400)
                 self.accounts[me_id]["revision"] += 1
                 return web.json_response({"ok": True})
             if path == "/permissions":
@@ -679,6 +696,34 @@ class FakeRunner:
         pass
 
 
+@unittest.skipUnless(HAS_AIOHTTP, "Install aiohttp (the loaf/luntu image has it) to run the Luntu API tests.")
+class RunnerClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_runner_calls_forward_the_actor_token_from_the_request_context(self):
+        seen = []
+
+        async def answer(request):
+            seen.append({"actor": request.headers.get(loaf.actor.ACTOR_HEADER),
+                         "authorization": request.headers.get("Authorization")})
+            return web.json_response({"ok": True})
+
+        server_app = web.Application()
+        server_app.router.add_route("*", "/{tail:.*}", answer)
+        server = TestServer(server_app)
+        await server.start_server()
+        self.addAsyncCleanup(server.close)
+        runner = app_module.Runner(f"http://127.0.0.1:{server.port}", RUNNER_KEY)
+        self.addAsyncCleanup(runner.close)
+        token = control_module.actor_token.set("signed-actor-token")
+        try:
+            self.assertEqual(await runner.call("POST", "/jobs", {"id": "r1"}), (200, {"ok": True}))
+        finally:
+            control_module.actor_token.reset(token)
+        self.assertEqual(await runner.call("GET", "/jobs/r1"), (200, {"ok": True}))
+        self.assertEqual(seen[0]["actor"], "signed-actor-token")
+        self.assertEqual(seen[0]["authorization"], f"Bearer {RUNNER_KEY}")
+        self.assertIsNone(seen[1]["actor"])
+
+
 def job_status(status, **changes):
     return {"id": "x", "type": "train-sft", "status": status, "attempt": 1, "attempts": [{"attempt": 1, "oom": False}],
             "autobatch": {"nproc": 1, "per_device_batch": 1, "grad_accum": 4, "global_batch": 4}, "exit_code": 0,
@@ -714,7 +759,7 @@ class ApiTestCase(unittest.IsolatedAsyncioTestCase):
         write_jsonl(self.folder / "datasets" / "samples", "ferry-qa.jsonl", [{"query": "Q", "response": "A"}])
         self.fake_guard = FakeCommandGuard()
         self.fake_guard.state_root = self.folder / "state"
-        self.fake_guard.upload_root = self.folder / "outside"
+        self.fake_guard.upload_root = self.folder / "sources"
         await self.fake_guard.start()
         self.addAsyncCleanup(self.fake_guard.close)
         guard_key = self.folder / "luntu-guard-key"
@@ -744,6 +789,8 @@ class ApiTestCase(unittest.IsolatedAsyncioTestCase):
 
     def headers(self, account="alice", **changes):
         headers = signing.headers(KEY, account)
+        permissions = (self.fake_guard.accounts.get(account) or {}).get("permissions", [])
+        headers[loaf.actor.ACTOR_HEADER] = loaf.actor.issue(ACTOR_KEY, account, permissions)
         headers.update(changes)
         return headers
 
@@ -880,6 +927,8 @@ class BackupPauseTests(ApiTestCase):
         self.fake_guard.pause = {"paused": True, "title": "Restoring x", "progress": "Almost"}
         await self.until(lambda: (self.luntu.paused or {}).get("progress") == "Almost")
         self.assertEqual(self.fake_guard.acks.count({"paused": True}), 1)
+        self.assertTrue(all(loaf.actor.ACTOR_HEADER not in c["headers"]
+                            for c in self.fake_guard.requests if c["path"] in ("/pause", "/pause/ack")))
 
         self.fake_guard.pause = {"paused": False}
         with mock.patch.object(app_module, "reindex", wraps=app_module.reindex) as reindex:
@@ -926,19 +975,34 @@ class ControlCenterTests(ApiTestCase):
     """RUI-3, RUI-8, CTL-10: accounts, permissions and the System API of luntu-guard are proxied, not reimplemented."""
 
     async def test_me_and_password_go_to_the_guard(self):
-        me = await self.get("me")
+        headers = self.headers()
+        actor_token = headers[loaf.actor.ACTOR_HEADER]
+        self.assertEqual(loaf.actor.verify(ACTOR_KEY, actor_token)["account"], "alice")
+        response = await self.client.get("/api/me", headers=headers)
+        self.assertEqual(response.status, 200)
+        me = await response.json()
         self.assertEqual(me, {"account": "alice", "name": "alice", "permissions": ALL_PERMISSIONS,
                               "role": "Administrator"})
         call = next(c for c in self.fake_guard.requests if c["path"] == "/me")
         self.assertEqual(call["headers"]["X-Loaf-Account"], "alice")
         self.assertEqual(call["headers"]["Authorization"], f"Bearer {GUARD_KEY}")
+        self.assertEqual(call["headers"][loaf.actor.ACTOR_HEADER], actor_token)
         wrong = await self.api("POST", "me/password", json_body={"current": "wrong", "new": "x" * 12}, expect=400)
         self.assertEqual((await wrong.json())["error"], "The current password is wrong.")
-        ok = await self.post("me/password", {"current": "right", "new": "new-password-123"}, expect=200)
-        self.assertEqual(ok, {"ok": True})
+        short = await self.api("POST", "me/password", json_body={"current": "right", "new": "short1!"}, expect=400)
+        self.assertEqual((await short.json())["error"], "The new password needs 12 to 256 characters.")
+        weak = await self.api("POST", "me/password", json_body={"current": "right", "new": "onlylowercaseletters"},
+                              expect=400)
+        self.assertEqual((await weak.json())["error"],
+                         "A password needs at least three of lower-case letters, upper-case letters, digits and symbols.")
+        response = await self.client.post("/api/me/password", headers=headers,
+                                          json={"current": "right", "new": "new-password-123"})
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.json(), {"ok": True})
         call = [c for c in self.fake_guard.requests if c["path"] == "/me/password"][-1]
         self.assertEqual(call["body"], {"current": "right", "new": "new-password-123"})
         self.assertEqual(call["headers"]["X-Loaf-Account"], "alice")
+        self.assertEqual(call["headers"][loaf.actor.ACTOR_HEADER], actor_token)
         self.assertEqual(self.fake_guard.accounts["alice"]["revision"], 2)
 
     async def test_permissions_and_accounts_are_proxied_with_status_and_errors(self):
@@ -963,6 +1027,9 @@ class ControlCenterTests(ApiTestCase):
         for call in self.fake_guard.requests:
             self.assertEqual(call["headers"]["Authorization"], f"Bearer {GUARD_KEY}")
             self.assertEqual(call["headers"]["X-Loaf-Account"], "alice")
+            claims = loaf.actor.verify(ACTOR_KEY, call["headers"].get(loaf.actor.ACTOR_HEADER))
+            self.assertIsNotNone(claims, call["path"])
+            self.assertEqual(claims["account"], "alice")
 
     async def test_system_routes_are_proxied_with_the_query_and_body(self):
         summary = await self.get("system/summary")
@@ -1191,9 +1258,9 @@ class DatasetApiTests(ApiTestCase):
 
     async def test_a_jsonl_dataset_can_be_uploaded_from_a_host_path(self):
         project = await self.project()
-        outside = self.folder / "outside"
-        outside.mkdir()
-        path = outside / "host-data.jsonl"
+        sources = self.folder / "sources"
+        sources.mkdir(exist_ok=True)
+        path = sources / "host-data.jsonl"
         path.write_text("".join(json.dumps(row) + "\n" for row in MESSAGES), encoding="utf-8")
         response = await self.api("POST", "datasets", json_body={
             "path": str(path), "name": "hosted", "project": project["id"]}, expect=201)
@@ -1205,7 +1272,24 @@ class DatasetApiTests(ApiTestCase):
         self.assertTrue(any(r["path"] == "/host/file" and (r["body"] or {}).get("path") == str(path)
                             for r in self.fake_guard.requests))
         await self.api("POST", "datasets", json_body={"path": "relative.jsonl"}, expect=400)
-        await self.api("POST", "datasets", json_body={"path": str(outside / "missing.jsonl")}, expect=404)
+        await self.api("POST", "datasets", json_body={"path": str(sources / "missing.jsonl")}, expect=404)
+
+    async def test_a_host_path_outside_the_dataset_sources_folder_is_refused(self):
+        project = await self.project()
+        outside = self.folder / "outside"
+        outside.mkdir()
+        path = outside / "secret.jsonl"
+        path.write_text(json.dumps(MESSAGES[0]) + "\n", encoding="utf-8")
+        response = await self.api("POST", "datasets", json_body={
+            "path": str(path), "name": "leak", "project": project["id"]}, expect=403)
+        self.assertEqual((await response.json())["error"], "path must be inside the dataset sources folder.")
+        archive = outside / "source.tar.gz"
+        archive.write_bytes(b"x")
+        response = await self.api("POST", "sources", json_body={"path": str(archive), "name": "leak"}, expect=403)
+        self.assertEqual((await response.json())["error"], "path must be inside the dataset sources folder.")
+        self.assertEqual(self.luntu.store.datasets("alice"), [])
+        self.assertEqual(list((self.folder / "datasets" / "accounts").rglob("*")), [])
+        self.assertFalse((self.folder / "state" / "host-uploads").exists())
 
     async def test_an_invalid_file_is_kept_invalid_and_cannot_train(self):
         project = await self.project()
@@ -1215,6 +1299,9 @@ class DatasetApiTests(ApiTestCase):
         self.assertTrue(answer["errors"])
         item = next(d for d in await self.get("datasets") if d["id"] == answer["id"])
         self.assertFalse(item["valid"])
+        detail = await self.get(f"datasets/{answer['id']}")
+        self.assertEqual(detail["sample"], [{"text": "ok"}])
+        self.assertNotIn("not json", json.dumps(detail["sample"]))
         plan = await self.post("runs/plan", self.plan_body(project, answer["id"]), expect=200)
         self.assertTrue(any("has errors" in e for e in plan["errors"]), plan["errors"])
         await self.post("runs", self.plan_body(project, answer["id"]), expect=400)
@@ -1482,16 +1569,16 @@ class ArchiveSourceTests(ApiTestCase):
             info = tarfile.TarInfo("src/top.vhd")
             info.size = len(raw)
             tar.addfile(info, io.BytesIO(raw))
-        outside = self.folder / "outside"
-        outside.mkdir()
-        archive = outside / "hosted-source.tar.gz"
+        sources = self.folder / "sources"
+        sources.mkdir(exist_ok=True)
+        archive = sources / "hosted-source.tar.gz"
         archive.write_bytes(data.getvalue())
         answer = await self.post("sources", {"path": str(archive), "name": "hosted"}, expect=201)
         self.assertEqual((answer["name"], answer["mode"], answer["storage"], answer["files"]),
                          ("hosted", "prepare", "Docker volume", 1))
         self.assertTrue((self.folder / "datasets" / "uploads" / "hosted" / "src" / "top.vhd").is_file())
         self.assertEqual(list((self.folder / "state" / "host-uploads").iterdir()), [])
-        wrong = outside / "not-an-archive.jsonl"
+        wrong = sources / "not-an-archive.jsonl"
         wrong.write_text('{"text": "x"}\n', encoding="utf-8")
         await self.api("POST", "sources", json_body={"path": str(wrong)}, expect=400)
 

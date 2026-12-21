@@ -22,6 +22,7 @@ import time
 import unittest
 from unittest import mock
 
+from loaf import actor
 from tests import DATA
 
 LUNTU = DATA / "docker" / "luntu"
@@ -574,13 +575,13 @@ class TemplateTests(unittest.TestCase):
                          ("loaf-rx-research-datasets", "hub", False))
         self.assertEqual(self.body()["HostConfig"]["NetworkMode"], "none")
 
-    # G4: promotion stages under a hidden folder; only the worker writes it and the root helper publishes it.
+    # G4: promotion stages under a hidden folder; only the worker writes it and the non-root helper publishes it.
     def test_the_promotion_helpers_stage_and_publish_a_hidden_model_folder(self):
         job = promote_job()
         for action in ("prepare", "discard", "finish"):
             body = template.promote_helper_body(self.config, job, action)
             host = body["HostConfig"]
-            self.assertEqual((body["Image"], body["User"], body["Entrypoint"]), ("loaf/swift:rx", "0:0", ["python3"]))
+            self.assertEqual((body["Image"], body["User"], body["Entrypoint"]), ("loaf/swift:rx", "1000:1000", ["python3"]))
             self.assertEqual(body["Cmd"][:2], ["-I", "-c"])
             self.assertIn("def main()", body["Cmd"][2])
             self.assertTrue(host["ReadonlyRootfs"])
@@ -702,6 +703,8 @@ class TemplateTests(unittest.TestCase):
                                            "LOAF_LUNTU_LLM_URL": "http://ollama:11434"})
         self.assertEqual((custom.llm_network, custom.llm_url), ("llm", "http://ollama:11434"))
         self.assertEqual(template.Config(namespace="loaf-rx").llm_network, "loaf-rx_research-llm")
+        self.assertEqual(template.Config.from_env({}).actor_key_file, "/run/secrets/luntu-actor-key")
+        self.assertEqual(template.Config.from_env({"LOAF_LUNTU_ACTOR_KEY_FILE": "/x"}).actor_key_file, "/x")
 
 
 def run_worker_script(name, environment, cwd):
@@ -1006,7 +1009,7 @@ class ExportWorkerTests(unittest.TestCase):
 
 
 class PromoteWorkerTests(unittest.TestCase):
-    """G4: the root helper stages, discards and publishes a research model folder atomically."""
+    """G4: the helper stages, discards and publishes a research model folder atomically."""
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp(prefix="luntu-promote-helper-"))
@@ -1248,6 +1251,7 @@ if HAS_AIOHTTP:
     from luntu import runner as runner_module
 
 KEY = "k" * 40
+ACTOR_KEY = b"a" * 32
 SCHEMA_DUMP = {"swift_version": "4.6.2", "commands": {"sft": {"groups": FAKE_SCHEMA["groups"]},
                                                       "pt": {"groups": FAKE_SCHEMA["groups"]},
                                                       "rlhf": {"groups": FAKE_SCHEMA["groups"]}}}
@@ -1284,6 +1288,8 @@ class FakeDocker:
                 return "train"
             if item.startswith("LOAF_LUNTU_DOWNLOAD="):
                 return "download"
+            if item.startswith("LOAF_LUNTU_MODELS="):
+                return "research_rename"
             if item.startswith("LOAF_LUNTU_EXPORT="):
                 request = json.loads(item[len("LOAF_LUNTU_EXPORT="):])
                 return f"export_{request.get('action')}"
@@ -1297,6 +1303,10 @@ class FakeDocker:
         if "/register.py" in text:
             if "--list" in body["Cmd"]:
                 return "ollama_list"
+            if "--delete" in body["Cmd"]:
+                return "ollama_delete"
+            if "--rename" in body["Cmd"]:
+                return "ollama_rename"
             return "export_check" if "--check" in body["Cmd"] else "export_register"
         return "detect"
 
@@ -1342,6 +1352,14 @@ class FakeDocker:
             return ("" if self.check_code else self.check_output), self.check_error
         if kind == "ollama_list":
             return ("" if self.ollama_code else json.dumps({"models": self.ollama_models}) + "\n"), self.ollama_error
+        if kind == "research_rename":
+            request = json.loads(next(e for e in self.body(identifier)["Env"]
+                                      if e.startswith("LOAF_LUNTU_MODELS="))[len("LOAF_LUNTU_MODELS="):])
+            return json.dumps({"renamed": request["old"], "to": request["new"]}) + "\n", ""
+        if kind == "ollama_delete":
+            return json.dumps({"deleted": True}) + "\n", ""
+        if kind == "ollama_rename":
+            return json.dumps({"renamed": True}) + "\n", ""
         return self.finished.get(identifier, "done\n"), ""
 
     async def inspect(self, identifier):
@@ -1401,7 +1419,7 @@ def make_runner(docker, **config):
     settings = dict(namespace="loaf-rx", image="loaf/swift:rx", gpus="none", memory=1 << 30, cpus=1.0,
                     state=tempfile.mkdtemp(prefix="luntu-state-"))
     settings.update(config)
-    return runner_module.Runner(template.Config(**settings), docker, KEY)
+    return runner_module.Runner(template.Config(**settings), docker, KEY, ACTOR_KEY)
 
 
 class SlowCreateDocker(FakeDocker):
@@ -1467,6 +1485,7 @@ class RunnerQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job.autobatch["nproc"], 1)
         self.assertEqual(self.docker.removed, self.docker.started)
         self.assertEqual(job.public()["attempt"], 1)
+        self.assertEqual(self.docker.trainings()[0][1]["Labels"]["loaf.luntu.account"], "alice")
 
     # RUI-11: out-of-memory halves the per-device batch and doubles the accumulation, at most three times.
     async def test_out_of_memory_retries_with_a_smaller_batch(self):
@@ -1827,6 +1846,14 @@ class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
 
     AUTH = {"Authorization": f"Bearer {KEY}"}
 
+    def actor_headers(self, account="alice",
+                      permissions=("r.view", "r.run", "r.publish", "m.download", "m.edit")):
+        return {actor.ACTOR_HEADER: actor.issue(ACTOR_KEY, account, permissions)}
+
+    def signed(self, account="alice",
+               permissions=("r.view", "r.run", "r.publish", "m.download", "m.edit")):
+        return {**self.AUTH, **self.actor_headers(account, permissions)}
+
     async def test_every_path_but_health_needs_the_key(self):
         self.assertEqual((await self.client.get("/health")).status, 200)
         for path in ("/gpus", "/jobs/r1", "/schema/sft", "/models?fingerprint=ab"):
@@ -1836,7 +1863,7 @@ class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.docker.created, [])
 
     async def test_a_job_is_queued_and_polled(self):
-        response = await self.client.post("/jobs", json=train_job(), headers=self.AUTH)
+        response = await self.client.post("/jobs", json=train_job(), headers=self.signed())
         self.assertEqual(response.status, 202)
         for _ in range(200):
             status = await (await self.client.get("/jobs/r0123456789ab", headers=self.AUTH)).json()
@@ -1847,13 +1874,15 @@ class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_refusals_are_400_with_all_reasons(self):
         response = await self.client.post("/jobs", json=train_job(datasets=["/etc/x"], arguments={"use_hf": True}),
-                                          headers=self.AUTH)
+                                          headers=self.signed())
         self.assertEqual(response.status, 400)
         answer = await response.json()
         self.assertGreaterEqual(len(answer["errors"]), 2)
         self.assertIn("error", answer)
-        bad = await self.client.post("/jobs", data="not json", headers=self.AUTH)
+        bad = await self.client.post("/jobs", data="not json", headers=self.signed())
         self.assertEqual(bad.status, 400)
+        odd = await self.client.post("/jobs", json=["not", "a", "job"], headers=self.signed())
+        self.assertEqual(odd.status, 400)
         self.assertEqual((await self.client.get("/jobs/rnone", headers=self.AUTH)).status, 404)
         self.assertEqual(self.docker.trainings(), [])
 
@@ -1861,11 +1890,14 @@ class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
         for headers in ({}, {"Authorization": "Bearer wrong"}):
             response = await self.client.post("/export/check", json={"name": "tiny-pcb:latest"}, headers=headers)
             self.assertEqual(response.status, 401)
-        response = await self.client.post("/export/check", json={"name": "Bad Name"}, headers=self.AUTH)
+        for headers in (self.AUTH, self.signed(permissions=["m.edit"])):
+            response = await self.client.post("/export/check", json={"name": "tiny-pcb:latest"}, headers=headers)
+            self.assertEqual(response.status, 401 if headers is self.AUTH else 403)
+        response = await self.client.post("/export/check", json={"name": "Bad Name"}, headers=self.signed())
         self.assertEqual(response.status, 400)
         self.assertIn("error", await response.json())
         self.assertEqual(self.docker.created, [])
-        response = await self.client.post("/export/check", json={"name": "Tiny-PCB"}, headers=self.AUTH)
+        response = await self.client.post("/export/check", json={"name": "Tiny-PCB"}, headers=self.signed())
         self.assertEqual(response.status, 200)
         self.assertEqual(await response.json(), {"name": "tiny-pcb:latest", "exists": False, "replaceable": True,
                                                  "reason": "new"})
@@ -1916,11 +1948,84 @@ class RunnerHttpTests(unittest.IsolatedAsyncioTestCase):
     async def test_export_check_failure_is_a_502_with_the_probes_stderr_tail(self):
         self.docker.check_code = 2
         self.docker.check_error = "error: Ollama is unreachable\n"
-        response = await self.client.post("/export/check", json={"name": "tiny-pcb:latest"}, headers=self.AUTH)
+        response = await self.client.post("/export/check", json={"name": "tiny-pcb:latest"}, headers=self.signed())
         self.assertEqual(response.status, 502)
         error = (await response.json())["error"]
         self.assertIn("Ollama is unreachable", error)
         self.assertNotIn("could not reach Docker", error)
+
+    async def test_job_submit_requires_actor_permission_and_account(self):
+        for headers in (self.AUTH, self.signed(permissions=["r.view"])):
+            response = await self.client.post("/jobs", json=train_job(), headers=headers)
+            self.assertEqual(response.status, 401 if headers is self.AUTH else 403)
+        wrong_account = await self.client.post("/jobs", json=train_job(), headers=self.signed("bob"))
+        self.assertEqual(wrong_account.status, 403)
+        missing_account = await self.client.post("/jobs", json=train_job(account=None), headers=self.signed())
+        self.assertEqual(missing_account.status, 403)
+        download = {"id": "r0123456789ab", "account": "alice", "type": "download", "kind": "model",
+                    "repository": "Qwen/Qwen3-0.6B", "revision": "main"}
+        self.assertEqual((await self.client.post("/jobs", json=download,
+                                                  headers=self.signed(permissions=["r.run"]))).status, 403)
+        self.assertEqual((await self.client.post("/jobs", json=download,
+                                                  headers=self.signed(permissions=["m.download"]))).status, 400)
+        export = export_job(name="Bad Name")
+        self.assertEqual((await self.client.post("/jobs", json=export,
+                                                  headers=self.signed(permissions=["r.run"]))).status, 403)
+        self.assertEqual((await self.client.post("/jobs", json=export,
+                                                  headers=self.signed(permissions=["r.publish"]))).status, 400)
+        self.assertEqual(self.docker.trainings(), [])
+
+    async def test_job_cancel_requires_actor_permission_and_account(self):
+        missing = await self.client.post("/jobs/r0123456789ab/cancel", headers=self.AUTH)
+        self.assertEqual(missing.status, 401)
+        wrong_permission = await self.client.post("/jobs/r0123456789ab/cancel",
+                                                  headers=self.signed(permissions=["r.view"]))
+        self.assertEqual(wrong_permission.status, 403)
+        submitted = await self.client.post("/jobs", json=train_job(), headers=self.signed())
+        self.assertEqual(submitted.status, 202)
+        other = await self.client.post("/jobs/r0123456789ab/cancel", headers=self.signed("bob"))
+        self.assertEqual(other.status, 403)
+        done = await self.client.post("/jobs/r0123456789ab/cancel", headers=self.signed())
+        self.assertEqual(done.status, 200)
+        unknown = await self.client.post("/jobs/rnone/cancel", headers=self.signed())
+        self.assertEqual(unknown.status, 404)
+
+    async def test_read_only_endpoints_keep_bearer_only_authorization(self):
+        submitted = await self.client.post("/jobs", json=train_job(), headers=self.signed())
+        self.assertEqual(submitted.status, 202)
+        for path in ("/jobs/r0123456789ab", "/jobs/r0123456789ab/log", "/gpus", "/schema/sft",
+                     "/models?fingerprint=ab", "/ollama/models"):
+            response = await self.client.get(path, headers=self.AUTH)
+            self.assertEqual(response.status, 200, path)
+
+    async def test_rename_research_model_requires_permission_and_valid_names(self):
+        for headers in (self.AUTH, self.signed(permissions=["r.run"])):
+            response = await self.client.post("/models/rename", json={"old": "tiny", "new": "tiny2"}, headers=headers)
+            self.assertEqual(response.status, 401 if headers is self.AUTH else 403)
+        for old, new in (("", "x"), ("tiny", ""), (".", "x"), ("..", "x"), ("...", "x"), ("hub", "x"),
+                         ("hub/", "x"), ("a/b", "x"), ("tiny", "hub/x"), ("hub/tiny", "tiny2"),
+                         ("hub/tiny", "hub/hub"), ("hub/tiny", "hub/x/y"), ("tiny", "hub"), ("tiny", "../x")):
+            response = await self.client.post("/models/rename", json={"old": old, "new": new}, headers=self.signed())
+            self.assertEqual(response.status, 400, (old, new))
+        self.assertEqual(self.docker.created, [])
+        response = await self.client.post("/models/rename", json={"old": "tiny", "new": "tiny2"}, headers=self.signed())
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.json(), {"renamed": "tiny", "to": "tiny2"})
+        response = await self.client.post("/models/rename", json={"old": "hub/tiny", "new": "hub/tiny2"},
+                                          headers=self.signed())
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.json(), {"renamed": "hub/tiny", "to": "hub/tiny2"})
+        for _, _, body in self.docker.created:
+            self.assertEqual(body["User"], "1000:1000")
+
+    async def test_ollama_delete_and_rename_require_model_edit(self):
+        for path, body in (("/ollama/delete", {"name": "tiny-pcb:latest"}),
+                           ("/ollama/rename", {"name": "tiny-pcb:latest", "new": "tiny-pcb:v2"})):
+            self.assertEqual((await self.client.post(path, json=body, headers=self.AUTH)).status, 401)
+            wrong = await self.client.post(path, json=body, headers=self.signed(permissions=["r.run"]))
+            self.assertEqual(wrong.status, 403)
+            good = await self.client.post(path, json=body, headers=self.signed(permissions=["m.edit"]))
+            self.assertEqual(good.status, 200)
 
     async def test_schema_and_fingerprint_endpoints(self):
         answer = await (await self.client.get("/schema/sft", headers=self.AUTH)).json()
@@ -2088,19 +2193,23 @@ class LuntuEndToEndCase:
                    f"{cls.training_volume}:/t", "-v", f"{cls.state_volume}:/s", "-v", f"{cls.datasets_volume}:/d",
                    "-v", f"{cls.root / 'tiny'}:/src:ro", cls.luntu_image,
                    "-c", "mkdir -p /m/tiny /m/hub /t/ui /d/samples /d/hub /d/accounts && cp -r /src/. /m/tiny/ "
-                         "&& chown -R 1000:1000 /t /s /d")
+                         "&& chown -R 1000:1000 /m /t /s /d")
         cls.signing_key = secrets.token_bytes(32)
         (cls.root / "signing").write_bytes(cls.signing_key)
+        cls.actor_key_text = secrets.token_hex(32)
+        cls.actor_key = cls.actor_key_text.encode()
+        (cls.root / "actor").write_bytes(cls.actor_key)
         (cls.root / "runner").write_text(secrets.token_hex(32))
         (cls.root / "guard").write_text(secrets.token_hex(32))
-        for name in ("signing", "runner", "guard"):
+        for name in ("signing", "runner", "guard", "actor"):
             (cls.root / name).chmod(0o600)
         common = ["--security-opt", "no-new-privileges:true", "--cap-drop", "ALL", "--read-only", "--tmpfs", "/tmp:rw,noexec,size=64m",
                   "--user", "0:0", "--network", cls.network, "--workdir", "/opt/luntu", "--init"]
         cls.runner_name, cls.app_name = f"{ns}-runner", f"{ns}-app"
         cls.docker("run", "-d", "--name", cls.runner_name, *common, "--cap-add", "DAC_OVERRIDE", "-v", "/var/run/docker.sock:/var/run/docker.sock",
                    "--mount", f"type=volume,src={cls.state_volume},dst=/state,readonly",
-                   "-v", f"{cls.root / 'runner'}:/run/secrets/luntu-runner-key:ro", "-e", f"LOAF_NAMESPACE={ns}",
+                   "-v", f"{cls.root / 'runner'}:/run/secrets/luntu-runner-key:ro",
+                   "-v", f"{cls.root / 'actor'}:/run/secrets/luntu-actor-key:ro", "-e", f"LOAF_NAMESPACE={ns}",
                    "-e", f"LOAF_LUNTU_WORKER_IMAGE={cls.worker_image}", "-e", f"LOAF_LUNTU_WORKER_VARIANT={cls.VARIANT}",
                    "-e", f"LOAF_LUNTU_MODELS_VOLUME={cls.models_volume}", "-e", f"LOAF_LUNTU_TRAINING_VOLUME={cls.training_volume}",
                    "-e", f"LOAF_LUNTU_DATASETS_VOLUME={cls.datasets_volume}",
@@ -2147,7 +2256,8 @@ class LuntuEndToEndCase:
         cls.docker("run", "--rm", "-i", *common, "--user", "0:0", "--entrypoint", "sh", cls.luntu_image, "-c",
                    "mkdir -p /luntu/settings && python3 -m loaf.store",
                    input=json.dumps({"method": "fill", "options": {}, "arguments": [
-                       {}, {"luntu-guard-key": (cls.root / "guard").read_text()}, people]}))
+                       {}, {"luntu-guard-key": (cls.root / "guard").read_text(),
+                            "luntu-actor-key": cls.actor_key_text}, people]}))
         cls.docker("run", "-d", "--name", name, *common, "--user", "0:0", "-v", f"{project}:{project}", "-e",
                    "LOAF_GUARD_ARGUMENTS=" + json.dumps(["--project-dir", str(project), f"--namespace={cls.namespace}"]),
                    cls.luntu_image, "python3", "-m", "loaf.guard")
@@ -2168,6 +2278,9 @@ class LuntuEndToEndCase:
         from luntu import signing as signing_module
         data = raw if raw is not None else (json.dumps(body).encode() if body is not None else None)
         headers = signing_module.headers(cls.signing_key, account) if account else {}
+        if account:
+            headers[actor.ACTOR_HEADER] = actor.issue(cls.actor_key, account,
+                                                      ["r.view", "r.run", "r.publish", "m.download"])
         if data is not None:
             headers["Content-Type"] = content_type
         try:

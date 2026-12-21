@@ -132,7 +132,7 @@ registration worker on `research-llm` (see [Export a checkpoint](#export-a-check
 | --- | --- | --- |
 | `research-ui-gate` | Published on `127.0.0.1` at `[research.ui] port` (default 3002), and the internal network to Luntu | Its secrets and sessions in folders of their own. |
 | `research-ui` (Luntu) | The internal network to the gate and the network to the runner, without a route out | The research models read-only, the `/sources` folder read-only, and its three volumes ([Storage](#storage)). Never the accounts or the settings database. |
-| `luntu-runner` | Its own network to Luntu, with the Docker socket | Its key, the state volume read-only, the GPUs. It starts the training, download, prepare and export workers; the export registration worker joins `research-llm` to reach Ollama; it knows the host path of the sources folder only with `prepare`. |
+| `luntu-runner` | Its own network to Luntu, with the Docker socket | Its key and actor key, the state volume read-only, the GPUs. It starts the training, download, prepare and export workers; the export registration worker joins `research-llm` to reach Ollama; it knows the host path of the sources folder only with `prepare`. |
 
 ### Storage
 
@@ -165,15 +165,23 @@ loaf research ui-account alice --remove   # deletes alice
 
 The accounts live in the settings database of Luntu's volume with a name, permissions and a scrypt hash. loaf generates
 every password and shows it once; only the first password of `admin` is stored, and `loaf secrets -v` shows it until
-the account changes it. A new password signs the account out. A session lasts 12 hours, or until `/luntu/logout`. Exports
-carry no password or hash; give the accounts new passwords after an import.
+the account changes it. Passwords have 12 to 256 characters and at least three of lower-case letters, upper-case
+letters, digits and symbols. A new password signs the account out. A session lasts 12 hours, or until `/luntu/logout`.
+Exports carry no password or hash; give the accounts new passwords after an import.
 
 Other services of the host, such as Open WebUI on another port, count as the same site for browser cookies. Luntu is
 served below `/luntu/` so the gate's session cookie, scoped to that path, is not sent to the other local services; the
 gate forwards no cookies to Luntu, answers no request that scripts of another origin send, and forbids framing Luntu.
-It takes four sign-ins at a time, answers more with 429, waits a second after each failed one and logs every sign-in
-with its account name. The session cookie, `loaf_research_ui_` and the namespace, is `HttpOnly`, `SameSite=Strict` and
-scoped to `/luntu`.
+It takes four sign-ins at a time, answers more with 429, waits a second after each failed one, locks an account for a
+minute after five failures before the guard sees another attempt, and logs every sign-in with its account name. The
+session cookie, `loaf_research_ui_` and the namespace, is `HttpOnly`, `SameSite=Strict` and scoped to `/luntu`.
+
+Every forwarded request carries a gate-signed actor token (`X-Loaf-Actor`) with the account id and its current
+permissions. The command guard and the runner verify it with the `luntu-actor-key` secret, which Luntu itself never
+receives, so the guard and runner keys alone do not let a compromised web app act as another account. Commands, failed
+and successful sign-ins, password changes and account changes are recorded in the guard's audit trail
+(`GET /system/audit`, requiring `s.view`); secrets and password values are never recorded. Host-file staging and backup
+inspection are confined to the configured `sources_dir` and backup folder, and accept no other host path.
 
 Each account sees only its own projects, datasets, runs and checkpoints. Reach Luntu from another machine through your own
 SSH tunnel to the port; do not publish it to a network.
@@ -307,9 +315,10 @@ pairs; a continued pre-training (PT) dataset holds `text` or `messages` rows:
 {"messages": [{"role": "user", "content": "Question"}, {"role": "assistant", "content": "Answer"}]}
 ```
 
-The Data stage previews the rows and lists up to 20 errors: a file with mixed formats, an unreadable or non-UTF-8 file,
-or a file without rows. Bring your own JSONL dataset; the Datasets page shows each dataset's location in the Source
-column (`Host folder` or `Docker volume`).
+The Data stage previews the valid rows and lists up to 20 errors: a file with mixed formats, an unreadable or non-UTF-8
+file, or a file without rows; invalid lines are not shown as preview text. Bring your own JSONL dataset; the Datasets
+page shows each dataset's location in the Source column (`Host folder` or `Docker volume`). A host path upload is read
+through the guard only when it lies inside the configured `sources_dir` folder.
 
 ### Training steps and recipes
 

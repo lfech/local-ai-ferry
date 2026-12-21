@@ -8,9 +8,14 @@ each account; this module only carries the calls and the small local check for L
 from __future__ import annotations
 
 import asyncio
+from contextvars import ContextVar
 from pathlib import Path
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
+
+from loaf.actor import ACTOR_HEADER
+
+actor_token: ContextVar[str | None] = ContextVar("luntu_actor_token", default=None)
 
 
 class GuardUnavailable(Exception):
@@ -46,6 +51,8 @@ class Guard:
         headers = {"Authorization": f"Bearer {self.bearer()}"}
         if account is not None:
             headers["X-Loaf-Account"] = account
+        if (token := actor_token.get()) is not None:
+            headers[ACTOR_HEADER] = token
         target = self.url + path
         if query:
             target += ("&" if "?" in target else "?") + query

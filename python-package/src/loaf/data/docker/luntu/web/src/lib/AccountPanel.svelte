@@ -163,8 +163,8 @@
 				<form class="block" onsubmit={changePassword}>
 					<strong>Change password</strong>
 					<label class="field"><span>Current password</span><input type="password" autocomplete="current-password" bind:value={current} required /></label>
-					<label class="field"><span>New password, 10 to 256 characters</span><input type="password" autocomplete="new-password" bind:value={next} minlength="10" maxlength="256" required /></label>
-					<div><button class="btn" disabled={!current || next.length < 10}>Change password</button></div>
+					<label class="field"><span>New password, 12 to 256 characters, with at least three of upper-case, lower-case, digits and symbols</span><input type="password" autocomplete="new-password" bind:value={next} minlength="12" maxlength="256" required /></label>
+					<div><button class="btn" disabled={!current || next.length < 12}>Change password</button></div>
 					{#if passwordNote}<div class="small" role="status">{passwordNote}</div>{/if}
 				</form>
 			{:else if !draft}

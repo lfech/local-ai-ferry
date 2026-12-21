@@ -7,8 +7,10 @@ form, keeps signed-in sessions and forwards their requests to Luntu at LOAF_RESE
 Sign-ins and account checks go to luntu-guard at LOAF_RESEARCH_UI_GUARD with the gate's bearer key; the guard holds the
 settings database and decides whether an account exists, its password fits and it is not blocked or changed. Every
 forwarded request carries the signed account headers X-Loaf-Account, X-Loaf-Account-Time and X-Loaf-Account-Signature
-(HMAC-SHA256 of "ACCOUNT\nTIME" with the signing key that only the gate and Luntu hold); the account is the stable
-internal id, so a renamed account keeps its data. Any such header that the browser sends is dropped.
+(HMAC-SHA256 of "ACCOUNT\nTIME" with the signing key that only the gate and Luntu hold), plus a gate-signed actor token
+in X-Loaf-Actor with the account's permissions; the account is the stable internal id, so a renamed account keeps its
+data. Any such header that the browser sends is dropped. Failed sign-ins are limited per account before the guard sees
+them, and the account is briefly locked after too many failures.
 """
 
 import asyncio
@@ -26,7 +28,10 @@ import sys
 import time
 from urllib.parse import parse_qs, quote
 
+from loaf import actor
+
 SIGNING_KEY_FILE = Path(os.environ.get("LOAF_RESEARCH_UI_SIGNING_KEY_FILE", "/run/secrets/research-ui-signing"))
+ACTOR_KEY_FILE = Path(os.environ.get("LOAF_RESEARCH_UI_ACTOR_KEY_FILE", "/run/secrets/luntu-actor-key"))
 ACCOUNT_HEADER = "X-Loaf-Account"
 BACKEND = os.environ.get("LOAF_RESEARCH_UI_BACKEND", "http://research-ui-backend:7860")
 GUARD = os.environ.get("LOAF_RESEARCH_UI_GUARD", "http://luntu-guard:8091")
@@ -44,6 +49,9 @@ SESSION_SECONDS = 12 * 3600
 MAX_SESSIONS = 256
 FAILURE_DELAY = 1.0
 MAX_SIGN_INS = 4
+LOGIN_FAILURES = 5
+LOGIN_LOCK_SECONDS = 60
+MAX_TRACKED_ACCOUNTS = 1024
 MAX_FORM_BYTES = 4096
 ACCOUNT_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 HASH_FORMAT = re.compile(r"scrypt\$(\d+)\$(\d+)\$(\d+)\$([A-Za-z0-9+/=]+)\$([A-Za-z0-9+/=]+)")
@@ -290,16 +298,19 @@ def sign_account(account: str, key: bytes, now: float | None = None) -> dict[str
     return {ACCOUNT_HEADER: account, f"{ACCOUNT_HEADER}-Time": seconds, f"{ACCOUNT_HEADER}-Signature": signature}
 
 
-def forwarded_headers(headers, account: str, key: bytes) -> dict[str, str]:
+def forwarded_headers(headers, account: str, key: bytes, actor_token: str | None = None) -> dict[str, str]:
     """The request headers for Luntu: without transport headers, without any cookie, since Luntu needs none and the
     browser also sends the cookies of the host's other services, such as Open WebUI's session, and without any
-    account header from the browser; the signed headers of the signed-in account take their place."""
+    account or actor header from the browser; the signed headers of the signed-in account take their place."""
     connection = {name.strip().lower() for name in headers.get("Connection", "").split(",")}
     kept = {name: value for name, value in headers.items()
             if name.lower() not in HOP_HEADERS and name.lower() not in connection
-            and not name.lower().startswith(("x-forwarded-", "x-loaf-account"))
+            and not name.lower().startswith(("x-forwarded-", "x-loaf-"))
             and name.lower() not in ("authorization", "cookie")}
-    return {**kept, **sign_account(account, key)}
+    forwarded = {**kept, **sign_account(account, key)}
+    if actor_token is not None:
+        forwarded[actor.ACTOR_HEADER] = actor_token
+    return forwarded
 
 
 def response_headers(headers) -> list[tuple[str, str]]:
@@ -373,7 +384,7 @@ class Guard:
 
 
 # --- The server --- (RUI-4)
-def application(key: bytes, sessions=None, guard=None):
+def application(key: bytes, sessions=None, guard=None, actor_key: bytes = b""):
     from aiohttp import ClientSession, ClientTimeout, DummyCookieJar, web
 
     from aiohttp import ClientError
@@ -381,6 +392,30 @@ def application(key: bytes, sessions=None, guard=None):
     sessions = sessions if sessions is not None else Sessions()
     # A few sign-ins at a time; more are refused at once instead of queueing everybody behind them.
     sign_ins = asyncio.Semaphore(MAX_SIGN_INS)
+    failures: dict[str, list[float]] = {}
+
+    def login_locked(name: str) -> bool:
+        entries = failures.get(name)
+        if not entries:
+            return False
+        if len(entries) < LOGIN_FAILURES:
+            return False
+        if entries[-1] + LOGIN_LOCK_SECONDS <= time.time():
+            failures.pop(name, None)
+            return False
+        return True
+
+    def record_failure(name: str) -> None:
+        now = time.time()
+        entries = failures.get(name)
+        if entries is None:
+            if len(failures) >= MAX_TRACKED_ACCOUNTS:
+                oldest = min(failures, key=lambda item: failures[item][-1])
+                failures.pop(oldest, None)
+            entries = failures[name] = []
+        elif entries and entries[-1] + LOGIN_LOCK_SECONDS <= now:
+            entries.clear()
+        entries.append(now)
 
     def page(text: str, status: int = 200):
         return web.Response(text=text, status=status, content_type="text/html",
@@ -393,8 +428,8 @@ def application(key: bytes, sessions=None, guard=None):
             return page(error_page(502, "502 — The ferry lost the mainland",
                                    "The command guard is not answering right now. The dockmaster is checking the rope.",
                                    detail), status=502)
-        return web.Response(status=502, text="The command guard is not answering right now.",
-                            content_type="text/plain")
+        return web.Response(status=502, text="The command guard is not answering right now."
+                            + (f" {detail}" if detail else ""), content_type="text/plain")
 
     async def favicon(request):
         return web.Response(text=FAVICON, content_type="image/svg+xml",
@@ -419,6 +454,10 @@ def application(key: bytes, sessions=None, guard=None):
             form = parse_qs(body.decode("utf-8", "replace"))
             account = form.get("account", [""])[0].strip().lower()
             password = form.get("password", [""])[0]
+            if login_locked(account):
+                print(f"research-ui-gate: failed sign-in for {account[:64]!r} (locked)", flush=True)
+                await asyncio.sleep(FAILURE_DELAY)
+                return page(login_page("The account or the password is wrong."), status=401)
             try:
                 status, answer = await guard_client.sign_in(account, password)
             except GuardUnavailable as exc:
@@ -434,6 +473,7 @@ def application(key: bytes, sessions=None, guard=None):
                     if not isinstance(revision, int) or isinstance(revision, bool):
                         revision = None
                     shown = answer.get("name") if isinstance(answer.get("name"), str) else account
+                    failures.pop(account, None)
                     print(f"research-ui-gate: {shown} signed in", flush=True)
                     response = web.Response(status=303, headers={"Location": "/luntu/", "Cache-Control": "no-store"})
                     response.set_cookie(COOKIE, sessions.create(account_id, revision), max_age=SESSION_SECONDS,
@@ -442,6 +482,7 @@ def application(key: bytes, sessions=None, guard=None):
             elif status not in (400, 401, 403):
                 print(f"research-ui-gate: the guard answered {status} at sign-in", flush=True)
                 return bad_gateway(request, f"the guard answered {status}")
+            record_failure(account)
             print(f"research-ui-gate: failed sign-in for {account[:64]!r}", flush=True)
             # The guard verifies against a dummy hash when the account does not exist; the gate keeps the same answer
             # and pause for every refusal, and the slot stays taken through the pause, so parallel guesses are limited.
@@ -484,6 +525,7 @@ def application(key: bytes, sessions=None, guard=None):
         token = request.cookies.get(COOKIE)
         entry = sessions.entry(token)
         account, revision = (entry[0], entry[1]) if entry else (None, None)
+        permissions = []
         if account is not None:
             try:
                 status, answer = await guard_client.account(account)
@@ -504,10 +546,20 @@ def application(key: bytes, sessions=None, guard=None):
                 if changed:
                     sessions.end(token)
                     account = None
+                else:
+                    permissions = answer.get("permissions") if isinstance(answer.get("permissions"), list) else []
         if account is None:
             if request.method in ("GET", "HEAD") and "text/html" in request.headers.get("Accept", ""):
                 raise web.HTTPSeeOther("/luntu/login")
             return web.Response(status=401, headers={"Cache-Control": "no-store"})
+        if not actor_key:
+            print("research-ui-gate: the actor key is not configured", flush=True)
+            return bad_gateway(request, "the actor key is not configured")
+        try:
+            actor_token = actor.issue(actor_key, account, permissions)
+        except ValueError as exc:
+            print(f"research-ui-gate: cannot issue an actor token: {exc}", flush=True)
+            return bad_gateway(request, "the guard answered unexpected account permissions")
         if not same_origin(request.headers, request.scheme, request.host, request.method):
             return web.Response(status=403)
         if request.headers.get("Upgrade"):
@@ -517,7 +569,7 @@ def application(key: bytes, sessions=None, guard=None):
         response = None
         try:
             async with client.request(request.method, BACKEND + upstream, headers=forwarded_headers(
-                    request.headers, account, key), data=body, allow_redirects=False) as reply:
+                    request.headers, account, key, actor_token), data=body, allow_redirects=False) as reply:
                 response = web.StreamResponse(status=reply.status, reason=reply.reason)
                 for name, value in response_headers(reply.headers):
                     response.headers.add(name, value)
@@ -589,9 +641,17 @@ def main() -> int:
     if len(key) < 16:
         print("research-ui-gate: the signing key is shorter than 16 bytes.", file=sys.stderr)
         return 1
+    try:
+        actor_key = ACTOR_KEY_FILE.read_bytes().rstrip(b"\r\n")
+    except OSError as error:
+        print(f"research-ui-gate: cannot read the actor key: {error}", file=sys.stderr)
+        return 1
+    if len(actor_key) < 16:
+        print("research-ui-gate: the actor key is shorter than 16 bytes.", file=sys.stderr)
+        return 1
     print(f"research-ui-gate: forwarding to {BACKEND} via {GUARD}", flush=True)
     sessions = Sessions(path=SESSIONS_FILE)
-    web.run_app(application(key, sessions), port=LISTEN_PORT, access_log=None, print=None)
+    web.run_app(application(key, sessions, actor_key=actor_key), port=LISTEN_PORT, access_log=None, print=None)
     return 0
 
 

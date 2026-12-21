@@ -6,17 +6,15 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import json
 import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
 import threading
 import time
 from typing import Callable, Iterable, Mapping, Sequence
 
-from . import config, insight, luntu, training, transfer
+from . import config, insight, training, transfer
 
 # The folder of an export: the minute, the namespace name when there is one, and the bundle name.
 FOLDER = re.compile(r"[0-9]{8}-[0-9]{4}_(?:[A-Za-z0-9][A-Za-z0-9._-]*_)?" + re.escape(transfer.BUNDLE_NAME) + r"(?:-[0-9]+)?")
@@ -362,31 +360,13 @@ def inspect_path(selection: Path, minimum: int) -> dict:
         raise BackupError(f"Cannot inspect {path}: {exc}") from exc
 
 
-# Inspect a host path from the guard, mounting it read-only into a disposable helper when the guard cannot see it.
-def inspect_host_path(selection: Path, minimum: int, *, namespace: str | None = None) -> dict:
+# Inspect a path the caller can see: the guard mounts the backup folder at its own path, and loaf on the host sees its
+# paths directly. Anything else is not visible.
+def inspect_host_path(selection: Path, minimum: int) -> dict:
     path = Path(selection)
-    if path.exists():
-        return inspect_path(path, minimum)
-    if not luntu.in_guard():
+    if not path.exists():
         raise BackupError(f"No such export or backup: {path}.")
-    image = luntu.image_name(namespace or config.DEPLOYMENT)
-    script = ("import json, sys; from loaf import backups; "
-              "print(json.dumps(backups.inspect_path(sys.argv[1], int(sys.argv[2]))))")
-    command = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only", "--tmpfs", "/tmp",
-               "--user", f"{os.getuid()}:{os.getgid()}",
-               "--mount", f"type=bind,source={path},target=/inspect,readonly",
-               "--entrypoint", "python3", image, "-c", script, "/inspect", str(minimum)]
-    try:
-        result = subprocess.run(command, capture_output=True, text=True)
-    except OSError as exc:
-        raise BackupError(f"Cannot inspect {path}: {exc}") from exc
-    if result.returncode:
-        lines = (result.stderr or result.stdout or "").strip().splitlines()
-        raise BackupError(lines[-1] if lines else f"Cannot inspect {path}.")
-    try:
-        return json.loads(result.stdout)
-    except ValueError as exc:
-        raise BackupError(f"Cannot inspect {path}: unreadable answer.") from exc
+    return inspect_path(path, minimum)
 
 
 # Render one inspection as the aligned transfer report that the CLI prints.

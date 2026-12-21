@@ -20,10 +20,11 @@ import tempfile
 import unittest
 from unittest import mock
 
-from loaf import assets
+from loaf import actor, assets
 
 LUNTU = assets.DATA_DIR / "docker" / "luntu"
 KEY = b"0123456789abcdef" * 4
+ACTOR_KEY = b"0123456789abcdef" * 2
 GUARD_KEY = "guard-key-0123456789abcdef"
 HAS_AIOHTTP = importlib.util.find_spec("aiohttp") is not None
 
@@ -52,20 +53,23 @@ class SigningTests(unittest.TestCase):
                       self.gate.sign_account("alice", KEY[::-1], now=1_800_000_000)):
             self.assertNotEqual(other["X-Loaf-Account-Signature"], expected)
 
-    # The browser cannot choose its account: every X-Loaf-Account* header of any spelling is replaced.
+    # The browser cannot choose its account or actor: every X-Loaf-* header of any spelling is replaced.
     def test_account_headers_from_the_browser_never_pass(self):
         browser = {"Host": "127.0.0.1:3002", "Accept": "*/*", "Cookie": "loaf_research_ui=abc",
                    "x-loaf-account": "root", "X-LOAF-ACCOUNT-SIGNATURE": "00", "X-Loaf-Account-Time": "1",
-                   "X-Loaf-Account-Extra": "1", "X-Forwarded-For": "1.2.3.4", "Authorization": "Basic x"}
-        forwarded = self.gate.forwarded_headers(browser, "alice", KEY)
+                   "X-Loaf-Account-Extra": "1", "x-loaf-actor": "forged", "X-Loaf-Other": "1",
+                   "X-Forwarded-For": "1.2.3.4", "Authorization": "Basic x"}
+        forwarded = self.gate.forwarded_headers(browser, "alice", KEY, actor_token="gate-token")
         self.assertEqual({name for name in forwarded if name.lower().startswith("x-loaf-account")},
                          {"X-Loaf-Account", "X-Loaf-Account-Time", "X-Loaf-Account-Signature"})
         self.assertEqual(forwarded["X-Loaf-Account"], "alice")
         self.assertNotEqual(forwarded["X-Loaf-Account-Time"], "1")
         self.assertEqual(forwarded["X-Loaf-Account-Signature"], hmac.new(
             KEY, f"alice\n{forwarded['X-Loaf-Account-Time']}".encode(), hashlib.sha256).hexdigest())
-        self.assertEqual({name for name in forwarded if not name.lower().startswith("x-loaf-account")},
+        self.assertEqual(forwarded[actor.ACTOR_HEADER], "gate-token")
+        self.assertEqual({name for name in forwarded if not name.lower().startswith(("x-loaf-account", "x-loaf-actor"))},
                          {"Host", "Accept"})
+        self.assertNotIn(actor.ACTOR_HEADER, self.gate.forwarded_headers(browser, "alice", KEY))
 
     def test_the_page_and_paths_are_luntu_s(self):
         self.assertIn("Luntu sign-in", self.gate.login_page())
@@ -110,26 +114,76 @@ class SigningTests(unittest.TestCase):
             self.assertIn(f"{directive} 'sha256-{digest}'", csp)
             self.assertIn(part, self.gate.login_page())
         self.assertEqual(str(self.gate.SIGNING_KEY_FILE), "/run/secrets/research-ui-signing")
+        self.assertEqual(str(self.gate.ACTOR_KEY_FILE), "/run/secrets/luntu-actor-key")
         self.assertEqual(self.gate.GUARD, "http://luntu-guard:8091")
         self.assertEqual(str(self.gate.GUARD_KEY_FILE), "/run/secrets/luntu-guard-key")
         self.assertFalse(hasattr(self.gate, "ACCOUNTS_FILE"))
         self.assertEqual(str(LUNTU / "gate.py"), str(assets.DATA_DIR / "docker/luntu/gate.py"))
 
-    # The gate needs the signing key to start: a missing or short key stops it before it forwards anything.
+    # The gate needs the signing and actor keys to start: a missing or short key stops it before it forwards anything.
     @unittest.skipUnless(HAS_AIOHTTP, "aiohttp is not installed; the gate's image has it.")
     def test_a_missing_or_short_signing_key_stops_the_gate(self):
         from pathlib import Path
 
         with tempfile.TemporaryDirectory() as folder:
             key = Path(folder, "key")
-            with mock.patch.object(self.gate, "SIGNING_KEY_FILE", key), mock.patch("sys.stderr"):
+            actor_key = Path(folder, "actor-key")
+            with mock.patch.object(self.gate, "SIGNING_KEY_FILE", key), \
+                    mock.patch.object(self.gate, "ACTOR_KEY_FILE", actor_key), mock.patch("sys.stderr"):
                 self.assertEqual(self.gate.main(), 1)
                 key.write_text("short")
                 self.assertEqual(self.gate.main(), 1)
                 key.write_text(KEY.decode())
+                self.assertEqual(self.gate.main(), 1)
+                actor_key.write_text("short")
+                self.assertEqual(self.gate.main(), 1)
+                actor_key.write_text(ACTOR_KEY.decode())
                 with mock.patch("aiohttp.web.run_app") as run:
                     self.assertEqual(self.gate.main(), 0)
                     run.assert_called_once()
+
+    @unittest.skipUnless(HAS_AIOHTTP, "aiohttp is not installed; the gate's image has it.")
+    def test_a_missing_or_short_actor_key_stops_the_gate_with_a_clear_error(self):
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder:
+            key = Path(folder, "key")
+            key.write_text(KEY.decode())
+            actor_key = Path(folder, "actor-key")
+            error = io.StringIO()
+            with mock.patch.object(self.gate, "SIGNING_KEY_FILE", key), \
+                    mock.patch.object(self.gate, "ACTOR_KEY_FILE", actor_key), mock.patch("sys.stderr", error):
+                self.assertEqual(self.gate.main(), 1)
+                self.assertIn("actor key", error.getvalue())
+                error.seek(0)
+                error.truncate(0)
+                actor_key.write_text("short\n")
+                self.assertEqual(self.gate.main(), 1)
+                self.assertIn("actor key", error.getvalue())
+
+
+class ActorTokenTests(unittest.TestCase):
+    """Gate-issued actor tokens: account, permissions, signature, expiry and mismatch checks."""
+
+    def test_actor_tokens_are_issued_verified_and_checked(self):
+        token = actor.issue(ACTOR_KEY, "alice", ["r.run", "r.view"], now=1000)
+        self.assertEqual(actor.verify(ACTOR_KEY, token, now=1030),
+                         {"account": "alice", "permissions": ["r.run", "r.view"], "time": 1000})
+        # A tampered signature or another key is refused.
+        self.assertIsNone(actor.verify(ACTOR_KEY, token[:-1] + ("0" if token[-1] != "0" else "1"), now=1030))
+        self.assertIsNone(actor.verify(b"another-key-0123456789abcdef", token, now=1030))
+        # A token lives for ACTOR_TTL_SECONDS and refuses a future stamp beyond the clock skew.
+        self.assertIsNone(actor.verify(ACTOR_KEY, token, now=1000 + actor.ACTOR_TTL_SECONDS + 1))
+        self.assertIsNone(actor.verify(ACTOR_KEY, token, now=1000 - actor.ACTOR_SKEW_SECONDS - 1))
+        # Changing the account in the payload breaks the signature, and another account keeps its own identity.
+        encoded, signature = token.split(".")
+        payload = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+        forged = base64.urlsafe_b64encode(payload.replace(b'"alice"', b'"bob"')).rstrip(b"=").decode()
+        self.assertIsNone(actor.verify(ACTOR_KEY, f"{forged}.{signature}", now=1030))
+        bob = actor.verify(ACTOR_KEY, actor.issue(ACTOR_KEY, "bob", ["r.view"], now=1000), now=1030)
+        self.assertEqual((bob["account"], bob["permissions"]), ("bob", ["r.view"]))
+        with self.assertRaises(ValueError):
+            actor.issue(ACTOR_KEY, "not an account", [])
 
 
 class GateAccountTests(unittest.TestCase):
@@ -254,8 +308,11 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(key_folder.cleanup)
         self.guard_key_file = Path(key_folder.name, "luntu-guard-key")
         self.guard_key_file.write_text(GUARD_KEY + "\n", encoding="utf-8")
+        self.actor_key_file = Path(key_folder.name, "luntu-actor-key")
+        self.actor_key_file.write_bytes(ACTOR_KEY + b"\n")
         self.gate.GUARD = f"http://127.0.0.1:{self.guard_server.port}"
         self.gate.GUARD_KEY_FILE = self.guard_key_file
+        self.gate.ACTOR_KEY_FILE = self.actor_key_file
 
         async def echo(request):
             self.seen.append(dict(request.headers))
@@ -277,7 +334,7 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         patcher = mock.patch.object(self.gate, "BACKEND", f"http://127.0.0.1:{self.backend.port}")
         patcher.start()
         self.addCleanup(patcher.stop)
-        self.client = TestClient(TestServer(self.gate.application(KEY)))
+        self.client = TestClient(TestServer(self.gate.application(KEY, actor_key=ACTOR_KEY)))
         await self.client.start_server()
         self.addAsyncCleanup(self.client.close)
         self.addAsyncCleanup(self.backend.close)
@@ -317,12 +374,18 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         cookies = await self.sign_in()
         # The browser's own account headers are replaced by the signed ones of the session's account.
         reply = await self.client.get("/luntu/api/me", cookies=cookies, headers={
-            "X-Loaf-Account": "root", "X-Loaf-Account-Signature": "forged", "X-Loaf-Account-Time": "1"})
+            "X-Loaf-Account": "root", "X-Loaf-Account-Signature": "forged", "X-Loaf-Account-Time": "1",
+            "X-Loaf-Actor": "forged"})
         self.assertEqual(reply.status, 200)
         received = {name.lower(): value for name, value in (await reply.json())["headers"].items()}
         self.assertEqual(received["x-loaf-account"], "alice")
         self.assertEqual(received["x-loaf-account-signature"], hmac.new(
             KEY, f"alice\n{received['x-loaf-account-time']}".encode(), hashlib.sha256).hexdigest())
+        self.assertNotEqual(received["x-loaf-actor"], "forged")
+        claims = actor.verify(ACTOR_KEY, received["x-loaf-actor"])
+        self.assertIsNotNone(claims)
+        self.assertEqual(claims["account"], "alice")
+        self.assertEqual(sorted(claims["permissions"]), ["r.run", "r.view"])
         self.assertNotIn("cookie", received)
         self.assertEqual(len(self.seen), 1)
         # The guard got the sign-in form as JSON with the gate's bearer key, and the account check by id.
@@ -345,6 +408,8 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(received["x-loaf-account"], "acct-dana")
         self.assertEqual(received["x-loaf-account-signature"], hmac.new(
             KEY, f"acct-dana\n{received['x-loaf-account-time']}".encode(), hashlib.sha256).hexdigest())
+        claims = actor.verify(ACTOR_KEY, received["x-loaf-actor"])
+        self.assertEqual((claims["account"], claims["permissions"]), ("acct-dana", ["r.view"]))
         self.assertTrue(any(call[1] == "/auth/accounts/acct-dana" for call in self.guard_seen))
 
     async def test_a_blocked_changed_or_deleted_account_ends_the_session(self):
@@ -375,6 +440,50 @@ class ForwardingTests(unittest.IsolatedAsyncioTestCase):
             extra = await self.client.post("/luntu/login", data=wrong)
             self.assertEqual(extra.status, 429)
             self.assertEqual({reply.status for reply in await asyncio.gather(*held)}, {401})
+
+    async def test_after_login_failures_the_account_is_locked_without_reaching_the_guard(self):
+        wrong = {"account": "alice", "password": "wrong"}
+        with mock.patch.object(self.gate, "FAILURE_DELAY", 0), \
+                mock.patch.object(self.gate, "LOGIN_FAILURES", 5):
+            for _ in range(5):
+                self.assertEqual((await self.client.post("/luntu/login", data=wrong)).status, 401)
+            calls = len([call for call in self.guard_seen if call[1] == "/auth/sign-in"])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                locked = await self.client.post("/luntu/login", data=wrong)
+            self.assertEqual(locked.status, 401)
+            self.assertIn("The account or the password is wrong.", await locked.text())
+            self.assertIn("failed sign-in for 'alice'", out.getvalue())
+            self.assertEqual(len([call for call in self.guard_seen if call[1] == "/auth/sign-in"]), calls)
+            # Another account is unaffected by alice's lock.
+            self.assertEqual((await self.client.post("/luntu/login", data={"account": "bob", "password": "wrong"})).status, 401)
+            self.assertEqual(len([call for call in self.guard_seen if call[1] == "/auth/sign-in"]), calls + 1)
+
+    async def test_a_successful_sign_in_clears_the_failures_of_the_account(self):
+        wrong = {"account": "alice", "password": "wrong"}
+        with mock.patch.object(self.gate, "FAILURE_DELAY", 0), \
+                mock.patch.object(self.gate, "LOGIN_FAILURES", 2):
+            self.assertEqual((await self.client.post("/luntu/login", data=wrong)).status, 401)
+            await self.sign_in()
+            self.assertEqual((await self.client.post("/luntu/login", data=wrong)).status, 401)
+            self.assertEqual((await self.client.post("/luntu/login", data=wrong)).status, 401)
+            calls = len([call for call in self.guard_seen if call[1] == "/auth/sign-in"])
+            self.assertEqual(calls, 4)
+            self.assertEqual((await self.client.post("/luntu/login", data=wrong)).status, 401)
+            self.assertEqual(len([call for call in self.guard_seen if call[1] == "/auth/sign-in"]), calls)
+
+    async def test_a_missing_actor_key_answers_502(self):
+        from aiohttp.test_utils import TestClient, TestServer
+
+        client = TestClient(TestServer(self.gate.application(KEY)))
+        await client.start_server()
+        self.addAsyncCleanup(client.close)
+        reply = await client.post("/luntu/login", data={"account": "alice", "password": "right"}, allow_redirects=False)
+        self.assertEqual(reply.status, 303)
+        reply = await client.get("/luntu/api/me", cookies=reply.cookies, headers={"Accept": "text/html"})
+        self.assertEqual(reply.status, 502)
+        self.assertIn("actor key", await reply.text())
+        self.assertEqual(self.seen, [])
 
     # The request handling's refusals: nothing reaches Luntu.
     async def test_refused_requests_never_reach_luntu(self):

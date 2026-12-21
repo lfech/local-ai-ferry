@@ -9,6 +9,23 @@ Older entries use the current command and project names in examples.
 
 [Older entries](archive.tar.gz)
 
+## 2026-12-22 00:50 CET — Guard/runner security mitigations
+
+- Full fast suite: `RUN_DOCKER_TESTS=0 .venv/bin/python -m unittest discover -s python-package/tests -t python-package -q`
+  (run from `python-package` with `../.venv/bin/python`) — 1271 tests OK, 88 skipped (opt-in Docker/GPU/browser/etc.).
+- Combined affected modules: `tests.test_guard`, `tests.test_backups`, `tests.test_luntu_backend`,
+  `tests.test_luntu_gate`, `tests.test_luntu_runner`, `tests.test_secrets`, `tests.test_restore_secrets` — 398 tests OK,
+  5 skipped; `tests.test_models` — 57 OK after the `CHOWN` capability change for research imports.
+- Covered by new/updated tests: actor-token issue/verify, expiry/tamper/account mismatch, guard account binding and key
+  renewal, gate token forwarding and forged `X-Loaf-*` stripping, Luntu guard/runner token forwarding, runner job
+  permission/account/cancel/rename/delete/export checks and read-only bearer endpoints, host-file sources-root
+  containment and symlink escape refusal, backup-inspect backup-folder containment, invalid dataset preview redaction,
+  per-account sign-in lockout and clear-on-success, audit trail contents without secrets, password policy, non-root
+  promotion/rename helper template and e2e fixture actor wiring (e2e Docker cases skipped here).
+- Not run: opt-in Docker/GPU/browser suites; Svelte type-check (web/node_modules absent). Residual architectural risk:
+  the guard still holds the Docker socket and writable project/config/backup mounts by design, so guard compromise is
+  host-root equivalent; recorded in issues/issues.md.
+
 ## 2026-12-21 23:40 CET — Optional test speedups and parallel runner
 
 - Unit: `tests.test_testing_runner` 16 OK (parallel overlap, fixture/fixed-order serialization, failures/skips/badges,

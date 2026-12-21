@@ -127,13 +127,18 @@ class SecretsCommandTests(StockDefaultsTestCase):
     # Luntu's keys are listed by name and printed only with permission.
     def test_luntu_keys(self):
         self.write("")
-        self.set_secrets({"luntu-signing-key": "a" * 48, "luntu-runner-key": "b" * 48})
+        self.set_secrets({"luntu-signing-key": "a" * 48, "luntu-runner-key": "b" * 48,
+                          "luntu-actor-key": "c" * 48})
         _, output, _ = self.run_secrets()
         self.assertIn("luntu-signing-key", output)
         self.assertIn("Luntu signing key. Sign-in gate to Luntu", output)
         self.assertIn("luntu-runner-key", output)
-        self.assertNotIn("a" * 48, output)
+        self.assertIn("luntu-actor-key", output)
+        self.assertIn("Luntu actor key. Sign-in gate to the command guard and runner", output)
+        for value in ("a" * 48, "b" * 48, "c" * 48):
+            self.assertNotIn(value, output)
         _, output, _ = self.run_secrets("-v", "--allow-secrets-printing")
         self.assertIn("a" * 48, output)
         self.assertIn("b" * 48, output)
+        self.assertIn("c" * 48, output)
         self.assertNotIn("scrypt", output)

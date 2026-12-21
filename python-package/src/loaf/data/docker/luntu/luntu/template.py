@@ -19,6 +19,7 @@ LABEL_WORKER = "loaf.research.worker"
 LABEL_NAMESPACE = "loaf.luntu.namespace"
 LABEL_TYPE = "loaf.luntu.type"
 LABEL_ATTEMPT = "loaf.luntu.attempt"
+LABEL_ACCOUNT = "loaf.luntu.account"
 SWIFT_FOLDER = "/opt/loaf-swift"
 EXPORT_QUANTIZATION = "Q8_0"
 
@@ -38,6 +39,7 @@ class Config:
     llm_network: str = ""
     llm_url: str = "http://ollama-offline:11434"
     key_file: str = "/run/secrets/luntu-runner-key"
+    actor_key_file: str = "/run/secrets/luntu-actor-key"
     state: str = "/state"
     socket: str = "/var/run/docker.sock"
     memory: int = 0
@@ -65,6 +67,7 @@ class Config:
             llm_network=env.get("LOAF_LUNTU_LLM_NETWORK", f"{namespace}_research-llm"),
             llm_url=env.get("LOAF_LUNTU_LLM_URL", "http://ollama-offline:11434"),
             key_file=env.get("LOAF_LUNTU_RUNNER_KEY_FILE", "/run/secrets/luntu-runner-key"),
+            actor_key_file=env.get("LOAF_LUNTU_ACTOR_KEY_FILE", "/run/secrets/luntu-actor-key"),
             state=env.get("LOAF_LUNTU_STATE", "/state"), socket=env.get("LOAF_LUNTU_DOCKER_SOCKET", "/var/run/docker.sock"),
             memory=int(env.get("LOAF_LUNTU_WORKER_MEMORY") or default_memory()),
             cpus=float(env.get("LOAF_LUNTU_WORKER_CPUS") or max(1, (os.cpu_count() or 2) - 1)),
@@ -268,8 +271,8 @@ def export_register_body(config: Config, job: dict) -> dict:
                           labels=labels, env=env, network=config.llm_network, device_ids=())
 
 
-# G4: the root helper creates, discards or publishes the hidden staging folder of a research model promotion. It has
-# no network and no capabilities; the models volume is mounted at /models, whose root entry it may write as root.
+# G4: the helper creates, discards or publishes the hidden staging folder of a research model promotion. It has no
+# network and no capabilities; the models volume is mounted at /models and is owned by the worker user.
 def promote_helper_body(config: Config, job: dict, action: str) -> dict:
     if action not in ("prepare", "discard", "finish"):
         raise ValueError(f"unknown promote helper action {action!r}")
@@ -278,7 +281,7 @@ def promote_helper_body(config: Config, job: dict, action: str) -> dict:
     env = {"LOAF_LUNTU_PROMOTE": json.dumps(request)}
     labels = {LABEL_JOB: job["id"], LABEL_TYPE: job["type"], LABEL_ATTEMPT: action}
     return container_body(config, entrypoint="python3", command=["-I", "-c", source("promote")], mounts=mounts,
-                          labels=labels, env=env, device_ids=(), user="0:0")
+                          labels=labels, env=env, device_ids=())
 
 
 # G4: the promotion worker sees the models and ui/ read-only and writes only the job's staging folder at /out.

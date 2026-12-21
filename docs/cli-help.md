@@ -609,9 +609,9 @@ loaf inspect /media/transfer/YYYYMMDD-HHMM_local-ai-ferry/YYYYMMDD-HHMM_local-ai
 ```
 
 In Luntu, `GET /api/system/backups/inspect?path=HOST_PATH` reaches the same
-inspection through the command guard. It requires an absolute host path and
-the `s.view` permission; the guard mounts a path it cannot see read-only into
-a disposable helper container.
+inspection through the command guard. It requires an absolute path inside the
+configured backup folder and the `s.view` permission; other host paths are
+refused.
 
 ### model
 

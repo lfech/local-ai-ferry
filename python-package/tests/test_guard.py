@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from loaf import accounts, commands, services, store, system
+from loaf import accounts, actor, commands, services, store, system
 
 HAS_AIOHTTP = importlib.util.find_spec("aiohttp") is not None
 if HAS_AIOHTTP:
@@ -21,6 +21,7 @@ if HAS_AIOHTTP:
 
 GATE_KEY = "gate-secret"
 GUARD_KEY = "guard-secret"
+ACTOR_KEY = "actor-secret"
 PROJECT_LABEL = "com.docker.compose.project"
 PASSWORDS = {
     "admin": "admin-pass-123",
@@ -96,7 +97,8 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.engine.volumes_data = [volume("chats")]
         self.store = store.Store(str(Path(self.temp.name) / "loaf.db"))
         self.addCleanup(self.store.close)
-        self.store.set_secrets({guard.GATE_KEY: GATE_KEY, guard.GUARD_KEY: GUARD_KEY})
+        self.store.set_secrets({guard.GATE_KEY: GATE_KEY, guard.GUARD_KEY: GUARD_KEY,
+                                guard.ACTOR_KEY: ACTOR_KEY})
         for name, permissions in PERMISSIONS.items():
             self.store.add_account(name, accounts.hash_password(PASSWORDS[name], n=1024), permissions)
         self.runtime = commands.Runtime(["--project-dir", str(self.project), "--namespace="], self.store, self.engine)
@@ -118,7 +120,10 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
     def headers(self, account=None, key=GUARD_KEY):
         headers = {"Authorization": f"Bearer {key}"}
         if account is not None:
+            found = self.store.account(account)
             headers["X-Loaf-Account"] = account
+            headers[actor.ACTOR_HEADER] = actor.issue(
+                ACTOR_KEY.encode("utf-8"), account, found["permissions"] if found is not None else [])
         return headers
 
     async def call(self, method, path, *, account="admin", key=GUARD_KEY, body=None, expect=200):
@@ -186,6 +191,43 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         not_found = await self.call("GET", "/does-not-exist", expect=404)
         self.assertEqual(not_found["error"], "Not found.")
 
+    async def test_actor_tokens_are_required_bound_to_the_account_and_renewable(self):
+        base = {"Authorization": f"Bearer {GUARD_KEY}", "X-Loaf-Account": "admin"}
+        missing = await self.client.get("/me", headers=base)
+        self.assertEqual(missing.status, 401)
+        self.assertIn("actor token", (await missing.json())["error"].lower())
+
+        forged = {**base, actor.ACTOR_HEADER: actor.issue(b"wrong-key", "admin", accounts.ALL)}
+        self.assertEqual((await self.client.get("/me", headers=forged)).status, 401)
+
+        viewer_token = actor.issue(ACTOR_KEY.encode("utf-8"), "viewer", ["s.view"])
+        replayed = {**base, actor.ACTOR_HEADER: viewer_token}
+        response = await self.client.get("/me", headers=replayed)
+        self.assertEqual(response.status, 401)
+        self.assertIn("match", (await response.json())["error"].lower())
+        reverse = {"Authorization": f"Bearer {GUARD_KEY}", "X-Loaf-Account": "viewer",
+                   actor.ACTOR_HEADER: actor.issue(ACTOR_KEY.encode("utf-8"), "admin", accounts.ALL)}
+        self.assertEqual((await self.client.get("/me", headers=reverse)).status, 401)
+
+        expired = {**base,
+                   actor.ACTOR_HEADER: actor.issue(ACTOR_KEY.encode("utf-8"), "admin", accounts.ALL, now=0)}
+        self.assertEqual((await self.client.get("/me", headers=expired)).status, 401)
+
+        valid = await self.client.get("/me", headers={**base, actor.ACTOR_HEADER: actor.issue(
+            ACTOR_KEY.encode("utf-8"), "admin", accounts.ALL)})
+        self.assertEqual(valid.status, 200)
+        self.assertEqual((await valid.json())["account"], "admin")
+
+        # The pause endpoints keep using the guard key alone, without an account or actor token.
+        pause = await self.client.get("/pause", headers={"Authorization": f"Bearer {GUARD_KEY}"})
+        self.assertEqual(pause.status, 200)
+
+        # A renewed actor key takes effect on the next request without a restart.
+        self.store.set_secrets({guard.ACTOR_KEY: "renewed-actor-key"})
+        self.assertEqual((await self.client.get("/me", headers=self.headers("admin"))).status, 401)
+        renewed = {**base, actor.ACTOR_HEADER: actor.issue(b"renewed-actor-key", "admin", accounts.ALL)}
+        self.assertEqual((await self.client.get("/me", headers=renewed)).status, 200)
+
     async def test_me_permissions_and_password(self):
         me = await self.call("GET", "/me")
         self.assertEqual(me, {"account": "admin", "name": "admin", "permissions": list(me["permissions"]),
@@ -205,7 +247,7 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wrong["error"], "The current password is wrong.")
         short = await self.call("POST", "/me/password", body={"current": PASSWORDS["admin"], "new": "short"},
                                 expect=400)
-        self.assertEqual(short["error"], "A password has 10 to 256 characters.")
+        self.assertEqual(short["error"], "A password has 12 to 256 characters.")
         ok = await self.call("POST", "/me/password", body={"current": PASSWORDS["admin"],
                                                            "new": "new-admin-pass-123"})
         self.assertEqual(ok, {"ok": True})
@@ -392,6 +434,59 @@ class GuardHttpTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(models["online"])
             denied = await self.call("GET", "/system/models", account="nobody", expect=403)
             self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
+
+    async def test_audit_trail_records_actions_without_secrets(self):
+        await self.sign_in("admin", "wrong-password-123", expect=401)
+        created = await self.call("POST", "/accounts", account="manager",
+                                  body={"name": "alice", "permissions": ["r.view"]}, expect=201)
+        first_password = created["password"]
+        updated = await self.call("POST", "/accounts/alice", account="manager",
+                                  body={"name": "alice-2", "permissions": ["r.view", "s.view"]})
+        self.assertEqual(updated["name"], "alice-2")
+        renewed = await self.call("POST", "/accounts/alice/password", account="manager")
+        renewed_password = renewed["password"]
+        deleted = await self.call("DELETE", "/accounts/alice", account="manager")
+        self.assertEqual(deleted, {"deleted": "alice"})
+        changed = await self.call("POST", "/me/password", account="admin",
+                                  body={"current": PASSWORDS["admin"], "new": "new-admin-pass-123"})
+        self.assertEqual(changed, {"ok": True})
+
+        events = await self.call("GET", "/system/audit", account="viewer")
+        self.assertTrue(events)
+        self.assertEqual([event["id"] for event in events],
+                         sorted((event["id"] for event in events), reverse=True))
+        for field in ("id", "time", "kind", "account", "detail"):
+            self.assertIn(field, events[0])
+        failed = [event for event in events if event["kind"] == "sign-in"
+                  and event["detail"].get("result") == "failed"]
+        self.assertTrue(any(event["detail"].get("name") == "admin" for event in failed))
+        create = next(event for event in events if event["kind"] == "account.create")
+        self.assertEqual((create["account"], create["detail"].get("id"), create["detail"].get("name"),
+                          create["detail"].get("permissions")), ("manager", "alice", "alice", ["r.view"]))
+        update = next(event for event in events if event["kind"] == "account.update")
+        self.assertEqual(update["account"], "manager")
+        self.assertEqual(update["detail"],
+                         {"id": "alice", "name": "alice-2", "permissions": ["r.view", "s.view"]})
+        renew_event = next(event for event in events if event["kind"] == "account.password")
+        self.assertEqual((renew_event["account"], renew_event["detail"]),
+                         ("manager", {"id": "alice", "name": "alice-2"}))
+        delete_event = next(event for event in events if event["kind"] == "account.delete")
+        self.assertEqual((delete_event["account"], delete_event["detail"]),
+                         ("manager", {"id": "alice", "name": "alice-2"}))
+        change = next(event for event in events if event["kind"] == "password.change")
+        self.assertEqual(change["account"], "admin")
+        text = json.dumps(events)
+        for value in (first_password, renewed_password, "new-admin-pass-123", PASSWORDS["admin"],
+                      "wrong-password-123", "scrypt$", GUARD_KEY, GATE_KEY, ACTOR_KEY):
+            self.assertNotIn(value, text)
+
+        limited = await self.call("GET", "/system/audit?limit=2", account="viewer")
+        self.assertEqual([event["id"] for event in limited], [event["id"] for event in events[:2]])
+        for bad in ("0", "501", "abc", "-1"):
+            answer = await self.call("GET", f"/system/audit?limit={bad}", account="viewer", expect=400)
+            self.assertIn("limit", answer["error"])
+        denied = await self.call("GET", "/system/audit", account="nobody", expect=403)
+        self.assertEqual(denied["error"], 'This account lacks the permission "s.view".')
 
     async def test_command_preview_refusals_are_logged(self):
         preview = await self.call("POST", "/system/commands/preview", account="operator",

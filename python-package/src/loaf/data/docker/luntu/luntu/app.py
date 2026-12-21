@@ -23,6 +23,8 @@ from urllib.parse import quote
 
 from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
+from loaf.actor import ACTOR_HEADER
+
 from . import autobatch, control, datasets, files, jobs, metrics, models, privileges, recipes, signing
 from .store import ACTIVE, Store, new_id
 
@@ -89,8 +91,12 @@ class Runner:
         self.session = ClientSession(headers={"Authorization": f"Bearer {key}"}, timeout=ClientTimeout(total=30))
 
     async def call(self, method: str, path: str, body=None, timeout: float | None = None):
+        headers = {}
+        token = control.actor_token.get()
+        if token is not None:
+            headers[ACTOR_HEADER] = token
         try:
-            async with self.session.request(method, self.url + path, json=body, **(
+            async with self.session.request(method, self.url + path, json=body, headers=headers, **(
                     {"timeout": ClientTimeout(total=timeout)} if timeout else {})) as response:
                 try:
                     return response.status, await response.json(content_type=None)
@@ -881,42 +887,46 @@ def make_app(luntu: Luntu) -> web.Application:
         if account is None:
             return api_error({"error": "sign in again: the account header is missing or invalid"}, 401)
         request["account"] = account
-        # CTL-14: while an export replaces the volumes, nothing is read or written. The gate answers the status itself.
-        if luntu.paused is not None and request.path.startswith("/api/"):
-            return api_error({"error": "Luntu is paused while an export is restored.",
-                              "restoring": {"title": luntu.paused.get("title"),
-                                            "progress": luntu.paused.get("progress")}}, 503)
-        luntu.busy += 1
+        token = control.actor_token.set(request.headers.get(ACTOR_HEADER))
         try:
-            if request.path.startswith("/api/") and not control.local_permission_exempt(request.path):
-                status, me = await command_guard.call("GET", "/me", account=account)
-                if status != 200:
-                    if status >= 500:
-                        raise control.GuardUnavailable(f"the command guard answered {status}")
-                    error = me if isinstance(me, dict) else {"error": f"the command guard answered {status}"}
-                    return api_error(error, status)
-                if not isinstance(me, dict):
-                    raise control.GuardUnavailable("the command guard answered an invalid account")
-                if me.get("blocked"):
-                    return api_error({"error": "this account is blocked"}, 403)
-                required = control.research_permission(request.method, request.path)
-                if not control.allowed(me.get("permissions"), required):
-                    missing = "r.view" if required == "read" else required
-                    return api_error({"error": f'This account lacks the permission "{missing}".'}, 403)
-                request["me"] = me
-            response = await handler(request)
-        except ApiError as exc:
-            return web.json_response({"error": str(exc), **exc.extra}, status=exc.status)
-        except RunnerUnavailable as exc:
-            return web.json_response({"error": str(exc)}, status=502)
-        except control.GuardUnavailable as exc:
-            return web.json_response({"error": str(exc)}, status=502)
-        except web.HTTPException as exc:
-            if request.path.startswith("/api/"):
-                return web.json_response({"error": exc.reason}, status=exc.status)
-            raise
+            # CTL-14: while an export replaces the volumes, nothing is read or written. The gate answers the status itself.
+            if luntu.paused is not None and request.path.startswith("/api/"):
+                return api_error({"error": "Luntu is paused while an export is restored.",
+                                  "restoring": {"title": luntu.paused.get("title"),
+                                                "progress": luntu.paused.get("progress")}}, 503)
+            luntu.busy += 1
+            try:
+                if request.path.startswith("/api/") and not control.local_permission_exempt(request.path):
+                    status, me = await command_guard.call("GET", "/me", account=account)
+                    if status != 200:
+                        if status >= 500:
+                            raise control.GuardUnavailable(f"the command guard answered {status}")
+                        error = me if isinstance(me, dict) else {"error": f"the command guard answered {status}"}
+                        return api_error(error, status)
+                    if not isinstance(me, dict):
+                        raise control.GuardUnavailable("the command guard answered an invalid account")
+                    if me.get("blocked"):
+                        return api_error({"error": "this account is blocked"}, 403)
+                    required = control.research_permission(request.method, request.path)
+                    if not control.allowed(me.get("permissions"), required):
+                        missing = "r.view" if required == "read" else required
+                        return api_error({"error": f'This account lacks the permission "{missing}".'}, 403)
+                    request["me"] = me
+                response = await handler(request)
+            except ApiError as exc:
+                return web.json_response({"error": str(exc), **exc.extra}, status=exc.status)
+            except RunnerUnavailable as exc:
+                return web.json_response({"error": str(exc)}, status=502)
+            except control.GuardUnavailable as exc:
+                return web.json_response({"error": str(exc)}, status=502)
+            except web.HTTPException as exc:
+                if request.path.startswith("/api/"):
+                    return web.json_response({"error": exc.reason}, status=exc.status)
+                raise
+            finally:
+                luntu.busy -= 1
         finally:
-            luntu.busy -= 1
+            control.actor_token.reset(token)
         response.headers["X-Content-Type-Options"] = "nosniff"
         if request.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"

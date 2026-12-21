@@ -58,7 +58,7 @@ def prepare(request: dict):
     if os.path.lexists(current):
         remove(current)
     current.mkdir()
-    # The worker runs as user 1000 and may write only this staging folder; the parent stays root-owned.
+    # The worker runs as user 1000 and may write only this staging folder.
     os.chmod(current, 0o777)
     print(json.dumps({"staging": staging, "ready": True}))
 

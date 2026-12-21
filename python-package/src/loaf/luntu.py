@@ -66,6 +66,7 @@ SECRETS = (
     Secret("luntu-runner-key", "Luntu runner key", "Luntu to the training runner", ("luntu", "runner")),
     Secret("luntu-guard-key", "Luntu guard key", "Luntu to the command guard", ("luntu",)),
     Secret("luntu-gate-key", "Sign-in gate key", "Sign-in gate to the command guard", ("luntu",)),
+    Secret("luntu-actor-key", "Luntu actor key", "Sign-in gate to the command guard and runner", ("luntu",)),
 )
 SECRET = {secret.id: secret for secret in SECRETS}
 # The secrets that a service reads as files, by the folder that only this service mounts at /run/secrets.
@@ -73,8 +74,9 @@ SECRET_FILES = {
     "terminal": {"terminal-server-key": "terminal-key"},
     "luntu": {"research-ui-signing": "luntu-signing-key", "luntu-runner-key": "luntu-runner-key",
               "luntu-guard-key": "luntu-guard-key"},
-    "runner": {"luntu-runner-key": "luntu-runner-key"},
-    "gate": {"research-ui-signing": "luntu-signing-key", "luntu-guard-key": "luntu-gate-key"},
+    "runner": {"luntu-runner-key": "luntu-runner-key", "luntu-actor-key": "luntu-actor-key"},
+    "gate": {"research-ui-signing": "luntu-signing-key", "luntu-guard-key": "luntu-gate-key",
+             "luntu-actor-key": "luntu-actor-key"},
 }
 
 
@@ -349,7 +351,8 @@ chown 1000:1000 . settings ledger secrets secrets/*
 chmod 0771 .; chmod 2770 settings ledger; chmod 2775 secrets secrets/*
 chmod 0660 settings/loaf.db* 2>/dev/null || true
 mkdir -p /runs/{runs} /runs/{exports} /models/hub
-chown 1000:1000 /runs /runs/{runs} /runs/{exports} /models/hub
+chown 1000:1000 /runs /runs/{runs} /runs/{exports}
+chown -R 1000:1000 /models
 cd /datasets
 if [ "$(cat {digest_file} 2>/dev/null || true)" = "$WANTED" ]; then
     cat > /dev/null

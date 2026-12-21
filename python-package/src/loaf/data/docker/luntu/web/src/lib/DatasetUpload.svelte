@@ -57,7 +57,7 @@
 			<label class="field grow"><span>File</span><input type="file" accept=".jsonl,.json,.tar,.gz,.tgz,application/json,application/gzip,application/x-tar" bind:files /></label>
 			<button class="btn primary" disabled={(!file && !host) || busy}>{busy ? 'Uploading...' : 'Upload'}</button>
 		</div>
-		<p class="muted small">A host path is read on this machine through the command guard; leave the file empty to use it. A .tar, .tar.gz or .tgz archive becomes a dataset source with any supported files, ready for Prepare. <a href="#/about/dataset-file-support">Dataset file support</a></p>
+		<p class="muted small">A host path on this machine, inside the dataset sources folder, is read through the command guard; leave the file empty to use it. A .tar, .tar.gz or .tgz archive becomes a dataset source with any supported files, ready for Prepare. <a href="#/about/dataset-file-support">Dataset file support</a></p>
 		{#if error}<div class="error" role="alert">{error}</div>{/if}
 		{#if source}<div role="status" class="small" data-testid="source-uploaded"><span class="pill succeeded">Uploaded</span> <strong>{source.name}</strong>: {source.files} files. Use {source.mode === 'import' ? 'Import' : 'Prepare'} in its row below to turn it into a dataset.</div>{/if}
 		{#if upload}

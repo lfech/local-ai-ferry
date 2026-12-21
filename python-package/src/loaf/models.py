@@ -612,7 +612,7 @@ def import_command(namespace: str, scratch: Path, chat: Sequence[ChatImport], re
             mounts[item.folder] = f"{IMPORT_MOUNT}/{item.folder.relative_to(scratch).as_posix()}"
     # Root writes both volumes and reads the host's files; the container has no network and a read-only system.
     command = ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--user", "0:0", "--read-only",
-               "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--tmpfs", "/tmp:rw,size=256m",
+               "--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--cap-add", "CHOWN", "--tmpfs", "/tmp:rw,size=256m",
                "-e", "HOME=/tmp", *volumes, "--entrypoint", "python3", image or image_name(namespace),
                IMPORT_SCRIPT, f"{IMPORT_MOUNT}/{PLAN_FILE}"]
     return command, import_plan(chat, research, mounts, new_only)

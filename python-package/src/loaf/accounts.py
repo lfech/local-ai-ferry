@@ -12,7 +12,7 @@ from typing import Collection, Sequence
 
 NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 HASH = re.compile(r"scrypt\$(\d+)\$(\d+)\$(\d+)\$([A-Za-z0-9+/=]+)\$([A-Za-z0-9+/=]+)")
-PASSWORD_LENGTH = range(10, 257)
+PASSWORD_LENGTH = range(12, 257)
 # The account of the first start. Its generated password is kept as this secret until the account changes it.
 FIRST_ACCOUNT = "admin"
 FIRST_PASSWORD = "luntu-admin-password"
@@ -100,7 +100,11 @@ def check_permissions(permissions) -> list[str]:
 
 def check_password(password) -> str:
     if not isinstance(password, str) or len(password) not in PASSWORD_LENGTH:
-        raise AccountError("A password has 10 to 256 characters.")
+        raise AccountError("A password has 12 to 256 characters.")
+    classes = sum((any(char.islower() for char in password), any(char.isupper() for char in password),
+                   any(char.isdigit() for char in password), any(not char.isalnum() for char in password)))
+    if classes < 3:
+        raise AccountError("A password needs at least three of lower-case letters, upper-case letters, digits and symbols.")
     return password
 
 

@@ -136,7 +136,9 @@ flowchart LR
 
 - Luntu runs no commands and has no route out and no Docker socket; only the runner has the socket, and it starts typed
   jobs only. Luntu writes only `ui/` of the training volume. A sign-in gate on loopback admits accounts from
-  `loaf research ui-account`.
+  `loaf research ui-account` and adds a signed actor token (account and permissions) to every forwarded request; the
+  command guard and the runner verify it with the actor key, check the account and permissions themselves, confine host
+  paths to the configured sources and backup folders, and keep an audit trail.
 - Chat and training share the GPU without a split; schedule heavy training apart from chat use.
 - A stop or restart of serving leaves a running Luntu alone; `loaf stop research` stops it.
 

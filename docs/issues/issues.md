@@ -2,6 +2,16 @@
 
 ### Problems to resolve (do not remove header)
 
+### Issue 32: Command guard remains host-root equivalent by design (2026-12-22)
+
+The command guard must hold the Docker socket and writable project, config and backup mounts to run typed Compose,
+backup and restore commands, so a compromise of the guard process or a bug in a privileged helper is still host-root
+equivalent. The 2026-12-22 mitigations removed arbitrary host bind-mount helpers, confined host-file and inspection
+paths to configured folders, added gate-signed actor tokens for guard and runner calls, and recorded an audit trail.
+Options for further isolation: split validation/API from a minimal executor service, put a Docker socket proxy in front
+of the daemon, or narrow the guard's writable mounts per command; each changes the architecture/specification and needs
+an author decision.
+
 ### Issue 31: Restored accounts can lock out a deployment when archived IDs differ (2026-12-21)
 
 Restoring `luntu` applies the archived passwordless accounts list to the live settings database. Accounts whose ID

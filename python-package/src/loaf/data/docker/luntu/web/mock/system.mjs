@@ -405,7 +405,11 @@ export function createSystem(getFx, later) {
 		if (a === 'me' && !b) return [200, { account: me.id, name: me.name, permissions: me.permissions, role: roleOf(me.permissions) }];
 		if (a === 'me' && b === 'password' && m === 'POST') {
 			if (body.current === 'wrong') return [400, { error: 'The current password is wrong.' }];
-			return !body.new || body.new.length < 10 || body.new.length > 256 ? [400, { error: 'The new password needs 10 to 256 characters.' }] : [200, { ok: true }];
+			if (typeof body.new !== 'string' || body.new.length < 12 || body.new.length > 256)
+				return [400, { error: 'The new password needs 12 to 256 characters.' }];
+			const classes = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((pattern) => pattern.test(body.new)).length;
+			if (classes < 3) return [400, { error: 'The new password needs at least three of lower-case letters, upper-case letters, digits and symbols.' }];
+			return [200, { ok: true }];
 		}
 		if (a === 'permissions') {
 			return [200, { groups: GROUPS.map(([label, items]) => ({ label, items: items.map(([id, l, help, needs]) => ({ id, label: l, help, needs })) })), roles: ROLES.map(([name, permissions, note]) => ({ name, permissions, note })) }];
