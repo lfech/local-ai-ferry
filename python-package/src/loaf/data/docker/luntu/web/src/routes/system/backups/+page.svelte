@@ -16,6 +16,7 @@
 	let restoring = $state<string | null>(null);
 	let restoreParts = $state<string[]>([]);
 	let info = $state<string | null>(null);
+	let createLoad = 0;
 	reloadOnCommand(() => system.backups().then((d) => (data = d)).catch(fail), 5000);
 
 	const leaves = (n: BackupNode): BackupNode[] => (n.children?.length ? n.children.flatMap(leaves) : [n]);
@@ -64,8 +65,9 @@
 		restoring = null;
 		info = null;
 		creating = true;
+		const ticket = ++createLoad;
 		system.backupParts().then((parts) => {
-			if (creating) createTree = parts;
+			if (creating && ticket === createLoad) createTree = parts;
 		}).catch(() => {});
 	}
 	function openRestore(b: Backup) {

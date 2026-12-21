@@ -1739,6 +1739,19 @@
     },
     "commands": [
       {
+        "id": "c4",
+        "time": "2026-12-19T10:40:00Z",
+        "account": "anna",
+        "command": "backup.create",
+        "title": "Export",
+        "docker": [
+          "loaf export --yes config luntu"
+        ],
+        "status": "done",
+        "result": "The export finished.\nArchive: 20261219-1040_local-ai-ferry.tar.gz\nContents: config, luntu\nFourth line of the result",
+        "finished": "2026-12-19T10:40:02Z"
+      },
+      {
         "id": "c3",
         "time": "2026-12-19T10:31:00Z",
         "account": "anna",

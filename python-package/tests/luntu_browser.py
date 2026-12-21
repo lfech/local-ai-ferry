@@ -89,9 +89,14 @@ def hide_sidebar(page, out: pathlib.Path, theme: str, failures: list[str]) -> No
     wide = main()["x"]
     page.get_by_test_id("sidebar-hide").click()
     page.wait_for_timeout(110)
-    check(page, -wide < left() < 0 and 0 < main()["x"] < wide, "the sidebar slides out while the page widens", failures)
+    brand = page.get_by_test_id("luntu-brand")
+    check(page, -wide < left() < 0 and 0 < main()["x"] < wide and brand.is_visible() and "Luntu" in brand.inner_text()
+          and brand.locator("svg").count() >= 1 and brand.evaluate("e => getComputedStyle(e).zIndex") == "40",
+          "the sidebar slides out while the page widens and the Luntu brand stays in front", failures)
     settle()
-    check(page, main()["x"] == 0 and not page.get_by_test_id("sidebar-hide").is_visible(), "a hidden sidebar leaves the page the whole width", failures)
+    check(page, main()["x"] == 0 and not page.get_by_test_id("sidebar-hide").is_visible()
+          and brand.is_visible() and brand.bounding_box()["x"] >= 0,
+          "a hidden sidebar leaves the page the whole width while the Luntu brand stays visible", failures)
     page.screenshot(path=str(out / f"{theme}-sidebar-hidden.png"))
     page.reload()
     page.get_by_test_id("sidebar-show").wait_for()
@@ -106,7 +111,8 @@ def hide_sidebar(page, out: pathlib.Path, theme: str, failures: list[str]) -> No
     page.wait_for_timeout(110)
     check(page, -wide < left() < 0, "a narrow window slides the sidebar out", failures)
     settle()
-    check(page, main()["x"] == 0, "a narrow window shows the page alone", failures)
+    check(page, main()["x"] == 0 and page.get_by_test_id("luntu-brand").is_visible(),
+          "a narrow window shows the page alone with the Luntu brand visible", failures)
     page.evaluate("document.querySelector('main').scrollTop = 0")
     menu, first = page.get_by_test_id("sidebar-show").bounding_box(), page.locator("main .page > *").first.bounding_box()
     check(page, menu["y"] + menu["height"] <= first["y"], "the menu button does not cover the page", failures)
@@ -746,6 +752,16 @@ def sidebar_and_dialogs(page, url: str, theme: str, out: pathlib.Path, failures:
     rows = names(page, "[data-testid=activity-row]")
     check(page, any("service.stop telemetry" in r and "docker compose stop insight-telemetry" in r for r in rows)
           and any("refused" in r for r in rows), "Activity lists commands with their Docker command, refused ones included", failures)
+    long_row = page.locator("[data-testid=activity-row]", has_text="backup.create")
+    check(page, long_row.get_by_test_id("activity-result-more").is_visible()
+          and long_row.get_by_test_id("activity-result-more").inner_text() == "[...]",
+          "a long Activity result shows [...] under its first two lines", failures)
+    long_row.get_by_test_id("activity-result-more").click()
+    page.wait_for_selector("dialog[open] [data-testid=command-detail]")
+    check(page, "Fourth line of the result" in page.get_by_test_id("command-result").inner_text(),
+          "[...] opens the command popup with the full result", failures)
+    page.get_by_role("button", name="Close details").click()
+    page.wait_for_timeout(200)
     first = page.locator("[data-testid=activity-row]", has_text="service.stop telemetry").first
     check(page, first.get_by_test_id("activity-title").inner_text().startswith("Stop"), "an Activity entry has a short description", failures)
     first.get_by_test_id("activity-open").click()
@@ -916,6 +932,14 @@ def secrets(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     check(page, eye_box["x"] < copy_box["x"] and row.get_by_test_id("secret-copy").locator("svg").count() == 1
           and row.get_by_test_id("secret-copy").inner_text().strip() == "" and row.get_by_test_id("secret-copy").is_enabled(),
           "the eye sits directly left of the icon-only copy button, which works without showing the value", failures)
+    page.context.grant_permissions(["clipboard-read", "clipboard-write"])
+    row.get_by_test_id("secret-copy").click()
+    page.wait_for_function("() => document.querySelector('[data-secret=openlit-password] [data-testid=secret-copy]')?.getAttribute('aria-label') === 'Copied OpenLIT password'")
+    check(page, "mock" not in row.inner_text() and page.evaluate("navigator.clipboard.readText()") == "mock-openlit-password",
+          "copy copies the hidden secret and shows a check for two seconds", failures)
+    page.wait_for_timeout(2200)
+    check(page, row.get_by_test_id("secret-copy").get_attribute("aria-label") == "Copy OpenLIT password",
+          "the copy button returns to the copy icon after two seconds", failures)
     row.get_by_test_id("secret-eye").click()
     page.wait_for_selector("text=mock-openlit-password")
     check(page, row.get_by_test_id("secret-eye").get_attribute("aria-label") == "Hide OpenLIT password",
@@ -1217,8 +1241,10 @@ def backups(page, url: str, theme: str, out: pathlib.Path, failures: list[str]) 
     page.get_by_test_id("backup-new").click()
     form = page.get_by_test_id("backup-create")
     form.wait_for()
-    check(page, "Folder" in form.inner_text() and "Launcher" in form.inner_text() and "Selected" in form.inner_text(),
-          "the new backup popup shows the destination, launcher and selected summary", failures)
+    page.wait_for_function("() => /[0-9] (B|KB|MB|GB|TB)/.test(document.querySelector('[data-testid=backup-create]')?.innerText ?? '')")
+    check(page, "Folder" in form.inner_text() and "Launcher" in form.inner_text() and "Selected" in form.inner_text()
+          and "GB" in form.inner_text() and "MB" in form.inner_text(),
+          "the new backup popup shows the destination, launcher, selected summary and part sizes", failures)
     part = lambda key: form.get_by_test_id(f"create-part-{key}")
     fold = lambda key: form.get_by_test_id(f"create-part-fold-{key}")
     check(page, part("config").count() == 0 and fold("project").get_attribute("aria-expanded") == "false"

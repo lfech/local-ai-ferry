@@ -2566,12 +2566,38 @@ wait_for("measured")
             transfer.backup(project, root / "out" / "progress.tar.gz", lambda: None, types=("config",),
                             namespace=config.DEPLOYMENT, config_dir=project / "config",
                             on_progress=lines.append)
+            manifest = json.loads(read_members(root / "out" / "progress.tar.gz")["loaf.json"])
         probe.assert_called_once()
         self.assertEqual(lines[0].split(" · ")[0], "0%")
         self.assertIn("Stage 1/2 Collect project files:", lines[0])
         self.assertIn("Total ETA", lines[0])
         self.assertEqual(lines[-1].split(" · ")[0], "100%")
         self.assertIn("Stage 2/2 Write export archive: 100%", lines[-1])
+        self.assertEqual(manifest["client"], "cli")
+        self.assertNotEqual(manifest["loaf"], "unknown")
+
+    # A restore reports the check, project files and archive stages with a probe ETA.
+    def test_restore_reports_stage_progress_with_a_probe_eta(self):
+        lines = []
+        with TemporaryDirectory() as folder, \
+                patch.object(transfer, "probe_backup_rate", return_value=1_000_000), \
+                patch.object(transfer.luntu, "stored_settings", return_value=None):
+            root = Path(folder)
+            source, target = root / "source", root / "target"
+            (source / "config").mkdir(parents=True)
+            (source / "config/config.ini").write_text("[webui]\nport = 8818\n", encoding="utf-8")
+            (source / "compose.yml").write_text("services: {}\n", encoding="utf-8")
+            archive_path = root / "out" / "restore-progress.tar.gz"
+            transfer.backup(source, archive_path, lambda: None, types=("config",), namespace=config.DEPLOYMENT,
+                            config_dir=source / "config")
+            archive = transfer.open_archive(archive_path, minimum=1, verify_launcher=False)
+            transfer.restore(target, archive, ("config",), namespace=config.DEPLOYMENT, settings=config.Settings(),
+                             configuration=((), target / "config", ""), on_progress=lines.append)
+        self.assertEqual(lines[0].split(" · ")[0], "0%")
+        self.assertIn("Stage 1/2 Check export archive:", lines[0])
+        self.assertIn("Total ETA", lines[0])
+        self.assertTrue(any("Stage 2/2 Import project files: 100%" in line for line in lines))
+        self.assertEqual(lines[-1].split(" · ")[0], "100%")
 
     # A terminal gets in-place bar redraws and a final newline.
     def test_terminal_redraws_bar_and_finishes_with_a_newline(self):

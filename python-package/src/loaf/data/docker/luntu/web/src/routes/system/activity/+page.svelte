@@ -46,7 +46,11 @@
 		<Modal label={open.title} size={760} onclose={closeDetail}>
 			<div class="detail" data-testid="command-detail">
 				<div class="row"><h2 class="grow">{open.title}</h2><span class="tone-{tone(open.status)}">{open.status}</span><button class="btn ghost icon-btn" title="Close" aria-label="Close details" onclick={closeDetail}><Icon name="close" /></button></div>
-				<div class="small muted">{clock(open.time)}, {open.account}{open.progress ? `, ${open.progress}` : ''}{open.result ? ` · ${open.result}` : ''}</div>
+				<div class="small muted">{clock(open.time)}, {open.account}{open.progress ? `, ${open.progress}` : ''}</div>
+				{#if open.result}
+					<div class="small muted">Result</div>
+					<pre class="mono" data-testid="command-result">{open.result}</pre>
+				{/if}
 				<div class="small muted">Request</div>
 				<pre class="mono" data-testid="command-request">{open.command}</pre>
 				<div class="small muted">Docker {open.docker.length === 1 ? 'command' : 'commands'}</div>
